@@ -6,27 +6,30 @@
 //!
 //! - **committed**: a record whose after-image names the row's new room departs the old room the
 //!   store's own commit met the row in, and arrives in the new one naming that departure, the
-//!   row's other fields its whole state; a record leaving the row where it was frames no move;
+//!   row's other fields its whole state; a record leaving the row where it was frames no move; the
+//!   arrival stands at the mover alone until the landing states its epoch at the co-member;
 //! - **departed**: a move frames into the old room the row's id alone, a write naming no field;
-//!   an end of the old room that takes it withholds the row, and the move's rejection restores it;
-//! - **edited** (move then edit): the mover's later edit names its arrival, so it stands above
-//!   the state the arrival carried at every end of the new room, whichever order each took them in;
-//! - **epoch** (`epoch_agree`, `departed_unrendered`): two ends of the new room holding one arrival
-//!   and one set of the epoch's writes render one value in any arrival order, and a write stated in
-//!   a departed epoch, however deep, renders at neither;
+//!   the mover withholds the row, a co-member that takes it keeps showing the row until a landing,
+//!   and after the move's rejection shows it as before;
+//! - **edited** (move then edit): the move stands at neither co-member until its landing; then the
+//!   mover's later edit, naming its arrival, stands above the arrival's landed state at both ends,
+//!   whichever order each took them in;
+//! - **epoch** (`departed_unrendered`): two ends of the new room the landing puts in the second
+//!   arrival's epoch render no write stated in the departed one, however deep;
 //! - **concurrent**: two members move one row at once; an end holding both arrivals renders the row
 //!   in neither, every end of the old room picks one departure, the loser withdraws its arrival,
-//!   and the end renders the winner's;
+//!   and the landing puts the row in the winner's epoch;
 //! - **sealed**: a move of a row whose sealed field the mover's run sealed again to the new room
-//!   carries that envelope in the arrival alone, no byte of the old one in either frame; the
-//!   sealing again and the deployment's swap are `bench-core scale paired`'s `relocated`;
-//! - **orders**: an arrival, a departure of its epoch and the arrival's withdrawal, taken in each
-//!   of their six orders, leave one presence; two epochs, each departed, leave one presence in all
-//!   24 orders;
+//!   carries that envelope in the arrival alone, no byte of the old one in either frame, and the
+//!   new room's end shows it once the landing states the arrival's epoch; the sealing again and
+//!   the deployment's swap are `bench-core scale paired`'s `relocated`;
+//! - **orders**: an arrival, a co-member's departure of its epoch, the arrival's withdrawal and the
+//!   landing, taken in each of their 24 orders, leave the presence the landing states; two epochs,
+//!   each departed, and the landing, in all 120 orders, likewise;
 //! - **late**: an end holding a row's arrival as its header alone decides a write stated in the
 //!   arrival's epoch at the row's landing, as an end holding the arrival whole does;
-//! - **withheld**: an end that loses a row's disclosure holds its undecided frames until a signed
-//!   fact decides them.
+//! - **withheld**: an end that holds a co-member's departure and no landing keeps the row, and
+//!   holds the row's undecided frames until a signed fact decides them.
 
 use std::collections::BTreeMap;
 
@@ -240,6 +243,44 @@ impl World {
     fn presence(&mut self, account: u8, room: &str) -> Result<Presence, String> {
         Ok(self.held(account, room)?.presence(TABLE, ROW))
     }
+
+    /// The deployment's answer of the row's plain unit landed at `account`'s end of `room`: its
+    /// marks taking in `taken`, its epoch the arrival `epoch` opened (docs/spec/sync/peers.yaml,
+    /// Departed, Ranked).
+    fn land(
+        &mut self,
+        account: u8,
+        room: &str,
+        taken: &[&Frame],
+        epoch: Option<&Frame>,
+    ) -> Result<(), String> {
+        let mut marks = sequence::room::Marks::default();
+        for frame in taken {
+            marks.take(frame.header.author, frame.header.turn);
+        }
+        let unit = (String::new(), marks, Vec::new(), epoch.map(opened));
+        let stream = self.stream(account, room)?;
+        stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]);
+        stream.effects().for_each(drop);
+        Ok(())
+    }
+
+    /// Whether `account`'s end of `room` holds `frame` undecided.
+    fn live(&mut self, account: u8, room: &str, frame: &Frame) -> Result<bool, String> {
+        Ok(self
+            .stream(account, room)?
+            .room(|room| room.live(frame.header.author, frame.header.turn))
+            .unwrap_or_default())
+    }
+}
+
+/// The epoch the arrival `frame` opens.
+const fn opened(frame: &Frame) -> Epoch {
+    Epoch {
+        author: frame.header.author,
+        turn: frame.header.turn,
+        digest: frame.header.digest,
+    }
 }
 
 /// A record committing the row with its audience field `space` naming `room`.
@@ -352,15 +393,21 @@ fn committed() -> Result<String, String> {
         .map(|(_, frame)| frame.clone())
         .ok_or("no arrival")?;
     world.carry(1, 3, "sB", &arrival)?;
+    let held = (world.presence(3, "sB")?, world.standing(3, "sB", "title")?);
+    let mine = world.presence(1, "sB")?;
+    world.land(3, "sB", &[&arrival], Some(&arrival))?;
     let here = world.presence(3, "sB")?;
-    let shown = world.standing(3, "sB", "title")?;
+    let decided = !world.live(3, "sB", &arrival)?;
     let left = world.presence(1, "sA")?;
-    if !matches!(here, Presence::Here(Some(_)))
-        || shown != Some((1, arrival.header.turn))
+    if held != (Presence::Here(None), None)
+        || mine != Presence::Here(Some(opened(&arrival)))
+        || here != Presence::Here(Some(opened(&arrival)))
+        || !decided
         || left != Presence::Departed
     {
         return Err(format!(
-            "the new room's end holds the row {here:?} showing {shown:?}, the mover's old room {left:?}"
+            "the new room's end holds the row {:?} showing {:?} before the landing (Here(None), none expected), {here:?} after it, the arrival taken in {decided}; the mover holds it {mine:?}, its old room {left:?}",
+            held.0, held.1
         ));
     }
     let departure = moved
@@ -399,12 +446,17 @@ fn departed() -> Result<String, String> {
         return Err("the mover still holds the row in the old room after its departure".to_owned());
     }
     let written = departure.writes.len();
+    let mine = world.presence(1, "sA")?;
     world.carry(1, 2, "sA", &departure)?;
-    let withheld = world.presence(2, "sA")?;
+    let held = world.presence(2, "sA")?;
     let shown = world.standing(2, "sA", "title")?;
-    if written != 1 || withheld != Presence::Departed || shown.is_some() {
+    if written != 1
+        || mine != Presence::Departed
+        || held != Presence::Here(None)
+        || shown != Some((2, 0))
+    {
         return Err(format!(
-            "the departure wrote {written} cell(s) (1 expected, the row's id alone); the old room's end holds the row {withheld:?} showing {shown:?} (Departed, none expected)"
+            "the departure wrote {written} cell(s) (1 expected, the row's id alone); the mover holds the row {mine:?} (Departed expected); the old room's end holds it {held:?} showing {shown:?} before any landing (Here(None), account 2's title expected)"
         ));
     }
     let verdict = world.reject(1, 2, "sA", &departure)?;
@@ -416,7 +468,7 @@ fn departed() -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "the departure wrote the row's id alone; the old room withheld the row, and its rejection ({verdict} B on the wire) restored it"
+        "the departure wrote the row's id alone; the mover withheld the row, the co-member kept showing its title until a landing, and after the move's rejection ({verdict} B on the wire) it shows it as before"
     ))
 }
 
@@ -430,20 +482,30 @@ fn edited() -> Result<String, String> {
     world.carry(1, 4, "sB", &arrival)?;
     let mover = author(1).account;
     let edited = Some((mover, edit.header.turn));
-    let carried = Some((mover, arrival.header.turn));
-    let shown = [
-        world.standing(3, "sB", "title")?,
-        world.standing(4, "sB", "title")?,
-        world.standing(3, "sB", "body")?,
-        world.standing(4, "sB", "body")?,
+    let shown = |world: &mut World| -> Result<[Option<(u32, u32)>; 4], String> {
+        Ok([
+            world.standing(3, "sB", "title")?,
+            world.standing(4, "sB", "title")?,
+            world.standing(3, "sB", "body")?,
+            world.standing(4, "sB", "body")?,
+        ])
+    };
+    let held = shown(&mut world)?;
+    for end in [3, 4] {
+        world.land(end, "sB", &[&arrival], Some(&arrival))?;
+    }
+    let landed = shown(&mut world)?;
+    let taken = [
+        !world.live(3, "sB", &arrival)?,
+        !world.live(4, "sB", &arrival)?,
     ];
-    if shown != [edited, edited, carried, carried] {
+    if held != [None; 4] || landed != [edited, edited, None, None] || taken != [true, true] {
         return Err(format!(
-            "title and body at the two ends of the new room: {shown:?}; the mover's edit {edited:?} over the arrival's {carried:?} expected at both"
+            "title and body at the two ends of the new room before the landing: {held:?} (none expected); after it {landed:?}, the arrival taken in {taken:?}; the mover's edit {edited:?} over the landed arrival expected at both"
         ));
     }
     Ok(
-        "the mover's later edit stood above its arrival's state at both ends, in either order"
+        "the move stood at neither end until its landing; then the mover's later edit stood above the arrival's landed state at both ends, in either order"
             .to_owned(),
     )
 }
@@ -452,6 +514,7 @@ fn epoch() -> Result<String, String> {
     let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 3, 4])]);
     let (_, first) = world.moved(1, "sA", "sB", &["title"])?;
     world.carry(1, 3, "sB", &first)?;
+    world.land(3, "sB", &[&first], Some(&first))?;
     let mut deep = Vec::new();
     for _ in 0..5 {
         deep.push(world.frame(3, "sB", &[write("body")])?);
@@ -475,19 +538,24 @@ fn epoch() -> Result<String, String> {
             }
         }
     }
+    for end in [3, 4] {
+        world.land(end, "sB", &[&first, &back, &second], Some(&second))?;
+    }
     let shown = [
         world.standing(3, "sB", "title")?,
         world.standing(4, "sB", "title")?,
     ];
-    let opened = Some((author(1).account, second.header.turn));
+    let stood = [world.presence(3, "sB")?, world.presence(4, "sB")?];
+    let here = Presence::Here(Some(opened(&second)));
+    let stale_live = world.live(3, "sB", &stale)?;
     let depth = stale.header.depth();
-    if shown != [opened, opened] {
+    if shown != [None, None] || stood != [here, here] || !stale_live {
         return Err(format!(
-            "the title at the two ends: {shown:?}; the second arrival's {opened:?} expected at both over the departed epoch's write at depth {depth}"
+            "the title at the two ends: {shown:?}, the row standing {stood:?}; the second arrival's epoch {here:?} expected at both, the departed epoch's undecided write at depth {depth} (live {stale_live}) standing at neither"
         ));
     }
     Ok(format!(
-        "both ends rendered the second arrival's title in opposite orders; the departed epoch's write at depth {depth} rendered at neither"
+        "both ends stood in the second arrival's epoch the landing stated after opposite orders; the departed epoch's undecided write at depth {depth} rendered at neither"
     ))
 }
 
@@ -499,9 +567,9 @@ fn concurrent() -> Result<String, String> {
     world.carry(2, 3, "sB", &arrived_two)?;
     let held = world.presence(3, "sB")?;
     let shown = world.standing(3, "sB", "title")?;
-    if held != Presence::HeldOut || shown.is_some() {
+    if held != Presence::Here(None) || shown.is_some() {
         return Err(format!(
-            "an end holding two live arrivals holds the row {held:?} showing {shown:?} (HeldOut, none expected)"
+            "an end holding two live arrivals before any landing holds the row {held:?} showing {shown:?} (Here(None), none expected: it renders in neither)"
         ));
     }
     world.carry(1, 2, "sA", &one)?;
@@ -536,21 +604,29 @@ fn concurrent() -> Result<String, String> {
     } else {
         &arrived_two
     };
+    let withdrawn = world.standing(3, "sB", "title")?;
+    world.land(3, "sB", &[won], Some(won))?;
     let here = world.presence(3, "sB")?;
-    let shown = world.standing(3, "sB", "title")?;
-    let expected = Some((u32::from(winner), won.header.turn));
-    if !matches!(here, Presence::Here(Some(_))) || shown != expected {
+    let expected = Presence::Here(Some(opened(won)));
+    if withdrawn.is_some() || here != expected {
         return Err(format!(
-            "after the loser's withdrawal the end holds the row {here:?} showing {shown:?} ({expected:?} expected)"
+            "after the loser's withdrawal the end shows {withdrawn:?} (none until the landing expected), and after the winner's landing holds the row {here:?} ({expected:?} expected)"
         ));
     }
     Ok(format!(
-        "two live arrivals held the row out; account {loser} lost in the old room, withdrew, and account {winner}'s arrival rendered"
+        "two live arrivals rendered in neither; account {loser} lost in the old room and withdrew, and the landing put the row in account {winner}'s arrival's epoch"
     ))
 }
 
-/// A world and the frames its ends wrote, each by its author's account.
-type Built = dyn Fn() -> Result<(World, Vec<(u8, Frame)>), String>;
+/// One input an end of `sB` takes: a frame from its author's account, or the row's landing, its
+/// marks taking in the frames named and its epoch the arrival's.
+enum Step {
+    Frame(u8, Frame),
+    Land(Vec<Frame>, Frame),
+}
+
+/// A world and the inputs its ends made.
+type Built = dyn Fn() -> Result<(World, Vec<Step>), String>;
 
 /// Every order of `steps`, each delivered to a fresh end `3` of `sB` from the world `world`
 /// builds, answering the row's presence there after each order; one presence in every order
@@ -567,8 +643,13 @@ fn ordered(world: &Built) -> Result<(usize, BTreeMap<String, Vec<String>>), Stri
         }
         let taken = world().and_then(|(mut world, steps)| {
             for at in order {
-                let (from, frame) = steps.get(*at).ok_or("no step")?;
-                world.carry(*from, 3, "sB", frame)?;
+                match steps.get(*at).ok_or("no step")? {
+                    Step::Frame(from, frame) => world.carry(*from, 3, "sB", frame)?,
+                    Step::Land(taken, epoch) => {
+                        let taken: Vec<&Frame> = taken.iter().collect();
+                        world.land(3, "sB", &taken, Some(epoch))?;
+                    }
+                }
             }
             world.presence(3, "sB")
         });
@@ -600,15 +681,18 @@ fn permute(steps: &mut [usize], at: usize, each: &mut dyn FnMut(&[usize])) {
     }
 }
 
-/// An arrival, a departure of its epoch and its author's withdrawal of it, taken in each of their
-/// six orders, leave one presence, the arrival never standing; two epochs, each an arrival and its
-/// departure, leave one presence in all 24 orders (review 1208's wmoved 1 and 3, 1208-b R1): no
-/// record of the decided moves exists for an order to split (docs/spec/sync/peers.yaml, Departed).
+/// An arrival, a co-member's departure of its epoch, the arrival's withdrawal and the landing
+/// stating the arrival's epoch, taken in each of their 24 orders, leave one presence, the one the
+/// landing states: no co-member's undecided move moves the row; two epochs, each an arrival and its
+/// departure, and the landing stating the second, leave one presence in all 120 orders (review
+/// 1208's wmoved 1 and 3, 1208-b R1): no record of the decided moves exists for an order to split
+/// (docs/spec/sync/peers.yaml, Departed).
 fn orders() -> Result<String, String> {
-    let three = || -> Result<(World, Vec<(u8, Frame)>), String> {
+    let three = || -> Result<(World, Vec<Step>), String> {
         let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 2, 3])]);
         let (departure, arrival) = world.moved(1, "sA", "sB", &["title"])?;
         world.carry(1, 2, "sB", &arrival)?;
+        world.land(2, "sB", &[&arrival], Some(&arrival))?;
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
@@ -621,18 +705,34 @@ fn orders() -> Result<String, String> {
                 signer.roomed(digest)
             })
             .ok_or("account 1 withdrew nothing")?;
-        Ok((world, vec![(1, arrival), (2, departed), (1, withdrawal)]))
+        let landing = Step::Land(vec![arrival.clone()], arrival.clone());
+        Ok((
+            world,
+            vec![
+                Step::Frame(1, arrival),
+                Step::Frame(2, departed),
+                Step::Frame(1, withdrawal),
+                landing,
+            ],
+        ))
     };
     let (orders, seen) = ordered(&three)?;
-    if seen.len() != 1 || seen.keys().any(|presence| presence.contains("Some")) {
+    let (world, steps) = three()?;
+    drop(world);
+    let landed = steps.iter().find_map(|step| match step {
+        Step::Land(_, epoch) => Some(format!("{:?}", Presence::Here(Some(opened(epoch))))),
+        Step::Frame(..) => None,
+    });
+    if seen.len() != 1 || seen.keys().next() != landed.as_ref() {
         return Err(format!(
-            "an arrival, its departure and its withdrawal in {orders} orders leave {seen:?}"
+            "an arrival, its departure, its withdrawal and its landing in {orders} orders leave {seen:?} ({landed:?} expected in every one)"
         ));
     }
-    let four = || -> Result<(World, Vec<(u8, Frame)>), String> {
+    let four = || -> Result<(World, Vec<Step>), String> {
         let mut world = World::new(&[("sA", &[1]), ("sB", &[1, 2, 3, 4]), ("sC", &[4])]);
         let (_, first) = world.moved(1, "sA", "sB", &["title"])?;
         world.carry(1, 2, "sB", &first)?;
+        world.land(2, "sB", &[&first], Some(&first))?;
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
@@ -640,26 +740,40 @@ fn orders() -> Result<String, String> {
         let departed = world.frame(2, "sB", &[left])?;
         let (_, second) = world.moved(4, "sC", "sB", &["title"])?;
         world.carry(4, 2, "sB", &second)?;
+        world.land(2, "sB", &[&first, &departed, &second], Some(&second))?;
         let left = world
             .held(2, "sB")?
             .departure(TABLE, ROW)
             .ok_or("account 2 holds the second arrival in no epoch")?;
         let again = world.frame(2, "sB", &[left])?;
+        let landing = Step::Land(
+            vec![first.clone(), departed.clone(), second.clone()],
+            second.clone(),
+        );
         Ok((
             world,
-            vec![(1, first), (2, departed), (4, second), (2, again)],
+            vec![
+                Step::Frame(1, first),
+                Step::Frame(2, departed),
+                Step::Frame(4, second),
+                Step::Frame(2, again),
+                landing,
+            ],
         ))
     };
     let (epochs, seen_two) = ordered(&four)?;
-    if seen_two.len() != 1 || seen_two.keys().any(|presence| presence.contains("Some")) {
+    let (_, steps) = four()?;
+    let landed_two = steps.iter().find_map(|step| match step {
+        Step::Land(_, epoch) => Some(format!("{:?}", Presence::Here(Some(opened(epoch))))),
+        Step::Frame(..) => None,
+    });
+    if seen_two.len() != 1 || seen_two.keys().next() != landed_two.as_ref() {
         return Err(format!(
-            "two epochs each departed in {epochs} orders leave {seen_two:?}"
+            "two epochs each departed and the landing in {epochs} orders leave {seen_two:?} ({landed_two:?} expected in every one)"
         ));
     }
     Ok(format!(
-        "{orders} orders leave one presence, {:?}, no arrival standing; two departed epochs leave one, {:?}, in all {epochs} orders",
-        seen.keys().next(),
-        seen_two.keys().next()
+        "{orders} orders leave one presence, the landed epoch's; two departed epochs and the landing leave one, the second's, in all {epochs} orders"
     ))
 }
 
@@ -720,8 +834,11 @@ fn withheld() -> Result<String, String> {
     let (departure, _) = world.moved(1, "sA", "sB", &["title"])?;
     world.carry(2, 3, "sA", &edit)?;
     world.carry(1, 3, "sA", &departure)?;
-    if world.presence(3, "sA")? != Presence::Departed {
-        return Err("the old room's end does not withhold the departed row".to_owned());
+    let held = world.presence(3, "sA")?;
+    if held != Presence::Here(None) {
+        return Err(format!(
+            "the old room's end holds the departed row {held:?} before any landing (Here(None) expected: the move is its author's word)"
+        ));
     }
     let live = |world: &mut World, frame: &Frame| -> Result<bool, String> {
         let stream = world.stream(3, "sA")?;
@@ -831,16 +948,30 @@ fn sealed() -> Result<String, String> {
         .flat_map(|(_, _, cells)| cells)
         .find(|(field, _)| field == "pay")
         .map(|(_, shown)| shown);
-    let withheld = world.presence(2, "sA")?;
-    if shown != Some(Shown::Value(Some(Value::Bytes(swapped.to_vec()))))
-        || withheld != Presence::Departed
+    let held = world.presence(2, "sA")?;
+    let mine = world.presence(1, "sA")?;
+    world.land(3, "sB", &[], Some(&arrival))?;
+    let landed = world
+        .stream(3, "sB")?
+        .shown(
+            &std::iter::once((TABLE.to_owned(), ROW.to_owned())).collect(),
+            &|_, _| false,
+        )
+        .into_iter()
+        .flat_map(|(_, _, cells)| cells)
+        .find(|(field, _)| field == "pay")
+        .map(|(_, shown)| shown);
+    if shown.as_ref().is_some_and(|shown| *shown != Shown::Landed)
+        || landed != Some(Shown::Value(Some(Value::Bytes(swapped.to_vec()))))
+        || held != Presence::Here(None)
+        || mine != Presence::Departed
     {
         return Err(format!(
-            "sB's end shows pay {shown:?} (the envelope sealed again expected); sA's end holds the row {withheld:?} (Departed expected)"
+            "sB's end shows pay {shown:?} before the landing (nothing of the arrival expected), {landed:?} once it states the arrival's epoch (the envelope sealed again expected); sA's co-member end holds the row {held:?} (Here(None) until a landing expected), the mover {mine:?} (Departed expected)"
         ));
     }
     Ok(format!(
-        "the arrival ({} B) carried the envelope sealed again to sB and no byte of the one sealed to sA; the departure ({} B) carried neither; sB's end shows the swapped envelope, sA's withholds the row",
+        "the arrival ({} B) carried the envelope sealed again to sB and no byte of the one sealed to sA; the departure ({} B) carried neither; sB's end showed nothing of it until the landing stated its epoch, then the swapped envelope; the mover withholds the row in sA, its co-member until a landing",
         arrived.len(),
         left.len()
     ))

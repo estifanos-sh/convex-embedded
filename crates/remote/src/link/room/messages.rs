@@ -3,7 +3,7 @@
 use storage::room::Order;
 
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, BTreeSet, Frame, Header, Out, Stream, unpacked};
+use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Out, Stream, unpacked};
 
 impl Stream {
     /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
@@ -54,7 +54,7 @@ impl Stream {
                     }
                 } else {
                     self.counts.forged += 1;
-                    self.out.push(Out::Fault { link });
+                    self.part(link);
                 }
             }
             Message::Heads { heads } => {
@@ -114,6 +114,17 @@ impl Stream {
         log: (u32, u32),
         first: u32,
     ) {
+        if self
+            .links
+            .get(&link)
+            .is_some_and(|far| matches!(far.greeted, Greeted::Held { .. }))
+        {
+            self.part(link);
+            return;
+        }
+        if let Some(far) = self.links.get_mut(&link) {
+            far.greeted = Greeted::Held { log, first };
+        }
         if !self.reaches(link) {
             return;
         }
@@ -122,8 +133,6 @@ impl Stream {
             .map(|(author, turn, _)| (*author, *turn))
             .collect();
         if let Some(far) = self.links.get_mut(&link) {
-            far.log = far.log.max(Some(log));
-            far.first = first;
             far.ahead.clear();
         }
         let lacked = order.room.lacks(&held);
@@ -166,7 +175,7 @@ impl Stream {
         for (header, signature) in headers {
             if !self.signed(&header, &signature) {
                 self.counts.forged += 1;
-                self.out.push(Out::Fault { link });
+                self.part(link);
                 return;
             }
             if order.room.check(&header, signature) {
@@ -389,7 +398,7 @@ impl Stream {
             .any(|key| seal::said_by(key, &said, &signature));
         if !vouched {
             self.counts.forged += 1;
-            self.out.push(Out::Fault { link });
+            self.part(link);
             return;
         }
         self.deciding(order, Some(link), (author, turn), signature);

@@ -381,7 +381,7 @@ impl Rooms {
         (effects, marker): (&mut Vec<CoreEffect>, &mut marker::Marker),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
-        stream.fault()?;
+        stream.kept()?;
         let mut dials = Vec::new();
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {

@@ -205,6 +205,7 @@ impl Session {
             sum.messages += counts.messages;
             sum.bytes += counts.bytes;
             sum.notes += counts.notes;
+            sum.notes_held += counts.notes_held;
         }
         sum
     }
@@ -225,6 +226,7 @@ struct Formed {
     messages: f64,
     bytes: f64,
     a_note: f64,
+    copies: f64,
 }
 
 fn form(dir: &Path, m: usize) -> Result<Formed, StorageError> {
@@ -251,6 +253,7 @@ fn form(dir: &Path, m: usize) -> Result<Formed, StorageError> {
         messages: share(counts.messages),
         bytes: share(counts.bytes),
         a_note: counts.tree_visits as f64 / counts.heard.max(1) as f64,
+        copies: share(counts.notes_held),
     })
 }
 
@@ -1410,6 +1413,50 @@ fn collided() -> bool {
     ratio <= 2.0
 }
 
+/// docs/spec/sync/peers.yaml, Link, Bounded: the handshake is one state. A second `hello` on a
+/// greeted link faults it `Garbled` and holds nothing again, and a frame on a link whose far end's
+/// `hello` has not arrived faults it `Garbled`, placed nowhere.
+fn greeted(dir: &Path) -> Result<bool, StorageError> {
+    let mut session = hostile_session(dir, "greeted", 2)?;
+    let hello = remote::link::wire::Message::Hello {
+        vector: Vec::new(),
+        tips: Vec::new(),
+    }
+    .encode();
+    let at = second(&mut session)?;
+    let mut held = 0;
+    at.links.received(&at.store, 1, &hello)?;
+    let mut again = Vec::new();
+    for effect in at.links.effects() {
+        match effect {
+            Effect::Link {
+                event: endpoint::peer::Event::Hello(endpoint::peer::Hello::Held),
+                ..
+            } => held += 1,
+            Effect::Link {
+                event: endpoint::peer::Event::Fault(fault),
+                ..
+            } => again.push(fault),
+            _ => {}
+        }
+    }
+    let key = *session.keys.first().ok_or_else(|| failed("a key"))?;
+    let at = second(&mut session)?;
+    at.links.opened(&at.store, 2, key)?;
+    at.links.effects().for_each(drop);
+    at.links
+        .received(&at.store, 2, &framed(1, 1, 1, Vec::new())?)?;
+    let early = faults(at);
+    let placed = holds(at, 1)?;
+    println!(
+        "link hostile greeted: a second hello refused {again:?}, held again {held}; a frame before hello refused {early:?}, placed {placed} ([Garbled], 0; [Garbled], false is the law)"
+    );
+    Ok(again == [endpoint::peer::Fault::Garbled]
+        && held == 0
+        && early == [endpoint::peer::Fault::Garbled]
+        && !placed)
+}
+
 /// docs/spec/sync/peers.yaml, Signed, Stamp, Members, Link: what a hostile member can send.
 fn hostile(dir: &Path) -> Result<bool, StorageError> {
     let mut held = true;
@@ -1484,14 +1531,20 @@ fn forms(dir: &Path) -> Result<bool, StorageError> {
 
 fn print(formed: &Formed) {
     println!(
-        "link form {} members: a member heard {:.0} notes, the tree's walks visited {:.0} ({:.1} a note heard), {:.0} messages, {:.0} B sent",
-        formed.m, formed.heard, formed.visits, formed.a_note, formed.messages, formed.bytes
+        "link form {} members: a member heard {:.0} notes and dropped {:.0} copies it held unverified, the tree's walks visited {:.0} ({:.1} a note heard), {:.0} messages, {:.0} B sent",
+        formed.m,
+        formed.heard,
+        formed.copies,
+        formed.visits,
+        formed.a_note,
+        formed.messages,
+        formed.bytes
     );
 }
 
-const ROWS: [&str; 11] = [
+const ROWS: [&str; 12] = [
     "form", "stream", "waiting", "lost", "fresh", "placed", "behind", "slots", "spent", "hostile",
-    "declared",
+    "declared", "greeted",
 ];
 
 fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
@@ -1507,6 +1560,7 @@ fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
         "spent" => spent(),
         "hostile" => hostile(dir),
         "declared" => declared(dir),
+        "greeted" => greeted(dir),
         _ => return None,
     })
 }
@@ -1534,7 +1588,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     if rows.is_empty() {
         eprintln!(
-            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | all [dir]"
+            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | greeted [dir] | all [dir]"
         );
         return ExitCode::FAILURE;
     }

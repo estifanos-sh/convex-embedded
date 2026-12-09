@@ -121,13 +121,13 @@ inductive State where
   /-- The endpoint opened it; the core's session has not taken it. -/
   | opened (s : Side)
   /-- This end closed or refused it before the session counted it, or no longer counts it. -/
-  | refusing
+  | refused
   /-- A member's, counted, its `hello` sent, the far end's not yet arrived. -/
   | linked
   /-- The far end's `hello` held. -/
   | greeted
   /-- Counted, and this end refused or closed it. -/
-  | leaving
+  | departed
   /-- Its session closed. -/
   | orphan
   /-- Its end given. -/
@@ -185,9 +185,9 @@ def connected : Side → Connected → State × List Effect
 
 /-- docs/spec/sync/peers.yaml, Members. -/
 def admitted : Admit → State × List Effect
-  | .spare => (.refusing, [.close])
-  | .stranger => (.refusing, [.refuse .identity])
-  | .exiled => (.leaving, [.count, .refuse .identity])
+  | .spare => (.refused, [.close])
+  | .stranger => (.refused, [.refuse .identity])
+  | .exiled => (.departed, [.count, .refuse .identity])
   | .member => (.linked, [.count, .hello])
 
 def Fault.effect : Fault → Effect
@@ -204,23 +204,23 @@ def step : State → Event → State × List Effect
   | .opened _, .admit a => admitted a
   | .opened _, .ended e => (.ended, .ended e :: e.report)
   | .linked, .hello .held | .greeted, .hello .held => (.greeted, [.replay])
-  | .linked, .hello .forked | .greeted, .hello .forked => (.leaving, [.refuse .identity, .part])
-  | .linked, .fault f | .greeted, .fault f => (.leaving, [f.effect, .part])
-  | .linked, .removed | .greeted, .removed => (.leaving, [.refuse .identity, .part])
-  | .linked, .supersede | .greeted, .supersede => (.refusing, [.uncount, .close, .part])
-  | .leaving, .supersede => (.refusing, [.uncount, .close])
-  | .linked, .shut | .greeted, .shut | .leaving, .shut => (.orphan, [.close])
-  | .refusing, .shut => (.orphan, [])
+  | .linked, .hello .forked | .greeted, .hello .forked => (.departed, [.refuse .identity, .part])
+  | .linked, .fault f | .greeted, .fault f => (.departed, [f.effect, .part])
+  | .linked, .removed | .greeted, .removed => (.departed, [.refuse .identity, .part])
+  | .linked, .supersede | .greeted, .supersede => (.refused, [.uncount, .close, .part])
+  | .departed, .supersede => (.refused, [.uncount, .close])
+  | .linked, .shut | .greeted, .shut | .departed, .shut => (.orphan, [.close])
+  | .refused, .shut => (.orphan, [])
   | .linked, .ended e | .greeted, .ended e => (.ended, .ended e :: e.report ++ [.uncount, .part])
-  | .leaving, .ended e => (.ended, .ended e :: e.report ++ [.uncount])
-  | .refusing, .ended e => (.ended, .ended e :: e.report)
+  | .departed, .ended e => (.ended, .ended e :: e.report ++ [.uncount])
+  | .refused, .ended e => (.ended, .ended e :: e.report)
   | .orphan, .ended e => (.ended, [.ended e])
   | s, _ => (s, [])
 
 /-! ## Laws -/
 
 def State.counted : State → Bool
-  | .linked | .greeted | .leaving => true
+  | .linked | .greeted | .departed => true
   | _ => false
 
 def Effect.isEnded : Effect → Bool
@@ -251,7 +251,7 @@ theorem hello_member (s : State) (e : Event) (h : Effect.hello ∈ (step s e).2)
 /-- A link the device holds and refuses, closes or yields is let go of in the same step: none is
 refused and kept (Link: its waiting frames keep waiting). -/
 theorem refused_parts (s : State) (e : Event) (hs : s = .linked ∨ s = .greeted)
-    (h : (step s e).1 = .leaving ∨ (step s e).1 = .refusing ∨ (step s e).1 = .ended) :
+    (h : (step s e).1 = .departed ∨ (step s e).1 = .refused ∨ (step s e).1 = .ended) :
     Effect.part ∈ (step s e).2 := by
   rcases hs with rfl | rfl <;> cases e <;> (try rename_i x; cases x) <;>
     (try rename_i x; cases x) <;> simp_all [step, Ended.report, Fault.effect]

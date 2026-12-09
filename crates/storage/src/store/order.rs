@@ -321,6 +321,12 @@ impl<'e, 't> Event<'e, 't> {
         )
     }
 
+    /// Whether an event of the transaction under way lent the order under `handle` and held.
+    #[must_use]
+    pub fn lends(&self, handle: u64) -> bool {
+        self.txn.store().rooms.lock().lent.contains(&handle)
+    }
+
     /// `work` on the order seated under `handle`, the room `room`'s, as one savepoint of the
     /// event's transaction: a call of it that failed rolls the savepoint back and drops the order
     /// with what it moved.

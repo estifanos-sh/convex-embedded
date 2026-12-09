@@ -451,6 +451,27 @@ fn growth(changes: &[(usize, Moved, Moved, f64)]) -> bool {
     held
 }
 
+/// docs/spec/sync/peers.yaml, Fingers: the witness's step holds the root it dials, so another
+/// account's link closing leaves it in flight and only its own ends it.
+#[expect(clippy::print_stdout, reason = "a harness: its output is its report")]
+fn witnessed() -> bool {
+    let (one, two) = ([1; 32], [2; 32]);
+    let mut witness = remote::link::fingers::Witness::new(&[9; 32], &[one, two]);
+    let Some(root) = witness.event() else {
+        return false;
+    };
+    let other = if root == one { two } else { one };
+    witness.ended(&other);
+    let held = witness.event().is_none() && witness.stepped() == Some(root);
+    witness.ended(&root);
+    let held = held && witness.event() == Some(other);
+    println!(
+        "fingers witness: a step ends only when its own account's link opens or closes, another account's leaving it in flight {}",
+        if held { "held" } else { "RED" }
+    );
+    held
+}
+
 #[expect(clippy::print_stdout, reason = "a harness: its output is its report")]
 pub(crate) fn run() -> ExitCode {
     let body = body();
@@ -467,7 +488,7 @@ pub(crate) fn run() -> ExitCode {
             "moves nothing, RED"
         }
     );
-    let mut held = routed;
+    let mut held = routed && witnessed();
     let mut built = Vec::new();
     let mut changes = Vec::new();
     for n in [10_usize, 100, 1000] {

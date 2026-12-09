@@ -97,6 +97,25 @@ impl Bench {
         (key, secret): (&[u8; 32], &[u8; 32]),
         removed: Vec<Digest>,
     ) -> Result<(), StorageError> {
+        self.grown(
+            store,
+            (audience, root, me, members),
+            (key, secret),
+            (removed, Vec::new()),
+        )
+    }
+
+    /// [`Self::seated`], the room's newest audience log as the keys verified it now, `log`.
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn grown(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        (removed, log): (Vec<Digest>, Vec<(Digest, Era)>),
+    ) -> Result<(), StorageError> {
         let tables = self.outbox.sealer.tables(&audience.0);
         let seated = Seated {
             audience,
@@ -106,7 +125,7 @@ impl Bench {
             users: BTreeMap::new(),
             withheld: Vec::new(),
             removed,
-            log: Vec::new(),
+            log,
             before: Vec::new(),
             read: false,
             deleted: Vec::new(),

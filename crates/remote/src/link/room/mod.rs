@@ -77,6 +77,12 @@ struct Kept {
     proofs: BTreeSet<Author>,
 }
 
+impl Kept {
+    fn is_empty(&self) -> bool {
+        self.frames.is_empty() && self.deletes.is_empty() && self.proofs.is_empty()
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
 enum Deleted {
     /// It failed a check: never held.
@@ -165,20 +171,22 @@ pub struct Counts {
     pub rendered: u64,
 }
 
+/// docs/spec/sync/peers.yaml, Link, Room
+#[derive(Clone, Copy)]
+enum Greeted {
+    Awaited,
+    Held { log: (u32, u32), first: u32 },
+}
+
 struct Far {
     author: Author,
-    /// docs/spec/sync/peers.yaml, Room: the successions of the first root the far end's `hello`
-    /// showed it holds a log of; a frame anchored on a root before it is never streamed to it.
-    first: u32,
+    greeted: Greeted,
     takes: BTreeSet<Author>,
     /// The turn past the greatest the far end's `hello` showed it holds of each author.
     vector: BTreeMap<Author, u32>,
     /// docs/spec/sync/peers.yaml, Forked: the cut of each proof sent on this link.
     proved: BTreeMap<Author, u32>,
-    /// docs/spec/sync/peers.yaml, Room: the successions and newest audience log length the far
-    /// end's `hello` or tips showed it holds, none before its `hello`; and the frames held back
-    /// from it, anchored past that log, by successions, anchor, author and turn.
-    log: Option<(u32, u32)>,
+    /// docs/spec/sync/peers.yaml, Room
     ahead: BTreeSet<(u32, u32, Author, u32)>,
     inbound: Inbound,
 }
@@ -229,8 +237,6 @@ pub struct Stream {
     kept: Kept,
     taken: BTreeSet<(Author, u32)>,
     roots: BTreeMap<Key, u32>,
-    /// The account the witness's step in flight dialed.
-    stepping: Option<u32>,
     overlay: Overlay,
     witness: Witness,
     links: BTreeMap<u32, Far>,
@@ -247,6 +253,9 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Observed: the member devices whose frames show each delete held.
     carriers: BTreeMap<[u8; 32], BTreeSet<Author>>,
     out: Vec<Out>,
+    /// docs/spec/sync/peers.yaml, Forked: how many of `out`'s messages events of committed
+    /// transactions queued; a frame past them is one the transaction under way queued.
+    queued: usize,
     pub counts: Counts,
     moved: moves::Moved,
     /// docs/spec/sync/peers.yaml, Released: each `rejected` this end holds, its author's
@@ -322,7 +331,6 @@ impl Stream {
             kept: Kept::default(),
             taken: BTreeSet::new(),
             roots: BTreeMap::new(),
-            stepping: None,
             overlay: Overlay::new(ring, &[]),
             witness: Witness::new(secret, &[]),
             links: BTreeMap::new(),
@@ -333,6 +341,7 @@ impl Stream {
             withheld: BTreeSet::new(),
             carriers: BTreeMap::new(),
             out: Vec::new(),
+            queued: 0,
             counts: Counts::default(),
             moved: moves::Moved::default(),
             rejections: BTreeMap::new(),
@@ -376,7 +385,6 @@ impl Stream {
         }
         self.overlay.seat(&seats);
         self.witness = Witness::new(&self.secret, &roots);
-        self.stepping = None;
         let seated: BTreeSet<Author> = self.members.values().copied().collect();
         if !self.rejections.is_empty() {
             self.lend(|stream, order| {
@@ -400,7 +408,16 @@ impl Stream {
     }
 
     pub fn effects(&mut self) -> std::vec::Drain<'_, Out> {
+        self.queued = 0;
         self.out.drain(..)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked
+    fn unqueue(&mut self) {
+        let refused = self.out.split_off(self.queued.min(self.out.len()));
+        self.out.extend(refused.into_iter().filter(|out| {
+            !matches!(out, Out::Send { message, .. } if matches!(**message, Message::Frame { .. }))
+        }));
     }
 
     /// `read` on the room's order as it stands between events, what the reports and the rows ask
@@ -437,6 +454,12 @@ impl Stream {
         event: &Event<'_, '_>,
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
     ) -> Result<T, StorageError> {
+        if !event.lends(self.order) {
+            if !event.seated(self.order) {
+                self.unqueue();
+            }
+            self.queued = self.out.len();
+        }
         if !event.seated(self.order) {
             self.seated(event)?;
         }
@@ -468,6 +491,20 @@ impl Stream {
             let keep = stream.kept_in(order);
             order.facts.keep(&keep);
         });
+        self.fault()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Marker
+    ///
+    /// # Errors
+    /// The store's, or an earlier event's failure the turn has not reported.
+    pub fn kept(&mut self) -> Result<(), StorageError> {
+        if !self.kept.is_empty() {
+            self.lend(|stream, order| {
+                let keep = stream.kept_in(order);
+                order.facts.keep(&keep);
+            });
+        }
         self.fault()
     }
 

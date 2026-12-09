@@ -162,7 +162,11 @@ Placed:
 
 Link:
   rule: >-
-    Each end sends its version vector at `hello`, a turn an author (its draw, then its counter in
+    A link's `hello` is its first message each way and comes once: until the far end's `hello`
+    arrives an end takes nothing else from the link, and a second `hello`, or any other message
+    before the first, faults the link as bytes that do not decode do, letting the far end go at
+    once, so nothing is replayed or taken again on its word (Bounded). Each end sends its version
+    vector at `hello`, a turn an author (its draw, then its counter in
     the draw, Stamp), beside its keyring tips (Keyrings), and takes each author's frames over one
     link, its upstream for the author, which it chooses alone (Tree): `take` asks the far end for
     the author's frames past what this end holds, and the far end streams what it holds of them past
@@ -448,6 +452,9 @@ Admitted:
 
 Tree:
   rule: >-
+    A copy of a note an end holds already, of its link at its generation or an older one, carries
+    nothing and is dropped before its signature is checked, so a note is verified once an end
+    however many links bring it; a newer one is verified as it arrives (Signed).
     An end's upstream for an author in the link set is the next member on its path to the author in
     the minimum spanning tree of the session's open links under the weight `fnv(min(a, b), max(a,
     b))`, recomputed on each link's open or close note, so every end of one link set computes one
@@ -791,7 +798,9 @@ Signed:
     validly signed at one `(author, draw, counter)`, or at one turn of one room author, are a fork.
     A
     restored or copied store holds no device key and is a new device (sync/keys.yaml, Slot), and a
-    room frame is sent only once durable (storage/durability.md, Marker), so a fork is one device
+    room frame is sent only once durable (storage/durability.md, Marker): one queued by an event
+    the store then refused is never sent, and one whose event committed is sent whatever reseats
+    the room's order before it leaves, so a fork is one device
     running twice, a copied key. On a room
     stream an end holding both convicts the device as Forked does; on the principal's session no
     member convicts: the deployment decides which of the two ran, by the writer's status and seal
@@ -1672,13 +1681,16 @@ Forked:
     holds and its author's turns continue across its writers; an end that lets go of a room's
     records, as its logs unseat it or a clear empties its partition, keeps its own frame records,
     read from the store in that commit, never from a room order a failed event may have dropped:
-    its own last, and every own frame a queued push still carries, whose verdict it signs if the
-    push is refused (Released). Its own frame's record is written in the commit of the write it
+    every frame record of its own the store holds, its undecided frames whether or not a queued
+    push still carries them and the headers its chain still needs, its last among them, the
+    verdict of one a queued push carries signed if the push is refused (Released). Its own frame's record is written in the commit of the write it
     projects, beside the frames its push carries, so its next own frame takes the turn past every
     frame it signed. A room's order a failed event dropped, or a transaction that rolled back
     after an event lent it, is seated again from the room's records by the room's next event
-    before that event runs, a frame such an event queued is never sent, and the failure refuses
-    no write of the device's (storage/durability.md, Savepoint). A
+    before that event runs, the audience log as the logs grew it meanwhile extended in that event;
+    a frame the events of such a transaction queued is never sent, every frame an event of a
+    committed transaction queued is sent as if none had failed, and the failure refuses no write
+    of the device's (storage/durability.md, Savepoint). A
     fork is two room frames, or signed
     headers, of one room author validly signed at one turn, or a frame and its author's next whose
     stated chain is not the chain through the first: it
@@ -1857,7 +1869,10 @@ Fingers:
     places are digests, each costing an invite the deployment orders, so none is ground offline and
     a coalition of k accounts holds every finger leaving an arc with a probability that falls with
     the arc's fingers, as Chord's lookups route around failed nodes; this is argued, not proved,
-    and the witness below passes any coalition regardless. Fingers are dialed on Dialed's events. A
+    and the witness below passes any coalition regardless: it steps through the room's accounts one
+    at a time in an order keyed by a secret of the device's own, dialing the account a step names
+    where no link reaches it, and a step ends only as that account's link opens or closes, never
+    another's. Fingers are dialed on Dialed's events. A
     membership change of the account at place p, the account before it at q, moves only the fingers
     of its own devices, of the device before them, and of each end whose place plus 2^i falls in
     `(q, p]`, the targets whose successor it becomes or stops being (`join_local`), each found by a
@@ -1910,8 +1925,9 @@ Departed:
     `EMBEDDED_REJECTED` with `data.reason` `moved`, writing nothing, and kept as a `rejected`
     revision, never reverting that edit by a blind swap (fields/sealed.yaml, Audience): an arrival,
     naming the departure by digest and never waiting on
-    it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends then
-    hold the row as withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get`
+    it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends,
+    once the landing states the move, hold the row as withheld (fields/disclosure.yaml, Withheld):
+    their lists skip it, and a `get`
     loads online and is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row
     left, and a rejection of the move restores it (Released). The record's commit frames each room
     it moves a row out of first, the departure in that room's one frame beside the rest of the
@@ -1929,11 +1945,18 @@ Departed:
     epoch's writes render one value (`epoch_agree`), and the mover's later edits name its arrival,
     so they stand above the state it carried at every end (`moved_own_wins`); a move back opens a
     fresh epoch, and no rank crosses rooms. A unit names no epoch: a landing's marks decide a
-    frame's writes in every epoch of the row. A row's current epoch is its one standing undecided
-    arrival that no standing undecided departure of that epoch left; where none stands, the epoch
-    the row's latest landing states (Ranked), unless a standing undecided departure left it; a row
-    holding two standing undecided arrivals renders in neither, and a row whose landed epoch, or
-    whose first presence where it never arrived, a standing undecided departure left is withheld.
+    frame's writes in every epoch of the row. A move is the author's word until the deployment's
+    landing states it: an end honours its own undecided moves alone, and another author's move,
+    arrival or departure, moves nothing at that end until the landing whose marks take its frame
+    in states the epoch, so a member claiming a move the deployment never made hides no
+    co-member's edit of the row, and the landing that takes the claim in and states no move lets
+    it go at every end, its claimer's too (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`,
+    `claim_covers_nothing`). A row's current epoch is the end's one standing own undecided arrival
+    that no standing own undecided departure of that epoch left; where none stands, the epoch the
+    row's latest landing states (Ranked), unless a standing own undecided departure left it; a row
+    holding two standing own undecided arrivals renders in neither, and a row whose landed epoch,
+    or whose first presence where it never arrived, a standing own undecided departure left is
+    withheld.
     The decided moves leave no record of their own: a move the marks decided was committed at the
     deployment, whose answer states where the row stands, and one a verdict, a `Remove` or a cut
     decided never stood and moves nothing, so the row's presence is one function of its landing
@@ -1944,7 +1967,7 @@ Departed:
     own in the arrival's room naming it, which an end honours only from the arrival's author; and
     an end holding two live arrivals of one row renders it in neither until a withdrawal or the
     answer, as a rejection takes an advisory write back. An
-    arrival renders only from a verified device of a member of B; a move by someone outside B is a
+    arrival renders at another end only from the landing that states it; a move by someone outside B is a
     send the deployment delivers, and its device's run refuses one of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing, for it holds no generation of B to seal again
     under. A member of A alone keeps its concurrent edit of the departed row in its outbox, where a

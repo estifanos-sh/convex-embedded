@@ -4,7 +4,7 @@ use storage::room::Order;
 
 use super::types::{Deletion, Message};
 use super::wired::Told;
-use super::{Author, BTreeMap, BTreeSet, Far, Inbound, Key, Out, Records, Stream, Tip};
+use super::{Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Out, Records, Stream, Tip};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Fingers: the finger links this end holds no link to, dialed.
@@ -36,20 +36,17 @@ impl Stream {
             .copied()
             .filter(|account| *account != self.me.account)
         else {
-            self.witness.ended();
+            self.witness.ended(&root);
             return;
         };
         if self.links.values().any(|far| far.author.account == account) {
-            self.witness.ended();
+            self.witness.ended(&root);
             return;
         }
         let key = self.devices(account).next().copied();
         match key {
-            Some(key) => {
-                self.stepping = Some(account);
-                self.out.push(Out::Dial { key });
-            }
-            None => self.witness.ended(),
+            Some(key) => self.out.push(Out::Dial { key }),
+            None => self.witness.ended(&root),
         }
     }
 
@@ -72,11 +69,10 @@ impl Stream {
             link,
             Far {
                 author,
-                first: 0,
+                greeted: Greeted::Awaited,
                 takes: BTreeSet::new(),
                 vector: BTreeMap::new(),
                 proved: BTreeMap::new(),
-                log: None,
                 ahead: BTreeSet::new(),
                 inbound: Inbound::default(),
             },
@@ -85,17 +81,6 @@ impl Stream {
         if self.withheld.contains(&author.account) {
             self.counts.withheld += 1;
             return;
-        }
-        let deletions: Vec<Deletion> = self
-            .deletes
-            .values()
-            .map(|(_, deletion)| deletion.clone())
-            .collect();
-        for deletion in deletions {
-            self.out.push(Out::Send {
-                link,
-                message: Box::new(Message::Delete { deletion }),
-            });
         }
         self.out.push(Out::Send {
             link,
@@ -113,6 +98,17 @@ impl Stream {
                 first: order.room.first(),
             }),
         });
+        let deletions: Vec<Deletion> = self
+            .deletes
+            .values()
+            .map(|(_, deletion)| deletion.clone())
+            .collect();
+        for deletion in deletions {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Delete { deletion }),
+            });
+        }
         let me = self.me;
         let shown: Vec<(Author, u32)> = order
             .room
@@ -218,10 +214,10 @@ impl Stream {
             .collect();
         if let Some(length) = tips.iter().map(|tip| tip.length).max()
             && let Some(far) = self.links.get_mut(&link)
-            && let Some((successions, _)) = far.log
+            && let Greeted::Held { log, .. } = &mut far.greeted
         {
             let length = u32::try_from(length).unwrap_or(u32::MAX);
-            far.log = far.log.max(Some((successions, length)));
+            *log = (*log).max((log.0, length));
             self.release(order, link);
         }
         if !tips.is_empty() {
@@ -235,7 +231,11 @@ impl Stream {
         let Some(far) = self.links.get_mut(&link) else {
             return;
         };
-        let Some((successions, length)) = far.log else {
+        let Greeted::Held {
+            log: (successions, length),
+            ..
+        } = far.greeted
+        else {
             return;
         };
         let past =
@@ -282,9 +282,10 @@ impl Stream {
     }
 
     pub(super) fn ended(&mut self, account: u32) {
-        if self.stepping == Some(account) {
-            self.stepping = None;
-            self.witness.ended();
+        if let Some(root) = self.witness.stepped()
+            && self.roots.get(&root) == Some(&account)
+        {
+            self.witness.ended(&root);
         }
     }
 }

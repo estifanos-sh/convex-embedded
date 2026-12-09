@@ -4,7 +4,7 @@ use storage::room::Order;
 
 use super::persist::Read;
 use super::types::{Message, Motion, Named, Principal};
-use super::{BTreeSet, Frame, Head, Header, Out, Sign, Stream, Taken, Write, packed};
+use super::{BTreeSet, Frame, Greeted, Head, Header, Out, Sign, Stream, Taken, Write, packed};
 
 impl Stream {
     /// This end's own write, built in the commit of its write, carrying every delete it holds
@@ -137,11 +137,13 @@ impl Stream {
             return;
         }
         let header = &frame.header;
-        if header.era.successions < far.first {
-            return;
-        }
         let anchor = (header.era.successions, header.anchor);
-        if far.log.is_none_or(|log| anchor > log) {
+        let log = match far.greeted {
+            Greeted::Held { first, .. } if header.era.successions < first => return,
+            Greeted::Held { log, .. } => Some(log),
+            Greeted::Awaited => None,
+        };
+        if log.is_none_or(|log| anchor > log) {
             far.ahead
                 .insert((anchor.0, anchor.1, header.author, header.turn));
             self.counts.ahead += 1;

@@ -41,21 +41,19 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Room: the audience log grew past what the room order holds: each
     /// entry's chain digest and era, the frames anchored there placing as it lands.
     pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) {
-        let held = stream.room(super::Order::length).unwrap_or(u32::MAX);
-        let grown = log.iter().skip(
-            usize::try_from(held)
-                .unwrap_or(usize::MAX)
-                .saturating_add(1),
-        );
-        let grown: Vec<&(Digest, Era)> = grown.collect();
-        if grown.is_empty() {
-            return;
+        let past =
+            |length: u32| usize::try_from(length).map_or(log.len(), |held| held.saturating_add(1));
+        let grown = match stream.room(super::Order::length) {
+            Some(length) => past(length) < log.len(),
+            None => true,
+        };
+        if grown {
+            stream.order(|room, landings| {
+                for (digest, era) in log.iter().skip(past(room.length())) {
+                    room.extend(*era, *digest, landings);
+                }
+            });
         }
-        stream.order(|room, landings| {
-            for (digest, era) in grown {
-                room.extend(*era, *digest, landings);
-            }
-        });
     }
 
     /// Whether a room's members name `key`.

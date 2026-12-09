@@ -1,9 +1,9 @@
 //! What a link says: the messages received, the holds they set, and the custody of a record until it is decided.
 
 use super::{
-    Arrival, BTreeMap, Effect, EmbeddedStore, Entry, Event, Fault, Frame, Given, Hello, Image,
-    Link, Links, Message, Proof, Push, Record, Replica, Signature, StorageError, Turn, Up, Verdict,
-    Waits, told,
+    Arrival, BTreeMap, Effect, EmbeddedStore, Entry, Event, Fault, Frame, Given, Greeted, Hello,
+    Image, Link, Links, Message, Proof, Push, Record, Replica, Signature, StorageError, Turn, Up,
+    Verdict, Waits, told,
 };
 
 impl Links {
@@ -25,6 +25,17 @@ impl Links {
                 self.counts.strangers += 1;
                 continue;
             };
+            let Some(open) = self.ends.get_mut(&link) else {
+                break;
+            };
+            match (open.greeted, matches!(message, Message::Hello { .. })) {
+                (Greeted::Awaited, true) => open.greeted = Greeted::Held,
+                (Greeted::Held, false) => {}
+                (Greeted::Awaited, false) | (Greeted::Held, true) => {
+                    fault = Some(Fault::Garbled);
+                    break;
+                }
+            }
             match message {
                 Message::Frame { frame, .. } if self.exiled(frame.author) => {
                     self.counts.exiled += 1;
@@ -35,6 +46,9 @@ impl Links {
                     self.counts.forged += 1;
                     fault = Some(Fault::Forged);
                     break;
+                }
+                Message::Note(ref note) if self.held_note(note) => {
+                    self.counts.notes_held += 1;
                 }
                 Message::Note(ref note)
                     if !seal::said_by(&note.from, &note.statement(), &note.signature) =>
@@ -216,10 +230,9 @@ impl Links {
         if !self.holds(store, link, vector)? {
             return Ok(());
         }
-        let Some(open) = self.ends.get_mut(&link) else {
+        let Some(open) = self.ends.get(&link) else {
             return Ok(());
         };
-        open.hello = true;
         self.effects.push(Effect::Link {
             link,
             event: Event::Hello(Hello::Held),
@@ -607,7 +620,7 @@ impl Links {
         if self.lane {
             return Ok(());
         }
-        let taking = |open: &Link| open.hello && open.carrier;
+        let taking = |open: &Link| open.greeted == Greeted::Held && open.carrier;
         let Some(carrier) = self
             .handed
             .values()

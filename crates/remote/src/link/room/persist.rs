@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use storage::room::{CellKey, Event, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey};
 
-use super::Out;
 use super::types::{Deletion, Message, Place};
 use super::wired::{LANDED, Snapshot, Wired, digest, undecoded};
 use super::{
@@ -321,13 +320,6 @@ impl Stream {
         self.claiming = 0;
         let (handle, name) = (self.order, Arc::clone(&self.name));
         let seated = event.seated(handle);
-        if !seated {
-            // docs/spec/sync/peers.yaml, Forked: a frame is sent only once its commit holds; one
-            // queued by an event the store then refused would fork the turn the next frame takes.
-            self.out.retain(|out| {
-                !matches!(out, Out::Send { message, .. } if matches!(**message, Message::Frame { .. }))
-            });
-        }
         let work = |order: &mut Order<'_, '_>| {
             if let Err(error) = self.restoring(order, &stored) {
                 order.facts.fail(error);

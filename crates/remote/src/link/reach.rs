@@ -1,8 +1,8 @@
 //! Which links this end holds and who each reaches: opening and ending a link, the tree of links, and the choice of an author's upstream.
 
 use super::{
-    BTreeMap, BTreeSet, Effect, EmbeddedStore, Entry, Event, Frame, Inbound, Key, Link, Links,
-    Message, Note, Queue, Signature, StorageError, Turn, Up, Waits,
+    BTreeMap, BTreeSet, Effect, EmbeddedStore, Entry, Event, Frame, Greeted, Inbound, Key, Link,
+    Links, Message, Note, Queue, Signature, StorageError, Turn, Up, Waits,
 };
 
 impl Links {
@@ -18,7 +18,7 @@ impl Links {
             link,
             Link {
                 peer,
-                hello: false,
+                greeted: Greeted::Awaited,
                 takes: BTreeSet::new(),
                 owed: Vec::new(),
                 waiting: Waits::default(),
@@ -259,6 +259,13 @@ impl Links {
             self.send(link, bytes.clone());
         }
         Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Tree
+    pub(super) fn held_note(&self, note: &Note) -> bool {
+        self.notes
+            .get(&(note.from, note.to))
+            .is_some_and(|held| held.generation >= note.generation)
     }
 
     /// Takes `note` where it is newer than the one held of its link and names no removed device;

@@ -539,13 +539,7 @@ impl Stream {
         room.header(author, turn).map(|(header, _)| header.rank(op))
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: where the row `(table, row)` stands in this room, and
-    /// the epoch this end's writes of it state, one function of the epoch its latest landing
-    /// states and its undecided moves (`lean/Embedded/RoomStore.lean`, `here`). An undecided
-    /// arrival its own author withdrew in none, and none an undecided departure of its epoch left,
-    /// stands: one is the row's epoch, two hold it out; where none stands, the landed epoch is,
-    /// unless an undecided departure of it stands, which withholds the row. The landed epoch is
-    /// read from the store in the event that asks.
+    /// docs/spec/sync/peers.yaml, Departed
     pub(super) fn stands(
         &self,
         order: &Order<'_, '_>,
@@ -558,7 +552,9 @@ impl Stream {
         };
         let room = &*order.room;
         let undecided = |author: Author, turn: u32, unit: &storage::room::UnitKey| {
-            room.live(author, turn) && !room.decided(unit, author, turn, &mut Read(&order.facts))
+            author == self.me
+                && room.live(author, turn)
+                && !room.decided(unit, author, turn, &mut Read(&order.facts))
         };
         let departed = |epoch: Option<Epoch>| {
             moves.leaving(epoch).any(|(author, turn, _, unit)| {

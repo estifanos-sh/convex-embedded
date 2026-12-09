@@ -67,6 +67,13 @@ impl Stream {
                 .unwrap_or(fault);
         }
         if fault {
+            self.part(link);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Signed, Bounded
+    pub(super) fn part(&mut self, link: u32) {
+        if self.links.contains_key(&link) {
             self.out.push(Out::Fault { link });
             self.unlinked(link);
         }

@@ -508,7 +508,14 @@ impl Routes {
 pub struct Witness {
     order: Vec<Key>,
     cursor: usize,
-    stepping: bool,
+    step: Step,
+}
+
+/// docs/spec/sync/peers.yaml, Fingers
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Idle,
+    Dial { root: Key },
 }
 
 impl Witness {
@@ -526,24 +533,33 @@ impl Witness {
         Self {
             order: keyed.into_iter().map(|(_, root)| root).collect(),
             cursor: 0,
-            stepping: false,
+            step: Step::Idle,
         }
     }
 
-    /// One of the end's own session events: the account the next step witnesses, none while a
-    /// step is in flight. A linked account's step ends at once ([`Self::ended`]).
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn event(&mut self) -> Option<Key> {
-        if self.stepping || self.order.is_empty() {
+        if self.step != Step::Idle || self.order.is_empty() {
             return None;
         }
-        let account = *self.order.get(self.cursor % self.order.len())?;
+        let root = *self.order.get(self.cursor % self.order.len())?;
         self.cursor = (self.cursor + 1) % self.order.len();
-        self.stepping = true;
-        Some(account)
+        self.step = Step::Dial { root };
+        Some(root)
     }
 
-    /// The step ended: its `hello` drained whole, or its link closed.
-    pub const fn ended(&mut self) {
-        self.stepping = false;
+    #[must_use]
+    pub const fn stepped(&self) -> Option<Key> {
+        match self.step {
+            Step::Idle => None,
+            Step::Dial { root } => Some(root),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Fingers
+    pub fn ended(&mut self, root: &Key) {
+        if self.step == (Step::Dial { root: *root }) {
+            self.step = Step::Idle;
+        }
     }
 }

@@ -108,6 +108,8 @@ pub struct Counts {
     /// Records a far end's `Undecided` named that this end looked up.
     pub answer_reads: u64,
     pub notes: u64,
+    /// docs/spec/sync/peers.yaml, Tree
+    pub notes_held: u64,
     /// Notes taken as newer than the one held of their link.
     pub heard: u64,
     pub refused: u64,
@@ -285,10 +287,16 @@ impl Queue {
 /// A record's rank and its `(author, counter)`.
 type Ranked = ((u64, u32, Turn), (u32, Turn));
 
+/// docs/spec/sync/peers.yaml, Link
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Greeted {
+    Awaited,
+    Held,
+}
+
 struct Link {
     peer: Key,
-    /// The far end's `hello` arrived.
-    hello: bool,
+    greeted: Greeted,
     /// The authors the far end takes from this end (docs/spec/sync/peers.yaml, Link).
     takes: BTreeSet<u32>,
     /// The authors the far end left, each `left` owed it after the frames queued before it.

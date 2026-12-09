@@ -147,6 +147,12 @@
 //!   review-wrooms34 B1).
 //! - `forgot`: `cleared` while a failed event left the order dropped: the clear keeps the own last
 //!   header from the store's record (Forked; review-wrooms34 B2).
+//! - `regrown`: a failed event, then a commit rolled back after its event lent the order, each
+//!   followed by the logs growing the room's audience log while the order stands dropped: a frame
+//!   anchored at the new entry places (docs/spec/sync/peers.yaml, Room, Forked; review-wrooms5 B1).
+//! - `spared`: an end takes a frame it relays and writes one of its own, then one of its events
+//!   fails and another event follows before its queue drains: the far end it relays to shows both
+//!   frames, as only the failed event's frames go unsent (Forked; review-wrooms5 #2).
 
 #![expect(
     clippy::arc_with_non_send_sync,
@@ -2973,7 +2979,7 @@ fn stands_at(k: u8) -> Result<u64, String> {
         carried(&mut writer, &mut taker);
     }
     remote::link::room::STOOD.store(0, std::sync::atomic::Ordering::Relaxed);
-    let presence = taker.presence("notes", "m");
+    let presence = writer.presence("notes", "m");
     let visited = remote::link::room::STOOD.load(std::sync::atomic::Ordering::Relaxed);
     if presence != remote::link::room::Presence::HeldOut {
         return Err(format!(
@@ -3386,10 +3392,11 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
             live += usage.live - grown;
         }
     }
-    let undecided = (0..4).all(|at| world_shows(&mut taker, &format!("u{at}")));
-    if !undecided {
+    let undecided = (0..4).all(|at| world_shows(&mut writer, &format!("u{at}")));
+    let unverified = (0..4).any(|at| world_shows(&mut taker, &format!("u{at}")));
+    if !undecided || unverified {
         return Err(format!(
-            "{n} moved rows: an undecided arrival shows no more"
+            "{n} moved rows: its mover shows its undecided arrivals {undecided}, the co-member before their landing {unverified}"
         ));
     }
     let (moves, names) = (taker.moves(), taker.names());
@@ -3952,6 +3959,158 @@ fn forgot(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// See the module's `regrown`.
+fn regrown(dir: &Path) -> Result<String, String> {
+    let mut said = Vec::new();
+    let mut held = true;
+    for rolled in [false, true] {
+        let (shown, waits) = regrown_at(dir, rolled)?;
+        held &= shown && waits == 0;
+        said.push(format!(
+            "after a {}: the frame anchored at the grown entry shows {shown}, {waits} frame(s) wait",
+            if rolled { "rolled-back commit" } else { "failed event" }
+        ));
+    }
+    let said = said.join("; ");
+    if held { Ok(said) } else { Err(said) }
+}
+
+/// [`regrown`] after a failed event, or a commit rolled back where `rolled`: whether the frame
+/// shows, and how many frames wait for their anchor.
+fn regrown_at(dir: &Path, rolled: bool) -> Result<(bool, usize), String> {
+    let failed = |error: StorageError| error.to_string();
+    let era = Era::default();
+    let home = dir.join(format!("rooms-regrown-{rolled}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(failed)?;
+    let log = vec![([0; 32], era), ([1; 32], era)];
+    let mut device = kernel::Rooms::logged(
+        &store,
+        &schema(),
+        seat(),
+        (&key(1), &[1; 32]),
+        (vec![log.clone()], false),
+    )
+    .map_err(failed)?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    peer.order(|room, landings| room.extend(era, [1; 32], landings));
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    if rolled {
+        let (push, written) = record(1, "title", "rolled");
+        device.rolled(&store, (&push, &written), [1; 16]);
+    } else {
+        device.fail();
+    }
+    let mut grown = log;
+    grown.push(([2; 32], era));
+    device
+        .grown(&store, seat(), (&key(1), &[1; 32]), (Vec::new(), grown))
+        .map_err(failed)?;
+    drop(device.turn(&store, kernel::Reach::Open(None)));
+    peer.order(|room, landings| room.extend(era, [2; 32], landings));
+    peer.frame(&[named("n1", "title")], Principal::default(), &mut sign(2));
+    let frame = peer
+        .room(|room| room.frame(author(2), 0))
+        .flatten()
+        .ok_or("account 2 wrote no frame")?;
+    let writes = peer.spell(&frame);
+    let bytes = peer.encode(&Message::Frame {
+        header: frame.header,
+        signature: frame.signature,
+        writes: Some(writes),
+    });
+    device.received(7, 4, &bytes);
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    Ok((device.shows("notes", "n1", "title"), device.waits()))
+}
+
+/// See the module's `spared`: the device's own frame, sent in the commit of its write and decided
+/// by a landing before one of its events fails and the turn answers the failure, reaches account
+/// 2's end; whether it does.
+fn spared_decided(dir: &Path) -> Result<bool, String> {
+    let failed = |error: StorageError| error.to_string();
+    let (store, mut device, mut peer) = device(dir, "spared")?;
+    device.write("notes", "n1", teamed()).map_err(failed)?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let (push, written) = record(1, "title", "a");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    device.settled(Principal::replica(&[1; 16], 1), &push.mutation_id, false);
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(1), 0);
+    let mut encoded = value::Writer::new();
+    marks.encode(&mut encoded);
+    let mut units = value::Writer::new();
+    units.count(1);
+    units.str("notes");
+    units.str("n1");
+    units.count(1);
+    units.str("");
+    units.bytes(&encoded.finish());
+    units.bytes(&[0]);
+    units.count(0);
+    units.bool(false);
+    device.land(&units.finish()).map_err(failed)?;
+    device.fail();
+    drop(device.turn(&store, kernel::Reach::Open(None)));
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    Ok(peer
+        .room(|room| room.header(author(1), 0).is_some())
+        .unwrap_or_default())
+}
+
+/// See the module's `spared`: end 0 links ends 1 and 2, which share no link.
+fn spared(dir: &Path) -> Result<String, String> {
+    let decided = spared_decided(dir)?;
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(0, 2);
+    world.pump();
+    world.writes(1, 2, "n1");
+    let mut sends = Vec::new();
+    if let Some(end) = world.ends.get_mut(1) {
+        let messages: Vec<(u32, Box<Message>)> = end
+            .effects()
+            .filter_map(|out| match out {
+                Out::Send { link, message } => Some((link, message)),
+                _ => None,
+            })
+            .collect();
+        for (link, message) in messages {
+            sends.push((link, end.encode(&message)));
+        }
+    }
+    for (link, bytes) in sends {
+        if let Some((far, at)) = world.far.get(&(1, link)).copied()
+            && let Some(end) = world.ends.get_mut(far)
+        {
+            end.bytes(at, &bytes);
+        }
+    }
+    world.writes(0, 1, "n0");
+    if let Some(end) = world.ends.get_mut(0) {
+        end.fail();
+        drop(end.fault());
+        end.order(|_, _| ());
+    }
+    world.pump();
+    let (own, relayed) = (world.shows(2, "n0", "title"), world.shows(2, "n1", "title"));
+    let said = format!(
+        "after end 0's failed event and the event after it, end 2 shows end 0's own frame {own}, the frame end 0 relayed {relayed}; the device's own frame a landing decided before its failed event reaches account 2's end {decided}"
+    );
+    if own && relayed && decided {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
 fn cleared(dir: &Path) -> Result<String, String> {
     let (store, mut device, mut peer) = device(dir, "cleared")?;
     let failed = |error: StorageError| error.to_string();
@@ -4009,7 +4168,135 @@ fn cleared(dir: &Path) -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 40] = [
+/// docs/spec/sync/peers.yaml, Departed: account 3 frames n0's departure from the room, a move the
+/// deployment never made. Account 2 keeps showing account 1's edits of n0 before and after, and the
+/// landing that takes the claim in and states no move lets it go at every end, its claimer's too
+/// (`lean/Embedded/RoomStore.lean`, `claim_hides_nothing`, `claim_covers_nothing`).
+fn claim() -> Result<String, String> {
+    use remote::link::room::Presence;
+    let mut world = World::new(3);
+    world.link(0, 1);
+    world.link(0, 2);
+    world.link(1, 2);
+    world.pump();
+    world.writes(0, 1, "n0");
+    world.pump();
+    let before = world.shows(1, "n0", "title");
+    let liar = world.ends.get_mut(2).ok_or("no end 3")?;
+    let departure = liar
+        .departure("notes", "n0")
+        .ok_or("account 3 holds no n0 to claim a move of")?;
+    let claimed = liar
+        .frame(&[departure], Principal::default(), &mut sign(3))
+        .ok_or("account 3 framed no claim")?;
+    world.pump();
+    let held = world.ends.get_mut(1).map(|end| end.presence("notes", "n0"));
+    let claimed_shown = world.shows(1, "n0", "title");
+    world.writes(0, 1, "n0");
+    world.pump();
+    let edited = world.shows(1, "n0", "title");
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(3), claimed.header.turn);
+    for end in &mut world.ends {
+        end.land(&[(
+            "notes",
+            "n0",
+            &[(
+                String::new(),
+                marks.clone(),
+                [("title".to_owned(), None)].to_vec(),
+                None,
+            )],
+        )]);
+    }
+    let landed: Vec<Option<Presence>> = world
+        .ends
+        .iter_mut()
+        .map(|end| Some(end.presence("notes", "n0")))
+        .collect();
+    let after = world.shows(1, "n0", "title");
+    let said = format!(
+        "account 2 shows account 1's n0 before the claim {before}, under it {claimed_shown} (stands {held:?}), its next edit {edited}; landed with no move, n0 stands {landed:?}, shown {after}"
+    );
+    let here = Some(Presence::Here(None));
+    if before
+        && claimed_shown
+        && held == here
+        && edited
+        && landed.iter().all(|stood| *stood == here)
+        && after
+    {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Link, Signed: a room link's `hello` is one state. A second `hello`
+/// faults the link, and so does a forged `Chain` header; either way the far end is let go at once,
+/// so account 2 takes nothing more over that link: account 1's next write is never shown there.
+fn regreeted() -> Result<String, String> {
+    let faulted = |world: &mut World| -> bool {
+        world.pump();
+        world.faults.iter().any(|(at, _)| *at == 1)
+    };
+    let mut again = World::new(2);
+    again.link(0, 1);
+    again.pump();
+    let hello = again
+        .ends
+        .get_mut(0)
+        .map(|end| {
+            end.encode(&Message::Hello {
+                vector: Vec::new(),
+                log: (0, 0),
+                first: 0,
+            })
+        })
+        .ok_or("no end 1")?;
+    again.inject(0, 1, &hello);
+    let twice = faulted(&mut again);
+    again.writes(0, 1, "n9");
+    again.pump();
+    let after_twice = again.shows(1, "n9", "title");
+    let mut forged = World::new(2);
+    forged.link(0, 1);
+    forged.pump();
+    forged.writes(0, 1, "n0");
+    forged.pump();
+    let header = forged
+        .ends
+        .first()
+        .and_then(|end| {
+            end.room(|room| room.header(author(1), 0).map(|(header, _)| header.clone()))
+        })
+        .flatten()
+        .ok_or("account 1 holds no turn 0")?;
+    let chain = forged
+        .ends
+        .get_mut(0)
+        .map(|end| {
+            end.encode(&Message::Chain {
+                headers: vec![(header, [0; 64])],
+            })
+        })
+        .ok_or("no end 1")?;
+    forged.inject(0, 1, &chain);
+    let chained = faulted(&mut forged);
+    forged.writes(0, 1, "n1");
+    forged.pump();
+    let after_chain = forged.shows(1, "n1", "title");
+    let said = format!(
+        "a second hello faulted the link {twice}, the next write shown over it {after_twice}; a forged chain header faulted it {chained}, the next write shown {after_chain}"
+    );
+    if twice && !after_twice && chained && !after_chain {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+const ROWS: [&str; 44] = [
     "exchange",
     "forged",
     "principal",
@@ -4050,6 +4337,10 @@ const ROWS: [&str; 40] = [
     "reseated",
     "dropped",
     "forgot",
+    "regrown",
+    "spared",
+    "claim",
+    "regreeted",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -4094,6 +4385,10 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "reseated" => vec![("reseated", reseated(dir))],
         "dropped" => vec![("dropped", dropped(dir))],
         "forgot" => vec![("forgot", forgot(dir))],
+        "regrown" => vec![("regrown", regrown(dir))],
+        "spared" => vec![("spared", spared(dir))],
+        "claim" => vec![("claim", claim())],
+        "regreeted" => vec![("regreeted", regreeted())],
         _ => Vec::new(),
     }
 }

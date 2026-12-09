@@ -16,8 +16,9 @@
 //! - **own**: this end's own later write stands over the co-member's, and stays when the
 //!   co-member's frame is decided;
 //! - **deleted**: a co-member's delete hides the row, its rejection brings it back;
-//! - **withheld**: a co-member's move out of the room withholds the row: no read finds it and a
-//!   run naming it is refused `EMBEDDED_UNHELD` offline;
+//! - **withheld**: a co-member's move out of the room is its word until the landing: the row reads
+//!   as before; once the deployment's page withholds the row and the room's landing takes the move
+//!   in, no read finds it and a run naming it is refused `EMBEDDED_UNHELD` offline;
 //! - **audience**: the audience row itself, its own room's row (Projected): a co-member's offline
 //!   edit of its field shows at the reading end, and the reading end's own offline edit of it
 //!   frames into the room, which the co-member reads;
@@ -212,6 +213,55 @@ fn land(store: &EmbeddedStore, rows: &[(&str, &str)], clock: i64) -> Ran<()> {
     for (id, _) in rows {
         store.rooms().landed(NOTES, id, false).map_err(held)?;
     }
+    Ok(())
+}
+
+/// docs/spec/sync/pages.yaml, Unreturned: the page `s{clock}` answered again holding `rows`, the
+/// row `gone` withheld, as the deployment answers a row a move took out of the room.
+fn withhold(store: &EmbeddedStore, rows: &[(&str, &str)], gone: &str, clock: i64) -> Ran<()> {
+    let projections = rows
+        .iter()
+        .map(|(id, title)| {
+            let mut fields = match image(title) {
+                Value::Object(fields) => fields,
+                _ => Object::new(),
+            };
+            fields.insert("_creationTime", Value::Float64(1.0));
+            AuthoritativeRow {
+                table: NOTES.to_owned(),
+                local_document_id: None,
+                server_document_id: (*id).to_owned(),
+                plain_hash: format!("{clock:064x}"),
+                row: Some(value::Shared::from(&Value::Object(fields))),
+                logical_clock: Some(clock),
+                received_time: clock,
+            }
+        })
+        .collect();
+    let member = |id: &str| RemoteMember {
+        table: NOTES.to_owned(),
+        server_document_id: id.to_owned(),
+    };
+    store
+        .remote()
+        .page()
+        .write(RemotePageWrite {
+            withheld: vec![member(gone)],
+            subscription: format!("s{clock}"),
+            members: Membership::Whole(rows.iter().map(|(id, _)| member(id)).collect()),
+            projections,
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: clock,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+        })
+        .map_err(held)?;
+    store.rooms().landed(NOTES, gone, false).map_err(held)?;
     Ok(())
 }
 
@@ -1165,6 +1215,28 @@ fn hidden(
         left.insert(z.to_owned());
     }
     room.write(1, vec![edit(z, "z2")]);
+    room.show(&none, &switched)?;
+    expect(
+        failed,
+        "withheld held until landed",
+        title(store, z)?.as_deref(),
+        Some("z1"),
+    );
+    let mover = room.author(1);
+    let departed = room
+        .ends
+        .get(1)
+        .and_then(|end| end.room(storage::room::Room::vector))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(author, _)| *author == mover)
+        .map_or(0, |(_, past)| past.saturating_sub(1));
+    withhold(store, &[(y, "y0")], z, 1)?;
+    let mut marks = Marks::default();
+    marks.take(mover, departed);
+    if let Some(end) = room.ends.first_mut() {
+        end.land(&[(NOTES, z, &[(String::new(), marks, Vec::new(), None)])]);
+    }
     room.show(&none, &switched)?;
     expect(failed, "withheld", title(store, z)?.as_deref(), None);
     let unstored = store.remote().doc().unstored(NOTES, z).map_err(held)?;

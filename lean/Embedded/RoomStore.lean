@@ -200,37 +200,123 @@ theorem stands_order_free (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂)
     stands answer (l₁.foldl apply s) c w ↔ stands answer (l₂.foldl apply s) c w :=
   stands_same answer (fold_perm s p) c w
 
-/-! ## Moves: presence from the landing and the undecided frames -/
+/-! ## Moves: presence from the landing and the end's own undecided frames -/
+
+variable (me : Nat)
 
 /-- The row's own cell in an epoch: the plain unit `u`, field 0. -/
 def rowCell (u e : Nat) : Cell := ⟨u, 0, e⟩
 
-/-- An undecided arrival opening epoch `e` that no undecided departure of `e` left. -/
-def standingArrival (s : Store) (u e : Nat) : Prop :=
-  (∃ f w, placed answer s (rowCell u e) f w ∧ w.act = .arrive e) ∧
-    ¬ ∃ f w, placed answer s (rowCell u e) f w ∧ w.act = .depart e
+/-- A write of this end's own author placed at a cell. Another author's move is its word alone,
+which the deployment has not verified; only the landing that states it moves the row. -/
+def ownPlaced (s : Store) (c : Cell) (f : Frame) (w : W) : Prop :=
+  placed answer s c f w ∧ f.author = me
 
-/-- **Presence.** The row is here in epoch `e`: the one standing undecided arrival, or, where none
-stands, the epoch its latest landing states, unless an undecided departure of it stands. The
-decided moves leave nothing but the landing: a frame the marks decided moved the row at the
-deployment, whose answer states where it stands. -/
+/-- An own undecided arrival opening epoch `e` that no own undecided departure of `e` left. -/
+def standingArrival (s : Store) (u e : Nat) : Prop :=
+  (∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .arrive e) ∧
+    ¬ ∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .depart e
+
+/-- **Presence.** The row is here in epoch `e`: this end's one standing own undecided arrival, or,
+where none stands, the epoch its latest landing states, unless an own undecided departure of it
+stands. A move is verified only by the landing: the deployment committed it, and its answer
+states where the row stands. Another author's undecided move moves nothing here. -/
 def here (s : Store) (u e : Nat) : Prop :=
-  (standingArrival answer s u e ∧ ∀ e', standingArrival answer s u e' → e' = e) ∨
-    ((∀ e', ¬ standingArrival answer s u e') ∧ (snap answer s (rowCell u e)).epoch = some e ∧
-      ¬ ∃ f w, placed answer s (rowCell u e) f w ∧ w.act = .depart e)
+  (standingArrival answer me s u e ∧ ∀ e', standingArrival answer me s u e' → e' = e) ∨
+    ((∀ e', ¬ standingArrival answer me s u e') ∧ (snap answer s (rowCell u e)).epoch = some e ∧
+      ¬ ∃ f w, ownPlaced answer me s (rowCell u e) f w ∧ w.act = .depart e)
+
+theorem ownPlaced_same {s t : Store} (h : Same s t) (c : Cell) (f : Frame) (w : W) :
+    ownPlaced answer me s c f w ↔ ownPlaced answer me t c f w := by
+  simp only [ownPlaced, placed_same answer h]
 
 theorem standingArrival_same {s t : Store} (h : Same s t) (u e : Nat) :
-    standingArrival answer s u e ↔ standingArrival answer t u e := by
-  simp only [standingArrival, placed_same answer h]
+    standingArrival answer me s u e ↔ standingArrival answer me t u e := by
+  simp only [standingArrival, ownPlaced_same answer me h]
 
 theorem presence_same {s t : Store} (h : Same s t) (u e : Nat) :
-    here answer s u e ↔ here answer t u e := by
+    here answer me s u e ↔ here answer me t u e := by
   have hl := h.2.2.2.2
-  simp only [here, snap, rowCell, hl, standingArrival_same answer h, placed_same answer h]
+  simp only [here, snap, rowCell, hl, standingArrival_same answer me h, ownPlaced_same answer me h]
 
 theorem presence_order_free (s : Store) {l₁ l₂ : List Ev} (p : l₁.Perm l₂) (u e : Nat) :
-    here answer (l₁.foldl apply s) u e ↔ here answer (l₂.foldl apply s) u e :=
-  presence_same answer (fold_perm s p) u e
+    here answer me (l₁.foldl apply s) u e ↔ here answer me (l₂.foldl apply s) u e :=
+  presence_same answer me (fold_perm s p) u e
+
+/-! ## A claimed move hides nothing until the deployment verifies it -/
+
+theorem decided_frame (s : Store) (f g : Frame) (c : Cell) :
+    decided answer (apply s (.frame f)) g c ↔ decided answer s g c := by
+  simp only [decided, snap, apply, cutAt]
+
+theorem placed_frame (s : Store) (f g : Frame) (c : Cell) (w : W) :
+    placed answer (apply s (.frame f)) c g w ↔
+      (g = f ∧ w ∈ f.writes ∧ w.cell = c ∧ ¬ decided answer s f c) ∨ placed answer s c g w := by
+  simp only [placed, decided_frame]
+  simp only [apply, List.mem_cons]
+  constructor
+  · rintro ⟨hg | hg, hw, hc, hd⟩
+    · subst hg; exact .inl ⟨rfl, hw, hc, hd⟩
+    · exact .inr ⟨hg, hw, hc, hd⟩
+  · rintro (⟨rfl, hw, hc, hd⟩ | ⟨hg, hw, hc, hd⟩)
+    · exact ⟨.inl rfl, hw, hc, hd⟩
+    · exact ⟨.inr hg, hw, hc, hd⟩
+
+theorem ownPlaced_frame (s : Store) {f : Frame} (hf : f.author ≠ me) (g : Frame) (c : Cell)
+    (w : W) : ownPlaced answer me (apply s (.frame f)) c g w ↔ ownPlaced answer me s c g w := by
+  simp only [ownPlaced, placed_frame]
+  constructor
+  · rintro ⟨⟨rfl, -⟩ | h, hm⟩
+    · exact absurd hm hf
+    · exact ⟨h, hm⟩
+  · rintro ⟨h, hm⟩
+    exact ⟨.inr h, hm⟩
+
+/-- **A claim hides nothing.** A frame another author holds out as a move, arrival or departure,
+whatever it names, leaves the row where this end's facts had it: only the landing that states the
+move, or this end's own move, moves the row (peers.yaml Departed). -/
+theorem claim_hides_nothing (s : Store) {f : Frame} (hf : f.author ≠ me) (u e : Nat) :
+    here answer me (apply s (.frame f)) u e ↔ here answer me s u e := by
+  have hs : ∀ e', standingArrival answer me (apply s (.frame f)) u e' ↔
+      standingArrival answer me s u e' := fun e' => by
+    simp only [standingArrival, ownPlaced_frame answer me s hf]
+  have hn : snap answer (apply s (.frame f)) (rowCell u e) = snap answer s (rowCell u e) := by
+    simp only [snap, apply]
+  simp only [here, hs, hn, ownPlaced_frame answer me s hf]
+
+/-- A write that moves a row writes no value. -/
+def moves : Act → Bool
+  | .arrive _ => true
+  | .depart _ => true
+  | _ => false
+
+theorem moves_not_reset {a : Act} (h : moves a = true) : isReset a = false := by
+  cases a <;> simp_all [moves, isReset]
+
+theorem absorbed_frame (s : Store) (f g : Frame) :
+    absorbed answer (apply s (.frame f)) g ↔ absorbed answer s g := by
+  simp only [absorbed, decided_frame]
+  simp only [snap, apply]
+
+/-- **A claim covers no write.** A frame whose writes only move rows, whoever's, changes no cell's
+standing write: a co-member's edit of the row stands as it stood. -/
+theorem claim_covers_nothing (s : Store) {f : Frame} (hm : ∀ w ∈ f.writes, moves w.act = true)
+    (c : Cell) (w : W) : stands answer (apply s (.frame f)) c w ↔ stands answer s c w := by
+  have hr : ∀ g w', placed answer (apply s (.frame f)) c g w' → isReset w'.act = true →
+      placed answer s c g w' := by
+    intro g w' hp hr
+    rcases (placed_frame answer s f g c w').1 hp with ⟨rfl, hw, -, -⟩ | hp
+    · rw [moves_not_reset (hm w' hw)] at hr; exact absurd hr (by decide)
+    · exact hp
+  have hfl : (snap answer (apply s (.frame f)) c) = snap answer s c := by simp only [snap, apply]
+  simp only [stands, hfl, absorbed_frame]
+  constructor
+  · rintro ⟨g, hp, hrs, hab, hfloor, hmax⟩
+    exact ⟨g, hr g w hp hrs, hrs, hab, hfloor, fun g' w' hp' => hmax g' w'
+      ((placed_frame answer s f g' c w').2 (.inr hp'))⟩
+  · rintro ⟨g, hp, hrs, hab, hfloor, hmax⟩
+    exact ⟨g, (placed_frame answer s f g c w).2 (.inr hp), hrs, hab, hfloor,
+      fun g' w' hp' hrs' => hmax g' w' (hr g' w' hp' hrs') hrs'⟩
 
 /-! ## A decided frame stays decided -/
 
