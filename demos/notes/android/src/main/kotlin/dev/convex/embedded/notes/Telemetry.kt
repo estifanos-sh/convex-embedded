@@ -85,6 +85,9 @@ class Telemetry(site: String, deployment: String, context: Context) : SpanExport
         else -> JsonPrimitive(value.toString())
     }
 
+    private fun pairs(attributes: Map<String, JsonElement>): JsonArray =
+        JsonArray(attributes.map { (key, value) -> JsonObject(mapOf("key" to JsonPrimitive(key), "value" to value)) })
+
     private inner class Builder(private val name: String) : SpanBuilder {
         private var start = 0L
         private val attributes = LinkedHashMap<String, JsonElement>()
@@ -110,13 +113,21 @@ class Telemetry(site: String, deployment: String, context: Context) : SpanExport
         private val attributes: LinkedHashMap<String, JsonElement>,
     ) : ExportedSpan {
         private var error: String? = null
+        private val events = ArrayList<JsonElement>()
 
         override fun setAttribute(key: String, value: Any): ExportedSpan {
             attributes[key] = json(value)
             return this
         }
 
-        override fun addEvent(name: String, attributes: Map<String, Any>, timestamp: Long, unit: TimeUnit): ExportedSpan = this
+        override fun addEvent(name: String, attributes: Map<String, Any>, timestamp: Long, unit: TimeUnit): ExportedSpan {
+            events.add(JsonObject(mapOf(
+                "name" to JsonPrimitive(name),
+                "offset" to JsonPrimitive((unit.toMicros(timestamp) - start) / 1000.0),
+                "attributes" to pairs(attributes.mapValues { json(it.value) }),
+            )))
+            return this
+        }
 
         override fun setError(description: String): ExportedSpan {
             error = description
@@ -128,7 +139,8 @@ class Telemetry(site: String, deployment: String, context: Context) : SpanExport
                 "name" to JsonPrimitive(name),
                 "start" to JsonPrimitive(start / 1000.0),
                 "end" to JsonPrimitive(unit.toMicros(timestamp) / 1000.0),
-                "attributes" to JsonArray(attributes.map { (key, value) -> JsonObject(mapOf("key" to JsonPrimitive(key), "value" to value)) }),
+                "attributes" to pairs(attributes),
+                "events" to JsonArray(events.toList()),
             )
             error?.let { fields["error"] = JsonPrimitive(it) }
             finish(JsonObject(fields), name == "remote.tick")

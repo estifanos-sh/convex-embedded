@@ -2,12 +2,14 @@ import type { OpenTelemetry } from "@estifanos-sh/convex-embedded/browser";
 
 type Value = string | number | boolean | string[];
 type Attribute = { key: string; value: Value };
+type Event = { name: string; offset: number; attributes: Attribute[] };
 type Finished = {
   name: string;
   start: number;
   end: number;
   error?: string;
   attributes: Attribute[];
+  events: Event[];
 };
 
 /** Where a batch comes from, as the deployment's `telemetry` table records it. */
@@ -27,6 +29,13 @@ function decodeValue(value: unknown): Value | undefined {
     return value;
   if (Array.isArray(value) && value.every((each) => typeof each === "string")) return value;
   return undefined;
+}
+
+function decodeAttributes(values: Record<string, unknown> | undefined): Attribute[] {
+  return Object.entries(values ?? {}).flatMap(([key, value]) => {
+    const decoded = decodeValue(value);
+    return decoded === undefined ? [] : [{ key, value: decoded }];
+  });
 }
 
 /**
@@ -54,12 +63,10 @@ export class Telemetry implements OpenTelemetry {
         options: { startTime: number; attributes?: Record<string, unknown> },
       ) => {
         const attributes = new Map<string, Value>();
+        const events: Event[] = [];
         let error: string | undefined;
         const set = (values: Record<string, unknown> | undefined) => {
-          for (const [key, value] of Object.entries(values ?? {})) {
-            const decoded = decodeValue(value);
-            if (decoded !== undefined) attributes.set(key, decoded);
-          }
+          for (const { key, value } of decodeAttributes(values)) attributes.set(key, value);
         };
         set(options.attributes);
         const span = {
@@ -67,7 +74,14 @@ export class Telemetry implements OpenTelemetry {
             set(values);
             return span;
           },
-          addEvent: () => span,
+          addEvent: (event: string, values: Record<string, unknown> | undefined, time: number) => {
+            events.push({
+              name: event,
+              offset: time - options.startTime,
+              attributes: decodeAttributes(values),
+            });
+            return span;
+          },
           setStatus: (status: { code: number; message?: string }) => {
             if (status.code === ERROR) error = status.message ?? "error";
             return span;
@@ -80,6 +94,7 @@ export class Telemetry implements OpenTelemetry {
                 end,
                 ...(error === undefined ? {} : { error }),
                 attributes: [...attributes].map(([key, value]) => ({ key, value })),
+                events,
               },
               name === "remote.tick",
             ),

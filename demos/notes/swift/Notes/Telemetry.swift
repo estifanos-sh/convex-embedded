@@ -114,6 +114,7 @@ private final class Recorded: ExportedSpan {
   private let start: Date
   private var attributes: [String: Any]
   private var error: String?
+  private var events: [[String: Any]] = []
   private let telemetry: Telemetry
 
   init(name: String, start: Date, attributes: [String: Any], telemetry: Telemetry) {
@@ -127,7 +128,13 @@ private final class Recorded: ExportedSpan {
     attributes[key] = Telemetry.json(value)
   }
 
-  func addEvent(name: String, attributes: [String: ConvexMobile.SpanValue], timestamp: Date) {}
+  func addEvent(name: String, attributes: [String: ConvexMobile.SpanValue], timestamp: Date) {
+    events.append([
+      "name": name,
+      "offset": timestamp.timeIntervalSince(start) * 1000,
+      "attributes": attributes.map { ["key": $0.key, "value": Telemetry.json($0.value)] },
+    ])
+  }
 
   func setError(description: String) {
     error = description
@@ -139,6 +146,7 @@ private final class Recorded: ExportedSpan {
       "start": start.timeIntervalSince1970 * 1000,
       "end": time.timeIntervalSince1970 * 1000,
       "attributes": attributes.map { ["key": $0.key, "value": $0.value] },
+      "events": events,
     ]
     if let error { span["error"] = error }
     telemetry.finish(span, turn: name == "remote.tick")

@@ -1,11 +1,19 @@
 import { v } from "convex/values";
 
 import { internalMutation, internalQuery } from "./_generated/server";
-import { spanValue } from "./schema";
+import { spanAttribute, spanEvent } from "./schema";
 
 type SpanValue = string | number | boolean | string[];
 type Attribute = { key: string; value: SpanValue };
-type Span = { name: string; start: number; end: number; error?: string; attributes: Attribute[] };
+type Event = { name: string; offset: number; attributes: Attribute[] };
+type Span = {
+  name: string;
+  start: number;
+  end: number;
+  error?: string;
+  attributes: Attribute[];
+  events: Event[];
+};
 type Batch = { platform: string; device: string; build: string; deployment: string; spans: Span[] };
 
 const object = (input: unknown): Record<string, unknown> | undefined =>
@@ -20,22 +28,42 @@ function decodeValue(input: unknown): SpanValue | undefined {
   return undefined;
 }
 
-function decodeSpan(input: unknown): Span | undefined {
-  const fields = object(input);
-  if (fields === undefined) return undefined;
-  const { name, start, end, error, attributes } = fields;
-  if (typeof name !== "string" || typeof start !== "number" || typeof end !== "number")
-    return undefined;
-  if (error !== undefined && typeof error !== "string") return undefined;
-  if (!Array.isArray(attributes)) return undefined;
+function decodeAttributes(input: unknown): Attribute[] | undefined {
+  if (!Array.isArray(input)) return undefined;
   const decoded: Attribute[] = [];
-  for (const attribute of attributes) {
+  for (const attribute of input) {
     const pair = object(attribute);
     const value = decodeValue(pair?.value);
     if (typeof pair?.key !== "string" || value === undefined) return undefined;
     decoded.push({ key: pair.key, value });
   }
-  return { name, start, end, ...(error === undefined ? {} : { error }), attributes: decoded };
+  return decoded;
+}
+
+function decodeEvent(input: unknown): Event | undefined {
+  const fields = object(input);
+  const attributes = decodeAttributes(fields?.attributes);
+  if (typeof fields?.name !== "string" || typeof fields.offset !== "number") return undefined;
+  if (attributes === undefined) return undefined;
+  return { name: fields.name, offset: fields.offset, attributes };
+}
+
+function decodeSpan(input: unknown): Span | undefined {
+  const fields = object(input);
+  if (fields === undefined) return undefined;
+  const { name, start, end, error } = fields;
+  if (typeof name !== "string" || typeof start !== "number" || typeof end !== "number")
+    return undefined;
+  if (error !== undefined && typeof error !== "string") return undefined;
+  const attributes = decodeAttributes(fields.attributes);
+  if (attributes === undefined || !Array.isArray(fields.events)) return undefined;
+  const events: Event[] = [];
+  for (const event of fields.events) {
+    const decoded = decodeEvent(event);
+    if (decoded === undefined) return undefined;
+    events.push(decoded);
+  }
+  return { name, start, end, ...(error === undefined ? {} : { error }), attributes, events };
 }
 
 /** An exporter's POST body, or `undefined` for anything else. */
@@ -65,7 +93,8 @@ const span = v.object({
   start: v.number(),
   end: v.number(),
   error: v.optional(v.string()),
-  attributes: v.array(v.object({ key: v.string(), value: spanValue })),
+  attributes: v.array(spanAttribute),
+  events: v.array(spanEvent),
 });
 
 const batch = {
@@ -88,7 +117,10 @@ export const record = internalMutation({
   },
 });
 
-/** The count and the p50 and p95 duration, in milliseconds, of each span name on each platform. */
+/**
+ * The count and the p50 and p95, in milliseconds, of each span name's duration on each platform,
+ * and of each of its events' offset from the span's start, as the row `<span> <event>`.
+ */
 export const summary = internalQuery({
   args: { since: v.number(), until: v.optional(v.number()) },
   returns: v.array(
@@ -107,19 +139,23 @@ export const summary = internalQuery({
         until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
       )
       .collect();
-    const groups = new Map<string, { name: string; platform: string; durations: number[] }>();
-    for (const { name, platform, duration } of rows) {
+    const groups = new Map<string, { name: string; platform: string; samples: number[] }>();
+    const sample = (name: string, platform: string, value: number) => {
       const key = JSON.stringify([name, platform]);
-      const group = groups.get(key) ?? { name, platform, durations: [] };
-      group.durations.push(duration);
+      const group = groups.get(key) ?? { name, platform, samples: [] };
+      group.samples.push(value);
       groups.set(key, group);
+    };
+    for (const { name, platform, duration, events } of rows) {
+      sample(name, platform, duration);
+      for (const event of events) sample(`${name} ${event.name}`, platform, event.offset);
     }
     return [...groups.values()]
-      .map(({ name, platform, durations }) => {
-        durations.sort((a, b) => a - b);
+      .map(({ name, platform, samples }) => {
+        samples.sort((a, b) => a - b);
         const at = (q: number) =>
-          durations[Math.min(durations.length - 1, Math.floor(q * durations.length))] ?? 0;
-        return { name, platform, count: durations.length, p50: at(0.5), p95: at(0.95) };
+          samples[Math.min(samples.length - 1, Math.floor(q * samples.length))] ?? 0;
+        return { name, platform, count: samples.length, p50: at(0.5), p95: at(0.95) };
       })
       .sort((a, b) => a.name.localeCompare(b.name) || a.platform.localeCompare(b.platform));
   },

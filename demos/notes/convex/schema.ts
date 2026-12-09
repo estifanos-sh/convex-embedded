@@ -19,6 +19,13 @@ export const richValidator = v.object({
 });
 
 export const spanValue = v.union(v.string(), v.number(), v.boolean(), v.array(v.string()));
+export const spanAttribute = v.object({ key: v.string(), value: spanValue });
+/** A span event, `offset` milliseconds after its span's start. */
+export const spanEvent = v.object({
+  name: v.string(),
+  offset: v.number(),
+  attributes: v.array(spanAttribute),
+});
 
 const blockValue = v.object({ content: richValidator, props: v.record(v.string(), v.any()) });
 
@@ -204,7 +211,8 @@ const schema = defineEmbeddedSchema({
     start: v.number(),
     duration: v.number(),
     error: v.optional(v.string()),
-    attributes: v.array(v.object({ key: v.string(), value: spanValue })),
+    attributes: v.array(spanAttribute),
+    events: v.array(spanEvent),
   }).index("by_start", ["start"]),
   recent: localTable({ page: v.id("pages"), at: v.number() })
     .index("by_page", ["page"])
