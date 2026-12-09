@@ -16,8 +16,8 @@ export async function attachmentUrl(
   token: string,
 ) {
   const attachment = await attachmentByToken(db, token);
-  const stored = attachment?.file ?? attachment?.sealed;
-  return stored === undefined ? null : await storage.getUrl(stored);
+  if (attachment === null) return null;
+  return await storage.getUrl("file" in attachment ? attachment.file : attachment.sealed);
 }
 
 /** A stored file attached to a shared page under a client's token. */
@@ -56,6 +56,7 @@ export async function attach(ctx: MutationCtx, args: Attachment): Promise<string
   const existing = await attachmentByToken(ctx.db, args.token);
   if (existing) {
     if (
+      "file" in existing &&
       existing.page === args.page &&
       existing.file === args.storageId &&
       existing.name === args.name &&

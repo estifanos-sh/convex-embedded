@@ -68,11 +68,11 @@ export const list = replicated.query({
     for await (const file of ctx.db
       .query("files")
       .withIndex("by_page", (q) => q.eq("page", page))) {
-      const stored = file.file ?? file.sealed;
+      const stored = "file" in file ? file.file : file.sealed;
       files.push({
         file,
-        stored: stored === undefined ? null : await ctx.db.system.get("_storage", stored),
-        url: stored === undefined ? null : await ctx.storage.getUrl(stored),
+        stored: await ctx.db.system.get("_storage", stored),
+        url: await ctx.storage.getUrl(stored),
       });
     }
     return files;
@@ -87,8 +87,7 @@ export const remove = replicated.mutation({
     const file = await ctx.db.get(id);
     if (file === null) return null;
     await member(ctx, file.space, "editor");
-    const stored = file.file ?? file.sealed;
-    if (stored !== undefined) await ctx.storage.delete(stored);
+    await ctx.storage.delete("file" in file ? file.file : file.sealed);
     await ctx.db.delete(id);
     return null;
   },

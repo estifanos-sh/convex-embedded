@@ -13,7 +13,10 @@ rows of a **membership table**: one row per member, with its principal field dec
 `e.readers(audienceField)`. A member's device turns its own insert of a membership row into the
 audience keyring's `Add` of that user, and a delete into its `Remove`; a row the deployment writes
 by itself grants no key. Each of these, and the audience field, is a top-level field of a
-`replicatedTable` declared with an object of fields; any other shape is `EMBEDDED_DEFINITION`.
+`replicatedTable`. A table declared as a union of objects may seal a field in any member: each
+member declares the audience field, the same required id, and a field sealed in one member is
+sealed alike in every member declaring it. The membership field is a field of an object table.
+Any other shape is `EMBEDDED_DEFINITION`.
 
 ```ts
 // convex/schema.ts

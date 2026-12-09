@@ -143,9 +143,13 @@ Audience:
   rule: >-
     `e.sealed(validator, audience)` and `e.audience(v.id(table))` each name, in their own table, a
     required `v.id` of a replicated table whose rows a membership table's one `e.readers(audience)`
-    field makes the user it names a member of; each is a top-level field of a replicatedTable
-    object, never of a union, a `localTable` or below another field, and the bundler refuses any
-    other shape `EMBEDDED_DEFINITION`. Every audience is verified: a member adds only accounts it
+    field makes the user it names a member of; each is a top-level field of a replicatedTable,
+    never of a `localTable` or below another field. In a table declared as a union of objects (as
+    Convex's `defineTable` takes one, principles.yaml, Convex) each member names the audience field
+    itself, the same required `v.id` in every member, so every row names its room, and a field one
+    member seals is sealed to that member's audience field and sealed alike in every member that
+    declares it, so its keyring is fixed by its member; an `e.readers` field is a field of an
+    object table. The bundler refuses any other shape `EMBEDDED_DEFINITION`. Every audience is verified: a member adds only accounts it
     pins (sync/keys.yaml, Trusted). `e.audience` names a table's audience and seals nothing: an
     audience whose tables seal no field holds no `Key` (sync/keys.yaml, Generation). A table
     declaring either form is its audience's room: every current member's devices receive every row
@@ -171,7 +175,7 @@ Audience:
     `rejected` revision (mutations/admission.yaml, Superseded), and a device whose account is no
     member of the destination refuses a move of a row with a sealed field
     `EMBEDDED_INVALID_ARGUMENT`, writing nothing.
-  from: [principles.Authorization, principles.Typed]
+  from: [principles.Authorization, principles.Typed, principles.Convex]
 
 Unindexed:
   rule: >-

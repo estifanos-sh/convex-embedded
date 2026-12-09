@@ -28,6 +28,7 @@ export const sealedBlock = e.sealed(blockValue, "space");
 export const sealedFile = e.sealed(v.id("_storage"), "space");
 export const sealedComment = e.sealed(v.string(), "space");
 export const sealedSaved = e.sealed(blockValue, "space");
+const attached = { space: e.audience(v.id("spaces")), page: v.id("pages"), token: v.string() };
 
 const schema = defineEmbeddedSchema({
   // A space is a workspace of pages: shared (its members read it plain) or private (sealed to its
@@ -134,16 +135,18 @@ const schema = defineEmbeddedSchema({
   // A stored file on a page, found by the token its block names. A shared space's row names its
   // `file` with its name, type and size; a private one's names only its `sealed` file, whose name
   // and type its block seals.
-  files: replicatedTable({
-    space: e.audience(v.id("spaces")),
-    page: v.id("pages"),
-    token: v.string(),
-    file: v.optional(v.id("_storage")),
-    sealed: v.optional(sealedFile),
-    name: v.optional(v.string()),
-    contentType: v.optional(v.string()),
-    size: v.optional(v.number()),
-  })
+  files: replicatedTable(
+    v.union(
+      v.object({
+        ...attached,
+        file: v.id("_storage"),
+        name: v.string(),
+        contentType: v.string(),
+        size: v.number(),
+      }),
+      v.object({ ...attached, sealed: sealedFile }),
+    ),
+  )
     .index("by_page", ["page"])
     .index("by_token", ["token"])
     .index("by_file", ["file"]),

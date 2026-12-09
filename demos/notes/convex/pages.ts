@@ -333,8 +333,7 @@ export const sweep = replicated.internalMutation({
       .withIndex("by_page_and_parent", (q) => q.eq("page", page)))
       await ctx.db.delete(row._id);
     for await (const row of ctx.db.query("files").withIndex("by_page", (q) => q.eq("page", page))) {
-      const stored = row.file ?? row.sealed;
-      if (stored !== undefined) await ctx.storage.delete(stored);
+      await ctx.storage.delete("file" in row ? row.file : row.sealed);
       await ctx.db.delete(row._id);
     }
     for await (const row of ctx.db

@@ -17,9 +17,11 @@ Convex's `defineSchema` options. Each table says where its rows live:
 Each takes what Convex's `defineTable` takes: a field map, or a document validator, an object or
 a union of objects (`replicatedTable(v.union(v.object({ kind: v.literal("posted"), ... }), ...))`),
 whose rows are the union, validated as Convex validates them, on the device as on the deployment.
-An index may name a field only some members declare. A union table holds plain fields only: a
-collaborative field (`e.text()` and the rest) is merged at its path in every row of its table, so
-one inside a union member is refused `EMBEDDED_DEFINITION` when the schema is defined.
+An index may name a field only some members declare. A union table holds no collaborative field:
+a collaborative field (`e.text()` and the rest) is merged at its path in every row of its table, so
+one inside a union member is refused `EMBEDDED_DEFINITION` when the schema is defined. A member may
+declare `e.audience` and `e.sealed` fields, as an object table does, when every member names the
+same audience field (`/features/sealed-fields`).
 
 Indexes and search indexes work on replicated and local tables, on the device as on the
 deployment; a staged or vector index is the deployment's alone. A replicated mutation reads and

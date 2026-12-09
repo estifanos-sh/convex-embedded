@@ -213,7 +213,7 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     this.source = Object.freeze({ ...tables });
     this.schemaValidation = options?.schemaValidation ?? true;
     for (const [name, table] of Object.entries(this.source))
-      for (const [field, validator] of Object.entries(tryObjectFields(table) ?? {}))
+      for (const [field, validator] of Object.entries(markedFields(table)))
         sealedMeta.decode(validator)?.place(name, field);
     layoutMark.write(this, new Layout(this.source, unmarked));
     schemaMark.write(this, this);
@@ -343,7 +343,7 @@ function place(
     }
     for (const list of Object.values(indexes)) list.sort();
     placements.merge[name] = merge.map(({ field }) => field).sort();
-    const fields = tryObjectFields(table) ?? {};
+    const fields = markedFields(table);
     const sealedFields = Object.entries(fields)
       .flatMap(([field, validator]) => {
         const sealing = sealedMeta.decode(validator);
@@ -434,7 +434,7 @@ function ensureAudiences(tables: GenericSchema): void {
     audiences.add(audience);
   }
   for (const [name, table] of Object.entries(tables)) {
-    const fields = tryObjectFields(table) ?? {};
+    const fields = markedFields(table);
     for (const [field, validator] of Object.entries(fields)) {
       const audienced = audienceMeta.decode(validator);
       if (
@@ -678,6 +678,56 @@ function serverFields(fields: Record<string, GenericValidator>): Record<string, 
 function stagedValidator(table: TableDefinition): GenericValidator | undefined {
   const staged: unknown = Reflect.get(table, "stagedValidator");
   return convexValidator(staged) ? staged : undefined;
+}
+
+/** {@link Audience} */
+function markedFields(table: TableDefinition): Record<string, GenericValidator> {
+  const members = (validator: GenericValidator): Array<Record<string, GenericValidator>> =>
+    validator.kind === "object"
+      ? [validator.fields]
+      : validator.kind === "union"
+        ? validator.members.flatMap(members)
+        : [];
+  const declared = members(table.validator);
+  const merged: Record<string, GenericValidator> = {};
+  for (const fields of declared)
+    for (const [field, validator] of Object.entries(fields)) {
+      const held = merged[field];
+      if (held === undefined) merged[field] = validator;
+      else if (mark(held) !== mark(validator))
+        throw new EmbeddedDefinitionError(
+          `union field ${field} is marked e.audience or e.sealed in one member and not alike in another`,
+        );
+    }
+  const audiences = Object.entries(merged).flatMap(([field, validator]) =>
+    audienceMeta.decode(validator) !== undefined
+      ? [field]
+      : (sealedMeta.decode(validator)?.audience ?? []),
+  );
+  for (const audience of audiences) {
+    const named = merged[audience];
+    for (const fields of declared) {
+      const validator = fields[audience];
+      if (
+        named?.kind !== "id" ||
+        validator?.kind !== "id" ||
+        validator.isOptional !== "required" ||
+        validator.tableName !== named.tableName
+      )
+        throw new EmbeddedDefinitionError(
+          `union audience field ${audience} must be the same required v.id in every member`,
+        );
+    }
+  }
+  return merged;
+}
+
+function mark(validator: GenericValidator): string | undefined {
+  const audienced = audienceMeta.decode(validator);
+  if (audienced !== undefined) return `audience ${audienced.table}`;
+  const sealing = sealedMeta.decode(validator);
+  if (sealing === undefined) return undefined;
+  return `sealed ${sealing.audience} ${JSON.stringify(encodeValidator(sealing.validator))}`;
 }
 
 function tryObjectFields(table: TableDefinition): Record<string, GenericValidator> | undefined {

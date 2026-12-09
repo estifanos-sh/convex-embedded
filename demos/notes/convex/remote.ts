@@ -24,7 +24,7 @@ export const serve = internalQuery({
   ),
   handler: async (ctx, args) => {
     const attachment = await attachmentByToken(ctx.db, args.token);
-    return attachment?.file === undefined || attachment.contentType === undefined
+    return attachment === null || !("file" in attachment)
       ? null
       : { contentType: attachment.contentType, storageId: attachment.file };
   },

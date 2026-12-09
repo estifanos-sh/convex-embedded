@@ -94,18 +94,24 @@ export const orderRow = v.object({
   blocks: v.array(v.id("blocks")),
 });
 
-export const fileRow = v.object({
+const fileFields = {
   _id: v.id("files"),
   _creationTime: v.number(),
   space: v.id("spaces"),
   page: v.id("pages"),
   token: v.string(),
-  file: v.optional(v.id("_storage")),
-  sealed: v.optional(sealedFile),
-  name: v.optional(v.string()),
-  contentType: v.optional(v.string()),
-  size: v.optional(v.number()),
-});
+};
+
+export const fileRow = v.union(
+  v.object({
+    ...fileFields,
+    file: v.id("_storage"),
+    name: v.string(),
+    contentType: v.string(),
+    size: v.number(),
+  }),
+  v.object({ ...fileFields, sealed: sealedFile }),
+);
 
 export const commentRow = v.object({
   _id: v.id("comments"),

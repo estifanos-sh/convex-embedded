@@ -992,6 +992,24 @@ export class Roomed {
       }).analysis.placements.audiences.tasks,
       "team",
     );
+    const unioned = defineEmbeddedSchema({
+      teams: replicatedTable({ name: v.string() }),
+      seats: replicatedTable({ team: v.id("teams"), user: e.readers("team") }),
+      files: replicatedTable(
+        v.union(
+          v.object({ team: e.audience(v.id("teams")), file: v.id("_storage") }),
+          v.object({ team: e.audience(v.id("teams")), sealed: e.sealed(v.string(), "team") }),
+        ),
+      ),
+    }).analysis;
+    this.#expect(
+      "a union table's members name its audience, and a member's sealed field seals under it",
+      `${unioned.placements.audiences.files} ${unioned.storeSchema.tables
+        .find(({ name }) => name === "files")
+        ?.sealedFields?.map(({ field, audience, table }) => `${field}:${audience}:${table}`)
+        .join(",")}`,
+      "team sealed:team:teams",
+    );
 
     await this.#bound(a, r);
     this.#watched();

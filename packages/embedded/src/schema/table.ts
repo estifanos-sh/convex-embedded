@@ -31,11 +31,11 @@ type PlacedTable<
  * vector index is the deployment's alone. See `/guide/functions`.
  *
  * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
- * Convex's `defineTable` takes. A union table declares no collaborative field.
+ * Convex's `defineTable` takes. A union table declares no collaborative field and no `e.readers`.
  * @param documentSchema The table's document validator.
  * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for a collaborative field (`e.*`) inside a
- * union member or below the top level of the row.
+ * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for a collaborative field or `e.readers`
+ * inside a union member, or an `e.*` field below the top level of the row.
  */
 export function replicatedTable<DocumentSchema extends EmbeddedDocument>(
   documentSchema: DocumentSchema,
@@ -134,9 +134,9 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
       throw new EmbeddedDefinitionError(`embedded field annotation must be top-level: ${field}`);
     }
     const named = audienceMark(validator);
-    if (named !== undefined && (union || placement === "local")) {
+    if (named !== undefined && (placement === "local" || (union && named === "e.readers"))) {
       throw new EmbeddedDefinitionError(
-        `${helper} field ${field} cannot be ${named}: only a top-level field of a replicatedTable object is`,
+        `${helper} field ${field} cannot be ${named}: only a top-level field of a replicatedTable is`,
       );
     }
     if (nestedMark(validator, false)) {
