@@ -33,10 +33,11 @@ impl Stream {
         let Some(root) = self.witness.event() else {
             return;
         };
+        let me = self.me();
         let Some(account) = self
             .members
             .seated(&root)
-            .filter(|account| *account != self.me.account)
+            .filter(|account| me.is_some_and(|me| *account != me.account))
         else {
             self.witness.ended(&root);
             return;
@@ -105,7 +106,7 @@ impl Stream {
                 message: Box::new(Message::Delete { deletion }),
             });
         }
-        let me = self.me;
+        let me = order.room.me();
         let shown: Vec<(Author, u32)> = order
             .room
             .shown()

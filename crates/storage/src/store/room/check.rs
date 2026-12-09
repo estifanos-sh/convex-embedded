@@ -408,6 +408,13 @@ impl Room {
         self.cuts.contains_key(&author)
     }
 
+    /// docs/spec/sync/peers.yaml, Forked: whether a proof this end holds convicts it, so it writes
+    /// no room frame.
+    #[must_use]
+    pub fn silenced(&self) -> bool {
+        self.convicts(self.me)
+    }
+
     /// docs/spec/sync/peers.yaml, Forked: `author`'s chain before `turn`, as the frame this end
     /// holds there states it, or as the chain through the frame it holds just before; none where it
     /// holds neither.

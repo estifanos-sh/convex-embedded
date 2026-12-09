@@ -186,7 +186,6 @@ pub struct Stream {
     tips: Vec<Tip>,
     asked: Vec<Told>,
     brought: Vec<(u32, Records)>,
-    me: Author,
     key: Key,
     secret: Key,
     /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets this room's frames write.
@@ -269,7 +268,6 @@ impl Stream {
             tips: Vec::new(),
             asked: Vec::new(),
             brought: Vec::new(),
-            me,
             key,
             secret: *secret,
             tables,
@@ -300,8 +298,7 @@ impl Stream {
     /// from turn 0 under it, its first frame naming its last as `prev` (docs/spec/sync/peers.yaml,
     /// Ranked).
     pub fn seat(&mut self, me: Author, members: &[Member]) {
-        if self.me != me {
-            self.me = me;
+        if self.me() != Some(me) {
             self.order(|room, _| room.restore(me));
         }
         let seats: Vec<Seat> = members
@@ -451,10 +448,11 @@ impl Stream {
         std::rc::Rc::clone(&self.rule)
     }
 
-    /// This device's room author.
+    /// This device's room author, as the room's order holds it, seated or dropped by a failed
+    /// event.
     #[must_use]
-    pub const fn me(&self) -> Author {
-        self.me
+    pub fn me(&self) -> Option<Author> {
+        self.store.rooms().me(self.order)
     }
 
     /// docs/spec/storage/durability.md, Savepoint: the first failure of an event since the last
@@ -494,7 +492,7 @@ impl Stream {
     /// no room frame.
     #[must_use]
     pub fn silenced(&self) -> bool {
-        self.room(|room| room.convicts(self.me)).unwrap_or(true)
+        self.room(Room::silenced).unwrap_or(true)
     }
 }
 

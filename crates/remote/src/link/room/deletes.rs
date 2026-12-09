@@ -20,11 +20,12 @@ impl Stream {
             if held {
                 return;
             }
-            let statement = Deletion::statement(&stream.name, root, at, stream.me);
+            let me = order.room.me();
+            let statement = Deletion::statement(&stream.name, root, at, me);
             let deletion = Deletion {
                 root: *root,
                 at,
-                remover: stream.me,
+                remover: me,
                 signature: sign(&statement),
             };
             stream.deleting(order, &deletion);

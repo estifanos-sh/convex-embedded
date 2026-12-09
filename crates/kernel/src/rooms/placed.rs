@@ -81,9 +81,7 @@ impl Rooms {
             record,
             &ours,
             &mut |at, stream, order, named| {
-                let audience = audiences
-                    .get(at)
-                    .filter(|_| !order.room.convicts(stream.me()))?;
+                let audience = audiences.get(at).filter(|_| !order.room.silenced())?;
                 let roomed: Vec<storage::push::HeldRow> = push
                     .held
                     .iter()
@@ -260,7 +258,7 @@ impl Rooms {
                 room.stream.dial();
             }
         }
-        self.withdraw();
+        self.withdraw(store)?;
         let mut asked = false;
         for room in self.held.values_mut() {
             let dials = Self::release(
@@ -350,19 +348,30 @@ impl Rooms {
 
     /// docs/spec/sync/peers.yaml, Departed: each own departure a room found lost withdraws this
     /// device's arrival naming it, in whichever room holds that arrival.
-    pub(super) fn withdraw(&mut self) {
+    ///
+    /// docs/spec/storage/durability.md, Savepoint: one event, so a departure judged lost is never
+    /// committed as judged while its withdrawal failed; the rolled-back rooms are seated again and
+    /// judge it again.
+    pub(super) fn withdraw(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let Some(seed) = &self.seed else {
-            return;
+            return Ok(());
         };
-        let mut lost: Vec<[u8; 32]> = Vec::new();
-        for room in self.held.values_mut() {
-            lost.extend(room.stream.lost());
+        if self.held.is_empty() {
+            return Ok(());
         }
-        for departure in lost {
-            for room in self.held.values_mut() {
-                room.stream
-                    .withdraw(&departure, &mut |digest| seed.roomed(digest));
+        let held = &mut self.held;
+        store.rooms().event(|event| {
+            let mut lost: Vec<[u8; 32]> = Vec::new();
+            for room in held.values_mut() {
+                lost.extend(room.stream.lost_in(event)?);
             }
-        }
+            for departure in lost {
+                for room in held.values_mut() {
+                    room.stream
+                        .withdraw_in(event, &departure, &mut |digest| seed.roomed(digest))?;
+                }
+            }
+            Ok(())
+        })
     }
 }

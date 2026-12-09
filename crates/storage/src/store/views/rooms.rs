@@ -23,6 +23,13 @@ impl Rooms<'_> {
         self.store.rooms.lock().seated(handle)
     }
 
+    /// docs/spec/sync/peers.yaml, Room: this device's room author in the order under `handle`,
+    /// seated or dropped by a failed event; none where none is.
+    #[must_use]
+    pub fn me(&self, handle: u64) -> Option<sequence::room::Author> {
+        self.store.rooms.lock().me(handle)
+    }
+
     /// How many room orders the store holds.
     #[must_use]
     pub fn orders(&self) -> usize {

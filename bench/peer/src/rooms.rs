@@ -68,10 +68,10 @@
 //! - `succeeded`: account 2's frame anchored on the audience's first root, past its first entry,
 //!   places at a device seated after a succession, which holds that root's log as the keys verified
 //!   it (docs/spec/sync/keys.yaml, Succeeded).
-//! - `early`: account 2's frame placed at account 1 is decided by the marks of an answer that
-//!   arrives before the store holds its row: the marks are kept by the row's name and land when
-//!   the row does, so the frame leaves the offline view then and is never counted twice
-//!   (docs/spec/sync/peers.yaml, Ranked).
+//! - `early`: account 2's frame placed at account 1 stays shown through marks that arrive before
+//!   the store holds their row, and is decided once the row lands in the store with them, so the
+//!   frame leaves the offline view then and is never counted twice (docs/spec/sync/peers.yaml,
+//!   Ranked).
 //! - `forked`: account 1's device and a copy a restore resumed at an older turn each write that
 //!   turn to different members; once linked, those members compare chain digests at `hello`,
 //!   convict the device from that turn, and the proof reaches a member that held one branch alone
@@ -112,7 +112,7 @@
 //! - `unframed`: account 1's device, seated in the room, commits a record writing only a row of
 //!   `logs`, a table no room's frames write: its framing reads no store key, for a room reads the
 //!   landings of its own tables' rows alone (principles.Cost; review 1208-c's `recall_rows`).
-//! - `typed`: account 1's device types 100, then 1,000, keystrokes into its room row `n1`, each
+//! - `typed`: account 1's device types 100, then 1,000, keystrokes into its room row, each
 //!   committed and framed, its turn rendering and sending it, its record settled applied, and
 //!   every ten decided by the row's landing: a keystroke's store reads, scans and writes, in its
 //!   commit's framing and in its turn, are within twice, so a keystroke on a room row costs what
@@ -1367,7 +1367,8 @@ type Claimed = (String, [u8; 17], u64, Vec<(String, String, String)>);
 fn early(dir: &Path) -> Result<String, String> {
     let home = dir.join("rooms-early");
     std::fs::remove_dir_all(&home).ok();
-    let store = open(&home).map_err(|error| error.to_string())?;
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
     let mut device = opened(&store, members(2))?;
     let mut peer = end(2, 2);
     let open = kernel::Reach::Open(None);
@@ -1414,9 +1415,9 @@ fn early(dir: &Path) -> Result<String, String> {
         }
     };
     pump(&mut device, &mut peer)?;
-    peer.frame(&[named("n1", "title")], Principal::default(), &mut sign(2));
+    peer.frame(&[named(&x, "title")], Principal::default(), &mut sign(2));
     pump(&mut device, &mut peer)?;
-    let placed = device.shows("notes", "n1", "title");
+    let placed = device.shows("notes", &x, "title");
     let mut marks = sequence::room::Marks::default();
     marks.take(author(2), 0);
     let mut encoded = value::Writer::new();
@@ -1424,21 +1425,23 @@ fn early(dir: &Path) -> Result<String, String> {
     let mut units = value::Writer::new();
     units.count(1);
     units.str("notes");
-    units.str("n1");
+    units.str(&x);
     units.count(1);
     units.str("");
     units.bytes(&encoded.finish());
     units.bytes(&[0]);
     units.count(0);
     units.bool(false);
+    let units = units.finish();
     device
-        .land(&units.finish())
+        .land(&store, &units)
         .map_err(|error| error.to_string())?;
-    let before = device.shows("notes", "n1", "title");
+    let before = device.shows("notes", &x, "title");
+    paged(&store, &x, teamed(), Vec::new())?;
     device
-        .write("notes", "n1", teamed())
+        .land(&store, &units)
         .map_err(|error| error.to_string())?;
-    let after = device.shows("notes", "n1", "title");
+    let after = device.shows("notes", &x, "title");
     if !placed || !before || after {
         return Err(format!(
             "account 2's frame placed {placed}; with its marks landed before the row, shown {before}; once the row lands, shown {after}"
@@ -1883,6 +1886,16 @@ fn parked(dir: &Path) -> Result<String, String> {
 /// The record `counter` of account 1's device writing `field` of `notes/n1` to `value`, and
 /// what its run wrote.
 fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, storage::Writes) {
+    record_at("n1", counter, field, value)
+}
+
+/// [`record`] of the row `row`.
+fn record_at(
+    row: &str,
+    counter: u64,
+    field: &str,
+    value: &str,
+) -> (storage::push::Push, storage::Writes) {
     let mut image = value::Object::with_capacity(2);
     image.insert("team", value::Value::String(NAME.to_owned()));
     image.insert(field, value::Value::String(value.to_owned()));
@@ -1911,7 +1924,7 @@ fn record(counter: u64, field: &str, value: &str) -> (storage::push::Push, stora
         files: Vec::new(),
         after_images: vec![storage::push::Image::Value {
             table: "notes".to_owned(),
-            row_id: "n1".to_owned(),
+            row_id: row.to_owned(),
             value: value::Value::Object(image),
             collaborative: Vec::new(),
             creation_time: 0.0,
@@ -1944,11 +1957,8 @@ fn opened(store: &Arc<EmbeddedStore>, members: Vec<Member>) -> Result<kernel::Ro
 }
 
 /// A row of `notes` whose `team` names the room's audience row.
-fn teamed() -> value::Value {
-    value::Value::Object(value::Object::from([(
-        "team".to_owned(),
-        value::Value::String(NAME.to_owned()),
-    )]))
+fn teamed() -> value::Object {
+    value::Object::from([("team".to_owned(), value::Value::String(NAME.to_owned()))])
 }
 
 /// docs/spec/sync/peers.yaml, Projected, Room: see the module's `bounded`.
@@ -2064,7 +2074,7 @@ fn once(dir: &Path) -> Result<String, String> {
 fn device(dir: &Path, label: &str) -> Result<(Arc<EmbeddedStore>, kernel::Rooms, Stream), String> {
     let home = dir.join(format!("rooms-{label}"));
     std::fs::remove_dir_all(&home).ok();
-    let store = open(&home).map_err(|error| error.to_string())?;
+    let store = tabled(&home)?;
     let mut device = opened(&store, members(2))?;
     device.user(root(2), "user 2");
     Ok((store, device, end(2, 2)))
@@ -3119,15 +3129,14 @@ fn unframed(dir: &Path) -> Result<String, String> {
 /// render, the keep and the drain to account 2's end) read and wrote, and the room work of both.
 fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
     let (store, mut device, mut peer) = device(dir, &format!("typed-{n}"))?;
-    device
-        .write("notes", "n1", teamed())
-        .map_err(|error| error.to_string())?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    paged(&store, &x, teamed(), Vec::new())?;
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
     let mut costs = [0; 5];
     for counter in 1..=n {
-        let (push, written) = record(counter, "title", &format!("k{counter}"));
+        let (push, written) = record_at(&x, counter, "title", &format!("k{counter}"));
         let before = work();
         let [points, scans, writes] = touched(&mut || {
             device
@@ -3154,7 +3163,7 @@ fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
             let mut units = value::Writer::new();
             units.count(1);
             units.str("notes");
-            units.str("n1");
+            units.str(&x);
             units.count(1);
             units.str("");
             units.bytes(&encoded.finish());
@@ -3162,7 +3171,7 @@ fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
             units.count(0);
             units.bool(false);
             device
-                .land(&units.finish())
+                .land(&store, &units.finish())
                 .map_err(|error| error.to_string())?;
             carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
         }
@@ -3642,7 +3651,7 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
         ("team".to_owned(), value::Value::String(NAME.to_owned())),
         ("title".to_owned(), value::Value::String("orig".to_owned())),
     ]);
-    paged(&store, &x, landed.clone(), Vec::new())?;
+    paged(&store, &x, landed, Vec::new())?;
     store
         .rooms()
         .landed("notes", &x, false)
@@ -3667,9 +3676,6 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
     let failed = |error: StorageError| error.to_string();
     device.show(&store, false).map_err(failed)?;
     let shown = field(&store, &x, "title");
-    device
-        .write("notes", &x, value::Value::Object(landed))
-        .map_err(failed)?;
     if removal {
         device
             .seated(&store, seat(), (&key(1), &[1; 32]), vec![root(2)])
@@ -3689,7 +3695,7 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
         units.bytes(&[0]);
         units.count(0);
         units.bool(false);
-        device.land(&units.finish()).map_err(failed)?;
+        device.land(&store, &units.finish()).map_err(failed)?;
     }
     if rendered {
         device.show(&store, false).map_err(failed)?;
@@ -4407,12 +4413,17 @@ fn regrown_at(dir: &Path, rolled: bool) -> Result<(bool, usize), String> {
 /// 2's end; whether it does.
 fn spared_decided(dir: &Path) -> Result<bool, String> {
     let failed = |error: StorageError| error.to_string();
-    let (store, mut device, mut peer) = device(dir, "spared")?;
-    device.write("notes", "n1", teamed()).map_err(failed)?;
+    let (store, mut device, _) = device(dir, "spared")?;
+    let home = dir.join("rooms-spared-peer");
+    std::fs::remove_dir_all(&home).ok();
+    let mut peer = end_on(tabled(&home)?, 2, 2);
+    let x = bench_trace::fixture::minted("notes", 0);
+    paged(&store, &x, teamed(), Vec::new())?;
+    paged(&peer.store(), &x, teamed(), Vec::new())?;
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
-    let (push, written) = record(1, "title", "a");
+    let (push, written) = record_at(&x, 1, "title", "a");
     device
         .committed(&store, (&push, &written), [1; 16])
         .map_err(failed)?;
@@ -4424,14 +4435,14 @@ fn spared_decided(dir: &Path) -> Result<bool, String> {
     let mut units = value::Writer::new();
     units.count(1);
     units.str("notes");
-    units.str("n1");
+    units.str(&x);
     units.count(1);
     units.str("");
     units.bytes(&encoded.finish());
     units.bytes(&[0]);
     units.count(0);
     units.bool(false);
-    device.land(&units.finish()).map_err(failed)?;
+    device.land(&store, &units.finish()).map_err(failed)?;
     device.fail();
     drop(device.turn(&store, kernel::Reach::Open(None)));
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;

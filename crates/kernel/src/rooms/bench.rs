@@ -2,7 +2,7 @@
 
 use super::{
     Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member, Outbox,
-    PeersRoom, Reach, Reader, Rooms, Seated, StorageError, Value,
+    PeersRoom, Reach, Reader, Rooms, Seated, StorageError,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
@@ -11,15 +11,11 @@ use std::sync::Arc;
 /// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
 /// and streams ask, decoded. Which rows are the room's, and what its frames may write, is the
 /// device's own rule (`Sealer::rule`, `Sealer::tables`) over the harness's schema, every id the
-/// harness names standing for its hosted id.
+/// harness names standing for its hosted id; the rows it reads are the store's.
 #[cfg(feature = "counters")]
 pub struct Bench {
     rooms: Rooms,
     outbox: Outbox,
-    /// The rows the harness's store holds, by table and hosted id.
-    rows: BTreeMap<(String, String), Value>,
-    /// docs/spec/sync/peers.yaml, Ranked
-    units: Vec<Vec<u8>>,
 }
 
 #[cfg(feature = "counters")]
@@ -83,12 +79,7 @@ impl Bench {
             rule,
         };
         rooms.stand(store, vec![seated], key, secret, None)?;
-        Ok(Self {
-            rooms,
-            outbox,
-            rows: BTreeMap::new(),
-            units: Vec::new(),
-        })
+        Ok(Self { rooms, outbox })
     }
 
     /// The room seated again on the logs' root `root` (a successor where it differs), `me` among
@@ -235,39 +226,14 @@ impl Bench {
         self.rooms.received(link, channel, bytes);
     }
 
-    /// An answer's room units (`Answer.rooms`), as the core lands them.
+    /// An answer's room units (`Answer.rooms`), as the core lands them at a turn's end over the
+    /// rows `store` holds.
     ///
     /// # Errors
     /// The store's.
-    pub fn land(&mut self, units: &[u8]) -> Result<(), StorageError> {
-        let unheld = remote::link::room::units(units).is_ok_and(|rows| {
-            rows.iter()
-                .any(|(table, row, _)| !self.rows.contains_key(&(table.clone(), row.clone())))
-        });
-        if unheld {
-            self.units.push(units.to_vec());
-        }
-        self.landed(units)
-    }
-
-    fn landed(&mut self, units: &[u8]) -> Result<(), StorageError> {
-        let rows = &self.rows;
-        self.rooms.land(units, &|table, row| {
-            Ok(rows.get(&(table.to_owned(), row.to_owned())).cloned())
-        })
-    }
-
-    /// The row `(table, row)` lands in the store as `value`, as a page's answer writes it.
-    ///
-    /// # Errors
-    /// The store's.
-    pub fn write(&mut self, table: &str, row: &str, value: Value) -> Result<(), StorageError> {
-        self.rows.insert((table.to_owned(), row.to_owned()), value);
-        for units in std::mem::take(&mut self.units) {
-            self.landed(&units)?;
-            self.units.push(units);
-        }
-        Ok(())
+    pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
+        self.rooms
+            .land(units, &|table, row| super::stored(store, table, row))
     }
 
     /// Whether a room shows a placed write standing at the cell `(table, row, field)`.

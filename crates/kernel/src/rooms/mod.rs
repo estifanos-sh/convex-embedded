@@ -83,7 +83,6 @@ fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
 
 struct Room {
     root: Digest,
-    me: Author,
     members: Vec<Member>,
     /// The user each member account's verified log roots, by its root.
     users: BTreeMap<Digest, String>,
@@ -266,10 +265,9 @@ impl Rooms {
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.audience) {
                 Some(mut room) if room.root == seat.root => {
-                    if room.members != seat.members || room.me != seat.me {
+                    if room.members != seat.members || room.stream.me() != Some(seat.me) {
                         room.stream.seat(seat.me, &seat.members);
                         room.members = seat.members;
-                        room.me = seat.me;
                     }
                     room.users = seat.users;
                     room
@@ -292,7 +290,6 @@ impl Rooms {
                     let stream = self.opened(store, &mut seat, (key, secret))?;
                     Room {
                         root: seat.root,
-                        me: seat.me,
                         members: seat.members,
                         users: seat.users,
                         stream,
@@ -381,7 +378,9 @@ impl Rooms {
         }
         let held = &mut self.held;
         store.rooms().event(|event| {
-            let again = room.stream.lend_in(event, |_, order| order.met())?;
+            let (again, me) = room
+                .stream
+                .lend_in(event, |_, order| (order.met(), order.room.me()))?;
             room.stream.unseat_in(event)?;
             let mut claimed = BTreeSet::new();
             if !again.is_empty() {
@@ -390,7 +389,7 @@ impl Rooms {
                 }
             }
             let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-            event.clear(room.stream.name(), room.stream.me(), &unclaimed)
+            event.clear(room.stream.name(), me, &unclaimed)
         })?;
         room.stream.fault()?;
         let (rows, rendered) = room.stream.rendered();
@@ -452,7 +451,7 @@ impl Rooms {
         let anchors = self
             .held
             .values()
-            .map(|room| (room.stream.name().to_owned(), room.stream.me()))
+            .filter_map(|room| Some((room.stream.name().to_owned(), room.stream.me()?)))
             .collect();
         for (at, link) in &mut self.links {
             let opened = matches!(&link.side, Side::Dialed(opening) if !opening.is_empty());

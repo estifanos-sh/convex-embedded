@@ -88,7 +88,7 @@ impl Stream {
         sign: &mut Sign<'_>,
     ) -> Option<Frame> {
         self.lend(|stream, order| {
-            if order.room.convicts(stream.me) {
+            if order.room.silenced() {
                 return None;
             }
             let deletes: Vec<[u8; 32]> = order.room.deletes().map(|(digest, ..)| *digest).collect();
@@ -438,19 +438,51 @@ impl Stream {
         self.lend(|_, order| order.lost()).unwrap_or_default()
     }
 
+    /// [`Self::lost`] in the event under way.
+    ///
+    /// # Errors
+    /// The event's.
+    pub fn lost_in(
+        &mut self,
+        event: &Event<'_, '_>,
+    ) -> Result<Vec<[u8; 32]>, storage::StorageError> {
+        self.lend_in(event, |_, order| order.lost())
+    }
+
     /// docs/spec/sync/peers.yaml, Departed
     pub fn withdraw(
         &mut self,
         departure: &[u8; 32],
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
-        let (table, row, epoch) = self
-            .lend(|_, order| {
-                let (unit, epoch) = order.room.arrived(departure)?;
-                let (table, row, _) = order.facts.spell(&unit)?;
-                Some((table, row, epoch))
-            })
-            .flatten()?;
+        self.lend(|stream, order| stream.withdrawn(order, departure, sign))
+            .flatten()
+    }
+
+    /// [`Self::withdraw`] in the event under way, which [`Self::lost_in`] found the departure in:
+    /// a failure rolls both back, so the room judges the departure again as it is seated again.
+    ///
+    /// # Errors
+    /// The event's.
+    pub fn withdraw_in(
+        &mut self,
+        event: &Event<'_, '_>,
+        departure: &[u8; 32],
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Result<Option<Frame>, storage::StorageError> {
+        self.lend_in(event, |stream, order| {
+            stream.withdrawn(order, departure, sign)
+        })
+    }
+
+    fn withdrawn(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        departure: &[u8; 32],
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Option<Frame> {
+        let (unit, epoch) = order.room.arrived(departure)?;
+        let (table, row, _) = order.facts.spell(&unit)?;
         let withdrawal = Named {
             table,
             row,
@@ -461,7 +493,7 @@ impl Stream {
             motion: Motion::Withdraw(epoch.digest),
             value: None,
         };
-        self.frame(&[withdrawal], Principal::default(), sign)
+        self.framing(order, &[withdrawal], Principal::default(), sign)
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
@@ -551,7 +583,7 @@ impl Stream {
         principal: Principal,
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
-        if order.room.convicts(self.me) {
+        if order.room.silenced() {
             return None;
         }
         let named = Self::stated(order, named);

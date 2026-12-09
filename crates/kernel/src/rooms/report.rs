@@ -75,6 +75,7 @@ impl Rooms {
                     let link = self.links.get(&carried.link)?;
                     room.users.get(&room.holder(&link.key)?.root)
                 };
+                let me = room.stream.me();
                 let members = room
                     .members
                     .iter()
@@ -83,7 +84,7 @@ impl Rooms {
                         let mut devices = member
                             .devices
                             .iter()
-                            .filter(|device| device.author != room.me)
+                            .filter(|device| Some(device.author) != me)
                             .peekable();
                         devices.peek()?;
                         let (mut held, mut heard) = (0_i64, 0_i64);
@@ -135,10 +136,15 @@ impl Rooms {
             .values()
             .flat_map(|room| {
                 room.stream
-                    .room(|order| order.convicted().collect::<Vec<_>>())
+                    .room(|order| {
+                        let me = order.me();
+                        order
+                            .convicted()
+                            .filter(|author| author.account == me.account && *author != me)
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|author| author.account == room.me.account && *author != room.me)
                     .filter_map(|author| room.member(author).map(|(_, device)| device.key))
             })
             .collect()

@@ -225,7 +225,7 @@ impl Stream {
             });
             let links: Vec<u32> = self.links.keys().copied().collect();
             for link in links {
-                let convicted = author != self.me
+                let convicted = author != order.room.me()
                     && self
                         .links
                         .get(&link)
@@ -321,7 +321,7 @@ impl Stream {
     /// whose far end holds it, so a verdict that went round before this end held the frame comes
     /// now.
     pub(super) fn ask(&mut self, room: &Room, from: Option<u32>, author: Author, turn: u32) {
-        if author == self.me {
+        if author == room.me() {
             return;
         }
         let links: Vec<u32> = self
@@ -350,7 +350,7 @@ impl Stream {
         let Some(told) = self.told.get(&key) else {
             return;
         };
-        let me = self.me;
+        let me = order.room.me();
         let owed = self
             .members
             .authors()
@@ -384,7 +384,7 @@ impl Stream {
         (author, turn): (Author, u32),
         signature: [u8; 64],
     ) {
-        if author == self.me {
+        if author == order.room.me() {
             return;
         }
         let Some((header, _)) = order.room.header(author, turn) else {

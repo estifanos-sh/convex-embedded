@@ -72,6 +72,12 @@ impl Orders {
         self.lent.clear();
     }
 
+    pub(crate) fn me(&self, handle: u64) -> Option<sequence::room::Author> {
+        match self.held.get(&handle)? {
+            Seat::Seated(room) | Seat::Dropped(room) => Some(room.me()),
+        }
+    }
+
     /// How many orders the store holds.
     pub(crate) fn len(&self) -> usize {
         self.held.len()
