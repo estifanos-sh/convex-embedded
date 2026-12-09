@@ -15,9 +15,18 @@ final class PageModel {
   private(set) var revisions: Live<PageResult<Revision>>?
   private(set) var comments: Pages<CommentRow>?
   var failure: String?
-  /// Whether the page's history shows: the inspector on a wide screen, a sheet on a phone.
-  var history = false
-  var discussing = false
+  /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
+  /// phone) or its comments.
+  enum Panel { case none, history, comments }
+  var panel: Panel = .none
+  var history: Bool {
+    get { panel == .history }
+    set { panel = newValue ? .history : panel == .history ? .none : panel }
+  }
+  var discussing: Bool {
+    get { panel == .comments }
+    set { panel = newValue ? .comments : panel == .comments ? .none : panel }
+  }
   @ObservationIgnored private let client: ConvexClient
   @ObservationIgnored private weak var workspace: Workspace?
 

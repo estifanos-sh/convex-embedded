@@ -57,11 +57,25 @@ final class Lead: NSObject, UITextViewDelegate {
   /// Whether Enter in the second line is moving the caret to the block it split off.
   private var splitting = false
 
-  private struct Made {
-    var id: String?
-    var text: String
-    var keys: [(base: String, text: String)] = []
-    var join = false
+  /// `asked` ends on the insert's id, `minted` once the body's head is that id.
+  private enum Made {
+    case asked(text: String, keys: [(base: String, text: String)], join: Bool)
+    case minted(id: String, text: String)
+
+    var id: String? {
+      if case .minted(let id, _) = self { id } else { nil }
+    }
+
+    var text: String {
+      switch self {
+      case .asked(let text, _, _), .minted(_, let text): text
+      }
+    }
+
+    /// Joined onto the title before its id came: it leaves once minted.
+    var leaves: Bool {
+      if case .asked(_, _, true) = self { true } else { false }
+    }
   }
 
   init(title: Title, body: Body) {
@@ -120,7 +134,7 @@ final class Lead: NSObject, UITextViewDelegate {
   /// Shows the title and the head as the page holds them, except a part with a keystroke still to
   /// land, which shows its keys.
   func render() {
-    if let id = made?.id, body.head == id, made?.keys.isEmpty == true { made = nil }
+    if let id = made?.id, body.head == id { made = nil }
     joined = joined.filter { body.rows[$0] != nil }
     guard input.markedTextRange == nil else { return }
     let editing = input.isFirstResponder
@@ -128,7 +142,7 @@ final class Lead: NSObject, UITextViewDelegate {
     let parts = Self.lines(now.string)
     let titleLength = (parts.title as NSString).length
     let rendered = NSMutableAttributedString(string: title.draft, attributes: Self.titled)
-    if let made, !made.join {
+    if let made, !made.leaves {
       rendered.append(NSAttributedString(string: "\n" + made.text, attributes: Typeset.attributes([:], "paragraph", Typeset.base)))
     } else if let head, let row = body.rows[head] {
       rendered.append(NSAttributedString(string: "\n", attributes: Typeset.attributes([:], "paragraph", row.props)))
@@ -291,7 +305,7 @@ final class Lead: NSObject, UITextViewDelegate {
     title.type(lines.first ?? "")
     let fresh = Array(lines.dropFirst())
     guard let first = fresh.first else { return }
-    made = Made(text: first)
+    made = .asked(text: first, keys: [], join: false)
     Task {
       var after: String?
       for (index, text) in fresh.enumerated() {
@@ -314,30 +328,27 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// The paragraph made as the second line has its id: the keys typed into it are written now.
   private func landed(_ id: String) {
-    guard var held = made else { return }
-    held.id = id
-    for key in held.keys { body.type(id, base: key.base, text: key.text) }
-    held.keys = []
-    made = held
-    if held.join {
+    guard case .asked(let text, let keys, let join) = made else { return }
+    for key in keys { body.type(id, base: key.base, text: key.text) }
+    if join {
       made = nil
       retire(id)
+    } else {
+      made = .minted(id: id, text: text)
     }
     render()
   }
 
   /// A keystroke in the second line.
   private func second(base: String, text: String) {
-    if var held = made {
-      held.text = text
-      if let id = held.id {
-        body.type(id, base: base, text: text)
-      } else {
-        held.keys.append((base, text))
-      }
-      made = held
-    } else if let head {
-      body.type(head, base: base, text: text)
+    switch made {
+    case .asked(_, let keys, let join):
+      made = .asked(text: text, keys: keys + [(base, text)], join: join)
+    case .minted(let id, _):
+      body.type(id, base: base, text: text)
+      made = .minted(id: id, text: text)
+    case nil:
+      if let head { body.type(head, base: base, text: text) }
     }
   }
 
@@ -361,17 +372,15 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// The newline under the title went: the head's text joined the title, and the head leaves.
   private func join() {
-    if var held = made {
-      if let id = held.id {
-        made = nil
-        retire(id)
-      } else {
-        held.join = true
-        made = held
-      }
-      return
+    switch made {
+    case .minted(let id, _):
+      made = nil
+      retire(id)
+    case .asked(let text, let keys, _):
+      made = .asked(text: text, keys: keys, join: true)
+    case nil:
+      if let head { retire(head) }
     }
-    if let head { retire(head) }
   }
 
   /// Moves `id`'s children up to the top level after it, keeping their order, and removes it.

@@ -52,6 +52,15 @@ export function App(props: { viewport: Viewport }): ReactElement {
 
 type Toasted = Toast & { readonly id: number };
 
+/** The one modal over the workspace. */
+type Overlay =
+  | { readonly kind: "none" }
+  | { readonly kind: "search" }
+  | { readonly kind: "share"; readonly space: Id<"spaces"> }
+  | { readonly kind: "create" };
+
+const none: Overlay = { kind: "none" };
+
 function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
   const { viewport } = props;
   const compact = useSyncExternalStore(viewport.subscribe, () => viewport.compact);
@@ -59,9 +68,7 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
   const [wideSidebar, setWideSidebar] = useState(true);
   const [drawer, setDrawer] = useState(false);
   const [width, setWidth] = useState(storedWidth);
-  const [searching, setSearching] = useState(false);
-  const [sharing, setSharing] = useState<Id<"spaces"> | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [overlay, setOverlay] = useState<Overlay>(none);
   const [inspector, setInspector] = useState<Inspector>(null);
   const [toasts, setToasts] = useState<readonly Toasted[]>([]);
   const sidebar = compact ? drawer : wideSidebar;
@@ -81,9 +88,9 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
       compact,
       sidebar,
       toggleSidebar,
-      search: () => setSearching(true),
-      share: setSharing,
-      newSpace: () => setCreating(true),
+      search: () => setOverlay({ kind: "search" }),
+      share: (space) => setOverlay({ kind: "share", space }),
+      newSpace: () => setOverlay({ kind: "create" }),
       inspector,
       inspect: setInspector,
       report,
@@ -101,7 +108,9 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
       if (!(event.metaKey || event.ctrlKey)) return;
       if (event.key === "k") {
         event.preventDefault();
-        setSearching((open) => !open);
+        setOverlay((now) =>
+          now.kind === "search" ? none : now.kind === "none" ? { kind: "search" } : now,
+        );
       } else if (event.key === "\\") {
         event.preventDefault();
         toggleSidebar();
@@ -182,9 +191,19 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
             </div>
           )}
         </main>
-        <SearchPalette open={searching} onOpenChange={setSearching} />
-        <ShareDialog space={sharing} me={props.name} onClose={() => setSharing(null)} />
-        <NewSpace open={creating} onOpenChange={setCreating} />
+        <SearchPalette
+          open={overlay.kind === "search"}
+          onOpenChange={(open) => setOverlay(open ? { kind: "search" } : none)}
+        />
+        <ShareDialog
+          space={overlay.kind === "share" ? overlay.space : null}
+          me={props.name}
+          onClose={() => setOverlay(none)}
+        />
+        <NewSpace
+          open={overlay.kind === "create"}
+          onOpenChange={(open) => setOverlay(open ? { kind: "create" } : none)}
+        />
         <div className="toasts" role="status" aria-live="polite">
           {toasts.map((each) => (
             <div key={each.id} className="toast" data-tone={each.tone}>

@@ -26,11 +26,28 @@ import { Upload } from "./upload";
 type BlockId = Id<"blocks">;
 
 /** Where the body's writes stand, for the save indicator. */
-export type EditorStatus = {
-  /** A keystroke or an intent is still being written. */
-  saving: boolean;
-  error: { code?: string; message: string } | null;
-};
+export type EditorStatus =
+  | { readonly kind: "saved" }
+  | { readonly kind: "unsaved" }
+  | { readonly kind: "failed"; readonly error: Failure };
+
+type Failure = { code?: string; message: string };
+
+/**
+ * The keys an intent from the keyboard holds. `asked` ends on its turn's answer, `answered` on
+ * its rows reaching the editor, `held` on the caret landing; `keys` is undefined once a click took
+ * the caret back.
+ */
+type Hold =
+  | { readonly kind: "free" }
+  | { readonly kind: "held"; readonly keys: Stroke[] }
+  | { readonly kind: "asked"; readonly turn: number; readonly keys: Stroke[] | undefined }
+  | {
+      readonly kind: "answered";
+      readonly turn: number;
+      readonly keys: Stroke[] | undefined;
+      readonly landed: () => boolean;
+    };
 
 /** A key pressed while an intent from the keyboard is landing. */
 export type Stroke = { readonly key: string; readonly shift: boolean };
@@ -69,7 +86,7 @@ export const blocksType = "application/x-convex-embedded-notes-blocks";
 type Copied = { type: string; props: Props; text: string; marks: Mark[] };
 
 export const PAGE = 64;
-const idle: EditorStatus = { saving: false, error: null };
+const saved: EditorStatus = { kind: "saved" };
 const none: ReadonlySet<BlockId> = new Set();
 
 function failure(error: unknown): { code?: string; message: string } {
@@ -141,7 +158,7 @@ function decodeCopied(input: unknown): Copied[] | undefined {
 export class Body implements Holder {
   readonly entries = new Signal<readonly Entry[]>([]);
   readonly loaded = new Signal(false);
-  readonly status = new Signal<EditorStatus>(idle);
+  readonly status = new Signal<EditorStatus>(saved);
   readonly slash = new Signal<Slash | undefined>(undefined);
   readonly selected = new Signal<ReadonlySet<BlockId>>(none);
   readonly uploads = new Signal<readonly Upload[]>([]);
@@ -172,7 +189,8 @@ export class Body implements Holder {
   /** Every intent, run one after another in the order they were made. */
   #intents: Promise<unknown> = Promise.resolve();
   #running = 0;
-  #error: EditorStatus["error"] = null;
+  /** The failure shown: a block's, until that block writes again, or an intent's or a read's, until the next intent. */
+  #failure: { error: Failure; block: Block | undefined } | undefined;
   /** Where the caret goes once its block's input is in the page. */
   #focus: { id: BlockId; caret: Caret } | undefined;
   /**
@@ -180,20 +198,13 @@ export class Body implements Holder {
    * a split or merge moves the caret to, and against the block's new type after a convert, so a
    * fast typist's next keys follow the Enter instead of landing in the block they left.
    */
-  #held: Stroke[] | undefined;
+  #hold: Hold = { kind: "free" };
   /** Keys held when a click took the caret: played where their intent lands, the caret then given back. */
   #owed: { keys: Stroke[]; at: { id: BlockId; caret: Caret } | undefined } | undefined;
   /** The times the caret went back to the person: an intent begun before one does not take it. */
   #clicks = 0;
-  /**
-   * What tells a resolved intent's rows have reached the editor: a write can resolve before the
-   * page watch delivers it, and a held key decides by the row it lands on.
-   */
-  #landing: (() => boolean) | undefined;
-  /** The latest intent that holds keys: only it plays them. */
-  #turn = 0;
-  /** The latest such intent has not resolved. */
-  #awaiting = false;
+  /** The number of the latest intent that holds keys: only it plays them. */
+  #turns = 0;
   /**
    * The block and caret the person last had, or a landing or a replayed key last left: put back
    * when a move takes the input from them, and read in place of the input's own selection while
@@ -239,11 +250,11 @@ export class Body implements Holder {
       PAGE,
     );
     const readPages = (): void => {
-      const { pages: read, status, error } = pages.snapshot;
-      if (error !== undefined) return this.failed(error);
-      if (status === "CanLoadMore") pages.loadMore();
-      if (status !== "Exhausted") return this.#withheld();
-      this.#paged(read);
+      const snapshot = pages.snapshot;
+      if (snapshot.status === "Failed") return this.failed(snapshot.error);
+      if (snapshot.status === "CanLoadMore") pages.loadMore();
+      if (snapshot.status !== "Exhausted") return this.#withheld();
+      this.#paged(snapshot.pages);
     };
     this.#stops.push(pages.subscribe(readPages));
     readPages();
@@ -295,11 +306,12 @@ export class Body implements Holder {
   writing(block: Block, writing: boolean): void {
     if (writing) this.#writing.add(block);
     else this.#writing.delete(block);
+    if (this.#failure?.block === block && !block.title.failed) this.#failure = undefined;
     this.#status();
   }
 
-  failed(error: unknown): void {
-    this.#error = failure(error);
+  failed(error: unknown, block?: Block): void {
+    this.#failure = { error: failure(error), block };
     this.#status();
   }
 
@@ -311,11 +323,11 @@ export class Body implements Holder {
 
   release(): void {
     this.#clicks++;
-    const keys = this.#held;
+    const keys = this.#keys;
     if (keys !== undefined && keys.length > 0)
       this.#owed = { keys: [...(this.#owed?.keys ?? []), ...keys], at: this.#focus ?? this.#caret };
     this.#focus = undefined;
-    this.#held = undefined;
+    this.#keep(undefined);
   }
 
   #reach(clicks: number, id: BlockId, caret: Caret): void {
@@ -325,7 +337,7 @@ export class Body implements Holder {
 
   #play(): void {
     const owed = this.#owed;
-    if (owed === undefined || this.#awaiting || this.#landing !== undefined) return;
+    if (owed === undefined || this.#hold.kind === "asked" || this.#hold.kind === "answered") return;
     const { at } = owed;
     const block =
       at === undefined || this.entry(at.id) === undefined ? undefined : this.#blocks.get(at.id);
@@ -337,12 +349,12 @@ export class Body implements Holder {
       this.#caret = at;
       block.focus(at.caret);
     }
-    this.#held = owed.keys;
+    this.#keep(owed.keys);
     this.#replay();
-    const rest = this.#holding;
+    const rest = this.#keys;
     if (rest !== undefined) {
       this.#clicks++;
-      this.#held = undefined;
+      this.#keep(undefined);
       if (rest.length > 0) this.#owed = { keys: rest, at: this.#caret };
     }
     if (block === undefined || person === undefined || back === undefined) return;
@@ -387,7 +399,7 @@ export class Body implements Holder {
 
   /** Takes `stroke` to play once the caret lands, while an intent moving it is in flight. */
   hold(stroke: Stroke): boolean {
-    const held = this.#held;
+    const held = this.#keys;
     const printable =
       stroke.key.length === 1 ||
       (stroke.key.length === 2 && (stroke.key.codePointAt(0) ?? 0) > 0xffff);
@@ -442,15 +454,22 @@ export class Body implements Holder {
     return last;
   }
 
-  /** `#held` as an intent in the loop of {@link Body.#replay} may have set it, past TypeScript's narrowing. */
-  get #holding(): Stroke[] | undefined {
-    return this.#held;
+  /** The keys held, as an intent in the loop of {@link Body.#replay} may have set them. */
+  get #keys(): Stroke[] | undefined {
+    return this.#hold.kind === "free" ? undefined : this.#hold.keys;
+  }
+
+  /** Holds `keys` in the current turn, or, with none in flight, until the caret lands. */
+  #keep(keys: Stroke[] | undefined): void {
+    const hold = this.#hold;
+    if (hold.kind === "asked" || hold.kind === "answered") this.#hold = { ...hold, keys };
+    else this.#hold = keys === undefined ? { kind: "free" } : { kind: "held", keys };
   }
 
   #land(block: Block, caret: Caret): void {
     this.#caret = { id: block.id, caret };
     block.focus(caret);
-    if (this.#landing === undefined && !this.#awaiting) this.#replay();
+    if (this.#hold.kind === "free" || this.#hold.kind === "held") this.#replay();
   }
 
   /**
@@ -458,11 +477,11 @@ export class Body implements Holder {
    * holds again, and the keys after it wait with it.
    */
   #replay(): void {
-    const held = this.#held;
+    const held = this.#keys;
     if (held === undefined) return;
-    this.#held = undefined;
+    this.#keep(undefined);
     for (let at = 0; at < held.length; at++) {
-      const pending = this.#holding;
+      const pending = this.#keys;
       if (pending !== undefined) {
         pending.push(...held.slice(at));
         return;
@@ -519,16 +538,14 @@ export class Body implements Holder {
 
   /** Holds the keys pressed until `intent` lands, playing them where the caret is if it fails. */
   #moving(intent: () => Promise<unknown>, landed: () => boolean = () => true): void {
-    this.#held ??= [];
-    const turn = ++this.#turn;
-    this.#awaiting = true;
-    this.#landing = undefined;
+    const turn = ++this.#turns;
+    this.#hold = { kind: "asked", turn, keys: this.#keys ?? [] };
     void this.#run(async () => ({ answer: await intent() })).then((done) => {
-      if (turn !== this.#turn) return;
-      this.#awaiting = false;
+      const hold = this.#hold;
+      if (hold.kind !== "asked" || hold.turn !== turn) return;
       if (done === undefined || done.answer === false) this.#carried = undefined;
       if (done === undefined || done.answer === false || landed()) this.#settled();
-      else this.#landing = landed;
+      else this.#hold = { kind: "answered", turn, keys: hold.keys, landed };
     });
   }
 
@@ -537,7 +554,8 @@ export class Body implements Holder {
    * does not show is dropped, as that block's input will not come, and one already in the page lands.
    */
   #settled(): void {
-    this.#landing = undefined;
+    const keys = this.#keys;
+    this.#hold = keys === undefined ? { kind: "free" } : { kind: "held", keys };
     this.#play();
     const focus = this.#focus;
     if (focus === undefined || this.entry(focus.id) === undefined) {
@@ -588,7 +606,7 @@ export class Body implements Holder {
       }
     }
     if (placed) this.#layout();
-    if (this.#landing?.() === true) this.#settled();
+    if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
   }
 
   /** Whether two reads of a row stand in the list alike: its type and its number's start. */
@@ -645,7 +663,7 @@ export class Body implements Holder {
     for (const id of this.#blocks.keys()) if (!held.has(id)) this.#blocks.delete(id);
     for (const [hosted, block] of refiled) this.#moved(block.minted, hosted);
     this.#layout();
-    if (this.#landing?.() === true) this.#settled();
+    if (this.#hold.kind === "answered" && this.#hold.landed()) this.#settled();
     const selected = this.selected.get();
     if ([...selected].some((id) => !held.has(id)))
       this.selected.write(new Set([...selected].filter((id) => held.has(id))));
@@ -809,10 +827,20 @@ export class Body implements Holder {
   }
 
   #status(): void {
-    const saving = this.#running > 0 || this.#writing.size > 0;
+    const failed = this.#failure;
+    const next: EditorStatus =
+      failed !== undefined
+        ? { kind: "failed", error: failed.error }
+        : this.#running > 0 || this.#writing.size > 0
+          ? { kind: "unsaved" }
+          : saved;
     const current = this.status.get();
-    if (current.saving === saving && current.error === this.#error) return;
-    this.status.write({ saving, error: this.#error });
+    if (
+      current.kind === next.kind &&
+      (current.kind !== "failed" || next.kind !== "failed" || current.error === next.error)
+    )
+      return;
+    this.status.write(next);
   }
 
   /**
@@ -822,13 +850,13 @@ export class Body implements Holder {
    */
   #run<T>(intent: () => Promise<T>): Promise<T | undefined> {
     this.#running++;
-    this.#error = null;
+    if (this.#failure?.block === undefined) this.#failure = undefined;
     this.#status();
     const run = this.#intents.then(async () => {
       try {
         return await intent();
       } catch (error) {
-        this.#error = failure(error);
+        this.#failure = { error: failure(error), block: undefined };
         return undefined;
       } finally {
         this.#running--;

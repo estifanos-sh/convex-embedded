@@ -12,19 +12,22 @@ extension Image {
   }
 }
 
-/// Where the device's link to the deployment and its unsent writes stand.
-enum Phase: CaseIterable {
-  case dialed, synced, unsettled, offline, outdated, stopped
-
-  @MainActor static func of(_ connection: Connection) -> Phase {
-    if connection.outdated { return .outdated }
-    if connection.failure != nil { return .stopped }
-    switch connection.link {
-    case .online: return connection.pending ? .unsettled : .synced
+extension Connection {
+  /// Where the link and the unsent writes stand.
+  var status: Phase {
+    if outdated { return .outdated }
+    if failure != nil { return .stopped }
+    switch link {
+    case .online: return pending ? .unsettled : .synced
     case .offline: return .offline
     case .unopened: return .dialed
     }
   }
+}
+
+/// Where the device's link to the deployment and its unsent writes stand.
+enum Phase: CaseIterable {
+  case dialed, synced, unsettled, offline, outdated, stopped
 
   /// The phase and the session's links as one or two sentences, nil while all is well.
   @MainActor static func words(_ connection: Connection, linked: Int) -> String? {
@@ -35,7 +38,7 @@ enum Phase: CaseIterable {
       : unsent == 1 ? "1 edit is waiting to send." : "\(unsent) edits are waiting to send."
     let link = linked == 0 ? nil : linked == 1 ? "Linked to 1 of your devices." : "Linked to \(linked) of your devices."
     let said: String? =
-      switch of(connection) {
+      switch connection.status {
       case .synced: nil
       case .dialed: "Connecting."
       case .unsettled: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."

@@ -5,7 +5,7 @@ import { api } from "~convex/_generated/api";
 
 import { Icon } from "./icon";
 import { client, router } from "./lib/client";
-import { Banner, decodeFailure, type Failure } from "./ui";
+import { Banner, decodeFailure, type Attempt } from "./ui";
 
 type Kind = "shared" | "private";
 
@@ -31,24 +31,25 @@ export function NewSpace(props: {
 }): ReactElement {
   const [kind, setKind] = useState<Kind>("shared");
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setBusy(true);
-    setFailure(null);
+    setAttempt({ kind: "running" });
     try {
       await create(kind, name);
       setName("");
+      setAttempt({ kind: "idle" });
       props.onOpenChange(false);
     } catch (error) {
-      setFailure(decodeFailure(error));
-    } finally {
-      setBusy(false);
+      setAttempt({ kind: "failed", failure: decodeFailure(error) });
     }
   };
+  const change = (open: boolean): void => {
+    if (!open && attempt.kind === "failed") setAttempt({ kind: "idle" });
+    props.onOpenChange(open);
+  };
   return (
-    <Dialog.Root open={props.open} onOpenChange={props.onOpenChange}>
+    <Dialog.Root open={props.open} onOpenChange={change}>
       <Dialog.Portal>
         <Dialog.Backdrop className="backdrop" />
         <Dialog.Popup className="sheet newSpace">
@@ -95,9 +96,13 @@ export function NewSpace(props: {
                 <Icon name="check" size={20} className="chosen" />
               </button>
             </div>
-            {failure === null ? null : <Banner failure={failure} />}
-            <button className="button primary block" type="submit" disabled={busy}>
-              {busy ? <span className="spinner" /> : null}
+            {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
+            <button
+              className="button primary block"
+              type="submit"
+              disabled={attempt.kind === "running"}
+            >
+              {attempt.kind === "running" ? <span className="spinner" /> : null}
               Create space
             </button>
           </form>
@@ -113,17 +118,14 @@ export function NewSpace(props: {
  */
 export function FirstSpace(props: { onMore: () => void }): ReactElement {
   const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    setBusy(true);
-    setFailure(null);
+    setAttempt({ kind: "running" });
     try {
       await create("shared", name);
     } catch (error) {
-      setFailure(decodeFailure(error));
-      setBusy(false);
+      setAttempt({ kind: "failed", failure: decodeFailure(error) });
     }
   };
   return (
@@ -139,12 +141,16 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
           value={name}
           onChange={(event) => setName(event.currentTarget.value)}
         />
-        <button className="button primary" type="submit" disabled={busy || name.trim() === ""}>
-          {busy ? <span className="spinner" /> : null}
+        <button
+          className="button primary"
+          type="submit"
+          disabled={attempt.kind === "running" || name.trim() === ""}
+        >
+          {attempt.kind === "running" ? <span className="spinner" /> : null}
           Create space
         </button>
       </form>
-      {failure === null ? null : <Banner failure={failure} />}
+      {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <button className="plainButton" type="button" onClick={props.onMore}>
         Make a private space instead
       </button>

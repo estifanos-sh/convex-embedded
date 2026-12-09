@@ -19,17 +19,19 @@ it:
 
 ```tsx
 function OlderStoreNotice(): ReactElement {
-  const [confirming, setConfirming] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [step, setStep] = useState<
+    | { kind: "idle" }
+    | { kind: "confirm" }
+    | { kind: "running" }
+    | { kind: "failed"; message: string }
+  >({ kind: "idle" });
   const reset = async () => {
-    setResetting(true);
+    setStep({ kind: "running" });
     try {
       await client.reset();
       location.reload();
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-      setResetting(false);
+      setStep({ kind: "failed", message: error instanceof Error ? error.message : String(error) });
     }
   };
 ```

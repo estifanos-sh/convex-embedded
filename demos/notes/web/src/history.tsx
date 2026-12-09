@@ -6,7 +6,7 @@ import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
 import { Icon } from "./icon";
-import { Banner, decodeFailure, Loading, when, type Failure } from "./ui";
+import { Banner, decodeFailure, Loading, when, type Attempt } from "./ui";
 
 /** Why the deployment refused a write, as one line. */
 const REASONS: Record<NonNullable<EmbeddedRevision["code"]>, string> = {
@@ -82,17 +82,14 @@ export function History(props: {
   });
   const save = useMutation(api.rev.create);
   const restore = useMutation(api.rev.restore);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const run = async (write: () => Promise<unknown>): Promise<void> => {
-    setBusy(true);
-    setFailure(null);
+    setAttempt({ kind: "running" });
     try {
       await write();
+      setAttempt({ kind: "idle" });
     } catch (error) {
-      setFailure(decodeFailure(error));
-    } finally {
-      setBusy(false);
+      setAttempt({ kind: "failed", failure: decodeFailure(error) });
     }
   };
   const revisions = (listed?.page ?? [])
@@ -150,12 +147,12 @@ export function History(props: {
           </div>
         </>
       )}
-      {failure === null ? null : <Banner failure={failure} />}
+      {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <div className="scrubActions">
         <button
           className="button"
           type="button"
-          disabled={busy}
+          disabled={attempt.kind === "running"}
           onClick={() => void run(async () => props.onSelect(await save({ id: props.page })))}
         >
           Save a version
@@ -164,7 +161,7 @@ export function History(props: {
           <button
             className="button primary"
             type="button"
-            disabled={busy}
+            disabled={attempt.kind === "running"}
             onClick={() =>
               void run(async () => {
                 await restore({ id: props.page, revId: selected.revId });

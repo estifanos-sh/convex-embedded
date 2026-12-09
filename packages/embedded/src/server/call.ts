@@ -185,7 +185,7 @@ export class Call {
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
   #reclaimed: number | undefined;
   /** {@link Admitted} */
-  #through = -1;
+  #through: number | undefined;
   /** {@link HeldLaw}: the replica's admission row as the call's last settle left it. */
   #admission: HeldAdmission | undefined;
   #folds: Partial<Usage> = {};
@@ -343,7 +343,7 @@ export class Call {
     const named = [...held, ...request.records.flatMap(({ unfolded }) => unfolded ?? [])];
     const rows = [...named, ...request.records.flatMap(({ fields }) => fields)];
     const inserted = request.records
-      .filter(({ counter }) => counter > this.#through)
+      .filter(({ counter }) => this.#through === undefined || counter > this.#through)
       .flatMap(({ inserts }) =>
         Inserts.decode(inserts).map(({ table, localId }) => ({ table, rowId: localId })),
       );
@@ -402,7 +402,7 @@ export class Call {
     );
     if (!bound) return false;
     this.#admission = admission;
-    this.#through = admission?.readyThrough ?? -1;
+    this.#through = admission?.readyThrough;
     for (const told of answers) {
       if (
         this.#answers.length > 0 &&
@@ -450,7 +450,8 @@ export class Call {
       (this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes || room < 1)
     )
       return "cut";
-    if (pushed.counter <= this.#through) return await this.#resent(at);
+    if (this.#through !== undefined && pushed.counter <= this.#through)
+      return await this.#resent(at);
     const rows = this.#rows(pushed);
     this.#hold = Meter.max(this.#hold, rows);
     const reserve = Meter.plus(
@@ -500,7 +501,7 @@ export class Call {
       if (failed !== undefined) throw new ConvexError({ [Transport.RUN]: failed });
       shared = true;
       if (plan.stale(at, at)) plan.prepared.delete(at);
-      if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through);
+      if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through ?? -1);
       if (plan.prepared.has(at) && plan.prepared.has(at + 1) && at + 1 < this.#bound)
         return await this.#shared(at, pushed, {
           fields,
@@ -1149,7 +1150,7 @@ export class Call {
     }
     this.#answer({
       outcome: "held",
-      readyThrough: this.#through,
+      readyThrough: this.#through ?? -1,
       rows: [],
       wait: { ...wait, backlog },
     });
@@ -1283,7 +1284,7 @@ export class Call {
   async #resent(at: number): Promise<number> {
     const resent: Entry[] = [];
     for (const pushed of this.request.records.slice(at)) {
-      if (pushed.counter > this.#through) break;
+      if (this.#through === undefined || pushed.counter > this.#through) break;
       resent.push(pushed);
     }
     const admission = this.#admission;
@@ -1333,7 +1334,7 @@ export class Call {
     this.#answer({ ...refused, rows: [] });
     if (admitted) return;
     if (refused.outcome === Call.#unbound().outcome) this.#unbounded = true;
-    this.#through = Math.max(this.#through, refused.readyThrough);
+    this.#through = Math.max(this.#through ?? refused.readyThrough, refused.readyThrough);
     if (Outcome.cuts(refused.outcome, "pushed"))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
   }

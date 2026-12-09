@@ -369,7 +369,10 @@ function Sealed({ error }: { error: unknown }) {
 function Head({ body, held }: { body: Body; held: Held }) {
   const styles = sheets[useScheme()];
   const { read, space } = held;
-  const failure = useSyncExternalStore(body.failure.subscribe, body.failure.get);
+  const failure = useSyncExternalStore(body.save.subscribe, () => {
+    const save = body.save.get();
+    return save.kind === "failed" ? save.message : null;
+  });
   if (read === null) return null;
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";

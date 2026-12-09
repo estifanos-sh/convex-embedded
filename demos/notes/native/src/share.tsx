@@ -284,15 +284,23 @@ function Verify({
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
   const [showing, setShowing] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const [done, setDone] = useState(false);
+  const [check, setCheck] = useState<
+    { kind: "idle" } | { kind: "scanner" } | { kind: "checked" } | { kind: "verified" }
+  >({ kind: "idle" });
   const pin = (read: string) => {
-    setScanning(false);
+    if (check.kind === "checked") return;
     const wrong = refused(read);
-    if (wrong !== null) return onFailed(wrong);
+    if (wrong !== null) {
+      setCheck({ kind: "idle" });
+      return onFailed(wrong);
+    }
+    setCheck({ kind: "checked" });
     run({ value: read }).then(
-      () => setDone(true),
-      (error: unknown) => onFailed(saidOfCode(error)),
+      () => setCheck({ kind: "verified" }),
+      (error: unknown) => {
+        setCheck({ kind: "idle" });
+        onFailed(saidOfCode(error));
+      },
     );
   };
   return (
@@ -305,8 +313,16 @@ function Verify({
         />
         <Row
           chevron
-          detail={done ? "Verified." : undefined}
-          onPress={() => setScanning(true)}
+          detail={
+            check.kind === "verified"
+              ? "Verified."
+              : check.kind === "checked"
+                ? "Checking."
+                : undefined
+          }
+          onPress={() => {
+            if (check.kind !== "checked") setCheck({ kind: "scanner" });
+          }}
           title="Scan their code"
         />
         <Row
@@ -335,10 +351,10 @@ function Verify({
           </View>
         )
       ) : null}
-      {scanning ? (
+      {check.kind === "scanner" ? (
         <Scanner
           hint="Their code is under Share, Verify in person, on their device."
-          onClose={() => setScanning(false)}
+          onClose={() => setCheck({ kind: "idle" })}
           onScanned={pin}
           title="Scan their code"
         />

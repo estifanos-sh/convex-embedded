@@ -1,6 +1,17 @@
 /** One title edit: the text the input showed (`base`), and the next. */
 export type TitleEdit = { readonly base?: string; readonly next: string };
 
+/** docs/spec/mutations/settlement.yaml, Answered; docs/spec/principles.yaml, NoLoss */
+type TitleState =
+  | { readonly kind: "settled" }
+  | { readonly kind: "sent"; readonly writes: number; readonly covered: number }
+  | {
+      readonly kind: "failed";
+      readonly base: string | undefined;
+      readonly writes: number;
+      readonly covered: number;
+    };
+
 /**
  * A title edited as a whole string: each keystroke is one write of the edit from what the input
  * showed to what it shows, called as it is typed, never held: the client runs a device's writes
@@ -10,10 +21,9 @@ export type TitleEdit = { readonly base?: string; readonly next: string };
  * title once no write is still to resolve.
  */
 export class Title {
-  #writes = 0;
+  #state: TitleState = { kind: "settled" };
+  #serial = 0;
   #writing: Promise<void> = Promise.resolve();
-  /** The base of the first write that failed: the draft it was typed over is still unauthored. */
-  #failed: { base: string | undefined } | undefined;
   #draft: string;
   readonly #listeners = new Set<() => void>();
   // Plain fields, not parameter properties: the deployment bundler evaluates this module, which
@@ -27,7 +37,7 @@ export class Title {
 
   /** Whether a written value is still to resolve. */
   get pending(): boolean {
-    return this.#writes > 0;
+    return this.#state.kind !== "settled" && this.#state.writes > 0;
   }
 
   /** Settles once every value written so far resolved, with the last one's outcome. */
@@ -54,7 +64,7 @@ export class Title {
 
   /** Whether a write failed: the draft is typed text the deployment has not got. */
   get failed(): boolean {
-    return this.#failed !== undefined;
+    return this.#state.kind === "failed";
   }
 
   /**
@@ -64,7 +74,7 @@ export class Title {
    * answers at or after it (docs/spec/mutations/settlement.yaml, Answered).
    */
   read(title: string): void {
-    if (this.pending || this.#failed !== undefined) return;
+    if (this.#state.kind !== "settled") return;
     this.#show(title);
   }
 
@@ -75,16 +85,18 @@ export class Title {
    * the text that write was typed over, so writing the draft again retries it.
    */
   write(next: string, base?: string): Promise<void> {
-    const from = this.#failed === undefined ? base : this.#failed.base;
-    this.#failed = undefined;
-    this.#writes++;
+    const state = this.#state;
+    const from = state.kind === "failed" ? state.base : base;
+    const serial = ++this.#serial;
+    this.#state = {
+      kind: "sent",
+      writes: (state.kind === "settled" ? 0 : state.writes) + 1,
+      covered: state.kind === "failed" ? serial : state.kind === "sent" ? state.covered : 0,
+    };
     const written = this.#edit(from === undefined ? { next } : { base: from, next }).then(
-      () => {
-        this.#writes--;
-      },
+      () => this.#answered(serial, undefined),
       (error: unknown) => {
-        this.#writes--;
-        this.#failed ??= { base: from };
+        this.#answered(serial, { base: from });
         throw error;
       },
     );
@@ -95,6 +107,16 @@ export class Title {
       () => written,
     );
     return this.#writing;
+  }
+
+  #answered(serial: number, refused: { base: string | undefined } | undefined): void {
+    const state = this.#state;
+    if (state.kind === "settled") return;
+    const writes = state.writes - 1;
+    if (state.kind === "failed") this.#state = { ...state, writes };
+    else if (refused !== undefined && serial >= state.covered)
+      this.#state = { kind: "failed", base: refused.base, writes, covered: state.covered };
+    else this.#state = writes === 0 ? { kind: "settled" } : { ...state, writes };
   }
 
   #show(draft: string): void {

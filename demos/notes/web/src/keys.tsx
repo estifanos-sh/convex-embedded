@@ -19,7 +19,7 @@ import { Scanner } from "./lib/scanner";
 import { DeviceMark } from "./mark";
 import { QrCode } from "./qr-code";
 import { useShell } from "./shell";
-import { Banner, decodeFailure, Loading, type Failure } from "./ui";
+import { Banner, decodeFailure, Loading, type Attempt, type Failure } from "./ui";
 
 /** This device's lock as the Devices screen and the locked canvas read it. */
 export function useLock(): Lock {
@@ -59,31 +59,28 @@ export function CodeEntry(props: {
   const run = useMutation(unlock);
   const [mode, setMode] = useState<"scan" | "type">(props.start ?? "scan");
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const submit = async (value: string): Promise<void> => {
     const text = value.trim();
     if (props.onRequest !== undefined && Mark.decode(text) !== undefined) {
       props.onRequest(text);
       return;
     }
-    setBusy(true);
-    setFailure(null);
+    setAttempt({ kind: "running" });
     try {
       await run({ value: text });
       setDraft("");
+      setAttempt({ kind: "idle" });
       props.onDone?.();
     } catch (error) {
-      setFailure(decodeFailure(error));
-    } finally {
-      setBusy(false);
+      setAttempt({ kind: "failed", failure: decodeFailure(error) });
     }
   };
   const scanned = decodeScanned(draft);
   return (
     <div className="codeEntry">
       {mode === "scan" ? (
-        <Viewfinder busy={busy} onRead={(text) => void submit(text)} />
+        <Viewfinder busy={attempt.kind === "running"} onRead={(text) => void submit(text)} />
       ) : (
         <form
           className="codeForm"
@@ -102,14 +99,18 @@ export function CodeEntry(props: {
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
-          <button className="button primary" type="submit" disabled={busy || draft.trim() === ""}>
-            {busy ? <span className="spinner" /> : null}
+          <button
+            className="button primary"
+            type="submit"
+            disabled={attempt.kind === "running" || draft.trim() === ""}
+          >
+            {attempt.kind === "running" ? <span className="spinner" /> : null}
             {scanned?.kind === "fingerprint" ? "Verify" : "Use code"}
           </button>
         </form>
       )}
       <p className="footnote">{props.hint}</p>
-      {failure === null ? null : <Banner failure={failure} />}
+      {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <button
         className="plainButton"
         type="button"
@@ -389,18 +390,15 @@ function Approve(props: {
   const shell = useShell();
   const run = useMutation(unlock);
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 64 });
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
   const add = async (): Promise<void> => {
-    setBusy(true);
-    setFailure(null);
+    setAttempt({ kind: "running" });
     try {
       await run({ value: props.request });
       shell.toast({ text: "Added the new device", tone: "plain" });
       props.onDone();
     } catch (error) {
-      setFailure(decodeFailure(error));
-      setBusy(false);
+      setAttempt({ kind: "failed", failure: decodeFailure(error) });
     }
   };
   const count = spaces.status === "Exhausted" ? spaces.results.length : null;
@@ -432,14 +430,14 @@ function Approve(props: {
           </div>
         )}
       </div>
-      {failure === null ? null : <Banner failure={failure} />}
+      {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <button
         className="button primary block"
         type="button"
-        disabled={busy}
+        disabled={attempt.kind === "running"}
         onClick={() => void add()}
       >
-        {busy ? <span className="spinner" /> : null}
+        {attempt.kind === "running" ? <span className="spinner" /> : null}
         Add this device
       </button>
       <button className="plainButton" type="button" onClick={props.onCancel}>

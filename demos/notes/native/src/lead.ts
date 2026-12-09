@@ -26,6 +26,15 @@ type Inserted = {
   readonly writer: Title;
 };
 
+/**
+ * The field's second line: the body's head, a head inserted and still to become it, or the head
+ * joined to the title, shown in neither place until its removal lands.
+ */
+type LeadState =
+  | { readonly kind: "head" }
+  | { readonly kind: "inserted"; readonly inserted: Inserted }
+  | { readonly kind: "joined"; readonly gone: Block };
+
 const UNMARKED: Mark[] = [];
 
 /**
@@ -83,9 +92,7 @@ export class Lead {
   #caret = 0;
   #head: Block | undefined;
   #unview: () => void = () => undefined;
-  #inserted: Inserted | undefined;
-  /** The head joined to the title, shown in neither place until its removal lands. */
-  #gone: Block | undefined;
+  #state: LeadState = { kind: "head" };
   readonly #stops: (() => void)[] = [];
 
   constructor(
@@ -128,7 +135,7 @@ export class Lead {
 
   /** Whether the field shows the block `id` on its second line. */
   holds(id: BlockId): boolean {
-    return this.#inserted === undefined && this.#gone === undefined && this.#head?.id === id;
+    return this.#state.kind === "head" && this.#head?.id === id;
   }
 
   attach(input: Input | null): void {
@@ -179,7 +186,7 @@ export class Lead {
   retry(): void {
     this.failed.write(false);
     this.#watch(this.title.type(this.title.draft));
-    const writer = this.#inserted?.writer;
+    const writer = this.#state.kind === "inserted" ? this.#state.inserted.writer : undefined;
     if (writer !== undefined) this.#watch(writer.type(writer.draft));
   }
 
@@ -221,7 +228,7 @@ export class Lead {
 
   /** A change to the head's line, which `next` it now shows: `inserted` at `at` over `removed` units. */
   #line(next: string, at: number, inserted: string, removed: number): void {
-    const pending = this.#inserted;
+    const pending = this.#state.kind === "inserted" ? this.#state.inserted : undefined;
     const head = this.#head;
     if (!next.includes("\n")) {
       if (pending !== undefined) this.#watch(pending.writer.type(next));
@@ -276,7 +283,7 @@ export class Lead {
         );
       }, first),
     };
-    this.#inserted = inserted;
+    this.#state = { kind: "inserted", inserted };
     inserted.writer.subscribe(() => this.#update());
     void id.then(
       (minted) => {
@@ -290,18 +297,19 @@ export class Lead {
 
   /** Backspace at the start of the head's line: its text joins the title's end. */
   #join(): void {
-    const pending = this.#inserted;
-    this.#inserted = undefined;
-    if (pending !== undefined) {
-      void pending.id.then((id) => this.body.discard(id));
+    const state = this.#state;
+    this.#state = { kind: "head" };
+    if (state.kind === "inserted") {
+      void state.inserted.id.then((id) => this.body.discard(id));
       return;
     }
     const head = this.#head;
     if (head === undefined) return;
-    this.#gone = head;
+    this.#state = { kind: "joined", gone: head };
     void this.body.join(head).then((dropped) => {
-      if (dropped !== undefined || this.#gone !== head) return;
-      this.#gone = undefined;
+      const now = this.#state;
+      if (dropped !== undefined || now.kind !== "joined" || now.gone !== head) return;
+      this.#state = { kind: "head" };
       this.#update();
     });
   }
@@ -316,7 +324,7 @@ export class Lead {
 
   #rehead(): void {
     const head = this.body.head.get();
-    if (this.#gone !== undefined && head !== this.#gone) this.#gone = undefined;
+    if (this.#state.kind === "joined" && head !== this.#state.gone) this.#state = { kind: "head" };
     if (head !== this.#head) {
       this.#unview();
       this.#head = head;
@@ -327,8 +335,9 @@ export class Lead {
 
   /** The line the field shows under the title, and the inserted head, until its row is the head's. */
   #line2(): Rich | undefined {
-    const pending = this.#inserted;
-    if (pending !== undefined) {
+    const state = this.#state;
+    if (state.kind === "inserted") {
+      const pending = state.inserted;
       const minted = pending.minted;
       const block = minted === undefined ? undefined : this.body.keyed(minted);
       if (
@@ -339,9 +348,9 @@ export class Lead {
         block !== this.#head
       )
         return { text: pending.writer.draft, marks: UNMARKED };
-      this.#inserted = undefined;
+      this.#state = { kind: "head" };
     }
-    if (this.#gone !== undefined) return undefined;
+    if (state.kind === "joined") return undefined;
     return this.#head?.rich;
   }
 
@@ -349,14 +358,16 @@ export class Lead {
     if (this.#changing) return;
     const line = this.#line2();
     const title = this.title.draft;
-    const pending = this.#inserted;
-    const minted = pending?.minted;
+    const state = this.#state;
+    const minted = state.kind === "inserted" ? state.inserted.minted : undefined;
     this.hides.write(
-      pending === undefined
-        ? (this.#gone ?? this.#head)?.id
-        : minted === undefined
-          ? undefined
-          : this.body.keyed(minted)?.id,
+      state.kind === "joined"
+        ? state.gone.id
+        : state.kind === "head"
+          ? this.#head?.id
+          : minted === undefined
+            ? undefined
+            : this.body.keyed(minted)?.id,
     );
     const was = this.lines.get();
     if (was.title === title && same(was.line, line)) return;

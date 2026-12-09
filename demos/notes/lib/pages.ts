@@ -9,31 +9,40 @@ interface PageWatch<Item> {
 /** Where the list stands, named as Convex's `usePaginatedQuery` names it. */
 type PagesStatus = "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
 
-interface PagesSnapshot<Item> {
-  /**
-   * The loaded pages in order, up to the first still loading: an unchanged page is the same array
-   * from one snapshot to the next, so a reader touches only the pages that moved.
-   */
-  readonly pages: readonly (readonly Item[])[];
-  readonly status: PagesStatus;
-  readonly error: unknown;
-}
+/**
+ * The loaded pages in order, up to the first still loading: an unchanged page is the same array
+ * from one snapshot to the next, so a reader touches only the pages that moved.
+ */
+type PagesSnapshot<Item> =
+  | { readonly pages: readonly (readonly Item[])[]; readonly status: PagesStatus }
+  | {
+      readonly pages: readonly (readonly Item[])[];
+      readonly status: "Failed";
+      readonly error: unknown;
+    };
 
-/** One page's watch and the latest result it answered. */
+type PageState<Item> =
+  | { readonly kind: "asked" }
+  | { readonly kind: "answered"; readonly result: PaginationResult<Item> }
+  | { readonly kind: "failed"; readonly error: unknown };
+
+/** One page's watch and the latest answer it gave. */
 class Page<Item> {
-  result: PaginationResult<Item> | undefined;
-  error: unknown;
+  state: PageState<Item> = { kind: "asked" };
   readonly #stop: () => void;
+
+  get result(): PaginationResult<Item> | undefined {
+    return this.state.kind === "answered" ? this.state.result : undefined;
+  }
 
   constructor(watch: PageWatch<Item>, changed: () => void) {
     const read = (): void => {
       try {
         const result = watch.localQueryResult();
         if (result === undefined || result === this.result) return;
-        this.result = result;
-        this.error = undefined;
+        this.state = { kind: "answered", result };
       } catch (error) {
-        this.error = error;
+        this.state = { kind: "failed", error };
       }
       changed();
     };
@@ -55,7 +64,7 @@ class Page<Item> {
 export class Pages<Item> {
   #pages: Page<Item>[] = [];
   #listeners = new Set<() => void>();
-  #snapshot: PagesSnapshot<Item> = { pages: [], status: "LoadingFirstPage", error: undefined };
+  #snapshot: PagesSnapshot<Item> = { pages: [], status: "LoadingFirstPage" };
 
   constructor(
     private readonly open: (paginationOpts: PaginationOptions) => PageWatch<Item>,
@@ -98,16 +107,20 @@ export class Pages<Item> {
 
   #changed(): void {
     const pages: (readonly Item[])[] = [];
-    let error: unknown;
     // As Convex's `usePaginatedQuery`: the pages in order up to the first still loading.
     let loading = false;
     for (const page of this.#pages) {
-      error ??= page.error;
-      if (page.result === undefined) {
+      const state = page.state;
+      if (state.kind === "failed") {
+        this.#snapshot = { pages, status: "Failed", error: state.error };
+        for (const listener of this.#listeners) listener();
+        return;
+      }
+      if (state.kind === "asked") {
         loading = true;
         break;
       }
-      pages.push(page.result.page);
+      pages.push(state.result.page);
     }
     const first = this.#pages[0]?.result;
     const last = this.#pages.at(-1)?.result;
@@ -119,7 +132,7 @@ export class Pages<Item> {
           : last.isDone
             ? "Exhausted"
             : "CanLoadMore";
-    this.#snapshot = { pages, status, error };
+    this.#snapshot = { pages, status };
     for (const listener of this.#listeners) listener();
   }
 }

@@ -170,7 +170,10 @@ const EditorPane = memo(
     const entries = useSignal(body.entries);
     const uploads = useSignal(body.uploads);
     // The error alone: every keystroke flips `saving`, and a render of the pane walks every block.
-    const failure = useSyncExternalStore(body.status.subscribe, () => body.status.get().error);
+    const failure = useSyncExternalStore(body.status.subscribe, () => {
+      const status = body.status.get();
+      return status.kind === "failed" ? status.error : null;
+    });
 
     useLayoutEffect(() => body.rendered(), [body, entries]);
 

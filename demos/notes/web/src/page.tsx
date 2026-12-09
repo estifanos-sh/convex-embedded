@@ -232,10 +232,10 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
 
 /** The write state under the title: a failed save, said once, never a spinner per keystroke. */
 function Saving(props: { status: Signal<EditorStatus | null> }): ReactElement | null {
-  const error = useSyncExternalStore(
-    props.status.subscribe,
-    () => props.status.get()?.error ?? null,
-  );
+  const error = useSyncExternalStore(props.status.subscribe, () => {
+    const status = props.status.get();
+    return status?.kind === "failed" ? status.error : null;
+  });
   if (error === null) return null;
   const failure: Failure = { code: error.code, message: error.message };
   return <Banner failure={failure} />;

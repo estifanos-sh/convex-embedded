@@ -11,8 +11,13 @@ import { client } from "./client";
 import { device, type Picked } from "./device";
 import { Lead } from "./lead";
 
-/** Where a page's writes stand: all answered, some still owed, or one refused. */
-export type DocumentSaveState = "saved" | "queued" | "error";
+/** Where a page's writes stand: all answered, `running` still owed, or one refused. */
+type Save =
+  | { readonly kind: "saved" }
+  | { readonly kind: "queued"; readonly running: number }
+  | { readonly kind: "failed"; readonly message: string; readonly running: number };
+
+const saved: Save = { kind: "saved" };
 
 import { lists, paragraph, shortcuts, solid, turned, type Kind, type Props } from "../../lib/kinds";
 import { Pages } from "../../lib/pages";
@@ -174,7 +179,6 @@ export class Block {
   input: Input | null = null;
   selection: Caret = { start: 0, end: 0 };
   placing: Caret | undefined;
-  failed = false;
   readonly writer: Title;
   readonly view: Signal<View>;
 
@@ -228,16 +232,9 @@ export class Block {
   type(next: string): Promise<void> {
     const view = this.view.get();
     this.view.write({ ...view, rich: typed(view.rich, view.rich.text, next) });
-    this.failed = false;
-    return this.writer.type(next).then(
-      () => {
-        if (!this.writer.pending) this.read(this.row, true);
-      },
-      (error: unknown) => {
-        this.failed = true;
-        throw error;
-      },
-    );
+    return this.writer.type(next).then(() => {
+      if (!this.writer.pending) this.read(this.row, true);
+    });
   }
 
   read(row: Row, again = false): void {
@@ -246,7 +243,7 @@ export class Block {
     this.row = row;
     this.writer.read(row.content.text);
     const view = this.view.get();
-    const rich = this.writer.pending || this.failed ? view.rich : row.content;
+    const rich = this.writer.pending || this.writer.failed ? view.rich : row.content;
     const kind =
       view.row.type === row.type &&
       sameProps(view.row.props, row.props) &&
@@ -342,8 +339,7 @@ export class Body {
   readonly drag = new Signal<Drag | null>(null);
   readonly folded = new Signal<ReadonlySet<BlockId>>(new Set());
   readonly viewing = new Signal<{ uri: string; aspect: number } | null>(null);
-  readonly saving = new Signal<DocumentSaveState>("saved");
-  readonly failure = new Signal<string | null>(null);
+  readonly save = new Signal<Save>(saved);
   readonly refused = new Signal<unknown>(undefined);
   /** The page's first top-level block while it is a paragraph: the second line of the {@link Lead}. */
   readonly head = new Signal<Block | undefined>(undefined);
@@ -369,7 +365,6 @@ export class Body {
   #index = new Map<string, number>();
   #uploads: Upload[] = [];
   #serial: Promise<unknown> = Promise.resolve();
-  #running = 0;
   #focusing: { id: BlockId; caret: Caret } | undefined;
   #copied: Row[] = [];
   readonly #pages: Pages<Row>;
@@ -443,8 +438,9 @@ export class Body {
   }
 
   #paged(): void {
-    const { pages, status, error } = this.#pages.snapshot;
-    if (error !== undefined) return this.refused.write(error);
+    const snapshot = this.#pages.snapshot;
+    if (snapshot.status === "Failed") return this.refused.write(snapshot.error);
+    const { pages, status } = snapshot;
     if (status === "CanLoadMore") {
       this.#pages.loadMore();
       return;
@@ -818,20 +814,30 @@ export class Body {
   }
 
   #track<T>(write: Promise<T>): Promise<T | undefined> {
-    this.#running++;
-    if (this.saving.get() !== "error") this.saving.write("queued");
+    const before = this.save.get();
+    this.save.write(
+      before.kind === "saved"
+        ? { kind: "queued", running: 1 }
+        : { ...before, running: before.running + 1 },
+    );
     return write.then(
       (value) => {
-        if (--this.#running === 0 && this.failure.get() === null) this.saving.write("saved");
+        this.#answered(undefined);
         return value;
       },
       (error: unknown) => {
-        this.#running--;
-        this.failure.write(message(error));
-        this.saving.write("error");
+        this.#answered(message(error));
         return undefined;
       },
     );
+  }
+
+  #answered(refused: string | undefined): void {
+    const now = this.save.get();
+    const running = now.kind === "saved" ? 0 : now.running - 1;
+    if (refused !== undefined) this.save.write({ kind: "failed", message: refused, running });
+    else if (now.kind === "failed") this.save.write({ ...now, running });
+    else this.save.write(running === 0 ? saved : { kind: "queued", running });
   }
 
   #intent<T>(run: () => Promise<T>): Promise<T | undefined> {
@@ -844,10 +850,11 @@ export class Body {
   }
 
   retry(): void {
-    this.failure.write(null);
-    this.saving.write("saved");
+    const now = this.save.get();
+    const running = now.kind === "saved" ? 0 : now.running;
+    this.save.write(running === 0 ? saved : { kind: "queued", running });
     for (const block of this.#blocks.values())
-      if (block.failed) void this.#track(block.type(block.text));
+      if (block.writer.failed) void this.#track(block.type(block.text));
   }
 
   typed(block: Block, next: string): void {
@@ -1388,7 +1395,12 @@ export class Body {
 
   async pick(): Promise<void> {
     if (this.#sealed !== null) {
-      this.failure.write("Images in private spaces upload from the web app for now.");
+      const now = this.save.get();
+      this.save.write({
+        kind: "failed",
+        message: "Images in private spaces upload from the web app for now.",
+        running: now.kind === "saved" ? 0 : now.running,
+      });
       return;
     }
     const picked = await device.pick();

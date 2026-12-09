@@ -7,6 +7,12 @@ import { Icon } from "./icon";
 /** What a failure shows: its typed code where it carries one, and its message. */
 export type Failure = { readonly code: string | undefined; readonly message: string };
 
+/** A submit: not run, running, or refused with its failure. */
+export type Attempt =
+  | { readonly kind: "idle" }
+  | { readonly kind: "running" }
+  | { readonly kind: "failed"; readonly failure: Failure };
+
 /** A thrown value as its typed code and message: an `EmbeddedError`'s code, or a `ConvexError`'s. */
 export function decodeFailure(error: unknown): Failure {
   if (error instanceof EmbeddedError) return { code: error.code, message: error.message };

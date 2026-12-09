@@ -51,23 +51,26 @@ function FatalStartupError(props: FatalFailure): ReactElement {
 }
 
 function OlderStoreNotice(): ReactElement {
-  const [confirming, setConfirming] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [step, setStep] = useState<
+    | { kind: "idle" }
+    | { kind: "confirm" }
+    | { kind: "running" }
+    | { kind: "failed"; message: string }
+  >({ kind: "idle" });
   const reset = async () => {
-    setResetting(true);
+    setStep({ kind: "running" });
     try {
       await client.reset();
       location.reload();
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
-      setResetting(false);
+      setStep({ kind: "failed", message: error instanceof Error ? error.message : String(error) });
     }
   };
+  const resetting = step.kind === "running";
   return (
     <main className="fatalStartupError" role="alert">
       <h1>This local data is from an older version and can't be opened.</h1>
-      {confirming ? (
+      {step.kind !== "idle" ? (
         <>
           <p>
             It may hold changes that never synced. They can't be recovered across this version
@@ -76,16 +79,16 @@ function OlderStoreNotice(): ReactElement {
           <button type="button" disabled={resetting} onClick={() => void reset()}>
             {resetting ? "Resetting…" : "Delete local data and reset"}
           </button>
-          <button type="button" disabled={resetting} onClick={() => setConfirming(false)}>
+          <button type="button" disabled={resetting} onClick={() => setStep({ kind: "idle" })}>
             Cancel
           </button>
         </>
       ) : (
-        <button type="button" onClick={() => setConfirming(true)}>
+        <button type="button" onClick={() => setStep({ kind: "confirm" })}>
           Reset local data
         </button>
       )}
-      {failure === null ? null : <p>{failure}</p>}
+      {step.kind === "failed" ? <p>{step.message}</p> : null}
     </main>
   );
 }

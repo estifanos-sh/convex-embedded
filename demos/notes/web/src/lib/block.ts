@@ -34,7 +34,7 @@ export interface Holder {
   attached(block: Block): void;
   /** The block's writer started (`true`) or finished (`false`) writing. */
   writing(block: Block, writing: boolean): void;
-  failed(error: unknown): void;
+  failed(error: unknown, block?: Block): void;
 }
 
 /** Where `caret` lands once the text `was` became `now`: past the change it moves with it. */
@@ -186,7 +186,7 @@ export class Block {
       },
       (error: unknown) => {
         if (!this.title.pending) this.holder.writing(this, false);
-        this.holder.failed(error);
+        this.holder.failed(error, this);
         this.#owed = false;
       },
     );

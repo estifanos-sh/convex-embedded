@@ -86,22 +86,19 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var pickHost: UIViewController?
   private let empty = UILabel()
 
-  var accessory: UIView {
-    if let bar = Self.bar { return bar }
+  private(set) lazy var accessory: UIView = {
     let host: UIHostingController<AnyView> =
-      if #available(iOS 26.0, *) { UIHostingController(rootView: AnyView(FormatBar(state: Self.formatting))) } else {
+      if #available(iOS 26.0, *) { UIHostingController(rootView: AnyView(FormatBar(state: formatting))) } else {
         UIHostingController(rootView: AnyView(EmptyView()))
       }
     host.view.backgroundColor = .clear
     host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 56)
     host.view.autoresizingMask = .flexibleWidth
     host.sizingOptions = []
-    Self.bar = host.view
     return host.view
-  }
+  }()
 
-  private static var bar: UIView?
-  private static let formatting = Toolbar()
+  private let formatting = Toolbar()
 
   init(content: Body, perf: Perf) {
     self.content = content
@@ -502,7 +499,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     guard let input = textView as? BlockTextView else { return }
     active = input
     armed = [:]
-    Self.formatting.act = { [weak self] act in self?.format(act) }
+    formatting.act = { [weak self] act in self?.format(act) }
     update(input)
     (input.superview?.superview as? TextCell)?.refresh()
   }
@@ -593,9 +590,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private func update(_ input: BlockTextView) {
     guard let row = row(input.id) else { return }
     let kind = Kind.of(row.type, row.props)
-    if Self.formatting.kind != kind { Self.formatting.kind = kind }
+    if formatting.kind != kind { formatting.kind = kind }
     let marks = Set(selected(input).keys).union(armed.keys)
-    if Self.formatting.marks != marks { Self.formatting.marks = marks }
+    if formatting.marks != marks { formatting.marks = marks }
     if armed.isEmpty { input.typingAttributes = typing(input, row) }
     updateSlash(input)
   }
