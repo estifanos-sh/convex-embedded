@@ -154,6 +154,11 @@ impl Turn {
         Some(cut(self.reply, &self.cuts))
     }
 
+    #[cfg(feature = "diagnostics")]
+    pub(crate) const fn len(&self) -> usize {
+        self.reply.len()
+    }
+
     /// The effects a platform performs, as a reply of their own, and the application's reply with
     /// every other effect the loop did not answer; each `None` when it holds none. Each keeps the
     /// turn's order among its own effects.

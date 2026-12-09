@@ -1843,7 +1843,7 @@ const MODULE_SYMBOLS = [
   ].map((name) => `cem_android_${name}`),
 ];
 // What a diagnostics build adds (`CONVEX_EMBEDDED_DIAGNOSTICS=1`) and a shipped one must lack.
-const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold"];
+const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold", "cem_tally"];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(REACT_NATIVE, "native");
@@ -2140,7 +2140,7 @@ const ios = (env: Env = process.env): void => {
         ...MOBILE_CRATE,
         "staticlib",
         "--features",
-        "abi-c",
+        env.CONVEX_EMBEDDED_DIAGNOSTICS === "1" ? "abi-c,diagnostics" : "abi-c",
         "--target",
         triple,
         ...use.flags,

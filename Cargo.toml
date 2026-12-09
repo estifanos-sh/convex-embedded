@@ -139,6 +139,7 @@ lsm = { path = "crates/lsm" }
 pack = { path = "crates/pack" }
 remote = { path = "crates/remote" }
 runtime = { path = "crates/runtime" }
+rustix = { version = "1", default-features = false, features = ["std", "time"] }
 seal = { path = "crates/seal" }
 sequence = { path = "crates/sequence" }
 storage = { path = "crates/storage" }

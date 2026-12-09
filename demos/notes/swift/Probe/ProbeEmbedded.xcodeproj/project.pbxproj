@@ -128,7 +128,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../../..\"\nnode \"$repo/node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs\" pack \"$repo\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\" convex-embedded\n";
+			shellScript = "set -e\nexport PATH=\"$PATH:/opt/homebrew/bin:/usr/local/bin\"\nrepo=\"$SRCROOT/../../../..\"\nset --\nif [ \"$PROBE_APP\" = bench ]; then set -- --convex \"$repo/packages/embedded/bench/linear/convex\" --local \"$repo/packages/embedded/bench/linear/local\"; fi\nnode \"$repo/node_modules/@estifanos-sh/convex-embedded/dist/internal/platform.mjs\" pack \"$repo\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\" convex-embedded \"$@\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

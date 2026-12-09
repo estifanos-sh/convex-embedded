@@ -131,12 +131,21 @@ export class Emulator {
 
   async diagnose(apk: string, bundle: string): Promise<Logged> {
     this.#adbRun("install", "-r", apk);
+    // React Native writes a release build's `console.log` under `ReactNativeJS`.
+    return this.logged(bundle, ".MainActivity", "ReactNativeJS");
+  }
+
+  /**
+   * The marked lines the installed app `bundle` logs under `tag` from the launch of `activity` to
+   * its `done`; the runtime logs a process's uncaught exception under `AndroidRuntime` before the
+   * process dies.
+   */
+  async logged(bundle: string, activity: string, tag: string): Promise<Logged> {
+    this.#adbRun("shell", "am", "force-stop", bundle);
     this.#adbRun("logcat", "-c");
-    // React Native writes a release build's `console.log` under `ReactNativeJS`; the runtime logs a
-    // process's uncaught exception under `AndroidRuntime` before the process dies.
     const stream = spawn(
       this.#adb,
-      ["-s", this.serial, "logcat", "-v", "raw", "ReactNativeJS:I", "AndroidRuntime:E", "*:S"],
+      ["-s", this.serial, "logcat", "-v", "raw", `${tag}:I`, "AndroidRuntime:E", "*:S"],
       { stdio: ["ignore", "pipe", "inherit"] },
     );
     try {
@@ -145,7 +154,7 @@ export class Emulator {
         (line) => line.trim(),
         (line) => line.includes("FATAL EXCEPTION"),
       ).read(stream);
-      this.#adbRun("shell", "am", "start", "-W", "-n", `${bundle}/.MainActivity`);
+      this.#adbRun("shell", "am", "start", "-W", "-n", `${bundle}/${activity}`);
       return await logged;
     } finally {
       stream.kill();
@@ -153,6 +162,10 @@ export class Emulator {
         this.#adbRun("shell", "am", "force-stop", bundle);
       } catch {}
     }
+  }
+
+  install(apk: string): void {
+    this.#adbRun("install", "-r", apk);
   }
 
   reinstall(apk: string, bundle: string): void {

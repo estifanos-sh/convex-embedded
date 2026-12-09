@@ -951,12 +951,19 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
 }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
+extern "C" void cem_tally(uint64_t *out);
+
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   convex_embedded::Memory memory = platform_->memory();
   jsi::Object answer(rt);
   answer.setProperty(rt, "measure", jsi::String::createFromUtf8(rt, memory.measure));
   answer.setProperty(rt, "current", memory.current);
   answer.setProperty(rt, "peak", memory.peak);
+  uint64_t counts[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  cem_tally(counts);
+  jsi::Array tally(rt, 8);
+  for (size_t at = 0; at < 8; at++) tally.setValueAtIndex(rt, at, static_cast<double>(counts[at]));
+  answer.setProperty(rt, "tally", tally);
   return answer;
 }
 

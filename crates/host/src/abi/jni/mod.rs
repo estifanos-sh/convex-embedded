@@ -1010,3 +1010,21 @@ fn throw(env: &mut Env<'_>, message: &str) {
 fn host_error(message: String) -> BridgeError {
     BridgeError::Encoded(Failure::coded("EMBEDDED_STORAGE", message))
 }
+
+#[cfg(feature = "diagnostics")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_bench_Tally_read<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> jobject {
+    bridge(&mut env, "tally", &mut |env| {
+        let read = crate::tally::read().map(|count| i64::try_from(count).unwrap_or(i64::MAX));
+        let array = env
+            .new_long_array(read.len())
+            .map_err(|error| host_error(format!("tally allocation failed: {error}")).marker())?;
+        array
+            .set_region(env, 0, &read)
+            .map_err(|error| host_error(format!("tally write failed: {error}")).marker())?;
+        Ok(array.into_raw())
+    })
+}

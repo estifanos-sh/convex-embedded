@@ -101,6 +101,11 @@ export class Simulator {
 
   async diagnose(app: string, bundle: string): Promise<Logged> {
     simctl("install", this.udid, app);
+    return this.logged(bundle);
+  }
+
+  /** The marked lines the installed app `bundle` logs from its launch with `args` to its `done`. */
+  async logged(bundle: string, args: string[] = []): Promise<Logged> {
     const stream = spawn(
       "xcrun",
       [
@@ -120,7 +125,7 @@ export class Simulator {
     );
     try {
       const logged = new Log(this.name, ndjson).read(stream);
-      simctl("launch", "--terminate-running-process", this.udid, bundle);
+      simctl("launch", "--terminate-running-process", this.udid, bundle, ...args);
       return await logged;
     } finally {
       stream.kill();

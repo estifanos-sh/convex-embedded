@@ -408,6 +408,13 @@ impl Runner {
         if !self.core.reading() {
             self.frames.clear();
         }
+        #[cfg(feature = "diagnostics")]
+        {
+            crate::tally::pass();
+            if turn.owed() {
+                crate::tally::turn(turn.len());
+            }
+        }
         if turn.owed()
             && let Err(failure) = self.performer.perform(turn)
         {

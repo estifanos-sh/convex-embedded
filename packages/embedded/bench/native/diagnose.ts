@@ -5,11 +5,16 @@
 // `--reconnect` instead runs the reconnect check (`reconnect.ts`) against a private local backend
 // the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`;
 // `--ab` runs the A/B harness (`../ab`, `EMBEDDED_AB_ROUNDS` rounds) and writes `target/bench/ab.<os>.json`.
+// `--hosts` builds the bench's application into the React Native diagnostics app and into the
+// native host's own (the Swift probe, `demos/notes/swift/Probe`, on iOS; `kotlin/` here on
+// Android), runs the same workloads with the same seed (`hosts.ts`) in each, the two apps launched
+// in turn for `EMBEDDED_HOSTS_ROUNDS` rounds, and prints one table of what each operation crossed
+// and spent per host, written to `target/bench/hosts.<os>.json`.
 // `--launch` times the notes demo's launch to its first deployment answer and its parts (the
 // libraries' debug-level `launch` marks), fresh and relaunched, interleaved with the build
 // `EMBEDDED_LAUNCH_BASE` names, and writes `target/bench/launch.<os>.json`.
 //
-//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch]
+//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch|--hosts]
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -17,6 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 
 import { Backend } from "../../../../tools/backend.ts";
+import { signingKey } from "../benchkey.ts";
 import { Emulator } from "./emulator.ts";
 import { Table } from "../ab/table.ts";
 import type { Paired } from "../ab/pairs.ts";
@@ -38,11 +44,14 @@ const SIZES = [
 const [platform, ...flags] = process.argv.slice(2);
 if (
   (platform !== "ios" && platform !== "android") ||
-  flags.some((flag) => flag !== "--reconnect" && flag !== "--ab" && flag !== "--launch") ||
+  flags.some(
+    (flag) =>
+      flag !== "--reconnect" && flag !== "--ab" && flag !== "--launch" && flag !== "--hosts",
+  ) ||
   flags.length > 1
 ) {
   throw new Error(
-    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch]",
+    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab|--launch|--hosts]",
   );
 }
 const reconnect = flags.includes("--reconnect");
@@ -114,6 +123,12 @@ const prepare = (): void => {
   });
 };
 
+/**
+ * An ad hoc signature, which embeds the app's simulated entitlements: unsigned, a simulator app's
+ * store open is refused by the Keychain (`errSecMissingEntitlement`).
+ */
+const SIMULATOR_SIGNING = ["CODE_SIGN_IDENTITY=-", "CODE_SIGN_STYLE=Manual", "DEVELOPMENT_TEAM="];
+
 const ios = (bench: Record<string, string>): string => {
   prepare();
   const project = join(expo, "ios");
@@ -138,7 +153,8 @@ const ios = (bench: Record<string, string>): string => {
       "generic/platform=iOS Simulator",
       "-derivedDataPath",
       derived,
-      "CODE_SIGNING_ALLOWED=NO",
+      // Signed ad hoc, so the simulator build carries the entitlements its Keychain slots need.
+      ...SIMULATOR_SIGNING,
       "build",
     ],
     {
@@ -575,8 +591,174 @@ const launches = async (): Promise<void> => {
   }
 };
 
+const PROBE = "dev.convex.embedded.probe.embedded";
+const KOTLIN = "dev.convex.embedded.bench";
+/** The per-operation columns of the hosts table, each a counted total divided by the operations. */
+const COLUMNS = [
+  "calls",
+  "gives",
+  "turns",
+  "bytesIn",
+  "bytesOut",
+  "coreUs",
+  "threadUs",
+  "otherUs",
+  "medianUs",
+] as const;
+type Column = (typeof COLUMNS)[number];
+
+/** The Swift probe built over the bench's application. */
+const swiftHost = (signing: string): string => {
+  const derived = join(outside, "swift-hosts");
+  run(
+    "xcodebuild",
+    [
+      "-project",
+      join(root, "demos/notes/swift/Probe/ProbeEmbedded.xcodeproj"),
+      "-scheme",
+      "ProbeEmbedded",
+      "-configuration",
+      "Release",
+      "-sdk",
+      "iphonesimulator",
+      "-destination",
+      "generic/platform=iOS Simulator",
+      "-derivedDataPath",
+      derived,
+      "ARCHS=arm64",
+      ...SIMULATOR_SIGNING,
+      "build",
+    ],
+    {
+      cwd: root,
+      env: { PROBE_APP: "bench", CONVEX_EMBEDDED_SIGNING_KEY_FILE: signing },
+    },
+  );
+  return join(derived, "Build/Products/Release-iphonesimulator/ProbeEmbedded.app");
+};
+
+/** The Kotlin bench app (`kotlin/`), over the library the React Native build just built. */
+const kotlinHost = (home: string, signing: string): string => {
+  const project = join(import.meta.dirname, "kotlin");
+  run("gradle", ["-p", project, "assembleRelease", "--no-daemon", `-PsigningKeyFile=${signing}`], {
+    env: { ...java(), ANDROID_HOME: home },
+  });
+  return join(project, "build/outputs/apk/release/hosts-release.apk");
+};
+
+const hosts = async (): Promise<void> => {
+  const rounds = Number(process.env.EMBEDDED_HOSTS_ROUNDS ?? 10);
+  mkdirSync(outside, { recursive: true });
+  const home = platform === "android" ? sdk() : "";
+  // The bench's application seals fields, so every host's pack is signed with the bench's key.
+  const signing = join(outside, "benchkey.pem");
+  writeFileSync(signing, signingKey);
+  const bench = { EXPO_PUBLIC_EMBEDDED_HOSTS: "1", CONVEX_EMBEDDED_SIGNING_KEY_FILE: signing };
+  const rn = platform === "ios" ? ios(bench) : android(home, bench);
+  const own = platform === "ios" ? swiftHost(signing) : kotlinHost(home, signing);
+  const device =
+    platform === "ios"
+      ? await Simulator.open(`convex-embedded ${basename(root)} ${key.slice(0, 8)}`, key, "hosts")
+      : Emulator.boot(home, avd(), 5620, join(outside, "emulator.log"));
+  const rows: Array<Record<string, unknown>> = [];
+  const errors: string[] = [];
+  try {
+    const launches: Array<[string, () => Promise<Logged>]> =
+      device instanceof Simulator
+        ? (() => {
+            device.reinstall(rn, BUNDLE);
+            device.reinstall(own, PROBE);
+            return [
+              [`rn-ios`, () => device.logged(BUNDLE)],
+              ["swift", () => device.logged(PROBE, ["-step", "hosts"])],
+            ];
+          })()
+        : (() => {
+            device.install(rn);
+            device.install(own);
+            return [
+              ["rn-android", () => device.logged(BUNDLE, ".MainActivity", "ReactNativeJS")],
+              ["kotlin", () => device.logged(KOTLIN, ".Hosts", "ConvexEmbeddedBench")],
+            ];
+          })();
+    for (let round = 0; round < rounds; round++) {
+      for (const [name, launch] of round % 2 === 0 ? launches : [...launches].reverse()) {
+        const logged = await launch();
+        for (const row of logged.rows) if (row.hosts === true) rows.push({ ...row, round });
+        errors.push(...logged.errors.map((error) => `${name} round ${round}: ${error}`));
+        console.log(
+          `round ${round} ${name}: ${logged.rows.length} lines, ${logged.errors.length} errors`,
+        );
+      }
+    }
+  } finally {
+    device.close();
+  }
+  const report = join(root, `target/bench/hosts.${platform}.json`);
+  mkdirSync(join(root, "target/bench"), { recursive: true });
+  writeFileSync(report, JSON.stringify({ platform, rounds, rows, errors }, null, 2));
+  const per = (row: Record<string, unknown>, column: Column): number => {
+    const ops = Number(row.ops);
+    const ns = (field: string) => Number(row[field] ?? 0) / 1000 / ops;
+    if (column === "medianUs") return Number(row.medianUs);
+    if (column === "coreUs") return ns("coreNs");
+    if (column === "threadUs") return ns("threadNs");
+    if (column === "otherUs") return ns("processNs") - ns("coreNs") - ns("threadNs");
+    return Number(row[column] ?? 0) / ops;
+  };
+  const wall = platform === "ios" ? "simulator" : "emulator";
+  const table: Record<string, Record<string, string>> = {};
+  for (const workload of ["open", "keystroke", "watched", "append", "page"]) {
+    const names = [...new Set(rows.map((row) => String(row.host)))].sort((a, b) =>
+      a.startsWith("rn") === b.startsWith("rn") ? 0 : a.startsWith("rn") ? -1 : 1,
+    );
+    const medians = names.map((name) => {
+      const own = rows.filter((row) => row.host === name && row.workload === workload);
+      return {
+        name,
+        columns: Object.fromEntries(
+          COLUMNS.map((column) => [column, median(own.map((row) => per(row, column)))]),
+        ),
+        peak: median(own.map((row) => Number(Object(row.memory).peak ?? 0))),
+      };
+    });
+    for (const { name, columns, peak } of medians)
+      table[`${workload} ${name}`] = {
+        ...Object.fromEntries(
+          COLUMNS.map((column) => [
+            column === "medianUs" ? `${wall} µs` : column,
+            (columns[column] ?? 0).toFixed(column.endsWith("Us") ? 1 : 2),
+          ]),
+        ),
+        "peak MiB": mib(peak).replace(" MiB", ""),
+      };
+    const [a, b] = medians;
+    if (a !== undefined && b !== undefined)
+      table[`${workload} ${a.name}/${b.name}`] = Object.fromEntries(
+        COLUMNS.map((column) => {
+          const over = b.columns[column] ?? 0;
+          return [
+            column === "medianUs" ? `${wall} µs` : column,
+            over === 0 ? "-" : `${((a.columns[column] ?? 0) / over).toFixed(2)}x`,
+          ];
+        }),
+      );
+  }
+  console.log(
+    `per operation, medians over ${rounds} rounds; µs columns: coreUs the cores' threads' CPU, threadUs the JavaScript or main thread's CPU, otherUs the rest of the process's CPU; ${wall} µs is ${wall} wall time, not a device's`,
+  );
+  console.table(table);
+  console.log(report);
+  if (errors.length > 0) throw new Error(`the hosts run failed:\n${errors.join("\n")}`);
+};
+
 if (launching) {
   await launches();
+  process.exit(0);
+}
+
+if (flags.includes("--hosts")) {
+  await hosts();
   process.exit(0);
 }
 

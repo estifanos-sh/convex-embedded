@@ -1462,6 +1462,7 @@ dependencies = [
  "libc",
  "mio",
  "pack",
+ "rustix",
  "seal",
  "storage",
  "thiserror 2.0.21",

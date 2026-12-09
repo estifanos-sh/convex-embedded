@@ -38,6 +38,8 @@ mod once;
 mod peer;
 mod performer;
 mod runner;
+#[cfg(feature = "diagnostics")]
+pub mod tally;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -210,6 +212,14 @@ impl Host {
 
     /// Answers the call `request` encodes through `answer` on the core's thread.
     pub fn call(self, request: &[u8], answer: Answer) {
+        #[cfg(feature = "diagnostics")]
+        let answer = {
+            tally::call(request.len());
+            Answer::new(Box::new(move |reply: binding::Message| {
+                tally::reply(reply.len());
+                answer.send(reply);
+            }))
+        };
         match binding::route(request) {
             Some(Mode::Store | Mode::Read | Mode::Core) => {
                 #[expect(
@@ -258,6 +268,8 @@ impl Host {
     /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, as `give` does; inputs that
     /// refuse to decode queue none of them.
     pub fn give_encoded(self, bytes: &[u8]) -> Result<u32, Failure> {
+        #[cfg(feature = "diagnostics")]
+        tally::give(bytes.len());
         let mut reader = binding::Reader::new(bytes);
         let mut inputs = Vec::new();
         while !reader.rest().is_empty() {
