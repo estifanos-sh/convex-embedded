@@ -28,37 +28,55 @@ internal fun <T> subscription(
 }
 
 private class Results<T>(private val deserializer: DeserializationStrategy<T>) : QuerySubscriber, TypedSubscriber {
-    private var latest: Result<T>? = null
-    private var ended: Throwable? = null
-    private var waiting: CancellableContinuation<Result<T>>? = null
+    private sealed interface Slot<out T> {
+        object Idle : Slot<Nothing>
+
+        class Held<T>(val result: Result<T>) : Slot<T>
+
+        class Parked<T>(val taker: CancellableContinuation<Result<T>>) : Slot<T>
+
+        class Ended<T>(val error: Throwable, val last: Result<T>?) : Slot<T>
+    }
+
+    private var slot: Slot<T> = Slot.Idle
+
+    /** Takes what the slot holds under the lock, or parks [taker] there when it holds nothing. */
+    private fun take(taker: CancellableContinuation<Result<T>>?): Slot<T> =
+        synchronized(this) {
+            when (val now = slot) {
+                is Slot.Held -> now.also { slot = Slot.Idle }
+                is Slot.Ended -> now.also { if (now.last != null) slot = Slot.Ended(now.error, null) }
+                is Slot.Idle, is Slot.Parked -> now.also { if (taker != null) slot = Slot.Parked(taker) }
+            }
+        }
 
     suspend fun next(): Result<T> {
-        synchronized(this) {
-            latest?.also { latest = null }?.let { return it }
-            ended?.let { throw it }
+        when (val now = take(null)) {
+            is Slot.Held -> return now.result
+            is Slot.Ended -> return now.last ?: throw now.error
+            is Slot.Idle, is Slot.Parked -> Unit
         }
         return suspendCancellableCoroutine { taker ->
-            val next: Result<T>?
-            val error: Throwable?
-            synchronized(this) {
-                next = latest.also { latest = null }
-                error = if (next == null) ended else null
-                if (next == null && error == null) waiting = taker
-            }
-            when {
-                next != null -> taker.resume(next)
-                error != null -> taker.resumeWithException(error)
-                else -> taker.invokeOnCancellation { synchronized(this) { if (waiting === taker) waiting = null } }
+            when (val now = take(taker)) {
+                is Slot.Held -> taker.resume(now.result)
+                is Slot.Ended -> now.last?.let(taker::resume) ?: taker.resumeWithException(now.error)
+                is Slot.Idle, is Slot.Parked ->
+                    taker.invokeOnCancellation {
+                        synchronized(this) { if ((slot as? Slot.Parked)?.taker === taker) slot = Slot.Idle }
+                    }
             }
         }
     }
 
     private fun send(result: Result<T>) {
         val taker = synchronized(this) {
-            if (ended != null) return
-            waiting?.also { waiting = null } ?: run {
-                latest = result
-                return
+            when (val now = slot) {
+                is Slot.Ended -> return
+                is Slot.Parked -> now.taker.also { slot = Slot.Idle }
+                is Slot.Idle, is Slot.Held -> {
+                    slot = Slot.Held(result)
+                    return
+                }
             }
         }
         taker.resume(result)
@@ -66,9 +84,12 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
 
     private fun end(error: Throwable) {
         val taker = synchronized(this) {
-            if (ended != null) return
-            ended = error
-            waiting.also { waiting = null }
+            when (val now = slot) {
+                is Slot.Ended -> return
+                is Slot.Parked -> now.taker.also { slot = Slot.Ended(error, null) }
+                is Slot.Held -> null.also { slot = Slot.Ended(error, now.result) }
+                is Slot.Idle -> null.also { slot = Slot.Ended(error, null) }
+            }
         }
         taker?.resumeWithException(error)
     }

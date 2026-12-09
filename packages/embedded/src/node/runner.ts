@@ -32,9 +32,8 @@ interface ThreadLink extends Link {
   readonly thread: Thread;
   /** Settles once the thread exited. */
   readonly exited: Promise<void>;
-  /** Whether its end is this runner's own close, which its exit then confirms. */
-  closing: boolean;
-  gone: boolean;
+  /** docs/spec/runtime/thread.yaml, Failure */
+  exit: { kind: "live" } | { kind: "released" } | { kind: "exited"; asked: boolean };
   readonly stop: () => void;
 }
 
@@ -72,10 +71,11 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       throw error;
     }
     this.runtime = { identity: application.identity.runtime(this.init.path), application };
-    this.error = undefined;
+    if (this.state.kind === "failed") this.state = { kind: "unopened" };
     await Promise.all(this.leaving);
+    this.ensureOpen();
     const link = this.spawn(true);
-    this.link = link;
+    this.state = { kind: "live", link, forgone: false };
     await link.ready;
   }
 
@@ -85,13 +85,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    * and the next `open` starts fresh.
    */
   reset(): Promise<void> {
-    const link = this.link;
-    if (
-      link !== undefined &&
-      link.ended === undefined &&
-      this.error === undefined &&
-      this.state === "active"
-    )
+    const link = this.live;
+    if (link !== undefined && link.ended === undefined)
       return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
   }
@@ -109,9 +104,15 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
 
   /** Idempotent: every call answers what the one close did. */
   close(): Promise<void> {
-    return this.closing.run(() => {
-      this.state = "closed";
-      return this.end();
+    return this.closing.run(async () => {
+      const { state } = this;
+      const forgone = state.kind !== "unopened" && state.kind !== "closed" && state.forgone;
+      this.state = { kind: "fenced", link: this.link, forgone };
+      try {
+        await this.end();
+      } finally {
+        this.state = { kind: "closed" };
+      }
     });
   }
 
@@ -134,23 +135,18 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       await Promise.all(this.leaving);
       return;
     }
-    link.closing = true;
+    if (link.exit.kind === "live") link.exit = { kind: "released" };
     // A thread that ended on its own before it read the close answers nothing; its exit is the end.
     const answered = this.request(link, { op: "close" });
     answered.catch(() => undefined);
     try {
       await Promise.race([answered, link.exited]);
     } catch (error) {
-      if (this.link === link) {
-        this.link = undefined;
-        this.dispose(link, asError(error));
-      }
+      this.let(link, asError(error));
       throw error;
     }
     await link.exited;
-    if (this.link !== link) return;
-    this.link = undefined;
-    this.dispose(link, new EmbeddedClosedError());
+    this.let(link, new EmbeddedClosedError());
   }
 
   hosted(name: string): boolean | undefined {
@@ -184,9 +180,10 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       this.fail(link, failure);
     };
     const onExit = (code: number) => {
-      link.gone = true;
+      const asked = link.exit.kind === "released";
+      link.exit = { kind: "exited", asked };
       exited.resolve();
-      if (this.link !== link || link.closing) return;
+      if (this.link !== link || asked) return;
       const failure = new EmbeddedError(
         "EMBEDDED_RUNTIME",
         `ConvexEmbeddedClient worker exited with code ${code}.`,
@@ -199,9 +196,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     thread.on("messageerror", onError);
     thread.on("exit", onExit);
     const link: ThreadLink = {
-      closing: false,
+      exit: { kind: "live" },
       exited: exited.promise,
-      gone: false,
       port: thread,
       ready: Promise.resolve(),
       runnerId,
@@ -246,8 +242,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    */
   protected release(link: ThreadLink): void {
     link.stop();
-    if (link.gone || link.closing) return;
-    link.closing = true;
+    if (link.exit.kind !== "live") return;
+    link.exit = { kind: "released" };
     this.leaving.add(link.exited);
     void link.exited.then(() => this.leaving.delete(link.exited));
     link.thread.postMessage({ id: this.nextId++, op: "close" });

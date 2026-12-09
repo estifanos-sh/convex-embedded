@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 
 import { decodeCloseCode, type Dialer, type Line, type LineEvents } from "../storage/socket";
+import type { Ends } from "../../../../docs/spec/sync/driver.yaml";
 
 /**
  * Node's and Bun's sockets, through `ws`: while the driver has not taken a frame the socket stops
@@ -11,42 +12,75 @@ import { decodeCloseCode, type Dialer, type Line, type LineEvents } from "../sto
  */
 export class WsDialer implements Dialer {
   dial(_socket: number, url: string, headers: Record<string, string>, events: LineEvents): Line {
-    const socket = new WebSocket(url, { headers });
-    let unread = 0;
+    return new WsLine(new WebSocket(url, { headers }), events);
+  }
+}
+
+/** {@link Ends} */
+class WsLine implements Line {
+  private state: { kind: "resumed" } | { kind: "paused"; unread: number } | { kind: "gone" } = {
+    kind: "resumed",
+  };
+
+  constructor(
+    private readonly socket: WebSocket,
+    private readonly events: LineEvents,
+  ) {
     socket.on("open", () => events.open());
-    socket.on("error", () => events.gone("websocket error"));
+    socket.on("error", () => this.end("websocket error"));
     socket.on("close", (code, reason) => {
       const sent = decodeCloseCode(code);
-      events.gone(
-        sent === undefined ? `websocket closed with code ${code}` : reason.toString(),
-        sent,
-      );
+      this.end(sent === undefined ? `websocket closed with code ${code}` : reason.toString(), sent);
     });
     socket.on("message", (data, binary) => {
       if (binary) return;
-      unread += 1;
-      socket.pause();
+      this.pause();
       const text = Array.isArray(data)
         ? Buffer.concat(data).toString("utf8")
         : Buffer.isBuffer(data)
           ? data.toString("utf8")
           : Buffer.from(new Uint8Array(data)).toString("utf8");
-      void events.message(text).finally(() => {
-        unread -= 1;
-        if (unread === 0 && socket.readyState === WebSocket.OPEN) socket.resume();
-      });
+      void events.message(text).finally(() => this.taken());
     });
-    return {
-      send: (message) => socket.send(message),
-      close: (code, reason) => {
-        socket.removeAllListeners();
-        socket.on("error", () => undefined);
-        // Nothing awaits the server's close frame, and `ws` would hold the thread's exit for it
-        // on a 30 s timer when the peer is silent or this socket is paused: the close frame is
-        // written, then the connection is destroyed.
-        socket.close(code, reason);
-        socket.terminate();
-      },
-    };
+  }
+
+  send(message: string): void {
+    this.socket.send(message);
+  }
+
+  close(code?: number, reason?: string): void {
+    const { socket } = this;
+    this.state = { kind: "gone" };
+    socket.removeAllListeners();
+    socket.on("error", () => undefined);
+    // Nothing awaits the server's close frame, and `ws` would hold the thread's exit for it
+    // on a 30 s timer when the peer is silent or this socket is paused: the close frame is
+    // written, then the connection is destroyed.
+    socket.close(code, reason);
+    socket.terminate();
+  }
+
+  private pause(): void {
+    const { state } = this;
+    if (state.kind === "gone") return;
+    this.state = { kind: "paused", unread: state.kind === "paused" ? state.unread + 1 : 1 };
+    this.socket.pause();
+  }
+
+  private taken(): void {
+    const { state } = this;
+    if (state.kind !== "paused") return;
+    if (state.unread > 1) {
+      this.state = { kind: "paused", unread: state.unread - 1 };
+      return;
+    }
+    this.state = { kind: "resumed" };
+    if (this.socket.readyState === WebSocket.OPEN) this.socket.resume();
+  }
+
+  private end(reason: string, code?: number): void {
+    if (this.state.kind === "gone") return;
+    this.state = { kind: "gone" };
+    this.events.gone(reason, code);
   }
 }

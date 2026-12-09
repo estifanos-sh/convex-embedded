@@ -324,9 +324,42 @@ private final class AuthTokenProviderBridge: AuthTokenProvider, @unchecked Senda
 /// `@unchecked Sendable` because Combine's `CurrentValueSubject` and `AnyPublisher` aren't annotated as
 /// `Sendable`, though `send` and subscribing are thread-safe; the remaining stored property is `Sendable`.
 private final class AuthSession<T>: @unchecked Sendable {
-  /// Receives the current bridge and returns the bridge that is current afterwards.
-  private typealias Operation =
-    @Sendable (AuthTokenProviderBridge?) async -> AuthTokenProviderBridge?
+  final class Login: Sendable {}
+
+  private enum Settled {
+    case signedOut
+    case signedIn(Login, AuthTokenProviderBridge, T)
+  }
+
+  /// docs/spec/sync/auth/switch.yaml, InPlace
+  private enum Auth {
+    case settled(Settled)
+    case asked(Login, previous: Settled)
+
+    var previous: Settled {
+      switch self {
+      case .settled(let settled), .asked(_, let settled): return settled
+      }
+    }
+
+    var shown: AuthState<T> {
+      switch self {
+      case .settled(.signedOut): return .unauthenticated
+      case .asked: return .loading
+      case .settled(.signedIn(_, _, let data)): return .authenticated(data)
+      }
+    }
+
+    func moved(from now: Auth) -> Bool {
+      switch (self, now) {
+      case (.settled(.signedOut), .settled(.signedOut)), (.asked, .asked): return false
+      case (.settled(.signedIn(let next, _, _)), .settled(.signedIn(let was, _, _))): return next !== was
+      default: return true
+      }
+    }
+  }
+
+  private typealias Operation = @Sendable (Auth) async -> (Auth, @Sendable () -> Void)
 
   private let operations: AsyncStream<Operation>.Continuation
   private let authPublisher = CurrentValueSubject<AuthState<T>, Never>(AuthState.unauthenticated)
@@ -338,11 +371,13 @@ private final class AuthSession<T>: @unchecked Sendable {
     let (stream, operations) = AsyncStream.makeStream(of: Operation.self)
     self.operations = operations
     self.authState = authPublisher.eraseToAnyPublisher()
-    // Captures only the stream, so the loop ends when this session is deinitialized.
-    Task {
-      var bridge: AuthTokenProviderBridge?
+    Task { [authPublisher] in
+      var auth = Auth.settled(.signedOut)
       for await operation in stream {
-        bridge = await operation(bridge)
+        let (next, after) = await operation(auth)
+        if next.moved(from: auth) { authPublisher.send(next.shown) }
+        auth = next
+        after()
       }
     }
   }
@@ -351,79 +386,77 @@ private final class AuthSession<T>: @unchecked Sendable {
     operations.finish()
   }
 
-  func beginLogin() {
-    operations.yield { [authPublisher] current in
-      authPublisher.send(.loading)
-      return current
-    }
+  func beginLogin(_ login: Login) {
+    operations.yield { now in (.asked(login, previous: now.previous), {}) }
   }
 
-  func loginFailed() {
-    operations.yield { [authPublisher] current in
-      authPublisher.send(.unauthenticated)
-      return current
+  func loginFailed(_ login: Login, on ffiClient: MobileConvexClientProtocol) async {
+    try? await perform { now in
+      guard case .asked(let asked, let previous) = now, asked === login else { return (now, .success(())) }
+      if case .signedIn = previous {
+        do {
+          try await ffiClient.setAuthCallback(provider: nil)
+        } catch {
+          dump(error)
+        }
+      }
+      return (.settled(.signedOut), .success(()))
     }
   }
 
   /// Makes `bridge` the active auth provider and publishes ``AuthState/authenticated(_:)`` with
   /// `authData` once the Rust client has it.
   func install(
-    _ bridge: AuthTokenProviderBridge, authData: T, on ffiClient: MobileConvexClientProtocol
+    _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on ffiClient: MobileConvexClientProtocol
   ) async throws {
-    try await perform { [authPublisher] _ in
-      try await ffiClient.setAuthCallback(provider: bridge)
-      authPublisher.send(.authenticated(authData))
-      return bridge
+    try await perform { now in
+      guard case .asked(let asked, let previous) = now, asked === login else { return (now, .success(())) }
+      do {
+        try await ffiClient.setAuthCallback(provider: bridge)
+        return (.settled(.signedIn(login, bridge, authData)), .success(()))
+      } catch {
+        return (.settled(previous), .failure(error))
+      }
     }
   }
 
   /// Clears the active auth provider, logging out the Rust client, and publishes
   /// ``AuthState/unauthenticated``.
   func clear(on ffiClient: MobileConvexClientProtocol) async throws {
-    try await perform { [authPublisher] _ in
-      try await ffiClient.setAuthCallback(provider: nil)
-      authPublisher.send(.unauthenticated)
-      return nil
+    try await perform { now in
+      do {
+        try await ffiClient.setAuthCallback(provider: nil)
+        return (.settled(.signedOut), .success(()))
+      } catch {
+        return (now, .failure(error))
+      }
     }
   }
 
   /// Queues a token pushed by the ``AuthProvider`` and returns without waiting for it to be applied.
   func pushToken(_ token: String?, on ffiClient: MobileConvexClientProtocol) {
-    operations.yield { [authPublisher] current in
+    operations.yield { now in
       do {
         if let token {
-          guard let current else { return nil }
+          guard case .settled(.signedIn(let login, let current, let data)) = now else { return (now, {}) }
           let next = AuthTokenProviderBridge(token: token, getValidToken: current.getValidToken)
           try await ffiClient.setAuthCallback(provider: next)
-          return next
-        } else {
-          try await ffiClient.setAuthCallback(provider: nil)
-          authPublisher.send(.unauthenticated)
-          return nil
+          return (.settled(.signedIn(login, next, data)), {})
         }
+        try await ffiClient.setAuthCallback(provider: nil)
       } catch {
         dump(error)
-        authPublisher.send(.unauthenticated)
-        return current
       }
+      return (.settled(.signedOut), {})
     }
   }
 
-  /// Queues `body` and waits for it to run. If `body` throws, the current bridge is left unchanged,
-  /// matching the Rust client, which keeps its previous provider when `setAuthCallback` fails.
-  private func perform(
-    _ body: @escaping @Sendable (AuthTokenProviderBridge?) async throws -> AuthTokenProviderBridge?
-  ) async throws {
+  /// Queues `body` and waits for the state it answers to be published.
+  private func perform(_ body: @escaping @Sendable (Auth) async -> (Auth, Result<Void, Error>)) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      let result = operations.yield { current in
-        do {
-          let next = try await body(current)
-          continuation.resume()
-          return next
-        } catch {
-          continuation.resume(throwing: error)
-          return current
-        }
+      let result = operations.yield { now in
+        let (next, outcome) = await body(now)
+        return (next, { continuation.resume(with: outcome) })
       }
       if case .terminated = result {
         continuation.resume(throwing: CancellationError())
@@ -500,26 +533,33 @@ public class ConvexClientWithAuth<T>: ConvexClient {
   }
 
   private func login(strategy: LoginStrategy) async -> Result<T, Error> {
-    authSession.beginLogin()
+    let login = AuthSession<T>.Login()
+    authSession.beginLogin(login)
+    let idTokenHandler = onIdTokenHandler()
+    let authData: T
     do {
-      let idTokenHandler = onIdTokenHandler()
-      let authData = try await strategy(idTokenHandler)
-      let token = authProvider.extractIdToken(from: authData)
-      let bridge = AuthTokenProviderBridge(
-        token: token,
-        getValidToken: {
-          [authProvider, idTokenHandler] in
-          let refreshData = try await authProvider.loginFromCache(
-            onIdToken: idTokenHandler
-          )
-          return authProvider.extractIdToken(from: refreshData)
-        }
-      )
-      try await authSession.install(bridge, authData: authData, on: ffiClient)
+      authData = try await strategy(idTokenHandler)
+    } catch {
+      dump(error)
+      await authSession.loginFailed(login, on: ffiClient)
+      return Result.failure(error)
+    }
+    let token = authProvider.extractIdToken(from: authData)
+    let bridge = AuthTokenProviderBridge(
+      token: token,
+      getValidToken: {
+        [authProvider, idTokenHandler] in
+        let refreshData = try await authProvider.loginFromCache(
+          onIdToken: idTokenHandler
+        )
+        return authProvider.extractIdToken(from: refreshData)
+      }
+    )
+    do {
+      try await authSession.install(bridge, authData: authData, for: login, on: ffiClient)
       return Result.success(authData)
     } catch {
       dump(error)
-      authSession.loginFailed()
       return Result.failure(error)
     }
   }
@@ -568,20 +608,31 @@ private struct Updates<T: Decodable>: Publisher {
 
 private final class Subscribed<S: Subscriber>: Subscription, TypedSubscriber, @unchecked Sendable
 where S.Input: Decodable, S.Failure == ClientError {
+  private enum Phase {
+    case asked(S)
+    case held(S, SubscriptionHandle)
+    case ended
+  }
+
   private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
-  private var subscriber: S?
+  private var phase: Phase
   private var demand = Subscribers.Demand.none
-  private var handle: SubscriptionHandle?
-  private var ended = false
 
   init(_ subscriber: S) {
-    self.subscriber = subscriber
+    self.phase = .asked(subscriber)
     lock.initialize(to: os_unfair_lock())
   }
 
   deinit {
     lock.deinitialize(count: 1)
     lock.deallocate()
+  }
+
+  private var subscriber: S? {
+    switch phase {
+    case .asked(let subscriber), .held(let subscriber, _): return subscriber
+    case .ended: return nil
+    }
   }
 
   func request(_ more: Subscribers.Demand) {
@@ -592,28 +643,33 @@ where S.Input: Decodable, S.Failure == ClientError {
 
   func cancel() {
     os_unfair_lock_lock(lock)
-    let held = handle
-    (subscriber, handle, ended) = (nil, nil, true)
+    let was = phase
+    phase = .ended
     os_unfair_lock_unlock(lock)
-    held?.cancel()
+    if case .held(_, let handle) = was { handle.cancel() }
   }
 
   func hold(_ opened: SubscriptionHandle) {
     os_unfair_lock_lock(lock)
-    let late = ended
-    if !late { handle = opened }
+    let was = phase
+    if case .asked(let subscriber) = was { phase = .held(subscriber, opened) }
     os_unfair_lock_unlock(lock)
-    if late { opened.cancel() }
+    if case .ended = was { opened.cancel() }
   }
 
   func finish(_ error: ClientError) {
     os_unfair_lock_lock(lock)
-    let current = subscriber
-    let held = handle
-    (subscriber, handle, ended) = (nil, nil, true)
+    let was = phase
+    phase = .ended
     os_unfair_lock_unlock(lock)
-    current?.receive(completion: .failure(error))
-    held?.cancel()
+    switch was {
+    case .asked(let subscriber):
+      subscriber.receive(completion: .failure(error))
+    case .held(let subscriber, let handle):
+      subscriber.receive(completion: .failure(error))
+      handle.cancel()
+    case .ended: break
+    }
   }
 
   private func send(_ value: S.Input) {

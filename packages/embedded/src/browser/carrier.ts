@@ -101,7 +101,7 @@ export class Carrier extends PortRunner<Link> {
       worker,
     };
     worker.start?.();
-    this.link = link;
+    this.state = { kind: "live", link, forgone: false };
     const answered = this.request(link, {
       carried: this.handed(link, false),
       client: init.client,
@@ -123,18 +123,18 @@ export class Carrier extends PortRunner<Link> {
 
   /** Ends the worker; a frame no answer decided stays staged. */
   async close(): Promise<void> {
-    if (this.state === "closed") return;
-    this.state = "closed";
+    if (this.state.kind === "fenced" || this.state.kind === "closed") return;
     const link = this.link;
     if (link === undefined || link.ended !== undefined) {
-      this.link = undefined;
+      this.state = { kind: "closed" };
       this.abandon(new EmbeddedClosedError());
       return;
     }
+    this.state = { kind: "fenced", link, forgone: false };
     // The link stays current until the worker's answer, which `receive` takes only from it.
     await this.request(link, { op: "close" }).catch(() => undefined);
-    if (this.link === link) this.link = undefined;
-    if (link.ended === undefined) this.dispose(link, new EmbeddedClosedError());
+    this.let(link, new EmbeddedClosedError());
+    this.state = { kind: "closed" };
   }
 
   /** {@link Carried}: names what the stage still holds of the client, whose receipts stay. */

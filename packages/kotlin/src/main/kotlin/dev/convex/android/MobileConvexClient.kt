@@ -332,35 +332,35 @@ class MobileConvexClient(
     }
 
     private class Watcher(private val subscriber: QuerySubscriber) : Follower {
-        private var tree: JsonElement? = null
+        /** docs/spec/queries/watches.yaml, Unheld */
+        private sealed interface Hold {
+            object None : Hold
 
-        /** It told the core it holds no answer, and waits for one whole. */
-        private var waiting = false
-        private var memo = Memo()
+            object Awaited : Hold
+
+            class Held(val tree: JsonElement, val memo: Memo) : Hold
+        }
+
+        private var hold: Hold = Hold.None
         private var spelled = 16
 
         override fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)? {
-            val held = tree
-            tree = null
+            val was = hold
+            hold = Hold.None
             val answer = publication.answer
             if (publication.edits != null) {
-                val node = held?.let(publication::landing)
-                if (node != null) {
-                    memo.replay(node.landing)
-                    return landed(node.tree, publication)
+                val node = (was as? Hold.Held)?.let { publication.landing(it.tree) }
+                if (was is Hold.Held && node != null) {
+                    was.memo.replay(node.landing)
+                    return landed(node.tree, was.memo, publication)
                 }
-                if (!waiting) unheld()
-                waiting = true
+                if (was !is Hold.Awaited) unheld()
+                hold = Hold.Awaited
                 return null
             }
-            waiting = false
             return try {
                 when {
-                    answer is CoreAnswer.Returned -> {
-                        val whole = publication.whole(answer.value)
-                        memo = Memo()
-                        landed(whole, publication)
-                    }
+                    answer is CoreAnswer.Returned -> landed(publication.whole(answer.value), Memo(), publication)
                     answer is CoreAnswer.Threw -> deliver(failed(answer.failure))
                     answer is CoreAnswer.Failed -> deliver(Held.Error(text(answer.failure), null, answer.failure.code, answer.failure.refusal))
                     else -> null
@@ -372,8 +372,8 @@ class MobileConvexClient(
             }
         }
 
-        private fun landed(node: JsonElement, publication: Publication): () -> Unit {
-            tree = node
+        private fun landed(node: JsonElement, memo: Memo, publication: Publication): () -> Unit {
+            hold = Hold.Held(node, memo)
             val typed = subscriber as? TypedSubscriber ?: return deliver(Held.Data(publication.json(node, spelled).also { spelled = it.length }))
             return typed.decoded(node, memo)
         }

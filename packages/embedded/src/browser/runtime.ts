@@ -18,6 +18,7 @@ import { BrowserSlot } from "./slot";
 import { PrimedDialer } from "../worker/dialer";
 import type { InitRequest, RemoteInit, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
+import { Signal } from "../lib/signal";
 import type { DownAtStart } from "../../../../docs/spec/sync/driver.yaml";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
 import type { Cold } from "../../../../docs/spec/runtime/code.yaml";
@@ -139,8 +140,8 @@ export class BrowserWorker {
     options: WorkerStorage,
     loading: Promise<BrowserBundle>,
   ): Promise<Worker> {
-    let worker: Worker | undefined;
-    const page = () => (worker === undefined ? options.page : worker.page);
+    const pages = new Signal<WorkerPage | undefined>(options.page);
+    const page = () => pages.get();
     const trace = new Trace("worker", {
       upstream: (span) => page()?.span(span),
       observed: () => page()?.observed() === true,
@@ -215,8 +216,7 @@ export class BrowserWorker {
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { status: "ready" } });
-      worker = new Worker(trace, options.page, runner, opened, performers, () => opfs.close());
-      return worker;
+      return new Worker(trace, pages, runner, opened, performers, () => opfs.close());
     } catch (thrown) {
       const error =
         thrown instanceof EmbeddedError

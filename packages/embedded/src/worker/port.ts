@@ -76,7 +76,7 @@ export interface Link {
 }
 
 interface PendingRequest {
-  reject(error: unknown): void;
+  reject(error: unknown, carried?: boolean): void;
   link: Link | undefined;
   /** {@link Suspended} */
   kept: boolean;
@@ -106,6 +106,15 @@ export interface Watch {
   state: "unopened" | "asked" | "opened" | "stopped";
 }
 
+/** {@link Suspended}; {@link Failover} */
+export type RunnerState<L> =
+  | { kind: "unopened" }
+  | { kind: "live"; link: L; forgone: boolean }
+  | { kind: "failed"; error: Error; forgone: boolean }
+  | { kind: "suspended"; forgone: boolean }
+  | { kind: "fenced"; link: L | undefined; forgone: boolean }
+  | { kind: "closed" };
+
 export type Frame = WorkerRequest extends infer R
   ? R extends WorkerRequest
     ? Omit<R, "id">
@@ -120,18 +129,9 @@ export type Frame = WorkerRequest extends infer R
  * host's: its subclass spawns links and lets go of them.
  */
 export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunner {
-  state: "active" | "suspended" | "closed" = "active";
+  protected state: RunnerState<L> = { kind: "unopened" };
   readonly local = { configured: false };
-  protected link: L | undefined;
-  /** What ended the current generation, when it was not a suspension. */
-  protected error: Error | undefined;
   protected nextId = 1;
-  protected ending = false;
-  /**
-   * The generation being ended hands every call it holds to the next, as a worker that follows
-   * hands its own to the term it attaches to next ({@link Failover}).
-   */
-  protected moving = false;
   /** A page's client, until a page that lost its lock while it lived takes another. */
   protected client = randomId("client");
   private nextWatchId = 1;
@@ -258,7 +258,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   ): Promise<unknown> {
     return new Promise((resolve, reject) => {
       this.ensureOpen();
-      if (this.error !== undefined && !this.carries(this.error)) throw this.error;
+      const { state } = this;
+      if (state.kind === "failed" && !this.carries(state.error, state)) throw state.error;
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       staging?.((error) => {
         const refused = this.pending.get(request.id);
@@ -266,7 +267,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         this.forget(refused);
         reject(error);
       });
-      const link = this.link?.ended === undefined ? this.link : undefined;
+      const link = state.kind === "live" && state.link.ended === undefined ? state.link : undefined;
       const pending: PendingRequest = {
         kept: true,
         link,
@@ -282,10 +283,35 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   protected get serving(): L | undefined {
-    const link = this.link;
-    return link?.sent === true && link.ended === undefined && this.state === "active"
-      ? link
+    const { state } = this;
+    return state.kind === "live" && state.link.sent === true && state.link.ended === undefined
+      ? state.link
       : undefined;
+  }
+
+  protected get link(): L | undefined {
+    const { state } = this;
+    return state.kind === "live" || state.kind === "fenced" ? state.link : undefined;
+  }
+
+  protected get live(): L | undefined {
+    return this.state.kind === "live" ? this.state.link : undefined;
+  }
+
+  private get forgone(): boolean {
+    const { state } = this;
+    switch (state.kind) {
+      case "live":
+      case "failed":
+      case "suspended":
+        return state.forgone;
+      case "fenced":
+        return state.forgone;
+      case "unopened":
+        return false;
+      case "closed":
+        return true;
+    }
   }
 
   action(ref: FunctionReference, args: Record<string, unknown> = {}, _options: RunOptions = {}) {
@@ -336,7 +362,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       state: "unopened",
     };
     this.watches.set(watchId, watch);
-    if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
+    const live = this.live;
+    if (live !== undefined) this.startWatch(live, watchId, watch);
     return () => {
       const { state } = watch;
       if (state === "stopped") return;
@@ -362,10 +389,20 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * Ends the current generation at once, without a closing handshake: a frozen or hidden page,
    * or a generation that already failed.
    */
-  protected terminate(error: Error): void {
+  protected terminate(error: Error, next: RunnerState<L>, moved = false): void {
     const link = this.link;
-    this.link = undefined;
-    if (link) this.dispose(link, error);
+    const carry = !this.forgone && (moved || this.carries(error, next));
+    this.state = next;
+    if (link) this.dispose(link, error, carry, moved);
+  }
+
+  protected let(link: L, error: Error): void {
+    const { state } = this;
+    if (state.kind === "live" && state.link === link) this.state = { kind: "unopened" };
+    else if (state.kind === "fenced" && state.link === link)
+      this.state = { kind: "fenced", link: undefined, forgone: state.forgone };
+    else return;
+    this.dispose(link, error, !this.forgone && this.carries(error, this.state), false);
   }
 
   protected observe(link: L): void {
@@ -459,7 +496,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         return each;
       } catch (error) {
         const next = each.promoted;
-        if (next === undefined || this.state === "closed") throw error;
+        if (next === undefined || this.state.kind === "fenced" || this.state.kind === "closed")
+          throw error;
         each = next as L;
       }
     }
@@ -467,22 +505,25 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   protected current(): L {
     this.ensureOpen();
-    if (this.error) throw this.error;
-    if (!this.link || this.state !== "active") {
+    const { state } = this;
+    if (state.kind === "failed") throw state.error;
+    if (state.kind !== "live")
       throw new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient runtime is suspended.");
-    }
-    return this.link;
+    return state.link;
   }
 
   protected ensureOpen(): void {
-    if (this.state === "closed") throw new EmbeddedClosedError();
+    if (this.state.kind === "fenced" || this.state.kind === "closed")
+      throw new EmbeddedClosedError();
   }
 
   /** The generation died: it is let go of, and every watch hears why. */
   protected fail(link: L, error: Error): void {
-    if (this.link !== link) return;
-    this.error = error;
-    this.terminate(error);
+    const { state } = this;
+    if (state.kind === "fenced" && state.link === link)
+      return this.terminate(error, { kind: "fenced", link: undefined, forgone: state.forgone });
+    if (state.kind !== "live" || state.link !== link) return;
+    this.terminate(error, { kind: "failed", error, forgone: this.forgone });
     for (const watch of this.watches.values()) {
       if (watch.state !== "stopped") callSafely(() => watch.onError(error));
     }
@@ -494,20 +535,19 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * indeterminate, since the worker may have run it, unless the next generation takes it
    * ({@link Suspended}).
    */
-  protected dispose(link: L, error: Error): void {
+  private dispose(link: L, error: Error, carry: boolean, moved: boolean): void {
     link.ended = error;
     this.behind = this.behind.filter((each) => each.link !== link);
     this.release(link, error);
-    const carries = !this.ending && this.carries(error);
     for (const pending of this.pending.values()) {
       if (
         pending.link !== link ||
-        (carries &&
+        (carry &&
           (pending.kept ||
-            (this.moving && (pending.request.op === "call" || pending.request.op === "reset"))))
+            (moved && (pending.request.op === "call" || pending.request.op === "reset"))))
       )
         continue;
-      this.reject(pending, error);
+      this.reject(pending, error, carry);
     }
   }
 
@@ -515,7 +555,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * A rejection decides nothing but an unposted call the page's own close settles: a posted one
    * may have run, so its frame stays for whoever next holds its client ({@link Stranded}).
    */
-  private reject(pending: PendingRequest, error: Error): void {
+  private reject(pending: PendingRequest, error: Error, carried: boolean): void {
     this.forget(pending);
     if (
       pending.mutationId !== undefined &&
@@ -526,10 +566,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       this.unstage(pending.mutationId);
     pending.reject(
       pending.mutationId !== undefined && pending.posted ? new IndeterminateMutationError() : error,
+      carried,
     );
   }
 
-  protected carries(_error: Error | undefined): boolean {
+  protected carries(_error: Error, _state: RunnerState<L>): boolean {
     return false;
   }
 
@@ -594,8 +635,13 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       link,
       mutationId: undefined,
       posted: false,
-      reject: (error: unknown) => {
-        if (!this.ending && this.state !== "closed" && this.carries(asError(error)))
+      reject: (error: unknown, carried?: boolean) => {
+        const { state } = this;
+        if (
+          state.kind !== "fenced" &&
+          state.kind !== "closed" &&
+          (carried ?? (!this.forgone && this.carries(asError(error), state)))
+        )
           this.park(waiting);
         else waiting.reject(error);
       },
@@ -639,18 +685,26 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   forgo(): void {
-    this.ending = true;
+    const { state } = this;
+    if (
+      state.kind === "live" ||
+      state.kind === "failed" ||
+      state.kind === "suspended" ||
+      state.kind === "fenced"
+    )
+      this.state = { ...state, forgone: true };
     this.abandon(new EmbeddedClosedError());
   }
 
   /** Settles every request no worker holds, asked before `before` when it is given. */
   protected abandon(error: Error, before = Number.POSITIVE_INFINITY): void {
+    const carried = !this.forgone && this.carries(error, this.state);
     for (const pending of this.pending.values())
       if (
         pending.request.id < before &&
         (pending.link === undefined || pending.link.ended !== undefined)
       )
-        this.reject(pending, error);
+        this.reject(pending, error, carried);
     if (before === Number.POSITIVE_INFINITY) {
       this.reinstalled?.reject(error);
       this.reinstalled = undefined;
@@ -862,8 +916,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       watch.lastValue = Patch.apply(watch.lastValue, patch);
       return true;
     } catch {
-      if (watch.lastValue !== undefined && this.link && this.state === "active")
-        this.startWatch(this.link, watchId, watch);
+      const live = this.live;
+      if (watch.lastValue !== undefined && live !== undefined)
+        this.startWatch(live, watchId, watch);
       return false;
     }
   }

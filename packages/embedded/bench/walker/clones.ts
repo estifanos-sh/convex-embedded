@@ -18,6 +18,8 @@ import { Leader, type RunnerState } from "../../src/worker/leader";
 import type { WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
 import type { Channels } from "../../../../docs/spec/runtime/tabs.yaml";
+import { Signal } from "../../src/lib/signal";
+import type { WorkerPage } from "../../src/worker/runtime";
 
 type Relayed = { clones: number; bytes: number };
 
@@ -43,6 +45,7 @@ export class CloneCost {
     const answer = CloneCost.rows(rows);
     const runtime: Worker = Object.create(Worker.prototype);
     Object.assign(runtime, {
+      pages: new Signal<WorkerPage | undefined>(undefined),
       runner: { query: () => Promise.resolve(answer) },
       store: {
         identity: { held: () => () => undefined },
@@ -67,7 +70,7 @@ export class CloneCost {
     const runner: RunnerState = {
       client: "t",
       generation: 1,
-      gone: new AbortController(),
+      attach: { kind: "attached", provider: 1, gone: new AbortController() },
       hidden: false,
       landing: new Map(),
       framing: new Map(),
@@ -77,7 +80,6 @@ export class CloneCost {
         relayed.call(follower, clone(response));
         posted.resolve();
       },
-      provider: 1,
       sessions: 0,
       observers: { peers: 0, keys: 0 },
       remoteConfigured: false,

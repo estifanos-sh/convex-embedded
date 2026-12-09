@@ -24,6 +24,8 @@ import type {
   Superseded,
   Suspended,
 } from "../../../../docs/spec/runtime/tabs.yaml";
+import { Signal } from "../../src/lib/signal";
+import type { WorkerPage } from "../../src/worker/runtime";
 
 const BUNDLE = new BundleIdentity("m", "s");
 const FUNCTIONS = new Functions([{ kind: "mutation", name: "notes:add" }]);
@@ -310,8 +312,8 @@ class Core {
     disk.cores.add(this);
     const runtime: Worker = Object.create(Worker.prototype);
     Object.assign(runtime, {
+      pages: new Signal<WorkerPage | undefined>(undefined),
       state: "open",
-      page: undefined,
       abandon: () => this.die(),
       drop: () => this.die(),
       supervise: () => undefined,

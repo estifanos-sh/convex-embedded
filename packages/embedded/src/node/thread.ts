@@ -11,6 +11,7 @@ import type { NativeStore } from "../storage/native";
 import type { StoreSchema } from "../storage/types";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
 import { Leader, type RunnerState } from "../worker/leader";
+import { Signal } from "../lib/signal";
 import {
   serializeError,
   type Held,
@@ -172,7 +173,7 @@ export class Thread {
     const runner: RunnerState = {
       client: init.client,
       generation: init.generation,
-      gone: new AbortController(),
+      attach: { kind: "unattached", gone: new AbortController() },
       hidden: false,
       id: init.runnerId,
       observed: false,
@@ -205,19 +206,19 @@ export class Thread {
     const presented = new BundleIdentity(bundle.moduleGraphHash, bundle.schemaHash);
     const identity = init.identity ?? presented.runtime(init.storagePath);
     presented.admit(identity);
-    let worker: Worker | undefined;
     const page: WorkerPage = {
       frame: (frame) => this.post({ frame, op: "connection" }),
       observed: () => runner.observed,
       span: (span) => this.post({ op: "span", span }),
     };
-    const pageOf = () => worker?.page ?? page;
+    const pages = new Signal<WorkerPage | undefined>(page);
     const trace = new Trace("worker", {
-      upstream: (span) => pageOf().span(span),
-      observed: () => pageOf().observed(),
+      upstream: (span) => pages.get()?.span(span),
+      observed: () => pages.get()?.observed() === true,
     });
     const opening = trace.open("runtime.open", { runner: "thread" });
     let store: NativeStore | undefined;
+    let worker: Worker | undefined;
     let leader: Leader | undefined;
     try {
       opening.event("store-open");
@@ -237,7 +238,7 @@ export class Thread {
         throw new EmbeddedInvariantError("The store returned a non-canonical leader fence.");
       this.fence = fence;
       await local.local.ready;
-      worker = new Worker(trace, page, local, opened, this.performers, () => undefined);
+      worker = new Worker(trace, pages, local, opened, this.performers, () => undefined);
       opening.event("ready");
       trace.close(opening);
       page.frame({ local: { status: "ready" } });

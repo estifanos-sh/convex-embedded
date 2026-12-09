@@ -373,10 +373,15 @@ protocol TypedSubscriber: QuerySubscriber {
 
 /// A subscription's handler: a typed subscriber decodes the tree, any other reads Convex JSON.
 private final class Watcher: Follower {
+  /// docs/spec/queries/watches.yaml, Unheld
+  private enum Hold {
+    case none
+    case awaited
+    case held(Node)
+  }
+
   private let subscriber: QuerySubscriber
-  private var held: Node?
-  /// It told the core it holds no answer, and waits for one whole.
-  private var waiting = false
+  private var hold = Hold.none
   private var spelled = 16
 
   init(_ subscriber: QuerySubscriber) {
@@ -385,27 +390,26 @@ private final class Watcher: Follower {
 
   func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)? {
     let subscriber = self.subscriber
-    let held = self.held
-    self.held = nil
+    let was = hold
+    hold = .none
     do {
       if publication.edits != nil {
-        guard let held, let node = publication.landing(held) else {
-          if !waiting { unheld() }
-          waiting = true
+        guard case .held(let held) = was, let node = publication.landing(held) else {
+          if case .awaited = was {} else { unheld() }
+          hold = .awaited
           return nil
         }
         return deliver(node, publication)
       }
-      waiting = false
       switch publication.answer {
       case .returned(let value)?:
         if let typed = subscriber as? TypedSubscriber {
           let node = try publication.read(value)
-          self.held = node
+          hold = .held(node)
           return typed.decoded(node: node)
         }
         let (json, node) = try publication.spell(value)
-        self.held = node
+        hold = .held(node)
         spelled = json.utf8.count
         return { subscriber.onUpdate(value: json) }
       case .threw(let failure)?:
@@ -433,7 +437,7 @@ private final class Watcher: Follower {
   }
 
   private func deliver(_ node: Node, _ publication: Publication) -> () -> Void {
-    held = node
+    hold = .held(node)
     if let typed = subscriber as? TypedSubscriber { return typed.decoded(node: node) }
     let json = publication.json(node, capacity: spelled)
     spelled = json.utf8.count

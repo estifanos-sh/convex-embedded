@@ -31,7 +31,7 @@ import type {
   RuntimeIdentity,
   WorkerResponse,
 } from "../worker/protocol";
-import { PortRunner, type Link as PortLink } from "../worker/port";
+import { PortRunner, type Link as PortLink, type RunnerState } from "../worker/port";
 import { record } from "../lib/record";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
@@ -151,12 +151,12 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   private compiled: Promise<WebAssembly.Module | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
-  /** {@link Receipt} */
-  private holding: Promise<void> | undefined;
-  /** The page holds its client's lock, granted once and lost only while the page lives on. */
-  private granted = false;
-  /** The browser let go of the page's client lock while the page lived ({@link Stranded}). */
-  private lapsed = false;
+  /** {@link Receipt}; {@link Stranded} */
+  private grant:
+    | { kind: "unasked" }
+    | { kind: "asked"; lock: Promise<void> }
+    | { kind: "held"; lock: Promise<void> }
+    | { kind: "lapsed" } = { kind: "unasked" };
   /**
    * The frames of calls made before the client's lock was granted or their epoch stamped, by
    * mutation id, staged in the task that ends the wait ({@link Stamped}).
@@ -168,9 +168,10 @@ export class WorkerRunner extends PortRunner<Link> {
   private hearing: readonly Peer[] = [];
   /** {@link Stranded} */
   private staging: Stage | undefined;
-  /** {@link Stamped}: how many times the page set its token source, and whom it runs as since. */
-  private epoch = 0;
-  private stamped: Stamp | undefined;
+  /** {@link Stamped} */
+  private stance:
+    | { kind: "unstamped"; epoch: number }
+    | { kind: "stamped"; epoch: number; stamp: Stamp } = { kind: "unstamped", epoch: 0 };
   /** The partition key the store's own identity stood in when the page last read it. */
   private store: string | undefined;
   /** Settles once the page read where the store's identity stands since its worker attached. */
@@ -196,8 +197,7 @@ export class WorkerRunner extends PortRunner<Link> {
     this.listeners.set("pointerdown", wake);
     this.listeners.set("visibilitychange", () => {
       if (!this.hidden) this.wake();
-      else if (this.state === "active" && this.link !== undefined)
-        this.flush().catch(() => undefined);
+      else if (this.live !== undefined) this.flush().catch(() => undefined);
       this.show().catch(() => undefined);
     });
     const network = () => this.hint(this.global.navigator?.onLine !== false);
@@ -225,12 +225,12 @@ export class WorkerRunner extends PortRunner<Link> {
   ): void {
     const { client } = this;
     const write = () => {
-      const { epoch, stamped } = this;
-      if (client !== this.client && stamped !== undefined)
-        this.staging?.stamp(client, epoch, stamped);
-      this.staging?.write({ mutationId, path, args, epoch });
+      const { stance } = this;
+      if (client !== this.client && stance.kind === "stamped")
+        this.staging?.stamp(client, stance.epoch, stance.stamp);
+      this.staging?.write({ mutationId, path, args, epoch: stance.epoch });
     };
-    if (this.granted && this.stamped !== undefined) return write();
+    if (this.unwaited) return write();
     this.waiting.set(mutationId, () => {
       try {
         write();
@@ -247,7 +247,7 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** Stages every waiting frame once the client's lock is held and its epoch stamped. */
   private unwait(): void {
-    if (!this.granted || this.stamped === undefined) return;
+    if (!this.unwaited) return;
     const waiting = [...this.waiting.values()];
     this.waiting.clear();
     for (const write of waiting) write();
@@ -263,9 +263,16 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** {@link Stamped} */
   protected override installing(source: AuthSource | undefined): void {
-    this.epoch += 1;
-    this.stamped = undefined;
+    this.stance = { kind: "unstamped", epoch: this.stance.epoch + 1 };
     if (source === undefined) this.stamp({ out: true });
+  }
+
+  private get unwaited(): boolean {
+    return this.grant.kind === "held" && this.stance.kind === "stamped";
+  }
+
+  private get stamped(): Stamp | undefined {
+    return this.stance.kind === "stamped" ? this.stance.stamp : undefined;
   }
 
   /**
@@ -274,15 +281,17 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   protected override tokened(token: string | null): void {
     const stamp = (token === null ? undefined : Stage.bearer(token)) ?? { out: true as const };
-    if (this.stamped !== undefined && Stage.same(this.stamped, stamp)) return;
-    if (this.stamped !== undefined) this.epoch += 1;
+    const { stance } = this;
+    if (stance.kind === "stamped" && Stage.same(stance.stamp, stamp)) return;
+    if (stance.kind === "stamped") this.stance = { kind: "unstamped", epoch: stance.epoch + 1 };
     this.stamp(stamp);
   }
 
   private stamp(stamp: Stamp): void {
-    this.stamped = stamp;
+    const { epoch } = this.stance;
+    this.stance = { kind: "stamped", epoch, stamp };
     try {
-      this.staging?.stamp(this.client, this.epoch, stamp);
+      this.staging?.stamp(this.client, epoch, stamp);
     } catch {}
     this.unwait();
   }
@@ -294,7 +303,8 @@ export class WorkerRunner extends PortRunner<Link> {
       .then((read) => {
         if (read === undefined) return;
         this.store = read.identityKey;
-        if (this.epoch === 0 && this.stamped === undefined) this.stamp({ store: read.identityKey });
+        if (this.stance.epoch === 0 && this.stance.kind === "unstamped")
+          this.stamp({ store: read.identityKey });
       })
       .catch(() => undefined);
     for (const client of this.scan().keys()) if (client !== this.client) this.take(client);
@@ -435,11 +445,12 @@ export class WorkerRunner extends PortRunner<Link> {
    * lock, this page first, carries its frames, and each of its calls settles by its frame's answer.
    */
   private relapse(): void {
-    if (!this.lapsed) return;
-    this.lapsed = false;
+    if (this.grant.kind !== "lapsed") return;
+    this.grant = { kind: "unasked" };
     const old = this.client;
     const orphans = this.rotate();
-    if (this.stamped !== undefined) this.stamp(this.stamped);
+    const { stamped } = this;
+    if (stamped !== undefined) this.stamp(stamped);
     this.take(old, true, orphans);
   }
 
@@ -457,8 +468,7 @@ export class WorkerRunner extends PortRunner<Link> {
         queueMicrotask(() => this.listeners.get("offline")?.());
       }
     }
-    this.error = undefined;
-    this.ending = false;
+    if (this.state.kind === "failed") this.state = { kind: "unopened" };
     let link: Link;
     try {
       this.runtime = this.init.bundle.runtime(browserStorageId());
@@ -469,7 +479,7 @@ export class WorkerRunner extends PortRunner<Link> {
       this.abandon(asError(error));
       throw error;
     }
-    this.link = link;
+    this.state = { kind: "live", link, forgone: false };
     await this.opened(link);
   }
 
@@ -480,13 +490,8 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   async reset(): Promise<void> {
     await this.prune();
-    const link = this.link;
-    if (
-      link !== undefined &&
-      link.ended === undefined &&
-      this.error === undefined &&
-      this.state === "active"
-    )
+    const link = this.live;
+    if (link !== undefined && link.ended === undefined)
       return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
   }
@@ -520,11 +525,11 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   get held(): boolean {
-    return this.state === "active" && StoreHeldError.decode(this.error) !== undefined;
+    return this.state.kind === "failed" && StoreHeldError.decode(this.state.error) !== undefined;
   }
 
   private wake(): void {
-    if (this.state === "suspended") void this.resume();
+    if (this.state.kind === "suspended") void this.resume();
     else if (this.held) this.woken.write(undefined);
   }
 
@@ -557,8 +562,8 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   private async network(online: boolean): Promise<void> {
     this.networkOnline = online;
-    const link = this.link;
-    if (!link || this.state !== "active") return;
+    const link = this.live;
+    if (!link) return;
     await link.ready;
     await this.send(link, { online, op: "network" });
   }
@@ -569,15 +574,16 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** {@link Shown}: each worker's init says whether the page is hidden, and this every change. */
   private async show(): Promise<void> {
-    const link = this.link;
-    if (!link || this.state !== "active") return;
+    const link = this.live;
+    if (!link) return;
     await link.ready;
     await this.send(link, { op: "visibility", visible: !this.hidden });
   }
 
   suspend(): void {
-    if (this.state !== "active") return;
-    this.state = "suspended";
+    const { state } = this;
+    if (state.kind !== "live" && state.kind !== "failed" && state.kind !== "unopened") return;
+    const forgone = state.kind !== "unopened" && state.forgone;
     for (const watch of this.watches.values())
       if (watch.state !== "stopped") watch.state = "unopened";
     // A frozen page's tasks may never run again, so nothing is awaited here: the worker is told to
@@ -590,16 +596,17 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),
+      { kind: "suspended", forgone },
     );
   }
 
   async resume(): Promise<void> {
-    if (this.state !== "suspended") return;
-    this.state = "active";
-    this.error = undefined;
+    const { state } = this;
+    if (state.kind !== "suspended") return;
+    this.state = { kind: "unopened" };
     this.relapse();
     const link = this.spawn();
-    this.link = link;
+    this.state = { kind: "live", link, forgone: state.forgone };
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
     if (this.networkOnline !== undefined) {
       await this.network(this.networkOnline).catch(() => undefined);
@@ -609,11 +616,14 @@ export class WorkerRunner extends PortRunner<Link> {
   /** Idempotent: every call answers what the one close did. */
   close(): Promise<void> {
     return this.closing.run(() => {
-      this.state = "closed";
+      const { state } = this;
+      const forgone = state.kind !== "unopened" && state.kind !== "closed" && state.forgone;
+      this.state = { kind: "fenced", link: this.link, forgone };
       this.unhear();
       for (const [type, listener] of this.listeners)
         this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
       return this.end().finally(() => {
+        this.state = { kind: "closed" };
         this.abandon(new EmbeddedClosedError());
         this.leaving.abort();
         this.left.resolve();
@@ -641,15 +651,10 @@ export class WorkerRunner extends PortRunner<Link> {
     try {
       await this.request(link, { op: "close" });
     } catch (error) {
-      if (this.link === link) {
-        this.link = undefined;
-        this.dispose(link, asError(error));
-      }
+      this.let(link, asError(error));
       throw error;
     }
-    if (this.link !== link) return;
-    this.link = undefined;
-    this.dispose(link, new EmbeddedClosedError());
+    this.let(link, new EmbeddedClosedError());
   }
 
   /** Opens a generation, as the storage owner when the page already holds the lock. */
@@ -741,16 +746,21 @@ export class WorkerRunner extends PortRunner<Link> {
    * so a leader that attends it finds the page holding it ({@link Receipt}).
    */
   private hold(identity: RuntimeIdentity): Promise<void> {
-    this.holding ??= new Promise<void>((resolve, reject) => {
+    if (this.grant.kind === "lapsed") this.relapse();
+    if (this.grant.kind === "asked" || this.grant.kind === "held") return this.grant.lock;
+    const lock = new Promise<void>((resolve, reject) => {
       const locks = this.global.navigator?.locks;
       if (!locks) return resolve();
       const lapse = () => {
-        if (this.state === "closed") return;
-        this.holding = undefined;
-        if (!this.granted) return;
-        this.granted = false;
-        this.lapsed = true;
-        if (this.state !== "active") return;
+        const { state, grant } = this;
+        if (state.kind === "fenced" || state.kind === "closed") return;
+        if ((grant.kind === "asked" || grant.kind === "held") && grant.lock !== lock) return;
+        if (grant.kind !== "held") {
+          this.grant = { kind: "unasked" };
+          return;
+        }
+        this.grant = { kind: "lapsed" };
+        if (state.kind !== "live" && state.kind !== "failed" && state.kind !== "unopened") return;
         this.suspend();
         void this.resume();
       };
@@ -759,7 +769,7 @@ export class WorkerRunner extends PortRunner<Link> {
           clientName(runtimeScope(identity), this.client),
           { signal: this.leaving.signal },
           () => {
-            this.granted = true;
+            this.grant = { kind: "held", lock };
             this.unwait();
             resolve();
             return this.left.promise;
@@ -770,7 +780,8 @@ export class WorkerRunner extends PortRunner<Link> {
           reject(error);
         });
     });
-    return this.holding;
+    this.grant = { kind: "asked", lock };
+    return lock;
   }
 
   /**
@@ -874,20 +885,20 @@ export class WorkerRunner extends PortRunner<Link> {
    */
   private async own(link: Link): Promise<Link> {
     await link.posted.promise;
-    if (link.owner || this.link !== link || this.state !== "active") return link;
+    if (link.owner || this.live !== link) return link;
     link.departed = true;
     this.deliver(link, { id: this.nextId++, op: "depart" });
     for (const watch of this.watches.values())
       if (watch.state !== "stopped") watch.state = "unopened";
-    this.moving = true;
-    try {
-      this.terminate(new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient was promoted."));
-    } finally {
-      this.moving = false;
-    }
+    const { forgone } = this.state.kind === "live" ? this.state : { forgone: false };
+    this.terminate(
+      new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient was promoted."),
+      { kind: "unopened" },
+      true,
+    );
     const next = this.spawn(true);
     link.promoted = next;
-    this.link = next;
+    this.state = { kind: "live", link: next, forgone };
     for (const [watchId, watch] of this.watches) this.startWatch(next, watchId, watch);
     if (this.networkOnline !== undefined) this.hint(this.networkOnline);
     return next;
@@ -934,8 +945,8 @@ export class WorkerRunner extends PortRunner<Link> {
   }
 
   /** {@link Suspended} */
-  protected override carries(error: Error | undefined): boolean {
-    return this.moving || this.state === "suspended" || StoreHeldError.decode(error) !== undefined;
+  protected override carries(error: Error, state: RunnerState<Link>): boolean {
+    return state.kind === "suspended" || StoreHeldError.decode(error) !== undefined;
   }
 
   protected override get acknowledges(): boolean {

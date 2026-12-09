@@ -20,8 +20,14 @@ import type { Derived } from "../../../../docs/spec/sync/status.yaml";
  */
 export type RemoteSocketState =
   | { kind: "idle" }
-  | { kind: "connect"; id: number; socket: Line; reject: (error: Error) => void }
-  | { kind: "open"; id: number; socket: Line };
+  | { kind: "dialed"; id: number; attempt: Attempt; opened: boolean }
+  | { kind: "connect"; id: number; socket: Line; attempt: Attempt }
+  | { kind: "open"; id: number; socket: Line; attempt: Attempt };
+
+interface Attempt {
+  readonly resolve: () => void;
+  readonly reject: (error: Error) => void;
+}
 
 /**
  * The worker's side of hosted replication: the socket the core's client runs over, and the relay
@@ -147,64 +153,64 @@ export class WorkerRemote {
   private async connect(id: number, url: string, convexClientHeader: string): Promise<void> {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
     return new Promise<void>((resolve, reject) => {
-      let socket: Line | undefined;
-      let settled = false;
-      const live = () =>
-        socket !== undefined && this.socket.kind !== "idle" && this.socket.socket === socket;
-      // The handshake ends by the socket's own `open`, `error` or `close`, never by how long it
-      // takes, as Convex's client waits on its `WebSocket`.
-      const settle = (error?: Error) => {
-        if (settled) return;
-        settled = true;
-        if (error === undefined) resolve();
-        else reject(error);
-      };
-      // A frame is queued for the driver as it arrives, in order; a socket that can stop reading
-      // waits for the driver to take it, so TCP holds the rest back at the server.
+      const attempt: Attempt = { resolve, reject };
+      const live = () => this.socket.kind !== "idle" && this.socket.attempt === attempt;
       const ended = (unread: string): void => {
         this.drop(new EmbeddedError("EMBEDDED_CLOSED", unread), 1000, unread);
         this.ingress.closed(id, unread);
       };
-      socket = this.dialer.dial(
+      this.socket = { kind: "dialed", id, attempt, opened: false };
+      const socket = this.dialer.dial(
         id,
         url,
         { "Convex-Client": convexClientHeader },
         {
           open: () => {
-            if (socket === undefined || !live()) return;
-            this.socket = { kind: "open", id, socket };
-            settle();
+            const { socket: state } = this;
+            if (!live()) return;
+            if (state.kind === "dialed") this.socket = { ...state, opened: true };
+            else if (state.kind === "connect") {
+              this.socket = { kind: "open", id, socket: state.socket, attempt };
+              resolve();
+            }
           },
           gone: (reason, code) => {
-            if (socket === undefined || !live()) return;
-            this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", reason));
+            if (!live()) return;
+            this.gone(attempt, new EmbeddedError("EMBEDDED_REPLICATION", reason));
             this.ingress.closed(id, reason, code);
           },
           message: async (text) => {
-            if (socket === undefined || !live()) return;
+            if (!live()) return;
             const unread = await this.ingress.frame(id, text);
             if (unread !== undefined && live()) ended(unread);
           },
         },
       );
-      this.socket = { kind: "connect", id, socket, reject: settle };
+      const { socket: state } = this;
+      if (state.kind !== "dialed" || state.attempt !== attempt) return this.discard(socket);
+      if (!state.opened) {
+        this.socket = { kind: "connect", id, socket, attempt };
+        return;
+      }
+      this.socket = { kind: "open", id, socket, attempt };
+      resolve();
     });
   }
 
   /** The socket is gone: a connect awaiting it rejects. */
-  private gone(socket: Line, error: Error): void {
+  private gone(attempt: Attempt, error: Error): void {
     const previous = this.socket;
-    if (previous.kind === "idle" || previous.socket !== socket) return;
+    if (previous.kind === "idle" || previous.attempt !== attempt) return;
     this.socket = { kind: "idle" };
-    if (previous.kind === "connect") previous.reject(error);
+    if (previous.kind !== "open") attempt.reject(error);
   }
 
   // Lets go of the held socket, if any, settling a connect still awaiting it with `error`.
   private drop(error: Error, code?: number, reason?: string): void {
     const previous = this.socket;
     if (previous.kind === "idle") return;
-    this.gone(previous.socket, error);
-    this.discard(previous.socket, code, reason);
+    this.gone(previous.attempt, error);
+    if (previous.kind !== "dialed") this.discard(previous.socket, code, reason);
   }
 
   /** Lets go of `socket`: none of its events reaches this remote again. */

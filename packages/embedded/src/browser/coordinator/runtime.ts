@@ -127,21 +127,19 @@ export class Coordinator {
     // A shared chunk imports back into the worker entry, so a dev server that serves the entry
     // under a worker query evaluates it twice; the handler that opened first keeps the realm.
     if (global.onmessage) return;
-    let coordinator: Coordinator | undefined;
-    global.onmessage = ({ data: request }) => {
-      coordinator = Coordinator.receive(coordinator, request, global, (init) => {
-        assertRuntimeCapabilities();
-        return new Coordinator(
-          init,
-          bundle,
-          global,
-          requiredLockManager(),
-          requiredChannels(),
-          runtime,
-          remove,
-        );
-      });
-    };
+    const entry = new Entry((init) => {
+      assertRuntimeCapabilities();
+      return new Coordinator(
+        init,
+        bundle,
+        global,
+        requiredLockManager(),
+        requiredChannels(),
+        runtime,
+        remove,
+      );
+    });
+    global.onmessage = ({ data: request }) => entry.receive(request, global);
   }
 
   /**
@@ -209,7 +207,7 @@ export class Coordinator {
     this.runner = {
       client: init.client,
       generation: init.generation,
-      gone: new AbortController(),
+      attach: { kind: "unattached", gone: new AbortController() },
       hidden: init.hidden === true,
       id: this.workerId,
       observed: false,
@@ -971,4 +969,23 @@ function indeterminateMutation(): Error {
   return new IndeterminateMutationError(
     "The mutation reached the store's leader but its result was lost during a runtime ownership change.",
   );
+}
+
+/** {@link Failover}: the store worker's entry, opened by its page's `init` frame. */
+class Entry {
+  private state: { kind: "unopened" } | { kind: "opened"; coordinator: Coordinator } = {
+    kind: "unopened",
+  };
+
+  constructor(private readonly open: (request: InitRequest) => Coordinator) {}
+
+  receive(request: WorkerRequest, global: WorkerGlobalLike): void {
+    const opened = Coordinator.receive(
+      this.state.kind === "opened" ? this.state.coordinator : undefined,
+      request,
+      global,
+      this.open,
+    );
+    if (opened !== undefined) this.state = { kind: "opened", coordinator: opened };
+  }
 }

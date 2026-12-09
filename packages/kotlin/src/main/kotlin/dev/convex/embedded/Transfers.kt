@@ -11,7 +11,6 @@ import dev.convex.embedded.wire.Upload
 import dev.convex.embedded.wire.UploadReply
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,7 +36,7 @@ internal class Transfers(private val device: Device) {
     .writeTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
-  private val downloads = ConcurrentHashMap<Long, Call>()
+  private val downloads = HashMap<Long, Call>()
 
   fun upload(op: Long, upload: Upload) {
     device.scope.launch(Dispatchers.IO) {
@@ -77,36 +76,34 @@ internal class Transfers(private val device: Device) {
   }
 
   fun download(op: Long, url: String, chunk: Long) {
+    val call = client.newCall(Request.Builder().url(url).build())
+    downloads[op] = call
     device.scope.launch(Dispatchers.IO) {
       val input = try {
-        CoreInput.Downloaded(op, status = fetch(op, url, chunk.toInt()).toLong())
+        CoreInput.Downloaded(op, status = fetch(op, call, chunk.toInt()).toLong())
       } catch (error: Exception) {
         CoreInput.Downloaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
-      withContext(device.host) { device.give(input) }
+      withContext(device.host) {
+        downloads.remove(op)
+        device.give(input)
+      }
     }
   }
 
-  private fun fetch(op: Long, url: String, chunk: Int): Int {
-    val call = client.newCall(Request.Builder().url(url).build())
-    downloads[op] = call
-    try {
-      return call.execute().use { response ->
-        val source = response.body.source()
-        if (response.isSuccessful) {
-          val piece = ByteBuffer.allocateDirect(chunk)
-          while (true) {
-            piece.clear()
-            if (source.read(piece) == -1) break
-            Native.transferAppend(device.handle, op.toInt(), piece, piece.position())
-          }
+  private fun fetch(op: Long, call: Call, chunk: Int): Int =
+    call.execute().use { response ->
+      val source = response.body.source()
+      if (response.isSuccessful) {
+        val piece = ByteBuffer.allocateDirect(chunk)
+        while (true) {
+          piece.clear()
+          if (source.read(piece) == -1) break
+          Native.transferAppend(device.handle, op.toInt(), piece, piece.position())
         }
-        response.code
       }
-    } finally {
-      downloads.remove(op)
+      response.code
     }
-  }
 
   /** Cancels the download the core abandoned; its answer still follows. */
   fun cancel(op: Long) {
@@ -116,6 +113,7 @@ internal class Transfers(private val device: Device) {
   /** Cancels every download: the device closes, so the core no longer asks. */
   fun abort() {
     for (call in downloads.values) call.cancel()
+    downloads.clear()
   }
 
   /** An action's `fetch`, performed here: redirects are not followed, as the action follows them itself. */

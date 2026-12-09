@@ -46,7 +46,6 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
   private val nsd = context.getSystemService(NsdManager::class.java)
   private val connectivity = context.getSystemService(ConnectivityManager::class.java)
   private val own = Label.encode(key)
-  private var open = true
 
   private val registration = object : NsdManager.RegistrationListener {
     override fun onServiceRegistered(info: NsdServiceInfo) = Unit
@@ -55,7 +54,22 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     override fun onUnregistrationFailed(info: NsdServiceInfo, errorCode: Int) = Unit
   }
 
-  private val browsing = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browse() else null
+  private sealed interface State {
+    class Advertised(val browse: Browse?) : State
+
+    object Ended : State
+  }
+
+  private sealed interface Phase {
+    object Idle : Phase
+
+    class Started(val listener: NsdManager.DiscoveryListener) : Phase
+
+    object Closed : Phase
+  }
+
+  private var state: State =
+    State.Advertised(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browse() else null)
 
   init {
     val advertised = NsdServiceInfo().apply {
@@ -65,13 +79,12 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       setAttribute("k", own)
     }
     nsd.registerService(advertised, NsdManager.PROTOCOL_DNS_SD, registration)
-    browsing?.open()
+    (state as? State.Advertised)?.browse?.open()
   }
 
   /** The core's `browse` effect: the keys of [add] are wanted and those of [drop] no more, 32 bytes each. */
   fun browse(add: ByteArray, drop: ByteArray) {
-    if (!open) return
-    browsing?.move(labels(add), labels(drop))
+    (state as? State.Advertised)?.browse?.move(labels(add), labels(drop))
   }
 
   private fun labels(keys: ByteArray): Set<String> =
@@ -79,9 +92,9 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
 
   /** Ends the advertisement and the browse, on the device's thread. */
   fun close() {
-    if (!open) return
-    open = false
-    browsing?.close()
+    val now = state as? State.Advertised ?: return
+    state = State.Ended
+    now.browse?.close()
     ended { nsd.unregisterService(registration) }
   }
 
@@ -89,7 +102,8 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
   @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
   private inner class Browse {
     private val executor = core.executor
-    private var listener: Listener? = null
+
+    private var phase: Phase = Phase.Idle
     /** Each network's addresses, whose change starts the browse again. */
     private val links = HashMap<Network, Set<InetAddress>>()
     private val instances = HashMap<String, Instance>()
@@ -103,13 +117,13 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
         val addresses = properties.linkAddresses.mapTo(HashSet(), LinkAddress::getAddress)
         core.post {
-          if (open && links.put(network, addresses) != addresses) restart()
+          if (phase !is Phase.Closed && links.put(network, addresses) != addresses) restart()
         }
       }
 
       override fun onLost(network: Network) {
         core.post {
-          if (open && links.remove(network) != null) restart()
+          if (phase !is Phase.Closed && links.remove(network) != null) restart()
         }
       }
     }
@@ -126,6 +140,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     fun close() {
       ended { connectivity.unregisterNetworkCallback(networks) }
       stop()
+      phase = Phase.Closed
     }
 
     fun move(add: Set<String>, drop: Set<String>) {
@@ -133,7 +148,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
         keys[label]?.toList()?.forEach(::forget)
         report(label)
       }
-      val running = listener != null
+      val running = phase is Phase.Started
       wanted = wanted - drop + add
       if (links.isEmpty()) return
       if (!running || wanted.isEmpty()) return restart()
@@ -161,15 +176,15 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     private fun restart() {
       stop()
       core.browsed()
-      if (wanted.isEmpty()) return
+      if (links.isEmpty() || wanted.isEmpty()) return
       val made = Listener()
-      listener = made
+      phase = Phase.Started(made)
       nsd.discoverServices(SERVICE, NsdManager.PROTOCOL_DNS_SD, made)
     }
 
     private fun stop() {
-      listener?.let { ended { nsd.stopServiceDiscovery(it) } }
-      listener = null
+      (phase as? Phase.Started)?.let { ended { nsd.stopServiceDiscovery(it.listener) } }
+      if (phase is Phase.Started) phase = Phase.Idle
       for (instance in instances.values) ended { nsd.unregisterServiceInfoCallback(instance) }
       instances.clear()
       keys.clear()
@@ -178,15 +193,15 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
 
     private inner class Listener : NsdManager.DiscoveryListener {
       override fun onServiceFound(info: NsdServiceInfo) {
-        core.post { if (listener === this@Listener) found(info) }
+        core.post { if ((phase as? Phase.Started)?.listener === this@Listener) found(info) }
       }
 
       override fun onServiceLost(info: NsdServiceInfo) {
-        core.post { if (listener === this@Listener) lost(info) }
+        core.post { if ((phase as? Phase.Started)?.listener === this@Listener) lost(info) }
       }
 
       override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-        core.post { if (listener === this@Listener) listener = null }
+        core.post { if ((phase as? Phase.Started)?.listener === this@Listener) phase = Phase.Idle }
       }
 
       override fun onDiscoveryStarted(serviceType: String) = Unit

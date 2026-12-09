@@ -27,20 +27,19 @@ import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Receipt, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
+/** {@link Superseded} */
+type Attachment =
+  | { kind: "unattached"; gone: AbortController }
+  | { kind: "asked"; queued: Array<() => void>; gone: AbortController }
+  | { kind: "attached"; provider: number; gone: AbortController }
+  | { kind: "gone"; gone: AbortController };
+
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   readonly id: string;
   readonly client: string;
   readonly generation: number;
-  /** The core's number for the page's provider, once its attach was answered. */
-  provider?: number;
-  /**
-   * What reached the leader for the runner while its attach was asked, its departure among it:
-   * each is handed the core in the order it came once the attach is answered.
-   */
-  queued?: Array<() => void>;
-  /** Aborted when the page behind the runner is gone: its calls that have not begun never run. */
-  gone: AbortController;
+  attach: Attachment;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
   /** The page is hidden, which the core is told once the runner attached ({@link Shown}). */
@@ -156,11 +155,13 @@ export class Leader {
     this.clients.set(runner.client, runner);
     this.newest.set(runner.client, runner.generation);
     if (older !== undefined && older !== runner) {
-      older.queued = undefined;
+      if (older.attach.kind === "asked")
+        older.attach = { kind: "unattached", gone: older.attach.gone };
       this.disconnect(older);
     }
-    if (runner.gone.signal.aborted) runner.gone = new AbortController();
-    runner.queued = [];
+    const gone = runner.attach.kind === "gone" ? new AbortController() : runner.attach.gone;
+    const asked: Attachment = { kind: "asked", queued: [], gone };
+    runner.attach = asked;
     this.runners.set(runner.id, runner);
     const { provider, fates } = await this.runtime.store.scope.attach(runner.id, {
       client: runner.client,
@@ -168,11 +169,11 @@ export class Leader {
       ...attach,
       carried: held.map(({ request, sent }) => ({ ...carry(request, sent), owner: runner.client })),
     });
-    if (this.runners.get(runner.id) !== runner) {
+    if (this.runners.get(runner.id) !== runner || runner.attach !== asked) {
       this.runtime.store.scope.gone(runner.id, provider);
       return;
     }
-    runner.provider = provider;
+    runner.attach = { kind: "attached", provider, gone };
     this.providers.set(provider, runner);
     if (runner.hidden) this.runtime.store.identity.show(provider, false);
     attached();
@@ -187,9 +188,7 @@ export class Leader {
         });
       else this.fated(runner, request, fate);
     });
-    const queued = runner.queued;
-    runner.queued = undefined;
-    for (const run of queued) run();
+    for (const run of asked.queued) run();
   }
 
   /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
@@ -218,7 +217,7 @@ export class Leader {
     return {
       client: message.client,
       generation: message.generation,
-      gone: new AbortController(),
+      attach: { kind: "unattached", gone: new AbortController() },
       hidden: message.hidden,
       id: message.workerId,
       observed: false,
@@ -235,8 +234,8 @@ export class Leader {
 
   /** One request of `runner`, handed the core after everything before it. */
   handle(runner: RunnerState, request: WorkerRequest): void {
-    if (runner.queued === undefined) this.run(runner, request);
-    else runner.queued.push(() => this.run(runner, request));
+    if (runner.attach.kind === "asked") runner.attach.queued.push(() => this.run(runner, request));
+    else this.run(runner, request);
   }
 
   private fated(runner: RunnerState, request: WorkerRequest, fate: Fate): void {
@@ -337,9 +336,9 @@ export class Leader {
 
   /** The core's number for the provider of `runner`'s page. */
   private provider(runner: RunnerState): number {
-    if (runner.provider === undefined)
+    if (runner.attach.kind !== "attached")
       throw new EmbeddedInvariantError("A page's runner asked before it attached.");
-    return runner.provider;
+    return runner.attach.provider;
   }
 
   /** The page's provider as the core reads its tokens and reports `onChange`. */
@@ -347,7 +346,7 @@ export class Leader {
     return {
       token: (forceRefreshToken) =>
         new Promise<string | null>((resolve, reject) => {
-          if (runner.gone.signal.aborted) return reject(left());
+          if (runner.attach.gone.signal.aborted) return reject(left());
           const authRequestId = ++this.tokenRequests;
           this.tokens.set(authRequestId, { reject, resolve, runner });
           runner.post({ authRequestId, forceRefreshToken, op: "auth" });
@@ -408,7 +407,7 @@ export class Leader {
           const { landed } = transition;
           if (landed !== undefined) this.send(runner, transition, { landed, op: "landed" });
         };
-      if (ABANDONABLE.has(path)) options.signal = runner.gone.signal;
+      if (ABANDONABLE.has(path)) options.signal = runner.attach.gone.signal;
       args = [...args.slice(0, -1), options];
     }
     return Promise.resolve(walk(this.runtime.runner, path, args));
@@ -440,20 +439,21 @@ export class Leader {
 
   /** The page of `runner` is gone, after every request it made. */
   disconnect(runner: RunnerState): void {
-    if (runner.queued !== undefined) {
-      runner.queued.push(() => this.disconnect(runner));
+    const { attach } = runner;
+    if (attach.kind === "asked") {
+      attach.queued.push(() => this.disconnect(runner));
       return;
     }
     if (this.runners.get(runner.id) !== runner) return;
-    this.runtime.store.scope.gone(runner.id, runner.provider);
+    const provider = attach.kind === "attached" ? attach.provider : undefined;
+    this.runtime.store.scope.gone(runner.id, provider);
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     for (; runner.sessions > 0; runner.sessions -= 1)
       void this.runtime.runner.share(false).catch(() => undefined);
     for (const report of ["peers", "keys"] as const)
       for (; runner.observers[report] > 0; runner.observers[report] -= 1)
         void this.runtime.runner.report(report, false).catch(() => undefined);
-    if (runner.provider !== undefined) this.providers.delete(runner.provider);
-    runner.provider = undefined;
+    if (provider !== undefined) this.providers.delete(provider);
     for (const [id, pending] of this.tokens) {
       if (pending.runner !== runner) continue;
       this.tokens.delete(id);
@@ -461,7 +461,8 @@ export class Leader {
     }
     this.runners.delete(runner.id);
     if (this.clients.get(runner.client) === runner) this.clients.delete(runner.client);
-    runner.gone.abort();
+    runner.attach = { kind: "gone", gone: attach.gone };
+    attach.gone.abort();
     runner.peer?.send({ op: "ended", term: this.term, workerId: runner.id });
     runner.peer?.close();
   }

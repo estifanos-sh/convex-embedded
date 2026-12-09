@@ -7,7 +7,7 @@ import type { BroadcastChannelLike, Frame, Message } from "./protocol";
  * follower's pair too, and a handle that only posts is closed in the task that opened it.
  */
 export class Peer {
-  private closed = false;
+  private state: "open" | "closed" = "open";
   private readonly listener: ((event: { data: Frame }) => void) | undefined;
 
   constructor(
@@ -16,7 +16,7 @@ export class Peer {
   ) {
     if (listen === undefined) return;
     this.listener = ({ data }) => {
-      if (this.closed) return;
+      if (this.state === "closed") return;
       if (data.coordinationId === CURRENT_BROWSER_COORDINATION_CONTRACT_ID) listen.message(data);
       else listen.foreign();
     };
@@ -24,7 +24,7 @@ export class Peer {
   }
 
   send(message: Message): void {
-    if (!this.closed)
+    if (this.state === "open")
       this.channel.postMessage({
         ...message,
         coordinationId: CURRENT_BROWSER_COORDINATION_CONTRACT_ID,
@@ -32,8 +32,8 @@ export class Peer {
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.state === "closed") return;
+    this.state = "closed";
     if (this.listener) this.channel.removeEventListener("message", this.listener);
     this.channel.close();
   }

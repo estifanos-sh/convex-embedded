@@ -19,7 +19,9 @@ import type { Failover, Leader, Leave } from "../../../../docs/spec/runtime/tabs
  */
 export class Inline implements EmbeddedWorker {
   private readonly channel = new MessageChannel();
-  private coordinator: Coordinator | undefined;
+  private state: { kind: "unopened" } | { kind: "opened"; coordinator: Coordinator } = {
+    kind: "unopened",
+  };
 
   constructor(bundle: BundleIdentity, locks: LockManagerLike, channels: Channels) {
     const { port1 } = this.channel;
@@ -29,13 +31,14 @@ export class Inline implements EmbeddedWorker {
     };
     port1.onmessage = ({ data }: MessageEvent<WorkerRequest>) => {
       try {
-        this.coordinator = Coordinator.receive(
-          this.coordinator,
+        const opened = Coordinator.receive(
+          this.state.kind === "opened" ? this.state.coordinator : undefined,
           data,
           global,
           (init) =>
             new Coordinator(init, bundle, global, locks, channels, Inline.refuse, Inline.refuse),
         );
+        if (opened !== undefined) this.state = { kind: "opened", coordinator: opened };
       } catch (error) {
         const typed =
           error instanceof EmbeddedError
@@ -71,7 +74,8 @@ export class Inline implements EmbeddedWorker {
    * never runs the channel's delivery and its lock would stay held ({@link Leave}).
    */
   postMessage(message: WorkerRequest): void {
-    if (message.op === "depart" && this.coordinator !== undefined) this.coordinator.handle(message);
+    if (message.op === "depart" && this.state.kind === "opened")
+      this.state.coordinator.handle(message);
     else this.channel.port2.postMessage(message);
   }
 
@@ -81,8 +85,8 @@ export class Inline implements EmbeddedWorker {
 
   terminate(): void {
     this.channel.port2.close();
-    if (this.coordinator === undefined) this.channel.port1.close();
-    else this.coordinator.stop();
+    if (this.state.kind === "opened") this.state.coordinator.stop();
+    else this.channel.port1.close();
   }
 
   /** A following page opens no store and deletes none. */

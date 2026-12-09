@@ -125,20 +125,28 @@ private final class Unredirected: NSObject, URLSessionTaskDelegate {
 /// One task's session and delegate: it hands URLSession a stream of an upload's chunks, sinks a
 /// download's bytes as they arrive, and answers once the task ends.
 private final class Transfer: NSObject, URLSessionDataDelegate {
-  private let body: ((UInt32) throws -> Data?)?
-  private let sink: ((Data) throws -> Void)?
-  private let done: (Result<(Int, Data), Error>) -> Void
-  private var status = 0
-  private var received = Data()
-  private var failure: Error?
-  private var feeding: Feed?
+  private enum Kind {
+    case upload(body: (UInt32) throws -> Data?, feed: Feed?)
+    case download(sink: (Data) throws -> Void)
+  }
 
-  init(
-    body: ((UInt32) throws -> Data?)? = nil, sink: ((Data) throws -> Void)? = nil,
-    done: @escaping (Result<(Int, Data), Error>) -> Void
-  ) {
-    self.body = body
-    self.sink = sink
+  private enum Phase {
+    case asked
+    case answered(status: Int, body: Data)
+    case failed(Error)
+  }
+
+  private var kind: Kind
+  private let done: (Result<(Int, Data), Error>) -> Void
+  private var phase = Phase.asked
+
+  init(body: @escaping (UInt32) throws -> Data?, done: @escaping (Result<(Int, Data), Error>) -> Void) {
+    self.kind = .upload(body: body, feed: nil)
+    self.done = done
+  }
+
+  init(sink: @escaping (Data) throws -> Void, done: @escaping (Result<(Int, Data), Error>) -> Void) {
+    self.kind = .download(sink: sink)
     self.done = done
   }
 
@@ -154,13 +162,19 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     return task
   }
 
+  private func fail(_ error: Error, _ task: URLSessionTask) {
+    if case .failed = phase { return }
+    phase = .failed(error)
+    task.cancel()
+  }
+
   // URLSession asks again for a body after a redirect or an auth challenge, so each stream
   // starts from chunk 0.
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
   ) {
-    guard let body else { return completionHandler(nil) }
+    guard case .upload(let body, _) = kind else { return completionHandler(nil) }
     do {
       guard let first = try body(0) else { return completionHandler(InputStream(data: Data())) }
       var input: InputStream?
@@ -168,12 +182,11 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
       Stream.getBoundStreams(withBufferSize: max(first.count, 1), inputStream: &input, outputStream: &output)
       guard let input, let output else { return completionHandler(nil) }
       output.open()
-      feeding = Feed(output: output, pending: first)
+      kind = .upload(body: body, feed: Feed(output: output, pending: first))
       try feed()
       completionHandler(input)
     } catch {
-      failure = error
-      task.cancel()
+      fail(error, task)
       completionHandler(nil)
     }
   }
@@ -186,16 +199,15 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     do {
       try feed()
     } catch {
-      failure = error
-      task.cancel()
+      fail(error, task)
     }
   }
 
   /// Writes the upload's chunks into the stream URLSession reads, as far as it has room, and
   /// closes it after the last.
   private func feed() throws {
-    guard let body, var held = feeding else { return }
-    defer { feeding = held.output.streamStatus == .closed ? nil : held }
+    guard case .upload(let body, var held?) = kind else { return }
+    defer { kind = .upload(body: body, feed: held.output.streamStatus == .closed ? nil : held) }
     while held.output.hasSpaceAvailable {
       if held.offset == held.pending.count {
         guard let chunk = try body(held.index) else { return held.output.close() }
@@ -214,26 +226,36 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
-    status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    if case .asked = phase {
+      phase = .answered(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: Data())
+    }
     completionHandler(.allow)
   }
 
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-    guard let sink else { return received.append(data) }
-    guard (200..<300).contains(status), failure == nil else { return }
-    do {
-      try sink(data)
-    } catch {
-      failure = error
-      dataTask.cancel()
+    guard case .answered(let status, var body) = phase else { return }
+    switch kind {
+    case .upload:
+      phase = .asked
+      body.append(data)
+      phase = .answered(status: status, body: body)
+    case .download(let sink):
+      guard (200..<300).contains(status) else { return }
+      do {
+        try sink(data)
+      } catch {
+        fail(error, dataTask)
+      }
     }
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    if let failure = failure ?? error {
-      done(.failure(failure))
-    } else {
-      done(.success((status, received)))
+    switch phase {
+    case .failed(let failure): done(.failure(failure))
+    case .answered(let status, let body):
+      done(error.map { .failure($0) } ?? .success((status, body)))
+    case .asked:
+      done(error.map { .failure($0) } ?? .success((0, Data())))
     }
   }
 }

@@ -17,6 +17,8 @@ import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
 import type { Transition as Law } from "../../../../docs/spec/queries/watches.yaml";
 import type { Receipt } from "../../../../docs/spec/runtime/tabs.yaml";
+import { Signal } from "../../src/lib/signal";
+import type { WorkerPage } from "../../src/worker/runtime";
 
 type Counts = Map<string, number>;
 
@@ -63,7 +65,7 @@ class Page extends PortRunner {
   }
 
   async open(): Promise<void> {
-    this.link = {
+    const link: Link = {
       ready: Promise.resolve(),
       sent: true,
       runnerId: "page",
@@ -73,7 +75,8 @@ class Page extends PortRunner {
           this.into(structuredClone(request));
         },
       },
-    } satisfies Link;
+    };
+    this.state = { kind: "live", link, forgone: false };
   }
 
   answer(response: WorkerResponse): void {
@@ -105,6 +108,7 @@ export class PostCost {
   static async measure(n: number): Promise<Counts> {
     const runtime: Worker = Object.create(Worker.prototype);
     Object.assign(runtime, {
+      pages: new Signal<WorkerPage | undefined>(undefined),
       abandon: () => undefined,
       runner: new Turns(),
       store: {
@@ -128,7 +132,7 @@ export class PostCost {
     const state: RunnerState = {
       client: "t",
       generation: 1,
-      gone: new AbortController(),
+      attach: { kind: "unattached", gone: new AbortController() },
       hidden: false,
       landing: new Map(),
       framing: new Map(),

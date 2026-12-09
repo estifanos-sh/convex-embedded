@@ -35,10 +35,10 @@ interface Exports {
 export class WasmInstance {
   readonly exports: Exports;
   /**
-   * What broke the module, once a call into it threw: a Rust panic aborts there, as a trap, and
-   * leaves its memory however the panic found it, so nothing enters the module again.
+   * Trapped once a call into it threw: a Rust panic aborts there, as a trap, and leaves its
+   * memory however the panic found it, so nothing enters the module again.
    */
-  private fault: string | undefined;
+  private state: { kind: "live" } | { kind: "trapped"; fault: string } = { kind: "live" };
   /** Who is told once the module breaks: the supervisor that abandons its store. */
   private broken: ((error: Error) => void) | undefined;
   /** A view of linear memory, replaced once the memory grows past it. */
@@ -99,35 +99,37 @@ export class WasmInstance {
    * every later one is answered here as ended, never entering it, until its owner reopens.
    */
   private invoke(found: Function, args: number[]): number {
-    if (this.fault !== undefined) throw this.ended();
+    if (this.state.kind === "trapped") throw this.ended(this.state.fault);
     try {
       const result: unknown = Reflect.apply(found, undefined, args);
       return typeof result === "number" ? result : 0;
     } catch (error) {
-      this.end(errorMessage(error));
-      throw new EmbeddedInvariantError(`the browser store module trapped: ${this.fault}`, {
+      const fault = this.end(errorMessage(error));
+      throw new EmbeddedInvariantError(`the browser store module trapped: ${fault}`, {
         cause: error,
       });
     }
   }
 
   /** Breaks the module for good: one of its calls trapped. Its supervisor is told once. */
-  private end(message: string): void {
-    if (this.fault !== undefined) return;
+  private end(message: string): string {
+    if (this.state.kind === "trapped") return this.state.fault;
     const stderr = this.stderr();
-    this.fault = stderr === "" ? message : `${message}\n${stderr}`;
-    this.broken?.(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${this.fault}`));
+    const fault = stderr === "" ? message : `${message}\n${stderr}`;
+    this.state = { kind: "trapped", fault };
+    this.broken?.(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${fault}`));
+    return fault;
   }
 
   /** Tells `broken` once the module breaks; a module already broken tells it at once. */
   watch(broken: (error: Error) => void): void {
     this.broken = broken;
-    if (this.fault !== undefined)
-      broken(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${this.fault}`));
+    if (this.state.kind === "trapped")
+      broken(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${this.state.fault}`));
   }
 
-  private ended(): StoreEndedError {
-    return new StoreEndedError(`the browser store module trapped: ${this.fault}`);
+  private ended(fault: string): StoreEndedError {
+    return new StoreEndedError(`the browser store module trapped: ${fault}`);
   }
 
   /**

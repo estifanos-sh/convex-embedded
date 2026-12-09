@@ -6,6 +6,7 @@ import type { NativeStore } from "../storage/native";
 import type { Transfer } from "../storage/transfer";
 import type { StoreSchema } from "../storage/types";
 import { Once } from "../lib/once";
+import type { Signal } from "../lib/signal";
 import type { PrimedDialer } from "./dialer";
 import type { WorkerFrame } from "./protocol";
 import { WorkerRemote } from "./remote";
@@ -61,13 +62,20 @@ export class Worker {
 
   constructor(
     readonly trace: Trace,
-    public page: WorkerPage | undefined,
+    private readonly pages: Signal<WorkerPage | undefined>,
     readonly runner: Runner,
     readonly store: NativeStore,
     performers: Primed,
     private readonly release: () => void,
   ) {
     this.remote = new WorkerRemote(this, performers);
+  }
+  get page(): WorkerPage | undefined {
+    return this.pages.get();
+  }
+
+  set page(page: WorkerPage | undefined) {
+    this.pages.write(page);
   }
 
   /**
