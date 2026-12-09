@@ -107,7 +107,6 @@ impl Stream {
     pub(super) fn prune(&mut self, order: &mut Order<'_, '_>) {
         for (author, turn, left) in order.room.prune(&mut |_, _| {}) {
             self.kept.frames.insert((author, turn));
-            self.moved.decide((author, turn));
             if left == Pruned::Gone {
                 self.retire(order, (author, turn));
             }
@@ -215,7 +214,7 @@ impl Stream {
                 Wired::Frame {
                     header: header.clone(),
                     signature: *signature,
-                    writes: writes.map(|writes| self.spoken(order, header, writes)),
+                    writes: writes.map(|writes| Self::spoken(order, header, writes)),
                 }
                 .encode()
             });
@@ -240,7 +239,7 @@ impl Stream {
     /// How many undecided moves the room holds resident.
     #[must_use]
     pub fn moves(&self) -> usize {
-        self.moved.resident()
+        self.room(|room| room.moves().resident()).unwrap_or(0)
     }
 
     /// What the room changed since the store last took it, as the store keeps it.
@@ -306,7 +305,6 @@ impl Stream {
         let queued = event.pushes()?;
         self.kept = super::Kept::default();
         self.taken.clear();
-        self.moved = super::moves::Moved::default();
         self.rejections.clear();
         self.claimants.clear();
         self.claimed.clear();
@@ -373,8 +371,7 @@ impl Stream {
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();
-                        let Some(writes) =
-                            self.moved.admit(&order.facts, self.me, &header, &writes)
+                        let Some(writes) = super::departures::keyed(&order.facts, &header, &writes)
                         else {
                             return Ok(());
                         };
@@ -416,13 +413,17 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Released: every row this room holds a cell or a move of, by
     /// table and the id its frames name it by.
     pub fn met(&mut self) -> BTreeSet<(String, String)> {
-        self.lend(|stream, order| {
-            let units: BTreeSet<&UnitKey> = order.room.occupied().map(|cell| &cell.unit).collect();
+        self.lend(|_, order| {
+            let units: BTreeSet<&UnitKey> = order
+                .room
+                .occupied()
+                .map(|cell| &cell.unit)
+                .chain(order.room.moves().rows())
+                .collect();
             units
                 .into_iter()
                 .filter_map(|unit| order.facts.spell(unit))
                 .map(|(table, row, _)| (table, row))
-                .chain(stream.moved.rows.keys().cloned())
                 .collect()
         })
         .unwrap_or_default()

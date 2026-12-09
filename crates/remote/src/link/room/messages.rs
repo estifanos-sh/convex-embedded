@@ -518,7 +518,7 @@ impl Stream {
         named: &[super::Named],
     ) {
         let values = named.iter().map(|write| write.value.clone()).collect();
-        let Some(writes) = self.moved.admit(&order.facts, self.me, &header, named) else {
+        let Some(writes) = super::departures::keyed(&order.facts, &header, named) else {
             return;
         };
         let frame = Frame {

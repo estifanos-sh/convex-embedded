@@ -77,6 +77,7 @@ impl Room {
         Write {
             cell: self.key(unit, cell),
             effect,
+            motion: storage::room::Motion::Stay,
         }
     }
 
@@ -141,6 +142,7 @@ fn sums() -> Result<(), String> {
         writes: vec![Write {
             cell: cell.clone(),
             effect: Effect::Sum(amount),
+            motion: storage::room::Motion::Stay,
         }],
     };
     let mut shown = Vec::new();

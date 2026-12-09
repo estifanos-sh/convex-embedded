@@ -53,6 +53,7 @@ mod remote;
 mod replica;
 mod result;
 mod revision;
+pub(crate) mod room;
 mod run;
 mod schedule;
 mod search;

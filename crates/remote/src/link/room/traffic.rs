@@ -56,12 +56,7 @@ impl Stream {
 
     /// `writes` of the frame `header` heads by their cells' names, as its author signed them: each
     /// with the motion it made, and an arrival's writes of its row stating no epoch.
-    pub(super) fn spoken(
-        &self,
-        order: &Order<'_, '_>,
-        header: &Header,
-        writes: &[Write],
-    ) -> Vec<Named> {
+    pub(super) fn spoken(order: &Order<'_, '_>, header: &Header, writes: &[Write]) -> Vec<Named> {
         let mut named: Vec<Named> = Vec::with_capacity(writes.len());
         for (op, write) in writes.iter().enumerate() {
             let Some((table, row, unit)) = order.facts.spell(write.unit()) else {
@@ -83,11 +78,7 @@ impl Stream {
                 own: write.unit().field.is_some(),
                 effect: write.effect,
                 epoch: write.cell.epoch(),
-                motion: self
-                    .moved
-                    .motions
-                    .get(&(header.author, header.turn, op))
-                    .map_or(Motion::Stay, |(motion, _)| *motion),
+                motion: order.room.motion(header.author, header.turn, op),
                 value: order.room.value(header.author, header.turn, op).cloned(),
             });
         }
@@ -108,7 +99,7 @@ impl Stream {
 
     /// `frame`'s writes by their cells' names, as the wire carries them.
     pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
-        self.lend(|stream, order| stream.spoken(order, &frame.header, &frame.writes))
+        self.lend(|_, order| Self::spoken(order, &frame.header, &frame.writes))
             .unwrap_or_default()
     }
 
@@ -155,7 +146,7 @@ impl Stream {
         }
         let writes = if order.room.bodied(frame.header.author, frame.header.turn) {
             self.counts.bodies += 1;
-            Some(self.spoken(order, &frame.header, &frame.writes))
+            Some(Self::spoken(order, &frame.header, &frame.writes))
         } else {
             self.counts.headers += 1;
             None

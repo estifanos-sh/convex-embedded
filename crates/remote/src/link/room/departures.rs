@@ -141,37 +141,38 @@ impl Stream {
             .unwrap_or_default()
     }
 
-    fn losing(&mut self, order: &Order<'_, '_>) -> Vec<[u8; 32]> {
-        let mut lost = Vec::new();
+    fn losing(&self, order: &mut Order<'_, '_>) -> Vec<[u8; 32]> {
+        let mut found = Vec::new();
+        let contested = order.room.moves_mut().contested();
         let room = &*order.room;
-        for row in std::mem::take(&mut self.moved.contested) {
-            let Some(moves) = self.moved.rows.get(&row) else {
+        for row in &contested {
+            let Some(moves) = room.moves().row(row) else {
                 continue;
             };
-            let standing = |author: Author, turn: u32, unit: &UnitKey| {
-                room.live(author, turn)
-                    && !room.decided(unit, author, turn, &mut Read(&order.facts))
+            let standing = |author: Author, turn: u32| {
+                room.live(author, turn) && !room.decided(row, author, turn, &mut Read(&order.facts))
             };
-            for ((author, turn), (left, op, unit)) in &moves.departures {
-                if *author != self.me || !standing(*author, *turn, unit) {
+            for ((author, turn), left, op) in moves.departures() {
+                if author != self.me || !standing(author, turn) {
                     continue;
                 }
-                let Some(rank) = Self::rank(room, *author, *turn, *op) else {
+                let Some(rank) = Self::rank(room, author, turn, op) else {
                     continue;
                 };
-                let beaten = moves.leaving(*left).any(|(other, at, by, unit)| {
-                    standing(other, at, unit)
+                let beaten = moves.leaving(left).any(|(other, at, by)| {
+                    standing(other, at)
                         && Self::rank(room, other, at, by).is_some_and(|held| held > rank)
                 });
-                let Some((header, _)) = room.header(*author, *turn) else {
-                    continue;
-                };
-                if beaten && self.moved.lost.insert((*author, *turn)) {
-                    lost.push(header.digest);
+                if let (true, Some((header, _))) = (beaten, room.header(author, turn)) {
+                    found.push(((author, turn), header.digest));
                 }
             }
         }
-        lost
+        found
+            .into_iter()
+            .filter(|(key, _)| order.room.moves_mut().lose(*key))
+            .map(|(_, digest)| digest)
+            .collect()
     }
 
     /// docs/spec/sync/peers.yaml, Departed: this end's verdict withdrawing its own arrival that
@@ -182,7 +183,13 @@ impl Stream {
         departure: &[u8; 32],
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
-        let (table, row, epoch) = self.moved.own.get(departure).cloned()?;
+        let (table, row, epoch) = self
+            .lend(|_, order| {
+                let (unit, epoch) = order.room.moves().own(departure)?;
+                let (table, row, _) = order.facts.spell(unit)?;
+                Some((table, row, *epoch))
+            })
+            .flatten()?;
         let withdrawal = Named {
             table,
             row,
@@ -213,7 +220,7 @@ impl Stream {
         if rows.is_empty() {
             return;
         }
-        self.lend(|stream, order| {
+        self.lend(|_, order| {
             for (table, row, units) in rows {
                 let plain = units
                     .iter()
@@ -221,7 +228,7 @@ impl Stream {
                     .and_then(|(.., epoch)| *epoch);
                 for (unit, marks, cells, epoch) in *units {
                     let epoch = plain.or(*epoch);
-                    stream.landing(order, (table, row, unit), cells, marks.clone(), epoch);
+                    Self::landing(order, (table, row, unit), cells, marks.clone(), epoch);
                 }
             }
         });
@@ -231,7 +238,6 @@ impl Stream {
     /// snapshot it was read at), the newest of the row's answers: where the store keeps a stamped
     /// one, it is what lands; one kept unstamped is replaced by this answer's.
     fn landing(
-        &self,
         order: &mut Order<'_, '_>,
         (table, row, unit): (&str, &str, &str),
         cells: &[(String, Option<Reference>)],
@@ -271,7 +277,7 @@ impl Stream {
             cells
                 .iter()
                 .filter_map(|(_, source)| source.as_ref())
-                .flat_map(|(reference, _)| self.inserted(order, reference, table))
+                .flat_map(|(reference, _)| Self::inserted(order, reference, table))
                 .filter(|minted| minted != row)
                 .collect()
         };
@@ -376,7 +382,6 @@ impl Stream {
     /// The rows of `table` the frame `reference` names inserted, by the id its author minted, where
     /// this end holds that frame.
     pub(super) fn inserted(
-        &self,
         order: &Order<'_, '_>,
         reference: &Reference,
         table: &str,
@@ -389,11 +394,7 @@ impl Stream {
             .enumerate()
             .filter_map(|(op, cell)| {
                 let op = u32::try_from(op).ok()?;
-                let stays = self
-                    .moved
-                    .motions
-                    .get(&(author, turn, op))
-                    .is_none_or(|(motion, _)| *motion == Motion::Stay);
+                let stays = order.room.motion(author, turn, op) == Motion::Stay;
                 let image = order.room.value(author, turn, op);
                 if cell.unit.field.is_some() || !stays || !matches!(image, Some(Value::Object(_))) {
                     return None;
@@ -420,6 +421,7 @@ impl Stream {
                             true,
                         )?,
                         effect: write.effect,
+                        motion: write.motion,
                     })
                 })
                 .collect()
@@ -479,13 +481,13 @@ impl Stream {
         let named = self.stated(order, named);
         let body = body(&self.name, &named);
         let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
-        let (moved, me, name) = (&mut self.moved, self.me, &self.name);
+        let name = &self.name;
         let facts = &order.facts;
         let mut admitted = true;
         let frame = order.room.compose(
             &mut |header| {
                 let values = named.iter().map(|write| write.value.clone()).collect();
-                let writes = moved.admit(facts, me, header, &named);
+                let writes = keyed(facts, header, &named);
                 admitted &= writes.is_some();
                 (writes.unwrap_or_default(), values)
             },
@@ -526,4 +528,44 @@ impl Stream {
             .get(&header.author)
             .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
     }
+}
+
+/// A frame's named writes keyed by the cells `facts` mints, each in the epoch it states, an
+/// arrival's own writes of its row in the epoch the arrival opens (docs/spec/sync/peers.yaml,
+/// Departed). None where a key was not minted, which fails the event.
+pub(super) fn keyed(
+    facts: &storage::room::Facts<'_, '_>,
+    header: &Header,
+    named: &[Named],
+) -> Option<Vec<Write>> {
+    let opened = Epoch {
+        author: header.author,
+        turn: header.turn,
+        digest: header.digest,
+    };
+    let arrived: BTreeSet<(&str, &str)> = named
+        .iter()
+        .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+        .map(|write| (write.table.as_str(), write.row.as_str()))
+        .collect();
+    named
+        .iter()
+        .map(|write| {
+            let epoch = if arrived.contains(&(write.table.as_str(), write.row.as_str())) {
+                Some(opened)
+            } else {
+                write.epoch
+            };
+            Some(Write {
+                cell: facts.cell(
+                    (&write.table, &write.row, &write.field),
+                    write.own,
+                    epoch,
+                    true,
+                )?,
+                effect: write.effect,
+                motion: write.motion,
+            })
+        })
+        .collect()
 }

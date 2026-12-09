@@ -175,11 +175,7 @@ impl Stream {
             let at = match standing {
                 None => Shown::Landed,
                 Some((author, turn, op)) => {
-                    let moved = self
-                        .moved
-                        .motions
-                        .get(&(author, turn, op))
-                        .is_some_and(|(motion, _)| *motion != Motion::Stay);
+                    let moved = order.room.motion(author, turn, op) != Motion::Stay;
                     let value = order.room.value(author, turn, op).cloned();
                     match (field.is_empty(), moved, value) {
                         (true, true, _) => Shown::Landed,
@@ -485,15 +481,16 @@ impl Stream {
     /// none.
     #[must_use]
     pub fn carried(&self, principal: Principal) -> Option<super::Carried> {
-        self.room(|room| {
+        self.peek(|_, order| {
+            let room = &*order.room;
             let (header, signature) = room.principal(&principal.writer, principal.counter)?;
-            let (author, turn) = (header.author, header.turn);
-            let arrivals = self
-                .moved
-                .motions
-                .range((author, turn, 0)..=(author, turn, u32::MAX))
-                .filter(|(_, (motion, _))| matches!(motion, Motion::Arrive(_)))
-                .map(|(_, (_, row))| row.clone())
+            let (.., writes) = room.held(header.author, header.turn)?;
+            let arrivals = writes
+                .unwrap_or_default()
+                .iter()
+                .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+                .filter_map(|write| order.facts.spell(&write.cell.unit))
+                .map(|(table, row, _)| (table, row))
                 .collect();
             Some((header_bytes(header), *signature, arrivals))
         })
@@ -547,35 +544,38 @@ impl Stream {
         row: &str,
     ) -> (Presence, Option<Epoch>) {
         let landed = Read(&order.facts).epoch(table, row);
-        let Some(moves) = self.moved.rows.get(&(table.to_owned(), row.to_owned())) else {
+        let room = &*order.room;
+        let Some((unit, moves)) = order
+            .facts
+            .unit(table, row, None, false)
+            .and_then(|unit| Some((room.moves().row(&unit)?, unit)))
+            .map(|(moves, unit)| (unit, moves))
+        else {
             return (Presence::Here(landed), landed);
         };
-        let room = &*order.room;
-        let undecided = |author: Author, turn: u32, unit: &storage::room::UnitKey| {
+        let undecided = |author: Author, turn: u32| {
             author == self.me
                 && room.live(author, turn)
-                && !room.decided(unit, author, turn, &mut Read(&order.facts))
+                && !room.decided(&unit, author, turn, &mut Read(&order.facts))
         };
         let departed = |epoch: Option<Epoch>| {
-            moves.leaving(epoch).any(|(author, turn, _, unit)| {
+            moves.leaving(epoch).any(|(author, turn, _)| {
                 #[cfg(feature = "counters")]
                 STOOD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                undecided(author, turn, unit)
+                undecided(author, turn)
             })
         };
         let withdrawn = |epoch: &Epoch| {
-            moves.withdrawn.get(&epoch.digest).is_some_and(|by| {
-                by.iter()
-                    .any(|(author, turn)| *author == epoch.author && room.live(*author, *turn))
-            })
+            moves
+                .withdrawn(&epoch.digest)
+                .any(|(author, turn)| *author == epoch.author && room.live(*author, *turn))
         };
         let standing: Vec<(Option<sequence::room::Rank>, Epoch)> = moves
-            .arrivals
-            .iter()
-            .filter(|((author, turn), (epoch, _, unit))| {
-                undecided(*author, *turn, unit) && !withdrawn(epoch) && !departed(Some(*epoch))
+            .arrivals()
+            .filter(|((author, turn), epoch)| {
+                undecided(*author, *turn) && !withdrawn(epoch) && !departed(Some(*epoch))
             })
-            .map(|((author, turn), (epoch, ..))| (Self::rank(room, *author, *turn, 0), *epoch))
+            .map(|((author, turn), epoch)| (Self::rank(room, author, turn, 0), epoch))
             .collect();
         match standing[..] {
             [(_, epoch)] => (Presence::Here(Some(epoch)), Some(epoch)),
@@ -606,13 +606,13 @@ impl Stream {
         if !self.tables.contains_key(table) {
             return false;
         }
-        self.moved
-            .rows
-            .contains_key(&(table.to_owned(), row.to_owned()))
-            || order
-                .facts
-                .unit(table, row, None, false)
-                .is_some_and(|unit| order.room.row_cells(unit.table, &unit.row).next().is_some())
+        order
+            .facts
+            .unit(table, row, None, false)
+            .is_some_and(|unit| {
+                order.room.moves().row(&unit).is_some()
+                    || order.room.row_cells(unit.table, &unit.row).next().is_some()
+            })
             || Read(&order.facts).landing(table, row, "").is_some()
     }
 }

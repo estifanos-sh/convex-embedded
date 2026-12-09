@@ -22,18 +22,7 @@ pub(super) fn epoch_decode(input: &mut Reader<'_>) -> Result<Epoch, Refusal> {
     })
 }
 
-/// docs/spec/sync/peers.yaml, Departed: what a write of a row's own cell does to the row's room.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Motion {
-    #[default]
-    Stay,
-    /// The row left this room: the departure, its id alone.
-    Depart,
-    /// The row arrived whole from the departure of this digest, opening the frame's epoch.
-    Arrive([u8; 32]),
-    /// The arrival of this digest withdrawn by its author, whose departure lost.
-    Withdraw([u8; 32]),
-}
+pub use storage::room::Motion;
 
 /// One write of a frame's body by its cell's name, as the wire carries it and every end names it
 /// alike: its table and row, the field (none for the row itself), whether the field is a

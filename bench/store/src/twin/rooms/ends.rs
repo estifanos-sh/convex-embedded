@@ -381,6 +381,7 @@ impl Product {
                         Act::Set(_) => Effect::Reset,
                         Act::Add => Effect::Sum(1),
                     },
+                    motion: storage::room::Motion::Stay,
                 })
             })
             .collect()

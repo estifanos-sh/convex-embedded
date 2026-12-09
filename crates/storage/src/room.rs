@@ -17,6 +17,7 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 
 pub use crate::store::order::{Event, Facts, Order};
+pub use crate::store::room::moves::{Motion, Moved, Moves};
 
 /// docs/spec/sync/peers.yaml, Effects, Ranked: what frames a run's record in each room it wrote
 /// rows of, inside the transaction of its commit, given that transaction, the record's mutation
@@ -275,6 +276,7 @@ impl CellKey {
 pub struct Write {
     pub cell: CellKey,
     pub effect: Effect,
+    pub motion: Motion,
 }
 
 impl Write {
@@ -833,6 +835,8 @@ pub struct Room {
     /// The cells whose next render offers every write standing there: a render that reached no
     /// store, or a switched row's, which took back what it offered.
     unoffered: BTreeSet<CellKey>,
+    /// docs/spec/sync/peers.yaml, Departed
+    moves: Moved,
 }
 
 impl Room {
@@ -866,6 +870,7 @@ impl Room {
             unheld: BTreeSet::new(),
             changes: BTreeMap::new(),
             unoffered: BTreeSet::new(),
+            moves: Moved::default(),
         }
     }
 
@@ -1315,6 +1320,8 @@ impl Room {
             held.writes.clone_from(&frame.writes);
             held.values.clone_from(&frame.values);
         }
+        self.moves
+            .note(key, frame.header.digest, key.0 == self.me, &frame.writes);
         if waits {
             self.stage(key, Stage::BodyAhead);
             return Taken::Waits;
@@ -1360,6 +1367,10 @@ impl Room {
         } else {
             (frame.writes.clone(), frame.values.clone())
         };
+        if bodied && !cut {
+            self.moves
+                .note(key, header.digest, header.author == self.me, &writes);
+        }
         let stage = match (bodied, cut) {
             (false, _) => Stage::Header,
             (true, true) => Stage::Cut,
@@ -2151,7 +2162,30 @@ impl Room {
                 }
             }
         }
+        for (author, turn, _) in &pruned {
+            self.moves.decide((*author, *turn));
+        }
         pruned
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub const fn moves(&self) -> &Moved {
+        &self.moves
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn motion(&self, author: Author, turn: u32, op: u32) -> Motion {
+        self.frames
+            .get(&(author, turn))
+            .and_then(|held| held.writes.get(usize::try_from(op).ok()?))
+            .map_or(Motion::Stay, |write| write.motion)
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    pub const fn moves_mut(&mut self) -> &mut Moved {
+        &mut self.moves
     }
 
     /// docs/spec/sync/peers.yaml, Released: the answer of this end's own record `(writer,

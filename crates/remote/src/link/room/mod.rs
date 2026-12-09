@@ -44,7 +44,6 @@ mod deletes;
 mod departures;
 mod links;
 mod messages;
-mod moves;
 mod persist;
 mod shown;
 mod traffic;
@@ -257,7 +256,6 @@ pub struct Stream {
     /// transactions queued; a frame past them is one the transaction under way queued.
     queued: usize,
     pub counts: Counts,
-    moved: moves::Moved,
     /// docs/spec/sync/peers.yaml, Released: each `rejected` this end holds, its author's
     /// signature, of a frame it holds or one pruned since, until every seated device may hold it;
     /// with the seated devices it went to, or came from, on a link whose far end holds its frame.
@@ -343,7 +341,6 @@ impl Stream {
             out: Vec::new(),
             queued: 0,
             counts: Counts::default(),
-            moved: moves::Moved::default(),
             rejections: BTreeMap::new(),
             claimants: BTreeMap::new(),
             claimed: BTreeMap::new(),
