@@ -163,14 +163,15 @@ private fun Centered(content: @Composable () -> Unit) {
     }
 }
 
+/** The one dialog the page's menu opens at a time. */
+private enum class PageDialog { Icon, Tag, Trash }
+
 /** The page's top bar: back; Share, History and the menu, where favorites, comments, the lock and Trash are. */
 @Composable
 private fun PageBar(workspace: Workspace, page: PageModel) {
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
-    var trashing by remember { mutableStateOf(false) }
-    var tagging by remember { mutableStateOf(false) }
-    var iconing by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<PageDialog?>(null) }
     val entry = workspace.entry(page.space)
     val pinned = page.id in workspace.pinned
     val editor = entry?.member?.role != "viewer"
@@ -197,44 +198,44 @@ private fun PageBar(workspace: Workspace, page: PageModel) {
                     }
                 }()
                 if (editor) {
-                    item(if (page.row?.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { iconing = true }()
-                    item("Add a tag") { tagging = true }()
+                    item(if (page.row?.icon.isNullOrEmpty()) "Add an icon" else "Change the icon") { dialog = PageDialog.Icon }()
+                    item("Add a tag") { dialog = PageDialog.Tag }()
                     item(if (page.locked) "Unlock page" else "Lock page") { scope.launch { page.lock(!page.locked) } }()
-                    if (entry?.space?.home != page.id) item("Move to Trash") { trashing = true }()
+                    if (entry?.space?.home != page.id) item("Move to Trash") { dialog = PageDialog.Trash }()
                 }
             }
         }
     }
-    if (trashing) {
+    if (dialog == PageDialog.Trash) {
         AlertDialog(
-            onDismissRequest = { trashing = false },
+            onDismissRequest = { dialog = null },
             title = { Text("Move this page to Trash?") },
             text = { Text("${page.title.draft.ifEmpty { "Untitled" }} and its subpages move to Trash. You can restore them for 30 days.") },
             confirmButton = {
                 TextButton(onClick = {
-                    trashing = false
+                    dialog = null
                     scope.launch { workspace.trashPage(page.id) }
                 }) { Text("Move to Trash") }
             },
-            dismissButton = { TextButton(onClick = { trashing = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
     }
-    if (tagging) {
+    if (dialog == PageDialog.Tag) {
         var tag by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { tagging = false },
+            onDismissRequest = { dialog = null },
             title = { Text("Add a tag") },
             text = { TextField(value = tag, onValueChange = { tag = it }, label = { Text("Tag") }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = {
                 TextButton(onClick = {
-                    tagging = false
+                    dialog = null
                     scope.launch { page.tag(tag.trim(), true) }
                 }, enabled = tag.isNotBlank()) { Text("Add") }
             },
-            dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
         )
     }
-    if (iconing) IconSheet(page) { iconing = false }
+    if (dialog == PageDialog.Icon) IconSheet(page) { dialog = null }
 }
 
 /** The page's icon: one of a short set of emoji, or none, in a modal bottom sheet. */
@@ -675,15 +676,33 @@ private fun CommentsSheet(workspace: Workspace, page: PageModel) {
  * cursor, puts the keyboard away. Text style turns the actions into the marks of the selection;
  * blocks selected turn them into what a selection can do.
  */
+/**
+ * What the bottom bar shows over its tools: the text style tools of [block] (none named: of the
+ * block a write is about to add), the link dialog over them, or the turn-into menu over the
+ * selection's tools or the style tools. A tool of another block than the focused one shows nothing.
+ */
+private sealed interface Tool {
+    val block: String?
+
+    data object Bar : Tool {
+        override val block: String? = null
+    }
+
+    data class Style(override val block: String?) : Tool
+
+    data class Link(override val block: String) : Tool
+
+    data class Turn(override val block: String?) : Tool
+}
+
 @Composable
 private fun PageBottomBar(body: Body, images: Images) {
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
-    var styling by remember { mutableStateOf(false) }
-    var linking by remember { mutableStateOf(false) }
-    var turning by remember { mutableStateOf(false) }
     val block = body.focused?.let(body::block)
-    if (block == null) styling = false
+    var held by remember { mutableStateOf<Tool>(Tool.Bar) }
+    val tool = held.takeIf { it.block == null || it.block == block?.id } ?: Tool.Bar
+    val styling = tool != Tool.Bar && tool != Tool.Turn(null)
     val selecting = body.selected.isNotEmpty()
     BottomAppBar(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -693,8 +712,8 @@ private fun PageBottomBar(body: Body, images: Images) {
                 when {
                     selecting -> {
                         Box {
-                            IconButton(onClick = { turning = true }) { Glyph(Icon.text, description = "Turn into") }
-                            Turn(turning, close = { turning = false }) { kind -> body.turn(kind.type, kind.props) }
+                            IconButton(onClick = { held = Tool.Turn(null) }) { Glyph(Icon.text, description = "Turn into") }
+                            Turn(tool == Tool.Turn(null), close = { held = Tool.Bar }) { kind -> body.turn(kind.type, kind.props) }
                         }
                         IconButton(onClick = { clipboard.setText(AnnotatedString(body.copy())) }) { Glyph(Icon.copy, description = "Copy") }
                         IconButton(onClick = {
@@ -710,7 +729,7 @@ private fun PageBottomBar(body: Body, images: Images) {
                     }
                     styling && block != null -> {
                         val selection = block.field.selection
-                        IconButton(onClick = { styling = false }) { Glyph(Icon.back, description = "Back to the tools") }
+                        IconButton(onClick = { held = Tool.Bar }) { Glyph(Icon.back, description = "Back to the tools") }
                         for ((key, icon, label) in MARKS) {
                             IconToggleButton(
                                 checked = !selection.collapsed && body.marked(block, key, selection),
@@ -718,12 +737,12 @@ private fun PageBottomBar(body: Body, images: Images) {
                                 enabled = !selection.collapsed,
                             ) { Glyph(icon, description = label) }
                         }
-                        IconButton(onClick = { linking = true }, enabled = !selection.collapsed) { Glyph(Icon.link, description = "Link") }
+                        IconButton(onClick = { held = Tool.Link(block.id) }, enabled = !selection.collapsed) { Glyph(Icon.link, description = "Link") }
                         IconButton(onClick = { body.outdentLater(block.id) }) { Glyph(R.drawable.ic_format_indent_decrease, description = "Outdent") }
                         IconButton(onClick = { body.indent(block.id) }) { Glyph(R.drawable.ic_format_indent_increase, description = "Indent") }
                         Box {
-                            IconButton(onClick = { turning = true }) { Glyph(Icon.text, description = "Turn into") }
-                            Turn(turning, close = { turning = false }) { kind -> body.set(block.id, kind.type, kind.props) }
+                            IconButton(onClick = { held = Tool.Turn(block.id) }) { Glyph(Icon.text, description = "Turn into") }
+                            Turn(tool == Tool.Turn(block.id), close = { held = Tool.Style(block.id) }) { kind -> body.set(block.id, kind.type, kind.props) }
                         }
                     }
                     else -> {
@@ -736,7 +755,7 @@ private fun PageBottomBar(body: Body, images: Images) {
                         }) { Glyph(R.drawable.ic_checklist, description = "Checklist") }
                         IconButton(onClick = {
                             if (block == null) body.append()
-                            styling = true
+                            held = Tool.Style(block?.id)
                         }) { Glyph(R.drawable.ic_text_fields, description = "Text style") }
                         if (images.enabled) {
                             IconButton(onClick = images.shoot) { Glyph(R.drawable.ic_photo_camera, description = "Take a photo") }
@@ -763,10 +782,10 @@ private fun PageBottomBar(body: Body, images: Images) {
             }
         },
     )
-    if (linking && block != null) {
+    if (block != null && tool == Tool.Link(block.id)) {
         var address by remember { mutableStateOf("https://") }
         AlertDialog(
-            onDismissRequest = { linking = false },
+            onDismissRequest = { held = Tool.Style(block.id) },
             title = { Text("Link") },
             text = {
                 TextField(
@@ -779,11 +798,11 @@ private fun PageBottomBar(body: Body, images: Images) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    linking = false
+                    held = Tool.Style(block.id)
                     body.mark(block, "link", address.trim().ifEmpty { null })
                 }) { Text("Link") }
             },
-            dismissButton = { TextButton(onClick = { linking = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { held = Tool.Style(block.id) }) { Text("Cancel") } },
         )
     }
 }

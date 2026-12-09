@@ -202,13 +202,20 @@ final class Live<Value: Decodable & Equatable> {
 final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == String {
   enum Status { case loadingFirstPage, canLoadMore, loadingMore, exhausted }
 
+  /// `first`: the page not answered is the first. A failed page, or one held again after a
+  /// failure until every page answered, stops `results` short of rows already taken
+  /// (`docs/spec/principles.yaml, Deterministic`).
+  private enum State: Equatable {
+    case unanswered(first: Bool)
+    case failed(Failure, first: Bool)
+    case reopened(first: Bool)
+    case canLoadMore
+    case exhausted
+  }
+
   private(set) var results: [Item] = []
-  private(set) var status: Status = .loadingFirstPage
-  private(set) var failed: Failure?
-  /// A page that answered failed or is held again, so `results` stop short of rows already taken (`docs/spec/principles.yaml, Deterministic`).
-  private(set) var broken = false
+  private var state: State = .unanswered(first: true)
   @ObservationIgnored var changed: (() -> Void)?
-  @ObservationIgnored private var healing = false
   @ObservationIgnored private var pages: [Live<PageResult<Item>>] = []
   @ObservationIgnored private let open: (String?) -> Live<PageResult<Item>>
   @ObservationIgnored private var taken: [(answers: Int, given: Int)] = []
@@ -229,6 +236,26 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
 
   var failure: String? { failed?.message }
 
+  var status: Status {
+    switch state {
+    case .unanswered(let first), .failed(_, let first), .reopened(let first):
+      first ? .loadingFirstPage : .loadingMore
+    case .canLoadMore: .canLoadMore
+    case .exhausted: .exhausted
+    }
+  }
+
+  var failed: Failure? {
+    if case .failed(let failure, _) = state { failure } else { nil }
+  }
+
+  var broken: Bool {
+    switch state {
+    case .failed, .reopened: true
+    case .unanswered, .canLoadMore, .exhausted: false
+    }
+  }
+
   /// Loads every page, each once the one before it has answered: a reader that needs the whole
   /// list (a space's page tree joins every page row) asks again from its `changed`.
   func loadAll() {
@@ -242,7 +269,7 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
   }
 
   func reopen() {
-    healing = healing || pages.contains { $0.failure != nil }
+    if case .failed(_, let first) = state { state = .reopened(first: first) }
     for page in pages { page.reopen() }
   }
 
@@ -290,19 +317,18 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
       for item in result.page where seen.insert(item.id).inserted { items.append(item) }
       taken.append((page.answers, items.count - before))
     }
-    let next: Status =
-      pages.first?.value == nil
-      ? .loadingFirstPage
-      : loading ? .loadingMore : (pages.last?.value?.isDone ?? false) ? .exhausted : .canLoadMore
+    let atStart = pages.first?.value == nil
+    let next: State =
+      if let failed { .failed(failed, first: atStart) }
+      else if loading, case .reopened = state { .reopened(first: atStart) }
+      else if loading { .unanswered(first: atStart) }
+      else if pages.last?.value?.isDone ?? false { .exhausted }
+      else { .canLoadMore }
     if !results[kept...].elementsEqual(items) {
       results.replaceSubrange(kept..., with: items)
       rewrote = min(rewrote, kept)
     }
-    if healing && pages.allSatisfy({ $0.value != nil }) { healing = false }
-    let hurt = failed != nil || healing
-    if hurt != broken { broken = hurt }
-    if next != status { status = next }
-    if failed != self.failed { self.failed = failed }
+    if next != state { state = next }
     changed?()
   }
 }

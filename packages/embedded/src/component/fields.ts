@@ -1499,8 +1499,8 @@ export const control = query({
       : {
           owner: { table: owner.table, rowId: owner.rowId, name: owner.name },
           term: held.term,
-          ...(held.job === undefined ? {} : { job: held.job }),
-          ...(held.failure === undefined ? {} : { failure: held.failure.message }),
+          ...(held.link.kind === "linked" ? { job: held.link.job } : {}),
+          ...(held.link.kind === "wedged" ? { failure: held.link.message } : {}),
         };
   },
 });
@@ -1580,11 +1580,16 @@ export const driving = query({
     return {
       control: held._id,
       term: held.term,
-      ...(held.job === undefined ? {} : { job: held.job }),
-      ...(typeof held.bound === "bigint" ? { bound: held.bound } : {}),
-      ...(held.failure === undefined ? {} : { failure: held.failure.message }),
-      ...(held.failure?.digest === undefined ? {} : { wedge: held.failure.digest }),
-      stepping: (held.moved?.length ?? 0) > 0 || held.narrowed !== undefined,
+      ...(held.link.kind === "linked" ? { job: held.link.job } : {}),
+      ...(held.link.kind === "linked" && typeof held.link.bound === "bigint"
+        ? { bound: held.link.bound }
+        : {}),
+      ...(held.link.kind === "wedged"
+        ? { failure: held.link.message, wedge: held.link.digest }
+        : {}),
+      stepping:
+        (held.moved?.length ?? 0) > 0 ||
+        (held.link.kind === "linked" && held.link.narrowed !== undefined),
       ...(next === undefined ? {} : { next }),
     };
   },
@@ -1599,6 +1604,7 @@ const cleared = (
   table,
   rowId,
   term,
+  link: { kind: "idle" as const },
   ...(through === undefined ? {} : { through }),
   ...(moved.length === 0 ? {} : { moved: [...moved] }),
 });
@@ -1666,7 +1672,12 @@ export const fold = mutation({
         ? found
         : await ctx.db.get(
             "rowControls",
-            await ctx.db.insert("rowControls", { table: args.table, rowId: args.rowId, term: 0 }),
+            await ctx.db.insert("rowControls", {
+              table: args.table,
+              rowId: args.rowId,
+              term: 0,
+              link: { kind: "idle" },
+            }),
           );
     if (!reset.folds || control === null)
       return {
@@ -1678,7 +1689,7 @@ export const fold = mutation({
         ...(control === null ? {} : { control: control._id }),
       };
     const answer = await settled(ctx, args, control);
-    const waits = reset.waits?.waits;
+    const waits = reset.waits?.field;
     const waiting = waits === undefined ? null : await controls.field(waits);
     if (
       (waiting?.table === args.table && waiting.rowId === args.rowId) ||
@@ -1823,8 +1834,11 @@ const settled = async (
   const limit = args.limit ?? Number.POSITIVE_INFINITY;
   const snapshot = ctx.meta.getSnapshotTs();
   const upTo =
-    job !== undefined && control.job === job && typeof control.bound === "bigint"
-      ? control.bound
+    job !== undefined &&
+    control.link.kind === "linked" &&
+    control.link.job === job &&
+    typeof control.link.bound === "bigint"
+      ? control.link.bound
       : snapshot;
   const holds = new Map((args.holds ?? []).map((each) => [each.name, each]));
   const logs: Logs = { logged: args.fields.length > 0, held: holds.size > 0 };
@@ -1903,8 +1917,9 @@ const settled = async (
   const counts = new Map<string, { rows: number; moves: boolean }>();
   let bytes = 0;
   let ops = 0;
-  let stopped = false;
-  let next: Key | undefined;
+  const walk: { end: { kind: "drained" } | { kind: "stopped"; next: Key } } = {
+    end: { kind: "drained" },
+  };
   const commit = (): void => {
     for (const { key, ref, logged, rendered, chunk } of group) {
       through = key;
@@ -1925,9 +1940,8 @@ const settled = async (
     group = [];
   };
   const stop = (key: Key): void => {
-    next = group[0]?.key ?? key;
+    walk.end = { kind: "stopped", next: group[0]?.key ?? key };
     group = [];
-    stopped = true;
   };
   for await (const line of new Lines(ctx.db, logs).walk(table, rowId, past, upTo)) {
     const { key } = line;
@@ -1986,13 +2000,23 @@ const settled = async (
           }),
     });
   }
-  if (!stopped) commit();
+  const { end } = walk;
+  if (end.kind === "drained") commit();
   const cut = through;
   if (cut === undefined) {
     const steps = fields.opened.filter(({ field }) => field.moving || field.burying);
     if (steps.length === 0) {
-      if ((control.moved?.length ?? 0) > 0 || control.narrowed !== undefined)
-        await ctx.db.patch("rowControls", control._id, { moved: undefined, narrowed: undefined });
+      const { link } = control;
+      if (
+        (control.moved?.length ?? 0) > 0 ||
+        (link.kind === "linked" && link.narrowed !== undefined)
+      )
+        await ctx.db.patch("rowControls", control._id, {
+          moved: undefined,
+          ...(link.kind === "linked"
+            ? { link: { kind: "linked", job: link.job, bound: link.bound } }
+            : {}),
+        });
       return await answer([], false, control.term);
     }
     for (const { field } of steps)
@@ -2010,7 +2034,7 @@ const settled = async (
   const rooms = new Rooms(ctx);
   for (const { ref, name } of fields.opened)
     await rooms.render({ table, rowId, unit: name }, references.get(ref) ?? [], [name]);
-  const more = stopped || upTo < snapshot;
+  const more = end.kind === "stopped" || upTo < snapshot;
   const folded: Kept[] = [];
   const store = new ConvexStore(ctx);
   for (const [ref, name] of held) {
@@ -2028,7 +2052,7 @@ const settled = async (
       ),
     );
   }
-  const closed = next === undefined || next.ts !== cut.ts;
+  const closed = end.kind === "drained" || end.next.ts !== cut.ts;
   const term = await hand(closed ? { ts: cut.ts, seq: Log.CLOSED } : cut);
   return await answer(folds, true, term, folded);
 };
@@ -2056,7 +2080,15 @@ export const hand = mutation({
       control === undefined
         ? await new Controls(ctx.db).row(table, rowId)
         : await ctx.db.get("rowControls", control);
-    const link = { term, job, bound: ctx.db.vars.commitTs, narrowed };
+    const link = {
+      term,
+      link: {
+        kind: "linked" as const,
+        job,
+        bound: ctx.db.vars.commitTs,
+        ...(narrowed === undefined ? {} : { narrowed }),
+      },
+    };
     if (held !== null) await ctx.db.patch("rowControls", held._id, link);
     else if (narrowed !== undefined) await ctx.db.insert("rowControls", { table, rowId, ...link });
     const writing = new Author(ctx.db, ctx.meta.getSnapshotTs());
@@ -2122,12 +2154,12 @@ export const flip = mutation({
     }
     let flipped = false;
     for (const { field, opened, doc } of next) {
-      if (doc.refused === true || opened.shown.knows(doc.writer, doc.counter)) continue;
+      if (doc.verdict === "refused" || opened.shown.knows(doc.writer, doc.counter)) continue;
       await Log.above(ctx.db, field, doc.writer, doc.counter);
       const { writer, counter, stamp, frontier } = Row.decode(Bytes.of(doc.row));
       await ctx.db.patch("fieldLog", doc._id, {
         ...(await Log.spelled(ctx.db, field, new Row(writer, counter, stamp, frontier, []))),
-        refused: true,
+        verdict: "refused",
       });
       await new Receipts(ctx.db, writer.hex).refuse(counter - 1, field);
       flipped = true;
@@ -2184,8 +2216,8 @@ export const wedge = mutation({
     if (!reset.folds) return null;
     const controls = new Controls(ctx.db);
     const held = await controls.row(table, rowId);
-    const failure = { code: "EMBEDDED_INVARIANT", message, digest };
-    if (held === null) await ctx.db.insert("rowControls", { table, rowId, term: 0, failure });
+    const link = { kind: "wedged" as const, code: "EMBEDDED_INVARIANT", message, digest };
+    if (held === null) await ctx.db.insert("rowControls", { table, rowId, term: 0, link });
     else
       await ctx.db.replace("rowControls", held._id, {
         ...cleared(
@@ -2194,9 +2226,9 @@ export const wedge = mutation({
           held.through === undefined ? undefined : Controls.through(held),
           held.moved ?? [],
         ),
-        failure,
+        link,
       });
-    const waits = reset.waits?.waits;
+    const waits = reset.waits?.field;
     const waiting = waits === undefined ? null : await controls.field(waits);
     if (waiting?.table === table && waiting.rowId === rowId) await Reset.wake(ctx, reset.waits);
     return null;
@@ -2445,7 +2477,7 @@ export const owed = query({
       const control = await found.field(field);
       if (control === null) continue;
       const { table, name } = control;
-      const failure = (await found.row(table, control.rowId))?.failure;
+      const failure = Controls.failure(await found.row(table, control.rowId));
       controls.push({ field, table, name, ...(failure ? { failure: failure.message } : {}) });
     }
     return { owed, controls };

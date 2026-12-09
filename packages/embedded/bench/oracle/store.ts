@@ -144,9 +144,14 @@ class Scan implements AsyncIterable<Doc> {
     return value;
   }
 
+  /** An index field's value, a dotted path reading a nested field as Convex's index does. */
+  static field(this: void, doc: Doc, path: string): unknown {
+    return path.split(".").reduce<unknown>((at, key) => Reflect.get(Object(at), key), doc);
+  }
+
   static within(this: void, doc: Doc, bounds: readonly Bound[]): boolean {
     return bounds.every(({ field, op, value }) => {
-      const at = order(doc[field], value);
+      const at = order(Scan.field(doc, field), value);
       return op === "eq"
         ? at === 0
         : op === "gt"
@@ -161,7 +166,7 @@ class Scan implements AsyncIterable<Doc> {
 
   static compare(this: void, fields: readonly string[], a: Doc, b: Doc, desc: boolean): number {
     for (const field of fields) {
-      const at = order(a[field], b[field]);
+      const at = order(Scan.field(a, field), Scan.field(b, field));
       if (at !== 0) return desc ? -at : at;
     }
     return 0;

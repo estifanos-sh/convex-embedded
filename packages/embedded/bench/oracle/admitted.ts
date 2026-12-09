@@ -39,6 +39,7 @@ const seat = internalMutation({
         head: "",
         length: 0,
         generations: 0,
+        status: { kind: "staged" },
       }));
     const log = await ctx.db.get("keyrings", held);
     const joined = new Joined(ctx, log?.user);

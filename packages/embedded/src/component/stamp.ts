@@ -9,6 +9,7 @@ import {
 import { Hex } from "../lib/digest";
 import { internal } from "./_generated/api";
 import type { Handles } from "./handles";
+import type { ContractStatus, Resume, SliceStatus } from "./stamped";
 import { Secret } from "./sequenced/secret";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -21,27 +22,9 @@ import type {
   Job,
   Minted,
   Pushed,
-  Slices,
   Stamp as StampLaw,
 } from "../../../../docs/spec/sync/reset.md";
 import type { Sealed } from "../../../../docs/spec/sync/pages.yaml";
-
-/** {@link Slices}: where a reset's next slice resumes. */
-export interface Resume {
-  readonly table: string;
-  readonly after: number;
-  /** The slice reads `table`, a log, for a row no settle folded yet, deleting nothing. */
-  readonly read?: true;
-  /** {@link Ids}: one past every dictionary index a cleared field's control gave, the index the
-   * application's rows' list items are minted again under. */
-  readonly index?: number;
-  /** {@link Ids}: the component's state is cleared, and the application's rows from `table` and
-   * `after` are minted again ({@link Minted}). */
-  readonly remint?: true;
-  /** {@link Minted}: the last row of `table` minted again, created at `after`, which rows created
-   * at the same time stand before or after in the index. */
-  readonly id?: string;
-}
 
 /** {@link Folded}: the settle a slice waits on, of the row of a field the sequenced log holds, or
  * of one held as chunks, by its row and name. */
@@ -113,7 +96,7 @@ export class Stamp {
   /** The standing; a component holding no state is current under any stamp, or none. */
   async read(): Promise<Stance> {
     const row = await Stamp.row(this.db);
-    if (row?.resetting === true) return "resetting";
+    if (row?.status.kind === "reset") return "resetting";
     if (Stamp.#current(row)) return "current";
     return (await Stamp.empty(this.db)) ? "current" : "stale";
   }
@@ -121,7 +104,7 @@ export class Stamp {
   /** {@link Detected}: a stamp naming this contract and the epoch it began; one naming none, an
    * operator's import of a row no stamp wrote, is of no state of this contract ({@link Epoch}). */
   static #current(this: void, row: Doc<"contracts"> | null): boolean {
-    return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.epoch !== undefined;
+    return row?.wire === CURRENT_WIRE_CONTRACT_ID && row.status.kind === "begun";
   }
 
   /** The stamp and the latest epoch as one value: two reads answer it alike only when no reset or
@@ -135,16 +118,25 @@ export class Stamp {
   async since(stamp: string): Promise<boolean> {
     const row = await Stamp.row(this.db);
     const version = Stamp.#version(row);
-    return (
-      version === stamp ||
-      (stamp === Stamp.#version(null) && row?.first === true && row.resetting !== true)
-    );
+    return version === stamp || (stamp === Stamp.#version(null) && Stamp.#first(row));
   }
 
   static #version(this: void, row: Doc<"contracts"> | null): string {
-    return [row?.wire ?? "", row?.resetting === true ? "resetting" : "", row?.epoch ?? ""].join(
-      "\u0000",
-    );
+    return [
+      row?.wire ?? "",
+      row?.status.kind === "reset" ? "resetting" : "",
+      Stamp.#epoch(row) ?? "",
+    ].join("\u0000");
+  }
+
+  /** {@link Epoch} */
+  static #epoch(this: void, row: Doc<"contracts"> | null): string | undefined {
+    return row === null || row.status.kind === "unbegun" ? undefined : row.status.epoch;
+  }
+
+  /** {@link Adopted} */
+  static #first(this: void, row: Doc<"contracts"> | null): boolean {
+    return row?.status.kind === "begun" && row.status.first;
   }
 
   /** Refuses a call unless the state is current: nothing is read across contracts. */
@@ -158,8 +150,8 @@ export class Stamp {
    */
   static async admit(this: void, ctx: MutationCtx, read?: Doc<"contracts"> | null): Promise<void> {
     const row = read === undefined ? await Stamp.row(ctx.db) : read;
-    if (row?.resetting !== true && Stamp.#current(row)) return;
-    if (row?.resetting === true || !(await Stamp.empty(ctx.db))) throw stateRefused();
+    if (Stamp.#current(row)) return;
+    if (row?.status.kind === "reset" || !(await Stamp.empty(ctx.db))) throw stateRefused();
     await Stamp.#stamp(ctx, false);
   }
 
@@ -167,7 +159,7 @@ export class Stamp {
    * `handles` the application's mutations the reset schedules ({@link Minted}, {@link Folded}). */
   static async stands(this: void, ctx: MutationCtx, handles?: Handles): Promise<boolean> {
     const row = await Stamp.row(ctx.db);
-    if (row?.resetting === true) {
+    if (row?.status.kind === "reset") {
       await Stamp.#hand(ctx, handles);
       return false;
     }
@@ -184,7 +176,8 @@ export class Stamp {
    */
   async epoch(): Promise<{ id: string; first: boolean } | null> {
     const row = await Stamp.row(this.db);
-    return row?.epoch === undefined ? null : { id: row.epoch, first: row.first === true };
+    const id = Stamp.#epoch(row);
+    return id === undefined ? null : { id, first: Stamp.#first(row) };
   }
 
   /**
@@ -194,8 +187,8 @@ export class Stamp {
    * `row` is the `contracts` row it read.
    */
   static pushed(this: void, row: Doc<"contracts"> | null, epoch: string | null): void {
-    const refused =
-      epoch === null ? row?.epoch !== undefined && row.first !== true : epoch !== row?.epoch;
+    const held = Stamp.#epoch(row);
+    const refused = epoch === null ? held !== undefined && !Stamp.#first(row) : epoch !== held;
     if (refused)
       throw new ConvexError({
         code: EMBEDDED_PROTOCOL_MISMATCH,
@@ -238,7 +231,7 @@ export class Stamp {
    * an operator's import of the stamp naming no epoch or the one before among them ({@link Epoch}).
    */
   static async ended(this: void, ctx: MutationCtx, stamp: Id<"contracts">): Promise<void> {
-    await ctx.db.patch("contracts", stamp, { resetting: false, ...Stamp.#begun(false) });
+    await ctx.db.patch("contracts", stamp, { status: Stamp.#begun(false) });
   }
 
   static async empty(this: void, db: QueryCtx["db"]): Promise<boolean> {
@@ -255,16 +248,16 @@ export class Stamp {
     const held = await ctx.db.query("slices").first();
     const slice = (held?.stamp === row._id ? held.slice : 0) + 1;
     const remint =
-      resume?.remint === true ? Stamp.#handle<{ slice: number }>(row.handles?.remint) : undefined;
-    if (resume?.remint === true && remint === undefined) {
-      if (held !== null) await ctx.db.patch("slices", held._id, { resume });
+      resume?.kind === "remint" ? Stamp.#handle<{ slice: number }>(row.handles?.remint) : undefined;
+    if (resume?.kind === "remint" && remint === undefined) {
+      if (held !== null) await ctx.db.patch("slices", held._id, { status: resume });
       return;
     }
     const job =
       remint === undefined
         ? await ctx.scheduler.runAfter(0, internal.steps.reset, { stamp: row._id, slice })
         : await ctx.scheduler.runAfter(0, remint, { slice });
-    const named = { stamp: row._id, job, slice, ...(resume === undefined ? {} : { resume }) };
+    const named = { stamp: row._id, job, slice, status: resume ?? { kind: "begun" as const } };
     if (held === null) await ctx.db.insert("slices", named);
     else await ctx.db.replace("slices", held._id, named);
   }
@@ -288,7 +281,7 @@ export class Stamp {
   static async park(
     this: void,
     ctx: MutationCtx,
-    resume: Resume,
+    resume: Extract<Resume, { kind: "read" }>,
     field: string,
     waited: Waited,
   ): Promise<void> {
@@ -296,7 +289,25 @@ export class Stamp {
     const held = await ctx.db.query("slices").first();
     if (row === null || held === null) return;
     const job = await Stamp.#settle(ctx, row.handles, waited);
-    await ctx.db.patch("slices", held._id, { resume, waits: field, job: job ?? held.job });
+    const status = { ...resume, kind: "parked" as const, field };
+    await ctx.db.patch("slices", held._id, { status, job: job ?? held.job });
+  }
+
+  /** {@link Folded} */
+  static resume(this: void, status: SliceStatus): Resume | undefined {
+    switch (status.kind) {
+      case "begun":
+        return undefined;
+      case "parked":
+        return {
+          kind: "read",
+          table: status.table,
+          after: status.after,
+          ...(status.index === undefined ? {} : { index: status.index }),
+        };
+      default:
+        return status;
+    }
   }
 
   /** {@link park}: `field`'s settle scheduled through `handles`, none where none is held. */
@@ -324,7 +335,7 @@ export class Stamp {
    */
   static async stalled(this: void, db: QueryCtx["db"]): Promise<boolean> {
     const row = await Stamp.row(db);
-    if (row === null || !row.resetting) return false;
+    if (row?.status.kind !== "reset") return false;
     const progress = await Stamp.progress(db, row._id);
     const job = progress === null ? null : await db.system.get(progress.job);
     return job === null || (job.state.kind !== "pending" && job.state.kind !== "inProgress");
@@ -336,7 +347,7 @@ export class Stamp {
     if (!(await Stamp.stalled(ctx.db))) return;
     const row = await Stamp.row(ctx.db);
     const progress = row === null ? null : await Stamp.progress(ctx.db, row._id);
-    await Stamp.start(ctx, progress?.resume);
+    await Stamp.start(ctx, progress === null ? undefined : Stamp.resume(progress.status));
   }
 
   /** {@link Ids}: where the application's rows are minted again from by its step `slice`, once
@@ -345,12 +356,12 @@ export class Stamp {
     this: void,
     db: QueryCtx["db"],
     slice?: number,
-  ): Promise<Resume | undefined> {
+  ): Promise<Extract<Resume, { kind: "remint" }> | undefined> {
     const row = await Stamp.row(db);
-    if (row?.resetting !== true) return undefined;
+    if (row?.status.kind !== "reset") return undefined;
     const progress = await Stamp.progress(db, row._id);
-    if (progress?.resume?.remint !== true) return undefined;
-    return slice === undefined || progress.slice === slice ? progress.resume : undefined;
+    if (progress?.status.kind !== "remint") return undefined;
+    return slice === undefined || progress.slice === slice ? progress.status : undefined;
   }
 
   /** {@link Minted}, {@link Folded}: the application's handle as the scheduler takes it. */
@@ -378,13 +389,20 @@ export class Stamp {
   static async #stamp(this: void, ctx: MutationCtx, resetting: boolean): Promise<void> {
     await Secret.open(ctx.db);
     const row = await Stamp.row(ctx.db);
-    const begins = !resetting && row?.epoch === undefined;
-    if (row?.wire === CURRENT_WIRE_CONTRACT_ID && row.resetting === resetting && !begins) return;
-    const stamp = {
-      wire: CURRENT_WIRE_CONTRACT_ID,
-      resetting,
-      ...(begins ? Stamp.#begun(true) : {}),
-    };
+    const epoch = Stamp.#epoch(row);
+    const begins = !resetting && epoch === undefined;
+    if (
+      row?.wire === CURRENT_WIRE_CONTRACT_ID &&
+      (row.status.kind === "reset") === resetting &&
+      !begins
+    )
+      return;
+    const status: ContractStatus = resetting
+      ? { kind: "reset", ...(epoch === undefined ? {} : { epoch }) }
+      : epoch === undefined
+        ? Stamp.#begun(true)
+        : { kind: "begun", epoch, first: Stamp.#first(row) };
+    const stamp = { wire: CURRENT_WIRE_CONTRACT_ID, status };
     if (row === null) await ctx.db.insert("contracts", stamp);
     else await ctx.db.patch("contracts", row._id, stamp);
   }
@@ -397,13 +415,15 @@ export class Stamp {
   static async next(this: void, ctx: MutationCtx): Promise<void> {
     const row = await Stamp.row(ctx.db);
     const begun = Stamp.#begun(false);
-    if (row === null) await ctx.db.insert("contracts", { wire: "", resetting: false, ...begun });
-    else await ctx.db.patch("contracts", row._id, begun);
+    const status: ContractStatus =
+      row?.status.kind === "reset" ? { kind: "reset", epoch: begun.epoch } : begun;
+    if (row === null) await ctx.db.insert("contracts", { wire: "", status });
+    else await ctx.db.patch("contracts", row._id, { status });
   }
 
   /** {@link Epoch}: an id drawn at random. */
-  static #begun(this: void, first: boolean): { epoch: string; first: boolean } {
-    return { epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))), first };
+  static #begun(this: void, first: boolean): Extract<ContractStatus, { kind: "begun" }> {
+    return { kind: "begun", epoch: Hex.encode(crypto.getRandomValues(new Uint8Array(16))), first };
   }
 
   /** {@link Sealed} */

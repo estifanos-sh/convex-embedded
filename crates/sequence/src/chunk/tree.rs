@@ -371,15 +371,22 @@ enum Role {
     Open,
 }
 
+/// docs/spec/fields/kinds.yaml, Diff
+#[derive(Clone, Default)]
+enum Lead {
+    #[default]
+    Closed,
+    Held(Member),
+    Open,
+}
+
 /// What [`arrays`] keeps of a changed sibling array as it walks it: the stays seen and those kept
-/// from the first, the last stay kept in place not yet gathered, and whether the last node
-/// gathered is one a later kept stay bounds.
+/// from the first, and its [`Lead`].
 #[derive(Clone, Default)]
 struct Gathered {
     seen: u32,
     prefix: u32,
-    pending: Option<Member>,
-    open: bool,
+    lead: Lead,
 }
 
 impl Gathered {
@@ -409,15 +416,15 @@ impl Gathered {
             }
         };
         let member = Member { slot, at, role };
-        if role == Role::Edge && !self.open {
-            self.pending = Some(member);
+        let edge = role == Role::Edge;
+        if edge && !matches!(self.lead, Lead::Open) {
+            self.lead = Lead::Held(member);
             return;
         }
-        if role != Role::Edge {
-            out.extend(self.pending.take());
+        let lead = std::mem::replace(&mut self.lead, if edge { Lead::Closed } else { Lead::Open });
+        if let (false, Lead::Held(held)) = (edge, lead) {
+            out.push(held);
         }
-        self.pending = None;
-        self.open = role != Role::Edge;
         out.push(member);
     }
 }

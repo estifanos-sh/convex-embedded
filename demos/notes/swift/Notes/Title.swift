@@ -11,18 +11,35 @@ import Observation
 /// made and keeps each from its call (docs/spec/principles.yaml, NoLoss).
 @MainActor @Observable
 final class Title {
+  /// Where this field's writes stand. Every write has a serial; a write's edit holds every edit
+  /// typed since write `since`: its own or, sent while a write failed, that failed write's on.
+  private enum Write: Equatable {
+    case settled
+    /// `writes` still to resolve, of which `newest` was sent last and holds every edit since `since`.
+    case sent(writes: Int, newest: Int, since: Int)
+    /// A write failed: the draft typed over `base`, from write `since` on, is still unwritten,
+    /// whatever the `writes` still to resolve answer, until the next write carries it.
+    case failed(base: String?, since: Int, message: String, writes: Int)
+  }
+
   private(set) var draft = ""
-  private(set) var saving = false
-  private(set) var failure: String?
+  private var write: Write = .settled
+  var saving: Bool {
+    switch write {
+    case .settled: false
+    case .sent: true
+    case .failed(_, _, _, let writes): writes > 0
+    }
+  }
+  var failure: String? {
+    if case .failed(_, _, let message, _) = write { message } else { nil }
+  }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when a read changed the draft.
   @ObservationIgnored var changed: (() -> Void)?
-  /// The writes still to resolve.
-  @ObservationIgnored private var writes = 0
+  @ObservationIgnored private var serial = 0
   /// Ends once every write handed over so far has resolved.
   @ObservationIgnored private var written: Task<Void, Never>?
-  /// The base of a write that failed: the draft it was typed over is still unwritten.
-  @ObservationIgnored private var failedBase: String??
   @ObservationIgnored private let edit: (_ base: String?, _ next: String) async throws -> Void
 
   init(edit: @escaping (_ base: String?, _ next: String) async throws -> Void) {
@@ -34,18 +51,19 @@ final class Title {
     guard next != draft else { return }
     let base = draft
     draft = next
-    write(next, base: base)
+    send(next, base: base)
   }
 
   /// A read of the title, shown unless a typed value is still to be written.
   func read(_ title: String) {
-    guard !saving, failedBase == nil, title != draft else { return }
+    guard write == .settled, title != draft else { return }
     draft = title
     changed?()
   }
 
+  /// Writes the draft again after a write failed; nothing otherwise.
   func retry() {
-    write(draft, base: nil)
+    if case .failed = write { send(draft, base: nil) }
   }
 
   /// Returns once every keystroke typed so far is committed or has failed.
@@ -53,27 +71,51 @@ final class Title {
     await written?.value
   }
 
-  private func write(_ next: String, base: String?) {
-    let from = failedBase ?? base
-    failedBase = nil
-    if failure != nil { failure = nil }
-    writes += 1
-    saving = true
-    let since = ContinuousClock.now
+  private func send(_ next: String, base: String?) {
+    serial += 1
+    let sent = serial
+    let from: String?
+    let since: Int
+    switch write {
+    case .settled:
+      write = .sent(writes: 1, newest: sent, since: sent)
+      (from, since) = (base, sent)
+    case .sent(let writes, _, _):
+      write = .sent(writes: writes + 1, newest: sent, since: sent)
+      (from, since) = (base, sent)
+    case .failed(let failed, let at, _, let writes):
+      write = .sent(writes: writes + 1, newest: sent, since: at)
+      (from, since) = (failed, at)
+    }
+    let started = ContinuousClock.now
     let call = Task { [edit] in try await edit(from, next) }
     let before = written
     written = Task { [weak self] in
       let outcome = await call.result
       await before?.value
       guard let self else { return }
-      writes -= 1
-      switch outcome {
-      case .success: committed?(since)
-      case .failure(let error):
-        if failedBase == nil { failedBase = .some(from) }
-        failure = describe(error)
+      var error: Error?
+      if case .failure(let failed) = outcome { error = failed }
+      write = Title.answered(write, sent, since, from, error)
+      if error == nil { committed?(started) }
+    }
+  }
+
+  /// `now` once write `serial`, holding the edits since `since` from `from`, is answered. A failure
+  /// leaves the draft unwritten unless a newer write already holds every edit it held.
+  private static func answered(
+    _ now: Write, _ serial: Int, _ since: Int, _ from: String?, _ error: Error?
+  ) -> Write {
+    switch now {
+    case .settled:
+      return now
+    case .failed(let base, let at, let message, let writes):
+      return .failed(base: base, since: at, message: error.map(describe) ?? message, writes: writes - 1)
+    case .sent(let writes, let newest, let held):
+      if let error, newest == serial || held > since {
+        return .failed(base: from, since: since, message: describe(error), writes: writes - 1)
       }
-      if writes == 0 { saving = false }
+      return writes == 1 ? .settled : .sent(writes: writes - 1, newest: newest, since: held)
     }
   }
 }

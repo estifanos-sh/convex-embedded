@@ -455,7 +455,7 @@ export class LocatedCheck {
     const seq = this.#seq;
     const shown = await this.store.run(async (ctx, snapshot) => {
       const db = LocatedCheck.db(ctx);
-      await Log.append(db, FIELD, OWNER, row, seq, { rendered: true });
+      await Log.append(db, FIELD, OWNER, row, seq, { verdict: "rendered" });
       const field = await Field.open(db, FIELD, KIND, snapshot, new Tail());
       const next = field.shown;
       next.raise(author.writer.hex, counter);

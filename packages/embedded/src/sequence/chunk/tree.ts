@@ -556,14 +556,17 @@ type Role = "edge" | "middle" | "open";
  * in the write, and what it is to its array. */
 type Member = readonly [number, number, Role];
 
+type Lead =
+  | { readonly kind: "closed" }
+  | { readonly kind: "held"; readonly member: Member }
+  | { readonly kind: "open" };
+
 /** What {@link Tree.diff} keeps of a changed sibling array as it gathers it: the stays seen and
- * those kept from the first, the last stay kept in place not yet gathered, and whether the last
- * node gathered is one a later kept stay bounds. */
+ * those kept from the first, and its {@link Lead}. */
 class Gathered {
   #seen = 0;
   #prefix = 0;
-  #pending: Member | undefined;
-  #open = false;
+  #lead: Lead = { kind: "closed" };
 
   /** The node at `at` of the array of `slot`, standing at `place` when it stays, gathered where a
    * placement reads it. */
@@ -577,13 +580,13 @@ class Gathered {
       role = ends.sorted || rank < this.#prefix || rank >= ends.stays - suffix ? "edge" : "middle";
     }
     const member: Member = [slot, at, role];
-    if (role === "edge" && !this.#open) {
-      this.#pending = member;
+    const edge = role === "edge";
+    if (edge && this.#lead.kind !== "open") {
+      this.#lead = { kind: "held", member };
       return;
     }
-    if (role !== "edge" && this.#pending !== undefined) out.push(this.#pending);
-    this.#pending = undefined;
-    this.#open = role !== "edge";
+    if (!edge && this.#lead.kind === "held") out.push(this.#lead.member);
+    this.#lead = edge ? { kind: "closed" } : { kind: "open" };
     out.push(member);
   }
 }

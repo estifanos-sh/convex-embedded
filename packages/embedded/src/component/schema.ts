@@ -53,6 +53,7 @@ import type {
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
+import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 
 /** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed} */
 export default defineSchema({
@@ -66,8 +67,7 @@ export default defineSchema({
     counter: v.number(),
     row: v.bytes(),
     lead: v.bytes(),
-    refused: v.optional(v.literal(true)),
-    rendered: v.optional(v.literal(true)),
+    verdict: v.optional(v.union(v.literal("rendered"), v.literal("refused"))),
     digest: v.optional(v.string()),
     wake: v.optional(v.string()),
     /** The reference of its record's room frame, which the fold that renders it takes a mark of
@@ -77,8 +77,8 @@ export default defineSchema({
     .index("by_cursor", ["field", "ts", "seq"])
     .index("by_row", ["table", "rowId", "ts", "seq"])
     .index("by_dot", ["field", "writer", "counter"])
-    .index("by_rendered", ["field", "rendered", "ts", "seq"])
-    .index("by_flagged", ["field", "rendered", "writer", "counter"]),
+    .index("by_rendered", ["field", "verdict", "ts", "seq"])
+    .index("by_flagged", ["field", "verdict", "writer", "counter"]),
   /**
    * The greatest clock the deployment's writer minted in a field a reset cleared, kept past it so
    * the field's next start mints past every `_id` read before (docs/spec/sync/reset.md, Ids); the
@@ -97,9 +97,17 @@ export default defineSchema({
     folded: v.optional(v.array(v.object({ writer: v.string(), counter: v.number() }))),
     seeded: v.optional(v.bytes()),
     remainder: v.optional(v.number()),
-    pinned: v.optional(v.bytes()),
-    pinners: v.optional(v.array(v.string())),
-    purging: v.optional(v.object({ slot: v.string(), after: v.string(), deleted: v.bytes() })),
+    reclaim: v.optional(
+      v.union(
+        v.object({
+          kind: v.literal("paused"),
+          slot: v.string(),
+          after: v.string(),
+          deleted: v.bytes(),
+        }),
+        v.object({ kind: v.literal("pinned"), deleted: v.bytes(), pinners: v.array(v.string()) }),
+      ),
+    ),
     moving: v.optional(v.array(v.string())),
     containers: v.array(containerValidator()),
     removed: v.optional(v.literal(true)),
@@ -120,25 +128,34 @@ export default defineSchema({
     .index("by_row", ["table", "rowId"]),
   /**
    * The settle of an application row's collaborative fields, field-log and held alike, one document
-   * a row: the link that owns its folds and its bound, the term a flip names, the wedge, the key
-   * `(ts, seq)` its last fold folded every field through, the fields a step waits in
-   * ({@link Control}), and the slice its link folds while it narrows a failed fold, through which
-   * no hold folds its own rows.
+   * a row: the `link` that owns its folds and its bound, with the slice it folds while it narrows a
+   * failed fold, through which no hold folds its own rows, or the wedge; the term a flip names, the
+   * key `(ts, seq)` its last fold folded every field through, and the fields a step waits in
+   * ({@link Control}).
    */
   rowControls: defineTable({
     table: v.string(),
     rowId: v.string(),
     term: v.number(),
-    job: v.optional(v.string()),
-    bound: v.optional(v.commitTs()),
     /** `digest`: the wedge pair the settle failed under, which every settle under the same pair
      * exits on (docs/spec/fields/log.yaml, Wedged). */
-    failure: v.optional(
-      v.object({ code: v.string(), message: v.string(), digest: v.optional(v.string()) }),
+    link: v.union(
+      v.object({ kind: v.literal("idle") }),
+      v.object({
+        kind: v.literal("linked"),
+        job: v.string(),
+        bound: v.commitTs(),
+        narrowed: v.optional(v.number()),
+      }),
+      v.object({
+        kind: v.literal("wedged"),
+        code: v.string(),
+        message: v.string(),
+        digest: v.string(),
+      }),
     ),
     through: v.optional(v.object({ ts: v.commitTs(), seq: v.number() })),
     moved: v.optional(v.array(v.object({ field: v.string(), name: v.string() }))),
-    narrowed: v.optional(v.number()),
   }).index("by_row", ["table", "rowId"]),
   fieldFences: defineTable({ table: v.string(), rowId: v.string(), at: v.commitTs() }).index(
     "by_row",
@@ -282,8 +299,8 @@ export default defineSchema({
   keys: defineTable({ secret: v.bytes() }),
 
   /**
-   * The wire contract the component's state was written under, one document (`Stamp`): while
-   * `resetting`, the reset (`Reset`) is clearing the state another contract wrote; `wire` empty
+   * The wire contract the component's state was written under, one document (`Stamp`): while its
+   * `status` is `reset`, the reset (`Reset`) is clearing the state another contract wrote; `wire` empty
    * for an epoch begun before any stamp. `epoch` names the state's epoch, begun by its first stamp
    * or the latest reset, random to the deployment: no reset clears it, as none clears lineage or
    * revisions, so a device holding an earlier epoch's state, or another deployment's, finds it
@@ -292,9 +309,7 @@ export default defineSchema({
    */
   contracts: defineTable({
     wire: v.string(),
-    resetting: v.boolean(),
-    epoch: v.optional(v.string()),
-    first: v.optional(v.boolean()),
+    status: contractStatusValidator(),
     /** The application's mutations a reset schedules, as function handles
      * (docs/spec/sync/reset.md, Minted, Folded). */
     handles: v.optional(handlesValidator()),
@@ -327,27 +342,17 @@ export default defineSchema({
 
   /**
    * The reset's progress, one document beside the `stamp` it runs under (`Stamp.start`): its next
-   * slice `job`, the `slice` it counted, the one that runs, and where that slice `resume`s: the
+   * slice `job`, the `slice` it counted, the one that runs, and the `status` where that slice resumes: the
    * cleared table the slice before it was deleting and the creation time of the last row it
    * deleted there, or, where it `read` the log for rows no settle folded yet, the log and the row
-   * it stopped at; and the field whose settle it `waits` on there, whose fold schedules the next,
+   * it stopped at; and, `parked`, the field whose settle it waits on there, whose fold schedules the next,
    * `job` then the settle the slice scheduled (docs/spec/sync/reset.md, Folded).
    */
   slices: defineTable({
     stamp: v.id("contracts"),
     job: v.id("_scheduled_functions"),
     slice: v.number(),
-    resume: v.optional(
-      v.object({
-        table: v.string(),
-        after: v.number(),
-        read: v.optional(v.literal(true)),
-        index: v.optional(v.number()),
-        remint: v.optional(v.literal(true)),
-        id: v.optional(v.string()),
-      }),
-    ),
-    waits: v.optional(v.string()),
+    status: sliceStatusValidator(),
   }),
 
   /**
@@ -361,15 +366,18 @@ export default defineSchema({
     localStorageId: v.string(),
     sha256: v.string(),
     size: v.number(),
-    storageId: v.string().optional(),
+    status: v.union(
+      v.object({ kind: v.literal("reserved") }),
+      v.object({ kind: v.literal("bound"), storageId: v.string() }),
+    ),
   })
     .index("by_identity_and_replicaid_and_localstorageid", [
       "identity",
       "replicaId",
       "localStorageId",
     ])
-    .index("by_identity_and_replicaid_and_storageid", ["identity", "replicaId", "storageId"])
-    .index("by_storageid", ["storageId"]),
+    .index("by_identity_and_replicaid_and_status", ["identity", "replicaId", "status.kind"])
+    .index("by_storageid", ["status.storageId"]),
 
   /**
    * A row a replica inserted offline that a collaborative value may name: the id the replica minted
@@ -641,10 +649,11 @@ export default defineSchema({
 
   /**
    * A keyring's head ({@link Appended}): its root entry's digest, the name the root gives it (an
-   * account's user, an audience's table and row), its tip's digest and length, and its newest
-   * generation's id, the one its wraps are held for ({@link Retained}); an audience's root names
-   * the root it `succeeds`, and the root that succeeds it once that root's first `Key` lands
-   * ({@link Succeeded}), and a root another's first `Key` outran is `reaped`. An audience's
+   * account's user, an audience's table and row), its tip's digest and length, and its `status`:
+   * `staged` before its first `Key`, then `keyed` by its newest generation's id, the one its wraps
+   * are held for ({@link Retained}); an audience's root names the root it `succeeds`, and is
+   * `succeeded` by the root whose first `Key` lands after it ({@link Succeeded}), and a root
+   * another's first `Key` outran is `reaped`. An audience's
    * `members` counts the `Root` and the `Add`s it admitted less the `Remove`s of members it held,
    * which a `Key` checks its staged wraps against ({@link Staged}). `generations` counts the
    * `Key`s the log holds, and a successor's `reappended` the length of the log it succeeds through
@@ -658,17 +667,20 @@ export default defineSchema({
     head: v.string(),
     length: v.number(),
     generations: v.number(),
-    key: v.optional(v.string()),
-    successor: v.optional(v.string()),
+    status: v.union(
+      v.object({ kind: v.literal("staged") }),
+      v.object({ kind: v.literal("keyed"), key: v.string() }),
+      v.object({ kind: v.literal("succeeded"), key: v.string(), successor: v.string() }),
+      v.object({ kind: v.literal("reaped") }),
+    ),
     succeeds: v.optional(v.string()),
-    reaped: v.optional(v.literal(true)),
     members: v.optional(v.number()),
     reappended: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_user", ["user"])
     .index("by_row", ["row"])
-    .index("by_table_and_row_and_successor", ["table", "row", "successor"]),
+    .index("by_table_and_row_and_status", ["table", "row", "status.kind"]),
   /**
    * A keyring's entries in log order, each its frozen bytes beside what the deployment read of
    * them: the member a `Root`, `Add` or `Remove` names, whether it `removed` it or seats it a

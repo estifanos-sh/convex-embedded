@@ -1,6 +1,12 @@
 import type { Doc, QueryCtx } from "../server";
 import { ORIGIN, Log, type Past } from "./log";
-import type { Control, Reads, Shown, Started } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Control,
+  Reads,
+  Shown,
+  Started,
+  Wedged,
+} from "../../../../../docs/spec/fields/log.yaml";
 
 /** A cut of a row's log fields: every row at or below `(ts, seq)` in the row's log. */
 export type Key = Past;
@@ -20,6 +26,24 @@ export class Controls {
   /** {@link Control}: the key the row's last fold folded every field through. */
   static through(this: void, control: Doc<"rowControls">): Key {
     return control.through === undefined ? ORIGIN : Log.past(control.through);
+  }
+
+  /** {@link Wedged} */
+  static failure(
+    this: void,
+    control: Doc<"rowControls"> | null,
+  ): { code: string; message: string; digest: string } | undefined {
+    if (control?.link.kind !== "wedged") return undefined;
+    const { code, message, digest } = control.link;
+    return { code, message, digest };
+  }
+
+  /** {@link Wedged}, {@link Control} */
+  static narrowed(this: void, control: Doc<"rowControls"> | null): boolean {
+    return (
+      control?.link.kind === "wedged" ||
+      (control?.link.kind === "linked" && control.link.narrowed !== undefined)
+    );
   }
 
   async row(table: string, rowId: string): Promise<Doc<"rowControls"> | null> {
@@ -64,7 +88,7 @@ export class Controls {
       .withIndex("by_dot", (q) => q.eq("field", field).eq("writer", writer).lt("counter", counter))
       .order("desc")
       .first();
-    return last === null || last.rendered === true || Log.order(Log.past(last), through) <= 0;
+    return last === null || last.verdict === "rendered" || Log.order(Log.past(last), through) <= 0;
   }
 
   async #begun(table: string, rowId: string): Promise<Begun> {

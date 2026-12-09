@@ -578,9 +578,7 @@ const held = async (
     const row = holds.get(asked.rowId) ?? { held: false, left: false };
     holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
     const told: Held =
-      folded.kind === "folded" &&
-      folded.shown &&
-      folding.control?.digest === (seated ?? folding.handed)
+      folded.kind === "folded" && folded.shown && folding.unmoved(seated)
         ? Folder.kept(folded)
         : folded;
     if (framed !== undefined)
@@ -652,8 +650,8 @@ export const passed = query({
   },
   handler: async (ctx, { table, rowId, ts, seq }) => {
     const control = await new Controls(ctx.db).row(table, rowId);
-    if (control?.failure !== undefined) return "wedged";
-    if (control?.narrowed !== undefined) return null;
+    if (control?.link.kind === "wedged") return "wedged";
+    if (Controls.narrowed(control)) return null;
     if (control !== null && Logged.order(Controls.through(control), { ts, seq }) >= 0)
       return "through";
     const first = await ctx.db
@@ -760,7 +758,7 @@ export const started = internalMutation({
     if (!folding.held) throw new ConvexError({ embeddedUnheld: true });
     return {
       folded:
-        folded.kind === "folded" && folded.shown && folding.control?.digest === folding.handed
+        folded.kind === "folded" && folded.shown && folding.unmoved()
           ? Folder.kept(folded)
           : folded,
     };

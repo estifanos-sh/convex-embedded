@@ -141,9 +141,9 @@ export const reminted = mutation({
     if (table === undefined) await Stamp.ended(ctx, row._id);
     else
       await Stamp.start(ctx, {
+        kind: "remint",
         table,
         after,
-        remint: true,
         ...(resume.index === undefined ? {} : { index: resume.index }),
         ...(id === undefined ? {} : { id }),
       });

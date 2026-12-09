@@ -153,9 +153,7 @@ export class HostedCost {
     await store.run(async ({ db }) => {
       await db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "0".repeat(32),
-        first: true,
+        status: { kind: "begun", epoch: "0".repeat(32), first: true },
       });
     });
     let seed = 0x9e3779b9;
@@ -269,9 +267,7 @@ export class HostedCost {
     await store.run(async ({ db }) => {
       await db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "0".repeat(32),
-        first: true,
+        status: { kind: "begun", epoch: "0".repeat(32), first: true },
       });
     });
     const field = "hosted text";

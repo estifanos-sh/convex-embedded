@@ -48,8 +48,7 @@ export interface Logged {
 export type Knows = (logged: Logged) => boolean | Promise<boolean>;
 
 export interface Mark {
-  readonly refused?: boolean;
-  readonly rendered?: boolean;
+  readonly verdict?: "rendered" | "refused";
   readonly digest?: string;
   readonly ts?: bigint;
   readonly wake?: string | undefined;
@@ -88,9 +87,9 @@ export class Log {
       row: Row.decode(Bytes.of(doc.row)),
       ts: typeof doc.ts === "bigint" ? doc.ts : OWN,
       seq: doc.seq,
-      refused: doc.refused === true,
+      refused: doc.verdict === "refused",
       ...(doc.digest === undefined ? {} : { digest: doc.digest }),
-      ...(doc.rendered === true ? { rendered: true } : {}),
+      ...(doc.verdict === "rendered" ? { rendered: true } : {}),
     };
   }
 
@@ -105,7 +104,7 @@ export class Log {
     { table, rowId }: { readonly table: string; readonly rowId: string },
     row: Row,
     seq: number,
-    { refused, rendered, digest, ts, wake, room }: Mark = {},
+    { verdict, digest, ts, wake, room }: Mark = {},
   ): Promise<Id<"fieldLog">> {
     const spelled = await Log.spelled(db, field, row);
     return await db.insert("fieldLog", {
@@ -117,8 +116,7 @@ export class Log {
       writer: row.writer.hex,
       counter: row.counter,
       ...spelled,
-      ...(refused === true ? { refused } : {}),
-      ...(rendered === true ? { rendered } : {}),
+      ...(verdict === undefined ? {} : { verdict }),
       ...(digest === undefined ? {} : { digest }),
       ...(wake === undefined ? {} : { wake }),
       ...(room === undefined ? {} : { room }),
@@ -165,13 +163,13 @@ export class Log {
         : db
             .query("fieldLog")
             .withIndex("by_rendered", (q) =>
-              q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
+              q.eq("field", field).eq("verdict", "rendered").eq("ts", past.ts).gt("seq", past.seq),
             )
             .collect(),
       db
         .query("fieldLog")
         .withIndex("by_rendered", (q) =>
-          q.eq("field", field).eq("rendered", true).gt("ts", ts).lte("ts", snapshot),
+          q.eq("field", field).eq("verdict", "rendered").gt("ts", ts).lte("ts", snapshot),
         )
         .collect(),
     ]);
@@ -201,13 +199,13 @@ export class Log {
       db
         .query("fieldLog")
         .withIndex("by_rendered", (q) =>
-          q.eq("field", field).eq("rendered", true).gt("ts", past.ts).lte("ts", snapshot),
+          q.eq("field", field).eq("verdict", "rendered").gt("ts", past.ts).lte("ts", snapshot),
         )
         .order("desc"),
       db
         .query("fieldLog")
         .withIndex("by_rendered", (q) =>
-          q.eq("field", field).eq("rendered", true).eq("ts", past.ts).gt("seq", past.seq),
+          q.eq("field", field).eq("verdict", "rendered").eq("ts", past.ts).gt("seq", past.seq),
         )
         .order("desc"),
     ];
@@ -232,7 +230,7 @@ export class Log {
     const last = await db
       .query("fieldLog")
       .withIndex("by_flagged", (q) =>
-        q.eq("field", field).eq("rendered", true).eq("writer", writer),
+        q.eq("field", field).eq("verdict", "rendered").eq("writer", writer),
       )
       .order("desc")
       .first();
@@ -321,8 +319,8 @@ export class Log {
       .collect();
     docs.sort((a, b) => a.seq - b.seq);
     const shown = new View();
-    for (const { rendered, writer, counter } of docs)
-      if (rendered === true) shown.raise(writer, counter);
+    for (const { verdict, writer, counter } of docs)
+      if (verdict === "rendered") shown.raise(writer, counter);
     return {
       slice: await Log.#cut(docs, ({ row }) => shown.knows(row.writer.hex, row.counter)),
       shown,
@@ -457,7 +455,7 @@ export class Log {
         past = { ts: typeof doc.ts === "bigint" ? doc.ts : OWN, seq: doc.seq };
         prefix = rows.length + 1;
       }
-      rows.push({ row: spelled, ...(doc.refused === true ? { refused: true as const } : {}) });
+      rows.push({ row: spelled, ...(doc.verdict === "refused" ? { refused: true as const } : {}) });
       values.push(...carried);
       return true;
     };

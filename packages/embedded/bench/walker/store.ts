@@ -72,6 +72,11 @@ class Scan implements AsyncIterable<Doc> {
     private readonly table: string,
   ) {}
 
+  /** An index field's value, a dotted path reading a nested field as Convex's index does. */
+  static field(this: void, doc: Doc, path: string): unknown {
+    return path.split(".").reduce<unknown>((at, key) => Reflect.get(Object(at), key), doc);
+  }
+
   withIndex(index: string, range?: (q: unknown) => unknown): this {
     this.#index = index;
     const bounds = this.#bounds;
@@ -96,7 +101,7 @@ class Scan implements AsyncIterable<Doc> {
     const fields = this.store.fields(this.table, this.#index);
     const held = [...this.store.table(this.table).values()].filter((doc) =>
       this.#bounds.every(({ field, op, value }) => {
-        const order = compare(doc[field], value);
+        const order = compare(Scan.field(doc, field), value);
         return op === "eq"
           ? order === 0
           : op === "gt"
@@ -110,7 +115,7 @@ class Scan implements AsyncIterable<Doc> {
     );
     held.sort((a, b) => {
       for (const field of fields) {
-        const order = compare(a[field], b[field]);
+        const order = compare(Scan.field(a, field), Scan.field(b, field));
         if (order !== 0) return this.#desc ? -order : order;
       }
       return 0;

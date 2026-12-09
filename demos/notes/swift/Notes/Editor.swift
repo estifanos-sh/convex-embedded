@@ -38,10 +38,39 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var items: [String: String] = [:]
   private weak var active: BlockTextView?
   /// Where the caret goes once the block a structural intent made or kept is laid out.
-  private var target: (id: String, at: Int, x: CGFloat?, below: Bool)?
-  /// Characters typed while a split or merge runs, typed into the block the caret lands in.
-  private var held = ""
-  private var moving = 0
+  private struct Target {
+    var id: String
+    let at: Int
+    let x: CGFloat?
+    let below: Bool
+  }
+
+  /// Keystrokes held, typed into the block the caret lands in: none held, held while `count`
+  /// structural intents run (the caret waiting on `target` once one landed), or held while the
+  /// caret waits for `target`'s block to be laid out.
+  private enum Hold {
+    case free
+    case restructured(count: Int, target: Target?, held: String)
+    case aimed(Target, held: String)
+
+    var free: Bool {
+      if case .free = self { true } else { false }
+    }
+
+    var restructured: Bool {
+      if case .restructured = self { true } else { false }
+    }
+
+    func plus(_ text: String) -> Hold {
+      switch self {
+      case .free: self
+      case .restructured(let count, let target, let held): .restructured(count: count, target: target, held: held + text)
+      case .aimed(let target, let held): .aimed(target, held: held + text)
+      }
+    }
+  }
+
+  private var hold: Hold = .free
   /// Whether a dropped block's move is the next change of order, which the list animates.
   private var dropped = false
   /// Marks the formatting bar armed at a caret, given to what is typed there next.
@@ -56,8 +85,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var slashHost: UIViewController?
   private var pickHost: UIViewController?
   private let empty = UILabel()
-  /// Told once the caret lands where a structural intent put it.
-  private var landed: ((BlockTextView) -> Void)?
 
   var accessory: UIView {
     if let bar = Self.bar { return bar }
@@ -244,9 +271,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       }
     }
     empty.isHidden = !lines.isEmpty || !content.whole || head != nil
-    if let target, places[target.id] == nil, !content.follows(target.id), target.id != head {
-      self.target = nil
-      release()
+    switch hold {
+    case .aimed(let target, let held)
+    where places[target.id] == nil && !content.follows(target.id) && target.id != head:
+      hold = .free
+      release(held)
+    case .restructured(let count, let target?, let held)
+    where places[target.id] == nil && !content.follows(target.id) && target.id != head:
+      hold = .restructured(count: count, target: nil, held: held)
+    default: break
     }
     land()
     if let active { update(active) }
@@ -263,7 +296,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     }
     if let index = places.removeValue(forKey: old) { places[new] = index }
     if let active, active.id == old { active.id = new }
-    if target?.id == old { target?.id = new }
+    switch hold {
+    case .restructured(let count, var target?, let held) where target.id == old:
+      target.id = new
+      hold = .restructured(count: count, target: target, held: held)
+    case .aimed(var target, let held) where target.id == old:
+      target.id = new
+      hold = .aimed(target, held: held)
+    default: break
+    }
     if placing?.0 == old { placing?.0 = new }
   }
 
@@ -284,18 +325,22 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   // MARK: Caret
 
   private func focus(_ id: String, at: Int, x: CGFloat? = nil, below: Bool = false) {
-    target = (id, at, x, below)
+    let target = Target(id: id, at: at, x: x, below: below)
+    switch hold {
+    case .free: hold = .aimed(target, held: "")
+    case .restructured(let count, _, let held): hold = .restructured(count: count, target: target, held: held)
+    case .aimed(_, let held): hold = .aimed(target, held: held)
+    }
     land()
   }
 
   /// Puts the caret where `target` asks, once its block is laid out, and types what was held.
   private func land() {
-    guard let target else { return }
+    guard case .aimed(let target, _) = hold else { return }
     if target.id == content.head, places[target.id] == nil, let caret = content.leadCaret {
-      self.target = nil
-      let typing = held
-      held = ""
-      caret(target.at, typing)
+      guard case .aimed(_, let held) = hold else { return }
+      hold = .free
+      caret(target.at, held)
       return
     }
     guard let index = places[target.id] else { return }
@@ -305,7 +350,6 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       collection.layoutIfNeeded()
     }
     guard let cell = collection.cellForItem(at: path) as? TextCell else { return }
-    self.target = nil
     let input = cell.input
     if !input.isFirstResponder { input.becomeFirstResponder() }
     if let x = target.x {
@@ -317,35 +361,39 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       input.selectedRange = NSRange(location: min(target.at, (input.text as NSString).length), length: 0)
     }
     collection.scrollRectToVisible(cell.frame.insetBy(dx: 0, dy: -24), animated: false)
-    if !held.isEmpty {
-      let typing = held
-      held = ""
-      input.insertText(typing)
-    }
-    if let landed {
-      self.landed = nil
-      landed(input)
-    }
+    guard case .aimed(_, let held) = hold else { return }
+    hold = .free
+    if !held.isEmpty { input.insertText(held) }
   }
 
   /// A structural intent: the caret waits for the block it lands in, and keystrokes are held
   /// until then rather than typed into a block about to change shape.
   private func restructure(_ work: @escaping () async -> (id: String, at: Int)?) {
-    moving += 1
+    switch hold {
+    case .free: hold = .restructured(count: 1, target: nil, held: "")
+    case .restructured(let count, let target, let held): hold = .restructured(count: count + 1, target: target, held: held)
+    case .aimed(let target, let held): hold = .restructured(count: 1, target: target, held: held)
+    }
     Task {
       let landing = await work()
-      moving -= 1
-      if let landing { focus(landing.id, at: landing.at) }
-      if target == nil { release() }
+      guard case .restructured(let count, let waiting, let held) = hold else { return }
+      let target = landing.map { Target(id: $0.id, at: $0.at, x: nil, below: false) } ?? waiting
+      if count > 1 {
+        hold = .restructured(count: count - 1, target: target, held: held)
+      } else if let target {
+        hold = .aimed(target, held: held)
+        land()
+      } else {
+        hold = .free
+        release(held)
+      }
     }
   }
 
   /// Types what was held into the block being edited, once no structural intent is still to land.
-  private func release() {
-    guard moving == 0, !held.isEmpty, let active else { return }
-    let typing = held
-    held = ""
-    active.insertText(typing)
+  private func release(_ held: String) {
+    guard !held.isEmpty, let active else { return }
+    active.insertText(held)
   }
 
   private func previous(_ id: String, text: Bool = true) -> Line? {
@@ -466,8 +514,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
     guard let input = textView as? BlockTextView, let row = row(input.id) else { return true }
-    if moving > 0 || target != nil {
-      held += text
+    if !hold.free {
+      hold = hold.plus(text)
       return false
     }
     if text == "\n", slashAt != nil, slash.matches.indices.contains(slash.highlighted) {
@@ -582,8 +630,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Types `text` at the caret of the block being edited, or the last block, through its input.
   private func keyboard(_ text: String) {
-    if moving > 0 || target != nil {
-      held += text
+    if !hold.free {
+      hold = hold.plus(text)
       return
     }
     if active == nil, let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
@@ -700,7 +748,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   /// Backspace at a block's start: a block not of text becomes text, else it joins the one before.
   func backspace(_ input: BlockTextView) -> Bool {
-    guard moving == 0, let row = row(input.id) else { return moving > 0 }
+    guard !hold.restructured, let row = row(input.id) else { return hold.restructured }
     let id = input.id
     if row.type != "paragraph" {
       content.post("blocks:set", [

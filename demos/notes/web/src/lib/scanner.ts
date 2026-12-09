@@ -7,11 +7,20 @@ declare global {
   var BarcodeDetector: (new (options: { formats: string[] }) => Detector) | undefined;
 }
 
-/** Where the camera stands: not asked yet, opening, reading frames, or why it cannot. */
+/** Where the camera stands: not asked yet, asked, the stream given and the video starting on it,
+ * reading frames (`frame` the callback asked for, which a read in flight replaces), or why it
+ * cannot.
+ * The stream and the video exist only while they are held, so a close releases what it holds. */
 export type ScannerState =
   | { readonly kind: "idle" }
   | { readonly kind: "asked" }
-  | { readonly kind: "live" }
+  | { readonly kind: "granted"; readonly stream: MediaStream; readonly video: HTMLVideoElement }
+  | {
+      readonly kind: "live";
+      readonly stream: MediaStream;
+      readonly video: HTMLVideoElement;
+      readonly frame: { id: number };
+    }
   | { readonly kind: "unsupported" }
   | { readonly kind: "denied"; readonly message: string };
 
@@ -22,9 +31,6 @@ export type ScannerState =
  */
 export class Scanner {
   #state: ScannerState = { kind: "idle" };
-  #stream: MediaStream | undefined;
-  #video: HTMLVideoElement | undefined;
-  #frame: number | undefined;
   readonly #listeners = new Set<() => void>();
 
   constructor(private readonly read: (text: string) => void) {}
@@ -45,52 +51,77 @@ export class Scanner {
       this.#write({ kind: "unsupported" });
       return;
     }
+    if (this.#holds) return;
     this.#write({ kind: "asked" });
+    let stream: MediaStream;
     try {
-      this.#stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
         audio: false,
       });
     } catch (error) {
-      this.#write({
-        kind: "denied",
-        message: error instanceof Error ? error.message : String(error),
-      });
+      if (this.#state.kind === "asked")
+        this.#write({
+          kind: "denied",
+          message: error instanceof Error ? error.message : String(error),
+        });
       return;
     }
-    if (this.#state.kind !== "asked") return this.close();
+    if (this.#state.kind !== "asked") {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
     const reader = new Reader({ formats: ["qr_code"] });
-    video.srcObject = this.#stream;
-    this.#video = video;
-    await video.play();
-    this.#write({ kind: "live" });
+    video.srcObject = stream;
+    const granted = { kind: "granted", stream, video } as const;
+    this.#write(granted);
+    try {
+      await video.play();
+    } catch {
+      if (this.#stands(granted)) this.close();
+      return;
+    }
+    if (!this.#stands(granted)) return;
+    const frame = { id: 0 };
     const next = (): void => {
-      this.#frame = video.requestVideoFrameCallback(() => {
+      frame.id = video.requestVideoFrameCallback(() => {
         void reader.detect(video).then(
           (codes) => {
             const text = codes[0]?.rawValue;
-            if (this.#state.kind !== "live") return;
+            if (this.#state.kind !== "live" || this.#state.stream !== stream) return;
             if (text === undefined) return next();
             this.close();
             this.read(text);
           },
           () => {
-            if (this.#state.kind === "live") next();
+            if (this.#state.kind === "live" && this.#state.stream === stream) next();
           },
         );
       });
     };
     next();
+    this.#write({ kind: "live", stream, video, frame });
   }
 
   close(): void {
-    if (this.#frame !== undefined) this.#video?.cancelVideoFrameCallback(this.#frame);
-    this.#frame = undefined;
-    for (const track of this.#stream?.getTracks() ?? []) track.stop();
-    this.#stream = undefined;
-    if (this.#video !== undefined) this.#video.srcObject = null;
-    this.#video = undefined;
-    if (this.#state.kind !== "unsupported") this.#write({ kind: "idle" });
+    const held = this.#state;
+    if (held.kind === "live") held.video.cancelVideoFrameCallback(held.frame.id);
+    if (held.kind === "live" || held.kind === "granted") {
+      for (const track of held.stream.getTracks()) track.stop();
+      held.video.srcObject = null;
+    }
+    if (held.kind !== "unsupported") this.#write({ kind: "idle" });
+  }
+
+  /** Whether the camera is asked for or held, which a second open leaves as it is. */
+  get #holds(): boolean {
+    const { kind } = this.#state;
+    return kind === "asked" || kind === "granted" || kind === "live";
+  }
+
+  /** Whether `state` still stands: no close or open replaced it while a wait ran. */
+  #stands(state: ScannerState): boolean {
+    return this.#state === state;
   }
 
   #write(state: ScannerState): void {

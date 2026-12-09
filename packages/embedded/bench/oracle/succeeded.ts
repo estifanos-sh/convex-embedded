@@ -63,6 +63,7 @@ const seed = internalMutation({
       head: Hex.encode(ANCHOR.tip),
       length: ANCHOR.length,
       generations: 0,
+      status: { kind: "staged" },
     });
     for (const device of devices)
       await ctx.db.insert("seats", { keyring: log, member: device, joined: true });
@@ -73,6 +74,7 @@ const seed = internalMutation({
         head: Hex.encode(ANCHOR.tip),
         length: ANCHOR.length,
         generations: 0,
+        status: { kind: "staged" },
       });
       await ctx.db.insert("seats", { keyring: held, member: other.device, joined: true });
     }
@@ -83,8 +85,7 @@ const seed = internalMutation({
       head: "",
       length: 0,
       generations: 0,
-      key: "older",
-      successor: root,
+      status: { kind: "succeeded", key: "older", successor: root },
     });
     let generations = 0;
     let key: string | undefined;
@@ -97,6 +98,7 @@ const seed = internalMutation({
       generations: 0,
       succeeds: Hex.encode(OLDER),
       members: members ?? 2,
+      status: { kind: "staged" },
     });
     for (const [at, entry] of entries.entries()) {
       if (entry.key !== undefined) generations += 1;
@@ -108,7 +110,7 @@ const seed = internalMutation({
       head: last === undefined ? "" : Successors.digest(last.bytes),
       length: entries.length,
       generations,
-      ...(key === undefined ? {} : { key }),
+      ...(key === undefined ? {} : { status: { kind: "keyed", key } }),
     });
     return null;
   },

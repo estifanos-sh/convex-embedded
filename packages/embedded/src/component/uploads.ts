@@ -57,15 +57,15 @@ export class Uploads {
           `Upload ${request.localStorageId} was reserved with another sha256 or size.`,
         );
       }
-      return held.storageId ?? null;
+      return held.status.kind === "bound" ? held.status.storageId : null;
     }
     const open = await this.ctx.db
       .query("uploads")
-      .withIndex("by_identity_and_replicaid_and_storageid", (q) =>
+      .withIndex("by_identity_and_replicaid_and_status", (q) =>
         q
           .eq("identity", request.identity)
           .eq("replicaId", request.replicaId)
-          .eq("storageId", undefined),
+          .eq("status.kind", "reserved"),
       )
       .first();
     if (open !== null) await this.ctx.db.delete("uploads", open._id);
@@ -73,6 +73,7 @@ export class Uploads {
     await this.ctx.db.insert("uploads", {
       ...(identity === undefined ? {} : { identity }),
       ...upload,
+      status: { kind: "reserved" },
     });
     return null;
   }
@@ -91,7 +92,7 @@ export class Uploads {
         `Upload ${request.localStorageId} holds no reservation.`,
       );
     }
-    if (held.storageId !== undefined) return held.storageId;
+    if (held.status.kind === "bound") return held.status.storageId;
     if (held.sha256 !== request.sha256 || held.size !== request.size) {
       throw hostedError(
         "EMBEDDED_REJECTED",
@@ -109,7 +110,7 @@ export class Uploads {
     }
     const bound = await this.ctx.db
       .query("uploads")
-      .withIndex("by_storageid", (q) => q.eq("storageId", request.storageId))
+      .withIndex("by_storageid", (q) => q.eq("status.storageId", request.storageId))
       .first();
     if (bound !== null) {
       throw hostedError(
@@ -117,7 +118,9 @@ export class Uploads {
         `File ${request.storageId} is bound to another upload.`,
       );
     }
-    await this.ctx.db.patch("uploads", held._id, { storageId: request.storageId });
+    await this.ctx.db.patch("uploads", held._id, {
+      status: { kind: "bound", storageId: request.storageId },
+    });
     return request.storageId;
   }
 
@@ -135,7 +138,7 @@ export class Uploads {
     for (const storageId of storageIds) {
       const bound = await db
         .query("uploads")
-        .withIndex("by_storageid", (q) => q.eq("storageId", storageId))
+        .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
         .first();
       out.push(
         bound !== null && bound.identity === owner.identity && bound.replicaId === owner.replicaId
@@ -150,7 +153,7 @@ export class Uploads {
   async forget(storageId: string): Promise<void> {
     const bound = await this.ctx.db
       .query("uploads")
-      .withIndex("by_storageid", (q) => q.eq("storageId", storageId))
+      .withIndex("by_storageid", (q) => q.eq("status.storageId", storageId))
       .first();
     if (bound !== null) await this.ctx.db.delete("uploads", bound._id);
   }

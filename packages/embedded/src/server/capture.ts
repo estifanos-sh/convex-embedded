@@ -164,14 +164,18 @@ export class Capture implements HostedWriter {
    * (`PAGE_LIMITS`), as on the device (`Meter::paged`).
    */
   paged = { documentsRead: 0, bytesRead: 0, databaseQueries: 0 };
-  /** The boundary the run's first paginated read without a cursor starts past, until it does. */
-  seek: Boundary | undefined;
-  /** The hosted cursor that boundary resolved to. */
-  start: Start | undefined;
-  /** The boundary a page's end is pinned past, whose rows the run's paginated read counts. */
-  measure: Boundary | undefined;
-  /** What the paginated read counted up to that boundary. */
-  measured: Measured | undefined;
+  /** The boundary the run's first paginated read without a cursor starts past, until it does,
+   * then the hosted cursor it resolved to. */
+  #seek:
+    | { kind: "idle" }
+    | { kind: "asked"; boundary: Boundary }
+    | { kind: "started"; start: Start } = { kind: "idle" };
+  /** The boundary a page's end is pinned past, whose rows the run's paginated read counts, until
+   * it does, then what it counted up to that boundary. */
+  #measure:
+    | { kind: "idle" }
+    | { kind: "asked"; boundary: Boundary }
+    | { kind: "measured"; measured: Measured } = { kind: "idle" };
   /** {@link Grown} */
   room: number | undefined;
   tails = false;
@@ -182,6 +186,38 @@ export class Capture implements HostedWriter {
    * the call runs no other page after it.
    */
   journaled = false;
+  get seek(): Boundary | undefined {
+    return this.#seek.kind === "asked" ? this.#seek.boundary : undefined;
+  }
+
+  set seek(boundary: Boundary | undefined) {
+    this.#seek = boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary };
+  }
+
+  get start(): Start | undefined {
+    return this.#seek.kind === "started" ? this.#seek.start : undefined;
+  }
+
+  set start(start: Start) {
+    this.#seek = { kind: "started", start };
+  }
+
+  get measure(): Boundary | undefined {
+    return this.#measure.kind === "asked" ? this.#measure.boundary : undefined;
+  }
+
+  set measure(boundary: Boundary | undefined) {
+    this.#measure = boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary };
+  }
+
+  get measured(): Measured | undefined {
+    return this.#measure.kind === "measured" ? this.#measure.measured : undefined;
+  }
+
+  set measured(measured: Measured) {
+    this.#measure = { kind: "measured", measured };
+  }
+
   /** Whether the run read a page, itself or through a query it called. */
   #paged = false;
   /** What the run's transaction has spent and may still spend. */

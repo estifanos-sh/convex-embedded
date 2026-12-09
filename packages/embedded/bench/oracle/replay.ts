@@ -1825,8 +1825,8 @@ export class Replay {
           const control = this.#store
             .docs("rowControls")
             .find((each) => each.table === App.TABLE && each.rowId === id);
-          const failure: unknown = control?.failure;
-          const code: unknown = Reflect.get(Object(failure), "code");
+          const link: unknown = control?.link;
+          const code: unknown = Reflect.get(Object(link), "code");
           wedged = typeof code === "string" ? code : undefined;
           if (flipped() > 0)
             this.#fail("refused", `the ${fault} under ${key}'s render flipped a record`);
@@ -2276,7 +2276,10 @@ export class Replay {
             if (next?.slice === slice.slice) break;
             slice = next;
           }
-          const waits = this.#store.docs("slices")[0]?.waits;
+          const waits =
+            this.#statusOf("slices") === "parked"
+              ? Values.get(Registry.value(this.#store.docs("slices")[0]?.status ?? null), "field")
+              : undefined;
           this.#say(
             `reset ran before the settle the push scheduled: ${typeof waits === "string" ? `its slice waits on ${waits}` : "no slice waits"}, ${this.#store.count("chunkAdoptions")} adoption(s) left`,
           );
@@ -2287,9 +2290,8 @@ export class Replay {
             `the settles ran ${ran("steps:reset") - slices} more slice(s) and ${ran("steps:pass") - passes} pass step(s)`,
           );
           await this.#restored();
-          const stamp = this.#store.docs("contracts")[0];
-          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
-          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          if (this.#statusOf("contracts") === "reset") this.#fail("lost", "the reset never ended");
+          this.#epoch = this.#epochBegun();
           counters.clear();
           for (const [table, definition] of Object.entries(schema.tables))
             if ("field" in definition.validator.fields && this.#store.count(table) > 0)
@@ -2418,12 +2420,7 @@ export class Replay {
           // Unreached), and nothing but its own jobs ends it (Minted).
           await this.#registry.mutation("notes:type", { key, pos: 0, text: "x" });
           this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: "x" });
-          for (
-            let jobs = 0;
-            Values.get(Registry.value(this.#store.docs("slices")[0]?.resume ?? null), "remint") !==
-            true;
-            jobs += 1
-          ) {
+          for (let jobs = 0; this.#statusOf("slices") !== "remint"; jobs += 1) {
             if (jobs >= JOBS || !this.#registry.pending)
               this.#fail("lost", "the reset never reached minting the rows again");
             const failed = await this.#registry.step();
@@ -2453,9 +2450,8 @@ export class Replay {
           this.#say(`the rows minted again in ${steps()} step(s)`);
           if (steps() !== 1)
             this.#fail("lost", `the rows were minted again in ${steps()} steps, not 1`);
-          const stamp = this.#store.docs("contracts")[0];
-          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
-          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          if (this.#statusOf("contracts") === "reset") this.#fail("lost", "the reset never ended");
+          this.#epoch = this.#epochBegun();
           counters.clear();
           const restored = items();
           this.#say(`after the reset the row holds ${JSON.stringify(restored)}`);
@@ -2677,8 +2673,7 @@ export class Replay {
           await this.#registry.mutation("notes:type", { key, pos: 0, text: "x" });
           this.#model.set(key, { ...EMPTY, ...this.#model.get(key), key, body: "x" });
           await this.#settle();
-          const stamp = this.#store.docs("contracts")[0];
-          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
+          if (this.#statusOf("contracts") === "reset") this.#fail("lost", "the reset never ended");
           const restored = blocks();
           this.#say(`after the reset the row holds ${JSON.stringify(restored)}`);
           const stood = old[0];
@@ -2742,13 +2737,24 @@ export class Replay {
 
   /** The reset's end, or a failure naming what it waits on. */
   #ended(): void {
-    const stamp = this.#store.docs("contracts")[0];
-    if (stamp?.resetting === true)
+    if (this.#statusOf("contracts") === "reset")
       this.#fail(
         "lost",
         `the reset never ended: its slice ${JSON.stringify(this.#store.docs("slices")[0] ?? null)}`,
       );
-    this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+    this.#epoch = this.#epochBegun();
+  }
+
+  /** The `status` kind of the component's one `contracts` or `slices` row. */
+  #statusOf(table: "contracts" | "slices"): unknown {
+    return Values.get(Registry.value(this.#store.docs(table)[0]?.status ?? null), "kind");
+  }
+
+  /** The epoch the `contracts` row began, none while a reset runs or before the first. */
+  #epochBegun(): string | undefined {
+    const status = Registry.value(this.#store.docs("contracts")[0]?.status ?? null);
+    const epoch = Values.get(status, "epoch");
+    return Values.get(status, "kind") === "begun" && typeof epoch === "string" ? epoch : undefined;
   }
 
   /**
@@ -2982,12 +2988,7 @@ export class Replay {
           await this.#settle();
           await this.#rotate();
           await this.#typed(key, "xx");
-          for (
-            let jobs = 0;
-            Values.get(Registry.value(this.#store.docs("slices")[0]?.resume ?? null), "remint") !==
-            true;
-            jobs += 1
-          ) {
+          for (let jobs = 0; this.#statusOf("slices") !== "remint"; jobs += 1) {
             if (jobs >= JOBS || !this.#registry.pending)
               this.#fail("lost", "the reset never reached minting the rows again");
             const ran = await this.#registry.step();
@@ -3060,7 +3061,10 @@ export class Replay {
           const row = await ctx.db.query("contracts").first();
           if (row === null) this.#fail("threw", "no call stamped the state");
           await ctx.db.delete("contracts", row._id);
-          await ctx.db.insert("contracts", { wire: CURRENT_WIRE_CONTRACT_ID, resetting });
+          await ctx.db.insert("contracts", {
+            wire: CURRENT_WIRE_CONTRACT_ID,
+            status: resetting ? { kind: "reset" } : { kind: "unbegun" },
+          });
         });
       };
       const said = (): string =>
@@ -3159,7 +3163,7 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const said = (): string =>
-        `the reset is ${JSON.stringify(this.#store.docs("contracts")[0]?.resetting ?? null)} resetting, its slice ${JSON.stringify(this.#store.docs("slices")[0]?.resume ?? null)}`;
+        `the reset is ${JSON.stringify(this.#store.docs("contracts")[0]?.status ?? null)} resetting, its slice ${JSON.stringify(this.#store.docs("slices")[0]?.status ?? null)}`;
       try {
         await this.#guard(async () => {
           this.#registry.add("sequencer:reset", sequencer.reset);
@@ -3342,7 +3346,7 @@ export class Replay {
   /** docs/spec/sync/reset.md, Begin: the reset's end, as a device's `reset` sends it on each
    * `stalled` answer, every job it schedules run. */
   async #restored(): Promise<void> {
-    for (let calls = 0; this.#store.docs("contracts")[0]?.resetting === true; calls += 1) {
+    for (let calls = 0; this.#statusOf("contracts") === "reset"; calls += 1) {
       if (calls >= 8) this.#fail("lost", "the device's resets never ended the reset");
       await this.#registry.mutation(App.PUSH, {
         request: { kind: "reset", contract: CURRENT_WIRE_CONTRACT_ID },
@@ -3422,15 +3426,16 @@ export class Replay {
           const control = this.#store
             .docs("rowControls")
             .find((each) => each.table === App.TABLE && each.rowId === rowId);
-          const failure = {
+          const link = {
+            kind: "wedged" as const,
             code: "EMBEDDED_INVARIANT",
             message: "fold",
             digest: CURRENT_WIRE_CONTRACT_ID,
           };
           await this.#store.write(async (ctx) => {
             if (control === undefined)
-              await ctx.db.insert("rowControls", { table: App.TABLE, rowId, term: 0, failure });
-            else await ctx.db.patch("rowControls", control._id, { failure });
+              await ctx.db.insert("rowControls", { table: App.TABLE, rowId, term: 0, link });
+            else await ctx.db.patch("rowControls", control._id, { link });
             const stamp = await ctx.db.query("contracts").first();
             if (stamp === null) this.#fail("threw", "no call stamped the state");
             await ctx.db.patch("contracts", stamp._id, { wire: "rotated" });
@@ -3449,9 +3454,8 @@ export class Replay {
           this.#say(`the reset and the settles ran ${runs} job(s)`);
           if (failed.length > 0) this.#fail("lost", `a scheduled job failed: ${failed.join("; ")}`);
           await this.#restored();
-          const stamp = this.#store.docs("contracts")[0];
-          if (stamp?.resetting === true) this.#fail("lost", "the reset never ended");
-          this.#epoch = typeof stamp?.epoch === "string" ? stamp.epoch : undefined;
+          if (this.#statusOf("contracts") === "reset") this.#fail("lost", "the reset never ended");
+          this.#epoch = this.#epochBegun();
           const writer = Writer.replica(REPLICA);
           const answer = await this.#registry.query("embedded:pull", {
             request: {
@@ -5514,7 +5518,7 @@ export class Replay {
     const fold = new Fold(kind, Fold.TOP);
     const rows = this.#store
       .docs("fieldLog")
-      .filter((doc) => doc.field === ref && doc.refused !== true);
+      .filter((doc) => doc.field === ref && doc.verdict !== "refused");
     const at = (doc: Doc): number => Number(doc.ts);
     rows.sort((a, b) => at(a) - at(b) || Number(a.seq) - Number(b.seq));
     for (const doc of rows) {

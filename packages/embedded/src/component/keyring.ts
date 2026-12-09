@@ -220,14 +220,15 @@ export class Keyrings {
       throw refused(`keyring ${head.root} takes only sender records from its sealer`);
     if (rooting && head.root !== first.digest)
       return { root: head.root, head: head.head, length: head.length };
-    if (head.reaped === true)
+    if (head.status.kind === "reaped")
       throw refused(`keyring ${head.root} was outrun by another root of its row`);
-    if (!rooting && head.successor !== undefined && entries.length > 0)
-      throw refused(`keyring ${head.root} is succeeded by ${head.successor}`);
+    if (!rooting && head.status.kind === "succeeded" && entries.length > 0)
+      throw refused(`keyring ${head.root} is succeeded by ${head.status.successor}`);
     const audience = head.user === undefined;
     const named = new Named(ctx, head._id, rooting);
     const staged = new Staged(ctx, head, named);
-    let { length, key, generations } = head;
+    let { length, generations } = head;
+    let key = Keyrings.key(head);
     let reappended = head.reappended ?? 0;
     let members = head.members ?? 0;
     let tip = head.head;
@@ -452,7 +453,14 @@ export class Keyrings {
         head: tip,
         length,
         generations,
-        ...(key === undefined ? {} : { key }),
+        ...(key === undefined
+          ? {}
+          : {
+              status:
+                head.status.kind === "succeeded"
+                  ? { ...head.status, key }
+                  : { kind: "keyed" as const, key },
+            }),
         ...(audience ? { members } : {}),
         ...(reappended > (head.reappended ?? 0) ? { reappended } : {}),
       });
@@ -808,24 +816,25 @@ export class Keyrings {
     } else {
       const succeeded = await this.#head(head.succeeds);
       if (succeeded === null) throw refused(`no keyring ${head.succeeds} to succeed`);
-      if (succeeded.successor !== undefined)
-        throw refused(`keyring ${succeeded.root} is succeeded by ${succeeded.successor}`);
-      await ctx.db.patch("keyrings", succeeded._id, { successor: head.root });
+      if (succeeded.status.kind === "succeeded")
+        throw refused(`keyring ${succeeded.root} is succeeded by ${succeeded.status.successor}`);
+      if (succeeded.status.kind !== "keyed")
+        throw refused(`a successor of no keyed root of row ${row}`);
+      await ctx.db.patch("keyrings", succeeded._id, {
+        status: { kind: "succeeded", key: succeeded.status.key, successor: head.root },
+      });
     }
     const others = await ctx.db
       .query("keyrings")
-      .withIndex("by_table_and_row_and_successor", (q) =>
-        q.eq("table", table).eq("row", row).eq("successor", undefined),
+      .withIndex("by_table_and_row_and_status", (q) =>
+        q.eq("table", table).eq("row", row).eq("status.kind", "staged"),
       )
       .collect();
     const outrun = others.filter(
-      (other) =>
-        other._id !== head._id &&
-        other.key === undefined &&
-        other.reaped !== true &&
-        other.succeeds === head.succeeds,
+      (other) => other._id !== head._id && other.succeeds === head.succeeds,
     );
-    for (const other of outrun) await ctx.db.patch("keyrings", other._id, { reaped: true });
+    for (const other of outrun)
+      await ctx.db.patch("keyrings", other._id, { status: { kind: "reaped" } });
     return outrun.map((other) => other._id);
   }
 
@@ -879,7 +888,7 @@ export class Keyrings {
     }
     return {
       length: head.length,
-      ...(head.successor === undefined ? {} : { successor: head.successor }),
+      ...(head.status.kind === "succeeded" ? { successor: head.status.successor } : {}),
       entries: rows,
     };
   }
@@ -925,7 +934,7 @@ export class Keyrings {
     const head = await this.#member(principal, root);
     if (head.user === undefined && !(await this.#owns(principal, member)))
       throw refused(`a wrap of keyring ${root} to a member not the caller's`);
-    const key = head.key;
+    const key = Keyrings.key(head);
     if (key === undefined) return null;
     const wrap = await this.ctx.db
       .query("wraps")
@@ -1024,13 +1033,12 @@ export class Keyrings {
    * still being staged.
    */
   async #newest(ctx: QueryCtx, table: string, row: string): Promise<Head | null> {
-    for await (const head of ctx.db
+    return await ctx.db
       .query("keyrings")
-      .withIndex("by_table_and_row_and_successor", (q) =>
-        q.eq("table", table).eq("row", row).eq("successor", undefined),
-      ))
-      if (head.key !== undefined && head.reaped !== true) return head;
-    return null;
+      .withIndex("by_table_and_row_and_status", (q) =>
+        q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
+      )
+      .first();
   }
 
   /**
@@ -1087,6 +1095,7 @@ export class Keyrings {
       head: ZERO,
       length: 0,
       generations: 0,
+      status: { kind: "staged" },
     });
     const head = await ctx.db.get("keyrings", id);
     if (head === null) throw refused(`keyring ${root} was not written`);
@@ -1548,6 +1557,13 @@ export class Keyrings {
   }
 
   /** The seat an `Add` of `member` gives it in an audience ({@link Sealer}). */
+  /** {@link Retained} */
+  static key(this: void, head: Head): string | undefined {
+    return head.status.kind === "keyed" || head.status.kind === "succeeded"
+      ? head.status.key
+      : undefined;
+  }
+
   static #seated(this: void, member: Member): Seat {
     return member.kind === "sealer" ? "sealer" : "member";
   }

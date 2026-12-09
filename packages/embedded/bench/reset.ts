@@ -1030,12 +1030,18 @@ export class ResetCheck {
   }
 
   /** Replaces the component's stamp, as an operator's `convex import` of its table does. */
-  static async stamp(this: void, stamp: { wire: string; resetting: boolean }): Promise<void> {
+  static async stamp(
+    this: void,
+    { wire, resetting }: { wire: string; resetting: boolean },
+  ): Promise<void> {
     const { EMBEDDED_BENCH_PROJECT: project, EMBEDDED_BENCH_CONVEX: convex } = process.env;
     if (project === undefined || convex === undefined)
       throw new Error("the reset check needs EMBEDDED_BENCH_PROJECT and EMBEDDED_BENCH_CONVEX");
     const file = join(project, "contracts.jsonl");
-    writeFileSync(file, `${JSON.stringify(stamp)}\n`);
+    writeFileSync(
+      file,
+      `${JSON.stringify({ wire, status: { kind: resetting ? "reset" : "unbegun" } })}\n`,
+    );
     const args = ["import", "--component", "embedded", "--table", "contracts", "--replace", "-y"];
     await promisify(execFile)(convex, [...args, file], { cwd: project, env: process.env });
   }

@@ -172,7 +172,8 @@ export interface Roomed {
 
 export class Folder {
   #flips = 0;
-  #control: Stored | undefined;
+  /** {@link Holding} */
+  #wrote: { readonly control: Stored; readonly handed: string } | undefined;
   /** The field started in this fold: its dictionary holds no writer it did not give an index. */
   #born = false;
   /** The push's own rows folded ({@link Holding}). */
@@ -180,8 +181,6 @@ export class Folder {
   /** Each record this fold took in, applied or refused, in its order
    * (docs/spec/sync/peers.yaml, Ranked). */
   readonly #taken: { writer: string; counter: number }[] = [];
-  /** The digest of the value the last fold was handed, as its row holds it. */
-  #handed: string | undefined;
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
@@ -204,9 +203,11 @@ export class Folder {
     return this.#held;
   }
 
-  /** The field's control as this fold last wrote it, none before it wrote one. */
-  get control(): Stored | undefined {
-    return this.#control;
+  /** {@link Holding} */
+  unmoved(seated?: string): boolean {
+    return (
+      this.#wrote !== undefined && this.#wrote.control.digest === (seated ?? this.#wrote.handed)
+    );
   }
 
   /** `folded` without its value, for a row that holds it already ({@link Holding}). */
@@ -215,11 +216,6 @@ export class Folder {
     { value: _, ...folded }: Extract<Answer, { kind: "folded" }>,
   ): Omit<Extract<Answer, { kind: "folded" }>, "value"> {
     return folded;
-  }
-
-  /** The digest of the value the last fold that wrote a control was handed. */
-  get handed(): string | undefined {
-    return this.#handed;
   }
 
   /** The dictionary entries of the writers not read yet, read together. */
@@ -491,7 +487,6 @@ export class Folder {
     );
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
-    this.#handed = handed;
     const digested = field.digest(value);
     const shown = outside || digested !== handed;
     const placed = field.state;
@@ -517,7 +512,7 @@ export class Folder {
     if (stored !== null) await this.store.patch("chunkHeads", id, patch);
     await bodies.flush();
     for (const doc of field.logs) await this.store.delete("chunkAdoptions", doc._id);
-    this.#control = { ...control, ...patch, _id: id };
+    this.#wrote = { control: { ...control, ...patch, _id: id }, handed };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
 

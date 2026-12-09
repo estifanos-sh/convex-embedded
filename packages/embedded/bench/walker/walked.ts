@@ -132,9 +132,7 @@ export class Walked {
     await walked.store.run(async ({ db }) => {
       await db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "0".repeat(32),
-        first: true,
+        status: { kind: "begun", epoch: "0".repeat(32), first: true },
       });
     });
     const ops = walked.device.write(undefined, [HOST, 1], [HOST, 1], shape.seed);

@@ -129,6 +129,7 @@ const act = internalMutation({
           head: "",
           length: 0,
           generations: 0,
+          status: { kind: "keyed", key: "k0" },
         });
         const current = await ctx.db.insert("keyrings", {
           root: ROOT,
@@ -137,6 +138,7 @@ const act = internalMutation({
           head: "",
           length: 0,
           generations: 0,
+          status: { kind: "keyed", key: "k1" },
         });
         const bytes = new ArrayBuffer(0);
         await ctx.db.insert("senders", { keyring: left, key: "k0", sender: LEFT, bytes });
@@ -151,6 +153,7 @@ const act = internalMutation({
           head: "",
           length: 0,
           generations: 0,
+          status: { kind: "staged" },
         });
         let at = 0;
         for (const { user, root, key, member } of args.seats ?? []) {
@@ -160,6 +163,7 @@ const act = internalMutation({
             head: "",
             length: 0,
             generations: 0,
+            status: { kind: "staged" },
           });
           await ctx.db.insert("seats", { keyring: account, member: key, joined: true });
           if (!member) continue;
@@ -185,6 +189,7 @@ const act = internalMutation({
                 : Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(new Uint8Array(last)).finish()),
             length: entries.length,
             generations: 0,
+            status: { kind: "staged" },
           });
           for (const [at, bytes] of entries.entries())
             await ctx.db.insert("entries", { keyring, at, bytes, generations: 0 });

@@ -613,11 +613,12 @@ class Socket {
 
   /** The component's `contracts` table replaced by `row` alone, as `convex import --replace` of
    * it does: the core's session handed the transition to that commit. */
-  async stamp(row: { wire: string; resetting: boolean }): Promise<string[]> {
+  async stamp({ wire, resetting }: { wire: string; resetting: boolean }): Promise<string[]> {
+    const status = resetting ? { kind: "reset" as const } : { kind: "unbegun" as const };
     await this.#store.write(async (ctx) => {
       for (const held of await ctx.db.query("contracts").collect())
         await ctx.db.delete("contracts", held._id);
-      await ctx.db.insert("contracts", row);
+      await ctx.db.insert("contracts", { wire, status });
     });
     return [await this.#transition()];
   }
@@ -660,15 +661,16 @@ class Socket {
     const control = this.#store
       .docs("rowControls")
       .find((doc) => doc.table === table && doc.rowId === id);
-    const failure = {
+    const link = {
+      kind: "wedged" as const,
       code: "EMBEDDED_INVARIANT",
       message: "fold",
       digest: CURRENT_WIRE_CONTRACT_ID,
     };
     await this.#store.write(async (ctx) => {
       if (control === undefined)
-        await ctx.db.insert("rowControls", { table, rowId: id, term: 0, failure });
-      else await ctx.db.patch("rowControls", control._id, { failure });
+        await ctx.db.insert("rowControls", { table, rowId: id, term: 0, link });
+      else await ctx.db.patch("rowControls", control._id, { link });
     });
     return [];
   }

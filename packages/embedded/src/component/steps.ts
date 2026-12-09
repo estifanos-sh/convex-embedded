@@ -30,7 +30,7 @@ export const pass = internalMutation({
     if (!reset.folds) return null;
     await new Pass(ctx).run(marker, async (work) => {
       const left = await new Collect(ctx).step(work);
-      const field = reset.waits?.waits;
+      const field = reset.waits?.field;
       if (
         work.pass === "collect" &&
         work.rows.some(({ fields }) => field !== undefined && fields.includes(field))

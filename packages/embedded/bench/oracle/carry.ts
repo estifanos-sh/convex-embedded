@@ -763,9 +763,7 @@ export class Carry {
     await store.write(async (ctx) => {
       await ctx.db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "carry",
-        first: true,
+        status: { kind: "begun", epoch: "carry", first: true },
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
@@ -870,9 +868,7 @@ export class Carry {
     await store.write(async (ctx) => {
       await ctx.db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "carry",
-        first: true,
+        status: { kind: "begun", epoch: "carry", first: true },
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });
@@ -1103,9 +1099,7 @@ export class Carry {
     await store.write(async (ctx) => {
       await ctx.db.insert("contracts", {
         wire: CURRENT_WIRE_CONTRACT_ID,
-        resetting: false,
-        epoch: "carry",
-        first: true,
+        status: { kind: "begun", epoch: "carry", first: true },
       });
       await ctx.db.insert("keys", { secret: new Uint8Array(32).fill(7).buffer });
     });

@@ -198,8 +198,22 @@ final class Body {
   private(set) var loaded = false
   /// Whether every page of the blocks answered, so the lines are the whole body, not a prefix of it.
   private(set) var whole = false
-  private(set) var saving = false
-  private(set) var failure: String?
+  /// Where the writes stand: none to resolve, keystrokes handed to the client (the task ending
+  /// once every one handed so far resolved), or intents draining in order behind them.
+  private enum Pipeline {
+    case idle
+    case keys(Task<Void, Never>)
+    case drain(Task<Void, Never>)
+  }
+
+  private var pipeline: Pipeline = .idle
+  /// The failure of each block's last write that failed, kept until that block writes again; `""`
+  /// an intent of no one block.
+  private var failures: [String: String] = [:]
+  var saving: Bool {
+    if case .idle = pipeline { false } else { true }
+  }
+  var failure: String? { failures.min { $0.key < $1.key }?.value }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   @ObservationIgnored var changed: (() -> Void)?
   /// Told each time the reads answer, with the blocks whose rows changed.
@@ -234,12 +248,9 @@ final class Body {
   @ObservationIgnored private(set) var collapsed: Set<String> = []
   @ObservationIgnored private var queue: [Intent] = []
   @ObservationIgnored private var running: Intent?
-  @ObservationIgnored private var drain: Task<Void, Never>?
   /// The block of each keystroke handed to the client and still to resolve, by the order it was typed.
   @ObservationIgnored private var keyed: [Int: String] = [:]
   @ObservationIgnored private var strokes = 0
-  /// Ends once every keystroke handed to the client so far has resolved.
-  @ObservationIgnored private var keys: Task<Void, Never>?
   @ObservationIgnored let space: String
   @ObservationIgnored let page: String
   /// Whether the page is in a private space, its blocks' text sealed.
@@ -323,9 +334,11 @@ final class Body {
   func type(_ id: String, base: String, text: String) {
     let args: [String: JSON] = ["id": .string(id), "text": .string(text), "base": .string(base)]
     guard let call = routed("blocks:type", args) else { return }
-    if drain == nil {
+    guard case .drain = pipeline else {
       key(id, call.0, call.1)
-    } else if let last = queue.indices.last, queue[last].typed == id {
+      return
+    }
+    if let last = queue.indices.last, queue[last].typed == id {
       if sealed {
         replace(id)
         queue[last].args = call.1
@@ -387,8 +400,10 @@ final class Body {
 
   /// Returns once every intent sent so far has landed or failed.
   func settle() async {
-    await keys?.value
-    await drain?.value
+    switch pipeline {
+    case .idle: return
+    case .keys(let task), .drain(let task): await task.value
+    }
   }
 
   /// Hands the keystroke `name` of `id` to the client now: its write's result is awaited after the
@@ -398,11 +413,10 @@ final class Body {
     strokes += 1
     let order = strokes
     keyed[order] = id
-    saving = true
     let since = ContinuousClock.now
     let call = Task { [client] in try await client.mutation(name, with: args) }
-    let before = keys
-    keys = Task { [weak self] in
+    let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
+    pipeline = .keys(Task { [weak self] in
       let outcome = await call.result
       await before?.value
       guard let self else { return }
@@ -410,40 +424,41 @@ final class Body {
       switch outcome {
       case .success:
         release(name, args, applied: true)
-        if failure != nil { failure = nil }
+        if failures[id] != nil { failures[id] = nil }
         committed?(since)
       case .failure(let error):
         release(name, args, applied: false)
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed.message }
       }
-      guard keyed.isEmpty, drain == nil else { return }
-      keys = nil
-      saving = false
+      guard keyed.isEmpty, case .keys = pipeline else { return }
+      pipeline = .idle
       drained = true
       answer()
-    }
+    })
   }
 
   /// Shows a failure of an intent the editor could not send.
   func fail(_ message: String) {
-    failure = message
+    failures[""] = message
   }
 
   func retry() {
-    if failure != nil { failure = nil }
+    if !failures.isEmpty { failures = [:] }
     reopen()
   }
 
   private func enqueue(_ intent: Intent) {
     queue.append(intent)
-    guard drain == nil else { return }
-    saving = true
-    drain = Task { [weak self] in await self?.run() }
+    if case .drain = pipeline { return }
+    let before: Task<Void, Never>? = if case .keys(let task) = pipeline { task } else { nil }
+    pipeline = .drain(Task { [weak self] in
+      await before?.value
+      await self?.run()
+    })
   }
 
   private func run() async {
-    await keys?.value
     while !queue.isEmpty {
       let intent = queue.removeFirst()
       running = intent
@@ -464,11 +479,11 @@ final class Body {
           try await client.mutation(name, with: send)
         }
         applied = true
-        if failure != nil { failure = nil }
+        if failures[intent.typed ?? ""] != nil { failures[intent.typed ?? ""] = nil }
         if intent.typed != nil { committed?(intent.since) }
       } catch {
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failure = failed.message }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed ?? ""] = failed.message }
       }
       running = nil
       release(name, send, applied: applied)
@@ -478,9 +493,7 @@ final class Body {
       }
       intent.done?(made)
     }
-    drain = nil
-    guard keyed.isEmpty else { return }
-    saving = false
+    pipeline = .idle
     drained = true
     answer()
   }

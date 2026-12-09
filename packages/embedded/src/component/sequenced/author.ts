@@ -179,7 +179,7 @@ export class Author {
     if (live === null) return;
     const empty = new Row(row.writer, row.counter, row.stamp, row.frontier, []);
     await Log.append(this.db, named.field, named.owner, empty, seq, {
-      refused: true,
+      verdict: "refused",
       wake: named.wake,
     });
     tail.logged(empty, seq, true);
@@ -202,7 +202,7 @@ export class Author {
         .first();
     await tail.enter(async (missing) => await Log.dots(this.db, named.field, missing));
     const log = await Log.append(this.db, named.field, named.owner, row, seq, {
-      rendered: true,
+      verdict: "rendered",
       wake: named.wake,
     });
     tail.logged(row, seq, false, true);
@@ -247,7 +247,7 @@ export class Author {
     else {
       const seq = HOSTED_SEQ + counter;
       await Log.append(this.db, named.field, named.owner, row, seq, {
-        rendered: true,
+        verdict: "rendered",
         digest,
         wake: named.wake,
         ...(ts === undefined ? {} : { ts }),
@@ -324,7 +324,7 @@ export class Author {
     after.raise(row.writer.hex, row.counter);
     const cuts = await field.view(after, row);
     const log = await Log.append(this.db, named.field, named.owner, row, seq, {
-      rendered: true,
+      verdict: "rendered",
       wake: named.wake,
     });
     tail.logged(row, seq, false, true);
@@ -444,7 +444,7 @@ export class Author {
       .withIndex("by_cursor", (q) => q.eq("field", ref).gt("ts", this.snapshot))
       .first();
     return await Log.append(this.db, ref, owner, row, HOSTED_SEQ + row.counter, {
-      rendered: true,
+      verdict: "rendered",
       digest,
     });
   }

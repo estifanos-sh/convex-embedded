@@ -83,8 +83,10 @@ export class Run {
   /** {@link Replay}: the record's held rows the hold reads again unless its run wrote them: those
    * it does not insert, which no record of its call before it wrote. */
   readonly #holds: readonly { table: string; rowId: string }[];
-  #settling = false;
-  #late: Error | undefined;
+  /** {@link Serial} */
+  #state: { kind: "open" } | { kind: "settled" } | { kind: "failed"; error: Error } = {
+    kind: "open",
+  };
   #joined = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
@@ -266,8 +268,8 @@ export class Run {
 
   /** {@link Serial}: a nested call the handler made once its run began to settle fails the run. */
   #refuse(): void {
-    const late = this.#late ?? this.opened.past;
-    if (late !== undefined) throw late;
+    if (this.#state.kind === "failed") throw this.#state.error;
+    if (this.opened.past !== undefined) throw this.opened.past;
   }
 
   /** {@link Deferred} */
@@ -459,13 +461,15 @@ export class Run {
   ): Promise<unknown> {
     const application = applicationName(reference);
     const key = application === undefined ? undefined : this.#count(Frames.function(application));
-    if (this.#settling)
-      return Promise.reject(
-        (this.#late ??= hostedError(
+    if (this.#state.kind === "settled")
+      this.#state = {
+        kind: "failed",
+        error: hostedError(
           "EMBEDDED_UNSUPPORTED",
           `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
-        )),
-      );
+        ),
+      };
+    if (this.#state.kind === "failed") return Promise.reject(this.#state.error);
     const entropy = application === undefined ? undefined : this.#stream?.word();
     try {
       assertReplicated(this.installation.manifest, reference, "mutation");
@@ -492,7 +496,7 @@ export class Run {
       await last;
       if (last === turn.last) break;
     }
-    this.#settling = true;
+    if (this.#state.kind === "open") this.#state = { kind: "settled" };
   }
 
   async #call(
@@ -524,8 +528,14 @@ export class Run {
       }),
     };
     const size = DocumentSize.value([carried]);
-    if (size > LIMITS.functionArgumentBytes)
-      throw (this.#late ??= inadmissible("limitExceeded", Limit.arguments(name, size)));
+    if (size > LIMITS.functionArgumentBytes) {
+      if (this.#state.kind !== "failed")
+        this.#state = {
+          kind: "failed",
+          error: inadmissible("limitExceeded", Limit.arguments(name, size)),
+        };
+      throw this.#state.error;
+    }
     let joined: Joined;
     try {
       joined = Crossed.decode(

@@ -67,10 +67,16 @@ class Body(
 
     var entries by mutableStateOf<List<Entry>>(emptyList())
         private set
-    var loaded by mutableStateOf(false)
-        private set
-    var whole by mutableStateOf(false)
-        private set
+    /** How much of the body the reads answered: nothing yet, a prefix of the blocks, or every page. */
+    private enum class Loaded { None, Prefix, Whole }
+
+    private var read by mutableStateOf(Loaded.None)
+    val loaded: Boolean
+        get() = read != Loaded.None
+
+    /** Whether every page of the blocks answered, so the entries are the whole body. */
+    val whole: Boolean
+        get() = read == Loaded.Whole
     private var running by mutableIntStateOf(0)
     private var refused by mutableStateOf<String?>(null)
 
@@ -143,12 +149,16 @@ class Body(
         }
     }
 
+    /** The read's failure, its message and code from the one read that failed. */
+    private val readFailed: Live.State.Failed?
+        get() = outline.state as? Live.State.Failed ?: pages.failed
+
     val readFailure: String?
-        get() = outline.failure ?: pages.failure
+        get() = readFailed?.message
 
     /** The typed code the read failed with: `EMBEDDED_UNHELD` while a sealed block's key is not here. */
     val readCode: dev.convex.android.EmbeddedErrorCode?
-        get() = outline.code ?: pages.code
+        get() = readFailed?.code
 
     fun block(id: String): Block? = blocks[id]
 
@@ -476,14 +486,15 @@ class Body(
             order = orders.firstOrNull { it.parent == null }?.blocks.orEmpty()
             kids = orders.mapNotNull { row -> row.parent?.let { it to row.blocks } }.toMap()
         }
+        val first = read == Loaded.None
         if (pages.status == Pages.Status.Exhausted && !whole) {
-            whole = true
+            read = Loaded.Whole
             grown = true
         }
-        if (reshaped || !loaded) frames = null
+        if (reshaped || first) frames = null
         if (frames == null || grown) lay()
         relead()
-        if (!loaded) loaded = true
+        if (read == Loaded.None) read = Loaded.Prefix
         changed?.invoke()
     }
 

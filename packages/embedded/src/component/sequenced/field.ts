@@ -90,9 +90,10 @@ export class Field {
   readonly #read = new Map<string, Logged[]>();
   /** {@link Shown}: the snapshot of a field a settle opened, until it reads the rendered rows past
    * its cursor, and the counter of each writer's last flagged row it asked for meanwhile. */
-  #unread: bigint | undefined;
+  #shown: { kind: "unread"; snapshot: bigint; flagged: Map<string, number> } | { kind: "read" } = {
+    kind: "read",
+  };
   #known: View | undefined;
-  readonly #flagged = new Map<string, number>();
   readonly lists: Read;
 
   private constructor(
@@ -161,7 +162,7 @@ export class Field {
       if (digest !== undefined) tail.rendered(digest);
     }
     const field = new Field(db, ref, kind, root, rendered, tail, true);
-    field.#unread = snapshot;
+    field.#shown = { kind: "unread", snapshot, flagged: new Map() };
     return field;
   }
 
@@ -228,9 +229,10 @@ export class Field {
     const writer = row.writer.hex;
     this.#known ??= this.shown;
     if (rendered === true || this.#known.knows(writer, row.counter)) return true;
-    if (this.#unread === undefined) return false;
-    const last = this.#flagged.get(writer) ?? (await Log.flagged(this.db, this.ref, writer));
-    this.#flagged.set(writer, last);
+    if (this.#shown.kind === "read") return false;
+    const { flagged } = this.#shown;
+    const last = flagged.get(writer) ?? (await Log.flagged(this.db, this.ref, writer));
+    flagged.set(writer, last);
     return last >= row.counter;
   }
 
@@ -258,7 +260,7 @@ export class Field {
     }
     await db.insert("fieldControl", { field: ref, table, rowId, name });
     if ((await new Controls(db).row(table, rowId)) === null)
-      await db.insert("rowControls", { table, rowId, term: 0 });
+      await db.insert("rowControls", { table, rowId, term: 0, link: { kind: "idle" } });
     await db.insert("fieldRoots", {
       field: ref,
       upTo: ORIGIN,
@@ -359,10 +361,10 @@ export class Field {
       0,
     );
     return (
-      root.purging !== undefined ||
+      root.reclaim?.kind === "paused" ||
       deleted >= 2 * (root.remainder ?? 0) + PAGE_SCALARS ||
-      (root.pinned !== undefined &&
-        root.pinners?.length === 0 &&
+      (root.reclaim?.kind === "pinned" &&
+        root.reclaim.pinners.length === 0 &&
         (root.remainder ?? 0) >= PAGE_SCALARS)
     );
   }
@@ -406,9 +408,10 @@ export class Field {
   async bury(db: MutationCtx["db"]): Promise<boolean> {
     const { root } = this;
     if (root === null) return false;
-    const met = root.purging === undefined ? await this.#meet() : undefined;
+    const paused = root.reclaim?.kind === "paused" ? root.reclaim : undefined;
+    const met = paused === undefined ? await this.#meet() : undefined;
     const floor = met === undefined ? this.floor : this.floor.union(met.floor);
-    const deleted = root.purging === undefined ? new View() : View.decode(root.purging.deleted);
+    const deleted = paused === undefined ? new View() : View.decode(paused.deleted);
     const { knows: keep } = this.state;
     const containers = new Map(root.containers.map((held) => [held.slot, held]));
     const order = [...containers.keys()].sort();
@@ -416,9 +419,9 @@ export class Field {
     let left = BURY_PAGES;
     let next: { slot: string; after: string; deleted: ArrayBuffer } | undefined;
     for (const slot of order) {
-      if (root.purging !== undefined && slot < root.purging.slot) continue;
+      if (paused !== undefined && slot < paused.slot) continue;
       const tree = this.#tree(slot);
-      const after = root.purging?.slot === slot ? root.purging.after : "";
+      const after = paused?.slot === slot ? paused.after : "";
       const hits = await tree.buried(after, left);
       await Placer.bury(db, this.ref, slot, tree, hits, keep, floor.knows, garbage, deleted);
       left -= hits.length;
@@ -431,8 +434,7 @@ export class Field {
     }
     await Promise.all(garbage.flatMap((id) => Field.#gone(db, id)));
     const held = [...containers.values()];
-    const { purging: _purging, ...rest } = root;
-    const { pinned: _pinned, pinners: _pinners, ...unpinned } = rest;
+    const { reclaim: _reclaim, ...rest } = root;
     const remainder =
       next === undefined
         ? held.reduce(
@@ -454,14 +456,14 @@ export class Field {
     const pins =
       pinners === undefined || (pinners.length === 0 && deleted.past(floor).length === 0)
         ? undefined
-        : { pinned: deleted.bytes, pinners };
+        : { kind: "pinned" as const, deleted: deleted.bytes, pinners };
+    const reclaim = next === undefined ? pins : { kind: "paused" as const, ...next };
     await db.replace("fieldRoots", root._id, {
-      ...(next === undefined ? unpinned : rest),
-      ...pins,
+      ...rest,
+      ...(reclaim === undefined ? {} : { reclaim }),
       containers: held,
       floor: floor.bytes,
       ...(floor.same(this.floor) ? {} : { floored: db.vars.commitTs }),
-      ...(next === undefined ? {} : { purging: next }),
       remainder,
     });
     return next !== undefined;
@@ -1117,18 +1119,19 @@ export class Field {
     await this.#reach(db, slice);
     const first = slice[0];
     const renders = first !== undefined && !(await this.knows(first));
-    if (renders && this.#unread !== undefined) {
-      await Field.#shows(this.db, this.ref, { root, rendered }, this.#unread, this.tail);
-      this.#unread = undefined;
+    if (renders && this.#shown.kind === "unread") {
+      await Field.#shows(this.db, this.ref, { root, rendered }, this.#shown.snapshot, this.tail);
+      this.#shown = { kind: "read" };
       this.#known = undefined;
     }
     const before = this.shown;
     if (!renders) for (const { row } of slice) before.raise(row.writer.hex, row.counter);
     const keep = this.state;
     const clocks = View.decode(root.clocks);
-    const pinned = root.pinned === undefined ? undefined : View.decode(root.pinned);
-    const pinners = new Set(root.pinners);
-    const deleted = root.purging === undefined ? undefined : View.decode(root.purging.deleted);
+    const { reclaim } = root;
+    const pinned = reclaim?.kind === "pinned" ? View.decode(reclaim.deleted) : undefined;
+    const pinners = new Set(reclaim?.kind === "pinned" ? reclaim.pinners : []);
+    const deleted = reclaim?.kind === "paused" ? View.decode(reclaim.deleted) : undefined;
     const deployment = Writer.deployment().hex;
     const folded = new Map(root.folded?.map(({ writer, counter }) => [writer, counter]));
     for (const { row, refused } of slice) {
@@ -1258,10 +1261,10 @@ export class Field {
       ...(writes.some(({ slot }) => slot === Routes.presence) ? { removed: true } : {}),
       ...(digest === undefined ? {} : { digest }),
       ...(ids.split.length === 0 ? {} : { moving: [...ids.split] }),
-      ...(pinned === undefined ? {} : { pinners: [...pinners] }),
-      ...(root.purging === undefined || deleted === undefined
-        ? {}
-        : { purging: { ...root.purging, deleted: deleted.bytes } }),
+      ...(reclaim?.kind === "pinned" ? { reclaim: { ...reclaim, pinners: [...pinners] } } : {}),
+      ...(reclaim?.kind === "paused" && deleted !== undefined
+        ? { reclaim: { ...reclaim, deleted: deleted.bytes } }
+        : {}),
     });
     const shows = !after.same(before);
     if (shows) await db.patch("fieldRendered", rendered._id, { shown: after.bytes });

@@ -7,6 +7,7 @@ import { View } from "./sequenced/view";
 import { Writer } from "../sequence/id";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import { CLEARED, Stamp, type Waited } from "./stamp";
+import type { Parked } from "./stamped";
 import type { Cost, Denied, Folded, Ids, Slices } from "../../../../docs/spec/sync/reset.md";
 
 /** The logs a reset reads before it clears, in order ({@link Folded}): the markers last, once
@@ -52,15 +53,15 @@ export class Reset {
   async step(stamp: Id<"contracts">, slice: number): Promise<void> {
     const { ctx } = this;
     const row = await ctx.db.query("contracts").first();
-    if (row?._id !== stamp || !row.resetting) return;
+    if (row?._id !== stamp || row.status.kind !== "reset") return;
     const progress = await Stamp.progress(ctx.db, stamp);
-    if (progress?.slice !== slice || progress.resume?.remint === true) return;
+    if (progress?.slice !== slice || progress.status.kind === "remint") return;
     const meter = new Meter(ctx);
-    const { resume } = progress;
+    const resume = Stamp.resume(progress.status);
     let index = resume?.index ?? 0;
     const kept = (): { index?: number } => (index === 0 ? {} : { index });
     const line = Meter.plus(Meter.STEP, Meter.LINE);
-    if (resume === undefined || resume.read === true) {
+    if (resume === undefined || resume.kind === "read") {
       const from = Math.max(
         0,
         LOGS.findIndex((log) => log === resume?.table),
@@ -74,7 +75,7 @@ export class Reset {
               ? this.#logged(after)
               : this.#marked(after);
         for await (const { field, created, unfolded } of rows) {
-          const at = { table: log, after: created, read: true, ...kept() } as const;
+          const at = { kind: "read", table: log, after: created, ...kept() } as const;
           if (unfolded !== undefined && "waits" in unfolded) {
             await Stamp.park(ctx, at, field, unfolded.waits);
             return;
@@ -87,7 +88,7 @@ export class Reset {
         }
       }
     }
-    const cleared = resume?.read === true ? undefined : resume;
+    const cleared = resume?.kind === "clear" ? resume : undefined;
     // A table no longer cleared (a deploy between two slices) resumes nowhere: the slice reads all.
     const from = Math.max(
       0,
@@ -102,7 +103,7 @@ export class Reset {
         if ("clocks" in doc) await Reset.#clock(ctx, doc.field, doc.clocks);
         await ctx.db.delete(doc._id);
         if ((await meter.shortfall(line)) !== undefined) {
-          await Stamp.start(ctx, { table, after: doc._creationTime, ...kept() });
+          await Stamp.start(ctx, { kind: "clear", table, after: doc._creationTime, ...kept() });
           return;
         }
       }
@@ -112,9 +113,9 @@ export class Reset {
     if (last === null) await ctx.db.insert("minted", { index: minted });
     else await ctx.db.patch("minted", last._id, { index: minted });
     await Stamp.start(ctx, {
+      kind: "remint",
       table: "",
       after: 0,
-      remint: true,
       ...(minted === 0 ? {} : { index: minted }),
     });
   }
@@ -164,7 +165,7 @@ export class Reset {
       if (!failures.has(row))
         failures.set(
           row,
-          (await new Controls(this.ctx.db).row(control.table, control.rowId))?.failure?.code,
+          Controls.failure(await new Controls(this.ctx.db).row(control.table, control.rowId))?.code,
         );
       const wedged = failures.get(row);
       if (!past) yield read;
@@ -213,7 +214,7 @@ export class Reset {
         unfolded: { row: doc._id, writer: doc.writer, records: [{ counter: doc.counter, code }] },
       });
       const at = Log.past(doc);
-      if (doc.refused === true) yield denied(FLIPPED);
+      if (doc.verdict === "refused") yield denied(FLIPPED);
       else if (
         cursor === null ||
         !(at.ts > cursor.ts || (at.ts === cursor.ts && at.seq > cursor.seq))
@@ -248,7 +249,7 @@ export class Reset {
     const controls = new Controls(db);
     const owner = await controls.field(field);
     if (owner === null) return null;
-    const failure = (await controls.row(owner.table, owner.rowId))?.failure;
+    const failure = Controls.failure(await controls.row(owner.table, owner.rowId));
     const root = await db
       .query("fieldRoots")
       .withIndex("by_field", (q) => q.eq("field", field))
@@ -309,9 +310,9 @@ export class Reset {
     this: void,
     db: QueryCtx["db"],
     field: string,
-  ): Promise<{ folds: boolean; waits?: Doc<"slices"> }> {
+  ): Promise<{ folds: boolean; waits?: Parked }> {
     const reset = await Reset.waiting(db);
-    return reset.waits?.waits === field ? reset : { folds: reset.folds };
+    return reset.waits?.field === field ? reset : { folds: reset.folds };
   }
 
   /** {@link Folded}: whether a settle or a collecting pass runs, and the slice waiting, on any
@@ -319,16 +320,17 @@ export class Reset {
   static async waiting(
     this: void,
     db: QueryCtx["db"],
-  ): Promise<{ folds: boolean; waits?: Doc<"slices"> }> {
+  ): Promise<{ folds: boolean; waits?: Parked }> {
     const row = await Stamp.row(db);
-    if (row?.resetting !== true) return { folds: true };
+    if (row?.status.kind !== "reset") return { folds: true };
     const progress = await Stamp.progress(db, row._id);
-    if (progress?.resume !== undefined && progress.resume.read !== true) return { folds: false };
-    return progress?.waits === undefined ? { folds: true } : { folds: true, waits: progress };
+    const status = progress?.status;
+    if (status?.kind === "clear" || status?.kind === "remint") return { folds: false };
+    return status?.kind === "parked" ? { folds: true, waits: status } : { folds: true };
   }
 
   /** {@link Folded}: the slice after `waits`, which reads again the row it stopped at. */
-  static async wake(this: void, ctx: MutationCtx, waits: Doc<"slices"> | undefined): Promise<void> {
-    if (waits !== undefined) await Stamp.start(ctx, waits.resume);
+  static async wake(this: void, ctx: MutationCtx, waits: Parked | undefined): Promise<void> {
+    if (waits !== undefined) await Stamp.start(ctx, Stamp.resume(waits));
   }
 }

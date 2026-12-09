@@ -191,21 +191,49 @@ class Pages<Item>(
 ) {
     enum class Status { LoadingFirstPage, CanLoadMore, LoadingMore, Exhausted }
 
+    /**
+     * `first`: the page not answered is the first. A failed page, its message and code together,
+     * or one held again after a failure until every page answered, stops [results] short of rows
+     * already taken (`docs/spec/principles.yaml, Deterministic`).
+     */
+    private sealed interface State {
+        data class Unanswered(val first: Boolean) : State
+
+        data class Failed(val failed: Live.State.Failed, val first: Boolean) : State
+
+        data class Reopened(val first: Boolean) : State
+
+        data object CanLoadMore : State
+
+        data object Exhausted : State
+    }
+
     var results: List<Item> by mutableStateOf(emptyList())
         private set
-    var status: Status by mutableStateOf(Status.LoadingFirstPage)
-        private set
-    var failure: String? by mutableStateOf(null)
-        private set
-    var code: EmbeddedErrorCode? by mutableStateOf(null)
-        private set
+    private var state: State by mutableStateOf(State.Unanswered(true))
+
+    val status: Status
+        get() = when (val now = state) {
+            is State.Unanswered -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
+            is State.Failed -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
+            is State.Reopened -> if (now.first) Status.LoadingFirstPage else Status.LoadingMore
+            State.CanLoadMore -> Status.CanLoadMore
+            State.Exhausted -> Status.Exhausted
+        }
+
+    /** The failure of the page the results stop at, its message and code together. */
+    val failed: Live.State.Failed?
+        get() = (state as? State.Failed)?.failed
+    val failure: String?
+        get() = failed?.message
+    val code: EmbeddedErrorCode?
+        get() = failed?.code
 
     /** A page that answered has failed or is being held again: [results] stop short of rows already taken. */
-    var broken: Boolean by mutableStateOf(false)
-        private set
+    val broken: Boolean
+        get() = state is State.Failed || state is State.Reopened
     var changed: (() -> Unit)? = null
     private val pages = mutableListOf<Live<PageResult<Item>>>()
-    private var healing = false
 
     /** Each page's answer as last taken, compared by identity: [Live] keeps the answer it holds when an equal one lands. */
     private val taken = ArrayList<PageResult<Item>>()
@@ -223,7 +251,7 @@ class Pages<Item>(
     }
 
     fun reopen() {
-        healing = healing || pages.any { it.failure != null }
+        (state as? State.Failed)?.let { state = State.Reopened(it.first) }
         pages.forEach { it.reopen() }
     }
 
@@ -264,28 +292,17 @@ class Pages<Item>(
             taken.add(result)
             given.add(tail.size - before)
         }
-        var failed: String? = null
-        var coded: EmbeddedErrorCode? = null
-        for (page in pages) {
-            if (failed == null) {
-                failed = page.failure
-                coded = page.code
-            }
-            if (page.value == null) break
-        }
-        if (healing && pages.all { it.value != null }) healing = false
-        val hurt = failed != null || healing
-        if (hurt != broken) broken = hurt
+        val failed = pages.firstOrNull { it.value == null }?.state as? Live.State.Failed
+        val atStart = pages.firstOrNull()?.value == null
         val next = when {
-            pages.firstOrNull()?.value == null -> Status.LoadingFirstPage
-            loading -> Status.LoadingMore
-            pages.lastOrNull()?.value?.isDone == true -> Status.Exhausted
-            else -> Status.CanLoadMore
+            failed != null -> State.Failed(failed, atStart)
+            loading && state is State.Reopened -> State.Reopened(atStart)
+            loading -> State.Unanswered(atStart)
+            pages.lastOrNull()?.value?.isDone == true -> State.Exhausted
+            else -> State.CanLoadMore
         }
         if (tail != results.subList(kept, results.size)) results = results.subList(0, kept) + tail
-        if (next != status) status = next
-        if (failed != failure) failure = failed
-        if (coded != code) code = coded
+        if (next != state) state = next
         changed?.invoke()
     }
 }
@@ -314,8 +331,8 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
         private set
 
     /** A write the deployment has not settled, sent or not. */
-    var pending: Boolean by mutableStateOf(false)
-        private set
+    val pending: Boolean
+        get() = unsent > 0
 
     /** How many writes the deployment has yet to settle. */
     var unsent: Int by mutableStateOf(0)
@@ -342,7 +359,6 @@ class Connection(scope: CoroutineScope, client: ConvexClient, deployed: Boolean)
                 }
                 val opening = next == Link.Online && link != Link.Online
                 link = next
-                pending = state.inflightMutations > 0
                 unsent = state.inflightMutations.toInt()
                 if (opening) opened?.invoke()
             }

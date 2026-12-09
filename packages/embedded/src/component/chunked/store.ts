@@ -9,6 +9,7 @@ import type { CommitTsPlaceholder } from "convex/values";
 
 import { internal } from "../_generated/api";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
+import { Controls } from "../sequenced/controls";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
 import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
@@ -158,8 +159,7 @@ export class ConvexStore extends ConvexReads implements Store {
       .query("rowControls")
       .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
       .first();
-    const narrowed =
-      control !== null && (control.narrowed !== undefined || control.failure !== undefined);
+    const narrowed = Controls.narrowed(control);
     this.#narrowed.set(key, narrowed);
     return narrowed;
   }

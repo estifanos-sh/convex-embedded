@@ -363,8 +363,8 @@ export class Room {
     for (const { table, row, handle } of sealed) {
       const current = await this.ctx.db
         .query("keyrings")
-        .withIndex("by_table_and_row_and_successor", (q) =>
-          q.eq("table", table).eq("row", row).eq("successor", undefined),
+        .withIndex("by_table_and_row_and_status", (q) =>
+          q.eq("table", table).eq("row", row).eq("status.kind", "keyed"),
         )
         .first();
       if (current === null) continue;

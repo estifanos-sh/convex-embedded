@@ -35,7 +35,7 @@ export class Reaper {
     const head = await this.ctx.db.get("keyrings", keyring);
     if (head === null) return;
     let left = STEP;
-    if (head.reaped === true) left = await this.#drop(head, left);
+    if (head.status.kind === "reaped") left = await this.#drop(head, left);
     for (const state of ["superseded", "reaped", "tainted"] as const) {
       if (left === 0) break;
       const stagings = await this.ctx.db

@@ -170,13 +170,12 @@ interface Held {
     readonly expected: Value;
     readonly unkeyed?: true;
   }[];
-  /** The last of `pending` that did not run: `S` holds their ops, and the call prepares each again
-   * from what it was prepared while the records before it are the call's records before it. */
-  ahead: number;
-  /** {@link Respelled}: `S` holds none of `pending`'s ops, a correction of the record before them
-   * having moved it: each is admitted again at its own judge, so a run of respelled records costs
-   * each what it touches. */
-  unapplied?: true;
+  /** `applied`: `S` holds every op of `pending`, `ahead` the last of them that did not run, which
+   * the call prepares again from what each was prepared while the records before it are the call's
+   * records before it; `unapplied` ({@link Respelled}): `S` holds none of `pending`'s ops, a
+   * correction of the record before them having moved it: each is admitted again at its own judge,
+   * so a run of respelled records costs each what it touches. */
+  stage: { kind: "applied"; ahead: number } | { kind: "unapplied" };
   pair?: Pair;
   /** `S` as it stood when the call had logged `logged` of its records and held none pending, which
    * a rebuild stands on in place of every record before them ({@link Applied}): none once an
@@ -591,7 +590,7 @@ export class Heads {
       digested: { value: at, digest: hashed },
       logged: [],
       pending: [],
-      ahead: 0,
+      stage: { kind: "applied", ahead: 0 },
       moved: true,
     };
   }
@@ -605,7 +604,7 @@ export class Heads {
     if (
       holding === undefined ||
       holding.logged.length > 0 ||
-      holding.pending.length !== holding.ahead
+      holding.pending.length !== Heads.#ahead(holding)
     )
       return;
     const now = await value(holding.place);
@@ -676,16 +675,15 @@ export class Heads {
     holding.head = head;
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
-    holding.ahead = 0;
-    delete holding.unapplied;
+    holding.stage = { kind: "applied" as const, ahead: 0 };
     this.#move(holding);
   }
 
-  /** `S` with the ops of every record {@link Held.unapplied} left pending, where the call reads it
+  /** `S` with the ops of every record {@link Held.stage} unapplied left pending, where the call reads it
    * past its judges. */
   async #restore(holding: Held): Promise<void> {
-    if (holding.unapplied === undefined) return;
-    delete holding.unapplied;
+    if (holding.stage.kind === "applied") return;
+    holding.stage = { kind: "applied" as const, ahead: 0 };
     const { head } = holding;
     for (const { ops } of holding.pending) {
       await head.field.need(ops, head.own);
@@ -716,7 +714,7 @@ export class Heads {
       const later = [...holding.pending];
       await this.#rebuild(holding);
       holding.pending.push(...later);
-      holding.unapplied = true;
+      holding.stage = { kind: "unapplied" };
       return { refused };
     }
     holding.shown = undefined;
@@ -741,11 +739,9 @@ export class Heads {
 
   /** `S` without the records prepared ahead that did not run. */
   async #behind(holding: Held): Promise<void> {
-    if (holding.ahead > 0)
-      await this.#rebuild(
-        holding,
-        holding.pending.slice(0, holding.pending.length - holding.ahead),
-      );
+    const ahead = Heads.#ahead(holding);
+    if (ahead > 0)
+      await this.#rebuild(holding, holding.pending.slice(0, holding.pending.length - ahead));
   }
 
   /** What `record` was prepared ahead, where every held field it names stands at it. */
@@ -754,9 +750,9 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       const next =
-        holding === undefined || holding.ahead === 0
+        holding === undefined || Heads.#ahead(holding) === 0
           ? undefined
-          : holding.pending[holding.pending.length - holding.ahead];
+          : holding.pending[holding.pending.length - Heads.#ahead(holding)];
       if (next?.counter !== held.counter) return undefined;
       out.push(next.prepared);
     }
@@ -768,7 +764,8 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) continue;
-      holding.ahead -= 1;
+      if (holding.stage.kind === "applied")
+        holding.stage = { kind: "applied", ahead: holding.stage.ahead - 1 };
       this.#move(holding);
       holding.pair = held.pair;
     }
@@ -813,9 +810,13 @@ export class Heads {
 
   /** What the next record reads of a field it does not name, none where its row holds it: `S`, or
    * while records prepared ahead did not run, `S` as the first of them was prepared on. */
+  static #ahead(this: void, holding: Held): number {
+    return holding.stage.kind === "applied" ? holding.stage.ahead : 0;
+  }
+
   static async #read(this: void, holding: Held): Promise<Value | undefined> {
-    if (holding.ahead > 0)
-      return holding.pending[holding.pending.length - holding.ahead]?.prepared.read;
+    const ahead = Heads.#ahead(holding);
+    if (ahead > 0) return holding.pending[holding.pending.length - ahead]?.prepared.read;
     const read = await Heads.#render(holding);
     return Heads.#stored(holding, read) ? undefined : read;
   }
@@ -1235,7 +1236,7 @@ export class Heads {
   async unrun(): Promise<void> {
     for (const holding of this.#fields.values()) {
       await this.#restore(holding);
-      holding.ahead = holding.pending.length;
+      holding.stage = { kind: "applied", ahead: holding.pending.length };
       this.#move(holding);
     }
     for (const [counter, admit] of this.#admits)
@@ -1270,7 +1271,7 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
-      if (holding.pending.length <= holding.ahead)
+      if (holding.pending.length <= Heads.#ahead(holding))
         throw hostedError(
           "EMBEDDED_INVARIANT",
           "a held record judged before it was prepared again",
@@ -1321,7 +1322,7 @@ export class Heads {
         respelled: spelled,
       };
       const judged =
-        holding.unapplied === undefined
+        holding.stage.kind === "applied"
           ? found
           : await this.#again(holding, prepared, found, spelling, restored);
       const { ops } = prepared;
@@ -1351,7 +1352,7 @@ export class Heads {
               });
               kept = Heads.#ran(holding.pending, ran);
               holding.pending.splice(0);
-              delete holding.unapplied;
+              holding.stage = { kind: "applied" as const, ahead: 0 };
               answers.push({ verdict: "refused", code: effect.verdict.refused });
               break;
             }
@@ -1374,10 +1375,10 @@ export class Heads {
                   retracted: true,
                   ...stamped,
                 });
-                if (holding.unapplied === undefined) await this.#rebuild(holding);
+                if (holding.stage.kind === "applied") await this.#rebuild(holding);
                 else {
                   kept = Heads.#ran(holding.pending, ran);
-                  delete holding.unapplied;
+                  holding.stage = { kind: "applied" as const, ahead: 0 };
                   holding.pending.splice(0);
                   holding.shown = undefined;
                   this.#move(holding);
@@ -1404,9 +1405,9 @@ export class Heads {
             }
             break;
           case "correct": {
-            if (holding.unapplied !== undefined) {
+            if (holding.stage.kind === "unapplied") {
               kept = Heads.#ran(holding.pending, ran);
-              delete holding.unapplied;
+              holding.stage = { kind: "applied" as const, ahead: 0 };
               holding.pending.splice(0);
             } else if (holding.pending.length > 0) {
               kept = respelled ? Heads.#ran(holding.pending, ran) : [];
@@ -1433,11 +1434,11 @@ export class Heads {
       }
       if (kept.length > 0) {
         holding.pending.splice(0, holding.pending.length, ...kept);
-        holding.unapplied = true;
-        holding.ahead = 0;
+        holding.stage = { kind: "unapplied" };
         holding.shown = undefined;
         this.#move(holding);
-      } else if (holding.pending.length === 0) delete holding.unapplied;
+      } else if (holding.pending.length === 0)
+        holding.stage = { kind: "applied" as const, ahead: 0 };
     }
     let verdicts: HeldAnswer[] = [];
     for (const effect of this.#step(record, { kind: "answer" }).effects)

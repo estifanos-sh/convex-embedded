@@ -23,7 +23,7 @@ export class Display {
   async knows(doc: Doc<"fieldLog">): Promise<boolean> {
     if (!(await this.#lives())) return false;
     if (
-      doc.rendered === true ||
+      doc.verdict === "rendered" ||
       (this.#shown.get(doc.writer) ?? 0) >= doc.counter ||
       (await this.#shows()).knows(doc.writer, doc.counter)
     )
@@ -35,7 +35,7 @@ export class Display {
       .withIndex("by_flagged", (q) =>
         q
           .eq("field", this.field)
-          .eq("rendered", true)
+          .eq("verdict", "rendered")
           .eq("writer", doc.writer)
           .gte("counter", doc.counter),
       )
@@ -54,7 +54,11 @@ export class Display {
     const flagged = await this.db
       .query("fieldLog")
       .withIndex("by_flagged", (q) =>
-        q.eq("field", this.field).eq("rendered", true).eq("writer", writer).gt("counter", folded),
+        q
+          .eq("field", this.field)
+          .eq("verdict", "rendered")
+          .eq("writer", writer)
+          .gt("counter", folded),
       )
       .order("desc")
       .first();
