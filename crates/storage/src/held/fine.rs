@@ -407,6 +407,16 @@ impl Fine {
         })
     }
 
+    /// docs/spec/fields/conflicts.yaml, Framed
+    pub(super) fn strippers_above(&self, at: usize, rank: Rank) -> impl Iterator<Item = Dot> + '_ {
+        self.scans.get(&at).into_iter().flat_map(move |scans| {
+            scans
+                .range((rank, LAST_DOT)..)
+                .filter(move |(held, _)| *held > rank)
+                .map(|(_, dot)| *dot)
+        })
+    }
+
     /// The least and the greatest stamp of the records that touched `name` in container `at`,
     /// where every one of them reset it and none stripped a prefix there.
     pub(super) fn reset_stamps(&self, at: usize, name: &[u8]) -> Option<(u64, u64)> {

@@ -717,8 +717,7 @@ impl Containers {
         unfloored
     }
 
-    /// [`Self::unfloored`] over the names [`Self::touched`] answers, each spelled into `spelling`:
-    /// a record with an edit that is not a keyed container's op on its names touches none.
+    /// docs/spec/fields/conflicts.yaml, Framed
     fn floorless(&self, dot: Dot, spelling: &mut Vec<u8>) -> Result<bool, StorageError> {
         let Some(record) = self.pending(dot) else {
             return Ok(false);
@@ -746,6 +745,15 @@ impl Containers {
             let Some((at, kind)) = self.keyed_at(&edited.address)? else {
                 return Ok(false);
             };
+            if self
+                .fine
+                .strippers_above(at, rank)
+                .filter(|other| *other != dot)
+                .filter_map(|other| self.pending(other))
+                .any(|other| self.framing(other).is_none())
+            {
+                return Ok(true);
+            }
             for op in &edited.ops {
                 let Op::Keyed { path, edit, .. } = op else {
                     return Ok(false);
