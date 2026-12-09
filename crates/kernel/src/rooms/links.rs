@@ -9,21 +9,45 @@ use super::{
 impl Rooms {
     /// Whether a dial of `key` this end's rooms made is out.
     pub(crate) fn dials(&self, key: &[u8; 32]) -> bool {
-        matches!(self.wanted.get(key), Some(Dial::Dialed | Dial::Unasked))
+        matches!(
+            self.wanted.get(key),
+            Some(Dial::Dialed(_) | Dial::Unasked(_))
+        )
     }
 
-    /// A room's dial of `key` ended: a link, whose handshake `linked` reports, or none.
+    /// A room's dial of `key` ended: a link, whose open `linked` reports or whose end before it
+    /// `unlinked` does, or none.
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
-        if link.is_some() {
-            return;
-        }
-        match self.wanted.get_mut(key) {
-            Some(dial @ Dial::Dialed) => *dial = Dial::Asked,
-            Some(Dial::Unasked) => {
+        match (self.wanted.get_mut(key), link) {
+            (Some(dial @ Dial::Dialed(_)), Some(_)) => *dial = Dial::Dialed(link),
+            (Some(dial @ Dial::Unasked(_)), Some(_)) => *dial = Dial::Unasked(link),
+            (Some(dial @ Dial::Dialed(_)), None) => *dial = Dial::Asked,
+            (Some(Dial::Unasked(_)), None) => {
                 self.wanted.remove(key);
             }
-            Some(Dial::Asked) | None => {}
+            (Some(Dial::Asked) | None, _) => {}
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Dialed: the link a room's dial began ended before it opened, so
+    /// the dial is over and its key is asked again, as a dial that began none; a key whose end
+    /// refused it `identity` waits for the logs to move, as a refused link's does.
+    fn undialed(&mut self, link: u32, ended: &str) {
+        let Some((key, dial)) = self.wanted.iter().find_map(|(key, dial)| match dial {
+            Dial::Dialed(Some(at)) | Dial::Unasked(Some(at)) if *at == link => Some((*key, *dial)),
+            Dial::Asked | Dial::Dialed(_) | Dial::Unasked(_) => None,
+        }) else {
+            return;
+        };
+        if matches!(dial, Dial::Dialed(_)) {
+            self.wanted.insert(key, Dial::Asked);
+        } else {
+            self.wanted.remove(&key);
+        }
+        if ended == "identity" {
+            self.refused.insert(key);
+        }
+        self.redial = true;
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: a room's order opened with each root the audience
@@ -299,6 +323,7 @@ impl Rooms {
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
         self.reported = None;
         let Some(at) = self.links.remove(&link) else {
+            self.undialed(link, ended);
             return;
         };
         if ended == "identity" {
@@ -348,7 +373,7 @@ impl Rooms {
                 self.unsent = self.unsent.saturating_add(1);
                 continue;
             }
-            self.wanted.insert(*key, Dial::Dialed);
+            self.wanted.insert(*key, Dial::Dialed(None));
             outbox.effect(&CoreEffect::Dial {
                 key: key.to_vec(),
                 addresses: storage::Addresses::encode(&addresses),

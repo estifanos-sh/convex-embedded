@@ -271,8 +271,8 @@ impl Rooms {
             asked |= !dials.is_empty();
             for key in dials {
                 let dial = self.wanted.entry(key).or_insert(Dial::Asked);
-                if *dial == Dial::Unasked {
-                    *dial = Dial::Dialed;
+                if let Dial::Unasked(link) = *dial {
+                    *dial = Dial::Dialed(link);
                 }
             }
         }

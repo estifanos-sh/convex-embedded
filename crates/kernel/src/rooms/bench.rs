@@ -301,6 +301,16 @@ impl Bench {
         self.rooms.linked(link, key, dialed);
     }
 
+    /// The endpoint answered a dial of `key`: the link it began, or none.
+    pub fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
+        self.rooms.dialed(key, link);
+    }
+
+    /// `link` ended, `ended` its endpoint's name for why.
+    pub fn unlinked(&mut self, link: u32, ended: &str) {
+        self.rooms.unlinked(link, ended);
+    }
+
     /// A room stream on `link` came up.
     pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
         self.rooms.streamed(link, stream, opened);

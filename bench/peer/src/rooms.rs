@@ -33,6 +33,9 @@
 //!   (docs/spec/sync/peers.yaml, Homes); until the answer lands no address reaches account 2 and
 //!   nothing is dialed; once the book holds the relay the endpoint shares, the core dials account
 //!   2 through it, and the link that comes up carries the room's stream, its id written first.
+//! - `redial`: account 1's dial of account 2 begins a link whose handshake ends before it opens
+//!   (`idle`, then `lost`): the dial is over, so account 2 is dialed again; a link refused
+//!   `identity` leaves it undialed until the logs move (docs/spec/sync/peers.yaml, Dialed).
 //! - `once`: account 1's device commits k records over one cell where account 2's m undecided
 //!   records stand: the kernel's commit (`Rooms::committed`) claims each foreign cell once, in the
 //!   first push over it, and no later commit rewrites an earlier push, so the queued pushes hold m
@@ -1264,6 +1267,46 @@ fn dial(dir: &Path) -> Result<String, String> {
     Ok(format!(
         "no home: 0 dials, {unsent} unsent; the homes answer: 1 dial through the shared relay, none again; the link asked 1 room stream, which named the room first and carried {sent} message(s)"
     ))
+}
+
+/// docs/spec/sync/peers.yaml, Dialed: see the module's `redial`.
+fn redial(dir: &Path) -> Result<String, String> {
+    const RELAY: &str = "https://relay.example.test/";
+    let home = dir.join("rooms-redial");
+    std::fs::remove_dir_all(&home).ok();
+    let store = open(&home).map_err(|error| error.to_string())?;
+    let mut device = opened(&store, members(2))?;
+    let root = value::Hex::encode(&RING);
+    store
+        .book()
+        .homed(&root, &[(key(2), Some(RELAY.to_owned()))])
+        .map_err(|error| error.to_string())?;
+    device.rehome(&store).map_err(|error| error.to_string())?;
+    device.reach();
+    let far = key(2);
+    let turn = |device: &mut kernel::Rooms| -> Result<usize, String> {
+        let effects = device
+            .turn(&store, kernel::Reach::Open(Some(RELAY)))
+            .map_err(|error| error.to_string())?;
+        Ok(effects
+            .iter()
+            .filter(|effect| matches!(effect, CoreEffect::Dial { key, .. } if *key == far))
+            .count())
+    };
+    let mut dials = vec![turn(&mut device)?];
+    for (link, ended) in [(7, "idle"), (8, "lost"), (9, "identity")] {
+        device.dialed(&far, Some(link));
+        device.unlinked(link, ended);
+        dials.push(turn(&mut device)?);
+    }
+    let said = format!(
+        "dials of account 2: {} at first, then after a link the dial began ended before it opened {} (idle), {} (lost), {} (identity)",
+        dials[0], dials[1], dials[2], dials[3]
+    );
+    if dials != [1, 1, 1, 0] {
+        return Err(format!("{said} (want 1, 1, 1, 0)"));
+    }
+    Ok(said)
 }
 
 /// docs/spec/sync/peers.yaml, Superseded: account 1's write over the cell account 2's frame holds
@@ -4682,7 +4725,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 48] = [
+const ROWS: [&str; 49] = [
     "exchange",
     "forged",
     "principal",
@@ -4690,6 +4733,7 @@ const ROWS: [&str; 48] = [
     "removed",
     "deleted",
     "dial",
+    "redial",
     "early",
     "anchored",
     "parked",
@@ -4742,6 +4786,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "removed" => vec![("removed", removed())],
         "deleted" => vec![("deleted", deleted())],
         "dial" => vec![("dial", dial(dir))],
+        "redial" => vec![("redial", redial(dir))],
         "early" => vec![("early", early(dir))],
         "anchored" => vec![("anchored", anchored(dir)), ("succeeded", succeeded(dir))],
         "parked" => vec![("parked", parked(dir))],

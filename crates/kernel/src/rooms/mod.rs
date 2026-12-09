@@ -159,12 +159,13 @@ impl Channel {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Dialed
+/// docs/spec/sync/peers.yaml, Dialed: a dial out holds the link the endpoint began for it, none
+/// until the endpoint's `Dialed` names one; that link's open or end ends the dial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dial {
     Asked,
-    Dialed,
-    Unasked,
+    Dialed(Option<u32>),
+    Unasked(Option<u32>),
 }
 
 /// docs/spec/sync/peers.yaml, Dialed
@@ -173,11 +174,13 @@ fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bo
         if asks(key) {
             return true;
         }
-        if *dial == Dial::Asked {
-            return false;
+        match *dial {
+            Dial::Asked => false,
+            Dial::Dialed(link) | Dial::Unasked(link) => {
+                *dial = Dial::Unasked(link);
+                true
+            }
         }
-        *dial = Dial::Unasked;
-        true
     });
 }
 
