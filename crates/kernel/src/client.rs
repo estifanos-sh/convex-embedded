@@ -461,6 +461,7 @@ impl Client {
             | CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
             | CoreInput::Emptied { .. }
+            | CoreInput::Marked { .. }
             | CoreInput::Frame { .. }
             | CoreInput::Start { .. }
             | CoreInput::Stop { .. }

@@ -76,7 +76,7 @@ impl Bench {
             deleted: Vec::new(),
             tables,
         };
-        rooms.stand(store, vec![seated], key, secret)?;
+        rooms.stand(store, vec![seated], key, secret, None)?;
         Ok(Self {
             rooms,
             outbox,
@@ -112,7 +112,7 @@ impl Bench {
             deleted: Vec::new(),
             tables,
         };
-        self.rooms.stand(store, vec![seated], key, secret)
+        self.rooms.stand(store, vec![seated], key, secret, None)
     }
 
     /// The logs seat this device in no room now.
@@ -124,7 +124,7 @@ impl Bench {
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<(), StorageError> {
-        self.rooms.stand(store, Vec::new(), key, secret)
+        self.rooms.stand(store, Vec::new(), key, secret, None)
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear: `client.clear()`, as the core runs it: the rooms

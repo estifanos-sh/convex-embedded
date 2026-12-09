@@ -281,6 +281,9 @@ impl Device {
                     CoreEffect::Fill { op, .. } if self.through => {
                         inputs.push(CoreInput::Filled { op, failure: None });
                     }
+                    CoreEffect::Mark { op, .. } => {
+                        inputs.push(CoreInput::Marked { op, failure: None });
+                    }
                     _ => {}
                 }
             }

@@ -56,6 +56,12 @@ impl Rooms<'_> {
             .flatten()
     }
 
+    /// docs/spec/storage/durability.md, Marker: the room frames the store has written.
+    pub fn framed(&self) -> Result<u32, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.room_framed()))
+    }
+
     /// Every frame record, fact and unit landing kept of `room`.
     pub fn read(&self, room: &str) -> Result<crate::room::Stored, StorageError> {
         self.store.read(|txn| {

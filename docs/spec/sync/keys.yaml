@@ -711,7 +711,8 @@ Slot:
     marker, the store holding the key only once both are written; and each send burst that carries
     a room frame writes into the marker, after its fence and before the burst goes, the count of
     room frames the store has written through the burst (storage/durability.md, Marker). A seed
-    found without its marker came back with a backup, as Apple restores a ThisDeviceOnly item into
+    found without its marker (a device slot's read names the room frames its store counts) came
+    back with a backup, as Apple restores a ThisDeviceOnly item into
     a restore onto the same device, and one whose store counts fewer room frames than its marker
     was rolled back under a kept key, as a restore onto an installed Android application that keeps
     its data does: the host empties either as Leave empties a slot. On Node, Bun and the browser

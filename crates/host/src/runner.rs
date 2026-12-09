@@ -34,18 +34,20 @@ pub(crate) enum Event {
     Close(Settled<()>),
     /// The addresses of the relay host the endpoint asked resolved, resolved off the thread.
     #[cfg(feature = "endpoint")]
-    Resolved(std::io::Result<Vec<std::net::SocketAddr>>),
+    Resolved(crate::endpoint::Resolved),
     /// docs/spec/storage/owner.yaml, Suspended
     Suspend(Settled<()>),
     Resume(Settled<()>),
 }
 
-/// What the core's last turn left owed: more work now (`busy`), or, once idle, the monotonic
-/// instant in milliseconds the core asks to be woken at.
+/// What the core's last turn left owed: more work now, or, once idle, the monotonic instant in
+/// milliseconds the core asks to be woken at.
 #[derive(Clone, Copy, Default)]
-struct Wake {
-    busy: bool,
-    at: Option<f64>,
+enum Wake {
+    Now,
+    At(f64),
+    #[default]
+    Idle,
 }
 
 enum Flow {
@@ -171,13 +173,14 @@ impl Runner {
     /// each call among them answered before the turn, so a read never waits behind maintenance it
     /// did not cause; then one turn of every input they carried.
     fn iterate(&mut self, wake: Wake) -> Flow {
-        let first = if wake.busy {
-            self.events.try_recv().ok()
-        } else {
-            match self.wait(wake.at) {
-                Ok(event) => event,
-                Err(failure) => return Flow::Lost(failure),
-            }
+        let waited = match wake {
+            Wake::Now => Ok(self.events.try_recv().ok()),
+            Wake::At(at) => self.wait(Some(at)),
+            Wake::Idle => self.wait(None),
+        };
+        let first = match waited {
+            Ok(event) => event,
+            Err(failure) => return Flow::Lost(failure),
         };
         let mut suspend = first.and_then(|event| self.receive(event));
         while suspend.is_none()
@@ -234,10 +237,7 @@ impl Runner {
                 answer.send(Ok(()));
             }
         }
-        Ok(Some(Wake {
-            busy: true,
-            at: None,
-        }))
+        Ok(Some(Wake::Now))
     }
 
     /// Waits in the poll for the next event, or until the instant the core named, the one timer
@@ -374,9 +374,10 @@ impl Runner {
         if let Ok(writes @ 1..) = u32::try_from(writes) {
             turn.took(writes);
         }
-        let mut wake = Wake {
-            busy: turn.busy,
-            at: turn.at,
+        let mut wake = match (turn.busy, turn.at) {
+            (true, _) => Wake::Now,
+            (false, Some(at)) => Wake::At(at),
+            (false, None) => Wake::Idle,
         };
         #[cfg(feature = "endpoint")]
         let mut platform = Vec::new();
@@ -401,7 +402,9 @@ impl Runner {
         }
         #[cfg(feature = "endpoint")]
         self.peer.turn(self.wait.poll.registry(), &mut self.inputs);
-        wake.busy |= !self.inputs.is_empty();
+        if !self.inputs.is_empty() {
+            wake = Wake::Now;
+        }
         if !self.core.reading() {
             self.frames.clear();
         }

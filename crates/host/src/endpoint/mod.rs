@@ -21,7 +21,7 @@ pub use advertised::Seen;
 pub use discovery::Discovery;
 #[cfg(target_os = "linux")]
 pub use mdns::Discovery;
-pub use net::{Net, Resolve};
+pub use net::{Net, Resolve, Resolved};
 #[cfg(target_os = "linux")]
 pub use responder::Responder;
 pub use station::{Heard, Station};

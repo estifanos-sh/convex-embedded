@@ -7,19 +7,27 @@ import android.database.Cursor
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The application's context, which the library's manifest has the system hand it at process
  * start (as Firebase's does), so a client made with no [EmbeddedStore] finds its files.
  */
 internal object EmbeddedContext {
-    lateinit var application: Context
+    private val held = AtomicReference<Context>()
+
+    val application: Context
+        get() = checkNotNull(held.get()) { "the library's context provider has not run" }
+
+    fun hold(application: Context) {
+        held.compareAndSet(null, application)
+    }
 }
 
 /** Hands [EmbeddedContext] the application's context; the library's manifest declares it, and an app never calls it. */
 class EmbeddedContextProvider : ContentProvider() {
     override fun onCreate(): Boolean {
-        EmbeddedContext.application = requireNotNull(context).applicationContext
+        EmbeddedContext.hold(requireNotNull(context).applicationContext)
         return true
     }
 

@@ -43,6 +43,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private val background = Executors.newCachedThreadPool()
   private val gate = Hold()
 
+  private val files: File by lazy { File(context.cacheDir, "convex-embedded/files").also { it.deleteRecursively() } }
+
   fun resolve(path: String): String {
     val requested = File(path)
     val resolved = if (requested.isAbsolute) requested else File(
@@ -59,7 +61,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   fun opened(handle: Long) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    stores[handle] = Store(handle, Files.open(context.cacheDir), connectivity, Near(handle, context)).also { it.watch() }
+    stores[handle] = Store(handle, Files.open(files), connectivity, Near(handle, context)).also { it.watch() }
   }
 
   /** The core's `advertise`: the local network's DNS-SD announces [key]'s endpoint at [port] and browses for the keys wanted. */
@@ -193,6 +195,39 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
   }
 
+  /** docs/spec/sync/keys.yaml, Slot */
+  fun slotDevice(store: String, name: String, count: Long, token: Long) {
+    background.execute {
+      val secret = try {
+        Slot(store, context.noBackupFilesDir).device(name, count)
+      } catch (error: Exception) {
+        val code = (error as? Slot.Refused)?.code ?: Slot.STORAGE
+        val record = JSONObject().put("code", code).put("message", error.message ?: error.javaClass.simpleName)
+        return@execute Library.slotted(token, record.toString(), null)
+      }
+      try {
+        Library.slotted(token, null, secret)
+      } finally {
+        secret?.fill(0)
+      }
+    }
+  }
+
+  fun slotFillDevice(store: String, name: String, secret: ByteArray, count: Long, token: Long) = perform(token) {
+    try {
+      Slot(store, context.noBackupFilesDir).fill(name, secret, count)
+    } finally {
+      secret.fill(0)
+    }
+    Library.settle(token, true, null, 0.0)
+  }
+
+  /** docs/spec/storage/durability.md, Marker */
+  fun slotMark(store: String, name: String, count: Long, token: Long) = perform(token) {
+    Slot(store, context.noBackupFilesDir).mark(name, count)
+    Library.settle(token, true, null, 0.0)
+  }
+
   /** Writes [secret] to the empty slot [name] beside the store at [store]; wiped once written. */
   fun slotFill(store: String, name: String, synced: Boolean, secret: ByteArray, token: Long) = perform(token) {
     try {
@@ -205,7 +240,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   /** Removes the slot [name] beside the store at [store]; an absent slot is empty already. */
   fun slotEmpty(store: String, name: String, synced: Boolean, token: Long) = perform(token) {
-    if (synced) Synced(context, Slot(store)).empty(name) else Slot(store).empty(name)
+    if (synced) Synced(context, Slot(store)).empty(name) else Slot(store, context.noBackupFilesDir).empty(name)
     Library.settle(token, true, null, 0.0)
   }
 
@@ -483,17 +518,7 @@ private class Files private constructor(private val directory: File) {
   }
 
   companion object {
-    private var swept = false
-
-    @Synchronized
-    fun open(cache: File): Files {
-      val root = File(cache, "convex-embedded/files")
-      if (!swept) {
-        root.deleteRecursively()
-        swept = true
-      }
-      return Files(File(root, UUID.randomUUID().toString()))
-    }
+    fun open(root: File): Files = Files(File(root, UUID.randomUUID().toString()))
   }
 }
 
@@ -520,8 +545,7 @@ private class Sockets {
   private val open = ConcurrentHashMap<Int, Socket>()
 
   fun open(id: Int, request: Request, opened: Long, frame: (String) -> String?) {
-    val socket = Socket(frame, opened)
-    socket.ended = { open.remove(id, socket) }
+    val socket = Socket(frame, opened) { open.remove(id, it) }
     open[id] = socket
     socket.start(request)
   }
@@ -553,25 +577,42 @@ private class Sockets {
  * buffer. Holding the reader also holds OkHttp's automatic pong, which the server's 120 s
  * timeout bounds; that ends in a reconnect.
  */
-private class Socket(private val frame: (String) -> String?, private var opened: Long?) :
-  WebSocketListener() {
+private class Socket(
+  private val frame: (String) -> String?,
+  opened: Long,
+  private val ended: (Socket) -> Unit,
+) : WebSocketListener() {
+  private sealed interface State {
+    data class Asked(val token: Long, val gone: Long?) : State
+
+    data class Open(val gone: Long?) : State
+
+    data class Ended(val reason: String, val code: Int?) : State
+  }
+
+  private var state: State = State.Asked(opened, null)
   private var socket: WebSocket? = null
-  private var reason: String? = null
-  private var code: Int? = null
-  private var waiting: Long? = null
-  var ended: (() -> Unit)? = null
 
   /** A socket OkHttp refuses to start ends at once, so no caller is left holding its token. */
   fun start(request: Request) {
     try {
-      socket = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
+      val started = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
+      synchronized(this) { socket = started }
     } catch (error: RuntimeException) {
       finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
     }
   }
 
   override fun onOpen(webSocket: WebSocket, response: Response) {
-    val token = synchronized(this) { opened.also { opened = null } }
+    val token = synchronized(this) {
+      when (val held = state) {
+        is State.Asked -> {
+          state = State.Open(held.gone)
+          held.token
+        }
+        is State.Open, is State.Ended -> null
+      }
+    }
     if (token != null) Library.settle(token, true, null, 0.0)
   }
 
@@ -579,7 +620,7 @@ private class Socket(private val frame: (String) -> String?, private var opened:
     val unread = try {
       frame(text)
     } catch (error: Exception) {
-      socket?.close(1011, null)
+      webSocket.close(1011, null)
       finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
       return
     }
@@ -600,19 +641,32 @@ private class Socket(private val frame: (String) -> String?, private var opened:
   }
 
   fun send(message: String) {
+    val socket = synchronized(this) { socket }
     if (socket?.send(message) != true) finish("websocket is not connected")
   }
 
   /** OkHttp holds a close until the socket opens, so one still connecting is cancelled. */
   fun close(code: Int, reason: String) {
-    val connecting = synchronized(this) { opened != null }
-    if (connecting) socket?.cancel() else socket?.close(code, reason)
+    val (socket, asked) = synchronized(this) { socket to (state is State.Asked) }
+    if (asked) socket?.cancel() else socket?.close(code, reason)
     finish(reason.ifEmpty { "websocket closed with code $code" })
   }
 
   fun whenGone(token: Long) {
-    val ended = synchronized(this) { reason?.let { it to code } ?: run { waiting = token; null } }
-    if (ended != null) settle(token, ended.first, ended.second)
+    val ended = synchronized(this) {
+      when (val held = state) {
+        is State.Ended -> held
+        is State.Asked -> {
+          state = held.copy(gone = token)
+          null
+        }
+        is State.Open -> {
+          state = State.Open(token)
+          null
+        }
+      }
+    }
+    if (ended != null) settle(token, ended.reason, ended.code)
   }
 
   private fun settle(token: Long, text: String, code: Int?) =
@@ -620,21 +674,18 @@ private class Socket(private val frame: (String) -> String?, private var opened:
 
   /** Ends the socket once: a connect still pending fails with `text`, a waiting host hears it. */
   private fun finish(text: String, code: Int? = null) {
-    val (pending, gone) = synchronized(this) {
-      if (reason != null) return
-      reason = text
-      this.code = code
-      val settled = opened to waiting
-      opened = null
-      waiting = null
-      settled
+    val held = synchronized(this) {
+      state.also { if (it !is State.Ended) state = State.Ended(text, code) }
+    }
+    val (pending, gone) = when (held) {
+      is State.Ended -> return
+      is State.Asked -> held.token to held.gone
+      is State.Open -> null to held.gone
     }
     if (pending != null) Library.settle(pending, false, text, 0.0)
     if (gone != null) settle(gone, text, code)
-    ended?.invoke()
-    ended = null
+    ended(this)
   }
-
 }
 
 /**

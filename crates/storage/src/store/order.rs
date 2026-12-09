@@ -123,6 +123,12 @@ impl Facts<'_, '_> {
         }
     }
 
+    /// docs/spec/storage/durability.md, Marker: this end's own frame written in this transaction.
+    pub fn framed(&self) {
+        let done = self.txn.driver.keys(&mut |keys| keys.room_framed_add());
+        self.held(done);
+    }
+
     /// `error` fails the event.
     pub fn fail(&self, error: StorageError) {
         self.held::<()>(Err(error));

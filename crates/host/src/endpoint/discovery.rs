@@ -116,12 +116,46 @@ type Named = (CString, u32, CString);
 const LOCAL: &CStr = c"local.";
 
 /// An instance being resolved, or resolved and having its host's addresses looked up.
-struct Instance {
-    named: Named,
-    op: Ref,
-    key: Option<Key>,
-    port: u16,
-    addresses: Vec<SocketAddr>,
+enum Instance {
+    Resolve {
+        named: Named,
+        op: Ref,
+    },
+    Lookup {
+        named: Named,
+        op: Ref,
+        key: Key,
+        port: u16,
+        addresses: Vec<SocketAddr>,
+    },
+}
+
+impl Instance {
+    const fn named(&self) -> &Named {
+        match self {
+            Self::Resolve { named, .. } | Self::Lookup { named, .. } => named,
+        }
+    }
+
+    const fn op(&self) -> Ref {
+        match self {
+            Self::Resolve { op, .. } | Self::Lookup { op, .. } => *op,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Conn {
+    Down,
+    Up {
+        conn: Ref,
+        fd: RawFd,
+        browse: Option<Ref>,
+    },
+    Failed {
+        conn: Ref,
+        fd: RawFd,
+    },
 }
 
 /// What the callbacks write, reached through the context pointer every operation carries.
@@ -131,9 +165,7 @@ struct Shared {
     wanted: BTreeSet<Key>,
     /// This `Shared`'s own address, the context every operation is started with.
     context: *mut c_void,
-    conn: Ref,
-    /// The browse, null while none is open.
-    browse: Ref,
+    conn: Conn,
     next: u64,
     instances: BTreeMap<u64, Instance>,
     named: BTreeMap<Named, u64>,
@@ -145,11 +177,23 @@ struct Shared {
     dirty: BTreeSet<Key>,
     /// References to deallocate once the callback that ended them has returned.
     doomed: Vec<Ref>,
-    failed: bool,
     seen: Vec<Seen>,
 }
 
 impl Shared {
+    const fn live(&self) -> Option<Ref> {
+        match self.conn {
+            Conn::Up { conn, .. } => Some(conn),
+            Conn::Down | Conn::Failed { .. } => None,
+        }
+    }
+
+    const fn fail(&mut self) {
+        if let Conn::Up { conn, fd, .. } = self.conn {
+            self.conn = Conn::Failed { conn, fd };
+        }
+    }
+
     fn drop_op(&mut self, op: Ref) {
         if !op.is_null() {
             self.ops.remove(&(op as usize));
@@ -162,9 +206,9 @@ impl Shared {
         let Some(instance) = self.instances.remove(&id) else {
             return;
         };
-        self.named.remove(&instance.named);
-        self.drop_op(instance.op);
-        if let Some(key) = instance.key {
+        self.named.remove(instance.named());
+        self.drop_op(instance.op());
+        if let Instance::Lookup { key, .. } = instance {
             if let Some(ids) = self.keys.get_mut(&key) {
                 ids.retain(|held| *held != id);
             }
@@ -176,7 +220,10 @@ impl Shared {
     /// mDNSResponder took it.
     fn browse(&mut self) -> bool {
         if !self.wanted.is_empty() {
-            let mut browse = self.conn;
+            let Conn::Up { conn, .. } = self.conn else {
+                return false;
+            };
+            let mut browse = conn;
             // SAFETY: the browse starts from the shared connection, as `SHARE_CONNECTION`
             // requires; the service type is static, and the context is this `Shared`, which
             // outlives every operation on the connection.
@@ -194,7 +241,9 @@ impl Shared {
             if started != 0 {
                 return false;
             }
-            self.browse = browse;
+            if let Conn::Up { browse: held, .. } = &mut self.conn {
+                *held = Some(browse);
+            }
         }
         self.seen.push(Seen::Browsed);
         true
@@ -216,10 +265,13 @@ impl Shared {
         if self.named.contains_key(&named) {
             return;
         }
+        let Some(conn) = self.live() else {
+            return;
+        };
         let (name, interface, domain) = (&named.0, named.1, &named.2);
         let id = self.next;
         self.next += 1;
-        let mut op = self.conn;
+        let mut op = conn;
         // SAFETY: `op` starts as the shared connection, as `SHARE_CONNECTION` requires; the
         // strings live through the call, and the context is this `Shared`, which outlives every
         // operation on the connection.
@@ -240,16 +292,7 @@ impl Shared {
         }
         self.ops.insert(op as usize, id);
         self.named.insert(named.clone(), id);
-        self.instances.insert(
-            id,
-            Instance {
-                named,
-                op,
-                key: None,
-                port: 0,
-                addresses: Vec::new(),
-            },
-        );
+        self.instances.insert(id, Instance::Resolve { named, op });
     }
 
     /// A resolve answered `host`, none when it failed: an instance whose TXT names a wanted key
@@ -259,17 +302,20 @@ impl Shared {
         let Some(id) = self.ops.get(&(op as usize)).copied() else {
             return;
         };
+        if !matches!(self.instances.get(&id), Some(Instance::Resolve { .. })) {
+            return;
+        }
         self.drop_op(op);
-        let wanted = key(txt).filter(|key| *key != self.own && self.wanted.contains(key));
-        let Some(instance) = self.instances.get_mut(&id) else {
+        let Some(Instance::Resolve { named, .. }) = self.instances.remove(&id) else {
             return;
         };
-        instance.op = std::ptr::null_mut();
-        let interface = instance.named.1;
-        let (Some(key), Some(host)) = (wanted, host) else {
-            return self.forget(id);
+        let wanted = key(txt).filter(|key| *key != self.own && self.wanted.contains(key));
+        let interface = named.1;
+        let (Some(key), Some(host), Some(conn)) = (wanted, host, self.live()) else {
+            self.named.remove(&named);
+            return;
         };
-        let mut lookup = self.conn;
+        let mut lookup = conn;
         // SAFETY: as for the resolve: the shared connection, a host name that lives through the
         // call, and this `Shared` as the context.
         let started = unsafe {
@@ -284,19 +330,25 @@ impl Shared {
             )
         };
         if started != 0 {
-            return self.forget(id);
+            self.named.remove(&named);
+            return;
         }
-        if let Some(instance) = self.instances.get_mut(&id) {
-            instance.op = lookup;
-            instance.key = Some(key);
-            instance.port = u16::from_be(port);
-        }
+        self.instances.insert(
+            id,
+            Instance::Lookup {
+                named,
+                op: lookup,
+                key,
+                port: u16::from_be(port),
+                addresses: Vec::new(),
+            },
+        );
         self.ops.insert(lookup as usize, id);
         let replaced = self.keys.get(&key).and_then(|ids| {
             ids.iter().copied().find(|held| {
                 self.instances
                     .get(held)
-                    .is_some_and(|held| held.named.1 == interface)
+                    .is_some_and(|held| held.named().1 == interface)
             })
         });
         if let Some(replaced) = replaced {
@@ -306,23 +358,26 @@ impl Shared {
     }
 
     fn addressed(&mut self, op: Ref, flags: u32, address: Option<IpAddr>) {
-        let Some(instance) = self
+        let Some(Instance::Lookup {
+            key,
+            port,
+            addresses,
+            ..
+        }) = self
             .ops
             .get(&(op as usize))
             .and_then(|id| self.instances.get_mut(id))
         else {
             return;
         };
-        let Some(key) = instance.key else {
-            return;
-        };
+        let key = *key;
         if let Some(ip) = address.and_then(usable) {
-            let address = SocketAddr::new(ip, instance.port);
-            let at = instance.addresses.iter().position(|held| *held == address);
+            let address = SocketAddr::new(ip, *port);
+            let at = addresses.iter().position(|held| *held == address);
             match (flags & ADD != 0, at) {
-                (true, None) => instance.addresses.push(address),
+                (true, None) => addresses.push(address),
                 (false, Some(at)) => {
-                    instance.addresses.swap_remove(at);
+                    addresses.swap_remove(at);
                 }
                 _ => {}
             }
@@ -340,8 +395,11 @@ impl Shared {
             let mut addresses = Vec::new();
             let ids = self.keys.get(&key).map_or(&[][..], Vec::as_slice);
             for id in ids {
-                if let Some(instance) = self.instances.get(id) {
-                    addresses.extend_from_slice(&instance.addresses);
+                if let Some(Instance::Lookup {
+                    addresses: held, ..
+                }) = self.instances.get(id)
+                {
+                    addresses.extend_from_slice(held);
                 }
             }
             if ids.is_empty() {
@@ -379,7 +437,7 @@ extern "C" fn registered(
     context: *mut c_void,
 ) {
     if error != 0 {
-        shared(context).failed = true;
+        shared(context).fail();
     }
 }
 
@@ -395,7 +453,7 @@ extern "C" fn browsed(
 ) {
     let shared = shared(context);
     if error != 0 {
-        shared.failed = true;
+        shared.fail();
         return;
     }
     if let (Some(name), Some(domain)) = (text(name), text(domain)) {
@@ -448,7 +506,6 @@ extern "C" fn addressed(
 /// The advertisement and the browse, on one connection to mDNSResponder.
 pub struct Discovery {
     shared: *mut Shared,
-    fd: RawFd,
     token: Token,
     port: u16,
     record: Vec<u8>,
@@ -463,8 +520,7 @@ impl Discovery {
             own: key,
             wanted: BTreeSet::new(),
             context: std::ptr::null_mut(),
-            conn: std::ptr::null_mut(),
-            browse: std::ptr::null_mut(),
+            conn: Conn::Down,
             next: 0,
             instances: BTreeMap::new(),
             named: BTreeMap::new(),
@@ -472,14 +528,12 @@ impl Discovery {
             keys: BTreeMap::new(),
             dirty: BTreeSet::new(),
             doomed: Vec::new(),
-            failed: false,
             seen: Vec::new(),
         }));
         // SAFETY: the box just made, which nothing else holds yet.
         unsafe { (*shared).context = shared.cast() };
         let mut discovery = Self {
             shared,
-            fd: -1,
             token,
             port,
             record: record(&key),
@@ -508,7 +562,13 @@ impl Discovery {
         if unsafe { DNSServiceCreateConnection(&raw mut conn) } != 0 {
             return Err(io::Error::other("mDNSResponder refused a connection"));
         }
-        self.shared().conn = conn;
+        // SAFETY: `conn` is the live connection just created.
+        let fd = unsafe { DNSServiceRefSockFD(conn) };
+        self.shared().conn = Conn::Up {
+            conn,
+            fd,
+            browse: None,
+        };
         let mut advertised = conn;
         // SAFETY: the registration starts from the shared connection, the strings and the record
         // live through the call, and the context is this discovery's `Shared`.
@@ -528,44 +588,39 @@ impl Discovery {
                 context,
             ) == 0
         };
-        // SAFETY: `conn` is the live connection just created.
-        self.fd = unsafe { DNSServiceRefSockFD(conn) };
-        if !registered || self.fd < 0 || !self.shared().browse() {
+        if !registered || fd < 0 || !self.shared().browse() {
             self.stop(registry);
             return Err(io::Error::other("mDNSResponder refused the browse"));
         }
-        registry.register(&mut SourceFd(&self.fd), self.token, Interest::READABLE)?;
+        registry.register(&mut SourceFd(&fd), self.token, Interest::READABLE)?;
         self.ready = true;
         Ok(())
     }
 
     /// Ends every operation, deallocating the connection with them, and forgets every instance.
     fn stop(&mut self, registry: &Registry) {
-        if self.fd >= 0 {
-            #[expect(
-                clippy::unused_result_ok,
-                reason = "a socket the poll no longer holds needs no deregistration"
-            )]
-            registry.deregister(&mut SourceFd(&self.fd)).ok();
-            self.fd = -1;
-        }
         let shared = self.shared();
+        let conn = std::mem::replace(&mut shared.conn, Conn::Down);
         for doomed in shared.doomed.drain(..) {
             // SAFETY: a subordinate reference of the live connection, deallocated once.
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
-        let conn = std::mem::replace(&mut shared.conn, std::ptr::null_mut());
-        if !conn.is_null() {
+        if let Conn::Up { conn, fd, .. } | Conn::Failed { conn, fd } = conn {
+            if fd >= 0 {
+                #[expect(
+                    clippy::unused_result_ok,
+                    reason = "a socket the poll no longer holds needs no deregistration"
+                )]
+                registry.deregister(&mut SourceFd(&fd)).ok();
+            }
             // SAFETY: the connection, deallocated once; its subordinate references go with it.
             unsafe { DNSServiceRefDeallocate(conn) };
         }
-        shared.browse = std::ptr::null_mut();
         shared.instances.clear();
         shared.named.clear();
         shared.ops.clear();
         shared.keys.clear();
         shared.dirty.clear();
-        shared.failed = false;
     }
 
     /// Whether `token` is the connection's socket; marks it ready.
@@ -584,24 +639,23 @@ impl Discovery {
         if !std::mem::take(&mut self.ready) {
             return;
         }
-        let conn = self.shared().conn;
-        while !conn.is_null() {
+        while let Conn::Up { conn, fd, .. } = self.shared().conn {
             // SAFETY: the live connection, its socket readable; the callbacks it runs reach
             // `Shared` through their context while nothing here borrows it.
             if unsafe { DNSServiceProcessResult(conn) } != 0 {
-                self.shared().failed = true;
+                self.shared().fail();
             }
             let shared = self.shared();
             for doomed in shared.doomed.drain(..) {
                 // SAFETY: a subordinate reference whose callback has returned, deallocated once.
                 unsafe { DNSServiceRefDeallocate(doomed) };
             }
-            if shared.failed || !readable(self.fd) {
+            if !readable(fd) {
                 break;
             }
         }
         self.shared().report();
-        if self.shared().failed {
+        if matches!(self.shared().conn, Conn::Failed { .. }) {
             self.restart(registry);
         }
     }
@@ -635,12 +689,15 @@ impl Discovery {
             .copied()
             .filter(|key| *key != own && shared.wanted.insert(*key))
             .collect();
-        if shared.conn.is_null() {
+        if matches!(shared.conn, Conn::Down) {
             return self.restart(registry);
         }
         if shared.wanted.is_empty() {
-            let browse = std::mem::replace(&mut shared.browse, std::ptr::null_mut());
-            shared.drop_op(browse);
+            if let Conn::Up { browse, .. } = &mut shared.conn
+                && let Some(browse) = browse.take()
+            {
+                shared.drop_op(browse);
+            }
         } else if idle {
             if !shared.browse() {
                 return self.restart(registry);
@@ -687,8 +744,9 @@ impl Drop for Discovery {
             // SAFETY: as in `stop`.
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
-        let conn = std::mem::replace(&mut shared.conn, std::ptr::null_mut());
-        if !conn.is_null() {
+        if let Conn::Up { conn, .. } | Conn::Failed { conn, .. } =
+            std::mem::replace(&mut shared.conn, Conn::Down)
+        {
             // SAFETY: as in `stop`.
             unsafe { DNSServiceRefDeallocate(conn) };
         }

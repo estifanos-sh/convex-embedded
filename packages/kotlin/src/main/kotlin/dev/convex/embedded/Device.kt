@@ -406,7 +406,7 @@ internal class Device private constructor(
       }
       is CoreEffect.Connect, is CoreEffect.Send, is CoreEffect.Cancel, is CoreEffect.Close, is CoreEffect.Auth,
       is CoreEffect.Upload, is CoreEffect.Download, is CoreEffect.Fetch, is CoreEffect.Slot, is CoreEffect.Fill,
-      is CoreEffect.Empty, is CoreEffect.Browse, is CoreEffect.Advertise ->
+      is CoreEffect.Empty, is CoreEffect.Mark, is CoreEffect.Browse, is CoreEffect.Advertise ->
         if (state is State.Open) platform(effect) else if (effect is CoreEffect.Fill) effect.secret.fill(0)
       is CoreEffect.Taken -> Unit
       is CoreEffect.Identity -> Unit
@@ -466,9 +466,10 @@ internal class Device private constructor(
       is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)
       is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
-      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced)
-      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced)
+      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced, effect.count)
+      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced, effect.count)
       is CoreEffect.Empty -> emptied(effect.op, effect.name, effect.synced)
+      is CoreEffect.Mark -> marked(effect.op, effect.name, effect.count)
       is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
       is CoreEffect.Advertise -> {
         nearby?.close()
@@ -493,12 +494,17 @@ internal class Device private constructor(
   }
 
   /** Reads the secret slot [name] off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
-  private fun slotted(op: Long, name: String, synced: Boolean) {
+  private fun slotted(op: Long, name: String, synced: Boolean, count: Long?) {
     val slot = slot ?: return
     val held = if (synced) Synced(context, slot) else null
     scope.launch(Dispatchers.IO) {
       val input = try {
-        CoreInput.Slotted(op, secret = if (held != null) held.read(name) else slot.read(name))
+        val secret = when {
+          held != null -> held.read(name)
+          count != null -> slot.device(name, count)
+          else -> slot.read(name)
+        }
+        CoreInput.Slotted(op, secret = secret)
       } catch (error: Exception) {
         CoreInput.Slotted(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
@@ -511,12 +517,12 @@ internal class Device private constructor(
   }
 
   /** Writes [secret] to the empty slot [name] off the core's thread, answered `filled`. */
-  private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean) {
+  private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean, count: Long?) {
     val slot = slot ?: return
     val held = if (synced) Synced(context, slot) else null
     scope.launch(Dispatchers.IO) {
       val input = try {
-        if (held != null) held.fill(name, secret) else slot.fill(name, secret)
+        if (held != null) held.fill(name, secret) else slot.fill(name, secret, count)
         CoreInput.Filled(op)
       } catch (error: Exception) {
         CoreInput.Filled(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
@@ -537,6 +543,20 @@ internal class Device private constructor(
         CoreInput.Emptied(op)
       } catch (error: Exception) {
         CoreInput.Emptied(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
+      }
+      withContext(host) { give(input) }
+    }
+  }
+
+  /** docs/spec/storage/durability.md, Marker */
+  private fun marked(op: Long, name: String, count: Long) {
+    val slot = slot ?: return
+    scope.launch(Dispatchers.IO) {
+      val input = try {
+        slot.mark(name, count)
+        CoreInput.Marked(op)
+      } catch (error: Exception) {
+        CoreInput.Marked(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
       }
       withContext(host) { give(input) }
     }
@@ -742,7 +762,7 @@ internal class Device private constructor(
       val device = Device(deployment, handed, store.application)
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
-      val slot = Slot(store.path)
+      val slot = Slot(store.path, device.context.noBackupFilesDir)
       device.slot = slot
       try {
         val key = withContext(Dispatchers.IO) { key(slot, store.path) }

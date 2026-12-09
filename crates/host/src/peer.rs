@@ -5,7 +5,6 @@
 //! performs that part, handed what it must advertise and browse. A relay host is resolved on a
 //! thread of its own, since resolving blocks, and its answer reaches the loop as an event.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -60,13 +59,9 @@ impl Peer {
         ready
     }
 
-    pub(crate) fn resolved(
-        &mut self,
-        registry: &Registry,
-        addresses: std::io::Result<Vec<SocketAddr>>,
-    ) {
+    pub(crate) fn resolved(&mut self, registry: &Registry, resolved: crate::endpoint::Resolved) {
         if let Some(station) = &mut self.station {
-            station.resolved(registry, Instant::now(), addresses);
+            station.resolved(registry, Instant::now(), resolved);
         }
     }
 

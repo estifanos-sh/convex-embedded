@@ -885,13 +885,14 @@ pub unsafe extern "C" fn cem_android_unadvertise(handle: u64, error: *mut CemBuf
 ///
 /// # Safety
 ///
-/// `store` and `name` are lent for the call; `context` is usable by `settled` on any thread; a
-/// non-null `error` points to writable `CemBuffer` storage.
+/// `store`, `name` and `count` are lent for the call; `context` is usable by `settled` on any
+/// thread; a non-null `error` points to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_android_slot_read(
     store: CemSlice,
     name: CemSlice,
     synced: bool,
+    count: Option<&u32>,
     context: *mut c_void,
     settled: CemAndroidSettled,
     error: *mut CemBuffer,
@@ -904,17 +905,30 @@ pub unsafe extern "C" fn cem_android_slot_read(
             let store = string(env, store)?;
             let name = string(env, name)?;
             handed(context, settled, &mut |token| {
-                env.call_method(
-                    &attached.platform,
-                    jni_str!("slotRead"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZJ)V"),
-                    &[
-                        JValue::Object(&store),
-                        JValue::Object(&name),
-                        JValue::Bool(synced),
-                        JValue::Long(token),
-                    ],
-                )?;
+                match count {
+                    Some(&count) => env.call_method(
+                        &attached.platform,
+                        jni_str!("slotDevice"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;JJ)V"),
+                        &[
+                            JValue::Object(&store),
+                            JValue::Object(&name),
+                            JValue::Long(i64::from(count)),
+                            JValue::Long(token),
+                        ],
+                    )?,
+                    None => env.call_method(
+                        &attached.platform,
+                        jni_str!("slotRead"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZJ)V"),
+                        &[
+                            JValue::Object(&store),
+                            JValue::Object(&name),
+                            JValue::Bool(synced),
+                            JValue::Long(token),
+                        ],
+                    )?,
+                };
                 Ok(())
             })
         },
@@ -933,6 +947,7 @@ pub unsafe extern "C" fn cem_android_slot_fill(
     name: CemSlice,
     synced: bool,
     secret: CemSlice,
+    count: Option<&u32>,
     context: *mut c_void,
     settled: CemAndroidSettled,
     error: *mut CemBuffer,
@@ -946,15 +961,66 @@ pub unsafe extern "C" fn cem_android_slot_fill(
             let name = string(env, name)?;
             let secret = env.byte_array_from_slice(secret)?;
             handed(context, settled, &mut |token| {
+                match count {
+                    Some(&count) => env.call_method(
+                        &attached.platform,
+                        jni_str!("slotFillDevice"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BJJ)V"),
+                        &[
+                            JValue::Object(&store),
+                            JValue::Object(&name),
+                            JValue::Object(&secret),
+                            JValue::Long(i64::from(count)),
+                            JValue::Long(token),
+                        ],
+                    )?,
+                    None => env.call_method(
+                        &attached.platform,
+                        jni_str!("slotFill"),
+                        jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z[BJ)V"),
+                        &[
+                            JValue::Object(&store),
+                            JValue::Object(&name),
+                            JValue::Bool(synced),
+                            JValue::Object(&secret),
+                            JValue::Long(token),
+                        ],
+                    )?,
+                };
+                Ok(())
+            })
+        },
+    )
+}
+
+/// # Safety
+///
+/// As `cem_android_slot_read`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_android_slot_mark(
+    store: CemSlice,
+    name: CemSlice,
+    count: u32,
+    context: *mut c_void,
+    settled: CemAndroidSettled,
+    error: *mut CemBuffer,
+) -> bool {
+    decoded::<(String, String)>(
+        error,
+        // SAFETY: the caller's contract above.
+        || Ok(unsafe { (text(store)?, text(name)?) }),
+        &mut |env, attached, (store, name)| {
+            let store = string(env, store)?;
+            let name = string(env, name)?;
+            handed(context, settled, &mut |token| {
                 env.call_method(
                     &attached.platform,
-                    jni_str!("slotFill"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z[BJ)V"),
+                    jni_str!("slotMark"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JJ)V"),
                     &[
                         JValue::Object(&store),
                         JValue::Object(&name),
-                        JValue::Bool(synced),
-                        JValue::Object(&secret),
+                        JValue::Long(i64::from(count)),
                         JValue::Long(token),
                     ],
                 )?;

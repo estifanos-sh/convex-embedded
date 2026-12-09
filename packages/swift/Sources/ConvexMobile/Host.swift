@@ -90,6 +90,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   private var key: String?
   private var cache: String?
   private var group: String?
+  private var store: String?
   /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
   private lazy var sockets = Sockets(device: self)
@@ -131,6 +132,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     }
     device.cache = store.cache
     device.group = store.keychainAccessGroup
+    device.store = store.path
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
@@ -658,7 +660,7 @@ final class Host: CorePerformer, @unchecked Sendable {
       turn.took += Int(writes)
     case .ended(let failure):
       Self.log.error("\(failure.message, privacy: .public)")
-    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty:
+    case .connect, .send, .close, .auth, .upload, .download, .cancel, .fetch, .slot, .fill, .empty, .mark:
       guard case .open = state else { return }
       platform(effect)
     case .trace(let span, let error):
@@ -688,9 +690,11 @@ final class Host: CorePerformer, @unchecked Sendable {
     case .download(let op, let url, let chunk): transfers.download(op: op, url: url, chunk: chunk)
     case .cancel(let op): transfers.cancel(op: op)
     case .fetch(let op, let request): transfers.fetch(op: op, request: request)
-    case .slot(let op, let name, let synced): slot(op: op, name: name, synced: synced)
-    case .fill(let op, let name, let secret, let synced): fill(op: op, name: name, secret: secret, synced: synced)
+    case .slot(let op, let name, let synced, let count): slot(op: op, name: name, synced: synced, count: count)
+    case .fill(let op, let name, let secret, let synced, let count):
+      fill(op: op, name: name, secret: secret, synced: synced, count: count)
     case .empty(let op, let name, let synced): empty(op: op, name: name, synced: synced)
+    case .mark(let op, let name, let count): mark(op: op, name: name, count: count)
     default: return
     }
   }
@@ -698,12 +702,13 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml,
   /// Slot); the seed read is wiped once the core was given it, and a device gone meanwhile holds
   /// nothing of it.
-  private func slot(op: UInt32, name: String, synced: Bool) {
-    let group = group
+  private func slot(op: UInt32, name: String, synced: Bool, count: UInt32?) {
+    let (group, store) = (group, store)
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        input = .slotted(op: op, secret: try Slot(group: group, synced: synced).read(name))
+        let slot = Slot(group: group, synced: synced, store: store)
+        input = .slotted(op: op, secret: try count.map { try slot.device(name, count: $0) } ?? slot.read(name))
       } catch {
         input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
@@ -717,12 +722,12 @@ final class Host: CorePerformer, @unchecked Sendable {
 
   /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`; the seed is
   /// wiped once written.
-  private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool) {
-    let group = group
+  private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool, count: UInt32?) {
+    let (group, store) = (group, store)
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        try Slot(group: group, synced: synced).fill(name, secret)
+        try Slot(group: group, synced: synced, store: store).fill(name, secret, count: count)
         input = .filled(op: op)
       } catch {
         input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
@@ -734,14 +739,29 @@ final class Host: CorePerformer, @unchecked Sendable {
 
   /// Removes the slot `name` off the core's thread, answered `emptied`.
   private func empty(op: UInt32, name: String, synced: Bool) {
-    let group = group
+    let (group, store) = (group, store)
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let input: Wire.CoreInput
       do {
-        try Slot(group: group, synced: synced).empty(name)
+        try Slot(group: group, synced: synced, store: store).empty(name)
         input = .emptied(op: op)
       } catch {
         input = .emptied(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
+      }
+      self?.run { self?.give(input) }
+    }
+  }
+
+  /// docs/spec/storage/durability.md, Marker
+  private func mark(op: UInt32, name: String, count: UInt32) {
+    let store = store
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let input: Wire.CoreInput
+      do {
+        try Slot(store: store).mark(name, count)
+        input = .marked(op: op)
+      } catch {
+        input = .marked(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
       }
       self?.run { self?.give(input) }
     }

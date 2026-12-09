@@ -59,7 +59,13 @@ as they stood, it reads what the room holds and never its history, and nothing t
 frame's fate lives only in memory. On Apple and Android that burst, after its
 fence and before it goes, also writes the count of room frames the store has written through it
 into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a
-burst that carries a room frame, none in one that carries none.
+burst that carries a room frame, none in one that carries none. The count is the store's, kept in
+the commit of each own room frame's write, every partition's together, and no clear takes it back.
+Every link message of the turn whose burst writes the marker, and of each turn after it until the
+write is answered, waits for it, in its order, so a record's custody never leaves ahead of its
+frame: one whose write fails never goes, and each link it was for ends, so no frame leaves past a
+marker that does not count it. A host that keeps no
+marker answers the write at once.
 
 ## Edges
 

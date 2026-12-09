@@ -361,7 +361,7 @@ impl Rooms {
                 store,
                 &mut room.stream,
                 &self.carried,
-                &mut self.effects,
+                (&mut self.effects, &mut self.marker),
                 &mut self.unsent,
             )?;
             asked |= !dials.is_empty();

@@ -11,6 +11,8 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -32,7 +34,58 @@ import javax.crypto.spec.GCMParameterSpec
  * any key here opens, so it reads empty and is filled again. A slot that holds a seed this device can
  * read is never written again.
  */
-internal class Slot(private val store: String) {
+internal class Slot(private val store: String, private val markers: File? = null) {
+  /** docs/spec/sync/keys.yaml, Slot */
+  fun device(name: String, count: Long): ByteArray? {
+    val seed = read(name) ?: return null
+    val marked = marked(name)
+    if (marked != null && marked <= count) return seed
+    seed.fill(0)
+    try {
+      empty(name)
+    } catch (error: IOException) {
+      throw Refused(STORAGE, error)
+    }
+    return null
+  }
+
+  /** docs/spec/storage/durability.md, Marker */
+  fun mark(name: String, count: Long) {
+    val file = marker(name) ?: return
+    val apart = File("${file.path}.apart")
+    FileOutputStream(apart).use { out ->
+      out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(count.toInt()).array())
+      out.fd.sync()
+    }
+    Os.rename(apart.path, file.path)
+    sync(file)
+  }
+
+  private fun marked(name: String): Long? {
+    val file = marker(name) ?: return null
+    val bytes = try {
+      file.readBytes()
+    } catch (error: FileNotFoundException) {
+      if ((error.cause as? ErrnoException)?.errno == OsConstants.ENOENT) return null
+      throw Refused(STORAGE, error)
+    } catch (error: IOException) {
+      throw Refused(STORAGE, error)
+    }
+    if (bytes.size != 4) throw Refused(STORAGE, null)
+    return ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xffffffffL
+  }
+
+  private fun marker(name: String): File? = markers?.let { File(it, "convex-embedded-marker-$name") }
+
+  private fun sync(file: File) {
+    val directory = Os.open(file.absoluteFile.parent, OsConstants.O_RDONLY, 0)
+    try {
+      Os.fsync(directory)
+    } finally {
+      Os.close(directory)
+    }
+  }
+
   /** What the slot [name] holds, null when it is empty. */
   fun read(name: String): ByteArray? {
     try {
@@ -82,7 +135,8 @@ internal class Slot(private val store: String) {
   class Refused(val code: String, cause: Exception?) : Exception("the slot could not be read", cause)
 
   /** Writes [secret] to the empty slot [name], synced to the disk before it returns. */
-  fun fill(name: String, secret: ByteArray) {
+  fun fill(name: String, secret: ByteArray, count: Long? = null) {
+    if (count != null) mark(name, count)
     val file = file(name)
     unfill(name)
     val held = held()
@@ -114,6 +168,14 @@ internal class Slot(private val store: String) {
 
   /** Removes the slot [name], synced to the disk before it returns; an absent slot is empty already. */
   fun empty(name: String) {
+    marker(name)?.let { marker ->
+      try {
+        Os.remove(marker.path)
+        sync(marker)
+      } catch (error: ErrnoException) {
+        if (error.errno != OsConstants.ENOENT) throw IOException("the slot's marker could not be removed", error)
+      }
+    }
     val file = file(name)
     val unfilled = unfill(name)
     try {

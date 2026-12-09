@@ -87,7 +87,7 @@ enum Order {
         add: Vec<Key>,
         drop: Vec<Key>,
     },
-    Resolved(std::io::Result<Vec<SocketAddr>>),
+    Resolved(host::endpoint::Resolved),
     Stop,
 }
 
@@ -305,7 +305,7 @@ impl Thread {
                     Order::Refuse { link, refusal } => self.station.refuse(now, link, refusal),
                     Order::Network => network = true,
                     Order::Browse { add, drop } => self.station.browse(registry, &add, &drop),
-                    Order::Resolved(addresses) => self.station.resolved(registry, now, addresses),
+                    Order::Resolved(resolved) => self.station.resolved(registry, now, resolved),
                     Order::Stop => return,
                 }
             }

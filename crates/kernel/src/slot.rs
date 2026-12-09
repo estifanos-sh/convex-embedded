@@ -60,6 +60,7 @@ enum State {
     Asked {
         op: u32,
         owner: Owner,
+        count: u32,
     },
     /// That slot was empty: `seed`, drawn for it, is written to the slot `name` under `op`, its
     /// `fill` still to be released while `owed`.
@@ -68,6 +69,7 @@ enum State {
         owner: Owner,
         name: String,
         seed: Seed,
+        count: u32,
         owed: bool,
     },
     /// The seed of `owner`, which signs under `public`, and its directory proof for the
@@ -221,14 +223,24 @@ impl Slot {
                 key: store.identity().key(),
                 store: self.store.clone(),
             };
-            self.op = self.op.wrapping_add(1);
-            outbox.effect(&CoreEffect::Slot {
-                op: self.op,
-                name: owner.device(),
-                synced: false,
-            });
-            self.state = State::Asked { op: self.op, owner };
             self.recovery = Recovery::Unread;
+            match store.rooms().framed() {
+                Ok(count) => {
+                    self.op = self.op.wrapping_add(1);
+                    outbox.effect(&CoreEffect::Slot {
+                        op: self.op,
+                        name: owner.device(),
+                        synced: false,
+                        count: Some(count),
+                    });
+                    self.state = State::Asked {
+                        op: self.op,
+                        owner,
+                        count,
+                    };
+                }
+                Err(error) => self.fail(owner, error.to_string(), outbox),
+            }
         }
         let held = match &self.state {
             State::Held { owner, public, .. } if self.stands(owner, store) => Some(*public),
@@ -256,8 +268,12 @@ impl Slot {
             self.read(secret, failure, sealing, outbox);
             return;
         }
-        let owner = match std::mem::take(&mut self.state) {
-            State::Asked { op: asked, owner } if asked == op => owner,
+        let (owner, count) = match std::mem::take(&mut self.state) {
+            State::Asked {
+                op: asked,
+                owner,
+                count,
+            } if asked == op => (owner, count),
             state => {
                 self.state = state;
                 drop(secret.and_then(Seed::take));
@@ -280,6 +296,7 @@ impl Slot {
                     name: owner.device(),
                     owner,
                     seed: Seed::fresh(sealing),
+                    count,
                     owed: true,
                 };
             }
@@ -325,13 +342,13 @@ impl Slot {
         let device = match &self.state {
             State::Filled {
                 name, owed: true, ..
-            } => 17 + name.len() + 32,
+            } => 22 + name.len() + 32,
             _ => 0,
         };
         let recovery = match &self.recovery {
             Recovery::Filled {
                 name, owed: true, ..
-            } => 17 + name.len() + 32,
+            } => 18 + name.len() + 32,
             _ => 0,
         };
         device + recovery
@@ -361,6 +378,7 @@ impl Slot {
                 op: self.op,
                 name: name.clone(),
                 synced: true,
+                count: None,
             });
             self.recovery = Recovery::Asked {
                 op: self.op,
@@ -567,6 +585,7 @@ impl Slot {
             op,
             name,
             seed,
+            count,
             owed,
             ..
         } = &mut self.state
@@ -583,6 +602,7 @@ impl Slot {
             name: std::mem::take(name),
             secret: seed.bytes().to_vec(),
             synced: false,
+            count: Some(*count),
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {
@@ -611,6 +631,7 @@ impl Slot {
             name: std::mem::take(name),
             secret,
             synced: true,
+            count: None,
         };
         fill.encode(out);
         if let CoreEffect::Fill { secret, .. } = &mut fill {
@@ -622,6 +643,14 @@ impl Slot {
     pub(crate) fn seed(&self, store: &EmbeddedStore) -> Option<&Seed> {
         match &self.state {
             State::Held { owner, seed, .. } if self.stands(owner, store) => Some(seed),
+            _ => None,
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub(crate) fn marker(&self, store: &EmbeddedStore) -> Option<String> {
+        match &self.state {
+            State::Held { owner, .. } if self.stands(owner, store) => Some(owner.device()),
             _ => None,
         }
     }

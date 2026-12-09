@@ -98,6 +98,7 @@ impl Core {
             }
             CoreInput::Observe { peers, keys } => self.reports.observe(peers, keys),
             CoreInput::Relay { down } => self.peers.relay(down),
+            CoreInput::Marked { op, failure } => self.outbox.marked(op, failure),
             input @ (CoreInput::Session { .. }
             | CoreInput::Dialed { .. }
             | CoreInput::Linked { .. }

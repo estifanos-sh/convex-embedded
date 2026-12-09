@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use mio::{Registry, Token};
 
-use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve, Unsent};
+use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve, Resolved, Unsent};
 
 /// One report of the endpoint, in order: `Browsed` and `Found` (DNS-SD), `Dialed` (a dial of `key`
 /// began `link`, or none), `Opened`, `Received`, `Writable`, `Streamed` and `Ended` (a link and
@@ -197,13 +197,8 @@ impl Station {
         self.net.resolving()
     }
 
-    pub fn resolved(
-        &mut self,
-        registry: &Registry,
-        now: Instant,
-        addresses: io::Result<Vec<SocketAddr>>,
-    ) {
-        self.net.resolved(registry, now, addresses);
+    pub fn resolved(&mut self, registry: &Registry, now: Instant, resolved: Resolved) {
+        self.net.resolved(registry, now, resolved);
     }
 
     /// One turn after the poll: reads and writes every ready socket, drives the endpoint and

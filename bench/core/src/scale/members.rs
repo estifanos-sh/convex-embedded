@@ -329,6 +329,9 @@ impl Device {
                         secret: Some(vec![5; 32]),
                         failure: None,
                     }),
+                    CoreEffect::Mark { op, .. } => {
+                        inputs.push(CoreInput::Marked { op, failure: None });
+                    }
                     effect @ CoreEffect::Browse { .. } => {
                         let mut out = value::Writer::new();
                         effect.encode(&mut out);

@@ -45,6 +45,7 @@ impl Stream {
 
     /// This end's own frame, written: kept, and crossed to every link.
     pub(super) fn sent(&mut self, order: &mut Order<'_, '_>, frame: &Frame) {
+        order.facts.framed();
         self.keep(frame);
         self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();

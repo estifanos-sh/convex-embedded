@@ -604,12 +604,18 @@ impl Peers {
         // docs/spec/sync/peers.yaml, Room: a stand that failed part way is stood again at the
         // next turn, so no room it took out of the held set is lost until the keys move.
         let Some((key, secret)) = held else {
-            self.rooms.stand(store, Vec::new(), &[0; 32], &[0; 32])?;
+            self.rooms
+                .stand(store, Vec::new(), &[0; 32], &[0; 32], None)?;
             self.seated = at;
             return Ok(());
         };
-        self.rooms
-            .stand(store, outbox.sealer.seated(&key), &key, &secret)?;
+        self.rooms.stand(
+            store,
+            outbox.sealer.seated(&key),
+            &key,
+            &secret,
+            slot.marker(store),
+        )?;
         self.seated = at;
         let sealer = &outbox.sealer;
         self.rooms.replace(

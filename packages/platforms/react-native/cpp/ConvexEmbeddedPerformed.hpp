@@ -114,9 +114,10 @@ class Performer {
   virtual void download(uint32_t op, std::string url, uint32_t chunk) = 0;
   virtual void cancel(uint32_t op) = 0;
   virtual void fetch(uint32_t op, FetchRequest request) = 0;
-  virtual void slot(uint32_t op, std::string name, bool synced) = 0;
-  virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced) = 0;
+  virtual void slot(uint32_t op, std::string name, bool synced, std::optional<uint32_t> count) = 0;
+  virtual void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced, std::optional<uint32_t> count) = 0;
   virtual void empty(uint32_t op, std::string name, bool synced) = 0;
+  virtual void mark(uint32_t op, std::string name, uint32_t count) = 0;
 };
 
 /// Reads the reply the host library hands a platform's `perform`, behind the turn's header,
@@ -127,7 +128,7 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
   in.boolean();
   if (in.boolean()) in.f64();
   while (!in.done()) {
-    switch (in.tag(40)) {
+    switch (in.tag(41)) {
       case 1: {
         auto socket = in.u32();
         auto url = in.str();
@@ -174,7 +175,8 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         auto op = in.u32();
         auto name = in.str();
         auto synced = in.boolean();
-        performer.slot(op, std::move(name), synced);
+        auto count = in.boolean() ? std::optional<uint32_t>(in.u32()) : std::optional<uint32_t>();
+        performer.slot(op, std::move(name), synced, std::move(count));
         break;
       }
       case 26: {
@@ -182,7 +184,8 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         auto name = in.str();
         auto secret = in.bytes();
         auto synced = in.boolean();
-        performer.fill(op, std::move(name), std::move(secret), synced);
+        auto count = in.boolean() ? std::optional<uint32_t>(in.u32()) : std::optional<uint32_t>();
+        performer.fill(op, std::move(name), std::move(secret), synced, std::move(count));
         break;
       }
       case 27: {
@@ -190,6 +193,13 @@ inline void perform(const uint8_t *bytes, size_t size, Performer &performer) {
         auto name = in.str();
         auto synced = in.boolean();
         performer.empty(op, std::move(name), synced);
+        break;
+      }
+      case 28: {
+        auto op = in.u32();
+        auto name = in.str();
+        auto count = in.u32();
+        performer.mark(op, std::move(name), count);
         break;
       }
       default:
@@ -270,6 +280,15 @@ inline std::vector<uint8_t> filled(uint32_t op, const std::optional<HostFailure>
 inline std::vector<uint8_t> emptied(uint32_t op, const std::optional<HostFailure> &failure) {
   Writer out;
   out.u64(47);
+  out.u32(op);
+  out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
+  return out.finish();
+}
+
+/// `marked`, encoded as the one `CoreInput` `cem_give` takes.
+inline std::vector<uint8_t> marked(uint32_t op, const std::optional<HostFailure> &failure) {
+  Writer out;
+  out.u64(48);
   out.u32(op);
   out.boolean(failure.has_value()); if (failure) { write(out, *failure); }
   return out.finish();

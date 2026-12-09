@@ -295,12 +295,13 @@ class ApplePlatform final : public Platform {
   }
 
   void slotRead(const std::string &store, const std::string &name, bool synced,
-                const std::optional<std::string> &group,
+                const std::optional<std::string> &group, std::optional<uint32_t> count,
                 Answer<std::optional<std::vector<uint8_t>>> done) override {
     [swift_ slotRead:ns(store)
                 name:ns(name)
               synced:synced
                group:group ? ns(*group) : nil
+               count:count ? @(*count) : nil
                 done:^(NSString *error, NSMutableData *secret) {
                   if (secret == nil) return done(text(error), std::nullopt);
                   const auto *bytes = static_cast<const uint8_t *>(secret.bytes);
@@ -310,13 +311,14 @@ class ApplePlatform final : public Platform {
 
   void slotFill(const std::string &store, const std::string &name, bool synced,
                 const std::optional<std::string> &group, const std::vector<uint8_t> &secret,
-                Done done) override {
+                std::optional<uint32_t> count, Done done) override {
     NSMutableData *lent = [NSMutableData dataWithBytes:secret.data() length:secret.size()];
     [swift_ slotFill:ns(store)
                 name:ns(name)
               synced:synced
                group:group ? ns(*group) : nil
               secret:lent
+               count:count ? @(*count) : nil
                 done:^(NSString *error) {
                   done(text(error));
                 }];
@@ -331,6 +333,16 @@ class ApplePlatform final : public Platform {
                  done:^(NSString *error) {
                    done(text(error));
                  }];
+  }
+
+  void slotMark(const std::string &store, const std::string &name, uint32_t count,
+                Done done) override {
+    [swift_ slotMark:ns(store)
+                name:ns(name)
+               count:count
+                done:^(NSString *error) {
+                  done(text(error));
+                }];
   }
 
   void slotClear(const std::string &store, const std::string &name,

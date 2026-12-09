@@ -745,10 +745,11 @@ export const BINDING_DECLARATION = {
         unlinked: { link: "u32", ended: "str" },
         // The host's secret slots (docs/spec/sync/keys.yaml, Slot): `slotted`, what the slot the
         // `slot` effect `op` named holds, none for an empty slot; `filled`, the `fill` effect
-        // `op` wrote it; `emptied`, the `empty` effect `op` removed it.
+        // `op` wrote it; `emptied`, the `empty` effect `op` removed it; `marked`, `mark`'s.
         slotted: { op: "u32", secret: "bytes?", failure: "HostFailure?" },
         filled: { op: "u32", failure: "HostFailure?" },
         emptied: { op: "u32", failure: "HostFailure?" },
+        marked: { op: "u32", failure: "HostFailure?" },
         // The host observes the \`peers\` and \`keys\` reports, each while any reader of it is
         // subscribed: the core walks and sends one only while it is observed.
         observe: { peers: "bool", keys: "bool" },
@@ -864,9 +865,10 @@ export const BINDING_DECLARATION = {
         // a `recovery` slot, which a host with an end-to-end encrypted credential sync keeps
         // there, every other slot on this device alone; `keyed`, the Ed25519 public `key` of the
         // partition the store stands in once it holds it, none while it holds none.
-        slot: { op: "u32", name: "str", synced: "bool" },
-        fill: { op: "u32", name: "str", secret: "bytes", synced: "bool" },
+        slot: { op: "u32", name: "str", synced: "bool", count: "u32?" },
+        fill: { op: "u32", name: "str", secret: "bytes", synced: "bool", count: "u32?" },
         empty: { op: "u32", name: "str", synced: "bool" },
+        mark: { op: "u32", name: "str", count: "u32" },
         keyed: { key: "bytes?" },
         // The link `<url>#<text>` an invite this device minted owes its share once the log
         // orders it (docs/spec/sync/keys.yaml, Invited): the platform's share sheet, or, with none,
@@ -916,6 +918,7 @@ export const BINDING_DECLARATION = {
       "slot",
       "fill",
       "empty",
+      "mark",
     ],
     completions: [
       "connected",
@@ -926,6 +929,7 @@ export const BINDING_DECLARATION = {
       "slotted",
       "filled",
       "emptied",
+      "marked",
     ],
     loop: ["listen", "unlisten", "dial", "transmit", "channel", "unlink", "browse"],
   },

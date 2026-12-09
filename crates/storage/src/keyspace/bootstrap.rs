@@ -25,6 +25,8 @@ pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
+/// docs/spec/storage/durability.md, Marker
+pub(crate) const FRAMED_KEY: &str = "room_frames";
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -173,6 +175,22 @@ impl Keys<'_> {
     pub(crate) fn bootstrap_write(&mut self, key: &str, value: &[u8]) {
         let key = self.table(Table::Bootstrap).text(key).into_bytes();
         self.write_with(key, &mut |out| out.extend_from_slice(value));
+    }
+
+    /// docs/spec/storage/durability.md, Marker: the room frames the store has written, every
+    /// partition's, which no clear takes back.
+    pub(crate) fn room_framed(&mut self) -> Result<u32, StorageError> {
+        Ok(self
+            .bootstrap_number(FRAMED_KEY)?
+            .and_then(|framed| u32::try_from(framed).ok())
+            .unwrap_or_default())
+    }
+
+    /// docs/spec/storage/durability.md, Marker: one more room frame written, in its commit.
+    pub(crate) fn room_framed_add(&mut self) -> Result<(), StorageError> {
+        let framed = self.room_framed()?.saturating_add(1);
+        self.bootstrap_write(FRAMED_KEY, &number(i64::from(framed)));
+        Ok(())
     }
 
     pub(crate) fn bootstrap_delete(&mut self, key: &str) {

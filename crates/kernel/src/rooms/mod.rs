@@ -40,6 +40,7 @@ use crate::sealer::Seated;
 #[cfg(feature = "counters")]
 mod bench;
 mod links;
+mod marker;
 mod placed;
 mod report;
 
@@ -154,6 +155,7 @@ pub(crate) struct Rooms {
     /// What each link's parked streams hold, a byte for each stream and its name's and bytes'.
     parking: BTreeMap<u32, usize>,
     effects: Vec<CoreEffect>,
+    marker: marker::Marker,
     seed: Option<seal::Seed>,
     /// Messages and dials the streams asked for that no link or book address carries: a member
     /// no principal link reaches and no directory row homes (docs/spec/sync/peers.yaml, Dialed).
@@ -231,9 +233,11 @@ impl Rooms {
         seated: Vec<Seated>,
         key: &[u8; 32],
         secret: &[u8; 32],
+        marker: Option<String>,
     ) -> Result<(), StorageError> {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
+        self.marker.name(marker);
         self.restand(&seated);
         let mut kept = BTreeMap::new();
         for mut seat in seated {
@@ -258,7 +262,7 @@ impl Rooms {
                             store,
                             &mut old.stream,
                             &self.carried,
-                            &mut self.effects,
+                            (&mut self.effects, &mut self.marker),
                             &mut self.unsent,
                         )?;
                     }
@@ -352,7 +356,7 @@ impl Rooms {
             store,
             &mut room.stream,
             &self.carried,
-            &mut self.effects,
+            (&mut self.effects, &mut self.marker),
             &mut self.unsent,
         )?;
         if self.seed.is_none() {
@@ -374,7 +378,7 @@ impl Rooms {
         store: &EmbeddedStore,
         stream: &mut Stream,
         carried: &BTreeMap<u32, Carried>,
-        effects: &mut Vec<CoreEffect>,
+        (effects, marker): (&mut Vec<CoreEffect>, &mut marker::Marker),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         stream.fault()?;
@@ -382,7 +386,10 @@ impl Rooms {
         let outs: Vec<Out> = stream.effects().collect();
         for out in outs {
             match out {
-                Out::Fence => store.replica().fence()?,
+                Out::Fence => {
+                    store.replica().fence()?;
+                    marker.fenced(store, effects)?;
+                }
                 Out::Send { link, message } => match carried.get(&link) {
                     Some(carried) => effects.push(CoreEffect::Transmit {
                         link: carried.link,

@@ -352,10 +352,10 @@ class StorePerformer final : public performed::Performer,
 
   /// Reads the secret slot `name` on the platform's keystore, answered `slotted`; the seed is wiped
   /// once given (docs/spec/sync/keys.yaml, Slot); a `synced` slot where the platform syncs it.
-  void slot(uint32_t op, std::string name, bool synced) override {
+  void slot(uint32_t op, std::string name, bool synced, std::optional<uint32_t> count) override {
     std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
-      platform->slotRead(store, name, synced, group,
+      platform->slotRead(store, name, synced, group, count,
                          [self, op](std::string error, std::optional<std::vector<uint8_t>> secret) {
                            std::vector<uint8_t> input =
                                error.empty() ? performed::slotted(op, secret, std::nullopt)
@@ -371,10 +371,11 @@ class StorePerformer final : public performed::Performer,
 
   /// Writes the seed `secret` to the empty slot `name`, answered `filled`; the platform copies it
   /// for the write and it is wiped here once handed over.
-  void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced) override {
+  void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced,
+            std::optional<uint32_t> count) override {
     std::shared_ptr<StorePerformer> self = shared_from_this();
     try {
-      platform->slotFill(store, name, synced, group, secret, [self, op](std::string error) {
+      platform->slotFill(store, name, synced, group, secret, count, [self, op](std::string error) {
         self->give(performed::filled(
             op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
       });
@@ -382,6 +383,19 @@ class StorePerformer final : public performed::Performer,
       give(performed::filled(op, refused(error.what())));
     }
     wipe(secret);
+  }
+
+  /// docs/spec/storage/durability.md, Marker
+  void mark(uint32_t op, std::string name, uint32_t count) override {
+    std::shared_ptr<StorePerformer> self = shared_from_this();
+    try {
+      platform->slotMark(store, name, count, [self, op](std::string error) {
+        self->give(performed::marked(
+            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
+      });
+    } catch (const std::exception &error) {
+      give(performed::marked(op, refused(error.what())));
+    }
   }
 
   /// Removes the slot `name`, answered `emptied`.
@@ -743,7 +757,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     if (name.empty()) return refuse(storageFailure("the store's path names no slot"));
     try {
       platform_->slotRead(
-          resolved, name, false, keychainAccessGroup,
+          resolved, name, false, keychainAccessGroup, std::nullopt,
           [start, refuse, resolved, name, group = keychainAccessGroup, platform = platform_](
               std::string error, std::optional<std::vector<uint8_t>> held) {
             if (!error.empty()) return refuse(error);
@@ -756,7 +770,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
             std::vector<uint8_t> drawn(kKey);
             arc4random_buf(drawn.data(), drawn.size());
             try {
-              platform->slotFill(resolved, name, false, group, drawn,
+              platform->slotFill(resolved, name, false, group, drawn, std::nullopt,
                                  [start, refuse, drawn](std::string error) mutable {
                                    if (error.empty()) return start(std::move(drawn));
                                    wipe(drawn);

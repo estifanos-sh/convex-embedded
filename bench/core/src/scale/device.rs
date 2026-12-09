@@ -239,12 +239,18 @@ impl Driven {
     }
 
     /// As [`Self::relaunch`], the fresh core's host effects kept from its first turn, as a host
-    /// that answers its slots, tokens and links hears them.
-    pub(super) fn relaunch_heard(&mut self, online: bool) -> Result<(), String> {
+    /// that answers its slots, tokens and links hears them; `between` is handed the store's path once it closed and before the fresh core opens it, as
+    /// a host's backup reads its files or a restore writes them.
+    pub(super) fn relaunch_between(
+        &mut self,
+        online: bool,
+        between: &dyn Fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
         let root = self.root.clone().ok_or("a core that installed no root")?;
         self.core
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
+        between(Path::new(&self.db))?;
         let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
         fresh.heard = Some(Vec::new());
         fresh.peered = Some(Vec::new());
@@ -458,6 +464,7 @@ impl Driven {
                     effect @ (CoreEffect::Slot { .. }
                     | CoreEffect::Fill { .. }
                     | CoreEffect::Empty { .. }
+                    | CoreEffect::Mark { .. }
                     | CoreEffect::Browse { .. }) => {
                         if let Some(peered) = peered.as_mut() {
                             peered.push(effect);

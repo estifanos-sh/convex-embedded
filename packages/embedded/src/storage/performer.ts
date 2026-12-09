@@ -446,6 +446,9 @@ export class Performer {
       case "empty":
         void this.empty(effect.op, effect.name);
         return;
+      case "mark":
+        this.give({ kind: "marked", op: effect.op });
+        return;
       case "keyed":
         this.host.device.write(effect.key);
         return;

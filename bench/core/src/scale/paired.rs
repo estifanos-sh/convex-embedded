@@ -117,6 +117,11 @@ struct Peer {
     driven: Driven,
     provider: u32,
     slots: BTreeMap<String, Vec<u8>>,
+    /// Each device slot's marker, as Apple's and Android's hosts keep it out of every backup
+    /// (docs/spec/sync/keys.yaml, Slot; docs/spec/storage/durability.md, Marker).
+    markers: BTreeMap<String, u32>,
+    /// The device slots the host emptied as their marker counted more room frames than the store.
+    rolled: u32,
     online: bool,
     socket: Option<u32>,
     endpoint: bool,
@@ -145,6 +150,8 @@ impl Peer {
             driven,
             provider: 0,
             slots: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            rolled: 0,
             online: true,
             socket: None,
             endpoint: false,
@@ -378,7 +385,17 @@ impl World {
             .map_or_else(Vec::new, std::mem::take)
         {
             match effect {
-                CoreEffect::Slot { op, name, .. } => {
+                CoreEffect::Slot {
+                    op, name, count, ..
+                } => {
+                    if let Some(count) = count
+                        && peer.slots.contains_key(&name)
+                        && peer.markers.get(&name).is_none_or(|marked| *marked > count)
+                    {
+                        peer.slots.remove(&name);
+                        peer.markers.remove(&name);
+                        peer.rolled += 1;
+                    }
                     inputs.push(CoreInput::Slotted {
                         op,
                         secret: peer.slots.get(&name).cloned(),
@@ -390,16 +407,25 @@ impl World {
                     name,
                     secret,
                     synced,
+                    count,
                 } => {
                     if !synced {
                         peer.key = seal::Seed::take(secret.clone()).map(|seed| seed.key());
+                    }
+                    if let Some(count) = count {
+                        peer.markers.insert(name.clone(), count);
                     }
                     peer.slots.insert(name, secret);
                     inputs.push(CoreInput::Filled { op, failure: None });
                 }
                 CoreEffect::Empty { op, name, .. } => {
                     peer.slots.remove(&name);
+                    peer.markers.remove(&name);
                     inputs.push(CoreInput::Emptied { op, failure: None });
+                }
+                CoreEffect::Mark { op, name, count } => {
+                    peer.markers.insert(name, count);
+                    inputs.push(CoreInput::Marked { op, failure: None });
                 }
                 _ => {}
             }
@@ -637,7 +663,13 @@ impl World {
 
     /// Device `at`'s core ends and a fresh one opens its store, `online` or not: its endpoint went
     /// with it, so every link it held ends at the far end.
-    fn restart(&mut self, at: usize, online: bool) -> Result<(), String> {
+    /// `between` is handed the store's path while no core holds it.
+    fn restart_between(
+        &mut self,
+        at: usize,
+        online: bool,
+        between: &dyn Fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
         let ended: Vec<((usize, u32), (usize, u32))> = self
             .links
             .iter()
@@ -655,7 +687,7 @@ impl World {
             }
         }
         let peer = self.peers.get_mut(at).ok_or("no such device")?;
-        peer.driven.relaunch_heard(true)?;
+        peer.driven.relaunch_between(true, between)?;
         peer.online = online;
         peer.boot()?;
         self.settle()
@@ -1282,8 +1314,9 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             world.peers.get(1).map_or_else(String::new, shows),
         ),
     );
+    let backup = dir.join("bob-backup");
     let restarted = world
-        .restart(1, false)
+        .restart_between(1, false, &|db| back_up(db, &backup))
         .and_then(|()| world.watch(1, &vault));
     judged.check(
         "restarted",
@@ -1373,8 +1406,89 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         traced.is_empty(),
         format!("{} failure(s) traced in all: {traced:?}", traced.len()),
     );
+    restored(&mut world, &backup, judged)?;
     world.socket.close();
     Ok(())
+}
+
+/// `restored`: Bob's store, copied as a backup holds it when his core restarted, is restored over
+/// his store once he has written room frames since, while his host's marker, which no backup
+/// holds, keeps the count it last wrote: the store counts fewer room frames than the marker, so
+/// his host empties his device slot and a fresh seed fills it, and his room author's turns are
+/// never signed again under the key that signed them (docs/spec/sync/keys.yaml, Slot;
+/// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Forked).
+fn restored(world: &mut World, backup: &Path, judged: &mut Judged) -> Result<(), String> {
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let (key, rolled, marked) = (bob.key, bob.rolled, bob.markers.clone());
+    let traced = bob.traces.len();
+    let restored = world.restart_between(1, false, &|db| restore(backup, db));
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let counted: Vec<(u32, u32)> = marked
+        .iter()
+        .filter_map(|(name, before)| bob.markers.get(name).map(|after| (*before, *after)))
+        .collect();
+    let failed: Vec<&String> = bob.traces[traced.min(bob.traces.len())..]
+        .iter()
+        .filter(|trace| trace.starts_with("slot") || trace.starts_with("marker"))
+        .collect();
+    judged.check(
+        "restored",
+        restored.is_ok()
+            && bob.rolled == rolled + 1
+            && bob.key.is_some()
+            && bob.key != key
+            && !counted.is_empty()
+            && counted.iter().all(|(before, after)| after < before)
+            && failed.is_empty(),
+        format!(
+            "bob's store restored from the backup of his restart: {}; marker before -> after {counted:?}; {} slot(s) emptied by their marker; key {} -> {}; slot traces {failed:?}",
+            restored.as_ref().map_or_else(Clone::clone, |()| "reopened".to_owned()),
+            bob.rolled - rolled,
+            key.map_or_else(String::new, |key| value::Hex::encode(&key[..4])),
+            bob.key.map_or_else(String::new, |key| value::Hex::encode(&key[..4])),
+        ),
+    );
+    Ok(())
+}
+
+fn back_up(db: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+    for file in files(db)? {
+        let name = file.file_name().ok_or("a store file with no name")?;
+        std::fs::copy(&file, to.join(name)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn restore(from: &Path, db: &Path) -> Result<(), String> {
+    for file in files(db)? {
+        std::fs::remove_file(file).map_err(|error| error.to_string())?;
+    }
+    let dir = db.parent().ok_or("a store with no directory")?;
+    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        std::fs::copy(entry.path(), dir.join(entry.file_name()))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn files(db: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let dir = db.parent().ok_or("a store with no directory")?;
+    let name = db
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("a store with no name")?;
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let file = entry.file_name();
+        let file = file.to_string_lossy();
+        if file == name || file.starts_with(&format!("{name}-")) {
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
 }
 
 /// `carried`: a second device of Alice's signs in, shows its request, and her first device

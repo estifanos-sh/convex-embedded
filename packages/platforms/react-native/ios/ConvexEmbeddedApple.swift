@@ -32,6 +32,7 @@ public final class ConvexEmbeddedApple: NSObject {
   private let lock = NSLock()
   private var stores: [UInt64: Store] = [:]
   private let blobs: () -> NSObject?
+  private let files = Result { try Files.sweep() }
 
   /// `blobs` answers React Native's blob module (`RCTBlobManager`), which holds the bytes of every
   /// `Blob` JavaScript sees. It is reached by the module's name, since this pod links no React
@@ -70,7 +71,7 @@ public final class ConvexEmbeddedApple: NSObject {
   }
 
   @objc public func opened(_ handle: UInt64) throws {
-    let store = Store(handle: handle, files: try Files.open())
+    let store = Store(handle: handle, files: Files.open(try files.get()))
     lock.lock()
     stores[handle] = store
     lock.unlock()
@@ -238,12 +239,14 @@ public final class ConvexEmbeddedApple: NSObject {
   /// Keychain item `Slot.swift` reads, in the access group `group` when one is given. The seed is
   /// lent to `done` for the call, then wiped.
   @objc public func slotRead(
-    _ store: String, name: String, synced: Bool, group: String?,
+    _ store: String, name: String, synced: Bool, group: String?, count: NSNumber?,
     done: @escaping (String?, NSMutableData?) -> Void
   ) {
     Self.storeQueue.async {
       do {
-        guard let secret = try Slot(group: group, synced: synced).read(name) else { return done(nil, nil) }
+        let slot = Slot(group: group, synced: synced, store: store)
+        let read = try count.map { try slot.device(name, count: $0.uint32Value) } ?? slot.read(name)
+        guard let secret = read else { return done(nil, nil) }
         let lent = NSMutableData(bytes: secret, length: secret.count)
         Slot.wipe(secret)
         done(nil, lent)
@@ -272,14 +275,14 @@ public final class ConvexEmbeddedApple: NSObject {
   /// wiping `secret` and the copy made of it once written.
   @objc public func slotFill(
     _ store: String, name: String, synced: Bool, group: String?, secret: NSMutableData,
-    done: @escaping (String?) -> Void
+    count: NSNumber?, done: @escaping (String?) -> Void
   ) {
     Self.storeQueue.async {
       let bytes = [UInt8](UnsafeRawBufferPointer(start: secret.bytes, count: secret.length))
       secret.resetBytes(in: NSRange(location: 0, length: secret.length))
       defer { Slot.wipe(bytes) }
       do {
-        try Slot(group: group, synced: synced).fill(name, bytes)
+        try Slot(group: group, synced: synced, store: store).fill(name, bytes, count: count?.uint32Value)
         done(nil)
       } catch {
         done(String(describing: error))
@@ -294,7 +297,19 @@ public final class ConvexEmbeddedApple: NSObject {
   ) {
     Self.storeQueue.async {
       do {
-        try Slot(group: group, synced: synced).empty(name)
+        try Slot(group: group, synced: synced, store: store).empty(name)
+        done(nil)
+      } catch {
+        done(String(describing: error))
+      }
+    }
+  }
+
+  /// docs/spec/storage/durability.md, Marker
+  @objc public func slotMark(_ store: String, name: String, count: UInt32, done: @escaping (String?) -> Void) {
+    Self.storeQueue.async {
+      do {
+        try Slot(store: store).mark(name, count)
         done(nil)
       } catch {
         done(String(describing: error))
@@ -605,10 +620,8 @@ final class Store {
 /// written out once and shared: each URL handed out is a link of its own to that one export, and
 /// each Blob a read hands out maps it. A URL lives until the runtime releases it (no watch names
 /// it, its file was deleted, or the partition moved) or the store closes, and the export until
-/// nothing links or maps it; a process starts by removing what an earlier one left.
+/// nothing links or maps it; the platform starts by removing what an earlier one left.
 final class Files {
-  private static let lock = NSLock()
-  private static var swept = false
   private let directory: URL
   private let lock = NSLock()
   /// Each file's export, by the file's key, and the key each URL handed out links, by its path.
@@ -625,20 +638,19 @@ final class Files {
     self.directory = directory
   }
 
-  static func open() throws -> Files {
+  static func sweep() throws -> URL {
     let root = try FileManager.default.url(
       for: .cachesDirectory,
       in: .userDomainMask,
       appropriateFor: nil,
       create: true
     ).appendingPathComponent("ConvexEmbedded/files", isDirectory: true)
-    lock.lock()
-    defer { lock.unlock() }
-    if !swept {
-      try? FileManager.default.removeItem(at: root)
-      swept = true
-    }
-    return Files(directory: root.appendingPathComponent(UUID().uuidString, isDirectory: true))
+    try? FileManager.default.removeItem(at: root)
+    return root
+  }
+
+  static func open(_ root: URL) -> Files {
+    Files(directory: root.appendingPathComponent(UUID().uuidString, isDirectory: true))
   }
 
   /// A new link to the export of `key`, named with `contentType`'s extension, or nil when `write`
@@ -992,15 +1004,13 @@ final class Sockets {
     var request = URLRequest(url: target)
     request.timeoutInterval = unbounded
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-    let socket = Socket(request: request, frame: frame)
-    socket.ended = { [weak self, weak socket] in
-      guard let self, let socket else { return }
-      self.forget(id, socket)
+    let socket = Socket(request: request, frame: frame, opened: opened) { [weak self] socket in
+      self?.forget(id, socket)
     }
     lock.lock()
     sockets[id] = socket
     lock.unlock()
-    socket.start(opened)
+    socket.start()
   }
 
   func gone(_ id: Int, gone: @escaping (NSNumber?, String) -> Void) {
@@ -1047,18 +1057,28 @@ final class Sockets {
 /// (2026-10-10, 100 MB offered): with no `receive` outstanding the task reads nothing past the
 /// kernel's buffer, as `NWConnection` does, so the simpler API is used.
 private final class Socket: NSObject, URLSessionWebSocketDelegate {
+  private enum State {
+    case asked(opened: (String?) -> Void, gone: ((NSNumber?, String) -> Void)?)
+    case open(gone: ((NSNumber?, String) -> Void)?)
+    case ended(reason: String, code: NSNumber?)
+  }
+
   private let lock = NSLock()
   private let frame: (String) throws -> String?
+  private let ended: (Socket) -> Void
   private var session: URLSession!
   private var task: URLSessionWebSocketTask!
-  private var opened: ((String?) -> Void)?
-  private var reason: String?
-  private var code: NSNumber?
-  private var waiting: ((NSNumber?, String) -> Void)?
-  var ended: (() -> Void)?
+  private var state: State
 
-  init(request: URLRequest, frame: @escaping (String) throws -> String?) {
+  init(
+    request: URLRequest,
+    frame: @escaping (String) throws -> String?,
+    opened: @escaping (String?) -> Void,
+    ended: @escaping (Socket) -> Void
+  ) {
     self.frame = frame
+    self.ended = ended
+    state = .asked(opened: opened, gone: nil)
     super.init()
     // A queue of its own: its receive handler blocks until the client takes each frame.
     let queue = OperationQueue()
@@ -1070,10 +1090,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     task.maximumMessageSize = Int.max
   }
 
-  func start(_ opened: @escaping (String?) -> Void) {
-    lock.lock()
-    self.opened = opened
-    lock.unlock()
+  func start() {
     task.resume()
   }
 
@@ -1083,8 +1100,11 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     didOpenWithProtocol protocol: String?
   ) {
     lock.lock()
-    let promise = opened
-    opened = nil
+    var promise: ((String?) -> Void)?
+    if case .asked(let opened, let gone) = state {
+      promise = opened
+      state = .open(gone: gone)
+    }
     lock.unlock()
     promise?(nil)
     receive()
@@ -1137,9 +1157,9 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   /// answers keeps no connection.
   func close(code: Int, reason: String) {
     lock.lock()
-    let connecting = opened != nil
+    let asked = if case .asked = state { true } else { false }
     lock.unlock()
-    if connecting {
+    if asked {
       task.cancel()
     } else {
       let closeCode = URLSessionWebSocketTask.CloseCode(rawValue: code) ?? .normalClosure
@@ -1150,12 +1170,13 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
 
   func whenGone(_ gone: @escaping (NSNumber?, String) -> Void) {
     lock.lock()
-    if let reason {
-      let code = code
+    switch state {
+    case .ended(let reason, let code):
       lock.unlock()
       return gone(code, reason)
+    case .asked(let opened, _): state = .asked(opened: opened, gone: gone)
+    case .open: state = .open(gone: gone)
     }
-    waiting = gone
     lock.unlock()
   }
 
@@ -1164,18 +1185,18 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   private func finish(_ text: String, code: Int? = nil) {
     let framed = code.map { NSNumber(value: $0) }
     lock.lock()
-    guard reason == nil else { return lock.unlock() }
-    reason = text
-    self.code = framed
-    let pending = opened
-    let gone = waiting
-    opened = nil
-    waiting = nil
+    let held = state
+    if case .ended = held { return lock.unlock() }
+    state = .ended(reason: text, code: framed)
     lock.unlock()
-    pending?(text)
-    gone?(framed, text)
-    ended?()
-    ended = nil
+    switch held {
+    case .asked(let opened, let gone):
+      opened(text)
+      gone?(framed, text)
+    case .open(let gone): gone?(framed, text)
+    case .ended: return
+    }
+    ended(self)
     session.finishTasksAndInvalidate()
   }
 }

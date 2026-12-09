@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use binding::{CallRequest, CoreAnswer, CoreEffect, Stand, Writer};
+use binding::{CallRequest, CoreAnswer, CoreEffect, HostFailure, Stand, Writer};
 use storage::EmbeddedStore;
 
 use crate::edits;
@@ -28,9 +28,29 @@ pub(crate) enum On {
     Deployment,
 }
 
+/// docs/spec/storage/durability.md, Marker
+#[derive(Default)]
+struct Queued {
+    bytes: Writer<'static>,
+    links: BTreeSet<u32>,
+}
+
+/// docs/spec/storage/durability.md, Marker
+enum Hold {
+    Free(Box<Queued>),
+    Asked { op: u32, held: Box<Queued> },
+}
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self::Free(Box::default())
+    }
+}
+
 #[derive(Default)]
 pub struct Outbox {
     released: Writer<'static>,
+    hold: Hold,
     /// docs/spec/queries/watches.yaml, Landed: what each client's turns released, which leaves at
     /// a turn's end once none of that client's watches owes a run; under `None`, the settlements
     /// of calls no client made, which leave once nothing of any client's waits.
@@ -293,8 +313,51 @@ impl Outbox {
         }
     }
 
+    /// docs/spec/storage/durability.md, Marker
     pub fn effect(&mut self, effect: &CoreEffect) {
-        sized(effect, &mut self.released);
+        match effect {
+            CoreEffect::Mark { op, .. } => {
+                let held = match std::mem::take(&mut self.hold) {
+                    Hold::Free(held) | Hold::Asked { held, .. } => held,
+                };
+                self.hold = Hold::Asked { op: *op, held };
+                sized(effect, &mut self.released);
+            }
+            CoreEffect::Transmit { link, .. } | CoreEffect::Unlink { link, .. } => {
+                let (Hold::Free(held) | Hold::Asked { held, .. }) = &mut self.hold;
+                held.links.insert(*link);
+                sized(effect, &mut held.bytes);
+            }
+            _ => sized(effect, &mut self.released),
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub(crate) fn marked(&mut self, op: u32, failure: Option<HostFailure>) {
+        if !matches!(self.hold, Hold::Asked { op: asked, .. } if asked == op) {
+            return;
+        }
+        let (Hold::Free(held) | Hold::Asked { held, .. }) = std::mem::take(&mut self.hold);
+        let Some(failure) = failure else {
+            self.hold = Hold::Free(held);
+            return;
+        };
+        sized(
+            &CoreEffect::Trace {
+                span: "marker".to_owned(),
+                error: failure.message,
+            },
+            &mut self.released,
+        );
+        for link in held.links {
+            sized(
+                &CoreEffect::Unlink {
+                    link,
+                    refusal: None,
+                },
+                &mut self.released,
+            );
+        }
     }
 
     /// The watch owes an answer for the changes from `at` on.
@@ -640,6 +703,11 @@ impl Outbox {
     #[must_use]
     #[inline(never)]
     pub fn release(&mut self) -> Vec<u8> {
+        if let Hold::Free(held) = &mut self.hold {
+            let bytes = std::mem::take(&mut **held).bytes.finish();
+            self.released.reserve(bytes.len());
+            self.released.raw(&bytes);
+        }
         std::mem::take(&mut self.released).finish()
     }
 }

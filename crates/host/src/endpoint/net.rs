@@ -19,22 +19,42 @@ use super::{Addr, Down, Endpoint, Held, Link, MESSAGE, Socket, Told, mapped};
 pub struct Resolve {
     pub host: String,
     pub port: u16,
+    op: u64,
 }
 
 impl Resolve {
     /// Resolves on the calling thread, which blocks.
-    pub fn run(&self) -> io::Result<Vec<SocketAddr>> {
-        Ok((self.host.as_str(), self.port).to_socket_addrs()?.collect())
+    pub fn run(&self) -> Resolved {
+        Resolved {
+            op: self.op,
+            addrs: (self.host.as_str(), self.port)
+                .to_socket_addrs()
+                .map(Iterator::collect),
+        }
     }
+}
+
+pub struct Resolved {
+    op: u64,
+    addrs: io::Result<Vec<SocketAddr>>,
 }
 
 /// The relay's TCP stream, which [`Socket`] holds dialing from the resolve through the connect,
 /// and open once it connected.
 enum Stream {
     None,
-    Unresolved,
-    Dialed { stream: TcpStream, addr: SocketAddr },
-    Open { stream: TcpStream },
+    Unresolved {
+        op: u64,
+        asked: Option<Resolve>,
+    },
+    Dialed {
+        stream: TcpStream,
+        addr: SocketAddr,
+        untried: Vec<SocketAddr>,
+    },
+    Open {
+        stream: TcpStream,
+    },
 }
 
 pub struct Net {
@@ -46,9 +66,7 @@ pub struct Net {
     stream: Stream,
     /// Why the relay's socket last ended.
     down: Option<Down>,
-    /// The relay's addresses not yet tried, the next last: a connect that fails moves to the next.
-    untried: Vec<SocketAddr>,
-    resolving: Option<Resolve>,
+    resolves: u64,
     udp_token: Token,
     relay_token: Token,
     /// The largest datagram a peer sends this endpoint, the `max_udp_payload_size` it advertises:
@@ -95,8 +113,7 @@ impl Net {
             socket: Socket::new(),
             stream: Stream::None,
             down: None,
-            untried: Vec::new(),
-            resolving: None,
+            resolves: 0,
             udp_token: base,
             relay_token: Token(base.0 + 1),
             datagram,
@@ -145,22 +162,20 @@ impl Net {
 
     /// A relay host to resolve, taken by the loop's owner.
     pub const fn resolving(&mut self) -> Option<Resolve> {
-        self.resolving.take()
+        match &mut self.stream {
+            Stream::Unresolved { asked, .. } => asked.take(),
+            Stream::None | Stream::Dialed { .. } | Stream::Open { .. } => None,
+        }
     }
 
     /// The relay host's addresses, or why there are none.
-    pub fn resolved(
-        &mut self,
-        registry: &Registry,
-        now: Instant,
-        addrs: io::Result<Vec<SocketAddr>>,
-    ) {
-        if !matches!(self.stream, Stream::Unresolved) {
+    pub fn resolved(&mut self, registry: &Registry, now: Instant, resolved: Resolved) {
+        if !matches!(self.stream, Stream::Unresolved { op, .. } if op == resolved.op) {
             return;
         }
-        self.untried = addrs.unwrap_or_default();
-        self.untried.reverse();
-        self.next(registry, now);
+        let mut untried = resolved.addrs.unwrap_or_default();
+        untried.reverse();
+        self.next(registry, now, untried);
     }
 
     /// Dials `addr`, and the relay's stream when the dial goes through it ([`Socket::dial`]).
@@ -187,48 +202,33 @@ impl Net {
             return self.socket.closed(&mut self.endpoint, now);
         };
         if let Ok(ip) = url.host.parse::<IpAddr>() {
-            self.untried = vec![SocketAddr::new(ip, url.port)];
-            self.next(registry, now);
+            self.next(registry, now, vec![SocketAddr::new(ip, url.port)]);
         } else {
-            self.resolving = Some(Resolve {
-                host: url.host.clone(),
-                port: url.port,
-            });
-            self.stream = Stream::Unresolved;
-        }
-    }
-
-    /// Connects to the next address the relay has, or tells the socket the dial ended when none
-    /// is left.
-    fn next(&mut self, registry: &Registry, now: Instant) {
-        while matches!(self.stream, Stream::None | Stream::Unresolved) {
-            let Some(addr) = self.untried.pop() else {
-                self.stream = Stream::None;
-                return self.socket.closed(&mut self.endpoint, now);
+            self.resolves = self.resolves.wrapping_add(1);
+            self.stream = Stream::Unresolved {
+                op: self.resolves,
+                asked: Some(Resolve {
+                    host: url.host.clone(),
+                    port: url.port,
+                    op: self.resolves,
+                }),
             };
-            self.connect(registry, addr);
         }
     }
 
-    fn connect(&mut self, registry: &Registry, addr: SocketAddr) {
-        self.stream = match TcpStream::connect(addr) {
-            Ok(mut stream) => {
-                #[expect(
-                    clippy::unused_result_ok,
-                    reason = "a socket that refuses no-delay only batches the relay's writes"
-                )]
-                stream.set_nodelay(true).ok();
-                match registry.register(
-                    &mut stream,
-                    self.relay_token,
-                    Interest::READABLE | Interest::WRITABLE,
-                ) {
-                    Ok(()) => Stream::Dialed { stream, addr },
-                    Err(_) => Stream::None,
-                }
+    fn next(&mut self, registry: &Registry, now: Instant, mut untried: Vec<SocketAddr>) {
+        while let Some(addr) = untried.pop() {
+            if let Some(stream) = connect(registry, self.relay_token, addr) {
+                self.stream = Stream::Dialed {
+                    stream,
+                    addr,
+                    untried,
+                };
+                return;
             }
-            Err(_) => Stream::None,
-        };
+        }
+        self.stream = Stream::None;
+        self.socket.closed(&mut self.endpoint, now);
     }
 
     /// The network changed: the endpoint learns where its socket is reachable now, a relay
@@ -246,7 +246,7 @@ impl Net {
                         !ip.is_unspecified() && !addresses.contains(&ip)
                     })
             }
-            Stream::None | Stream::Unresolved => false,
+            Stream::None | Stream::Unresolved { .. } => false,
         };
         let mut told = Told::default();
         if vanished {
@@ -346,7 +346,7 @@ impl Net {
     }
 
     fn relay(&mut self, registry: &Registry, now: Instant, told: &mut Told) {
-        if let Stream::Dialed { stream, addr } = &mut self.stream {
+        if let Stream::Dialed { stream, addr, .. } = &mut self.stream {
             if !matches!(stream.take_error(), Ok(None)) {
                 return self.failed(registry, now);
             }
@@ -436,9 +436,13 @@ impl Net {
 
     /// The relay's stream failed to connect: the next address is tried.
     fn failed(&mut self, registry: &Registry, now: Instant) {
+        let untried = match &mut self.stream {
+            Stream::Dialed { untried, .. } => std::mem::take(untried),
+            Stream::None | Stream::Unresolved { .. } | Stream::Open { .. } => Vec::new(),
+        };
         self.release(registry);
         self.down = Some(Down::Socket);
-        self.next(registry, now);
+        self.next(registry, now, untried);
     }
 
     /// The relay's open stream ended, `down` saying why.
@@ -458,10 +462,23 @@ impl Net {
                 )]
                 registry.deregister(&mut stream).ok();
             }
-            Stream::None | Stream::Unresolved => {}
+            Stream::None | Stream::Unresolved { .. } => {}
         }
         self.relay_in.clear();
     }
+}
+
+fn connect(registry: &Registry, token: Token, addr: SocketAddr) -> Option<TcpStream> {
+    let mut stream = TcpStream::connect(addr).ok()?;
+    #[expect(
+        clippy::unused_result_ok,
+        reason = "a socket that refuses no-delay only batches the relay's writes"
+    )]
+    stream.set_nodelay(true).ok();
+    registry
+        .register(&mut stream, token, Interest::READABLE | Interest::WRITABLE)
+        .ok()?;
+    Some(stream)
 }
 
 /// Every address on the host's interfaces, loopback and link-local among them.
