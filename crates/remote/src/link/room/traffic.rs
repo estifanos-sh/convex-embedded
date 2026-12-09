@@ -117,7 +117,6 @@ impl Stream {
     pub(super) fn sent(&mut self, order: &mut Order<'_, '_>, frame: &Frame) {
         order.facts.framed();
         self.keep(frame);
-        self.carry(&frame.header);
         let links: Vec<u32> = self.links.keys().copied().collect();
         for link in links {
             self.cross(order, link, frame);
@@ -128,17 +127,6 @@ impl Stream {
     pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
         self.lend(|_, order| order.spoken(&frame.header, &frame.writes))
             .unwrap_or_default()
-    }
-
-    pub(super) fn carry(&mut self, header: &Header) {
-        for digest in &header.deletes {
-            if self.deletes.contains_key(digest) {
-                self.carriers
-                    .entry(*digest)
-                    .or_default()
-                    .insert(header.author);
-            }
-        }
     }
 
     /// `frame` to `link`'s far end: nothing to an account this end withholds from, nothing anchored
@@ -229,7 +217,6 @@ impl Stream {
                 return taken;
             }
         }
-        self.carry(header);
         if !order.room.relays(header) {
             return taken;
         }
@@ -300,7 +287,6 @@ impl Stream {
             }
             return;
         }
-        self.carry(header);
         if !order.room.relays(header) {
             return;
         }

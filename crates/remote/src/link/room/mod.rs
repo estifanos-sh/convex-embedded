@@ -217,8 +217,6 @@ pub struct Stream {
     deletes: BTreeMap<[u8; 32], (u32, Deletion)>,
     /// The accounts a delete this end holds or an ordered `Remove` removed.
     withheld: BTreeSet<u32>,
-    /// docs/spec/sync/peers.yaml, Observed: the member devices whose frames show each delete held.
-    carriers: BTreeMap<[u8; 32], BTreeSet<Author>>,
     out: Vec<Out>,
     /// docs/spec/sync/peers.yaml, Forked: how many of `out`'s messages events of committed
     /// transactions queued; a frame past them is one the transaction under way queued.
@@ -288,7 +286,6 @@ impl Stream {
             heads: Heads::default(),
             deletes: BTreeMap::new(),
             withheld: BTreeSet::new(),
-            carriers: BTreeMap::new(),
             out: Vec::new(),
             queued: 0,
             counts: Counts::default(),

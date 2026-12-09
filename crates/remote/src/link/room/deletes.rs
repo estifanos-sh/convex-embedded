@@ -120,7 +120,6 @@ impl Stream {
                 .collect();
             for digest in ordered {
                 stream.deletes.remove(&digest);
-                stream.carriers.remove(&digest);
                 stream.kept.deletes.insert(digest);
             }
         });

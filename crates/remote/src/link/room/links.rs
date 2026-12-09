@@ -303,10 +303,19 @@ impl Stream {
     /// whose frames show they hold it.
     #[must_use]
     pub fn removals(&self) -> Vec<(u32, u32)> {
+        let carried: Vec<[u8; 32]> = self
+            .room(|room| {
+                room.vector()
+                    .into_iter()
+                    .filter_map(|(author, past)| room.header(author, past.saturating_sub(1)))
+                    .flat_map(|(header, _)| header.deletes.iter().copied())
+                    .collect()
+            })
+            .unwrap_or_default();
         self.deletes
             .iter()
             .map(|(digest, (account, _))| {
-                let holders = self.carriers.get(digest).map_or_default(BTreeSet::len);
+                let holders = carried.iter().filter(|held| *held == digest).count();
                 (*account, u32::try_from(holders).unwrap_or(u32::MAX))
             })
             .collect()
