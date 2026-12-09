@@ -18,6 +18,7 @@ counters = ["lsm/counters"]
 [dependencies]
 base64 = { workspace = true }
 lsm = { workspace = true }
+hashbrown = { workspace = true }
 rustc-hash = { workspace = true }
 sequence = { workspace = true }
 serde = { workspace = true }

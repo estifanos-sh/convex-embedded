@@ -119,6 +119,8 @@ fn ingest(dir: &Path, shape: Shape, n: usize) -> Result<Ingest, StorageError> {
 
 const N: usize = 1_000;
 
+const FLOOR: u64 = 7;
+
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let mut pass = true;
     for (shape, label) in [
@@ -152,6 +154,17 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
                 N as u64,
                 per(at, &small),
                 per(at_m, &large),
+            );
+        }
+        if let Shape::One = shape {
+            pass &= bench_trace::within(
+                "P1",
+                "ingest one mutation, allocations a row (1.6x its floor)",
+                "allocations",
+                N as u64,
+                FLOOR * 8 / 5,
+                per(small.blocks, &small),
+                per(large.blocks, &large),
             );
         }
         pass &= bench_trace::within(

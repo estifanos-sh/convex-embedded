@@ -4,7 +4,6 @@
 //! `start_next` counts), evaluates Convex's filter expression on it, and hands on only the rows
 //! every filter passes. A rejected row never leaves the store.
 
-use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::btree_map;
 use std::ops::Bound as Edge;
@@ -74,17 +73,15 @@ enum Next {
 struct Scanner<'r> {
     runtime: &'r TableRuntime,
     reads: &'r Reads,
-    /// The open run a read of its handler lays over the store's rows, and the buffer its row
-    /// lookups key into.
-    run: Option<(&'r Run, &'r RefCell<String>)>,
+    /// The open run a read of its handler lays over the store's rows.
+    run: Option<&'r Run>,
 }
 
 impl Scanner<'_> {
     /// Whether the open run wrote or deleted the store's row `id`, which the walk passes over.
     fn shadowed(&self, id: &str) -> bool {
-        self.run.is_some_and(|(run, probe)| {
-            run.stands_in(&mut probe.borrow_mut(), &self.runtime.def.name, id)
-        })
+        self.run
+            .is_some_and(|run| run.stands_in(&self.runtime.def.name, id))
     }
 }
 
@@ -416,11 +413,10 @@ impl Txn<'_> {
             (Some(_), _) => return Err(no_run()),
             (None, _) => None,
         };
-        let probe = RefCell::new(String::new());
         let reading = Scanner {
             runtime: &runtime,
             reads: &reads,
-            run: run.map(|(_, run)| (run, &probe)),
+            run: run.map(|(_, run)| run),
         };
         let staging = match run {
             Some((at, run)) => match (

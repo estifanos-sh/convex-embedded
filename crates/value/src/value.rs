@@ -550,27 +550,31 @@ impl Value {
     /// terminator, and each object field its name and a separator. Walked without recursion.
     #[must_use]
     pub fn size(&self) -> usize {
-        Self::sum(Some(self), Vec::new())
+        Self::sum(std::iter::once(self))
     }
 
-    /// The sizes of `first`, of the values on `stack` and of everything they hold, summed.
-    pub(crate) fn sum<'a>(mut first: Option<&'a Self>, mut stack: Vec<&'a Self>) -> usize {
+    /// The sizes of `values` and of everything they hold, summed.
+    pub(crate) fn sum<'a>(values: impl Iterator<Item = &'a Self>) -> usize {
+        let mut stack: Vec<&'a Self> = Vec::new();
         let mut bytes = 0;
-        while let Some(next) = first.take().or_else(|| stack.pop()) {
-            bytes += match next {
-                Self::Null | Self::Boolean(_) => 1,
-                Self::Int64(_) | Self::Float64(_) | Self::CommitTs => 9,
-                Self::String(text) => 2 + text.len(),
-                Self::Bytes(data) => 2 + data.len(),
-                Self::Array(items) => {
-                    stack.extend(items);
-                    2
-                }
-                Self::Object(fields) => {
-                    stack.extend(fields.values());
-                    fields.node()
-                }
-            };
+        for value in values {
+            let mut first = Some(value);
+            while let Some(next) = first.take().or_else(|| stack.pop()) {
+                bytes += match next {
+                    Self::Null | Self::Boolean(_) => 1,
+                    Self::Int64(_) | Self::Float64(_) | Self::CommitTs => 9,
+                    Self::String(text) => 2 + text.len(),
+                    Self::Bytes(data) => 2 + data.len(),
+                    Self::Array(items) => {
+                        stack.extend(items);
+                        2
+                    }
+                    Self::Object(fields) => {
+                        stack.extend(fields.values());
+                        fields.node()
+                    }
+                };
+            }
         }
         bytes
     }
@@ -580,16 +584,24 @@ impl Value {
     /// recursion, holding open only the containers on the path to the value it visits.
     #[must_use]
     pub fn nesting(&self) -> usize {
-        let mut deepest = 0;
+        if !matches!(self, Self::Array(_) | Self::Object(_)) {
+            return 0;
+        }
+        let mut deepest = 1;
         let mut stack: Vec<Open<'_>> = Vec::new();
-        let mut next = Some(self);
+        let mut open = Open { value: self, at: 0 };
         loop {
-            let Some(value) = next.take().or_else(|| Open::next(&mut stack)) else {
-                return deepest;
-            };
-            if matches!(value, Self::Array(_) | Self::Object(_)) {
-                stack.push(Open { value, at: 0 });
-                deepest = deepest.max(stack.len());
+            match open.next() {
+                Some(value @ (Self::Array(_) | Self::Object(_))) => {
+                    stack.push(open);
+                    open = Open { value, at: 0 };
+                    deepest = deepest.max(stack.len() + 1);
+                }
+                Some(_) => {}
+                None => match stack.pop() {
+                    Some(outer) => open = outer,
+                    None => return deepest,
+                },
             }
         }
     }
@@ -726,20 +738,14 @@ struct Open<'a> {
 }
 
 impl<'a> Open<'a> {
-    /// The next value the innermost open container holds, closing each one it finds spent.
-    fn next(stack: &mut Vec<Self>) -> Option<&'a Value> {
-        loop {
-            let open = stack.last_mut()?;
-            let next = match open.value {
-                Value::Array(items) => items.get(open.at),
-                Value::Object(fields) => fields.slots().get(open.at).map(|(_, value)| value),
-                _ => None,
-            };
-            open.at += 1;
-            if next.is_some() {
-                return next;
-            }
-            stack.pop();
-        }
+    /// The next value the container holds, or `None` once it is spent.
+    fn next(&mut self) -> Option<&'a Value> {
+        let next = match self.value {
+            Value::Array(items) => items.get(self.at),
+            Value::Object(fields) => fields.slots().get(self.at).map(|(_, value)| value),
+            _ => None,
+        };
+        self.at += 1;
+        next
     }
 }

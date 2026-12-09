@@ -3913,6 +3913,7 @@ name = "storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "hashbrown 0.17.2",
  "lsm",
  "pack",
  "rustc-hash",

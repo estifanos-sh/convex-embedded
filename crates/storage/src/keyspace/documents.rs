@@ -984,14 +984,6 @@ impl Documents<'_, '_> {
         id_field(key, self.table, id)
     }
 
-    fn index_name(&self, index: &Index) -> String {
-        let mut name = String::with_capacity(self.table.len() + 1 + index.name.len());
-        name.push_str(self.table);
-        name.push('\0');
-        name.push_str(&index.name);
-        name
-    }
-
     /// The prefix of `index`'s entries; `None` when it has none and `create` is not set.
     fn index_prefix(
         &mut self,
@@ -999,13 +991,19 @@ impl Documents<'_, '_> {
         index: &Index,
         create: bool,
     ) -> Result<Option<Key>, StorageError> {
-        let name = self.index_name(index);
+        let mut bytes = self.keys.spare_take();
+        bytes.clear();
+        let mut name = String::from_utf8(bytes).unwrap_or_default();
+        name.push_str(self.table);
+        name.push('\0');
+        name.push_str(&index.name);
         let ordinal = if create {
-            Some(self.keys.ordinal(Kind::Index, &name)?)
+            self.keys.ordinal(Kind::Index, &name).map(Some)
         } else {
-            self.keys.name(Kind::Index, &name)?
+            self.keys.name(Kind::Index, &name)
         };
-        Ok(ordinal.map(|ordinal| prefix.clone().tag(INDEX).ordinal(ordinal)))
+        self.keys.spare_keep(name.into_bytes());
+        Ok(ordinal?.map(|ordinal| self.keys.copy(prefix).tag(INDEX).ordinal(ordinal)))
     }
 
     /// The key of `index`'s entry for the row `id` that `doc` holds.
@@ -1139,13 +1137,18 @@ impl Documents<'_, '_> {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base.clone(), index, id, &doc);
-            if let Some(old) = &old {
-                let stale = self.index_key(base, index, id, old);
-                if stale == entry {
+            let stale = old
+                .as_ref()
+                .map(|old| self.index_key(self.keys.copy(&base), index, id, old));
+            let entry = self.index_key(base, index, id, &doc);
+            match stale {
+                Some(stale) if stale == entry => {
+                    self.keys.done(stale.into());
+                    self.keys.done(entry.into());
                     continue;
                 }
-                self.keys.delete(stale);
+                Some(stale) => self.keys.delete(stale),
+                None => {}
             }
             self.keys.write(entry, Vec::new());
         }

@@ -4,10 +4,12 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use value::{Limits, Object, Value};
+use hashbrown::HashTable;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
+use value::{Limits, Names, Object, Value};
 
 use super::documents::TableRuntime;
 use super::{
@@ -147,6 +149,17 @@ struct Spot<'r> {
     fresh: bool,
 }
 
+impl<'r> Spot<'r> {
+    const fn new(table: &'r str, id: &'r str, root: bool, fresh: bool) -> Self {
+        Self {
+            table,
+            id,
+            root,
+            fresh,
+        }
+    }
+}
+
 /// docs/spec/storage/durability.md, Savepoint
 #[derive(Default)]
 struct Journal {
@@ -272,8 +285,14 @@ fn contribution(row: &Touched) -> i64 {
 }
 
 fn shift(delta: &mut FxHashMap<String, i64>, table: &str, before: i64, after: i64) {
-    if before != after {
-        *delta.entry(table.to_owned()).or_default() += after - before;
+    if before == after {
+        return;
+    }
+    match delta.get_mut(table) {
+        Some(held) => *held += after - before,
+        None => {
+            delta.insert(table.to_owned(), after - before);
+        }
     }
 }
 
@@ -295,6 +314,7 @@ pub(crate) struct Run {
     call: Option<crate::types::RunCall>,
     push: Option<crate::types::RunPush>,
     rows: Vec<Touched>,
+    at: HashTable<usize>,
     /// The fields each row of `rows` was set, by its place there, kept only by a run that pushes:
     /// one that does not holds no mask and allocates none.
     masks: Vec<Set>,
@@ -302,7 +322,6 @@ pub(crate) struct Run {
     /// as the run first set each, kept only while a session is open: a frame's cells rest on it,
     /// so its queuing commit reads no row again.
     bases: Vec<Object>,
-    at: FxHashMap<String, usize>,
     mappings: Vec<IdMap>,
     mapped: FxHashSet<String>,
     /// Each table's hosted id length, read once a run.
@@ -366,20 +385,6 @@ fn at_path<'v>(fields: &'v Object, path: &str) -> Option<&'v Value> {
     Some(held)
 }
 
-/// Whether `values` hold a pending commit timestamp anywhere.
-fn pending<'v>(values: impl Iterator<Item = &'v Value>) -> bool {
-    let mut stack: Vec<&Value> = values.collect();
-    while let Some(next) = stack.pop() {
-        match next {
-            Value::CommitTs => return true,
-            Value::Array(items) => stack.extend(items),
-            Value::Object(fields) => stack.extend(fields.values()),
-            _ => {}
-        }
-    }
-    false
-}
-
 /// `fields` with each top-level field `skip` names left out; borrowed when it names none.
 fn without<'o>(fields: &'o Object, skip: &[Arc<str>]) -> Cow<'o, Object> {
     if fields
@@ -433,7 +438,7 @@ impl Run {
             rows: Vec::new(),
             masks: Vec::new(),
             bases: Vec::new(),
-            at: FxHashMap::default(),
+            at: HashTable::new(),
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
             hosted: FxHashMap::default(),
@@ -478,16 +483,18 @@ impl Run {
     }
 
     /// Whether the run wrote or deleted the stored row `id` of `table`, which its staged row
-    /// stands in for; `probe` is the key's buffer.
-    pub(super) fn stands_in(&self, probe: &mut String, table: &str, id: &str) -> bool {
-        probe.clear();
-        probe.push_str(table);
-        probe.push('\0');
-        probe.push_str(id);
+    /// stands in for.
+    pub(super) fn stands_in(&self, table: &str, id: &str) -> bool {
+        self.touched(table, id).is_some_and(|row| !row.fresh)
+    }
+
+    /// The place in `rows` of the row `table` and `id` name.
+    fn place(&self, table: &str, id: &str) -> Option<usize> {
         self.at
-            .get(probe.as_str())
-            .and_then(|&index| self.rows.get(index))
-            .is_some_and(|row| !row.fresh)
+            .find(FxBuildHasher.hash_one((table, id)), |&index| {
+                self.rows[index].table == table && self.rows[index].id == id
+            })
+            .copied()
     }
 
     /// Keeps every built order of the row at `index` in step with it as the run now stages it; an
@@ -501,15 +508,14 @@ impl Run {
     }
 
     fn touched(&self, table: &str, id: &str) -> Option<&Touched> {
-        self.at.get(&key(table, id)).map(|&index| &self.rows[index])
+        self.place(table, id).map(|index| &self.rows[index])
     }
 
     /// The fields the run set on the row `table` and `id` name, where it pushes and an earlier
     /// write set some.
     fn mask(&self, table: &str, id: &str) -> Option<&Set> {
-        self.at
-            .get(&key(table, id))
-            .and_then(|&index| self.masks.get(index))
+        self.place(table, id)
+            .and_then(|index| self.masks.get(index))
             .filter(|mask| !matches!(mask, Set::Untracked))
     }
 
@@ -579,7 +585,7 @@ impl Run {
     /// Frees the run's lookups of its rows, once its rows moved into its batch: its commit
     /// reads none of them, and they would stay held beside the batch until the commit ends.
     fn spent(&mut self) {
-        self.at = FxHashMap::default();
+        self.at = HashTable::new();
         self.mapped = FxHashSet::default();
         self.journal = None;
         self.orders = Vec::new();
@@ -588,8 +594,7 @@ impl Run {
     /// The row `table` and `id` name, made when the run first touches it, now standing as
     /// `change`.
     fn touch(&mut self, table: &str, id: &str, root: bool, change: Change) -> usize {
-        let key = key(table, id);
-        if let Some(&index) = self.at.get(&key) {
+        if let Some(index) = self.place(table, id) {
             if let Some(journal) = &mut self.journal {
                 let saved = journal.saved.get(&index).is_some_and(|&at| {
                     at >= journal.fence
@@ -611,7 +616,11 @@ impl Run {
             self.rows[index].change = change;
             return index;
         }
-        self.at.insert(key, self.rows.len());
+        let rows = &self.rows;
+        self.at
+            .insert_unique(FxBuildHasher.hash_one((table, id)), rows.len(), |&index| {
+                FxBuildHasher.hash_one((&*rows[index].table, &*rows[index].id))
+            });
         self.rows.push(Touched {
             table: table.to_owned(),
             id: id.to_owned(),
@@ -694,7 +703,15 @@ impl Run {
                 Undo::Added(_) => {
                     if let Some(row) = self.rows.pop() {
                         shift(&mut self.delta, &row.table, contribution(&row), 0);
-                        self.at.remove(&key(&row.table, &row.id));
+                        let index = self.rows.len();
+                        if let Ok(entry) = self
+                            .at
+                            .find_entry(FxBuildHasher.hash_one((&*row.table, &*row.id)), |&at| {
+                                at == index
+                            })
+                        {
+                            entry.remove();
+                        }
                         self.masks.truncate(self.rows.len());
                         self.bases.truncate(self.rows.len());
                     }
@@ -1001,15 +1018,22 @@ impl Txn<'_> {
             room,
         };
         let written = match write {
-            RunWrite::Insert { .. } => self.run_insert(run, &target, decode(value)?),
-            RunWrite::Patch { unset, time, .. } => {
-                self.run_patch(run, &target, unset, *time, decode(value)?)
+            RunWrite::Insert { .. } => {
+                let fields = decode(value, &mut self.store().names.lock())?;
+                self.run_insert(run, &target, fields)
             }
-            RunWrite::Replace { time, .. } => self.run_replace(run, &target, *time, decode(value)?),
+            RunWrite::Patch { unset, time, .. } => {
+                let fields = decode(value, &mut self.store().names.lock())?;
+                self.run_patch(run, &target, unset, *time, fields)
+            }
+            RunWrite::Replace { time, .. } => {
+                let fields = decode(value, &mut self.store().names.lock())?;
+                self.run_replace(run, &target, *time, fields)
+            }
             RunWrite::Delete { .. } => self.run_delete(run, &target),
         }?;
         if !run.orders.is_empty()
-            && let Some(&index) = run.at.get(&key(table, id))
+            && let Some(index) = run.place(table, id)
         {
             run.reorder(index);
         }
@@ -1538,12 +1562,6 @@ impl Txn<'_> {
                     continue;
                 }
             };
-            let spot = Spot {
-                table: &row.table,
-                id: &row.id,
-                root: row.root,
-                fresh: row.fresh,
-            };
             if changes {
                 edited.entry(key(&row.table, &row.id)).or_default().extend(
                     write
@@ -1555,7 +1573,16 @@ impl Txn<'_> {
             }
             let edited = changes.then_some(&mut edited);
             let set = (masks.get(index), bases.get_mut(index).map(std::mem::take));
-            self.run_staged(spot, (write, set), &runtime, pushed, edited, &mut built)?;
+            let creation_time = write.creation_time;
+            let spot = Spot::new(&row.table, &row.id, row.root, row.fresh);
+            let data = self.run_staged(spot, (write, set), &runtime, pushed, edited, &mut built)?;
+            built.batch.doc_writes.push(DocWrite {
+                table: row.table,
+                id: row.id,
+                data: Cow::Owned(data),
+                creation_time,
+                insert: row.fresh,
+            });
         }
         if let Some(framed) = &mut built.framed {
             framed.frame.images.extend(deleted.iter().cloned());
@@ -1579,8 +1606,9 @@ impl Txn<'_> {
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
         built: &mut Built,
-    ) -> Result<(), StorageError> {
-        if pending(write.data.values()) {
+    ) -> Result<Vec<u8>, StorageError> {
+        let data = encode_without(&write.data, &[]);
+        if Value::pending(&data).map_err(crate::data::refused)? {
             built
                 .batch
                 .commit_ts_doc_writes
@@ -1595,17 +1623,10 @@ impl Txn<'_> {
         if write.data_only {
             built.batch.data_only_ids.push(at());
         }
-        built.batch.doc_writes.push(DocWrite {
-            table: row.table.to_owned(),
-            id: row.id.to_owned(),
-            data: Cow::Owned(encode_without(&write.data, &[])),
-            creation_time: write.creation_time,
-            insert: row.fresh,
-        });
         self.run_fields(row, &write, runtime, built)?;
         let imaged = row.root && pushed;
         if !imaged && edited.is_none() {
-            return Ok(());
+            return Ok(data);
         }
         if imaged
             && let Some((value, unset)) =
@@ -1676,7 +1697,7 @@ impl Txn<'_> {
                 creation_time,
             });
         }
-        Ok(())
+        Ok(data)
     }
 
     /// The field writes a row's collaborative fields add to its commit's batch: each field its
@@ -1748,8 +1769,8 @@ impl Txn<'_> {
 }
 
 /// The object a write's value encodes.
-fn decode(value: &[u8]) -> Result<Object, StorageError> {
-    match Value::decode(value).map_err(crate::data::refused)? {
+fn decode(value: &[u8], names: &mut Names) -> Result<Object, StorageError> {
+    match Value::decode_with(value, names).map_err(crate::data::refused)? {
         Value::Object(fields) => Ok(fields),
         _ => Err(not_object()),
     }

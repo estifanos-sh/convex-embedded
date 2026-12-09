@@ -157,6 +157,7 @@ pub struct EmbeddedStore {
     gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
+    names: Guarded<value::Names>,
     /// How many reads met a field a held page disclosed that the device has not reached yet.
     loads: AtomicU64,
     /// How many reads met a field the device does not hold, whether or not a held page disclosed
