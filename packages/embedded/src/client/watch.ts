@@ -336,18 +336,16 @@ export class Watch {
     const whole = subscriber.hold.kind !== "value";
     const { shown, transition } = publication;
     subscriber.hold = shown.kind === "value" ? { kind: "value" } : { kind: "empty" };
-    if (owed !== undefined) this.core.store.watch.shown(subscriber.id, owed);
     const patch = whole ? undefined : publication.patch;
     publication.delivered(patch === undefined || !subscriber.patched);
     if (shown.kind === "error") {
       if (subscriber.onError) callSafely(() => subscriber.onError?.(shown.error, { transition }));
-      return;
-    }
-    if (patch !== undefined && subscriber.patched) {
+    } else if (patch !== undefined && subscriber.patched) {
       callSafely(() => subscriber.callback(undefined, { patch, transition }));
-      return;
+    } else {
+      const value = shown.kind === "value" ? shown.value : undefined;
+      callSafely(() => subscriber.callback(value, { transition }));
     }
-    const value = shown.kind === "value" ? shown.value : undefined;
-    callSafely(() => subscriber.callback(value, { transition }));
+    if (owed !== undefined) this.core.store.watch.shown(subscriber.id, owed);
   }
 }

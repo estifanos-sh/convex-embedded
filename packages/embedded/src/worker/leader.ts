@@ -24,6 +24,7 @@ import type { Message } from "../browser/coordinator/protocol";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 import type { Receipt, Runner, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Leaders } from "../../../../docs/spec/storage/lifecycle.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
 /** {@link Superseded} {@link Runner} */
@@ -104,8 +105,7 @@ export class Leader {
   private tokenRequests = 0;
   /** The runner whose page's provider the replication session takes its tokens from. */
   private owner: string | undefined;
-  private life: { kind: "open" } | { kind: "fenced"; done: Promise<void> } = { kind: "open" };
-  private deadError: Error | undefined;
+  private life: Life = { kind: "open" };
 
   constructor(
     readonly runtime: Worker,
@@ -131,7 +131,7 @@ export class Leader {
     runtime.store.scope.deposed((error) => host.dead(error));
     runtime.supervise((error) => {
       runtime.abandon();
-      this.deadError = error;
+      if (this.life.kind === "open") this.life = { kind: "ended", error };
       host.dead(error);
     });
   }
@@ -374,7 +374,7 @@ export class Leader {
   ) {
     if (this.runtime.abandoned) {
       return Promise.reject(
-        this.deadError ??
+        (this.life.kind === "ended" ? this.life.error : undefined) ??
           new EmbeddedError(
             "EMBEDDED_STORAGE",
             "embedded store instance failed repeatedly and cannot be recovered",
@@ -502,10 +502,16 @@ export class Leader {
   }
 
   close(): Promise<void> {
-    if (this.life.kind === "fenced") return this.life.done;
+    const { life } = this;
+    if (life.kind === "fenced") return life.done;
+    if (life.kind === "closed") return Promise.resolve();
     const done = Promise.withResolvers<void>();
     this.life = { kind: "fenced", done: done.promise };
-    this.shutdown().then(done.resolve, done.reject);
+    new Promise<void>((resolve) => resolve(this.shutdown()))
+      .then(() => {
+        this.life = { kind: "closed" };
+      })
+      .then(done.resolve, done.reject);
     return done.promise;
   }
 
@@ -706,3 +712,10 @@ function indeterminate(request: WorkerRequest): Error {
   error.name = "ConvexEmbeddedOperationIndeterminateError";
   return error;
 }
+
+/** {@link Leaders} */
+type Life =
+  | { kind: "open" }
+  | { kind: "ended"; error: Error }
+  | { kind: "fenced"; done: Promise<void> }
+  | { kind: "closed" };

@@ -169,6 +169,26 @@ Runtime:
       Fenced: { Abandon: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced }
       Closed: { Close: Closed }
 
+Leaders:
+  rule: >-
+    A tab's leader over the worker's runtime is open until the runtime's supervisor gives the store
+    instance up, then ended, holding the failure every later call is refused with; a close fences
+    either, holding what a second close awaits, while it refuses the token requests still asked,
+    lets go of its runners and closes the runtime; then closed. A failed step leaves it fenced.
+  from: [Handle, Runtime]
+  machine:
+    states:
+      Open: {}
+      Ended: { holds: { error: opaque } }
+      Fenced: { holds: { done: opaque } }
+      Closed: {}
+    inputs: { Close: {}, Stepped: {}, Failed: {} }
+    transitions:
+      Open: { Close: Fenced, Failed: Ended }
+      Ended: { Close: Fenced, Failed: Ended }
+      Fenced: { Close: Fenced, Stepped: Closed, Failed: Fenced }
+      Closed: { Close: Closed, Failed: Closed }
+
 Turns:
   rule: >-
     A host's loop over the core is open, holding whether a turn is queued; a close fences it,

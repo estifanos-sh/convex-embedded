@@ -1,8 +1,8 @@
 //! `joins <pack> <socket> [dir]`: a join's result through the device's decode and rebuild
 //! (docs/spec/sync/pages.yaml, Projected, Lean), over the deployment's own code (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`). A device holds a hosted watch of rows another
-//! client writes, `watch:joined`, a list of `{ ...row, at, author: { ...author, role }, brief: {
-//! _id, n, at } }`: one row spliced in beside the item's keys, the author row beside its role
+//! client writes, `watch:joined`, a list of `{ ...row, at, body, author: { ...author, role },
+//! brief: { _id, n, at } }`: one row spliced in beside the item's keys, the author row beside its role
 //! inside it, and the row's projection beside its place again, the items its first rows
 //! (`resultItems`). On open and after a one-row edit, an add, a remove and an edit of the author
 //! row, the published value is held to the one the deployment answers another client running the

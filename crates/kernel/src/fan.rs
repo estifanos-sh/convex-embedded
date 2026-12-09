@@ -442,8 +442,11 @@ impl Fan {
         };
         let leased = &mut self.leased;
         let mut released = Vec::new();
+        let next = shown.next;
         shown.owed.retain_mut(|owed| {
-            if through.is_none_or(|through| owed.id <= through) {
+            if through
+                .is_none_or(|through| next.wrapping_sub(owed.id) >= next.wrapping_sub(through))
+            {
                 owed.waiting.remove(&subscriber);
             }
             if !owed.waiting.is_empty() {

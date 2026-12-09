@@ -1207,6 +1207,7 @@ impl Handlers {
             names,
             ..
         } = self;
+        names.keep();
         let engine = script.open(Now {
             wall_ms: cx.now.wall_ms(),
             mono_ms: cx.now.mono_ms(),
@@ -1874,6 +1875,7 @@ impl Handlers {
             names,
             ..
         } = self;
+        names.keep();
         let now = Now {
             wall_ms: cx.now.wall_ms(),
             mono_ms: cx.now.mono_ms(),

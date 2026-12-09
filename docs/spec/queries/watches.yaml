@@ -529,8 +529,11 @@ Urls:
     took out: it tells the host the URLs it holds before the publication that first names them;
     those a whole answer names no more it gives up after that publication; those edits take out
     it holds, publishing the edits `owed` a number, until each subscriber of the client they were
-    released to tells it `shown` that number or a later one once it landed them or a later answer
-    (the whole answer it is handed after it asked again is owed its own), or closes, and gives
+    released to tells it `shown` that number or one the core numbered after it (later counted back
+    from the client's last number, so numbers wrap), once the application's callback handed those
+    edits or a later answer returned (the whole answer it is handed after it asked again is owed
+    its own; an answer a later one replaced before its callback ran is told with it), or closes,
+    and gives
     them up after; and all of them once the client's last subscriber of the watch closed. The
     host gives a URL up only once every publication before was delivered, so no subscriber is
     handed or keeps showing a URL already given up, and none stays held that no open

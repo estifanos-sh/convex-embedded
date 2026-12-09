@@ -144,7 +144,7 @@ export class Worker {
     if (state.kind === "closed") return Promise.resolve();
     const done = Promise.withResolvers<void>();
     this.state = { kind: "fenced", done: done.promise };
-    this.shutdown(state.kind === "abandoned")
+    new Promise<void>((resolve) => resolve(this.shutdown(state.kind === "abandoned")))
       .then(() => {
         this.state = { kind: "closed" };
       })

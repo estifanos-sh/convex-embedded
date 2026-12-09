@@ -703,17 +703,24 @@ fn index(token: &str) -> Option<usize> {
 /// like objects holds each of its names once, and a caller decoding values of one shape in turn
 /// ([`Value::decode_with`]) allocates them once.
 #[derive(Default)]
-pub struct Names(Vec<Vec<Arc<str>>>);
+pub struct Names(Vec<Depth>);
+
+#[derive(Default)]
+struct Depth {
+    names: Vec<Arc<str>>,
+    read: usize,
+}
 
 impl Names {
     fn name(&mut self, depth: usize, at: usize, name: &str) -> Arc<str> {
         if self.0.len() <= depth {
-            self.0.resize_with(depth + 1, Vec::new);
+            self.0.resize_with(depth + 1, Depth::default);
         }
         let Some(held) = self.0.get_mut(depth) else {
             return Arc::from(name);
         };
-        match held.get_mut(at) {
+        held.read = held.read.max(at + 1);
+        match held.names.get_mut(at) {
             Some(last) if **last == *name => Arc::clone(last),
             Some(last) => {
                 *last = Arc::from(name);
@@ -721,11 +728,26 @@ impl Names {
             }
             None => {
                 let fresh: Arc<str> = Arc::from(name);
-                if held.len() == at {
-                    held.push(Arc::clone(&fresh));
+                if held.names.len() == at {
+                    held.names.push(Arc::clone(&fresh));
                 }
                 fresh
             }
+        }
+    }
+
+    pub fn keep(&mut self) {
+        let depths = self
+            .0
+            .iter()
+            .rposition(|depth| depth.read > 0)
+            .map_or_default(|at| at + 1);
+        self.0.truncate(depths);
+        self.0.shrink_to_fit();
+        for depth in &mut self.0 {
+            depth.names.truncate(depth.read);
+            depth.names.shrink_to_fit();
+            depth.read = 0;
         }
     }
 }

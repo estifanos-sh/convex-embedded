@@ -428,10 +428,10 @@ internal class Device private constructor(
           effect.subscribers.forEach { subscriber ->
             watches[subscriber]
               ?.publish(publication) { give(CoreInput.Unheld(subscriber)) }
-              ?.let {
-                turn.landing.add(subscriber to it)
+              ?.let { hand ->
                 // docs/spec/queries/watches.yaml, Urls
-                effect.owed?.let { give(CoreInput.Shown(subscriber, it)) }
+                val shown = effect.owed?.let { owed -> { scope.launch { give(CoreInput.Shown(subscriber, owed)) }; Unit } }
+                turn.landing.add(Hand(subscriber, hand, shown))
               }
           }
         }
@@ -814,10 +814,13 @@ internal class Device private constructor(
 
 /** What one turn released: its answers, and the settlements told once its block is queued. */
 private class Turn {
-  val landing = ArrayList<Pair<Long, () -> Unit>>()
+  val landing = ArrayList<Hand>()
   val settled = ArrayList<() -> Unit>()
   var took = 0
 }
+
+/** docs/spec/queries/watches.yaml, Urls */
+internal class Hand(val subscriber: Long, val hand: () -> Unit, val shown: (() -> Unit)?)
 
 /**
  * The landing a client was last handed, and the mutations it made that no turn is known to have
@@ -827,7 +830,7 @@ private class Turn {
 internal class Handed {
   private var at: Long? = null
   private var untaken = 0
-  private var behind = ArrayList<Pair<Long, () -> Unit>>()
+  private var behind = ArrayList<Hand>()
   private var stood: Long? = null
 
   /** A mutation is made: the landing it names; its turns' answers are held until one takes it. */
@@ -852,7 +855,7 @@ internal class Handed {
    * made is untaken; none before.
    */
   @Synchronized
-  fun land(landed: Long?, hands: List<Pair<Long, () -> Unit>>, took: Int): List<() -> Unit> {
+  fun land(landed: Long?, hands: List<Hand>, took: Int): List<() -> Unit> {
     untaken -= took
     stood = landed
     behind.addAll(hands)
@@ -866,10 +869,11 @@ internal class Handed {
     if (untaken > 0) return emptyList()
     at = stood
     val last = HashMap<Long, Int>()
-    behind.forEachIndexed { index, (subscriber, _) -> last[subscriber] = index }
-    val handing = behind.filterIndexed { index, (subscriber, _) -> last[subscriber] == index }.map { it.second }
+    behind.forEachIndexed { index, held -> last[held.subscriber] = index }
+    val handing = behind.filterIndexed { index, held -> last[held.subscriber] == index }.map { it.hand }
+    val shown = behind.mapNotNull { it.shown }
     behind = ArrayList()
-    return handing
+    return handing + shown
   }
 
   /** The store closed: nothing it held is handed, and no mutation of it is waited on. */

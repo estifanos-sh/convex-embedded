@@ -619,10 +619,12 @@ export class WorkerRunner extends PortRunner<Link> {
     const forgone = state.kind !== "unopened" && state.forgone;
     const done = Promise.withResolvers<void>();
     this.state = { kind: "fenced", link: this.link, forgone, done: done.promise };
-    this.unhear();
-    for (const [type, listener] of this.listeners)
-      this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
-    this.end()
+    new Promise<void>((resolve) => {
+      this.unhear();
+      for (const [type, listener] of this.listeners)
+        this.global.removeEventListener?.(type, listener, WorkerRunner.listening(type));
+      resolve(this.end());
+    })
       .then(
         () => {
           this.state = { kind: "closed" };

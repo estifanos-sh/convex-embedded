@@ -807,16 +807,18 @@ export class EmbeddedClient implements QuerySource {
     const started = this.launched;
     const done = Promise.withResolvers<void>();
     this.life = { kind: "fenced", started, done: done.promise };
-    this.unsaved.close();
-    this.apply({
-      local: { status: "closed" },
-      replication: { status: "closed" },
-      session: IDLE_SESSION,
-      protocol: "current",
-      failure: null,
-    });
-    for (const watch of this.watches) watch.end();
-    this.drain(started)
+    new Promise<void>((resolve) => {
+      this.unsaved.close();
+      this.apply({
+        local: { status: "closed" },
+        replication: { status: "closed" },
+        session: IDLE_SESSION,
+        protocol: "current",
+        failure: null,
+      });
+      for (const watch of this.watches) watch.end();
+      resolve(this.drain(started));
+    })
       .then(() => {
         this.life = { kind: "closed" };
       })

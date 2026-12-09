@@ -655,9 +655,9 @@ final class Host: CorePerformer, @unchecked Sendable {
       for subscriber in subscribers {
         let hand = watches[subscriber]?.publish(publication) { give(.unheld(watch: subscriber)) }
         guard let hand else { continue }
-        turn.landing.append((subscriber, hand))
         // docs/spec/queries/watches.yaml, Urls
-        if let owed { give(.shown(watch: subscriber, owed: owed)) }
+        let shown: (() -> Void)? = owed.map { owed in { self.run { self.give(.shown(watch: subscriber, owed: owed)) } } }
+        turn.landing.append(Hand(subscriber: subscriber, hand: hand, shown: shown))
       }
     case .landed(let at):
       stamp = at
@@ -853,9 +853,16 @@ final class Host: CorePerformer, @unchecked Sendable {
 /// What one turn released: each subscriber's answer, the settlements told once its block is
 /// queued, and the mutation calls it took.
 private struct Turn {
-  var landing: [(UInt32, () -> Void)] = []
+  var landing: [Hand] = []
   var settled: [() -> Void] = []
   var took = 0
+}
+
+/// docs/spec/queries/watches.yaml, Urls
+struct Hand {
+  let subscriber: UInt32
+  let hand: () -> Void
+  let shown: (() -> Void)?
 }
 
 /// The landing a client was last handed, and the mutations it made that no turn is known to have
@@ -865,7 +872,7 @@ final class Handed: @unchecked Sendable {
   private let lock = NSLock()
   private var at: Int64?
   private var untaken = 0
-  private var behind: [(UInt32, () -> Void)] = []
+  private var behind: [Hand] = []
   private var stood: Int64?
 
   /// A mutation is made: the landing it names; its turns' answers are held until one takes it.
@@ -891,7 +898,7 @@ final class Handed: @unchecked Sendable {
   /// On the main thread: a turn standing at `landed` that took `took` mutations released `hands`.
   /// What to hand now: every answer held and these, each subscriber's last alone, once no mutation
   /// made is untaken; none before.
-  func land(_ landed: Int64?, _ hands: [(UInt32, () -> Void)], took: Int) -> [() -> Void] {
+  func land(_ landed: Int64?, _ hands: [Hand], took: Int) -> [() -> Void] {
     lock.lock()
     defer { lock.unlock() }
     untaken -= took
@@ -910,10 +917,11 @@ final class Handed: @unchecked Sendable {
     guard untaken <= 0 else { return [] }
     at = stood
     var last: [UInt32: Int] = [:]
-    for (index, held) in behind.enumerated() { last[held.0] = index }
-    let handing = behind.enumerated().compactMap { last[$0.element.0] == $0.offset ? $0.element.1 : nil }
+    for (index, held) in behind.enumerated() { last[held.subscriber] = index }
+    let handing = behind.enumerated().compactMap { last[$0.element.subscriber] == $0.offset ? $0.element.hand : nil }
+    let shown = behind.compactMap(\.shown)
     behind = []
-    return handing
+    return handing + shown
   }
 
   /// The store closed: nothing it held is handed, and no mutation of it is waited on.

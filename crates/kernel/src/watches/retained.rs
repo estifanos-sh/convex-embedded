@@ -940,7 +940,10 @@ impl<'s> Spliced<'s> {
 
     /// Whether the root is a row or the run's value, which nothing is written over.
     fn whole(&self) -> bool {
-        self.splices.contains_key("")
+        matches!(
+            self.splices.get(""),
+            Some(Splice::Value(_) | Splice::Absent)
+        )
     }
 
     fn root(&self) -> Option<&Value> {
@@ -956,12 +959,13 @@ impl<'s> Spliced<'s> {
         if let Some(value) = self.ends.get(name) {
             return Some(value);
         }
-        if let Some(Splice::Merged(row)) = self.splices.get("")
-            && let Some(value) = row.get(name)
-        {
-            return Some(value);
-        }
-        let value = self.root()?.as_object()?.get(name)?;
+        let held = match self.splices.get("") {
+            Some(Splice::Merged(row)) => row.get(name),
+            _ => None,
+        };
+        let Some(value) = self.root()?.as_object()?.get(name) else {
+            return held;
+        };
         if self.whole() {
             return Some(value);
         }
@@ -969,7 +973,7 @@ impl<'s> Spliced<'s> {
         keyed(&mut pointer, name);
         match self.splices.get(pointer.as_str()) {
             Some(Splice::Value(value)) => Some(value),
-            Some(Splice::Absent) => None,
+            Some(Splice::Absent) => held,
             Some(Splice::Merged(_)) | None => Some(value),
         }
     }
@@ -1018,7 +1022,9 @@ impl<'s> Spliced<'s> {
         let mut item = item.clone();
         if let (Some(row), Value::Object(fields)) = (merged, &mut item) {
             for (name, value) in row.iter() {
-                fields.insert(name, value.clone());
+                if fields.get(name).is_none() {
+                    fields.insert(name, value.clone());
+                }
             }
         }
         for (at, id) in bound {
@@ -1141,16 +1147,19 @@ impl<'s> Spliced<'s> {
         let mut shown = Vec::with_capacity(names.len());
         for name in names {
             let end = ends.and_then(|ends| ends.get(name));
-            let held = row.get(name);
-            if end.is_some() || held.is_some() || !self.absent(Some(pointer), name) {
-                shown.push((name, end.or(held)));
+            let field = fields
+                .get(name)
+                .filter(|_| end.is_none() && !self.absent(Some(pointer), name));
+            let held = end.or_else(|| row.get(name)).filter(|_| field.is_none());
+            if held.is_some() || field.is_some() {
+                shown.push((name, held, field));
             }
         }
         out.byte(Tag::OBJECT);
         out.count(shown.len());
-        for (name, value) in shown {
+        for (name, held, field) in shown {
             out.str(name);
-            match (value, fields.get(name)) {
+            match (held, field) {
                 (Some(value), _) => value.write(out),
                 (None, Some(field)) => {
                     let end = pointer.len();
