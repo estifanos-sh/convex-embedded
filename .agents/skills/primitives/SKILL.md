@@ -1,6 +1,6 @@
 ---
 name: primitives
-description: The map of Convex Embedded's core primitives -- the Txn guard and store views, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, Chars, the fold, Rank), the driver's held state, the session peer engine (frames, cells, waits, vector), the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report or component table, in crates/ or packages/embedded/src, and before reviewing such a change.
+description: The map of Convex Embedded's core primitives -- the Txn guard and store views, process state as one enum with its waits and lifecycle inside it, keyspaces and their key layouts, Origin records, the frozen outbox, the one document commit, the field log, the held engine (Containers, Chars, the fold, Rank), the driver's held state, the session peer engine (frames, cells, waits, vector), the sequence engine in both ports, events and moved flags in Rust, Signal<T> in TypeScript, and the component's indexed tables -- each with what it is for, what one operation costs, its file, and a "use this for X, never build Y" line. Load before designing or writing any feature that keeps state, renders rows, syncs peers, or adds a keyspace, Origin kind, in-memory index, report, component table, flag or lifecycle, in crates/, packages/embedded/src, packages/swift or packages/kotlin, and before reviewing such a change.
 ---
 
 # Primitives map
@@ -10,8 +10,9 @@ rendered row, and string-tuple keys. Three reviews and a scale run then found de
 parallel state, and cost regressions on paths that hold no room (the 12-07 rooms consolidation plan).
 This page exists so the next feature starts from what is already here.
 
-**The rule:** a new piece of state is a key in an existing primitive, unless you can name the job
-no primitive below does. If you can, write that reason on the type.
+**The rule:** a new piece of state is a key in an existing primitive, or a variant of its owner's
+state enum, unless you can name the job no primitive below does. If you can, write that reason on
+the type.
 
 ## Before you write state, answer these
 
@@ -26,6 +27,8 @@ no primitive below does. If you can, write that reason on the type.
 5. **Is the key fixed-width?** Use ordinals from `Names` (`keyspace/names.rs`) and packed 16-byte
    row ids (`keyspace/key.rs`). Never use `(String, String, String)` keys and never join strings
    with `\u0000`.
+6. **Is it a phase?** A flag, option or counter that says which stage something is in is a
+   variant of its owner's state enum (below), never a field beside it.
 
 ## The primitives
 
@@ -39,6 +42,31 @@ no primitive below does. If you can, write that reason on the type.
 - **Use this for:** one commit per event batch (a frame batch, an answer, a run).
 - **Never build:** a per-row `store.x().y()` loop inside a turn, or a side queue on
   `EmbeddedStore` (`Guarded<Vec<…>>`) to carry results from the store to the driver. Return them.
+
+### Process state: one enum, its waits inside it
+
+- **Files:** `crates/remote/src/driver/session.rs` (`Link`, `Down`); `crates/remote/src/driver/ops.rs`
+  (the one table of outstanding operations); `crates/kernel/src/client.rs` (`State`);
+  `packages/embedded/src/storage/peer.ts` (`Peer`, the TypeScript shape).
+- **For:** anything with a phase: a connection, a store handle, a join, a dial, a reset, a close.
+- **Shape:**
+  - One `enum` (Rust), `state` union (TypeScript), enum with associated values (Swift) or sealed
+    class (Kotlin). Each variant holds only its own data.
+  - A wait holds the id or deadline its input carries (`Token { op }`). An input whose
+    id does not match is stale, dropped and counted.
+  - Only the owner changes it: a private field, one exhaustive match over state and input, on one
+    thread or queue. Observers read it through `Signal<T>`.
+  - A handle's lifecycle is `Open`, `Fenced { done }`, `Closed`, and `Ended { error }`. `Fenced`
+    is a close under way: it fenced commits at its target and steps toward it
+    (`docs/spec/storage/close.md`, Target, Steps). `Ended` is a failure, and keeps what close must
+    still free. A second close awaits `done`; a failed close step stays `Fenced` or ends, never
+    reaches `Closed`; the refusal is read off the state.
+- **Cost:** one match per input. Leaving a state drops its wait: nothing to cancel or sweep.
+- **Use this for:** every long-lived thing that can be in more than one phase.
+- **Never build:** a `bool`, `Option` or counter beside the enum that must agree with it (`closed`
+  beside a `Phase`, `ended` beside `Link::Ended`); a wait with no id; a check on one thread and a
+  write on another; a phase stored as optional fields beside a status (`sentAt?`, `failure?`).
+  Durable phases are one tagged field in their keyspace record or component row.
 
 ### Keyspaces
 
@@ -73,7 +101,7 @@ no primitive below does. If you can, write that reason on the type.
 
 ### The document commit (the one render path)
 
-- **Files:** `store/documents.rs` (`Txn::commit`, `write_commit`).
+- **Files:** `store/documents.rs` (`Txn::commit`); `store/ledger.rs` (`write_commit`).
 - **For:** every row a read sees, with its index entries, the watches it moves and its dirty
   heads. The document is the render cache, so read paths never merge.
 - **Cost:** 1 document write plus the index entries whose key changed, per row, in the caller's
@@ -84,7 +112,7 @@ no primitive below does. If you can, write that reason on the type.
 
 ### The field log (collaborative rows by anyone)
 
-- **Files:** `store/fields.rs` (`fields_commit` :670), `store/fields/placed.rs` (another writer's
+- **Files:** `store/fields.rs` (`fields_commit`), `store/fields/placed.rs` (another writer's
   rows, waiting on their frontier), `keyspace/fields.rs`.
 - **For:** the rows a collaborative field's writes author, own and foreign. A foreign row files as
   its writer's pending row once its frontier is held.
@@ -98,8 +126,8 @@ no primitive below does. If you can, write that reason on the type.
 ### The held engine (held collaborative fields)
 
 - **Files:** `crates/storage/src/held/` (`field.rs` `Field`; `mod.rs` `Chars`; `containers/`
-  `Containers`, the fold, `Rank`, `readers.rs`, `records.rs`, `owners.rs`, `paged.rs`);
-  `store/held.rs` (`held_with` :740); keys `FieldHeld`, `FieldHeldDocs`, `FieldHeldRecords`.
+  `Containers`, the fold, `Rank`; `readers.rs`, `records.rs`, `owners.rs`, `paged.rs`);
+  `store/held.rs` (`held_with`); keys `FieldHeld`, `FieldHeldDocs`, `FieldHeldRecords`.
 - **For:** the view is the head plus the pending records folded in rank order.
   - A record is own, a session member's (`MEMBER + slot`) or a room's (`ROOMED`, ranked by room
     order).
@@ -123,14 +151,15 @@ no primitive below does. If you can, write that reason on the type.
 - **Cost:** must be O(what moved) per answer.
 - **Use this for:** registering any record whose decision arrives with chunks
   (`Effect::Pending`, `placed`).
-- **Never build:** a per-call walk over every record a field holds (`rooms.values().any(…)` in
-  `placing` and `wants`, `forget_left`). Keep a count and a `ts`-ordered index.
+- **Never build:** a per-call walk over every record a field holds. `placing` and `forget_left`
+  once walked `rooms.values()`; they now ask `rooms.telling()` and `rooms.leaving(...)`. Keep a
+  count and a `ts`-ordered index.
 
 ### The session peer engine
 
-- **Files:** `store/session.rs` (`session_place` :1128, `session_value_place` :1557,
-  `session_vector` :983); `keyspace/session.rs` (layouts :1-43, `session_frame_write` :633,
-  `session_chained` :586); `crates/remote/src/link/mod.rs` (`Links`, `Link`, the coalescing
+- **Files:** `store/session.rs` (`session_place`, `session_value_place`,
+  `session_vector`); `keyspace/session.rs` (layouts in its header, `session_frame_write`,
+  `session_chained`); `crates/remote/src/link/mod.rs` (`Links`, `Link`, the coalescing
   `Queue`).
 - **For:** peer frames and what they place. Frames are keyed
   `[SessionFrames][scope][author][draw][counter]` with flags, chain, signature and verdict
@@ -153,7 +182,7 @@ no primitive below does. If you can, write that reason on the type.
 
 ### The sequence engine (both ports, change together)
 
-- **Files:** `crates/sequence` (`chunk/` keys, mint, `chunk::rank::Rank` :28, `fold/`, `diff`,
+- **Files:** `crates/sequence` (`chunk/` keys, mint, `chunk::rank::Rank`, `fold/`, `diff`,
   `codec`); `packages/embedded/src/sequence` (mirror). `--race merge` holds them to one output.
 - **For:** ordering chars and items by key, chunks by router, framed writes by `Rank` (principal,
   stamp, chain, room form, op).
@@ -192,3 +221,5 @@ no primitive below does. If you can, write that reason on the type.
 5. No string-tuple keys, no `\u0000` joins, no per-call walks over a whole collection, no
    per-turn rebuilds.
 6. The reopen reads what is live, never the history.
+7. Every long-lived thing names its state enum; no flag, option or counter beside it states a
+   phase, and every wait holds the id of the input that ends it.

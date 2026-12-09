@@ -129,20 +129,37 @@ never `assert` (**enforced**: `no-assert-fn`).
 
 ## 6. A long-lived process is a state machine
 
-A class with a `state` union and transition methods, never a closure holding locals.
+A class with a private `state` union and transition methods, never a closure holding locals. Each
+variant holds only its own data, so a combination that makes no sense cannot be built, and a
+switch on `state.kind` is exhaustive.
 
-**Canonical: `Loop`, `packages/embedded/src/storage/loop.ts`:**
+**Canonical: `Peer`, `packages/embedded/src/storage/peer.ts`:** the endpoint exists only while
+the peer is open.
 
 ```ts
-type LoopState = { kind: "open" } | { kind: "closed"; error: Error };
-export class Loop implements Transport {
-  state: LoopState = { kind: "open" };
-  ...
+type PeerState = { kind: "closed" } | { kind: "open"; endpoint: NativeEndpoint };
+export class Peer {
+  private state: PeerState = { kind: "closed" };
+  listen(...): void { if (this.state.kind === "open") return; ...; this.state = { kind: "open", endpoint }; }
+  unlisten(): void { if (this.state.kind !== "open") return; const { endpoint } = this.state; this.state = { kind: "closed" }; endpoint.close(); }
 }
 ```
 
-Its doc comment states the events that end it (Principle 3): elapsed time never decides an
-outcome, and every wait ends on its event.
+Its doc comment states the events that end each state (Principle 3): elapsed time never decides
+an outcome, and every wait ends on its event. The rest follows from one rule, that the union is
+the only place a phase lives:
+
+- **No flag beside it.** A `boolean`, `| undefined` field or counter that says which phase the
+  class is in (`closed`, `pending`, `promise?`, `generation` read as a stage) is a second copy of
+  the state that can disagree with it. Put its data in the variant that has it.
+- **A wait is a variant holding what ends it.** A request in flight is `{ kind: "asked"; id }`,
+  and the answer that carries `id` ends it; an answer for another id is stale and dropped.
+- **Close is a lifecycle, not a flag.** A handle that closes goes `open`, then
+  `{ kind: "fenced"; done: Promise<void> }` (the close fenced commits at its target), then
+  `closed`; a failure goes to `{ kind: "ended"; error }` and keeps whatever close must still free.
+  A second `close` awaits `done`, never returns early, and the refusal a call gets is read off the
+  state (`docs/spec/storage/close.md`, Settled).
+- **Observers read a `Signal<State>`**, never a flag mirrored for them.
 
 ## 7. Lifecycle and state ownership
 
@@ -233,7 +250,8 @@ removes it.
 4. **Boundaries.** Is untrusted input decoded once (`X.decode`, `decodeX`)? Any `is*` predicate,
    exported type predicate, `as`, `as unknown as`, `!` or `any`?
 5. **State.** Is a long-lived process a class with a `state` union, ended by events, not elapsed
-   time?
+   time? Does any `boolean`, optional or counter field beside it say which phase the class is in?
+   Does each wait hold the id that ends it, and does a second `close` await the first?
 6. **Errors.** Typed, through `lib/error.ts`, with an existing code and Convex's text where Convex
    has one?
 7. **One path.** A second implementation, a fallback, a threshold that switches algorithms, or a
