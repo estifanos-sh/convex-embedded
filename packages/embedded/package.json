@@ -53,6 +53,8 @@
     "dist/component/replicas.js",
     "dist/component/rev.d.mts",
     "dist/component/rev.js",
+    "dist/component/rooms.d.mts",
+    "dist/component/rooms.js",
     "dist/component/rows.d.mts",
     "dist/component/rows.js",
     "dist/component/schema.d.mts",

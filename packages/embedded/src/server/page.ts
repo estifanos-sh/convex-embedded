@@ -102,6 +102,7 @@ export const pageResultValidator = () =>
     v.object({
       /** {@link Lean}, {@link Paged} */
       members: v.optional(pagedValidator(rowValidator())),
+      rooms: v.optional(v.bytes()),
       ...pageRowsValidator().fields,
       ...resultPartValidator().fields,
     }),
@@ -151,6 +152,7 @@ const printed = {
   fingerprints: v.bytes(),
   /** {@link Withholds} */
   withholds: v.optional(v.bytes()),
+  rooms: v.optional(v.bytes()),
   tails: v.optional(v.array(tailedValidator())),
 };
 
