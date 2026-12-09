@@ -402,6 +402,39 @@ fn typed(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(lacking == 0 && lost == 0)
 }
 
+/// docs/spec/sync/peers.yaml, Members: a session handle the application opens on a fresh store,
+/// nobody signed in, under the number 0 the loop numbers as every call's, is answered.
+fn session(pack: &str, dir: &Path) -> Result<bool, String> {
+    let (mut app, _) = watching(pack, dir)?;
+    let call = app.give(CoreInput::Session {
+        call: 0,
+        open: true,
+    })?;
+    let answered = matches!(app.until(call), Ok(CoreAnswer::Done));
+    let (stopped, stopping) = mpsc::channel();
+    app.host.close(Once::new(
+        Box::new(move |closed| {
+            stopped.send(closed).ok();
+        }),
+        || Ok(()),
+    ));
+    stopping.recv_timeout(HANG).ok();
+    let count = u64::from(answered);
+    println!(
+        "{}",
+        super::gate(
+            "Members",
+            &format!("a session opened before sign-in, numbered {call}, is answered"),
+            "answers",
+            (1, 1),
+            (count, count),
+            "= 1",
+            answered
+        )
+    );
+    Ok(answered)
+}
+
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale taken <pack> [dir]");
@@ -411,7 +444,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         || std::env::temp_dir().join("taken-host"),
         std::path::PathBuf::from,
     );
-    let gated = typed(pack, &dir);
+    let gated = typed(pack, &dir).and_then(|typed| Ok(session(pack, &dir)? && typed));
     std::fs::remove_dir_all(&dir).ok();
     match gated {
         Ok(true) => ExitCode::SUCCESS,

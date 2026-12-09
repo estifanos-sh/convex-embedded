@@ -152,6 +152,13 @@ impl Peers {
         self.owed.push(call);
     }
 
+    /// docs/spec/sync/peers.yaml, Members
+    pub(crate) fn answer(&mut self, outbox: &mut Outbox) {
+        for call in self.owed.drain(..) {
+            outbox.settle(call, CoreAnswer::Done);
+        }
+    }
+
     /// One of the endpoint's link events: a room stream's for the rooms, the principal stream's
     /// for the session's link machine. A link to a key no principal member but a room member
     /// holds is the rooms' alone; any other link no session stands for is closed.
@@ -436,10 +443,8 @@ impl Peers {
     /// the store stands in, framing under the author index the directory assigned it or, until
     /// the directory names one, [`Rank::UNASSIGNED`], whose frames take the index once it does;
     /// closed and opened again when the key or an assigned index moves, closed with the last
-    /// handle. The link machine runs once the index is assigned. The calls owed are answered at
-    /// once, so a handle's open never waits on the directory or the network; and the host's
-    /// endpoint is held open while a handle is and the key held, once replication names the
-    /// runtime its links speak.
+    /// handle. The link machine runs once the index is assigned. The host's endpoint is held open
+    /// while a handle is and the key held, once replication names the runtime its links speak.
     #[inline(never)]
     fn stand(
         &mut self,
@@ -486,9 +491,6 @@ impl Peers {
             session.listed(&self.wanted);
             self.session = Some(session);
             self.redial = true;
-        }
-        for call in self.owed.drain(..) {
-            outbox.settle(call, CoreAnswer::Done);
         }
         let listen = wanted && key.is_some();
         if !listen && matches!(std::mem::take(&mut self.listening), Endpoint::Open { .. }) {

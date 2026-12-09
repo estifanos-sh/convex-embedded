@@ -368,6 +368,7 @@ impl Core {
                 }
             }
         }
+        self.peers.answer(&mut self.outbox);
         self.outbox.flush(&self.store);
         #[cfg(feature = "counters")]
         let released = storage::Phase::enter("reply release");
