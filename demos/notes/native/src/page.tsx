@@ -28,7 +28,7 @@ import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
-import { decodeForged, decodePending, said } from "./failure";
+import { decodeForged, decodeUnheld, said } from "./failure";
 import { Icon, type Sense } from "./icon";
 import { useSpaceName } from "./space-name";
 import {
@@ -351,7 +351,7 @@ function Sealed({ error }: { error: unknown }) {
   const styles = sheets[useScheme()];
   const colors = usePalette();
   const forged = decodeForged(error) !== undefined;
-  if (!forged && decodePending(error) === undefined) throw error;
+  if (!forged && decodeUnheld(error) === undefined) throw error;
   return (
     <View style={styles.column}>
       <Text

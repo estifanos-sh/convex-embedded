@@ -67,7 +67,7 @@ function code(error: unknown): string {
  *    is `e.sealed`, its first sealed write, so its sender record exists on A alone. Each row is
  *    awaited until B's own run of `vaults:list` answers its plaintext: B can hold it only through
  *    A's frame, its envelope placed, and A's sender record, carried as a key record.
- * 3. `outside`: C's run of `vaults:list` is refused `EMBEDDED_PENDING`: it holds the envelope and
+ * 3. `outside`: C's run of `vaults:list` is refused `EMBEDDED_UNHELD`: it holds the envelope and
  *    no key that opens it.
  * 4. `land`: the sockets come back; once every device is idle the deployment holds every row,
  *    none of whose bytes name its owner, and B answers each plaintext.
@@ -203,7 +203,7 @@ export class SealedPeerCheck {
     } catch (error) {
       refused = code(error);
     }
-    if (refused !== "EMBEDDED_PENDING")
+    if (refused !== "EMBEDDED_UNHELD")
       failures.push(`outside: c's read of the sealed rows answered ${refused}`);
 
     stage = "land";

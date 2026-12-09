@@ -10,7 +10,7 @@ use storage::{CHUNK_ROOM, EmbeddedStore, FileMetadata, IdMappingContent, SEALED,
 use value::{Digest, RowId, Value};
 
 use super::keys::Unopened;
-use super::{Sealer, Unsealed, hosted, pending, refused, sealed, unsealed_of};
+use super::{Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
 
 /// The longest header a file's envelope spells: a value's.
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
@@ -207,7 +207,7 @@ impl Sealer {
                 .is_some()
             {
                 return Err(Unsealed {
-                    failure: Box::new(pending(&format!(
+                    failure: Box::new(unheld(&format!(
                         "file {id} is a sealed argument whose bytes this device does not hold yet"
                     ))),
                     loading: self.online,
@@ -232,7 +232,7 @@ impl Sealer {
             )
             .into()),
             Err(Unread::Unloaded) => Err(Unsealed {
-                failure: Box::new(pending(&format!(
+                failure: Box::new(unheld(&format!(
                     "file {id}'s audience keys are not answered yet"
                 ))),
                 loading: self.online,
@@ -253,7 +253,7 @@ impl Sealer {
         let asking = self.online;
         let keying = self.keying;
         let keys = self.keys.as_mut().ok_or_else(|| Unsealed {
-            failure: Box::new(pending(
+            failure: Box::new(unheld(
                 "this device holds no key of the signed-in user's account",
             )),
             loading: asking || keying,
@@ -571,7 +571,7 @@ impl Sealer {
             return Err(if self.keying {
                 Unread::Unloaded
             } else {
-                Unread::Refused(pending(
+                Unread::Refused(unheld(
                     "this device holds no key of the signed-in user's account",
                 ))
             });
@@ -652,7 +652,7 @@ impl Sealer {
             return Err(Unread::Unloaded);
         }
         if let Some(what) = waiting {
-            return Err(Unread::Refused(pending(&what)));
+            return Err(Unread::Refused(unheld(&what)));
         }
         Ok(None)
     }

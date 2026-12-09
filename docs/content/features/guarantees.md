@@ -210,11 +210,11 @@ what a device can read at the last page it was given. A row the run read and did
 withheld: its table and id go down, and nothing of its fields. An optional field no write has
 started is absent, as Convex holds an optional field no write set: no page discloses it, and every
 read, online or offline, answers the row without it. A query that read a withheld row, or a field
-the device holds only as a manifest, loads while connected and is refused `EMBEDDED_PENDING`
+the device holds only as a manifest, loads while connected and is refused `EMBEDDED_UNHELD`
 offline. A mutation naming a withheld row commits nothing on the device: while connected the
-deployment runs it, and offline it is refused `EMBEDDED_PENDING`. One reading a field not yet
+deployment runs it, and offline it is refused `EMBEDDED_UNHELD`. One reading a field not yet
 landed commits nothing and runs again once it lands while connected; offline it is refused
-`EMBEDDED_PENDING`.
+`EMBEDDED_UNHELD`.
 
 The deployment keeps a field's log above its floor, the frontier every writer's latest row covers.
 A deleted character, item or node below the floor is dead: its text goes, and its position stays so
@@ -251,9 +251,9 @@ A [sealed field](/features/sealed-fields) changes when a call commits, not what 
 call whose sealed argument needs a key, keyring log or sender key the device does not hold yet
 commits nothing and is never handed to the deployment, which would carry its plaintext. While the
 deployment is reachable it waits in memory and runs again at each event that can deliver what it
-needs; it is refused `EMBEDDED_PENDING` once the device is unreachable, or once the deployment has
+needs; it is refused `EMBEDDED_UNHELD` once the device is unreachable, or once the deployment has
 answered for good that the key will not come (`docs/spec/fields/sealed.yaml, Pending`). A read of a
-sealed value whose key the device lacks loads, and refuses `EMBEDDED_PENDING` once the deployment
+sealed value whose key the device lacks loads, and refuses `EMBEDDED_UNHELD` once the deployment
 answered so; a value that does not open is `EMBEDDED_SEALED` (`forged` or `shape`), and nothing
 stands in for it. Envelopes, wraps, sender records and keyring entries are frozen layouts every
 later version reads.
@@ -375,7 +375,7 @@ feed page whose ids do not hold writes nothing and installs a snapshot of the fi
   and is archived. `store(blob, { sha256 })` refuses a blob whose digest differs.
 - A file a held page's rows name is downloaded into a stage, checked by size and sha256, and
   installed whole under the id the row names; online a read of it loads until it lands, and offline
-  it is refused `EMBEDDED_PENDING`. A failed or mismatched download is discarded and read again at
+  it is refused `EMBEDDED_UNHELD`. A failed or mismatched download is discarded and read again at
   the next connection event, never dropped. It leaves the device once no held page's row names it,
   and is deleted once a page answers it `null`, as Convex's `getUrl` does.
 - A row stays in the store while a held query lists it or a device write to it is pending, and

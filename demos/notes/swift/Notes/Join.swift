@@ -54,7 +54,7 @@ struct JoinScreen: View {
 /// A refusal of an invite's opening or join as the person reads it.
 private func refusal(_ error: Error) -> String {
   let failure = error as? Failure ?? Failure(error)
-  if failure.code == .pending { return "You're offline. Join once you're back online." }
+  if failure.code == .unheld { return "You're offline. Join once you're back online." }
   if failure.code == .invalidArgument || thrown(error) == "NOT_FOUND" {
     return "Someone else joined with this link, or it was turned off. Ask for a new one."
   }

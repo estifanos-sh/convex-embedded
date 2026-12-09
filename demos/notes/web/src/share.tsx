@@ -36,7 +36,7 @@ function label(role: Role): string {
 function refusal(error: unknown): Failure {
   const failure = decodeFailure(error);
   switch (failure.code) {
-    case "EMBEDDED_PENDING":
+    case "EMBEDDED_UNHELD":
       return { ...failure, message: "You're offline. Share a link once you're back online." };
     case "EMBEDDED_INVALID_ARGUMENT":
       return {

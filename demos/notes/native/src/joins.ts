@@ -56,7 +56,7 @@ export class Joins {
 function refusal(error: unknown): string {
   if (!(error instanceof EmbeddedError)) return said(error);
   switch (error.code) {
-    case "EMBEDDED_PENDING":
+    case "EMBEDDED_UNHELD":
       return "You’re offline. Open the link again once you’re back online.";
     case "EMBEDDED_INVALID_ARGUMENT":
       return "Someone else joined with this link, or it was turned off. Ask for a new one.";

@@ -3,7 +3,7 @@ import { useQuery } from "convex/react";
 import type { ReactNode } from "react";
 
 import { QueryBoundary } from "./boundary";
-import { decodePending } from "./failure";
+import { decodeUnheld } from "./failure";
 
 import { spaceName, title, type Space } from "../../lib/workspace";
 
@@ -25,14 +25,14 @@ export function useSpaceName(space: Space): string | undefined {
 
 /**
  * One space's region: what its queries throw shows as `sealed` where the device waits on the
- * space's key (`EMBEDDED_PENDING`), so a private space a locked device cannot open leaves the
+ * space's key (`EMBEDDED_UNHELD`), so a private space a locked device cannot open leaves the
  * other spaces usable; any other failure rethrows to the screen's boundary.
  */
 export function SpaceBoundary({ children, sealed }: { children: ReactNode; sealed: ReactNode }) {
   return (
     <QueryBoundary
       fallback={(error) => {
-        if (decodePending(error) === undefined) throw error;
+        if (decodeUnheld(error) === undefined) throw error;
         return sealed;
       }}
     >

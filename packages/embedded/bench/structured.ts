@@ -39,7 +39,7 @@ const WRITES = ["add", "add", "move", "type", "type", "retitle", "remove"] as co
  * in flight and offline. A device that goes offline after a page landed a row but before the
  * state of a field the page discloses of it did (a block another device just added, whose
  * snapshot install is a round trip after the page) holds that field disclosed but not loaded,
- * so a write on it offline is refused `EMBEDDED_PENDING` with nothing committed
+ * so a write on it offline is refused `EMBEDDED_UNHELD` with nothing committed
  * ({@link Landing}): the check counts such a refusal as the law's outcome, and the same
  * refusal on an online device, which waits for the field instead, as red. No write leaves a
  * block's content empty, so a block answered `""`, by the deployment's own subscription or by a
@@ -286,11 +286,7 @@ export class StructuredCheck {
             `seed ${seed}: step ${step} ${drawn.kind} on device ${device} never answered: ${JSON.stringify(devices[device]?.state()).slice(0, 300)}`,
           );
       } catch (error) {
-        if (
-          !online[device] &&
-          error instanceof EmbeddedError &&
-          error.code === "EMBEDDED_PENDING"
-        ) {
+        if (!online[device] && error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD") {
           pending += 1;
           continue;
         }

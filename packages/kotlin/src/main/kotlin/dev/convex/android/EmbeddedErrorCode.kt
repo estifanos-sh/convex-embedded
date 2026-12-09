@@ -31,7 +31,7 @@ enum class EmbeddedErrorCode(val code: String) {
     /** the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated. */
     UNSUPPORTED("EMBEDDED_UNSUPPORTED"),
     /** a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived. */
-    PENDING("EMBEDDED_PENDING"),
+    UNHELD("EMBEDDED_UNHELD"),
     /** a caller passed input the called API does not accept. */
     INVALID_ARGUMENT("EMBEDDED_INVALID_ARGUMENT"),
     /** an internal engine or binding assumption broke; this is a bug. */

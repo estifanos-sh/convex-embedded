@@ -851,7 +851,7 @@ impl Bench {
     }
 
     /// `keys.state` while the deployment is reachable (`answerable`) or not: none while it loads,
-    /// and `EMBEDDED_PENDING` where nothing can answer it.
+    /// and `EMBEDDED_UNHELD` where nothing can answer it.
     ///
     /// # Errors
     /// The refusal, whole: its code, refusal and words.
@@ -865,7 +865,7 @@ impl Bench {
             ))),
             Read::Unloaded => Ok(None),
             Read::Unheld => Err(Failure::coded(
-                "EMBEDDED_PENDING",
+                "EMBEDDED_UNHELD",
                 "the device's keys, which only the deployment answers",
             )),
             Read::Refused(failure) => Err(failure),

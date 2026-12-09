@@ -59,7 +59,7 @@ pub enum StorageError {
     Rejected(String),
 
     /// What a held page disclosed or a write names that this device does not hold yet: a field held
-    /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Pending).
+    /// only as a manifest, a row, a file's bytes (docs/spec/errors/codes.yaml, Unheld).
     #[error("{0} is not held on this device; its state has not been loaded")]
     Unheld(String),
 
@@ -124,7 +124,7 @@ impl StorageError {
                 "EMBEDDED_INADMISSIBLE"
             }
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
-            Self::Unheld(_) => "EMBEDDED_PENDING",
+            Self::Unheld(_) => "EMBEDDED_UNHELD",
             Self::Outbox(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             Self::Ended
             | Self::IncompatibleStore(_)

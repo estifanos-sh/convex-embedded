@@ -55,9 +55,9 @@ Settled:
     the call resolved at its local commit, so a same-id retry answers that result.
   from: [Typed, principles.NoLoss]
 
-Pending:
+Unheld:
   rule: >-
-    `EMBEDDED_PENDING` refuses offline, committing nothing, a read or write of what the device does
+    `EMBEDDED_UNHELD` refuses offline, committing nothing, a read or write of what the device does
     not hold yet: a field held only as a manifest, a held field whose chunks trail the row it
     shows (fields/base.yaml, Trailing) or written from a landing older than the state the device
     holds of it (fields/base.yaml, Restart), a hosted row an argument names that no page

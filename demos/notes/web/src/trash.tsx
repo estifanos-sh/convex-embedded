@@ -8,7 +8,7 @@ import { title, type Page, type Space } from "../../lib/workspace";
 import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, pending, Region, when } from "./ui";
+import { ago, Banner, Empty, Loading, Region, unheld, when } from "./ui";
 
 /** Every space's trashed pages, newest first, each restorable or deleted for good. */
 export function Trash(props: { now: number }): ReactElement {
@@ -69,7 +69,7 @@ function Groups(props: {
       {props.spaces.map((space) => (
         <Region
           key={space.space._id}
-          fallback={(failure) => (pending(failure) ? null : <Banner failure={failure} />)}
+          fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
         >
           <Group space={space} now={props.now} onPurge={props.onPurge} />
         </Region>

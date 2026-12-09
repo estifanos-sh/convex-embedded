@@ -90,7 +90,7 @@ fn refused(code: &'static str, message: &str) -> Moved {
 fn answered(code: &str, message: String) -> Moved {
     let code = match code {
         "EMBEDDED_INVALID_ARGUMENT" => "EMBEDDED_INVALID_ARGUMENT",
-        "EMBEDDED_PENDING" => "EMBEDDED_PENDING",
+        "EMBEDDED_UNHELD" => "EMBEDDED_UNHELD",
         "EMBEDDED_UNAUTHENTICATED" => "EMBEDDED_UNAUTHENTICATED",
         _ => "EMBEDDED_REPLICATION",
     };
@@ -175,7 +175,7 @@ impl Keys {
             // docs/spec/sync/keys.yaml, Invited: a link already shared keeps its seed until the
             // log orders its `Invite` or the deployment refuses it, offline or not.
             Moved::Waits if !online && !shared => refused(
-                "EMBEDDED_PENDING",
+                "EMBEDDED_UNHELD",
                 "the deployment is out of reach, which orders the audience's invite",
             ),
             Moved::Waits => {

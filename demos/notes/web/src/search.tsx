@@ -8,7 +8,7 @@ import { opened, results, title, type Result, type Space } from "../../lib/works
 import { Icon } from "./icon";
 import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
-import { Banner, Empty, Loading, pending, Region } from "./ui";
+import { Banner, Empty, Loading, Region, unheld } from "./ui";
 
 /** How many matches of each kind one space answers at first. */
 const FIRST = 8;
@@ -80,7 +80,7 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
       {spaces.map((space) => (
         <Region
           key={space.space._id}
-          fallback={(failure) => (pending(failure) ? null : <Banner failure={failure} />)}
+          fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
         >
           {space.space.kind === "private" ? (
             <Private space={space} query={props.query} close={props.close} />

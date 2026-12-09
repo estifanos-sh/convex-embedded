@@ -172,7 +172,7 @@ pub(crate) struct Sealer {
     /// asked it is done.
     left: bool,
     /// docs/spec/sync/keys.yaml, Observed: the sealed reads refused since the store opened,
-    /// `EMBEDDED_SEALED` `forged` and `shape`, and `EMBEDDED_PENDING`.
+    /// `EMBEDDED_SEALED` `forged` and `shape`, and `EMBEDDED_UNHELD`.
     forged: u64,
     shape: u64,
     pending: u64,
@@ -193,7 +193,7 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
         Unopened::Forged => ("verified keyring", false),
     };
     Unsealed {
-        failure: Box::new(pending(&format!(
+        failure: Box::new(unheld(&format!(
             "this device holds no {what} of audience {table}.{row}"
         ))),
         loading,
@@ -255,8 +255,8 @@ fn unloaded(error: &seal::SealError) -> Failure {
 #[cold]
 #[optimize(size)]
 #[inline(never)]
-fn pending(message: &str) -> Failure {
-    Failure::coded("EMBEDDED_PENDING", message)
+fn unheld(message: &str) -> Failure {
+    Failure::coded("EMBEDDED_UNHELD", message)
 }
 
 impl Sealer {
@@ -490,7 +490,7 @@ impl Sealer {
 
     /// docs/spec/fields/sealed.yaml, Call and Pending: seals each of `sealed`'s arguments in `args`
     /// in place, each `(argument, audience argument, table and field)`, refusing the call
-    /// `EMBEDDED_PENDING` when the audience's keyring, its newest generation or this device's
+    /// `EMBEDDED_UNHELD` when the audience's keyring, its newest generation or this device's
     /// sender key is not held, loading while a session runs and an answer is still to come.
     #[inline(never)]
     pub(crate) fn seal(
@@ -550,7 +550,7 @@ impl Sealer {
                 .and_then(|row| hosted(store, &declared.table, row));
             let Some(row) = row else {
                 return Err(Unsealed {
-                    failure: Box::new(pending(&format!(
+                    failure: Box::new(unheld(&format!(
                         "sealed argument {argument} names an audience row of {} the deployment has not filed",
                         declared.table
                     ))),
@@ -569,7 +569,7 @@ impl Sealer {
             let Some(keys) = self.keys.as_mut() else {
                 return Err(match self.unloaded() {
                     Ok(()) => Unsealed {
-                        failure: Box::new(pending(
+                        failure: Box::new(unheld(
                             "this device holds no key of the signed-in user's account",
                         )),
                         loading: true,
@@ -663,7 +663,7 @@ impl Sealer {
 
     /// docs/spec/fields/sealed.yaml, Delivered: `value`, the answer of a device action's
     /// `runQuery` or `runMutation`, with every sealed field of each document it carries opened, as
-    /// the application's answer is; a key still loading refuses it `EMBEDDED_PENDING`, as a sealed
+    /// the application's answer is; a key still loading refuses it `EMBEDDED_UNHELD`, as a sealed
     /// argument of that call does, since the action awaits a value.
     pub(crate) fn open(&mut self, value: &mut Value) -> Result<(), Failure> {
         if !self.sealing() {
@@ -676,7 +676,7 @@ impl Sealer {
         self.numbers = None;
         self.walk(&store, value, 0, &mut loading)?;
         if loading {
-            return Err(pending(
+            return Err(unheld(
                 "a sealed value this action read waits on a key the deployment has not answered",
             ));
         }
@@ -712,7 +712,7 @@ impl Sealer {
                 at,
                 answer: sealed,
             } => {
-                if matches!(&answer, CoreAnswer::Failed { failure } if failure.code.as_deref() == Some("EMBEDDED_PENDING"))
+                if matches!(&answer, CoreAnswer::Failed { failure } if failure.code.as_deref() == Some("EMBEDDED_UNHELD"))
                 {
                     self.refused.insert(
                         watch,
@@ -927,7 +927,7 @@ impl Sealer {
                     continue;
                 }
                 self.pending = self.pending.saturating_add(1);
-                return Err(pending(&format!(
+                return Err(unheld(&format!(
                     "this device holds no key of {table}.{}",
                     field.name
                 )));
@@ -945,7 +945,7 @@ impl Sealer {
                 }
                 Err(Unopened::Unheld(what)) => {
                     self.pending = self.pending.saturating_add(1);
-                    return Err(pending(&format!(
+                    return Err(unheld(&format!(
                         "this device holds no {what} of audience {}.{row}",
                         field.table
                     )));
@@ -1049,7 +1049,7 @@ impl Sealer {
         let Some(keys) = self.keys.as_mut() else {
             return Err(match self.unloaded() {
                 Ok(()) => Unsealed {
-                    failure: Box::new(pending(
+                    failure: Box::new(unheld(
                         "this device holds no key of the signed-in user's account",
                     )),
                     loading: true,
@@ -1064,7 +1064,7 @@ impl Sealer {
                 hosted(store, &audience, &to),
             ) else {
                 return Err(Unsealed {
-                    failure: Box::new(pending(&format!(
+                    failure: Box::new(unheld(&format!(
                         "a move of {table}.{field} names an audience row of {audience} the deployment has not filed"
                     ))),
                     loading: asking,
@@ -1305,7 +1305,7 @@ impl Sealer {
     }
 
     /// docs/spec/sync/keys.yaml, Unlocked: what `keys.state` answers, none while it waits on an
-    /// answer the deployment or the slot may still give, refused `EMBEDDED_PENDING` once neither
+    /// answer the deployment or the slot may still give, refused `EMBEDDED_UNHELD` once neither
     /// can.
     pub(crate) fn status(&self) -> Result<Option<Status>, Failure> {
         if !self.sealing() {
@@ -1368,7 +1368,7 @@ impl Sealer {
         match read {
             Read::Held(held) => Ok(Some(held)),
             Read::Unloaded => Ok(None),
-            Read::Unheld => Err(pending(
+            Read::Unheld => Err(unheld(
                 "the device's keys, which only the deployment answers",
             )),
             Read::Refused(failure) => Err(failure),
@@ -1383,7 +1383,7 @@ impl Sealer {
     /// What unloaded keys answer: the failure that kept them from loading; loading while they may
     /// still load, their slot still to answer, the store moved since the keys last stood, or,
     /// online, the session's identity read still to answer the partition the store stands in; and
-    /// refused `EMBEDDED_PENDING` past all three, signed out or offline. Unloaded keys hold no
+    /// refused `EMBEDDED_UNHELD` past all three, signed out or offline. Unloaded keys hold no
     /// read, so nothing the deployment sends after its identity answer loads them
     /// (docs/spec/sync/keys.yaml, Unlocked).
     fn unloaded(&self) -> Result<(), Failure> {
@@ -1399,7 +1399,7 @@ impl Sealer {
         if self.keying || moved || (self.online && !self.identified) {
             return Ok(());
         }
-        Err(pending(
+        Err(unheld(
             "the device's keys, which only the deployment answers",
         ))
     }
@@ -1565,7 +1565,7 @@ impl Sealer {
                 (Ok(()), _) => Moved::Waits,
                 (Err(failure), Some((code, _))) => Moved::Refused(code, failure.message),
                 (Err(_), None) => Moved::Refused(
-                    "EMBEDDED_PENDING",
+                    "EMBEDDED_UNHELD",
                     "this device holds no keys of its account yet".to_owned(),
                 ),
             };

@@ -93,7 +93,7 @@ struct SealedState: View {
 
   static func of(_ failure: Failure?, lock: KeysState.Kind?) -> Kind? {
     switch failure?.code {
-    case .pending?: lock == .locked ? .locked : .awaited
+    case .unheld?: lock == .locked ? .locked : .awaited
     case .sealed?: .forged
     default: nil
     }

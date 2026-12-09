@@ -48,8 +48,8 @@ function sentence(code: string): string {
 }
 
 /** Whether a failure is the device waiting on a key it does not hold (sealed.yaml, Pending). */
-export function pending(failure: Failure): boolean {
-  return failure.code === "EMBEDDED_PENDING";
+export function unheld(failure: Failure): boolean {
+  return failure.code === "EMBEDDED_UNHELD";
 }
 
 /** A region's empty answer: one line, one line of help, one action at most. */

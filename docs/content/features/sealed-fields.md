@@ -34,7 +34,7 @@ The device seals at the call, before the handler runs, so the arguments must dec
 sealed too. A call whose audience keys the device does not hold yet commits nothing and is never
 handed to the deployment, which would carry the plaintext: online it waits in memory until the
 keys arrive, and offline, or once the deployment answers that this device will get none, it is
-refused `EMBEDDED_PENDING`.
+refused `EMBEDDED_UNHELD`.
 
 ```ts
 // convex/notes.ts
@@ -79,7 +79,7 @@ A value whose envelope is not one, or names no generation of its keyring, refuse
 `EMBEDDED_SEALED` with `data.reason` `forged`. A plaintext its validator refuses gives `shape`. A
 value whose key the device does not hold, or that no sender record it holds opens, loads until
 the deployment answers for it, since its writer's record may still be on its way. Once the
-deployment says no key is held for this device, the value is `EMBEDDED_PENDING`, online and
+deployment says no key is held for this device, the value is `EMBEDDED_UNHELD`, online and
 offline alike.
 
 ## What a sealed field cannot be
@@ -125,7 +125,7 @@ it, so no byte leaves the device before a call decides.
   size and content type.
 - **`ctx.storage.getUrl`** on a member's device serves the opened bytes under the file's own
   content type, once the file has landed; until then the query loads. A device that holds no key
-  for the file is refused `EMBEDDED_PENDING`.
+  for the file is refused `EMBEDDED_UNHELD`.
 - **`ctx.storage.get`, `getMetadata` and `ctx.db.system.get`** answer the envelope's size and
   digest, on the device as on the deployment.
 
@@ -218,7 +218,7 @@ const remove = useMutation(keys.remove);
 
   Anything else is refused `EMBEDDED_INVALID_ARGUMENT`, and the message never quotes the value.
   The call resolves once its act ends, the deployment having ordered it; offline it is refused
-  `EMBEDDED_PENDING`, and in an application whose schema seals no field, `EMBEDDED_DEFINITION`.
+  `EMBEDDED_UNHELD`, and in an application whose schema seals no field, `EMBEDDED_DEFINITION`.
 
 - **`keys.remove({ device })`** removes a device. Removing the current device empties both of its
   slots. The device is then locked under a fresh key.

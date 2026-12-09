@@ -92,7 +92,7 @@ struct DevicesScreen: View {
       case .failed(let failed):
         EmptyState(
           title: "Your devices can't be shown",
-          message: failed.code == .pending
+          message: failed.code == .unheld
             ? "This \(Device.model) reads its keys once it's online." : failed.message,
           action: ("Try again", workspace.keys.reopen))
       case .ready(let keys):

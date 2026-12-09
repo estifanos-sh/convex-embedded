@@ -212,7 +212,7 @@ impl Case<'_> {
         match answer {
             Some(CoreAnswer::Returned { .. }) => Ok(()),
             Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => {
-                if !online && failure.message.contains("EMBEDDED_PENDING") {
+                if !online && failure.message.contains("EMBEDDED_UNHELD") {
                     self.log
                         .push(format!("device {at} {name}: pending offline"));
                     Ok(())

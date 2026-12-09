@@ -71,7 +71,7 @@ Trusted:
     trusts that one room and vouches in it for nobody. It seals to an audience it trusts; it adds
     to, removes from and takes a via pin from one it trusts under a direct or via pin, never a link
     pin alone; one it does not trust opens the values sealed to it and seals none, refused
-    `EMBEDDED_PENDING`, and adds or removes no member. A user has one root for life, and a device
+    `EMBEDDED_UNHELD`, and adds or removes no member. A user has one root for life, and a device
     holds one root of a user, named by its root's signed entry: a direct pin wins over every other,
     the newest direct act replacing an older one; a via pin is used only where it fits, and where
     two fitting via pins of one user name different roots the add stays pending (Added); a link pin
@@ -194,7 +194,7 @@ Anchored:
     length; an account's entries carry none, and an entry breaking either is refused. A verifier
     reads the entry only once it holds that account's log to the anchor's length, the audience's log
     waiting for the account's to be read as any read waits (a seal to it waiting online and refused
-    `EMBEDDED_PENDING` offline, fields/sealed.yaml, Pending), a wait that ends once a read answers
+    `EMBEDDED_UNHELD` offline, fields/sealed.yaml, Pending), a wait that ends once a read answers
     that log's length: an anchor no log it then holds names, or a recipient no generation of it
     names, is refused, never waited on further. It then admits it only when the
     anchor's digest is that log's at that length and the signer is a device of the account there,
@@ -360,7 +360,7 @@ Succeeded:
     era (sync/peers.yaml, Ranked) and seal under one ordinal. Values sealed under the old log keep
     opening from its generations, whose ordinals the successor's follow, and new ones seal under
     the successor's newest; until one is adopted, a seal to the row waits online
-    and refuses `EMBEDDED_PENDING` offline (fields/sealed.yaml, Pending).
+    and refuses `EMBEDDED_UNHELD` offline (fields/sealed.yaml, Pending).
   from: [Split, Trusted, Rooted, Appended]
 
 Reappended:
@@ -467,7 +467,7 @@ Approved:
     `Approved{member, proof}`, `proof` HMAC-SHA256 under the request's secret of
     `convex-embedded/seal/approved\0`, the root and `member`, with one wrap of the account's newest
     generation to `member`'s X25519 key, and the call waits until the log orders and this device
-    verifies it, refused `EMBEDDED_PENDING` offline. A locked device's request is refused
+    verifies it, refused `EMBEDDED_UNHELD` offline. A locked device's request is refused
     `EMBEDDED_INVALID_ARGUMENT`. Every verifier admits an `Approved` only signed by a current
     device of the account, of a member it does not name and of large order, after the account's
     first `Key` and never after a `Reset` before the `Key` that follows it; the proof is opaque to
@@ -502,7 +502,7 @@ Invited:
     with no fragment of its own, and the fragment, which no
     server receives, the invite's text (Texts), so the page's host learns only that an invite was
     opened and the joiner's device reads the text from its own location. The call answers
-    `{ token }`, refused `EMBEDDED_PENDING` offline and `EMBEDDED_INVALID_ARGUMENT` on a device its
+    `{ token }`, refused `EMBEDDED_UNHELD` offline and `EMBEDDED_INVALID_ARGUMENT` on a device its
     verified logs do not make a member or for a `url` of another form, before anything is drawn or
     appended; no text reaches the application, so a link goes out of band, never from the
     application's server. The call answers its token once the log orders and this device verifies
@@ -537,7 +537,7 @@ Invited:
     invite, its account's newest root and `proof`, the invite key's signature
     over the domain `convex-embedded/seal/invited\0`, the digest of the `Invite` entry, which covers
     the log's prefix and so its row and root, and that account root, so a proof made for one log
-    verifies in no other; answered once filed and refused `EMBEDDED_PENDING` offline. The joiner
+    verifies in no other; answered once filed and refused `EMBEDDED_UNHELD` offline. The joiner
     admits the audience's log only when it holds that `Invite` signed by a device of the inviter
     root the text pinned, at the place the entry's prefix names, so a log the deployment roots for
     the same row, a copied `Invite` and the replayed proof among it, is refused. The component keeps
@@ -581,7 +581,7 @@ Invited:
     deployment that kept the escrow, opens the generations up to the join, as a link code does
     (Linked). A join voided after it was filed ends the joiner's waits refused
     `EMBEDDED_INVALID_ARGUMENT` on the event that orders the void, never stranded. Until its
-    `Invited` is ordered the joiner's sealed reads load and then refuse `EMBEDDED_PENDING`
+    `Invited` is ordered the joiner's sealed reads load and then refuse `EMBEDDED_UNHELD`
     (fields/sealed.yaml, Pending), its own append delivering them again; in a keyless audience the
     join completes as the `Invited` is ordered. A joiner's first join needs the deployment, as every
     append does (Ordered).
@@ -781,7 +781,7 @@ Unlocked:
     directory's newest (Added, Trusted), and no request; `locked`, with the fingerprint of the
     account its user's log roots, the request it shows for that root (Texts, Approved) and
     `recovery`, the code its slot holds for that root or `null` (Recovery), once that log is verified and does not admit it; and loading while either is unanswered and the deployment or the slot may still answer it,
-    refused `EMBEDDED_PENDING` once neither can, a device that holds no keys of its account being
+    refused `EMBEDDED_UNHELD` once neither can, a device that holds no keys of its account being
     offline. Online, keys left with no root of their account and nothing to come that would give
     one answer the refusal that ended the wait, typed, never loading: a principal whose root entry
     is past a signed entry's bound `EMBEDDED_INADMISSIBLE` `limitExceeded` (Rooted), a root this
@@ -790,10 +790,10 @@ Unlocked:
     answer of that read moves it. Keys that stand unloaded hold no read the deployment answers, so they load only while
     their slot is still to answer, the store moved partition since they last stood, or, online, the
     session's identity read is still to answer the partition the store stands in; once it answered,
-    a device signed out, whose identity names no user, refuses `EMBEDDED_PENDING`, as one whose
+    a device signed out, whose identity names no user, refuses `EMBEDDED_UNHELD`, as one whose
     store names its user and whose slot answered does. Keys whose store or seed failed to load
     answer that failure, typed: its store's code (errors/codes.yaml, Storage) or, for a seed that
-    is no device key, `EMBEDDED_INVARIANT`, never loading or `EMBEDDED_PENDING`, until a load
+    is no device key, `EMBEDDED_INVARIANT`, never loading or `EMBEDDED_UNHELD`, until a load
     succeeds or the store moves; `keys.unlock` and `keys.remove` are refused with it, and wait
     only while the state loads. `keys.devices` is the verified log's devices, each its key in hex, its label
     (Labeled) and whether it is this one, answered as the state is. A read is held as any device
@@ -830,7 +830,7 @@ Unlock:
     the invite's token, which its text's seed derives (Invited), so the application finds its own
     row of the invite by the token it kept at mint; every other act answers `null`.
     Any other value is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it; an act the
-    deployment's answer is owed to, offline, is refused `EMBEDDED_PENDING`; a schema declaring no
+    deployment's answer is owed to, offline, is refused `EMBEDDED_UNHELD`; a schema declaring no
     audience, by neither `e.sealed` nor `e.audience` (fields/sealed.yaml, Audience), is refused
     `EMBEDDED_DEFINITION`. No code leaves the device: the deployment receives
     only the entries and wraps the act signs.
@@ -1033,17 +1033,17 @@ Added:
     never decides membership: its own run through the replicated builders, a hosted or internal
     mutation, an action's `runMutation` or a scheduled job, that inserts into or deletes from a
     membership table, or moves one of its rows to another user or audience, throws
-    `EMBEDDED_PENDING`, writing nothing, as a forwarded run does below; a row written around the
+    `EMBEDDED_UNHELD`, writing nothing, as a forwarded run does below; a row written around the
     builders (a plain Convex function, a dashboard edit) wraps nobody and admits nobody, so the user
     it names is no member, opening nothing new and sealing nothing to the audience, until a member's
     device inserts a membership row of it. A call whose device run inserts into a membership table
     is never decided online, where it differs from Convex (principles.Convex), as a call with a
     sealed argument does (fields/sealed.yaml, Pending): where the run would let the deployment
     decide it (mutations/online.yaml, Deployment; fields/disclosure.yaml, Forwarded) it refuses
-    `EMBEDDED_PENDING` instead, committing nothing, until the device holds what the run reads; and a
+    `EMBEDDED_UNHELD` instead, committing nothing, until the device holds what the run reads; and a
     call a device forwarded, whose run on the deployment inserts into or deletes from one (its
     arguments naming a row the device did not hold, or its handler having thrown there), refuses
-    `EMBEDDED_PENDING` on the deployment, writing nothing, so the deployment never chooses whom a
+    `EMBEDDED_UNHELD` on the deployment, writing nothing, so the deployment never chooses whom a
     device wraps or re-keys away. The component keeps the first `Add` of an account to a keyring and
     answers a later one as already added, writing nothing (Ordered), deciding against the log as the
     call leaves it: an `Add` of a member the call's own staged run removes is no later one. A
@@ -1070,12 +1070,12 @@ Added:
     remover keeps its owe in its store, and appends each `Remove` it owes before it pushes any record
     it queued after the delete that owes it, so none of its later sealed records reaches the
     deployment before the removal it made is ordered; a device run that deletes from a membership table refuses
-    `EMBEDDED_PENDING` where the deployment would decide it, as an insert does. A patch or replace
+    `EMBEDDED_UNHELD` where the deployment would decide it, as an insert does. A patch or replace
     of a membership row
     that names another user or another audience than the row did before the run first wrote it is,
     by the device whose own committed run wrote it, the row's delete as it was and its insert as it
     is: a `Remove` of the user it named and an `Add` of the user it names, refused
-    `EMBEDDED_PENDING` where the deployment would decide it, as an insert is; one that names the
+    `EMBEDDED_UNHELD` where the deployment would decide it, as an insert is; one that names the
     same user and audience owes nothing. The first membership row of an audience row with no keyring
     roots one, with its creator as its first member. An account root is added only while its log's
     root names the row's user. An owe names the membership row it came from and the length of the
@@ -1099,7 +1099,7 @@ Added:
     user leaves in the one append, and a member whose account log is split is wrapped nothing until
     it agrees. While its account's newest generation is one the audience's newest `Key` does not
     name for it (Recipient) or a re-key of its own account is unanswered, sealing to that audience
-    waits for that answer while the deployment is reachable and refuses `EMBEDDED_PENDING` while it
+    waits for that answer while the deployment is reachable and refuses `EMBEDDED_UNHELD` while it
     is not (fields/sealed.yaml, Pending). A removal this device owes is no such wait: until the
     deployment orders it the device seals under the newest ordered generation, the residual above,
     and once the log holds the `Remove` past its newest `Key` it seals nothing to the audience until

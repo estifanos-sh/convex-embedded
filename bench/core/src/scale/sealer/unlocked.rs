@@ -396,7 +396,7 @@ fn rejoin(
 }
 
 /// A device that holds no keys, its account's log held or not, asked its state with no session:
-/// loading while a session may answer, `EMBEDDED_PENDING` once none can; and the device that holds
+/// loading while a session may answer, `EMBEDDED_UNHELD` once none can; and the device that holds
 /// its keys answering as ever.
 fn offline(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let account = Account::with(entropy, "owner", others).map_err(fail)?;
@@ -407,7 +407,7 @@ fn offline(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let loading = fresh.state_when(true) == Ok(None);
     let refused = fresh
         .state_when(false)
-        .is_err_and(|failure| failure.code.as_deref() == Some("EMBEDDED_PENDING"));
+        .is_err_and(|failure| failure.code.as_deref() == Some("EMBEDDED_UNHELD"));
     let mut own = KeyringsHeld::default();
     account.held(entropy, true, &mut own).map_err(fail)?;
     let device = Sealing::load(&account.seed, "owner", own)?;
@@ -907,7 +907,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         (
             "keys offline",
             offline as fn(&mut Entropy, usize) -> Result<Acted, String>,
-            "flat: loading online and EMBEDDED_PENDING offline for a device holding no keys, answered offline for one holding them",
+            "flat: loading online and EMBEDDED_UNHELD offline for a device holding no keys, answered offline for one holding them",
         ),
         (
             "keys refused",

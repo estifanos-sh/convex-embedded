@@ -25,7 +25,7 @@ Indexes and search indexes work on replicated and local tables, on the device as
 deployment; a staged or vector index is the deployment's alone. A replicated mutation reads and
 writes a table only the deployment holds as Convex does: its device run commits nothing, and the
 deployment runs the call, so online it answers as a plain Convex mutation does and offline it is
-refused `EMBEDDED_PENDING`. A replicated query that reads such a table fails
+refused `EMBEDDED_UNHELD`. A replicated query that reads such a table fails
 `EMBEDDED_UNSUPPORTED`, and is refused by the type checker: a replicated query's `ctx` names only
 the replicated tables.
 
@@ -82,7 +82,7 @@ process; it survives a power cut once a later `client.flush()` or `close()` retu
 Online, a run that throws on the device commits nothing: the deployment runs the call, after the
 device's earlier writes, and its answer is the call's, as for a plain Convex mutation. A call whose
 arguments name a hosted row the device does not hold yet runs nothing on the device: online the
-deployment decides it the same way, and offline it is refused `EMBEDDED_PENDING`
+deployment decides it the same way, and offline it is refused `EMBEDDED_UNHELD`
 (`docs/spec/mutations/online.yaml`, Deployment, Unheld).
 
 The device pushes its writes in order, and the deployment admits each once, by its replica and
@@ -164,7 +164,7 @@ globals and Convex's errors for what Convex refuses. Four differences are delibe
   Put such work in a plain Convex function.
 - **No signing key.** `ctx.auth.signJwt` signs with the deployment's key, which never ships to
   a device: a replicated mutation that calls it commits nothing on the device and the deployment
-  runs the call, signing as Convex's does (offline, `EMBEDDED_PENDING`); any other device run that
+  runs the call, signing as Convex's does (offline, `EMBEDDED_UNHELD`); any other device run that
   calls it is refused `EMBEDDED_UNSUPPORTED`.
 - **No function handles.** A handle names a function the deployment holds:
   `createFunctionHandle` (and `log.audit`, whose log is the deployment's) in a device run is
@@ -208,8 +208,8 @@ Offline:
 | What the device holds                                         | A query over the row               | A mutation naming the row           |
 | ------------------------------------------------------------- | ---------------------------------- | ----------------------------------- |
 | The row, returned whole by a query held now                   | runs and shows the device's writes | runs, and replays on the deployment |
-| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_PENDING`          |
-| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_PENDING`         | refused `EMBEDDED_PENDING`          |
+| Only a projection, no write of this device moved what it read | answers its last result            | refused `EMBEDDED_UNHELD`           |
+| Only a projection, a write of this device moved what it read  | refused `EMBEDDED_UNHELD`          | refused `EMBEDDED_UNHELD`           |
 
 `outline` above needs no list of its own: while `list` or any other held query returns the document,
 it runs offline over the stored row. Drop the last such query and the row leaves the store, and

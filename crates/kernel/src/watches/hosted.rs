@@ -799,8 +799,8 @@ fn untouched(reads: &Reads) -> bool {
 }
 
 /// Whether the answer is a field the device holds only as a manifest.
-fn pending(answer: &binding::CoreAnswer) -> bool {
-    const CODE: &str = "EMBEDDED_PENDING";
+fn unheld(answer: &binding::CoreAnswer) -> bool {
+    const CODE: &str = "EMBEDDED_UNHELD";
     match answer {
         binding::CoreAnswer::Threw { failure } | binding::CoreAnswer::Failed { failure } => {
             failure.code.as_deref() == Some(CODE)

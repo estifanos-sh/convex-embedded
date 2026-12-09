@@ -180,14 +180,14 @@ impl Core {
     /// sealed argument never is:
     /// the request holds its plaintext (docs/spec/fields/sealed.yaml, Pending).
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
-        const PENDING: Option<&str> = Some("EMBEDDED_PENDING");
+        const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld
             || match &ran.done {
                 Done::Threw(failure) => matches!(
                     failure.code.as_deref(),
-                    None | Some("EMBEDDED_INVALID_ARGUMENT") | PENDING
+                    None | Some("EMBEDDED_INVALID_ARGUMENT") | UNHELD
                 ),
-                Done::Failed(failure) => failure.code.as_deref() == PENDING,
+                Done::Failed(failure) => failure.code.as_deref() == UNHELD,
                 Done::Returned(_) => false,
             };
         deployment

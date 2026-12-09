@@ -47,7 +47,7 @@ export const remove = replicated.mutation({
 /**
  * Adds `user` to `vault` after reading the vault `other`, an argument naming a row the device need
  * not hold: a run the deployment would decide, which inserts a membership and so refuses
- * EMBEDDED_PENDING (docs/spec/sync/keys.yaml, Added).
+ * EMBEDDED_UNHELD (docs/spec/sync/keys.yaml, Added).
  */
 export const addAfterRead = replicated.mutation({
   args: { vault: v.id("vaults"), user: v.string(), other: v.id("vaults") },
@@ -67,7 +67,7 @@ export const touch = replicated.mutation({
 
 /**
  * The deployment's own insert of a membership row through the replicated builders, which no
- * member's device wrote: refused `EMBEDDED_PENDING`, writing nothing (docs/spec/sync/keys.yaml,
+ * member's device wrote: refused `EMBEDDED_UNHELD`, writing nothing (docs/spec/sync/keys.yaml,
  * Added).
  */
 export const forge = replicated.mutation({

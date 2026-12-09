@@ -24,7 +24,7 @@ import { useLock } from "./keys";
 import { DeviceMark, Person } from "./mark";
 import { Status } from "./status";
 import { useShell } from "./shell";
-import { Banner, Loading, pending, Region, SealedRow, type Failure } from "./ui";
+import { Banner, Loading, Region, SealedRow, unheld, type Failure } from "./ui";
 
 /** How many pages of a space's tree one page of `pages:list` loads. */
 const PAGE = 64;
@@ -137,7 +137,7 @@ function Account(props: { name: string }): ReactElement {
 
 /** A device-wide list that reads a private page this device cannot open yet shows nothing. */
 function quiet(failure: Failure): ReactElement | null {
-  return pending(failure) ? null : <Banner failure={failure} />;
+  return unheld(failure) ? null : <Banner failure={failure} />;
 }
 
 type Routed = { route: ReturnType<typeof useRoute> };
@@ -226,7 +226,7 @@ function Spaces(props: Routed): ReactElement {
           <Region
             key={space.space._id}
             fallback={(failure) =>
-              pending(failure) ? <LockedSpace /> : <SealedRow failure={failure} locked={false} />
+              unheld(failure) ? <LockedSpace /> : <SealedRow failure={failure} locked={false} />
             }
           >
             <SpaceSection space={space} route={props.route} />
@@ -240,10 +240,7 @@ function Spaces(props: Routed): ReactElement {
 function LockedSpace(): ReactElement {
   const lock = useLock();
   return (
-    <SealedRow
-      failure={{ code: "EMBEDDED_PENDING", message: "" }}
-      locked={lock.kind === "locked"}
-    />
+    <SealedRow failure={{ code: "EMBEDDED_UNHELD", message: "" }} locked={lock.kind === "locked"} />
   );
 }
 

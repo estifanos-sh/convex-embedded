@@ -207,7 +207,7 @@ pub(crate) struct Ran {
     /// What `done` returned, when the run already decoded it: a caller that needs the value takes
     /// it rather than decoding the bytes again.
     pub(crate) value: Option<Value>,
-    /// A mutation refused `EMBEDDED_PENDING` on a field a held page disclosed that the
+    /// A mutation refused `EMBEDDED_UNHELD` on a field a held page disclosed that the
     /// device has not reached yet, or on a sealed argument whose keys are still to be answered: it
     /// committed and recorded nothing, and while the deployment is reachable it runs again once
     /// the field lands or the answer moves (docs/spec/fields/disclosure.yaml, Landing;
@@ -629,10 +629,10 @@ fn replays(
 }
 
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
-/// Whether `failure` is `EMBEDDED_PENDING` raised while the run met a field a held page
+/// Whether `failure` is `EMBEDDED_UNHELD` raised while the run met a field a held page
 /// disclosed that the device has not reached: the store's count of such reads moved from `loads`.
 fn loading(store: &EmbeddedStore, loads: u64, failure: &Failure) -> bool {
-    failure.code.as_deref() == Some("EMBEDDED_PENDING") && store.fields().loads() != loads
+    failure.code.as_deref() == Some("EMBEDDED_UNHELD") && store.fields().loads() != loads
 }
 
 fn record(failure: &Failure) -> String {
@@ -1449,7 +1449,7 @@ impl Handlers {
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw(failed))
                 if loading(cx.store, loads, &failed)
-                    || state.keyed && failed.code.as_deref() == Some("EMBEDDED_PENDING") =>
+                    || state.keyed && failed.code.as_deref() == Some("EMBEDDED_UNHELD") =>
             {
                 failure(cx);
                 return Ran {

@@ -22,7 +22,7 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
 /** A refusal of `spaces.join` as the person reads it. */
 function refusal(error: unknown): string {
   if (error instanceof EmbeddedError)
-    return error.code === "EMBEDDED_PENDING"
+    return error.code === "EMBEDDED_UNHELD"
       ? "You’re offline. Join once you’re back online."
       : error.code === "EMBEDDED_INVALID_ARGUMENT"
         ? GONE

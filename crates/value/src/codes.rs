@@ -21,7 +21,7 @@ impl Codes {
     pub const EMBEDDED_DESYNC: &str =
         "the deployment's disclosed members cannot be resolved by this replica";
     pub const EMBEDDED_UNSUPPORTED: &str = "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated";
-    pub const EMBEDDED_PENDING: &str = "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
+    pub const EMBEDDED_UNHELD: &str = "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
     pub const EMBEDDED_INVALID_ARGUMENT: &str =
         "a caller passed input the called API does not accept";
     pub const EMBEDDED_INVARIANT: &str =
@@ -63,7 +63,7 @@ impl Stated {
     pub const EMBEDDED_DESYNC: &str =
         "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica";
     pub const EMBEDDED_UNSUPPORTED: &str = "EMBEDDED_UNSUPPORTED: the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated";
-    pub const EMBEDDED_PENDING: &str = "EMBEDDED_PENDING: a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
+    pub const EMBEDDED_UNHELD: &str = "EMBEDDED_UNHELD: a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived";
     pub const EMBEDDED_INVALID_ARGUMENT: &str =
         "EMBEDDED_INVALID_ARGUMENT: a caller passed input the called API does not accept";
     pub const EMBEDDED_INVARIANT: &str =

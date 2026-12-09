@@ -146,7 +146,7 @@ class Body(
     val readFailure: String?
         get() = outline.failure ?: pages.failure
 
-    /** The typed code the read failed with: `EMBEDDED_PENDING` while a sealed block's key is not here. */
+    /** The typed code the read failed with: `EMBEDDED_UNHELD` while a sealed block's key is not here. */
     val readCode: dev.convex.android.EmbeddedErrorCode?
         get() = outline.code ?: pages.code
 

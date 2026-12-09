@@ -35,7 +35,7 @@ import { SpaceName } from "./space-name";
 import { Status } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, pending, Region, SealedRow, when, type Failure } from "./ui";
+import { ago, Banner, Empty, Loading, Region, SealedRow, unheld, when, type Failure } from "./ui";
 
 const ICONS = [
   "📄",
@@ -63,7 +63,7 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
     <Region
       key={props.id}
       fallback={(failure, retry) =>
-        pending(failure) && lock.kind === "locked" ? (
+        unheld(failure) && lock.kind === "locked" ? (
           <div className="canvas">
             <TopBar crumbs={[]} />
             <Locked />
@@ -72,7 +72,7 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
           <div className="canvas">
             <TopBar crumbs={[]} />
             <div className="column">
-              {pending(failure) ? (
+              {unheld(failure) ? (
                 <SealedRow failure={failure} locked={false} />
               ) : (
                 <Banner failure={failure} action={{ label: "Retry", run: retry }} />
@@ -619,7 +619,7 @@ function Start(): ReactElement {
           {results.map((space) => (
             <Region
               key={space.space._id}
-              fallback={(failure) => (pending(failure) ? null : <Banner failure={failure} />)}
+              fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
             >
               <SpaceRow space={space} />
             </Region>

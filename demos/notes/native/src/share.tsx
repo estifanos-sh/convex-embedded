@@ -171,7 +171,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
 function refusal(error: unknown): string {
   if (!(error instanceof EmbeddedError)) return said(error);
   switch (error.code) {
-    case "EMBEDDED_PENDING":
+    case "EMBEDDED_UNHELD":
       return "You’re offline. Share a link once you’re back online.";
     case "EMBEDDED_INVALID_ARGUMENT":
       return "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.";

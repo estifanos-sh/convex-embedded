@@ -78,7 +78,7 @@ private val LINK = BuildConfig.LINK_ORIGIN.substringAfter("://")
 /** A refusal of an invite link as the person reads it (`demos/notes/web/src/share.tsx`). */
 private fun shareRefusal(error: Throwable): String =
     when (codeOf(error)) {
-        EmbeddedErrorCode.PENDING, EmbeddedErrorCode.OFFLINE -> "You’re offline. Share a link once you’re back online."
+        EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE -> "You’re offline. Share a link once you’re back online."
         EmbeddedErrorCode.INVALID_ARGUMENT -> "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can."
         else -> explain(error)
     }
@@ -86,7 +86,7 @@ private fun shareRefusal(error: Throwable): String =
 /** A refusal of a join as the person reads it (`demos/notes/web/src/join.tsx`). */
 private fun joinRefusal(error: Throwable): String =
     when {
-        codeOf(error) == EmbeddedErrorCode.PENDING || codeOf(error) == EmbeddedErrorCode.OFFLINE -> "You’re offline. Join once you’re back online."
+        codeOf(error) == EmbeddedErrorCode.UNHELD || codeOf(error) == EmbeddedErrorCode.OFFLINE -> "You’re offline. Join once you’re back online."
         codeOf(error) == EmbeddedErrorCode.INVALID_ARGUMENT || appCode(error) == "NOT_FOUND" ->
             "Someone else joined with this link, or it was turned off. Ask for a new one."
         else -> explain(error)

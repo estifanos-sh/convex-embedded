@@ -17,7 +17,7 @@
 //!   co-member's frame is decided;
 //! - **deleted**: a co-member's delete hides the row, its rejection brings it back;
 //! - **withheld**: a co-member's move out of the room withholds the row: no read finds it and a
-//!   run naming it is refused `EMBEDDED_PENDING` offline;
+//!   run naming it is refused `EMBEDDED_UNHELD` offline;
 //! - **audience**: the audience row itself, its own room's row (Projected): a co-member's offline
 //!   edit of its field shows at the reading end, and the reading end's own offline edit of it
 //!   frames into the room, which the co-member reads;

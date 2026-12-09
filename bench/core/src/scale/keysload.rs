@@ -6,7 +6,7 @@
 //! Rooted), and `_embedded/keyrings:find` is refused while signed out, as the deployment's is.
 //!
 //! - `signed out`: the provider's token names no one, so the session's identity read answers no
-//!   user: no keys can load, and `keys.state` refuses `EMBEDDED_PENDING` (reported `pending`)
+//!   user: no keys can load, and `keys.state` refuses `EMBEDDED_UNHELD` (reported `pending`)
 //!   once that read answered, rather than loading until a sign-in.
 //! - `signed in`: the same device then signs in. The session authenticates in place, its identity
 //!   read answers the user's partition, which moves the store and ends that session, and the next

@@ -9,9 +9,7 @@ use std::sync::Arc;
 use storage::StorageError;
 use value::Value;
 
-use super::{
-    Cover, Kept, Landed, Lens, Served, Shown, kept, pending, refused, retained, untouched,
-};
+use super::{Cover, Kept, Landed, Lens, Served, Shown, kept, refused, retained, unheld, untouched};
 
 impl Watches {
     pub(super) fn prune(&mut self, watch: Watch) {
@@ -157,7 +155,7 @@ impl Watches {
             entry.view.cover = Cover::Covered;
         }
         entry.view.healing = untouched(reads);
-        if online && (!landed || (pending(&answer) && !reads.opened)) {
+        if online && (!landed || (unheld(&answer) && !reads.opened)) {
             return Shown::Unloaded;
         }
         Shown::Error(answer)

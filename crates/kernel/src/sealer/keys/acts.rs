@@ -25,7 +25,7 @@ pub(crate) struct Status {
 
 /// What a read of the keys answers: held, loading while the deployment or the host may still
 /// answer what decides it, refused as the deployment refused what it waited on, or, with neither
-/// to come, refused `EMBEDDED_PENDING` (docs/spec/sync/keys.yaml, Unlocked).
+/// to come, refused `EMBEDDED_UNHELD` (docs/spec/sync/keys.yaml, Unlocked).
 pub(crate) enum Read<T> {
     Held(T),
     Unloaded,
@@ -169,7 +169,7 @@ fn unknown() -> Moved {
 #[inline(never)]
 fn offline() -> Moved {
     refused(
-        "EMBEDDED_PENDING",
+        "EMBEDDED_UNHELD",
         "the deployment is out of reach, which answers the account's log",
     )
 }

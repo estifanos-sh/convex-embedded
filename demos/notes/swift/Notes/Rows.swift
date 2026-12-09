@@ -3,7 +3,7 @@ import Foundation
 
 // The rows the workspace's functions answer (`demos/notes/convex/lib/rows.ts`), a private space's
 // sealed fields already opened by the client: a sealed field this device cannot open yet fails the
-// whole answer `EMBEDDED_PENDING`, so a decoded row always holds plaintext.
+// whole answer `EMBEDDED_UNHELD`, so a decoded row always holds plaintext.
 
 /// A page as `pages:list`, `pages:search`, `pages:get` and `local/pins:pinned` answer it.
 struct PageRow: Decodable, Equatable, Identifiable, Hashable {

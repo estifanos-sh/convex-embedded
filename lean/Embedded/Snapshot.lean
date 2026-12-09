@@ -1705,7 +1705,7 @@ update of a set, map or list; a count's write is the handler's own value and nam
   own written as it changes, with its sequence.
   A token at or past `k` names the sequence it reopened at exactly (`resolve_exact`), which
   `based_keeps` holds (P5); one before it names a state the device no longer holds, and the write
-  is refused `EMBEDDED_PENDING` as a trailing head's is (`resolve_older`): online the deployment
+  is refused `EMBEDDED_UNHELD` as a trailing head's is (`resolve_older`): online the deployment
   runs the call, offline the client writes again from a fresh read, and no document shows a state
   it was not (P4).
 -/

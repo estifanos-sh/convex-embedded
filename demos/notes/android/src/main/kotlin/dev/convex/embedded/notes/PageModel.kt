@@ -64,7 +64,7 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
 
     /** Whether the page's content waits on a key this device does not hold. */
     val sealed: Boolean
-        get() = entry.code == EmbeddedErrorCode.PENDING || body.readCode == EmbeddedErrorCode.PENDING
+        get() = entry.code == EmbeddedErrorCode.UNHELD || body.readCode == EmbeddedErrorCode.UNHELD
 
     /** Whether a sealed value would not open under any key: forged or of the wrong shape. */
     val forged: Boolean

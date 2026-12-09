@@ -120,7 +120,7 @@ class Member {
  * `e.sealed(v.object({ owner, salary }), "vault")`, and as many rows of the same pay plain:
  *
  * 1. `opened`: B's device answers every row's plaintext;
- * 2. `refused`: C, no member, is refused `EMBEDDED_PENDING`;
+ * 2. `refused`: C, no member, is refused `EMBEDDED_UNHELD`;
  * 3. `stored`: the deployment's copy of each sealed row, read by a plain Convex client, holds
  *    bytes carrying neither the owner nor the salary;
  * 4. `reopened`: B's store, closed and reopened offline, answers every row's plaintext from the
@@ -133,19 +133,19 @@ class Member {
  * 6. `unsealed`: a vault's first sealed write before its keyring is rooted waits online for
  *    the root's answer, refusing nothing, and the deployment runs it once, sealed ({@link Pending});
  * 7. `unheld`: the inviter's `add` before it holds its own membership row, which the deployment
- *    would decide, refuses `EMBEDDED_PENDING` and writes no row ({@link Added});
+ *    would decide, refuses `EMBEDDED_UNHELD` and writes no row ({@link Added});
  * 8. `forged`: the deployment's own insert of a membership row through the replicated builders
- *    refuses `EMBEDDED_PENDING`, writing nothing; one written around them and delivered to the
+ *    refuses `EMBEDDED_UNHELD`, writing nothing; one written around them and delivered to the
  *    inviter wraps nobody, so C, whom it names, stays refused ({@link Added});
  * 9. `exact`: the refused add leaves no `Add` of B and B unwrapped, and the add the inviter's
  *    device then runs appends once: one `Add` of B and B's one wrap ({@link Added});
  * 10. `touched`: the inviter's write to the forged row appends nothing ({@link Added});
  * 11. `unread`: a run that reads a row the device does not hold and then inserts a membership
- *     refuses `EMBEDDED_PENDING` and writes no row;
+ *     refuses `EMBEDDED_UNHELD` and writes no row;
  * 12. `restarted`: the inviter adds D offline and closes before anything is sent; reopened
  *     online, the keyring holds exactly one `Add` of D and D's wrap;
  * 13. `forwarded`: the inviter's `remove` of D before it holds the vault's membership rows, which
- *     the deployment would decide, refuses `EMBEDDED_PENDING`, deletes no row and appends nothing
+ *     the deployment would decide, refuses `EMBEDDED_UNHELD`, deletes no row and appends nothing
  *     ({@link Added});
  * 14. `removed`: the `remove` its own device then runs appends once: one `Remove` of D and one
  *     fresh generation, which every later write seals under;
@@ -153,7 +153,7 @@ class Member {
  *     it in `e.sealed(v.id("_storage"), "vault")`; the deployment's object holds none of its
  *     plaintext and spans 16 B more per 64 KiB chunk, a 22-byte header and `last`; B's device
  *     serves its URL opened under its own content type, its `_storage` row the envelope's; C is
- *     refused `EMBEDDED_PENDING`.
+ *     refused `EMBEDDED_UNHELD`.
  * 16. `keys` ({@link Unlocked}, {@link Unlock}): A's first device shows its link and recovery
  *     codes through `_embedded/keys:state`; a fresh device of A, signed in anew, reads `locked`
  *     and joins by the link code through `_embedded/keys:unlock`, then one more resets by the
@@ -425,7 +425,7 @@ export class SealedCheck {
 
     stage = "unheld";
     // Before the inviter holds its own membership row, its device's `add` throws and the call is
-    // the deployment's to decide; the deployment refuses it EMBEDDED_PENDING, writing no row, so
+    // the deployment's to decide; the deployment refuses it EMBEDDED_UNHELD, writing no row, so
     // no deployment run chooses whom a device wraps (docs/spec/sync/keys.yaml, Added).
     const rosters = new ConvexHttpClient(url);
     rosters.setAuth(await a.rotate());
@@ -440,7 +440,7 @@ export class SealedCheck {
       await bounded(a.device.idle());
     });
     const listed = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
-    if (unheld !== "EMBEDDED_PENDING")
+    if (unheld !== "EMBEDDED_UNHELD")
       failures.push(`unheld: the inviter's unheld add answered ${unheld}`);
     if (listed.some((row) => row.user === b.user))
       failures.push("unheld: the refused add wrote B's membership row");
@@ -511,7 +511,7 @@ export class SealedCheck {
     } catch (error) {
       builders = code(error);
     }
-    if (builders !== "EMBEDDED_PENDING")
+    if (builders !== "EMBEDDED_UNHELD")
       failures.push(
         `forged: the deployment's own insert through the builders answered ${builders}`,
       );
@@ -542,7 +542,7 @@ export class SealedCheck {
 
     stage = "unread";
     // A run that reads a row the device does not hold and then inserts a membership refuses
-    // EMBEDDED_PENDING, on the device or on the deployment it was forwarded to, writing nothing.
+    // EMBEDDED_UNHELD, on the device or on the deployment it was forwarded to, writing nothing.
     const other =
       text(await hosted.mutation(bare, { run: `${run}-other` })) ??
       verdict.fail("the deployment made no other vault");
@@ -559,7 +559,7 @@ export class SealedCheck {
     rosters.setAuth(await a.rotate());
     const unreadRows = (await rosters.query(roster, { vault })) as Array<{ user: string }>;
     const unreadAdds = await addsOf(vault, d.user);
-    if (unread !== "EMBEDDED_PENDING")
+    if (unread !== "EMBEDDED_UNHELD")
       failures.push(`unread: the add after a withheld read answered ${unread}`);
     if (unreadRows.some((row) => row.user === d.user) || unreadAdds !== 0)
       failures.push(`unread: the refused add wrote D's row or left ${unreadAdds} Adds of D`);
@@ -605,7 +605,7 @@ export class SealedCheck {
 
     stage = "forwarded";
     // The reopened inviter holds no membership row, so its device's `remove` throws and the call
-    // is the deployment's to decide; the deployment refuses it EMBEDDED_PENDING, deleting no row,
+    // is the deployment's to decide; the deployment refuses it EMBEDDED_UNHELD, deleting no row,
     // so no deployment run chooses whom a device re-keys away (docs/spec/sync/keys.yaml, Added).
     const before = await removalsOf(d.user);
     let unheldRemove = "";
@@ -626,7 +626,7 @@ export class SealedCheck {
       ...(await removalsOf(d.user)),
       kept: kept.some((row) => row.user === d.user),
     };
-    if (unheldRemove !== "EMBEDDED_PENDING")
+    if (unheldRemove !== "EMBEDDED_UNHELD")
       failures.push(`forwarded: the inviter's unheld remove answered ${unheldRemove}`);
     if (!forwarded.kept || forwarded.appends !== 0 || forwarded.keys !== before.keys)
       failures.push(
@@ -689,7 +689,7 @@ export class SealedCheck {
     const pending = { member: 0, file: 0 };
     /**
      * The device's watch of the vault's rows, held until the device closes so its store keeps them: its first answer of every row, or its first refusal;
-     * a member's `EMBEDDED_PENDING` before its wrap lands is counted and waited past.
+     * a member's `EMBEDDED_UNHELD` before its wrap lands is counted and waited past.
      */
     const answered = (
       device: Replica,
@@ -708,7 +708,7 @@ export class SealedCheck {
               },
               (error: unknown) => {
                 seen = code(error) + String(error).slice(0, 160);
-                if (member && code(error) === "EMBEDDED_PENDING") {
+                if (member && code(error) === "EMBEDDED_UNHELD") {
                   pending.member += 1;
                   return;
                 }
@@ -734,7 +734,7 @@ export class SealedCheck {
 
     stage = "refused";
     const refused = await answered(c.device, false);
-    if (refused.error !== "EMBEDDED_PENDING")
+    if (refused.error !== "EMBEDDED_UNHELD")
       failures.push(
         `refused: the non-member's device answered ${refused.error ?? `${refused.rows?.length ?? 0} rows`}`,
       );
@@ -798,7 +798,7 @@ export class SealedCheck {
     /**
      * The device's watch of the vault's file rows, until it answers a URL the device minted, read
      * while the watch holds it (files/reads.yaml, Local: a URL given up is removed), or a refusal;
-     * a member's `EMBEDDED_PENDING` is counted and waited past. Each answer it gave is kept in
+     * a member's `EMBEDDED_UNHELD` is counted and waited past. Each answer it gave is kept in
      * `trail`, and half the settle bound ends the wait with the last one.
      */
     const fileAnswer = (
@@ -829,7 +829,7 @@ export class SealedCheck {
             },
             (error: unknown) => {
               trail.push(`refused ${code(error)}`);
-              if (member && code(error) === "EMBEDDED_PENDING") {
+              if (member && code(error) === "EMBEDDED_UNHELD") {
                 pending.file += 1;
                 return;
               }
@@ -849,7 +849,7 @@ export class SealedCheck {
     if (downloaded.row !== undefined && downloaded.row.size !== object.length)
       failures.push(`file: the member's _storage row names ${downloaded.row.size} bytes`);
     const withheld = await fileAnswer(c.device, false);
-    if (withheld.error !== "EMBEDDED_PENDING")
+    if (withheld.error !== "EMBEDDED_UNHELD")
       failures.push(
         `file: the non-member's device answered ${withheld.error ?? JSON.stringify(withheld.row)}`,
       );

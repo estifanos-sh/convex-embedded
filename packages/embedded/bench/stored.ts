@@ -118,7 +118,7 @@ type Folder = {
  *    deployment's row names, in `attachments:read`, and the deployment reads it by its id in the
  *    same mutation, run by no device.
  * 4. `sign`: the device's run of `attachments:sign` is the deployment's to answer (a token online,
- *    `EMBEDDED_PENDING` offline, `mutations/replay.yaml`, Deployment); the deployment's own run is
+ *    `EMBEDDED_UNHELD` offline, `mutations/replay.yaml`, Deployment); the deployment's own run is
  *    reported as it answers. A device-only action's `createFunctionHandle`
  *    and `log.audit` (`linear/local/files.ts`, `fileSyscall`) are refused `EMBEDDED_UNSUPPORTED`.
  * 5. `walked`: `attachments:storeWalked`, run by the device online and offline and by the
@@ -128,21 +128,21 @@ type Folder = {
  * It passes when the deployment and the device hold the same five rows, each naming a file of the
  * bytes its device stored, the deployment storing each digest once (the replay answered the
  * device's upload rather than storing a second copy) and none for the throwing mutation; every read
- * answers the stored bytes and counts one file read; the device's `signJwt` is answered by the deployment online and `EMBEDDED_PENDING` offline; and every walk
+ * answers the stored bytes and counts one file read; the device's `signJwt` is answered by the deployment online and `EMBEDDED_UNHELD` offline; and every walk
  * of step 5 lists the file and the job its own run wrote, on the device as on the deployment; in
  * step 6 the deployment's rows name each file by its hosted id, of the bytes stored, once each,
  * and keep both strings as written, the device's rows are the deployment's, the second device
  * holds every file's bytes, and the first, offline, still reads each file its held rows name, by
  * its minted id and its hosted id. In step 7 a third device whose every download fails holds the
  * rows naming the five files ({@link Pending}): online its watch of `attachments:urls` answers no
- * `null`, offline the query is refused `EMBEDDED_PENDING`, and once its downloads read and
+ * `null`, offline the query is refused `EMBEDDED_UNHELD`, and once its downloads read and
  * its network returns the watch answers every URL, and a device-only query reading each file's
  * `_storage` document and catching its refusal never answers a stand-in online ({@link Pending}).
  * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
  * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
- * `EMBEDDED_PENDING` offline, `PULLS` local commits read none of their files again past one
+ * `EMBEDDED_UNHELD` offline, `PULLS` local commits read none of their files again past one
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.
  * In a step between, a device whose watch of `attachments:urls` answered a run's one URL meets a
  * second file of that run whose download answers 404: each of `PULLS` local commits after it
@@ -290,7 +290,7 @@ export class StoredCheck {
     device.network.cut();
     const refused = await failed(() => device.mutation(sign, { subject: run }));
     device.network.raise();
-    if (refused !== "EMBEDDED_PENDING")
+    if (refused !== "EMBEDDED_UNHELD")
       failures.push(`sign: the device's offline run answered ${refused ?? "a token"}`);
     await bounded("the network to return", device.idle());
     const syscalls: Record<string, string | undefined> = {};
@@ -550,7 +550,7 @@ export class StoredCheck {
       );
     third.network.cut();
     const pendingOffline = await failed(() => third.query(urls, { run }));
-    if (pendingOffline !== "EMBEDDED_PENDING")
+    if (pendingOffline !== "EMBEDDED_UNHELD")
       failures.push(
         `pending: offline getUrl of a file whose bytes are withheld answered ${pendingOffline ?? "a value"}`,
       );
@@ -670,7 +670,7 @@ export class StoredCheck {
       };
       if (
         answers.some((answer) => answer.some(({ url }) => url === null)) ||
-        offline !== "EMBEDDED_PENDING" ||
+        offline !== "EMBEDDED_UNHELD" ||
         pulled > withFiles
       )
         failures.push(`${withholding} download: ${JSON.stringify(refusedDownloads[withholding])}`);

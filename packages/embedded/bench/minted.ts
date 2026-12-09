@@ -58,7 +58,7 @@ const minted = (id: string) => id.includes("|");
  * outline and inserts a block first in it, A inserts a block last and then takes it out and places
  * it first, and C's watch must answer the deployment's outline, naming no minted id. A fresh device E holding
  * the first paper's outline alone, which withholds the paper, inserts into it by the deployment's
- * run online ({@link Unheld}) and is refused `EMBEDDED_PENDING` offline ({@link Withheld}).
+ * run online ({@link Unheld}) and is refused `EMBEDDED_UNHELD` offline ({@link Withheld}).
  * Then B appends a block to the second paper and reverses it, and a fresh device D writes three of
  * A's blocks, by the hosted ids a plain query gave it, into a third paper, which A, D and A reverse
  * in turn ({@link Unpaired}): each write's outline is the deployment's on A and the writer, names no
@@ -421,9 +421,9 @@ export class MintedCheck {
       failures.push(
         `${stage}: online, an insert naming the paper E's outline withholds answered ${reachable}, not the deployment's id`,
       );
-    if (cut !== "EMBEDDED_PENDING")
+    if (cut !== "EMBEDDED_UNHELD")
       failures.push(
-        `${stage}: offline, an insert naming the paper E's outline withholds answered ${cut}, not EMBEDDED_PENDING`,
+        `${stage}: offline, an insert naming the paper E's outline withholds answered ${cut}, not EMBEDDED_UNHELD`,
       );
     report.push({ paper: 0, withheld: { online: reachable, offline: cut } });
     await e.destroy();

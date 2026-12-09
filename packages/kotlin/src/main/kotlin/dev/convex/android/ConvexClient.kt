@@ -286,7 +286,7 @@ open class ConvexClient(
      * @throws ConvexError for a `ConvexError` the handler threw
      * @throws ServerError for any other error, with [ServerError.code] and [ServerError.refusal]
      *   for a coded one (such as `EMBEDDED_INADMISSIBLE` with refusal `limitExceeded`,
-     *   `EMBEDDED_PENDING`, `EMBEDDED_OFFLINE` or `EMBEDDED_CLOSED`)
+     *   `EMBEDDED_UNHELD`, `EMBEDDED_OFFLINE` or `EMBEDDED_CLOSED`)
      * @throws InternalError when the result cannot be decoded as [T]
      */
     suspend inline fun <reified T> mutation(name: String, args: Map<String, Any?>? = null): T {

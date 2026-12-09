@@ -258,7 +258,7 @@ export class DiscloseCheck {
     if (windowed.answers > 0)
       failures.push(`window: ${windowed.answers} answers offline after the local insert`);
     if (!windowed.pending)
-      failures.push("window: the watch was not refused EMBEDDED_PENDING after the insert");
+      failures.push("window: the watch was not refused EMBEDDED_UNHELD after the insert");
     if (written.secret > 0)
       failures.push(`written: the frames carried ${written.secret} bytes of the body`);
     if (written.reverted > 0)
@@ -465,7 +465,7 @@ export class DiscloseCheck {
         if (inserted) seen.answers += 1;
       },
       (error) => {
-        if (inserted && error instanceof EmbeddedError && error.code === "EMBEDDED_PENDING")
+        if (inserted && error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD")
           refused();
       },
     );
@@ -536,7 +536,7 @@ export class DiscloseCheck {
     return await call.then(
       () => done,
       (error: unknown) =>
-        error instanceof EmbeddedError && error.code === "EMBEDDED_PENDING"
+        error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD"
           ? "pending"
           : String(error).slice(0, 200),
     );
@@ -583,7 +583,7 @@ export class DiscloseCheck {
         reran();
       },
       (error) => {
-        if (!(error instanceof EmbeddedError) || error.code !== "EMBEDDED_PENDING") return;
+        if (!(error instanceof EmbeddedError) || error.code !== "EMBEDDED_UNHELD") return;
         if (leaving) refused();
         else if (offline) seen.refused += 1;
       },

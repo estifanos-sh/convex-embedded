@@ -7,7 +7,7 @@ import { spaceName, title, type Space } from "../../lib/workspace";
 
 /**
  * A space's name: a shared space's from `spaces:list`, a private one's read with `pages:get` of
- * its home, whose sealed title waits for this space alone (and throws `EMBEDDED_PENDING` to the
+ * its home, whose sealed title waits for this space alone (and throws `EMBEDDED_UNHELD` to the
  * region around it on a device that cannot open it). Nothing renders while it loads.
  */
 export function SpaceName(props: { space: Space }): ReactElement {

@@ -21,7 +21,7 @@ type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failur
 function refusal(error: unknown): Failure {
   const failure = decodeFailure(error);
   switch (failure.code) {
-    case "EMBEDDED_PENDING":
+    case "EMBEDDED_UNHELD":
       return { ...failure, message: "You're offline. Join once you're back online." };
     case "EMBEDDED_INVALID_ARGUMENT":
     case "NOT_FOUND":

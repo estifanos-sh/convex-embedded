@@ -63,7 +63,7 @@ Manifest:
     A query reading a manifest-only field loads while connected, its page disclosing it (a call is a
     watch's first answer), and a query of the device alone that caught the refusal and returned loads
     as one that threw it, showing no stand-in that later swaps; offline it is refused
-    `EMBEDDED_PENDING`. The deployment's copy a watch reads back loads alike while a field of
+    `EMBEDDED_UNHELD`. The deployment's copy a watch reads back loads alike while a field of
     a row it returns is one the device holds no state of, a manifest or no meta at all, never
     answering the row without it. An absent field is not manifest-only: a query reading it answers
     it absent and never loads.
@@ -73,7 +73,7 @@ Manifest:
 Forwarded:
   rule: >-
     A mutation reading a field whose value the row does not hold commits and records nothing:
-    reachable, it loads; offline, `EMBEDDED_PENDING`. A write of a field whose value the row
+    reachable, it loads; offline, `EMBEDDED_UNHELD`. A write of a field whose value the row
     holds, or a blind `patch` of one it does not, is the device's (fields/log.yaml, Unlanded).
   from: [Manifest, fields/log.Unlanded, principles.Authorization]
   checked: [unread]
@@ -84,12 +84,12 @@ Withheld:
     Unreturned), by `get`, `patch`, `replace` or `delete`, a blind `patch` too, or in its arguments,
     commits and records nothing, though its handler caught the refusal: reachable, the deployment
     runs the call (mutations/online.yaml, Deployment) and its answer carries nothing of the row,
-    which arrives by a page if a query returns it; offline, `EMBEDDED_PENDING`. A mutation's
+    which arrives by a page if a query returns it; offline, `EMBEDDED_UNHELD`. A mutation's
     indexed read over withheld rows names none of them: it runs on the device with them missing,
     and only the deployment's replay of it corrects what it decided from that read. A row a
     departure an end holds standing in the row's current epoch left (sync/peers.yaml, Departed) is
     withheld so at that room's ends, decided or not, for once decided the room's queries return it
-    no more: their lists skip it, and a read of it loads online and is refused `EMBEDDED_PENDING`
+    no more: their lists skip it, and a read of it loads online and is refused `EMBEDDED_UNHELD`
     offline.
   from:
     [
@@ -104,7 +104,7 @@ Withheld:
 Landing:
   rule: >-
     A mutation reading a disclosed field not yet landed commits nothing and, while reachable, reruns when
-    the feed answer lands or reachability moves; unreachable, `EMBEDDED_PENDING`.
+    the feed answer lands or reachability moves; unreachable, `EMBEDDED_UNHELD`.
   from: [principles.Deterministic, principles.Events]
   checked: [structured]
 

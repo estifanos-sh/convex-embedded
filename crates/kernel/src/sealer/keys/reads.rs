@@ -418,7 +418,7 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Held: a read the deployment refused ends the wait on it, so what
-    /// it held back refuses rather than loading: an audience's `EMBEDDED_PENDING`, this device's
+    /// it held back refuses rather than loading: an audience's `EMBEDDED_UNHELD`, this device's
     /// own account's with that refusal (docs/spec/sync/keys.yaml, Unlocked).
     pub(super) fn read_refused(&mut self, key: &str, refusal: &remote::KeyringRefusal) -> bool {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));

@@ -1371,7 +1371,7 @@ impl Held {
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart); {} counts written after a reopen from a token handed before it, over an own record pending and {} landings of another writer's kept past it, adding one increment and none of theirs again (base.yaml, Restart); {} written after a reopen from a token handed before {} landings of another writer's (set {}, map {}, list {}), each refused EMBEDDED_PENDING and every landed member kept (base.yaml, Restart)",
+            "{} rows of two logged fields and a held one ({} reads, {} rounds, {} other writer's records; {} held answers taken, {} reads leaving one untaken while the row waited below it, {} taken answers filed unrendered until the row reached them, {} closed notes showing a later answer at once); {} written from a document whose view waited filed unrendered (set {}, map {}, list {}, count {}; {} over an own record pending), every member the unrendered transition added kept (merge.yaml, Holds; log.yaml, Unrendered; base.yaml, Device); {} written after the store reopened while the view waited filed (set {}, map {}, list {}, count {}; {} over an own record pending), the member kept (base.yaml, Restart); {} counts written after a reopen from a token handed before it, over an own record pending and {} landings of another writer's kept past it, adding one increment and none of theirs again (base.yaml, Restart); {} written after a reopen from a token handed before {} landings of another writer's (set {}, map {}, list {}), each refused EMBEDDED_UNHELD and every landed member kept (base.yaml, Restart)",
             self.cases,
             self.reads,
             self.rounds,
@@ -1712,7 +1712,7 @@ pub(super) fn older(seed: u32) -> (Held, Option<String>) {
 /// writer then land through the store, each taking a token past it, and the store reopens. The
 /// client writes the field from the document it read, the value its declared argument: the token
 /// names a state before the landings the field reopened past, which the device no longer holds,
-/// so the write is refused `EMBEDDED_PENDING` and every member the landings added stays. Diffed
+/// so the write is refused `EMBEDDED_UNHELD` and every member the landings added stays. Diffed
 /// at the sequence the field reopened at, it would take them out, a lost update.
 fn older_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
     let mut random = Random::new(seed ^ 0x6f6c_6472);
@@ -1779,13 +1779,13 @@ fn older_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
         Err(refused) if refused.contains(PENDING_TEXT) => {}
         Err(refused) => {
             return Err(format!(
-                "row held: the older case's write threw {refused}, not EMBEDDED_PENDING"
+                "row held: the older case's write threw {refused}, not EMBEDDED_UNHELD"
             ));
         }
         Ok(()) => {
             return Err(format!(
                 "row held: the older case's write from a token before the landings `{field}` \
-                 reopened past committed, not refused EMBEDDED_PENDING"
+                 reopened past committed, not refused EMBEDDED_UNHELD"
             ));
         }
     }
@@ -1855,7 +1855,7 @@ fn held_land(note: &Note, name: &str, which: usize, member: &str) -> Out<()> {
 /// Each member another writer's landing adds in the older case, one a landing.
 const THEIRS_EACH: [&str; 3] = ["b", "d", "e"];
 
-/// What a held write refused `EMBEDDED_PENDING` throws with (`StorageError::Unheld`).
+/// What a held write refused `EMBEDDED_UNHELD` throws with (`StorageError::Unheld`).
 const PENDING_TEXT: &str = "is not held on this device";
 
 /// The member the other writer's transition adds, which the row keeps filed unrendered.

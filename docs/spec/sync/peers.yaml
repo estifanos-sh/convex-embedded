@@ -1906,7 +1906,7 @@ Departed:
     naming the departure by digest and never waiting on
     it across rooms, which opens the row's epoch `(room author, room turn, digest)`. A's ends then
     hold the row as withheld (fields/disclosure.yaml, Withheld): their lists skip it, and a `get`
-    loads online and is refused `EMBEDDED_PENDING` offline; the old room learns only that the row
+    loads online and is refused `EMBEDDED_UNHELD` offline; the old room learns only that the row
     left, and a rejection of the move restores it (Released). The record's commit frames each room
     it moves a row out of first, the departure in that room's one frame beside the rest of the
     record's writes there, so the arrival elsewhere names that frame's digest; a row moves out of a

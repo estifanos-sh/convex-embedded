@@ -264,7 +264,7 @@ export class Replays {
     const { result, capture } = await this.mutation.run(ctx, authored);
     if (capture.touches(this.mutation.installation.memberships))
       throw hostedError(
-        "EMBEDDED_PENDING",
+        "EMBEDDED_UNHELD",
         "a device's call that inserts, deletes or moves a membership runs on the device once it holds what it reads",
       );
     const value = result === undefined ? null : result;

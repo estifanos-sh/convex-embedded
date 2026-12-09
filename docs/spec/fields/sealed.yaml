@@ -86,7 +86,7 @@ Attached:
     or field, and a plain argument naming a file this device holds sealed, are refused
     `EMBEDDED_INVALID_ARGUMENT` at that call, committing nothing; one whose audience's keys the
     device does not hold, or that names a file whose bytes it does not hold yet, waits while the
-    deployment is reachable and refuses `EMBEDDED_PENDING` as Pending states, the bytes' landing
+    deployment is reachable and refuses `EMBEDDED_UNHELD` as Pending states, the bytes' landing
     one of the events it runs again at.
   from: [File, Call, Pending, files/upload.Order, principles.NoLoss, principles.Typed]
 
@@ -206,17 +206,17 @@ Pending:
     (fields/disclosure.yaml, Landing), and runs again at each event that moves what it waits on:
     an answer of the device's keyrings or of the directory, the last page of a `Key`'s recipients
     read (sync/keys.yaml, Staged), the answer of an append this device owes, the push answer that
-    files its audience row, a held file's bytes landing, or reachability moving. It refuses `EMBEDDED_PENDING`, committing nothing, once the device is
+    files its audience row, a held file's bytes landing, or reachability moving. It refuses `EMBEDDED_UNHELD`, committing nothing, once the device is
     unreachable, or once the deployment answered what ends the wait for good: that no keyring
     roots its row or admits this device's account, that the account admitting it is one this
     device does not trust (sync/keys.yaml, Trusted), that no wrap of its newest generation names
     this device's account, or that its log split (sync/keys.yaml, Split). A read whose sealed
     value's key the device does not hold loads while the deployment has not answered for it, and
-    refuses `EMBEDDED_PENDING` once the deployment answered that no keyring roots its row for this
+    refuses `EMBEDDED_UNHELD` once the deployment answered that no keyring roots its row for this
     device's account, or none wraps its generation to it, online and offline alike: that answer
     is the event the wait ends on, and a wrap arriving later is the event that delivers it again.
     Until the device key's slot answered, a read loads too, and the slot's answer delivers it.
-  from: [Call, Delivered, errors/codes.Pending, fields/disclosure.Landing, principles.Events]
+  from: [Call, Delivered, errors/codes.Unheld, fields/disclosure.Landing, principles.Events]
 
 Blind:
   rule: >-
@@ -234,7 +234,7 @@ Delivered:
     run offline; a sealed value an answer carries apart from its document is handed on as its
     envelope's bytes. A device action is the application's code, so each answer of its `runQuery`
     and `runMutation` is opened so before its handler sees it, and one holding a value whose key
-    is still loading refuses that call `EMBEDDED_PENDING`, since the action awaits a value. A
+    is still loading refuses that call `EMBEDDED_UNHELD`, since the action awaits a value. A
     value whose envelope is not one, or names no generation of its keyring, refuses the answer
     `EMBEDDED_SEALED` `forged`, and one whose plaintext its inner validator refuses
     `EMBEDDED_SEALED` `shape`; a value whose key the device does not hold, whose sender

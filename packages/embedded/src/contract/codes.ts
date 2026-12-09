@@ -22,7 +22,7 @@ export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_DESYNC: "the deployment's disclosed members cannot be resolved by this replica",
   EMBEDDED_UNSUPPORTED:
     "the device cannot honour this part of Convex's surface: a refused option, a browser without OPFS, or a replicated function reaching a table not replicated",
-  EMBEDDED_PENDING:
+  EMBEDDED_UNHELD:
     "a field, row or file the device does not hold yet is named offline; it is read or written once it has arrived",
   EMBEDDED_INVALID_ARGUMENT: "a caller passed input the called API does not accept",
   EMBEDDED_INVARIANT: "an internal engine or binding assumption broke; this is a bug",

@@ -221,7 +221,7 @@ fun DevicesScreen(workspace: Workspace) {
                 is Live.State.Failed -> item(key = "failed") {
                     Empty(
                         "Your devices didn’t load",
-                        if (state.code == dev.convex.android.EmbeddedErrorCode.PENDING) "They show here once this phone is back online." else state.message,
+                        if (state.code == dev.convex.android.EmbeddedErrorCode.UNHELD) "They show here once this phone is back online." else state.message,
                     )
                 }
                 is Live.State.Ready -> items(state.value.sortedWith(compareBy<DeviceRow>({ !it.current }, { it.name.lowercase() })), key = { it.device }) { device ->

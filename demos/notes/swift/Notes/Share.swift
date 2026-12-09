@@ -163,7 +163,7 @@ private struct Links: View {
   /// A refusal of an invite link as the person reads it.
   private static func refusal(_ error: Error) -> String {
     switch Failure(error).code {
-    case .pending?: "You're offline. Share a link once you're back online."
+    case .unheld?: "You're offline. Share a link once you're back online."
     case .invalidArgument?:
       "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can."
     default: describe(error)

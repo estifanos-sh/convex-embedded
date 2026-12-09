@@ -115,7 +115,7 @@ export class Mutation {
     const { result, capture } = await this.run(ctx, authored);
     if (capture.touches(this.installation.memberships))
       throw hostedError(
-        "EMBEDDED_PENDING",
+        "EMBEDDED_UNHELD",
         "a membership is inserted, deleted or moved only by a member's device, which signs its keyring",
       );
     return result;
