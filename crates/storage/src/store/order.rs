@@ -141,6 +141,11 @@ impl Facts<'_, '_> {
         self.failed.borrow().is_some()
     }
 
+    #[must_use]
+    pub const fn name(&self) -> &str {
+        self.room
+    }
+
     /// How many landings the event read from the store.
     #[must_use]
     pub fn reads(&self) -> u64 {

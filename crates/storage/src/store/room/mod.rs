@@ -28,6 +28,8 @@ pub use self::own::{Claimed, Pushed};
 pub use self::presence::Presence;
 #[cfg(feature = "counters")]
 pub use self::presence::STOOD;
-pub use self::records::{Fact, Keep, Kept, Stored};
-pub use self::render::{Change, Framed, Placed, Render, Rendered, RowState, Shown};
+pub use self::records::{DELETED, Fact, Keep, Kept, PROVED, Place, Restored, Stored, digest};
+pub use self::render::{
+    Change, Framed, Placed, Render, Rendered, RowState, Shown, Tables, projected,
+};
 pub use crate::store::order::{Event, Facts, Order};

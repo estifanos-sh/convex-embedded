@@ -23,7 +23,7 @@ fn undecoded() -> StorageError {
     StorageError::IncompatibleStore("a kept room frame does not decode".to_owned())
 }
 
-fn ranked(room: &Room, author: Author, turn: u32, op: u32) -> Option<Rank> {
+pub(super) fn ranked(room: &Room, author: Author, turn: u32, op: u32) -> Option<Rank> {
     room.header(author, turn).map(|(header, _)| header.rank(op))
 }
 

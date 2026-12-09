@@ -21,12 +21,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use self::wired::Wired;
 use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
-use storage::room::{Effect, Event, Frame, Order, Pruned, Sign, Taken, Write};
+use storage::room::{Effect, Event, Frame, Keep, Order, Pruned, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
 
@@ -40,14 +41,10 @@ mod bytes;
 mod deletes;
 mod links;
 mod messages;
-mod persist;
-mod shown;
 mod traffic;
 mod types;
 mod wired;
 
-pub use self::shown::Rendered;
-pub use self::shown::projected;
 pub use self::traffic::{Framer, Ours, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
@@ -57,10 +54,10 @@ pub use storage::room::Record;
 #[cfg(feature = "counters")]
 pub use storage::room::STOOD;
 
-/// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room's frames may write, each with
-/// the collaborative fields this device's schema declares on it: the audience's table and every
-/// table a field of which names that audience.
-pub type Tables = BTreeMap<String, BTreeSet<String>>;
+pub use storage::room::{Tables, projected};
+
+/// docs/spec/sync/peers.yaml, Released
+pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// docs/spec/storage/durability.md, Marker; docs/spec/sync/peers.yaml, Released: the decisions
 /// the room took since its last render, each record by its key: the frames decided or let go and
 /// the verdicts taken or retired, the membership deletes held or ordered, and the proofs taken;
@@ -118,17 +115,6 @@ pub enum Out {
 /// docs/spec/sync/peers.yaml, Carried: a carried record's frame as its push sends it: the signed
 /// header's bytes, its signature, and the rows it arrives by table and id.
 pub type Carried = (Vec<u8>, [u8; 64], Vec<(String, String)>);
-
-/// A placed write by its author, turn and op index.
-type Op = (Author, u32, u32);
-
-/// What a placed write carries that a collaborative cell's render offers: another device's held
-/// record, another account's field-log row.
-#[derive(Clone, Copy, Debug, Default)]
-struct Carries {
-    held: bool,
-    row: bool,
-}
 
 /// What the stream counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -536,6 +522,334 @@ impl Stream {
     #[must_use]
     pub fn silenced(&self) -> bool {
         self.room(|room| room.convicts(self.me)).unwrap_or(true)
+    }
+}
+
+impl Stream {
+    /// docs/spec/sync/peers.yaml, Released, Departed
+    pub fn shown(
+        &mut self,
+        again: &BTreeSet<(String, String)>,
+        switched: &dyn Fn(&str, &str) -> bool,
+    ) -> Vec<Rendered> {
+        self.lend(|stream, order| {
+            let mut walked = 0;
+            let shown = order
+                .rows(again)
+                .into_iter()
+                .map(|(table, row)| {
+                    let cells = order.showing((&table, &row), switched(&table, &row), &mut walked);
+                    (table, row, cells)
+                })
+                .collect();
+            order.room.rendered();
+            stream.counts.rendered += walked;
+            shown
+        })
+        .unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Departed; docs/spec/storage/durability.md, Marker
+    ///
+    /// # Errors
+    /// The store's, or an earlier event's failure the turn has not reported.
+    pub fn render_rows(
+        &mut self,
+        again: &BTreeSet<(String, String)>,
+        switched: &dyn Fn(&str, &str, bool) -> bool,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+        seen: &mut dyn FnMut(&storage::room::Render),
+    ) -> Result<(Vec<(String, String)>, storage::Rendered), StorageError> {
+        let rendered = self.lend(|stream, order| {
+            let mut walked = 0;
+            let renders =
+                order.renders((&stream.tables, again), switched, ours, (seen, &mut walked));
+            stream.counts.rendered += walked;
+            let keep = stream.kept_in(order);
+            order.facts.keep(&keep);
+            order.facts.render(&renders).unwrap_or_default()
+        });
+        self.fault()?;
+        Ok(rendered.unwrap_or_default())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn rendered(&mut self) {
+        self.order(|room, _| room.rendered());
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Departed
+    pub fn row_shown(
+        &mut self,
+        table: &str,
+        row: &str,
+        switched: bool,
+    ) -> Vec<(String, storage::room::Shown)> {
+        self.lend(|stream, order| {
+            let mut walked = 0;
+            let shown = order.showing((table, row), switched, &mut walked);
+            stream.counts.rendered += walked;
+            shown
+        })
+        .unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn unshown(&mut self, table: &str, row: &str) {
+        self.lend(|_, order| order.unshowing(table, row));
+    }
+
+    #[must_use]
+    pub fn names(&self) -> usize {
+        self.room(Room::resident).unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// docs/spec/sync/peers.yaml, Carried
+    #[must_use]
+    pub fn carried(&self, principal: Principal) -> Option<Carried> {
+        self.peek(|_, order| {
+            let room = &*order.room;
+            let (header, signature) = room.principal(&principal.writer, principal.counter)?;
+            let (.., writes) = room.held(header.author, header.turn)?;
+            let arrivals = writes
+                .unwrap_or_default()
+                .iter()
+                .zip(0..)
+                .filter(|(_, op)| {
+                    matches!(
+                        room.motion(header.author, header.turn, *op),
+                        Motion::Arrive(_)
+                    )
+                })
+                .filter_map(|(write, _)| order.facts.spell(&write.cell.unit))
+                .map(|(table, row, _)| (table, row))
+                .collect();
+            Some((wired::header_bytes(header), *signature, arrivals))
+        })
+        .flatten()
+    }
+
+    #[must_use]
+    pub fn render(&self, table: &str, row: &str, field: &str) -> Option<storage::room::Rendered> {
+        self.peek(|stream, order| {
+            let cell = order.found(&stream.tables, (table, row, field))?;
+            Some(order.room.render(&cell))
+        })
+        .flatten()
+    }
+
+    #[must_use]
+    pub fn cell(&self, table: &str, row: &str, field: &str) -> Option<CellKey> {
+        self.peek(|stream, order| order.found(&stream.tables, (table, row, field)))
+            .flatten()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    pub fn presence(&mut self, table: &str, row: &str) -> Presence {
+        self.lend(|_, order| order.stands(table, row).0)
+            .unwrap_or(Presence::Here(None))
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn holds(&mut self, table: &str, row: &str) -> bool {
+        self.lend(|stream, order| order.holding(&stream.tables, table, row))
+            .unwrap_or_default()
+    }
+}
+
+impl Stream {
+    /// docs/spec/storage/durability.md, Marker
+    pub(super) fn keep(&mut self, frame: &Frame) {
+        self.taken.insert((frame.header.author, frame.header.turn));
+    }
+
+    fn rejection(&self, key: (Author, u32)) -> Option<[u8; 64]> {
+        self.rejections.get(&key).map(|(signature, _)| *signature)
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub(super) fn taken_in(&mut self, order: &Order<'_, '_>) -> Keep {
+        let taken = std::mem::take(&mut self.taken);
+        Keep {
+            frames: taken
+                .iter()
+                .map(|key| order.kept(*key, self.rejection(*key)))
+                .collect(),
+            facts: Vec::new(),
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked
+    pub(super) fn prune(&mut self, order: &mut Order<'_, '_>) {
+        for (author, turn, left) in order.room.prune(&mut |_, _| {}) {
+            self.kept.frames.insert((author, turn));
+            if left == Pruned::Gone {
+                self.retire(order, (author, turn));
+            }
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub fn claims(&mut self, named: &[Named], push: &str) -> Vec<Claim> {
+        self.lend(|stream, order| stream.claiming(order, named, push))
+            .unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub fn claiming(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        named: &[Named],
+        push: &str,
+    ) -> Vec<Claim> {
+        order
+            .claiming(named, push)
+            .into_iter()
+            .map(|claimed| Claim {
+                principal: Principal {
+                    writer: claimed.writer,
+                    counter: claimed.counter,
+                },
+                header: claimed.header,
+                signature: claimed.signature,
+                cells: claimed.cells,
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub fn settled(&mut self, push: &str, rejected: bool) {
+        self.order(|room, _| room.claims_mut().settle(push, rejected));
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub fn reclaim(&mut self, push: &str, claims: &[(&[u8], &[Place])]) {
+        self.lend(|_, order| {
+            for (header, cells) in claims {
+                order.reclaim(push, header, cells);
+            }
+        });
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    #[must_use]
+    pub fn claimants(&self) -> usize {
+        self.room(|room| room.claims().len()).unwrap_or(0)
+    }
+
+    /// docs/spec/sync/peers.yaml, Forked, Released; docs/spec/storage/durability.md, Marker
+    pub(super) fn kept_in(&mut self, order: &mut Order<'_, '_>) -> Keep {
+        self.prune(order);
+        let kept = std::mem::take(&mut self.kept);
+        let frames = kept
+            .frames
+            .iter()
+            .map(|key| order.kept(*key, self.rejection(*key)))
+            .collect();
+        let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
+        for statement in kept.deletes {
+            let entry = self.deletes.get(&statement).map(|(_, deletion)| {
+                let mut out = Writer::new();
+                Wired::Message(Message::Delete {
+                    deletion: deletion.clone(),
+                })
+                .body(&mut out);
+                out.finish()
+            });
+            facts.push(storage::room::Fact {
+                kind: storage::room::DELETED,
+                key: statement.to_vec(),
+                entry,
+            });
+        }
+        facts.extend(
+            kept.proofs
+                .into_iter()
+                .map(|author| order.proof_kept(author)),
+        );
+        Keep { frames, facts }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn moves(&self) -> usize {
+        self.room(|room| room.moves().resident()).unwrap_or(0)
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint
+    ///
+    /// # Errors
+    /// The store's, or a record that does not decode.
+    pub fn restore(&mut self) -> Result<u64, StorageError> {
+        let store = Arc::clone(&self.store);
+        store.rooms().event(|event| self.seated(event))
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Room
+    pub(super) fn seated(&mut self, event: &Event<'_, '_>) -> Result<u64, StorageError> {
+        let stored = event.stored(&self.name)?;
+        let queued = event.pushes()?;
+        self.kept = Kept::default();
+        self.taken.clear();
+        self.rejections.clear();
+        let (handle, name) = (self.order, Arc::clone(&self.name));
+        let seated = event.seated(handle);
+        let work = |order: &mut Order<'_, '_>| {
+            order.room.claims_mut().clear();
+            let restored = order.restore(&stored, &mut |entry| self.restored(entry));
+            let (proofs, verdicts) = match restored {
+                Ok(restored) => restored,
+                Err(error) => {
+                    order.facts.fail(error);
+                    return;
+                }
+            };
+            self.kept.proofs.extend(proofs);
+            for (key, signature) in &verdicts {
+                self.rejections.insert(*key, (*signature, BTreeSet::new()));
+            }
+            // docs/spec/sync/peers.yaml, Released
+            for (key, _) in verdicts {
+                self.retire(order, key);
+            }
+            order.reclaimed(&queued);
+            self.prune(order);
+            let keep = self.taken_in(order);
+            order.facts.keep(&keep);
+        };
+        if seated {
+            event.order((handle, &name), work)?;
+        } else {
+            event.reseat((handle, &name), work)?;
+        }
+        Ok(u64::try_from(stored.records()).unwrap_or(u64::MAX))
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    fn restored(&mut self, entry: &[u8]) -> Result<(), StorageError> {
+        let Ok(Wired::Message(Message::Delete { deletion })) = Wired::decode(entry, &self.name)
+        else {
+            return Err(wired::undecoded());
+        };
+        if let Deleted::Held | Deleted::Refused = self.held(&deletion) {
+            self.kept.deletes.insert(Deletion::statement(
+                &self.name,
+                &deletion.root,
+                deletion.at,
+                deletion.remover,
+            ));
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn met(&mut self) -> BTreeSet<(String, String)> {
+        self.lend(|_, order| order.met()).unwrap_or_default()
     }
 }
 

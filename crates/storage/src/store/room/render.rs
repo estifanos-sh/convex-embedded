@@ -1,11 +1,16 @@
 //! docs/spec/sync/peers.yaml, Released, Ranked
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Unbounded};
 
 use sequence::room::{self, Author, Rank};
+use value::Value;
 
-use super::order::{Cell, CellKey, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
+use super::order::{Cell, CellKey, Epoch, Room, RowKey, UnitKey, VISITED, WALKED, count, saturate};
+use crate::room::{Motion, Order, Presence};
+
+/// docs/spec/sync/peers.yaml, Checked
+pub type Tables = BTreeMap<String, BTreeSet<String>>;
 
 /// What a cell renders over its landed content: its standing reset, by its author, turn and op
 /// index, and the amounts of the sums that add over it, or over the landed content where none
@@ -92,7 +97,6 @@ pub(super) fn note(
         Some(changes) => changes,
         None => changes.entry(cell.clone()).or_default(),
     };
-    // A write is placed and taken out in turn, so an entry held is always the other motion.
     if changes.remove(&key).is_none() {
         changes.insert(key, change);
     }
@@ -125,7 +129,6 @@ impl Room {
         self.moved.iter()
     }
 
-    /// The cells of the row `row` of the table `table` whose render moved since the last render.
     pub fn row_changed<'a>(
         &'a self,
         table: u32,
@@ -145,7 +148,6 @@ impl Room {
             .take_while(move |cell| cell.unit.table == table && cell.unit.row == *row)
     }
 
-    /// Whether a cell's render moved since the last render, so a render is owed.
     #[must_use]
     pub fn owes(&self) -> bool {
         !self.moved.is_empty()
@@ -164,14 +166,12 @@ impl Room {
         Some(changes)
     }
 
-    /// `cell`'s next render offers every write standing there.
     pub fn unoffer(&mut self, cell: &CellKey) {
         if self.cells.contains_key(cell) {
             self.unoffered.insert(cell.clone());
         }
     }
 
-    /// The renders of every cell that moved are made: what moves since is the next render's.
     pub fn rendered(&mut self) {
         self.changes.clear();
         self.moved.clear();
@@ -292,5 +292,390 @@ impl Room {
             .flat_map(|held| held.resets.iter().rev())
             .map(|rank| (*rank, self.absorbed(rank.author, rank.turn)))
             .collect()
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Released
+type Op = (Author, u32, u32);
+
+/// docs/spec/sync/peers.yaml, Released
+type Left = (Op, bool, Option<Value>);
+
+/// docs/spec/sync/peers.yaml, Released
+#[derive(Clone, Copy, Debug, Default)]
+struct Carries {
+    held: bool,
+    row: bool,
+}
+
+/// docs/spec/sync/peers.yaml, Ranked, Indexed
+fn record_of(value: Option<&Value>) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
+    let Some(Value::Array(record)) = value else {
+        return None;
+    };
+    let (writer, counter, rows, index) = match record.as_slice() {
+        [
+            Value::Bytes(writer),
+            Value::Int64(counter),
+            Value::Bytes(rows),
+        ] => (writer, counter, rows, None),
+        [
+            Value::Bytes(writer),
+            Value::Int64(counter),
+            Value::Bytes(rows),
+            Value::Int64(index),
+        ] => (writer, counter, rows, Some(u32::try_from(*index).ok()?)),
+        _ => return None,
+    };
+    Some((
+        sequence::Writer(<[u8; sequence::WRITER]>::try_from(writer.as_slice()).ok()?),
+        *counter,
+        rows,
+        index,
+    ))
+}
+
+fn carrying(me: Author, key: &Op, value: Option<&Value>) -> Carries {
+    Carries {
+        held: key.0 != me && record_of(value).is_some(),
+        row: key.0.account != me.account && matches!(value, Some(Value::Bytes(_))),
+    }
+}
+
+fn carries(room: &Room, key: &Op) -> Carries {
+    carrying(room.me(), key, room.value(key.0, key.1, key.2))
+}
+
+/// docs/spec/sync/peers.yaml, Projected
+pub fn projected(
+    cells: &[(String, Shown)],
+    stored: Option<&Value>,
+    ours: &dyn Fn(Option<&Value>) -> bool,
+) -> bool {
+    let inserted = || {
+        cells.iter().find_map(|(field, shown)| match shown {
+            Shown::Value(Some(image)) if field.is_empty() => Some(image),
+            _ => None,
+        })
+    };
+    ours(stored.or_else(inserted))
+}
+
+impl Order<'_, '_> {
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn rows(&self, again: &BTreeSet<(String, String)>) -> Vec<(String, String)> {
+        let mut rows: BTreeSet<(String, String)> = again.clone();
+        let units: BTreeSet<&UnitKey> = self.room.changed().map(|cell| &cell.unit).collect();
+        for unit in units {
+            if let Some((table, row, _)) = self.facts.spell(unit) {
+                rows.insert((table, row));
+            }
+        }
+        rows.into_iter().collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Departed; docs/spec/storage/durability.md, Marker
+    pub fn renders(
+        &mut self,
+        (tables, again): (&Tables, &BTreeSet<(String, String)>),
+        switched: &dyn Fn(&str, &str, bool) -> bool,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+        (seen, walked): (&mut dyn FnMut(&Render), &mut u64),
+    ) -> Vec<Render> {
+        let again: BTreeSet<(String, String)> = again
+            .iter()
+            .filter(|(table, id)| self.holding(tables, table, id))
+            .cloned()
+            .collect();
+        let rows = self.rows(&again);
+        let states = if rows.is_empty() {
+            Vec::new()
+        } else {
+            self.facts.states(&rows).unwrap_or_default()
+        };
+        let mut renders = Vec::with_capacity(rows.len());
+        for ((table, row), state) in rows.into_iter().zip(states) {
+            let Some(state) = state else {
+                self.unshowing(&table, &row);
+                continue;
+            };
+            let shown = switched(&table, &state.id, state.switched);
+            let cells = self.showing((&table, &row), shown, walked);
+            if !projected(&cells, state.image.as_ref(), &|value| {
+                ours(&table, &state.id, value)
+            }) {
+                self.unshowing(&table, &row);
+                continue;
+            }
+            let render = Render {
+                table,
+                id: state.id,
+                cells,
+            };
+            seen(&render);
+            renders.push(render);
+        }
+        self.room.rendered();
+        renders
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Departed
+    pub fn showing(
+        &mut self,
+        (table, row): (&str, &str),
+        switched: bool,
+        walked: &mut u64,
+    ) -> Vec<(String, Shown)> {
+        let (presence, epoch) = self.stands(table, row);
+        if !matches!(presence, Presence::Here(_)) {
+            let shown = if switched {
+                Shown::Landed
+            } else {
+                Shown::Withheld
+            };
+            return vec![(String::new(), shown)];
+        }
+        let me = self.room.me();
+        let mut shown = Vec::new();
+        for (field, cell, own) in self.named_cells(table, row, epoch) {
+            if own {
+                let at = self.field_shown(&cell, switched, walked);
+                shown.push((field, at));
+                continue;
+            }
+            let standing = if switched {
+                self.room.standing(&cell, &|author| author == me)
+            } else {
+                self.room.render(&cell).standing
+            };
+            let at = match standing {
+                None => Shown::Landed,
+                Some((author, turn, op)) => {
+                    let moved = self.room.motion(author, turn, op) != Motion::Stay;
+                    let value = self.room.value(author, turn, op).cloned();
+                    match (field.is_empty(), moved, value) {
+                        (true, true, _) => Shown::Landed,
+                        (true, false, Some(image)) => Shown::Value(Some(image)),
+                        (true, false, None) => Shown::Deleted,
+                        (false, _, value) => Shown::Value(value),
+                    }
+                }
+            };
+            shown.push((field, at));
+        }
+        shown
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Ranked; docs/spec/fields/conflicts.yaml, Siblings
+    fn field_shown(&mut self, cell: &CellKey, switched: bool, walked: &mut u64) -> Shown {
+        let me = self.room.me();
+        if switched {
+            if let Some(shown) = self.held_switched(cell, walked) {
+                return shown;
+            }
+            return Shown::Summed(self.room.summed(cell, &|author| author == me));
+        }
+        let (placed, left) = match self.room.took(cell) {
+            Some(changes) => {
+                let mut placed = Vec::new();
+                let mut left: Vec<Left> = Vec::new();
+                for (key, change) in changes {
+                    match change {
+                        Change::Placed => placed.push(key),
+                        Change::Left { live, value } => left.push((key, live, value)),
+                    }
+                }
+                (placed, left)
+            }
+            None => (self.room.writes(cell).collect(), Vec::new()),
+        };
+        *walked += u64::try_from(placed.len() + left.len()).unwrap_or(u64::MAX);
+        let room = &*self.room;
+        let moved: Vec<Carries> = placed
+            .iter()
+            .map(|key| carries(room, key))
+            .chain(
+                left.iter()
+                    .map(|(key, _, value)| carrying(me, key, value.as_ref())),
+            )
+            .collect();
+        let standing = || {
+            room.writes(cell)
+                .map(|key| carries(room, &key))
+                .find(|carries| carries.held || carries.row)
+        };
+        let found = moved
+            .iter()
+            .find(|carries| carries.held || carries.row)
+            .copied()
+            .or_else(standing)
+            .unwrap_or_default();
+        if found.held {
+            return self.held_shown(&placed, &left);
+        }
+        let row = |key: &Op| match room.value(key.0, key.1, key.2) {
+            Some(Value::Bytes(row)) => Some(row.clone()),
+            _ => None,
+        };
+        if found.row {
+            Shown::Logged {
+                rows: placed
+                    .iter()
+                    .filter(|(author, ..)| author.account != me.account)
+                    .filter_map(row)
+                    .collect(),
+                taken: left
+                    .iter()
+                    .filter(|((author, ..), live, _)| author.account != me.account && !*live)
+                    .filter_map(|(_, _, value)| match value {
+                        Some(Value::Bytes(row)) => Some(row.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            }
+        } else {
+            Shown::Summed(room.summed(cell, &|_| true))
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Released
+    fn held_shown(&self, placed: &[Op], left: &[Left]) -> Shown {
+        let room = &*self.room;
+        let me = room.me();
+        let placed_records = placed
+            .iter()
+            .filter(|(author, ..)| *author != me)
+            .filter_map(|key| {
+                let (writer, counter, rows, index) = record_of(room.value(key.0, key.1, key.2))?;
+                Some(Placed {
+                    writer,
+                    counter,
+                    rank: super::presence::ranked(room, key.0, key.1, 0)?,
+                    rows: rows.clone(),
+                    index,
+                })
+            })
+            .collect();
+        let (mut taken, mut dropped) = (Vec::new(), Vec::new());
+        for (_, live, value) in left.iter().filter(|((author, ..), ..)| *author != me) {
+            if let Some((writer, counter, ..)) = record_of(value.as_ref()) {
+                if *live {
+                    taken.push((writer, counter));
+                } else {
+                    dropped.push((writer, counter));
+                }
+            }
+        }
+        Shown::Held {
+            principal: sequence::chunk::rank::Rank::roomed(self.facts.name()),
+            placed: placed_records,
+            taken,
+            dropped,
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    fn held_switched(&mut self, cell: &CellKey, walked: &mut u64) -> Option<Shown> {
+        let me = self.room.me();
+        let (mut taken, mut dropped) = (Vec::new(), Vec::new());
+        for (key, change) in self.room.took(cell).into_iter().flatten() {
+            if let (Change::Left { live, value }, true) = (change, key.0 != me)
+                && let Some((writer, counter, ..)) = record_of(value.as_ref())
+            {
+                if live {
+                    taken.push((writer, counter));
+                } else {
+                    dropped.push((writer, counter));
+                }
+            }
+        }
+        for key in self.room.writes(cell).filter(|(author, ..)| *author != me) {
+            if let Some((writer, counter, ..)) = record_of(self.room.value(key.0, key.1, key.2)) {
+                taken.push((writer, counter));
+            }
+        }
+        if taken.is_empty() && dropped.is_empty() {
+            return None;
+        }
+        *walked += u64::try_from(taken.len() + dropped.len()).unwrap_or(u64::MAX);
+        self.room.unoffer(cell);
+        Some(Shown::Held {
+            principal: sequence::chunk::rank::Rank::roomed(self.facts.name()),
+            placed: Vec::new(),
+            taken,
+            dropped,
+        })
+    }
+
+    fn named_cells(
+        &self,
+        table: &str,
+        row: &str,
+        epoch: Option<Epoch>,
+    ) -> Vec<(String, CellKey, bool)> {
+        let Some(unit) = self.facts.unit(table, row, None, false) else {
+            return Vec::new();
+        };
+        let cells: BTreeSet<&CellKey> = self
+            .room
+            .row_cells(unit.table, &unit.row)
+            .chain(self.room.row_changed(unit.table, &unit.row))
+            .filter(|cell| cell.epoch() == epoch)
+            .collect();
+        cells
+            .into_iter()
+            .filter_map(|cell| {
+                let field = self.facts.field(cell)?;
+                Some((field, cell.clone(), cell.unit.field.is_some()))
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    pub fn unshowing(&mut self, table: &str, row: &str) {
+        let Some(unit) = self.facts.unit(table, row, None, false) else {
+            return;
+        };
+        let cells: Vec<CellKey> = self
+            .room
+            .row_cells(unit.table, &unit.row)
+            .filter(|cell| cell.unit.field.is_some())
+            .cloned()
+            .collect();
+        for cell in &cells {
+            self.room.unoffer(cell);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    #[must_use]
+    pub fn found(
+        &self,
+        tables: &Tables,
+        (table, row, field): (&str, &str, &str),
+    ) -> Option<CellKey> {
+        let Presence::Here(epoch) = self.stands(table, row).0 else {
+            return None;
+        };
+        let own = tables
+            .get(table)
+            .is_some_and(|merged| merged.contains(field));
+        self.facts.cell((table, row, field), own, epoch, false)
+    }
+
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn holding(&self, tables: &Tables, table: &str, row: &str) -> bool {
+        if !tables.contains_key(table) {
+            return false;
+        }
+        self.facts
+            .unit(table, row, None, false)
+            .is_some_and(|unit| {
+                self.room.moves().row(&unit).is_some()
+                    || self.room.row_cells(unit.table, &unit.row).next().is_some()
+            })
+            || self.facts.landed(table, row, "").is_some()
     }
 }

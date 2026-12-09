@@ -124,52 +124,9 @@ impl Stream {
         }
     }
 
-    /// `writes` of the frame `header` heads by their cells' names, as its author signed them: each
-    /// with the motion it made, and an arrival's writes of its row stating no epoch.
-    pub(super) fn spoken(order: &Order<'_, '_>, header: &Header, writes: &[Write]) -> Vec<Named> {
-        let mut named: Vec<Named> = Vec::with_capacity(writes.len());
-        for (op, write) in writes.iter().enumerate() {
-            let Some((table, row, unit)) = order.facts.spell(write.unit()) else {
-                continue;
-            };
-            let field = if let Some(field) = unit {
-                field
-            } else {
-                let Some(field) = order.facts.field(&write.cell) else {
-                    continue;
-                };
-                field
-            };
-            let op = u32::try_from(op).unwrap_or(u32::MAX);
-            named.push(Named {
-                table,
-                row,
-                field,
-                own: write.unit().field.is_some(),
-                effect: write.effect,
-                epoch: write.cell.epoch(),
-                motion: order.room.motion(header.author, header.turn, op),
-                value: order.room.value(header.author, header.turn, op).cloned(),
-            });
-        }
-        let arrived: BTreeSet<(String, String)> = named
-            .iter()
-            .filter(|name| matches!(name.motion, Motion::Arrive(_)))
-            .map(|name| (name.table.clone(), name.row.clone()))
-            .collect();
-        if !arrived.is_empty() {
-            for name in &mut named {
-                if arrived.contains(&(name.table.clone(), name.row.clone())) {
-                    name.epoch = None;
-                }
-            }
-        }
-        named
-    }
-
     /// `frame`'s writes by their cells' names, as the wire carries them.
     pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
-        self.lend(|_, order| Self::spoken(order, &frame.header, &frame.writes))
+        self.lend(|_, order| order.spoken(&frame.header, &frame.writes))
             .unwrap_or_default()
     }
 
@@ -216,7 +173,7 @@ impl Stream {
         }
         let writes = if order.room.bodied(frame.header.author, frame.header.turn) {
             self.counts.bodies += 1;
-            Some(Self::spoken(order, &frame.header, &frame.writes))
+            Some(order.spoken(&frame.header, &frame.writes))
         } else {
             self.counts.headers += 1;
             None
@@ -408,7 +365,9 @@ impl Stream {
                     row_id,
                     value,
                     ..
-                } if !ours(table, row_id, Some(value)) && self.holding(order, table, row_id) => {
+                } if !ours(table, row_id, Some(value))
+                    && order.holding(&self.tables, table, row_id) =>
+                {
                     Self::departing(order, table, row_id)
                 }
                 Image::Value { .. } | Image::Deleted { .. } => None,
@@ -431,7 +390,7 @@ impl Stream {
                 named
                     .iter()
                     .any(|write| write.table == *table && write.row == *row)
-                    && (!self.holding(order, table, row)
+                    && (!order.holding(&self.tables, table, row)
                         || order.stands(table, row).0 == Presence::Departed)
             })
             .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
