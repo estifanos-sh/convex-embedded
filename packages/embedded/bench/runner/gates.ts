@@ -198,6 +198,31 @@ export class Gates {
       .sort((a, b) => a.at - b.at);
   }
 
+  /**
+   * The records a replicated mutation called directly wrote, outside any push (the `hosted`
+   * writer's), by the V line each logs: their logs fold in the same settles as pushed records'.
+   */
+  #direct(window: Window): { at: number; records: number }[] {
+    return this.#functions
+      .within(window)
+      .filter(
+        (event) =>
+          event.identifier !== "embedded:push" &&
+          !SETTLE.test(text(event.identifier)) &&
+          !event.error &&
+          !event.occInfo,
+      )
+      .map((event) => ({
+        at: Number(event.timestamp),
+        records: records(event.logLines).filter((line) =>
+          (Array.isArray(line.messages) ? line.messages : []).some(
+            (message) => text(message).replaceAll("'", "") === V,
+          ),
+        ).length,
+      }))
+      .filter((run) => run.records > 0);
+  }
+
   #grown(
     item: string,
     gate: string,
@@ -274,18 +299,21 @@ export class Gates {
     const settles = events.filter(
       (event) => SETTLE.test(text(event.identifier)) && !event.error && !event.occInfo,
     );
+    const direct = this.#direct(window);
     const middle = (window.first + window.last) / 2;
     const half = (from: number, to: number) => {
-      const pushed = pushes.filter((push) => push.at >= from && push.at < to);
-      const settled = settles.filter(
-        (event) => Number(event.timestamp) >= from && Number(event.timestamp) < to,
-      );
-      return { pushed, settled };
+      const within = (at: number): boolean => at >= from && at < to;
+      const pushed = pushes.filter((push) => within(push.at));
+      const settled = settles.filter((event) => within(Number(event.timestamp)));
+      const records =
+        sum(pushed.map((push) => push.records)) +
+        sum(direct.filter((run) => within(run.at)).map((run) => run.records));
+      return { pushed, settled, records };
     };
     const [one, two] = [half(window.first, middle), half(middle, window.last + 1)];
     const bytes = (part: ReturnType<typeof half>) =>
       sum(part.settled.map((event) => usage(event, "databaseWriteBytes"))) /
-      Math.max(1, sum(part.pushed.map((push) => push.records)));
+      Math.max(1, part.records);
     const mean = (values: readonly number[]) => sum(values) / Math.max(1, values.length);
     const read = (event: Json): number => usage(event, "databaseReadDocuments");
     const folds = (part: ReturnType<typeof half>) => part.settled.filter(folding);
@@ -297,8 +325,8 @@ export class Gates {
           "T2",
           `${workload}: bytes a settle writes per settled record, the body splice included`,
           "bytes per record",
-          sum(one.pushed.map((push) => push.records)),
-          sum(two.pushed.map((push) => push.records)),
+          one.records,
+          two.records,
           bytes(one),
           bytes(two),
           "first against second half of the timed part",
@@ -321,18 +349,18 @@ export class Gates {
           "documents read per record",
           folds(one).length,
           folds(two).length,
-          sum(folds(one).map(read)) / Math.max(1, sum(one.pushed.map((push) => push.records))),
-          sum(folds(two).map(read)) / Math.max(1, sum(two.pushed.map((push) => push.records))),
+          sum(folds(one).map(read)) / Math.max(1, one.records),
+          sum(folds(two).map(read)) / Math.max(1, two.records),
           `folds are ${round(100 * (folds(one).length / Math.max(1, one.settled.length)))}% of the first half's runs and ${round(100 * (folds(two).length / Math.max(1, two.settled.length)))}% of the second's; a fold reads a fixed set of documents and about three a record, so the cost a record rises as writers finish and its batch shrinks: bounded by Grown's 3x, not by the first half; the mean over all runs is not gated`,
         ),
         this.#grown(
           "T2",
           `${workload}: settle runs a push (wakes)`,
           "settle runs per record",
-          sum(one.pushed.map((push) => push.records)),
-          sum(two.pushed.map((push) => push.records)),
-          one.settled.length / Math.max(1, sum(one.pushed.map((push) => push.records))),
-          two.settled.length / Math.max(1, sum(two.pushed.map((push) => push.records))),
+          one.records,
+          two.records,
+          one.settled.length / Math.max(1, one.records),
+          two.settled.length / Math.max(1, two.records),
           `${round(settles.length / Math.max(1, window.last - window.first))} jobs/s over the part; exits a job: not measured`,
         ),
       );
