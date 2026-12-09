@@ -209,3 +209,33 @@ Down:
       Idle: { Offline: Idle }
       Failed: { Offline: Unreachable }
       Unreachable: { Offline: Unreachable }
+
+Follow:
+  rule: >-
+    Where a held row's follow stands (fields/merge.yaml, Holds): unasked while no held query's
+    answer returns the row; asked under the query it went as, naming the version the device holds
+    of each of the row's collaborative fields, until its answer, a refusal or the row leaving;
+    current under that query once it answered, the device holding what the answer landed, every
+    field of the row at the one version the answer read (`lean/Embedded/Held.lean`, `follow_same`,
+    `follow_row`), an answer carrying records moving those versions and asking again from them;
+    refused, holding the typed code, once the deployment refused it (fields/feeds.yaml,
+    CapabilityRefused), until a held query returns the row again. An answer or refusal for another
+    query is stale. A field the device holds no version of, or one below the field's floor, is
+    answered with its chunks whole, which land as records past a version do (`collect_same`).
+  from: [fields/merge.Holds, fields/disclosure.Capability, Ends, principles.Explicit]
+  machine:
+    states:
+      Unasked: {}
+      Asked: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal] }
+      Current: { holds: { query: id, versions: opaque }, ends: [Answered, Refusal] }
+      Refused: { holds: { code: opaque } }
+    inputs:
+      Returned: {}
+      Answered: { holds: { query: id } }
+      Refusal: { holds: { query: id } }
+      Left: {}
+    transitions:
+      Unasked: { Returned: Asked, Left: Unasked }
+      Asked: { Answered: [Current, Asked], Refusal: Refused, Returned: Asked, Left: Unasked }
+      Current: { Answered: [Current, Asked], Refusal: Refused, Returned: Current, Left: Unasked }
+      Refused: { Returned: Asked, Left: Unasked }

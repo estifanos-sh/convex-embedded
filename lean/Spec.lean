@@ -25,6 +25,7 @@ import Spec.sync.driver.Reset
 import Spec.sync.driver.Seed
 import Spec.sync.driver.Link
 import Spec.sync.driver.Down
+import Spec.sync.driver.Follow
 import Spec.sync.keys.Join
 import Spec.sync.keys.Keyed
 import Spec.sync.peers.Connection

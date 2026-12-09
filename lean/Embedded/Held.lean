@@ -1,4 +1,5 @@
 import Embedded.Register
+import Embedded.RoomOrder
 
 /-!
 # A member's held view of a field
@@ -30,6 +31,18 @@ still holds `rests` with it (Register's `rests` over a tree's entries, each reco
 written over the state the records it ranks above leave, a list item's change writing its entry,
 and `krests` over a keyed container's sums, which `waited_sound`, `waited_sound_moves` and
 `waited_keyed` prove enough over one op each).
+
+A room's record ranks by its frame's room rank (`Rec.room`, `room_below`), so every field of a
+room row, its text, its marks and its items' nested containers alike, folds by the room's order
+under the room's one principal, the held rule for every kind (`docs/spec/sync/peers.yaml,
+Ranked`; owner, 2026-12-10).
+
+The follow (`docs/spec/fields/merge.yaml, Holds`; `docs/spec/sync/driver.yaml, Follow`) lands a
+field as the records past the device's version, folded in cursor order by the fold the
+deployment's chunks are, or as the chunks whole where the device holds no version or one below
+the field's floor: `follow_same` proves either lands the chunks at the answer's version, and
+`collect_same` that moving the floor keeps every version at or past it, so a row's fields, all
+answered at one version, land at one state (`follow_row`).
 -/
 
 namespace Embedded.Held
@@ -362,5 +375,116 @@ example :
     held.view.2.2 = [] ∧ held.out.length = 1 ∧ (held.step hap (.decide 0)).view.2.2 = [] ∧
       (hap (hap HState.empty del) ins).2.2 = [7] := by
   decide
+
+/-! ## A room's records rank by the room's order -/
+
+/-- A room record of one field: its frame's era and depth spelled as one stamp, its room author
+as its author and its room turn as its counter, the depth below `RoomOrder.B` as every honest
+end's is (`RoomOrder.honest_bounded`). -/
+def Rec.room (k : RoomOrder.Key) (ops : List O) : Rec O :=
+  { stamp := k.rem * RoomOrder.B + k.dep, author := k.author, counter := k.turn, ops }
+
+theorem B_eq : RoomOrder.B = 4611686018427387904 := by decide
+
+/-- **A room record ranks by its frame's room rank.** Held's rank order over room records is the
+room's `(era, depth, room author, room turn)` within the room's one scope, so `view_sound` holds
+of a room field of every kind, folded by the room's order. -/
+theorem room_below (a b : RoomOrder.Key) (o p : List O) (hs : a.sc = b.sc)
+    (ha : a.dep < RoomOrder.B) (hb : b.dep < RoomOrder.B) :
+    (Rec.room a o).below (Rec.room b p) = decide ({ a with op := 0 } < { b with op := 0 }) := by
+  rw [B_eq] at ha hb
+  simp only [Rec.below, Rec.room, B_eq]
+  congr 1
+  apply propext
+  show _ ↔ RoomOrder.Key.lt _ _
+  simp only [RoomOrder.Key.lt]
+  omega
+
+/-- A mark of a rich text in a room: two members' marks of one span show the one the room ranks
+higher in either arrival order. -/
+example :
+    let lo : Rec HOp := Rec.room ⟨0, 0, 2, 1, 5, 0⟩ [.inr (.inl (.put [3] (.val 1)))]
+    let hi : Rec HOp := Rec.room ⟨0, 0, 3, 2, 1, 0⟩ [.inr (.inl (.put [3] (.val 2)))]
+    let f : Field HState HOp := { Field.init HState.empty with decided := [1, 2] }
+    (((f.step hap (.place lo)).step hap (.place hi)).view.2.1 [3]).content = .val 2 ∧
+      (((f.step hap (.place hi)).step hap (.place lo)).view.2.1 [3]).content = .val 2 := by
+  decide
+
+/-! ## The follow: records past a cursor land as the chunks do -/
+
+/-- A field at the deployment: its floor, its chunks there, and the records past it in cursor
+order, each the ops its verdict left (applied, corrected, none where it was retracted). -/
+structure Log (S O : Type) where
+  floor : Nat
+  base : S
+  kept : List (Rec O)
+
+/-- The field's chunks at a version at or past its floor. -/
+def Log.chunks (ap : S → Rec O → S) (g : Log S O) (v : Nat) : S :=
+  refold ap g.base (g.kept.take (v - g.floor))
+
+/-- A follow's answer for one field: the records past the device's version, or the chunks. -/
+inductive Answer (S O : Type) where
+  | past (records : List (Rec O))
+  | start (chunks : S)
+
+/-- The answer at version `w` to a device holding version `held`: a version below the floor
+lands as no version does. -/
+def Log.follow (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (w : Nat) : Answer S O :=
+  match held with
+  | some v => if g.floor ≤ v then .past ((g.kept.drop (v - g.floor)).take (w - v))
+    else .start (g.chunks ap w)
+  | none => .start (g.chunks ap w)
+
+def Answer.land (ap : S → Rec O → S) (s : S) : Answer S O → S
+  | .past rs => refold ap s rs
+  | .start c => c
+
+/-- A device holds `s` at version `held`: the chunks there, or anything where it holds none. -/
+def Log.At (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (s : S) : Prop :=
+  ∀ v, held = some v → s = g.chunks ap v
+
+/-- **Records past a cursor land as the chunks do.** -/
+theorem follow_same (ap : S → Rec O → S) (g : Log S O) (held : Option Nat) (w : Nat) (s : S)
+    (h : g.At ap held s) (hw : ∀ v, held = some v → v ≤ w) :
+    (g.follow ap held w).land ap s = g.chunks ap w := by
+  cases held with
+  | none => rfl
+  | some v =>
+    have hv := hw v rfl
+    by_cases hf : g.floor ≤ v
+    · simp only [Log.follow, hf, ite_true, Answer.land]
+      rw [h v rfl, Log.chunks, ← refold_append, ← List.take_add]
+      unfold Log.chunks
+      congr 2
+      omega
+    · simp [Log.follow, hf, Answer.land]
+
+/-- The floor moved to `f`: the chunks there become the base and the records below it go. -/
+def Log.collect (ap : S → Rec O → S) (g : Log S O) (f : Nat) : Log S O :=
+  { floor := f, base := g.chunks ap f, kept := g.kept.drop (f - g.floor) }
+
+/-- **Moving the floor keeps every version at or past it.** -/
+theorem collect_same (ap : S → Rec O → S) (g : Log S O) (f w : Nat) (hf : g.floor ≤ f)
+    (hw : f ≤ w) : (g.collect ap f).chunks ap w = g.chunks ap w := by
+  simp only [Log.collect, Log.chunks]
+  rw [← refold_append, ← List.take_add]
+  congr 2
+  omega
+
+/-- **A row lands at one state.** Each of a row's fields, answered at one version, lands its
+chunks there. -/
+theorem follow_row (ap : S → Rec O → S) (row : List (Log S O × Option Nat × S)) (w : Nat)
+    (h : ∀ p ∈ row, p.1.At ap p.2.1 p.2.2 ∧ ∀ v, p.2.1 = some v → v ≤ w) :
+    row.map (fun p => (p.1.follow ap p.2.1 w).land ap p.2.2) = row.map (fun p => p.1.chunks ap w) :=
+  List.map_congr_left fun p hp => follow_same ap p.1 p.2.1 w p.2.2 (h p hp).1 (h p hp).2
+
+/-- A held field's landing from the follow is its landing from the chunks. -/
+theorem follow_land (ap : S → Rec O → S) (f : Field S O) (g : Log S O) (held : Option Nat)
+    (w : Nat) (s : S) (gone : List (Nat × Nat)) (h : g.At ap held s)
+    (hw : ∀ v, held = some v → v ≤ w) :
+    f.step ap (.land ((g.follow ap held w).land ap s) gone) =
+      f.step ap (.land (g.chunks ap w) gone) := by
+  rw [follow_same ap g held w s h hw]
 
 end Embedded.Held
