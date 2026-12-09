@@ -112,15 +112,51 @@ struct Staged {
     data_only: bool,
 }
 
-/// A row the run touched. A row it deleted holds no write; one it inserted is `fresh`.
+/// A row the run touched; one it inserted is `fresh`.
 #[derive(Clone)]
 struct Touched {
     table: String,
     id: String,
     root: bool,
     fresh: bool,
-    deleted: bool,
-    write: Option<Staged>,
+    change: Change,
+}
+
+/// docs/spec/mutations/admission.yaml
+#[derive(Clone)]
+enum Change {
+    Written(Staged),
+    Deleted,
+}
+
+impl Touched {
+    const fn write(&self) -> Option<&Staged> {
+        match &self.change {
+            Change::Written(write) => Some(write),
+            Change::Deleted => None,
+        }
+    }
+}
+
+/// The row a staged write names, as its batch reads it.
+#[derive(Clone, Copy)]
+struct Spot<'r> {
+    table: &'r str,
+    id: &'r str,
+    root: bool,
+    fresh: bool,
+}
+
+/// docs/spec/storage/durability.md, Savepoint
+#[derive(Default)]
+struct Journal {
+    undo: Vec<Undo>,
+    /// Where in `undo` each row's latest entry sits, by its place in `rows`. A row whose entry
+    /// stands at or past `fence` needs no second one: a rewind to any open mark pops back to the
+    /// first, which holds the row as that mark found it.
+    saved: FxHashMap<usize, u32>,
+    /// The `undo` length when the latest mark was taken, never below the innermost open mark.
+    fence: u32,
 }
 
 /// The row one write names, and what bounds it.
@@ -211,7 +247,7 @@ impl Ordered {
         if let Some(key) = self.keys.remove(&index) {
             self.rows.remove(&key);
         }
-        let Some(write) = &row.write else {
+        let Change::Written(write) = &row.change else {
             return Ok(());
         };
         let key: Vec<Vec<u8>> = self
@@ -228,9 +264,9 @@ impl Ordered {
 /// What a staged row adds to its table's count: one for an inserted row that stands, minus one for
 /// a stored row deleted.
 fn contribution(row: &Touched) -> i64 {
-    match (row.fresh, row.deleted) {
-        (true, false) => 1,
-        (false, true) => -1,
+    match (row.fresh, &row.change) {
+        (true, Change::Written(_)) => 1,
+        (false, Change::Deleted) => -1,
         _ => 0,
     }
 }
@@ -271,13 +307,7 @@ pub(crate) struct Run {
     mapped: FxHashSet<String>,
     /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
-    undo: Option<Vec<Undo>>,
-    /// Where in `undo` each row's latest entry sits, by its place in `rows`. A row whose entry
-    /// stands at or past `fence` needs no second one: a rewind to any open mark pops back to the
-    /// first, which holds the row as that mark found it.
-    saved: FxHashMap<usize, u32>,
-    /// The `undo` length when the latest mark was taken, never below the innermost open mark.
-    fence: u32,
+    journal: Option<Journal>,
     orders: Vec<Ordered>,
     /// Per table, the rows the run inserted and has not deleted, less the stored rows it deleted.
     delta: FxHashMap<String, i64>,
@@ -407,9 +437,7 @@ impl Run {
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
             hosted: FxHashMap::default(),
-            undo: None,
-            saved: FxHashMap::default(),
-            fence: 0,
+            journal: None,
             orders: Vec::new(),
             delta: FxHashMap::default(),
         }
@@ -445,7 +473,7 @@ impl Run {
     /// deleted.
     pub(super) fn staged(&self, index: usize) -> Option<(&str, f64, &Object)> {
         let row = self.rows.get(index)?;
-        let write = row.write.as_ref()?;
+        let write = row.write()?;
         Some((&row.id, write.creation_time, &write.data))
     }
 
@@ -553,30 +581,34 @@ impl Run {
     fn spent(&mut self) {
         self.at = FxHashMap::default();
         self.mapped = FxHashSet::default();
-        self.saved = FxHashMap::default();
-        self.undo = None;
+        self.journal = None;
         self.orders = Vec::new();
     }
 
-    /// The row `table` and `id` name, made when the run first touches it.
-    fn touch(&mut self, table: &str, id: &str, root: bool) -> usize {
+    /// The row `table` and `id` name, made when the run first touches it, now standing as
+    /// `change`.
+    fn touch(&mut self, table: &str, id: &str, root: bool, change: Change) -> usize {
         let key = key(table, id);
         if let Some(&index) = self.at.get(&key) {
-            if let Some(undo) = &mut self.undo {
-                let saved = self.saved.get(&index).is_some_and(|&at| {
-                    at >= self.fence
+            if let Some(journal) = &mut self.journal {
+                let saved = journal.saved.get(&index).is_some_and(|&at| {
+                    at >= journal.fence
                         && matches!(
-                            undo.get(at as usize),
+                            journal.undo.get(at as usize),
                             Some(Undo::Row(held, ..) | Undo::Added(held)) if *held == index
                         )
                 });
                 if !saved {
                     let mask = self.masks.get(index).cloned().unwrap_or(Set::Untracked);
-                    self.saved
-                        .insert(index, u32::try_from(undo.len()).unwrap_or(u32::MAX));
-                    undo.push(Undo::Row(index, self.rows[index].clone(), mask));
+                    journal
+                        .saved
+                        .insert(index, u32::try_from(journal.undo.len()).unwrap_or(u32::MAX));
+                    journal
+                        .undo
+                        .push(Undo::Row(index, self.rows[index].clone(), mask));
                 }
             }
+            self.rows[index].change = change;
             return index;
         }
         self.at.insert(key, self.rows.len());
@@ -585,14 +617,14 @@ impl Run {
             id: id.to_owned(),
             root,
             fresh: false,
-            deleted: false,
-            write: None,
+            change,
         });
         let index = self.rows.len() - 1;
-        if let Some(undo) = &mut self.undo {
-            self.saved
-                .insert(index, u32::try_from(undo.len()).unwrap_or(u32::MAX));
-            undo.push(Undo::Added(index));
+        if let Some(journal) = &mut self.journal {
+            journal
+                .saved
+                .insert(index, u32::try_from(journal.undo.len()).unwrap_or(u32::MAX));
+            journal.undo.push(Undo::Added(index));
         }
         index
     }
@@ -601,8 +633,8 @@ impl Run {
         let key = key(&mapping.table, &mapping.local_id);
         let added = self.mapped.insert(key.clone());
         self.mappings.push(mapping);
-        if let Some(undo) = &mut self.undo {
-            undo.push(Undo::Mapped {
+        if let Some(journal) = &mut self.journal {
+            journal.undo.push(Undo::Mapped {
                 key: added.then_some(key),
             });
         }
@@ -618,35 +650,38 @@ impl Run {
     }
 
     fn mark(&mut self) -> u32 {
-        let undo = self.undo.get_or_insert_with(Vec::new);
-        self.fence = u32::try_from(undo.len()).unwrap_or(u32::MAX);
-        self.fence
+        let journal = self.journal.get_or_insert_with(Journal::default);
+        journal.fence = u32::try_from(journal.undo.len()).unwrap_or(u32::MAX);
+        journal.fence
     }
 
     /// Drops the undo log back to `mark`, which no enclosing call can roll back to any longer.
     fn release(&mut self, mark: u32) {
-        let Some(undo) = &mut self.undo else {
+        let Some(journal) = &mut self.journal else {
             return;
         };
-        undo.truncate(usize::try_from(mark).unwrap_or(usize::MAX));
-        self.fence = self
+        journal
+            .undo
+            .truncate(usize::try_from(mark).unwrap_or(usize::MAX));
+        journal.fence = journal
             .fence
-            .min(u32::try_from(undo.len()).unwrap_or(u32::MAX));
-        if undo.is_empty() {
-            self.undo = None;
-            self.saved.clear();
+            .min(u32::try_from(journal.undo.len()).unwrap_or(u32::MAX));
+        if journal.undo.is_empty() {
+            self.journal = None;
         }
     }
 
     fn rewind(&mut self, mark: u32) {
-        let Some(undo) = &mut self.undo else {
+        let Some(journal) = &mut self.journal else {
             return;
         };
         let mark = usize::try_from(mark).unwrap_or(usize::MAX);
         self.orders.clear();
-        self.fence = self.fence.min(u32::try_from(mark).unwrap_or(u32::MAX));
-        while undo.len() > mark {
-            let Some(step) = undo.pop() else { break };
+        journal.fence = journal.fence.min(u32::try_from(mark).unwrap_or(u32::MAX));
+        while journal.undo.len() > mark {
+            let Some(step) = journal.undo.pop() else {
+                break;
+            };
             match step {
                 Undo::Row(index, row, set) => {
                     let current = contribution(&self.rows[index]);
@@ -826,13 +861,13 @@ impl Txn<'_> {
                 if !touched.fresh {
                     overlay.shadowed.push(touched.id.clone());
                 }
-                match (&touched.write, touched.deleted) {
-                    (Some(write), false) => overlay.rows.push(crate::types::OverlayRow {
+                match &touched.change {
+                    Change::Written(write) => overlay.rows.push(crate::types::OverlayRow {
                         id: touched.id.clone(),
                         creation_time: write.creation_time,
                         fields: write.data.clone(),
                     }),
-                    _ => overlay.deleted.push(touched.id.clone()),
+                    Change::Deleted => overlay.deleted.push(touched.id.clone()),
                 }
             }
             Ok(overlay)
@@ -895,10 +930,7 @@ impl Txn<'_> {
         let hosted = self.run_hosted(run, &runtime.def)?;
         let data = &runtime.layout.data;
         let (row, size) = if let Some(touched) = run.touched(table, id) {
-            if touched.deleted {
-                return Ok(None);
-            }
-            let Some(write) = &touched.write else {
+            let Change::Written(write) = &touched.change else {
                 return Ok(None);
             };
             Data::object_in(
@@ -929,10 +961,9 @@ impl Txn<'_> {
         id: &str,
     ) -> Result<Option<(Cow<'r, Object>, f64)>, StorageError> {
         if let Some(touched) = run.touched(&runtime.def.name, id) {
-            return Ok(match (&touched.write, touched.deleted) {
-                (Some(write), false) => Some((Cow::Borrowed(&write.data), write.creation_time)),
-                _ => None,
-            });
+            return Ok(touched
+                .write()
+                .map(|write| (Cow::Borrowed(&write.data), write.creation_time)));
         }
         let Some(doc) = self.documents(runtime, |documents| documents.read(id))? else {
             return Ok(None);
@@ -1007,21 +1038,24 @@ impl Txn<'_> {
                 presence: false,
             });
         }
-        let index = run.touch(target.table, target.id, target.root);
-        let before = contribution(&run.rows[index]);
-        let row = &mut run.rows[index];
-        row.fresh = true;
-        row.deleted = false;
+        let before = run
+            .touched(target.table, target.id)
+            .map_or_default(contribution);
+        let index = run.touch(
+            target.table,
+            target.id,
+            target.root,
+            Change::Written(Staged {
+                data: fields,
+                written,
+                cleared: Vec::new(),
+                creation_time,
+                merge_only: false,
+                data_only: false,
+            }),
+        );
+        run.rows[index].fresh = true;
         run.masked(index, Set::Whole(Vec::new()));
-        let row = &mut run.rows[index];
-        row.write = Some(Staged {
-            data: fields,
-            written,
-            cleared: Vec::new(),
-            creation_time,
-            merge_only: false,
-            data_only: false,
-        });
         shift(&mut run.delta, target.table, before, 1);
         if !run.device {
             let time = crate::clock::millis(creation_time);
@@ -1066,7 +1100,7 @@ impl Txn<'_> {
         let merge_only = !written.is_empty() && written.len() == keys.len();
         let touched = run.touched(table, id);
         let fresh = touched.is_some_and(|row| row.fresh);
-        let previous = touched.and_then(|row| row.write.as_ref());
+        let previous = touched.and_then(Touched::write);
         let mask = match (&run.push, run.mask(table, id)) {
             (None, _) => Set::Untracked,
             (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
@@ -1135,19 +1169,21 @@ impl Txn<'_> {
             Some(before) => before.kept(def, &merged),
             None => false,
         };
-        let index = run.touch(table, id, target.root);
+        let index = run.touch(
+            table,
+            id,
+            target.root,
+            Change::Written(Staged {
+                data: merged,
+                written: carried,
+                cleared,
+                creation_time,
+                merge_only,
+                data_only,
+            }),
+        );
         run.masked(index, mask);
         run.based(index, bases);
-        let row = &mut run.rows[index];
-        row.deleted = false;
-        row.write = Some(Staged {
-            data: merged,
-            written: carried,
-            cleared,
-            creation_time,
-            merge_only,
-            data_only,
-        });
         Ok(answer)
     }
 
@@ -1219,19 +1255,21 @@ impl Txn<'_> {
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
         }
-        let index = run.touch(table, id, target.root);
+        let index = run.touch(
+            table,
+            id,
+            target.root,
+            Change::Written(Staged {
+                data: replaced,
+                written,
+                cleared,
+                creation_time,
+                merge_only: false,
+                data_only: false,
+            }),
+        );
         run.masked(index, set);
         run.based(index, bases);
-        let row = &mut run.rows[index];
-        row.deleted = false;
-        row.write = Some(Staged {
-            data: replaced,
-            written,
-            cleared,
-            creation_time,
-            merge_only: false,
-            data_only: false,
-        });
         Ok(answer)
     }
 
@@ -1256,12 +1294,9 @@ impl Txn<'_> {
         } else {
             self.id_read(table, id)?
         };
-        let index = run.touch(table, id, target.root);
-        let before = contribution(&run.rows[index]);
-        let row = &mut run.rows[index];
-        row.write = None;
-        row.deleted = true;
-        let after = contribution(row);
+        let before = run.touched(table, id).map_or_default(contribution);
+        let index = run.touch(table, id, target.root, Change::Deleted);
+        let after = contribution(&run.rows[index]);
         shift(&mut run.delta, table, before, after);
         if !run.device {
             let (convex_id, created_time) = match held {
@@ -1464,7 +1499,7 @@ impl Txn<'_> {
         let mut deleted = Vec::new();
         let masks = std::mem::take(&mut run.masks);
         let mut bases = std::mem::take(&mut run.bases);
-        for (index, mut row) in std::mem::take(&mut run.rows).into_iter().enumerate() {
+        for (index, row) in std::mem::take(&mut run.rows).into_iter().enumerate() {
             let runtime = self.store().runtime(&row.table)?;
             if row.fresh && !run.device {
                 built.batch.fresh_ids.push(RowKey {
@@ -1478,42 +1513,49 @@ impl Txn<'_> {
                     });
                 }
             }
-            if row.deleted {
-                built.batch.deletes.push(DeleteIn {
-                    table: row.table.clone(),
-                    id: row.id.clone(),
-                });
-                if changes {
-                    built.changed.push(RunChange {
-                        op: RowChangeOp::Delete,
+            let write = match row.change {
+                Change::Written(write) => write,
+                Change::Deleted => {
+                    built.batch.deletes.push(DeleteIn {
                         table: row.table.clone(),
                         id: row.id.clone(),
-                        row: None,
-                        fields: None,
                     });
+                    if changes {
+                        built.changed.push(RunChange {
+                            op: RowChangeOp::Delete,
+                            table: row.table.clone(),
+                            id: row.id.clone(),
+                            row: None,
+                            fields: None,
+                        });
+                    }
+                    if row.root && pushed {
+                        deleted.push(crate::push::Image::Deleted {
+                            table: row.table,
+                            row_id: row.id,
+                        });
+                    }
+                    continue;
                 }
-                if row.root && pushed {
-                    deleted.push(crate::push::Image::Deleted {
-                        table: row.table,
-                        row_id: row.id,
-                    });
-                }
-                continue;
+            };
+            let spot = Spot {
+                table: &row.table,
+                id: &row.id,
+                root: row.root,
+                fresh: row.fresh,
+            };
+            if changes {
+                edited.entry(key(&row.table, &row.id)).or_default().extend(
+                    write
+                        .written
+                        .iter()
+                        .chain(&write.cleared)
+                        .map(std::string::ToString::to_string),
+                );
             }
-            if let Some(write) = row.write.take() {
-                if changes {
-                    edited.entry(key(&row.table, &row.id)).or_default().extend(
-                        write
-                            .written
-                            .iter()
-                            .chain(&write.cleared)
-                            .map(std::string::ToString::to_string),
-                    );
-                }
-                let edited = changes.then_some(&mut edited);
-                let set = (masks.get(index), bases.get_mut(index).map(std::mem::take));
-                self.run_staged(&row, (write, set), &runtime, pushed, edited, &mut built)?;
-            }
+            let edited = changes.then_some(&mut edited);
+            let set = (masks.get(index), bases.get_mut(index).map(std::mem::take));
+            self.run_staged(spot, (write, set), &runtime, pushed, edited, &mut built)?;
         }
         if let Some(framed) = &mut built.framed {
             framed.frame.images.extend(deleted.iter().cloned());
@@ -1531,7 +1573,7 @@ impl Txn<'_> {
     #[inline(never)]
     fn run_staged(
         &self,
-        row: &Touched,
+        row: Spot<'_>,
         (write, (mask, bases)): (Staged, (Option<&Set>, Option<Object>)),
         runtime: &TableRuntime,
         pushed: bool,
@@ -1547,15 +1589,15 @@ impl Txn<'_> {
             built.images_pending |= row.root;
         }
         let at = || RowKey {
-            table: row.table.clone(),
-            document_id: row.id.clone(),
+            table: row.table.to_owned(),
+            document_id: row.id.to_owned(),
         };
         if write.data_only {
             built.batch.data_only_ids.push(at());
         }
         built.batch.doc_writes.push(DocWrite {
-            table: row.table.clone(),
-            id: row.id.clone(),
+            table: row.table.to_owned(),
+            id: row.id.to_owned(),
             data: Cow::Owned(encode_without(&write.data, &[])),
             creation_time: write.creation_time,
             insert: row.fresh,
@@ -1570,8 +1612,8 @@ impl Txn<'_> {
                 mask.and_then(|mask| mask.image(&write.data, &runtime.merged))
         {
             let image = |value| crate::push::Image::Value {
-                table: row.table.clone(),
-                row_id: row.id.clone(),
+                table: row.table.to_owned(),
+                row_id: row.id.to_owned(),
                 value: Value::Object(value),
                 collaborative: Vec::new(),
                 creation_time: write.creation_time,
@@ -1586,8 +1628,8 @@ impl Txn<'_> {
                 }
                 if row.fresh {
                     frame.inserts.push(crate::push::Insert {
-                        table: row.table.clone(),
-                        local_id: row.id.clone(),
+                        table: row.table.to_owned(),
+                        local_id: row.id.to_owned(),
                     });
                 }
                 before.push((!row.fresh).then(|| bases.unwrap_or_default()));
@@ -1614,21 +1656,21 @@ impl Txn<'_> {
             } else {
                 std::mem::take(&mut plain)
             };
-            after.insert("_id", Value::String(row.id.clone()));
+            after.insert("_id", Value::String(row.id.to_owned()));
             after.insert("_creationTime", Value::Float64(creation_time));
             built.changed.push(RunChange {
                 op: RowChangeOp::Write,
-                table: row.table.clone(),
-                id: row.id.clone(),
+                table: row.table.to_owned(),
+                id: row.id.to_owned(),
                 row: Some(Value::Object(after)),
                 fields: merge_only
-                    .then(|| edited.remove(&key(&row.table, &row.id)).unwrap_or_default()),
+                    .then(|| edited.remove(&key(row.table, row.id)).unwrap_or_default()),
             });
         }
         if imaged {
             built.images.push(crate::push::Image::Value {
-                table: row.table.clone(),
-                row_id: row.id.clone(),
+                table: row.table.to_owned(),
+                row_id: row.id.to_owned(),
                 value: Value::Object(plain),
                 collaborative: Vec::new(),
                 creation_time,
@@ -1641,7 +1683,7 @@ impl Txn<'_> {
     /// patches wrote or cleared, and each an inserted row carries.
     fn run_fields(
         &self,
-        row: &Touched,
+        row: Spot<'_>,
         write: &Staged,
         runtime: &TableRuntime,
         built: &mut Built,
@@ -1658,8 +1700,8 @@ impl Txn<'_> {
             let value = write.data.get(name).cloned().unwrap_or(Value::Null);
             built.batch.field_writes.push(FieldWrite {
                 row: RowKey {
-                    table: row.table.clone(),
-                    document_id: row.id.clone(),
+                    table: row.table.to_owned(),
+                    document_id: row.id.to_owned(),
                 },
                 field: field.field.clone(),
                 value: self.lineage(runtime, name, value)?,

@@ -17,9 +17,6 @@ pub(crate) struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: Source<'a>,
     pub(super) identity_key: &'a Guarded<std::sync::Arc<str>>,
-    /// The operation lock, which a snapshot read does not take.
-    _guard: Option<MutexGuard<'a, super::core::Found>>,
-    pub(super) depth: Cell<u32>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: RefCell<Vec<String>>,
 }
@@ -28,7 +25,23 @@ pub(crate) struct Txn<'a> {
 /// lock, or one pinned engine version, which a read answers from whatever store job runs.
 pub(crate) struct Source<'a> {
     driver: &'a Driver,
-    snapshot: Option<RefCell<(lsm::Transaction, Option<u64>)>>,
+    mode: Mode<'a>,
+}
+
+/// docs/spec/storage/durability.md, Savepoint
+enum Mode<'a> {
+    Locked {
+        _guard: MutexGuard<'a, super::core::Found>,
+        scope: Cell<Scope>,
+    },
+    Pinned(&'a RefCell<(lsm::Transaction, Option<u64>)>),
+}
+
+/// docs/spec/storage/durability.md, Savepoint
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Outside,
+    Within,
 }
 
 impl Source<'_> {
@@ -38,12 +51,12 @@ impl Source<'_> {
         &self,
         work: &mut dyn FnMut(&mut Keys<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        match &self.snapshot {
-            Some(snapshot) => {
+        match &self.mode {
+            Mode::Pinned(snapshot) => {
                 let (snapshot, stamp) = &mut *snapshot.borrow_mut();
                 self.driver.snapshot_keys((snapshot, *stamp), work)
             }
-            None => self.driver.keys(work),
+            Mode::Locked { .. } => self.driver.keys(work),
         }
     }
 }
@@ -61,9 +74,18 @@ impl<'a> Txn<'a> {
         self.store
     }
 
-    /// Whether it reads a pinned version, holding no lock and writing nothing.
-    pub(super) const fn pinned(&self) -> bool {
-        self.driver.snapshot.is_some()
+    /// docs/spec/storage/durability.md, Savepoint
+    pub(super) fn scope(&self) -> Option<Scope> {
+        match &self.driver.mode {
+            Mode::Locked { scope, .. } => Some(scope.get()),
+            Mode::Pinned(_) => None,
+        }
+    }
+
+    pub(super) fn enter(&self, entered: Scope) {
+        if let Mode::Locked { scope, .. } = &self.driver.mode {
+            scope.set(entered);
+        }
     }
 
     pub(super) fn unname(&self, id: &str) {
@@ -93,7 +115,7 @@ impl<'a> Txn<'a> {
     }
 
     fn unit_begin(&self) -> Result<Unit, StorageError> {
-        if self.depth.get() == 0 || self.pinned() {
+        if self.scope() != Some(Scope::Within) {
             return Err(outside());
         }
         Ok((
@@ -141,11 +163,12 @@ impl EmbeddedStore {
             store: self,
             driver: Source {
                 driver: &self.driver,
-                snapshot: None,
+                mode: Mode::Locked {
+                    _guard: self.operation_lock.lock(),
+                    scope: Cell::new(Scope::Outside),
+                },
             },
             identity_key: &self.identity_key,
-            _guard: Some(self.operation_lock.lock()),
-            depth: Cell::new(0),
             unnamed: RefCell::new(Vec::new()),
         }
     }
@@ -161,16 +184,14 @@ impl EmbeddedStore {
         &self,
         read: impl FnOnce(&Txn<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        let snapshot = self.driver.pinned()?;
+        let snapshot = RefCell::new(self.driver.pinned()?);
         read(&Txn {
             store: self,
             driver: Source {
                 driver: &self.driver,
-                snapshot: Some(RefCell::new(snapshot)),
+                mode: Mode::Pinned(&snapshot),
             },
             identity_key: &self.identity_key,
-            _guard: None,
-            depth: Cell::new(0),
             unnamed: RefCell::new(Vec::new()),
         })
     }

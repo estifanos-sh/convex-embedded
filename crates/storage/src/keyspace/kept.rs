@@ -74,8 +74,8 @@ struct Slot {
     /// Whether the transaction in flight staged `next`.
     staged: bool,
     next: Value,
-    /// The savepoint whose undo entries hold its value before it, 0 for none.
-    undone: u64,
+    /// The savepoint whose undo entries hold its value before it.
+    undone: Option<u64>,
 }
 
 /// What a savepoint's rollback restores of one slot.
@@ -84,7 +84,7 @@ struct Undo {
     slot: usize,
     staged: bool,
     next: Option<Vec<u8>>,
-    undone: u64,
+    undone: Option<u64>,
 }
 
 /// The keys read through [`Keys::kept`], each a slot.
@@ -155,7 +155,7 @@ impl Kept {
             return;
         };
         if let Some(&(id, _)) = self.marks.last()
-            && slot.undone != id
+            && slot.undone != Some(id)
         {
             self.undo.push(Undo {
                 slot: at,
@@ -163,7 +163,7 @@ impl Kept {
                 next: slot.staged.then(|| slot.next.get()).flatten(),
                 undone: slot.undone,
             });
-            slot.undone = id;
+            slot.undone = Some(id);
         }
         if !slot.staged {
             slot.staged = true;
@@ -223,7 +223,7 @@ impl Kept {
             {
                 std::mem::swap(&mut slot.committed, &mut slot.next);
                 slot.known = true;
-                slot.undone = 0;
+                slot.undone = None;
             }
         }
         self.end();
@@ -249,14 +249,14 @@ impl Kept {
     /// most one undo entry for each open savepoint.
     pub(crate) fn release(&mut self, mark: &Mark) {
         self.close(mark);
-        let outer = self.marks.last().map_or_default(|(id, _)| *id);
+        let outer = self.marks.last().map(|(id, _)| *id);
         let from = mark.undo.min(self.undo.len());
         let mut kept = from;
         for at in from..self.undo.len() {
             let Some(undo) = self.undo.get(at) else {
                 break;
             };
-            let (slot, recorded) = (undo.slot, outer != 0 && undo.undone != outer);
+            let (slot, recorded) = (undo.slot, outer.is_some() && undo.undone != outer);
             if let Some(slot) = self.slots.get_mut(slot) {
                 slot.undone = outer;
             }
@@ -289,7 +289,7 @@ impl Kept {
         for at in self.touched.drain(..) {
             if let Some(slot) = self.slots.get_mut(at) {
                 slot.staged = false;
-                slot.undone = 0;
+                slot.undone = None;
             }
         }
         self.end();

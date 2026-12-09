@@ -725,7 +725,7 @@ impl Txn<'_> {
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        if self.depth.get() > 0 || self.pinned() {
+        if self.scope() != Some(super::txn::Scope::Outside) {
             return write();
         }
         self.transact(write, |_| true)
@@ -737,7 +737,7 @@ impl Txn<'_> {
         &self,
         write: impl FnOnce() -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        if self.depth.get() > 0 || self.pinned() {
+        if self.scope() != Some(super::txn::Scope::Outside) {
             return Err(nested());
         }
         self.transact(write, |_| true)
@@ -749,9 +749,9 @@ impl Txn<'_> {
         lands: fn(&T) -> bool,
     ) -> Result<T, StorageError> {
         self.transaction_begin()?;
-        self.depth.set(1);
+        self.enter(super::txn::Scope::Within);
         let written = write();
-        self.depth.set(0);
+        self.enter(super::txn::Scope::Outside);
         let failed = match written {
             Ok(value) if lands(&value) => match self.transaction_commit() {
                 Ok(()) => {
