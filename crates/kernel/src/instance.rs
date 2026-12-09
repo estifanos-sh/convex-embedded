@@ -6,7 +6,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::operations;
-use super::{ClientState, Core, IDLE, Phase, Step, dispatch, failed, indeterminate, stage};
+use super::{ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, stage};
 
 impl Core {
     /// The store closes: a setup not yet answered is refused as the store's other calls are,
@@ -36,9 +36,9 @@ impl Core {
         if ended {
             if self.store.corrupt() {
                 self.outbox.lose(&failed(&indeterminate().into()));
-                self.empty();
+                self.end_instance(true);
             } else {
-                self.end_instance();
+                self.end_instance(false);
             }
         }
         ended
@@ -47,9 +47,8 @@ impl Core {
     /// The store instance ended under the core, by a failed durable sync or a panic in a store job:
     /// it stops as a close does, every call taken from now on refused `EMBEDDED_STORE_ENDED`, and
     /// once it has stopped the core reopens the same path (docs/spec/storage/end.md, Reopen).
-    pub(super) fn end_instance(&mut self) {
-        self.reopening = true;
-        self.phase = Phase::Halted;
+    pub(super) fn end_instance(&mut self, emptied: bool) {
+        self.phase = Phase::Halted(Stop::Reopen { emptied });
         self.end_firsts();
         self.hosted.stir();
         self.close_client();
@@ -81,13 +80,8 @@ impl Core {
             return Ok(());
         }
         self.stored(&mut |store| store.outbox().keep())?;
-        self.empty();
+        self.end_instance(true);
         Ok(())
-    }
-
-    pub(super) fn empty(&mut self) {
-        self.emptying = true;
-        self.end_instance();
     }
 
     /// Takes the calls not yet run out of the ending instance, for the reopened one to run.
@@ -131,9 +125,7 @@ impl Core {
     /// still holds is numbered again, a mutation the ended driver left goes again under its request
     /// id, and the reconnect clock does not start afresh. A reopen that fails leaves the store
     /// ended.
-    pub(super) fn reopen(&mut self, now: Time) {
-        self.reopening = false;
-        let emptied = self.emptying;
+    pub(super) fn reopen(&mut self, now: Time, emptied: bool) {
         let entropy = self.entropy.read();
         let opened = Self::opened(
             &self.opened.path,
@@ -142,12 +134,11 @@ impl Core {
             entropy,
             self.opened.key,
             now,
-            self.emptying,
+            emptied,
         );
         let mut fresh = match opened {
             Ok(fresh) => fresh,
             Err(error) => {
-                self.emptying = false;
                 self.setup_close();
                 #[cfg(unix)]
                 self.pack_close();

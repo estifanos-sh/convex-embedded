@@ -252,8 +252,6 @@ pub struct Core {
     acks: acks::Acks,
     /// The effects the host performs for an action, by the id its answer names.
     awaiting: BTreeMap<u32, (u64, u64)>,
-    /// The scheduled job the core runs, and its kind.
-    running_job: Option<(String, storage::ScheduledFunctionKind)>,
     next_wait: u32,
     /// The last of the core's own watches that answer a query call.
     next_first: u32,
@@ -272,20 +270,12 @@ pub struct Core {
     opened: Opened,
     /// What the host asked that a reopened instance is asked again.
     journal: Journal,
-    /// The store instance ended under the core, which closes it and reopens the same path.
-    reopening: bool,
-    /// The reopen empties the path first, leaving its outbox: the deployment's state was reset
-    /// under the store (docs/spec/sync/reset.md, Epoch).
-    emptying: bool,
     /// The application's calls such a reopen carries to the reopened instance, in order: those not
     /// yet run when the instance began to end, and those made since.
     carried: Vec<CoreInput<'static>>,
     /// The replicated mutations the deployment answers that such a reopen carries unsent, oldest
     /// first: they keep their place among the device's pushes rather than run again.
     deferred: Vec<(u32, binding::CallRequest)>,
-    /// The host asked the store to close: what it refuses from then on is `EMBEDDED_CLOSED`, where
-    /// a store that ended under it refuses `EMBEDDED_STORE_ENDED`.
-    closed: bool,
     /// The watches taken while the pack an install names is placed or set up, routed once it is
     /// installed: only its functions tell the deployment's queries from the device's.
     unrouted: Vec<CoreInput<'static>>,
@@ -342,9 +332,32 @@ enum Stored {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Open,
-    Halted,
-    Fenced,
-    Closed,
+    Halted(Stop),
+    Fenced(Stop),
+    Closed(Stop),
+}
+
+/// docs/spec/storage/end.md, Reopen
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Close { ended: bool },
+    Reopen { emptied: bool },
+}
+
+impl Stop {
+    const fn closed(self) -> Self {
+        match self {
+            Self::Close { ended } => Self::Close { ended },
+            Self::Reopen { .. } => Self::Close { ended: true },
+        }
+    }
+
+    const fn ended(self) -> bool {
+        match self {
+            Self::Close { ended } => ended,
+            Self::Reopen { .. } => true,
+        }
+    }
 }
 
 #[expect(
@@ -468,7 +481,6 @@ impl Core {
             #[cfg(unix)]
             served: None,
             awaiting: BTreeMap::new(),
-            running_job: None,
             next_wait: 0,
             next_first: 0,
             store,
@@ -500,11 +512,8 @@ impl Core {
                 key,
             },
             journal: Journal::default(),
-            reopening: false,
-            emptying: false,
             carried: Vec::new(),
             deferred: Vec::new(),
-            closed: false,
             unrouted: Vec::new(),
             peers: Peers::default(),
             reports: report::Reports::default(),
@@ -530,11 +539,29 @@ impl Core {
     #[optimize(size)]
     #[inline(never)]
     pub(crate) const fn refused(&self) -> StorageError {
-        if self.closed {
-            StorageError::Closed
-        } else {
-            StorageError::Ended
+        match self.phase {
+            Phase::Halted(Stop::Close { .. })
+            | Phase::Fenced(Stop::Close { .. })
+            | Phase::Closed(Stop::Close { .. }) => StorageError::Closed,
+            Phase::Open
+            | Phase::Halted(Stop::Reopen { .. })
+            | Phase::Fenced(Stop::Reopen { .. })
+            | Phase::Closed(Stop::Reopen { .. }) => StorageError::Ended,
         }
+    }
+
+    pub(crate) const fn ending(&self) -> bool {
+        match self.phase {
+            Phase::Halted(stop) | Phase::Fenced(stop) => stop.ended(),
+            Phase::Open | Phase::Closed(_) => false,
+        }
+    }
+
+    pub(crate) const fn reopening(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Halted(Stop::Reopen { .. }) | Phase::Fenced(Stop::Reopen { .. })
+        )
     }
 }
 

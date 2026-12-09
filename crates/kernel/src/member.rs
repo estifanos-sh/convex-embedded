@@ -8,7 +8,7 @@ use value::Time;
 
 #[cfg(unix)]
 use super::served;
-use super::{Core, Phase, Stored, done, failed, provider_of, scope, signed, stage};
+use super::{Core, Phase, Stop, Stored, done, failed, provider_of, scope, signed, stage};
 
 impl Core {
     /// A client of the store arrived: the core numbers its provider, which its calls and watches
@@ -49,7 +49,7 @@ impl Core {
                 reset,
                 carried,
             } => {
-                if self.phase == Phase::Closed {
+                if matches!(self.phase, Phase::Closed(_)) {
                     self.outbox
                         .settle(call, failed(&Failure::from(self.refused())));
                     return;
@@ -238,12 +238,12 @@ impl Core {
             CoreInput::Flush { call }
             | CoreInput::Reset { call }
             | CoreInput::Fence { call, .. }
-                if self.phase == Phase::Closed =>
+                if matches!(self.phase, Phase::Closed(_)) =>
             {
                 self.outbox
                     .settle(call, failed(&Failure::from(self.refused())));
             }
-            CoreInput::Close { call } if self.phase == Phase::Closed => {
+            CoreInput::Close { call } if matches!(self.phase, Phase::Closed(_)) => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
                 self.outbox.settle(call, done(answer));
             }
@@ -327,12 +327,17 @@ impl Core {
         #[cfg(unix)]
         self.pack_close();
         self.setup_close();
-        self.closed = true;
+        let open = self.phase == Phase::Open;
+        self.phase = match self.phase {
+            Phase::Open => Phase::Halted(Stop::Close { ended: false }),
+            Phase::Halted(stop) => Phase::Halted(stop.closed()),
+            Phase::Fenced(stop) => Phase::Fenced(stop.closed()),
+            Phase::Closed(stop) => Phase::Closed(stop),
+        };
         self.asked.closes.push(call);
         self.receipts(&mut |store| store.mutation().receipt().flush());
         self.hosted.stir();
-        if self.phase == Phase::Open {
-            self.phase = Phase::Halted;
+        if open {
             self.end_firsts();
             self.close_client();
         }

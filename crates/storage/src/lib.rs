@@ -36,7 +36,8 @@ pub use contract::{
 };
 #[cfg(feature = "counters")]
 pub use driver::{
-    Committed, Cuts, Filled, Misheld, Synced, committed, cuts, fenced, filled, misheld, withdrawn,
+    Committed, Cuts, Filled, Misheld, Synced, Unclosed, committed, cuts, fenced, filled, misheld,
+    unclosed, withdrawn,
 };
 pub use error::{StorageError, panic_message};
 pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};

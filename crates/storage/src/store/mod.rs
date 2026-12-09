@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, LazyLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -157,7 +157,6 @@ pub struct EmbeddedStore {
     gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
-    closed: AtomicBool,
     /// How many reads met a field a held page disclosed that the device has not reached yet.
     loads: AtomicU64,
     /// How many reads met a field the device does not hold, whether or not a held page disclosed

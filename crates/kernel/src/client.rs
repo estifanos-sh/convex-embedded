@@ -50,8 +50,6 @@ pub(crate) struct Client {
     /// The path of each watch's query the session holds, by the watch, and the provider whose
     /// client prints the lines of its answers.
     queries: BTreeMap<u32, (String, Option<u32>)>,
-    /// The store's close stops the driver: an action its socket takes is indeterminate.
-    closing: bool,
     report: Report,
 }
 
@@ -123,9 +121,18 @@ impl Read {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Live,
-    Halted,
-    Ended,
-    Stopped,
+    Halted { closed: bool },
+    Ended { closed: bool },
+    Stopped { closed: bool },
+}
+
+impl State {
+    const fn closed(self) -> bool {
+        match self {
+            Self::Live => false,
+            Self::Halted { closed } | Self::Ended { closed } | Self::Stopped { closed } => closed,
+        }
+    }
 }
 
 impl Client {
@@ -168,7 +175,6 @@ impl Client {
             actions: BTreeMap::new(),
             mutations: BTreeMap::new(),
             queries: BTreeMap::new(),
-            closing: false,
             report: Report::default(),
         })
     }
@@ -265,7 +271,7 @@ impl Client {
     }
 
     pub(crate) fn ended(&self) -> bool {
-        matches!(self.state, State::Ended | State::Stopped)
+        matches!(self.state, State::Ended { .. } | State::Stopped { .. })
     }
 
     /// Whether the driver runs and no stop was asked of it.
@@ -317,7 +323,9 @@ impl Client {
 
     pub(crate) fn stop(&mut self, call: u64) {
         if !self.ended() {
-            self.state = State::Halted;
+            self.state = State::Halted {
+                closed: self.state.closed(),
+            };
         }
         self.wait(Input::Call {
             call,
@@ -327,7 +335,11 @@ impl Client {
 
     /// The store closes: the driver stops, and an action in flight is indeterminate.
     pub(crate) fn close(&mut self) {
-        self.closing = true;
+        self.state = match self.state {
+            State::Live | State::Halted { .. } => State::Halted { closed: true },
+            State::Ended { .. } => State::Ended { closed: true },
+            State::Stopped { .. } => State::Stopped { closed: true },
+        };
         self.stop(NOBODY);
     }
 
@@ -600,7 +612,9 @@ impl Client {
                 call,
                 command: Command::Close,
             } if self.ended() => {
-                self.state = State::Stopped;
+                self.state = State::Stopped {
+                    closed: self.state.closed(),
+                };
                 self.release(
                     Effect::Answer {
                         call,
@@ -744,10 +758,10 @@ impl Client {
                 }
                 let answer = match (self.actions.remove(&call), answer) {
                     (Some((path, _)), Ok(Answered::Action(end))) => {
-                        crate::hosted::answer(&path, Ok(end), self.closing)
+                        crate::hosted::answer(&path, Ok(end), self.state.closed())
                     }
                     (Some((path, _)), Err(error)) => {
-                        crate::hosted::answer(&path, Err(error), self.closing)
+                        crate::hosted::answer(&path, Err(error), self.state.closed())
                     }
                     (_, answer) => answered(answer),
                 };
@@ -755,10 +769,11 @@ impl Client {
                 return;
             }
             Effect::Ended(ended) => {
-                self.state = if self.state == State::Halted {
-                    State::Stopped
-                } else {
-                    State::Ended
+                self.state = match self.state {
+                    State::Halted { closed } => State::Stopped { closed },
+                    state => State::Ended {
+                        closed: state.closed(),
+                    },
                 };
                 // No driver reads these frames now: each is let go, so its socket's reader moves on.
                 for (_, socket, _) in self.frames.drain(..) {
@@ -822,7 +837,7 @@ impl Client {
                 self.kept(&asked, &answer);
                 outbox.settle_at(call, answer, at, On::Deployment);
             }
-            Ok(Answered::Unanswered { sent, .. }) if self.closing => {
+            Ok(Answered::Unanswered { sent, .. }) if self.state.closed() => {
                 let end = if sent {
                     Ok(remote::ActionEnd::Lost)
                 } else {
@@ -842,11 +857,11 @@ impl Client {
                     outbox.settle(call, answer);
                 }
             }
-            Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.closing => {
+            Err(RemoteError::Closed | RemoteError::Exited(_)) if !self.state.closed() => {
                 self.report.unsent.push(asked);
             }
             Err(error) => {
-                let answer = crate::hosted::answer(asked.path(), Err(error), self.closing);
+                let answer = crate::hosted::answer(asked.path(), Err(error), self.state.closed());
                 outbox.settle(call, answer);
             }
             Ok(answer) => outbox.settle(call, answered(Ok(answer))),

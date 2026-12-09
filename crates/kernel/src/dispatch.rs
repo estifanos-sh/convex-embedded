@@ -518,7 +518,7 @@ impl Core {
     pub(crate) fn run_watches(&mut self, now: Time) {
         // An ended instance answers no watch: the reopened one runs them all.
         self.notice();
-        if self.installing() || self.reopening {
+        if self.installing() || self.ending() {
             return;
         }
         self.route();
@@ -596,7 +596,6 @@ impl Core {
             return;
         };
         let kind = job.kind;
-        let job_id = job.job_id.clone();
         let request = CallRequest {
             kind: match kind {
                 storage::ScheduledFunctionKind::Mutation => CallKind::Mutation,
@@ -607,11 +606,10 @@ impl Core {
             stand: Stand::Any,
             internal: true,
             replay: None,
-            job: Some(job_id.clone()),
+            job: Some(job.job_id),
             landed: None,
         };
         let identity = self.calls.identity();
-        self.running_job = Some((job_id, kind));
         let advanced = self.start_call(
             now,
             JOB,
@@ -625,17 +623,17 @@ impl Core {
     }
 
     fn job_ended(&mut self, now: Time, ran: &Ran) {
-        let Some(job) = self.running_job.take() else {
+        let Some(kind) = self.schedule.running() else {
             return;
         };
-        let outcome = match (&ran.done, job.1) {
+        let outcome = match (&ran.done, kind) {
             (Done::Returned(_), storage::ScheduledFunctionKind::Mutation) => Outcome::Committed,
             (Done::Returned(_), storage::ScheduledFunctionKind::Action) => Outcome::Completed,
             (done, _) => Outcome::Failed(uncaught(done)),
         };
         if let Err(error) = self
             .schedule
-            .finished(now, &self.store, &self.calls, &job.0, outcome)
+            .finished(now, &self.store, &self.calls, outcome)
         {
             self.failure.get_or_insert_with(|| error.into());
         }

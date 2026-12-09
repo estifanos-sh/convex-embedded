@@ -15,7 +15,7 @@ impl Core {
     /// is outstanding.
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
-        if matches!(self.phase, Phase::Fenced | Phase::Closed) {
+        if matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_)) {
             return Reply::failed(&Failure::from(self.refused())).into();
         }
         self.store.clock().write(now);

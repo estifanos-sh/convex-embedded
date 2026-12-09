@@ -25,6 +25,7 @@ enum Next {
 struct Leased {
     job: String,
     partition: String,
+    kind: storage::ScheduledFunctionKind,
 }
 
 /// How a job ended: a mutation's commit completed it, an action returned, or it threw.
@@ -144,23 +145,28 @@ impl Schedule {
             self.leased = Some(Leased {
                 job: job.job_id.clone(),
                 partition: partition.clone(),
+                kind: job.kind,
             });
             (job, partition)
         }))
     }
 
-    /// The job `job` ended: settled, unless the store left the partition it was leased in.
+    pub(crate) fn running(&self) -> Option<storage::ScheduledFunctionKind> {
+        self.leased.as_ref().map(|leased| leased.kind)
+    }
+
+    /// The job the core runs ended: settled, unless the store left the partition it was leased in.
     pub(crate) fn finished(
         &mut self,
         now: Time,
         store: &EmbeddedStore,
         calls: &Calls,
-        job: &str,
         outcome: Outcome,
     ) -> Result<(), StorageError> {
-        let Some(leased) = self.leased.take_if(|leased| leased.job == job) else {
+        let Some(leased) = self.leased.take() else {
             return Ok(());
         };
+        let job = leased.job.as_str();
         self.stale();
         if calls.serves(&Stand::Partition {
             key: leased.partition,

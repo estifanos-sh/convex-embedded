@@ -694,8 +694,7 @@ impl Core {
         let online = self.operations().online();
         let retries = self.operations().retries();
         let attached = replication.attach == Attach::Attached;
-        let reopen =
-            replication.options.is_some() && !self.is_open() && self.reopening && !self.closed;
+        let reopen = replication.options.is_some() && !self.is_open() && self.reopening();
         let closed = (replication.options.is_none() || !self.is_open()) && !reopen;
         let unreached = self.unreached(attached);
         // docs/spec/sync/status.yaml, States

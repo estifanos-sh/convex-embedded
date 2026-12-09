@@ -6,7 +6,7 @@ use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, dispatch, failed, indeterminate, scheduled, sealer,
+    ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, scheduled, sealer,
 };
 
 impl Core {
@@ -21,7 +21,7 @@ impl Core {
             self.input(now, input, &mut frames);
         }
         self.prepare(now);
-        let step = if self.store.gate().held() || self.phase == Phase::Closed {
+        let step = if self.store.gate().held() || matches!(self.phase, Phase::Closed(_)) {
             self.keep(frames);
             IDLE
         } else {
@@ -212,14 +212,14 @@ impl Core {
         }
         // The store closes only once every POST the client left has kept its receipt: the
         // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
-        if self.phase == Phase::Halted
+        if let Phase::Halted(stop) = self.phase
             && self.calls.quiet()
             && (self.hosted.quiet() || self.carrying())
             && !self.handlers.as_ref().is_some_and(Handlers::running)
             && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
         {
-            self.phase = Phase::Fenced;
-            if self.closed {
+            self.phase = Phase::Fenced(stop);
+            if matches!(stop, Stop::Close { .. }) {
                 self.outbox.end_replays(&failed(&indeterminate().into()));
             }
         }
@@ -319,7 +319,7 @@ impl Core {
     /// device key's slot asked or told last, and its owed `fill` after them.
     #[inline(never)]
     pub(super) fn reply(&mut self, mut step: Step) -> Vec<u8> {
-        if self.reopening {
+        if self.ending() {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
         }
@@ -412,7 +412,7 @@ impl Core {
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
         // An ending instance runs no watch: its queue is the reopened instance's to run.
-        let unwritten = self.watches.owing() && !self.reopening
+        let unwritten = self.watches.owing() && !self.ending()
             || self.calls.owed()
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
             || matches!(&self.client, ClientState::Active(client) if client.owed() || !client.ended()
@@ -429,7 +429,7 @@ impl Core {
                 }
             },
             // A stop waits for the run in flight, so a sleeping action's wake is all it waits on.
-            Ok(Step::Idle { .. }) if self.phase == Phase::Halted => Step::Idle {
+            Ok(Step::Idle { .. }) if matches!(self.phase, Phase::Halted(_)) => Step::Idle {
                 wake: self
                     .handlers
                     .as_ref()

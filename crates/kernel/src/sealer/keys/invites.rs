@@ -35,19 +35,62 @@ pub(crate) struct Join {
     /// The inviter's root as the text names it: the log is admitted only when the `Invite` is
     /// signed by a device of a root it names.
     inviter: Fingerprint,
-    /// The audience the escrow read answered, its root, and the `Invite`'s digest.
-    name: Option<(String, String)>,
-    root: Option<Digest>,
-    invite: Option<Digest>,
-    /// Whether the application's join admitted it, and the escrow then answered.
+    /// What its escrow read last answered.
+    escrow: Option<Escrow>,
+    stage: Stage,
+}
+
+struct Escrow {
+    name: (String, String),
+    root: Digest,
+    invite: Digest,
     admitted: bool,
-    escrow: Option<Wrap>,
-    /// The append filing the join, and whether the deployment kept it.
-    filing: Option<u64>,
-    filed: bool,
-    /// The append carrying this account's `Invited`.
-    completing: Option<u64>,
-    refused: Option<(String, String)>,
+    wrap: Option<Wrap>,
+}
+
+/// docs/spec/sync/keys.yaml, Invited
+enum Stage {
+    Unfiled,
+    Sent { id: u64 },
+    Filed { completion: Option<u64> },
+    Refused { code: String, message: String },
+}
+
+impl Join {
+    fn new(
+        text: String,
+        over: bool,
+        invitation: Invitation,
+        inviter: Fingerprint,
+        filed: bool,
+    ) -> Self {
+        Self {
+            text,
+            over,
+            invitation,
+            inviter,
+            escrow: None,
+            stage: if filed {
+                Stage::Filed { completion: None }
+            } else {
+                Stage::Unfiled
+            },
+        }
+    }
+
+    const fn filed(&self) -> bool {
+        matches!(self.stage, Stage::Filed { .. })
+    }
+
+    fn named(&self) -> Option<(&(String, String), Digest)> {
+        self.escrow
+            .as_ref()
+            .map(|escrow| (&escrow.name, escrow.invite))
+    }
+
+    fn admitted(&self) -> bool {
+        self.escrow.as_ref().is_some_and(|escrow| escrow.admitted)
+    }
 }
 
 /// An invite `keys.invite` drew and shared, until the log orders its `Invite` or the deployment
@@ -57,10 +100,30 @@ pub(crate) struct Minted {
     invitation: Invitation,
     key: [u8; 32],
     token: String,
-    /// The append registering it and the tip it was signed on, once one is sent.
-    appended: Option<(u64, Digest)>,
-    /// The refusal the deployment answered that append with.
-    refused: Option<(String, String)>,
+    append: Append,
+}
+
+enum Append {
+    Unsent,
+    Sent {
+        id: u64,
+        tip: Digest,
+    },
+    Refused {
+        id: u64,
+        tip: Digest,
+        code: String,
+        message: String,
+    },
+}
+
+impl Append {
+    const fn sent(&self) -> Option<(u64, Digest)> {
+        match self {
+            Self::Unsent => None,
+            Self::Sent { id, tip } | Self::Refused { id, tip, .. } => Some((*id, *tip)),
+        }
+    }
 }
 
 impl Minted {
@@ -70,8 +133,7 @@ impl Minted {
             key: invitation.key()?,
             token: invitation.token()?,
             invitation,
-            appended: None,
-            refused: None,
+            append: Append::Unsent,
         })
     }
 }
@@ -232,7 +294,7 @@ impl Keys {
                     (url.to_owned(), drawn)
                 }
             };
-            if drawn.refused.is_none() {
+            if !matches!(drawn.append, Append::Refused { .. }) {
                 let link = format!("{url}#{}", drawn.invitation.text(&own));
                 self.shares.push((link, drawn.token.clone()));
             }
@@ -265,22 +327,32 @@ impl Keys {
             return Moved::Token(held.token.clone());
         }
         if held
-            .appended
+            .append
+            .sent()
             .is_some_and(|(id, _)| self.proposals.contains_key(&id))
             || !audience.ring.settled(log.length())
         {
             return Moved::Waits;
         }
         let tip = audience.ring.tip();
-        if let Some((code, message)) = &held.refused {
-            if held.appended.is_some_and(|(_, prev)| Some(prev) == tip) {
+        if let Append::Refused {
+            id,
+            tip: prev,
+            code,
+            message,
+        } = &held.append
+        {
+            if Some(*prev) == tip {
                 return answered(code, message.clone());
             }
-            held.refused = None;
+            held.append = Append::Sent {
+                id: *id,
+                tip: *prev,
+            };
         }
         match self.mint(entropy, name, &held.invitation, held.key, &held.token) {
-            Ok(Some(appended)) => {
-                held.appended = Some(appended);
+            Ok(Some((id, tip))) => {
+                held.append = Append::Sent { id, tip };
                 Moved::Waits
             }
             Ok(None) => Moved::Waits,
@@ -322,8 +394,7 @@ impl Keys {
                     invitation,
                     key,
                     token,
-                    appended: None,
-                    refused: None,
+                    append: Append::Unsent,
                 },
             ),
         );
@@ -368,8 +439,15 @@ impl Keys {
             .into_iter()
             .chain(self.resumed.values_mut().map(|(_, held)| held));
         for held in held {
-            if held.appended.is_some_and(|(appended, _)| appended == id) {
-                held.refused = Some((refusal.code.clone(), refusal.message.clone()));
+            if let Append::Sent { id: sent, tip } = held.append
+                && sent == id
+            {
+                held.append = Append::Refused {
+                    id,
+                    tip,
+                    code: refusal.code.clone(),
+                    message: refusal.message.clone(),
+                };
             }
         }
     }
@@ -518,21 +596,13 @@ impl Keys {
         Ok(Act::Enter {
             token,
             over,
-            started: Some(Box::new(Join {
-                text: text.to_owned(),
+            started: Some(Box::new(Join::new(
+                text.to_owned(),
                 over,
                 invitation,
                 inviter,
-                name: None,
-                root: None,
-                invite: None,
-                admitted: false,
-                escrow: None,
-                filing: None,
-                filed: false,
-                completing: None,
-                refused: None,
-            })),
+                false,
+            ))),
         })
     }
 
@@ -563,20 +633,22 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return refused("EMBEDDED_INVALID_ARGUMENT", "keys.unlock: a dead invite");
         };
-        if let Some((code, message)) = entering.refused.take() {
-            self.forget_join(token);
-            return answered(&code, message);
-        }
-        if entering.filed {
-            return match (&entering.name, over) {
-                (Some((_, row)), false) => Moved::Entered(Box::new(Entered {
+        match &entering.stage {
+            Stage::Refused { code, message } => {
+                let refusal = answered(code, message.clone());
+                self.forget_join(token);
+                refusal
+            }
+            Stage::Filed { .. } => match (entering.named(), over) {
+                (Some(((_, row), _)), false) => Moved::Entered(Box::new(Entered {
                     audience: row.clone(),
                     token: token.to_owned(),
                 })),
                 _ => Moved::Waits,
-            };
+            },
+            Stage::Sent { .. } => Moved::Waits,
+            Stage::Unfiled => self.file(token),
         }
-        self.file(token)
     }
 
     /// Files the join `token`, once its escrow read answered the audience and the log holds the
@@ -590,10 +662,13 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return Moved::Waits;
         };
-        if entering.filing.is_some() || entering.filed || (entering.over && !unlocked) {
+        if !matches!(entering.stage, Stage::Unfiled) || (entering.over && !unlocked) {
             return Moved::Waits;
         }
-        let (Some(name), Some(invite)) = (entering.name.clone(), entering.invite) else {
+        let Some((name, invite)) = entering
+            .named()
+            .map(|(name, invite)| (name.clone(), invite))
+        else {
             return Moved::Waits;
         };
         let Some(audience) = self.audiences.get(&name) else {
@@ -645,7 +720,7 @@ impl Keys {
         let id = self.sent_to(JOIN, call);
         self.filing.insert(id, token.to_owned());
         if let Some(entering) = self.entering.get_mut(token) {
-            entering.filing = Some(id);
+            entering.stage = Stage::Sent { id };
         }
         Moved::Waits
     }
@@ -671,21 +746,7 @@ impl Keys {
         };
         self.entering.insert(
             join.token,
-            Join {
-                text: join.text,
-                over: join.over,
-                invitation,
-                inviter,
-                name: None,
-                root: None,
-                invite: None,
-                admitted: false,
-                escrow: None,
-                filing: None,
-                filed: join.filed,
-                completing: None,
-                refused: None,
-            },
+            Join::new(join.text, join.over, invitation, inviter, join.filed),
         );
     }
 
@@ -701,7 +762,13 @@ impl Keys {
         reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
     ) {
         for (token, entering) in &self.entering {
-            if entering.completing.is_some() && entering.admitted {
+            if matches!(
+                entering.stage,
+                Stage::Filed {
+                    completion: Some(_)
+                }
+            ) && entering.admitted()
+            {
                 continue;
             }
             reads.insert(
@@ -737,15 +804,20 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
         };
-        let moved =
-            entering.root != Some(root) || entering.admitted != admitted || escrow.is_some();
-        entering.root = Some(root);
-        entering.invite = Some(invite);
-        entering.name = Some(name.clone());
-        entering.admitted = admitted;
-        if escrow.is_some() {
-            entering.escrow = escrow;
-        }
+        let (moved, wrap) = match entering.escrow.take() {
+            Some(held) => (
+                held.root != root || held.admitted != admitted || escrow.is_some(),
+                escrow.or(held.wrap),
+            ),
+            None => (true, escrow),
+        };
+        entering.escrow = Some(Escrow {
+            name: name.clone(),
+            root,
+            invite,
+            admitted,
+            wrap,
+        });
         let audience = self
             .audiences
             .entry(name.clone())
@@ -763,10 +835,13 @@ impl Keys {
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
         };
-        if entering.filed {
+        if !matches!(entering.stage, Stage::Unfiled) {
             return false;
         }
-        entering.refused = Some((refusal.code.clone(), refusal.message.clone()));
+        entering.stage = Stage::Refused {
+            code: refusal.code.clone(),
+            message: refusal.message.clone(),
+        };
         true
     }
 
@@ -778,10 +853,12 @@ impl Keys {
     ) -> Option<bool> {
         let token = self.filing.remove(&id)?;
         let entering = self.entering.get_mut(&token)?;
-        entering.filing = None;
+        if !matches!(entering.stage, Stage::Sent { id: sent } if sent == id) {
+            return Some(true);
+        }
         match result {
             Ok(_) => {
-                entering.filed = true;
+                entering.stage = Stage::Filed { completion: None };
                 self.unkept.joins.push(KeyringJoin {
                     token,
                     text: entering.text.clone(),
@@ -790,7 +867,10 @@ impl Keys {
                 });
             }
             Err(refusal) => {
-                entering.refused = Some((refusal.code.clone(), refusal.message.clone()));
+                entering.stage = Stage::Refused {
+                    code: refusal.code.clone(),
+                    message: refusal.message.clone(),
+                };
             }
         }
         Some(true)
@@ -807,8 +887,9 @@ impl Keys {
         let unfiled: Vec<String> = self
             .entering
             .iter()
-            .filter(|(_, entering)| !entering.filed && entering.filing.is_none())
-            .filter(|(_, entering)| entering.name.is_some() && entering.refused.is_none())
+            .filter(|(_, entering)| {
+                matches!(entering.stage, Stage::Unfiled) && entering.escrow.is_some()
+            })
             .map(|(token, _)| token.clone())
             .collect();
         let mut filed = false;
@@ -822,7 +903,7 @@ impl Keys {
         let tokens: Vec<String> = self
             .entering
             .iter()
-            .filter(|(_, entering)| entering.filed && entering.admitted)
+            .filter(|(_, entering)| entering.filed() && entering.admitted())
             .map(|(token, _)| token.clone())
             .collect();
         let mut moved = filed;
@@ -832,7 +913,7 @@ impl Keys {
                 Ok(Some(false)) => {
                     if let Some(entering) = self.entering.get(&token)
                         && entering.over
-                        && let Some((_, row)) = &entering.name
+                        && let Some(((_, row), _)) = entering.named()
                     {
                         self.joined.insert(token.clone(), row.clone());
                     }
@@ -856,7 +937,10 @@ impl Keys {
         let Some(entering) = self.entering.get(token) else {
             return Ok(None);
         };
-        let (Some(name), Some(invite)) = (entering.name.clone(), entering.invite) else {
+        let Some((name, invite)) = entering
+            .named()
+            .map(|(name, invite)| (name.clone(), invite))
+        else {
             return Ok(None);
         };
         let Some(audience) = self.audiences.get(&name) else {
@@ -868,9 +952,7 @@ impl Keys {
         if log.rooted(named, own).is_ok() {
             return Ok(Some(false));
         }
-        if entering
-            .completing
-            .is_some_and(|id| self.proposals.contains_key(&id))
+        if matches!(entering.stage, Stage::Filed { completion: Some(id) } if self.proposals.contains_key(&id))
             || !audience.ring.settled(log.length())
         {
             return Ok(None);
@@ -898,7 +980,13 @@ impl Keys {
             .inviter(&invite)
             .ok_or(seal::SealError::Malformed("an invite's signer"))?;
         let inviter = self.position(inviter)?;
-        let wraps = match (log.key(), entering.escrow.as_ref()) {
+        let wraps = match (
+            log.key(),
+            entering
+                .escrow
+                .as_ref()
+                .and_then(|escrow| escrow.wrap.as_ref()),
+        ) {
             (None, _) => Vec::new(),
             (Some(_), None) => return Ok(None),
             (Some((id, _)), Some(escrow)) => {
@@ -930,7 +1018,9 @@ impl Keys {
         )?;
         let id = self.propose_on(&name, (root, prev, held), &entries, bytes, wraps, |_| {})?;
         if let Some(entering) = self.entering.get_mut(token) {
-            entering.completing = Some(id);
+            entering.stage = Stage::Filed {
+                completion: Some(id),
+            };
         }
         Ok(Some(true))
     }
@@ -946,7 +1036,12 @@ impl Keys {
     pub(super) fn joining(&self, root: &Digest) -> Option<&str> {
         self.entering
             .iter()
-            .find(|(_, entering)| entering.root.as_ref() == Some(root))
+            .find(|(_, entering)| {
+                entering
+                    .escrow
+                    .as_ref()
+                    .is_some_and(|escrow| escrow.root == *root)
+            })
             .map(|(token, _)| token.as_str())
     }
 

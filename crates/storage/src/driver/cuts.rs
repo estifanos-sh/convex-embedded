@@ -221,7 +221,7 @@ impl Play {
 
     fn commit(&self, frames: Vec<Frame>) -> Result<(), StorageError> {
         self.driver.begin()?;
-        if let Some(txn) = self.driver.open.lock().txn.as_mut() {
+        if let Some(txn) = self.driver.open.lock().txn() {
             txn.write(b"key", vec![1]);
         }
         for frame in frames {
@@ -473,7 +473,7 @@ fn start(memory: &lsm::MemoryIo, tape: &Arc<Tape>) -> Result<Driver, StorageErro
         &lsm::bench_key(),
     )?;
     driver.begin_setup()?;
-    if let Some(txn) = driver.open.lock().txn.as_mut() {
+    if let Some(txn) = driver.open.lock().txn() {
         txn.write(b"setup", vec![1]);
     }
     driver.commit()?;

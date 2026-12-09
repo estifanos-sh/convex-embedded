@@ -3,10 +3,10 @@ use super::OwnerLease;
 use super::documents::{TableRuntime, Tables};
 use super::{
     Arc, Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, Guarded, IDENTITY_STATE_META,
-    Ordering, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, StorageError,
-    StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Weak,
-    contract_matches_current_layout,
+    SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY, StorageError, StoreContract,
+    StoreSchema, TableDef, TablePlacement, Txn, Weak, contract_matches_current_layout,
 };
+use crate::driver::{End, Life};
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::table::Table;
@@ -204,7 +204,6 @@ impl EmbeddedStore {
                 held: Guarded::new(super::held::Holds::default()),
                 gate: Guarded::new(super::views::gate::Held::default()),
                 run: Guarded::new(None),
-                closed: super::AtomicBool::new(false),
                 loads: super::AtomicU64::new(0),
                 met: super::AtomicU64::new(0),
                 let_go: super::AtomicU64::new(0),
@@ -276,39 +275,45 @@ impl EmbeddedStore {
     /// as a panicking [`Self::job`] does, answering [`StorageError::Invariant`].
     pub fn close_step(&self) -> Result<bool, StorageError> {
         let txn = self.lock();
-        if self.closed.load(Ordering::Acquire) {
-            return if txn.driver.ended() {
-                Err(StorageError::Ended)
-            } else {
-                Ok(true)
-            };
+        match self.driver.life() {
+            Life::Closed => return Ok(true),
+            Life::Freed(_) => return Err(StorageError::Ended),
+            Life::Unset | Life::Setup | Life::Laid | Life::Fenced | Life::Ended(_) => {}
         }
         let durable = !self.path_key.starts_with(":memory:");
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // docs/spec/storage/durability.md, Marker: the close's fence syncs the commit that
             // clears it, taken before the first unit fences every commit to its target.
-            if durable && txn.driver.committing() {
-                txn.atomic(|| txn.replica_disarm())?;
-            }
-            txn.driver.close_step(durable)
+            let disarmed = if durable && txn.driver.committing() {
+                txn.atomic(|| txn.replica_disarm()).map(|_| ())
+            } else {
+                Ok(())
+            };
+            let closed = txn.driver.close_step(durable);
+            disarmed.and(closed)
         }))
         .unwrap_or_else(|panic| Err(self.panicked(&*panic)));
-        if !matches!(step, Ok(false)) {
-            self.closed.store(true, Ordering::Release);
-            // Released while the lease still holds the path, so no instance opened after this
-            // close has a commit sequence to lose.
-            self.release();
-            drop(txn);
-            if self.driver.corrupt() {
-                *self.operation_lock.lock() = if self.emptied {
-                    Found::Refused
-                } else {
-                    Found::Corrupt
-                };
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            drop(self.owner_lease.lock().take());
+        let end = match self.driver.life() {
+            Life::Ended(end) => Some(end),
+            Life::Closed => None,
+            Life::Unset | Life::Setup | Life::Laid | Life::Fenced | Life::Freed(_) => return step,
+        };
+        // Released while the lease still holds the path, so no instance opened after this
+        // close has a commit sequence to lose.
+        self.release();
+        drop(txn);
+        if end == Some(End::Corrupt) {
+            *self.operation_lock.lock() = if self.emptied {
+                Found::Refused
+            } else {
+                Found::Corrupt
+            };
         }
+        if end.is_some() {
+            self.driver.free();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        drop(self.owner_lease.lock().take());
         step
     }
 
@@ -388,9 +393,7 @@ impl EmbeddedStore {
     }
 
     pub fn job(&self, work: &mut dyn FnMut(&Self)) -> Result<(), StorageError> {
-        if self.driver.ended() {
-            return Err(StorageError::Ended);
-        }
+        self.driver.live()?;
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             work(self);
         }))

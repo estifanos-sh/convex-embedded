@@ -27,6 +27,9 @@
 //!   one left the store on the pack's schema, so a later install migrates nothing; after a
 //!   failed sync, the reopened instance resumes the setup from the candidate, running again only
 //!   a unit for each stage it re-enters (`R10`).
+//! - `closed after an end` (`R12`): an instance ended under the core, a host's `Close` settles and
+//!   a later `Flush` is refused `EMBEDDED_CLOSED`; a core freed by `Core::close` with no `Close`
+//!   refuses its next `Flush` `EMBEDDED_CLOSED` too (docs/spec/storage/close.md, Terminal, Ended).
 //! - `refused install across a reopen`: after the host heard an install refused, the instance
 //!   ended by a failed durable sync, `n` mutations are answered by the pack that served before
 //!   it, which the reopened core installs again: never the refused one.
@@ -1157,6 +1160,44 @@ fn replayed(pack: &str, dir: &Path, n: u32, next: Next) -> Result<Tally, String>
     Ok(tally(&mut driven, calls, unknown))
 }
 
+/// The code `answer` failed with, or `done` when it did not fail.
+fn coded(answer: Option<CoreAnswer>) -> String {
+    match answer {
+        Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+            failure.code.unwrap_or_else(|| "uncoded".to_owned())
+        }
+        Some(_) => "done".to_owned(),
+        None => "unsettled".to_owned(),
+    }
+}
+
+/// docs/spec/storage/close.md, Terminal, Ended (`R12`): after an instance ended under the core, a
+/// host's `Close` settles once and stops the store for good, a later `Flush` refused
+/// `EMBEDDED_CLOSED`; and a core whose host freed it by `Core::close` with no `Close` refuses its
+/// next `Flush` `EMBEDDED_CLOSED` too. The close's own answer and both refusals, at `n` watches.
+fn closed(pack: &str, dir: &Path, n: u32) -> Result<(String, String, String), String> {
+    let mut seen = Vec::new();
+    let mut driven = windows(pack, &dir.join(format!("closed-{n}")), n, &mut seen)?;
+    driven.core.crash();
+    let close = driven.next_call();
+    driven.drive(vec![CoreInput::Close { call: close }])?;
+    let closed = coded(driven.settled(close));
+    let flush = driven.next_call();
+    driven.drive(vec![CoreInput::Flush { call: flush }])?;
+    let after = coded(driven.settled(flush));
+    let mut driven = windows(pack, &dir.join(format!("freed-{n}")), n, &mut seen)?;
+    driven.core.crash();
+    // A freed core's own close answers how the ended instance closed; the later call is judged.
+    if let Err(error) = driven.core.close(now(driven.step + 1))
+        && error.code() != "EMBEDDED_STORE_ENDED"
+    {
+        return Err(error.to_string());
+    }
+    let flush = driven.next_call();
+    driven.drive(vec![CoreInput::Flush { call: flush }])?;
+    Ok((closed, after, coded(driven.settled(flush))))
+}
+
 fn count(counted: usize) -> u64 {
     u64::try_from(counted).unwrap_or(u64::MAX)
 }
@@ -1302,5 +1343,51 @@ pub(super) fn run(pack: &str, dir: &Path) -> Result<bool, String> {
     );
     pass &= small.1 && large.1 && served;
     pass &= owed_gate(pack, dir, n)?;
+    pass &= closed_gate(pack, dir, n)?;
+    Ok(pass)
+}
+
+/// `R12` alone, as `bench-core scale closed-core <pack> [dir]`.
+pub(super) fn closed_run(args: &[String]) -> std::process::ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale closed-core <pack> [dir]");
+        return std::process::ExitCode::FAILURE;
+    };
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("device-harness"),
+        std::path::PathBuf::from,
+    );
+    match closed_gate(pack, &dir, 2) {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("closed-core: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn closed_gate(pack: &str, dir: &Path, n: u32) -> Result<bool, String> {
+    let (small, large) = (closed(pack, dir, n)?, closed(pack, dir, 10 * n)?);
+    println!(
+        "R12 closed after an end: n={n} close {} then flush {}, freed then flush {}; 10n close {} then flush {}, freed then flush {}",
+        small.0, small.1, small.2, large.0, large.1, large.2
+    );
+    let held = |each: &(String, String, String)| {
+        each.0 != "unsettled" && each.1 == "EMBEDDED_CLOSED" && each.2 == "EMBEDDED_CLOSED"
+    };
+    let pass = held(&small) && held(&large);
+    println!(
+        "{}",
+        super::gate(
+            "R12",
+            "closed after an end: later calls refused EMBEDDED_CLOSED",
+            "runs",
+            (u64::from(n), u64::from(10 * n)),
+            (u64::from(held(&small)), u64::from(held(&large))),
+            "= 1",
+            pass,
+        )
+    );
     Ok(pass)
 }

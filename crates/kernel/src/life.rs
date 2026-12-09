@@ -5,7 +5,7 @@ use remote::{Cause, Wake};
 use storage::StorageError;
 use value::Time;
 
-use super::{ClientState, Core, Phase, scheduled};
+use super::{ClientState, Core, Phase, Stop, scheduled};
 
 impl Core {
     #[cfg(feature = "counters")]
@@ -81,10 +81,18 @@ impl Core {
         self.store.clock().write(now);
         self.client = ClientState::default();
         self.calls.clear();
-        if self.phase == Phase::Closed {
-            return Ok(());
-        }
-        self.phase = Phase::Closed;
+        let stop = match self.phase {
+            // A close whose unit failed short of its end left the store fenced: it goes on here.
+            Phase::Closed(_) => {
+                return match self.store.close() {
+                    Err(StorageError::Ended) => Ok(()),
+                    closed => closed,
+                };
+            }
+            Phase::Open => Stop::Close { ended: false },
+            Phase::Halted(stop) | Phase::Fenced(stop) => stop.closed(),
+        };
+        self.phase = Phase::Closed(stop);
         self.urls.sweep();
         self.store.close()
     }

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use crate::arena::Arenas;
 use crate::error::StorageError;
@@ -38,12 +38,103 @@ fn unset() -> StorageError {
     StorageError::Invariant("a write reached a store its setup has not laid out".to_owned())
 }
 
-// How far a store stands from its setup (docs/spec/storage/migration.md, Setup): nothing laid
-// out, where keyspace work reads and a write is refused; the setup's transaction open, the one
-// write an unset store takes; laid out.
-const UNSET: u8 = 0;
-const SETTING: u8 = 1;
-const LAID: u8 = 2;
+/// docs/spec/storage/close.md, Steps
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Life {
+    Unset,
+    Setup,
+    Laid,
+    Fenced,
+    Closed,
+    Ended(End),
+    Freed(End),
+}
+
+/// docs/spec/storage/end.md, Corrupt
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    Failed,
+    Corrupt,
+}
+
+#[derive(Clone, Copy)]
+enum Event {
+    Begun,
+    Set(bool),
+    Found,
+    Fence,
+    Close,
+    End(End),
+    Free,
+}
+
+impl Life {
+    const fn moved(self, event: Event) -> Self {
+        match (self, event) {
+            (Self::Unset, Event::Begun) => Self::Setup,
+            (Self::Setup, Event::Set(true))
+            | (Self::Unset | Self::Setup | Self::Laid, Event::Found) => Self::Laid,
+            (Self::Setup, Event::Set(false)) => Self::Unset,
+            (Self::Unset | Self::Setup | Self::Laid, Event::Fence) => Self::Fenced,
+            (Self::Fenced, Event::Close) => Self::Closed,
+            (
+                Self::Unset | Self::Setup | Self::Laid | Self::Fenced | Self::Ended(End::Failed),
+                Event::End(end),
+            ) => Self::Ended(end),
+            (Self::Ended(end), Event::Free) => Self::Freed(end),
+            (
+                Self::Setup
+                | Self::Laid
+                | Self::Fenced
+                | Self::Closed
+                | Self::Ended(_)
+                | Self::Freed(_),
+                Event::Begun,
+            )
+            | (
+                Self::Unset
+                | Self::Laid
+                | Self::Fenced
+                | Self::Closed
+                | Self::Ended(_)
+                | Self::Freed(_),
+                Event::Set(_),
+            )
+            | (
+                Self::Fenced | Self::Closed | Self::Ended(_) | Self::Freed(_),
+                Event::Found | Event::Fence,
+            )
+            | (
+                Self::Unset
+                | Self::Setup
+                | Self::Laid
+                | Self::Closed
+                | Self::Ended(_)
+                | Self::Freed(_),
+                Event::Close,
+            )
+            | (Self::Ended(End::Corrupt) | Self::Closed | Self::Freed(_), Event::End(_))
+            | (
+                Self::Unset
+                | Self::Setup
+                | Self::Laid
+                | Self::Fenced
+                | Self::Closed
+                | Self::Freed(_),
+                Event::Free,
+            ) => self,
+        }
+    }
+
+    /// docs/spec/storage/close.md, Ended
+    pub(crate) const fn refusal(self) -> Option<StorageError> {
+        match self {
+            Self::Unset | Self::Setup | Self::Laid => None,
+            Self::Fenced | Self::Closed => Some(StorageError::Closed),
+            Self::Ended(_) | Self::Freed(_) => Some(StorageError::Ended),
+        }
+    }
+}
 
 // The engine's blocks and the partitions of its segments' block indexes and filters are held
 // within `CACHE` bytes, evicted by CLOCK, one whose reference bit is clear first (`lsm` `Cache`),
@@ -108,8 +199,7 @@ pub(crate) struct Driver {
     /// What one operation sets up and the next reuses.
     spare: Guarded<Spare>,
     generation: AtomicI64,
-    ended: AtomicBool,
-    corrupt: AtomicBool,
+    life: Guarded<Life>,
     /// Whether a commit returns only once it is durable: a FULL commit.
     full: AtomicBool,
     /// The budget in frames of the step the last commit's wake handed out, until a host takes it:
@@ -117,7 +207,6 @@ pub(crate) struct Driver {
     due: AtomicU64,
     /// The outbox, which is the engine's log too (docs/spec/storage/outbox.md, Batch).
     outbox: Arc<Guarded<Outbox>>,
-    setup: AtomicU8,
     #[cfg(feature = "counters")]
     unsynced: AtomicBool,
     fences: AtomicU64,
@@ -182,17 +271,49 @@ impl lsm::Journal for Journal {
     }
 }
 
-struct Open {
-    txn: Option<lsm::Transaction>,
-    /// What the open transaction writes to the outbox, in its commit's frame.
-    frames: Vec<Frame>,
-    /// The highest creation time and commit sequence the open transaction wrote, which its commit
-    /// raises the store's marks to. A refused begin leaves them as the open transaction has them.
-    creation_time: f64,
-    commit_seq: i64,
-    /// The highest commit sequence whose push the open transaction queued: the queue's entry
-    /// keeps that sequence durably, so the commit writes no mark for it.
-    queued: i64,
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "on 64-bit targets the transaction outweighs the idle frames; boxing adds an allocation on every begin"
+    )
+)]
+enum Open {
+    Idle {
+        frames: Vec<Frame>,
+    },
+    Begun {
+        txn: lsm::Transaction,
+        /// What the open transaction writes to the outbox, in its commit's frame.
+        frames: Vec<Frame>,
+        /// The highest creation time and commit sequence the open transaction wrote, which its
+        /// commit raises the store's marks to.
+        creation_time: f64,
+        commit_seq: i64,
+        /// The highest commit sequence whose push the open transaction queued: the queue's entry
+        /// keeps that sequence durably, so the commit writes no mark for it.
+        queued: i64,
+    },
+}
+
+impl Open {
+    fn txn(&mut self) -> Option<&mut lsm::Transaction> {
+        match self {
+            Self::Begun { txn, .. } => Some(txn),
+            Self::Idle { .. } => None,
+        }
+    }
+
+    fn end(&mut self) -> Option<(lsm::Transaction, Vec<Frame>)> {
+        match std::mem::replace(self, Self::Idle { frames: Vec::new() }) {
+            Self::Begun { txn, frames, .. } => Some((txn, frames)),
+            Self::Idle { mut frames } => {
+                frames.clear();
+                *self = Self::Idle { frames };
+                None
+            }
+        }
+    }
 }
 
 /// A point in the open transaction a unit of its work is taken back to alone: its staged keys,
@@ -429,23 +550,15 @@ impl Driver {
         Ok(Self {
             engine: Arc::new(opened),
             arenas,
-            open: Guarded::new(Open {
-                txn: None,
-                frames: Vec::new(),
-                creation_time: 0.0,
-                commit_seq: 0,
-                queued: 0,
-            }),
+            open: Guarded::new(Open::Idle { frames: Vec::new() }),
             names: Guarded::new(Names::default()),
             kept: Guarded::new(crate::keyspace::kept::Kept::default()),
             spare: Guarded::new(Spare::default()),
             generation: AtomicI64::new(0),
-            ended: AtomicBool::new(false),
-            corrupt: AtomicBool::new(false),
+            life: Guarded::new(Life::Unset),
             full: AtomicBool::new(false),
             due: AtomicU64::new(0),
             outbox,
-            setup: AtomicU8::new(UNSET),
             #[cfg(feature = "counters")]
             unsynced: AtomicBool::new(false),
             fences: AtomicU64::new(0),
@@ -640,11 +753,17 @@ impl Driver {
         self.fence(false)
     }
 
-    fn live(&self) -> Result<(), StorageError> {
-        if self.ended.load(Ordering::Acquire) {
-            return Err(StorageError::Ended);
-        }
-        Ok(())
+    pub(crate) fn live(&self) -> Result<(), StorageError> {
+        self.life.read().refusal().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn life(&self) -> Life {
+        self.life.read()
+    }
+
+    fn moved(&self, event: Event) {
+        let mut life = self.life.lock();
+        *life = life.moved(event);
     }
 
     /// An engine error, ending the instance when the engine ended (a failed sync, not a
@@ -657,7 +776,7 @@ impl Driver {
             error,
             lsm::Error::Indeterminate | lsm::Error::Ended | lsm::Error::Fenced
         ) {
-            self.ended.store(true, Ordering::Release);
+            self.moved(Event::End(End::Failed));
         }
         self.found(engine(error))
     }
@@ -668,14 +787,16 @@ impl Driver {
     #[inline(never)]
     fn found(&self, error: StorageError) -> StorageError {
         if matches!(error, StorageError::Engine(lsm::Error::Corrupt { .. })) {
-            self.corrupt.store(true, Ordering::Release);
-            self.ended.store(true, Ordering::Release);
+            self.moved(Event::End(End::Corrupt));
         }
         error
     }
 
     pub(crate) fn corrupt(&self) -> bool {
-        self.corrupt.load(Ordering::Acquire)
+        matches!(
+            self.life.read(),
+            Life::Ended(End::Corrupt) | Life::Freed(End::Corrupt)
+        )
     }
 
     /// One unit of the engine's close: the first captures the target and syncs the log to it, each
@@ -684,17 +805,24 @@ impl Driver {
     pub(crate) fn close_step(&self, durable: bool) -> Result<bool, StorageError> {
         {
             let mut open = self.open.lock();
-            open.txn = None;
-            open.frames.clear();
+            if let Some((_, mut frames)) = open.end() {
+                frames.clear();
+                *open = Open::Idle { frames };
+            }
             self.rolled_back();
         }
-        self.live()?;
+        self.moved(Event::Fence);
+        match self.life.read() {
+            Life::Fenced => {}
+            Life::Closed => return Ok(true),
+            life @ (Life::Unset | Life::Setup | Life::Laid | Life::Ended(_) | Life::Freed(_)) => {
+                return life.refusal().map_or(Ok(false), Err);
+            }
+        }
         if !durable {
-            return self
-                .engine
-                .discard()
-                .map(|()| true)
-                .map_err(|error| self.failed(error));
+            self.engine.discard().map_err(|error| self.failed(error))?;
+            self.moved(Event::Close);
+            return Ok(true);
         }
         let maintenance = self.engine.maintenance();
         let phase = maintenance
@@ -717,38 +845,43 @@ impl Driver {
                 maintenance
                     .step(lsm::STEP)
                     .map_err(|error| self.failed(error))?;
-                Ok(maintenance
+                let closed = maintenance
                     .read()
                     .map_err(|error| self.failed(error))?
                     .phase
-                    == lsm::Phase::Closed)
+                    == lsm::Phase::Closed;
+                if closed {
+                    self.moved(Event::Close);
+                }
+                Ok(closed)
             }
-            lsm::Phase::Closed => Ok(true),
+            lsm::Phase::Closed => {
+                self.moved(Event::Close);
+                Ok(true)
+            }
         }
     }
 
     /// Whether a commit still lands: the store laid out, live, and its close not begun.
     pub(crate) fn committing(&self) -> bool {
-        self.live().is_ok()
-            && self.setup.load(Ordering::Acquire) == LAID
-            && self
-                .engine
-                .maintenance()
-                .read()
-                .is_ok_and(|state| state.phase == lsm::Phase::Open)
+        self.life.read() == Life::Laid
     }
 
     pub(crate) fn ended(&self) -> bool {
-        self.ended.load(Ordering::Acquire)
+        matches!(self.life.read(), Life::Ended(_) | Life::Freed(_))
     }
 
     pub(crate) fn end(&self) {
-        self.ended.store(true, Ordering::Release);
+        self.moved(Event::End(End::Failed));
+    }
+
+    pub(crate) fn free(&self) {
+        self.moved(Event::Free);
     }
 
     /// The store holds its bootstrap layout.
     pub(crate) fn laid(&self) {
-        self.setup.store(LAID, Ordering::Release);
+        self.moved(Event::Found);
     }
 
     /// Begins the setup's transaction, which lays an unset store out once it commits.
@@ -757,51 +890,54 @@ impl Driver {
     }
 
     fn writable(&self) -> bool {
-        self.setup.load(Ordering::Acquire) != UNSET
+        matches!(self.life.read(), Life::Setup | Life::Laid)
     }
 
     /// Ends the setup's transaction: committed, the store is laid out; else it stands unset.
     fn set_up(&self, committed: bool) {
-        let to = if committed { LAID } else { UNSET };
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "only a setup underway moves; any other state stays as it is"
-        )]
-        self.setup
-            .compare_exchange(SETTING, to, Ordering::AcqRel, Ordering::Acquire)
-            .ok();
+        self.moved(Event::Set(committed));
     }
 
     pub(crate) fn transaction_active(&self) -> bool {
-        self.open.lock().txn.is_some()
+        matches!(*self.open.lock(), Open::Begun { .. })
     }
 
     pub(crate) fn creation_time_note(&self, value: f64) {
-        let mut open = self.open.lock();
-        if value > open.creation_time {
-            open.creation_time = value;
+        if let Open::Begun { creation_time, .. } = &mut *self.open.lock()
+            && value > *creation_time
+        {
+            *creation_time = value;
         }
     }
 
     pub(crate) fn commit_seq_note(&self, value: i64) {
-        let mut open = self.open.lock();
-        if value > open.commit_seq {
-            open.commit_seq = value;
+        if let Open::Begun { commit_seq, .. } = &mut *self.open.lock()
+            && value > *commit_seq
+        {
+            *commit_seq = value;
         }
     }
 
     pub(crate) fn queued_note(&self, value: i64) {
-        let mut open = self.open.lock();
-        if value > open.queued {
-            open.queued = value;
+        if let Open::Begun { queued, .. } = &mut *self.open.lock()
+            && value > *queued
+        {
+            *queued = value;
         }
     }
 
     /// The highest creation time and commit sequence the open transaction wrote, and the highest
     /// commit sequence whose push it queued.
     pub(crate) fn pending(&self) -> (f64, i64, i64) {
-        let open = self.open.lock();
-        (open.creation_time, open.commit_seq, open.queued)
+        match &*self.open.lock() {
+            Open::Begun {
+                creation_time,
+                commit_seq,
+                queued,
+                ..
+            } => (*creation_time, *commit_seq, *queued),
+            Open::Idle { .. } => (0.0, 0, 0),
+        }
     }
 
     pub(crate) fn begin(&self) -> Result<(), StorageError> {
@@ -811,24 +947,21 @@ impl Driver {
     fn begin_with(&self, setup: bool) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        if open.txn.is_some() {
+        let Open::Idle { frames } = &mut *open else {
             return Err(StorageError::Invariant(
                 "cannot start a transaction within a transaction".into(),
             ));
-        }
-        open.txn = Some(self.engine.writing());
+        };
+        *open = Open::Begun {
+            txn: self.engine.writing(),
+            frames: std::mem::take(frames),
+            creation_time: 0.0,
+            commit_seq: 0,
+            queued: 0,
+        };
         self.kept.lock().begin();
-        open.creation_time = 0.0;
-        open.commit_seq = 0;
-        open.queued = 0;
         if setup {
-            #[expect(
-                clippy::unused_result_ok,
-                reason = "only an unset store starts its setup; any other state stays as it is"
-            )]
-            self.setup
-                .compare_exchange(UNSET, SETTING, Ordering::AcqRel, Ordering::Acquire)
-                .ok();
+            self.moved(Event::Begun);
         }
         Ok(())
     }
@@ -836,10 +969,9 @@ impl Driver {
     pub(crate) fn commit(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let staged = open.txn.take().ok_or_else(|| {
+        let (staged, frames) = open.end().ok_or_else(|| {
             StorageError::Invariant("cannot commit - no transaction is active".into())
         })?;
-        let frames = std::mem::take(&mut open.frames);
         if !self.writable() && staged.staged() {
             self.rolled_back();
             return Err(unset());
@@ -856,7 +988,7 @@ impl Driver {
             Err(error) => Err(self.withdrawn(error)),
         };
         lsm::keep(&mut frames);
-        open.frames = frames;
+        *open = Open::Idle { frames };
         if let Err(error) = committed {
             self.rolled_back();
             self.set_up(false);
@@ -889,12 +1021,13 @@ impl Driver {
     pub(crate) fn rollback(&self) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        open.frames.clear();
-        if open.txn.take().is_none() {
+        let Some((_, mut frames)) = open.end() else {
             return Err(StorageError::Invariant(
                 "cannot rollback - no transaction is active".into(),
             ));
-        }
+        };
+        frames.clear();
+        *open = Open::Idle { frames };
         self.rolled_back();
         self.set_up(false);
         Ok(())
@@ -904,17 +1037,22 @@ impl Driver {
     pub(crate) fn savepoint(&self) -> Result<Savepoint, StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let open = &mut *open;
-        let Some(txn) = open.txn.as_mut() else {
+        let Open::Begun {
+            txn,
+            frames,
+            queued,
+            ..
+        } = &mut *open
+        else {
             return Err(unopened());
         };
         Ok(Savepoint {
             staged: txn.savepoint(),
-            frames: open.frames.len(),
-            joined: open.frames.last().map_or_default(Frame::joined),
+            frames: frames.len(),
+            joined: frames.last().map_or_default(Frame::joined),
             names: self.names.lock().mark(),
             kept: self.kept.lock().mark(),
-            queued: open.queued,
+            queued: *queued,
         })
     }
 
@@ -922,18 +1060,23 @@ impl Driver {
     pub(crate) fn rollback_to(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let open = &mut *open;
-        let Some(txn) = open.txn.as_mut() else {
+        let Open::Begun {
+            txn,
+            frames,
+            queued,
+            ..
+        } = &mut *open
+        else {
             return Err(unopened());
         };
         txn.rollback_to(savepoint.staged);
-        open.frames.truncate(savepoint.frames);
-        if open.frames.len() == savepoint.frames
-            && let Some(last) = open.frames.last_mut()
+        frames.truncate(savepoint.frames);
+        if frames.len() == savepoint.frames
+            && let Some(last) = frames.last_mut()
         {
             last.unjoin(savepoint.joined);
         }
-        open.queued = savepoint.queued;
+        *queued = savepoint.queued;
         self.names.lock().rollback_to(&savepoint.names);
         self.kept.lock().rollback_to(&savepoint.kept);
         Ok(())
@@ -943,7 +1086,7 @@ impl Driver {
     pub(crate) fn release(&self, savepoint: &Savepoint) -> Result<(), StorageError> {
         self.live()?;
         let mut open = self.open.lock();
-        let Some(txn) = open.txn.as_mut() else {
+        let Some(txn) = open.txn() else {
             return Err(unopened());
         };
         txn.release(savepoint.staged);
@@ -955,11 +1098,11 @@ impl Driver {
     /// or at once outside one. A frame that binds joins the one staged before it.
     pub(crate) fn outbox_stage(&self, frame: Frame) -> Result<(), StorageError> {
         let mut open = self.open.lock();
-        if open.txn.is_none() {
+        let Open::Begun { frames, .. } = &mut *open else {
             drop(open);
             return self.outbox_write(std::slice::from_ref(&frame)).map(|_| ());
-        }
-        match (open.frames.last_mut(), frame) {
+        };
+        match (frames.last_mut(), frame) {
             (
                 Some(Frame::Bound { identity, pairs }),
                 Frame::Bound {
@@ -967,7 +1110,7 @@ impl Driver {
                     pairs: more,
                 },
             ) if *identity == next => pairs.extend(more),
-            (_, frame) => open.frames.push(frame),
+            (_, frame) => frames.push(frame),
         }
         Ok(())
     }
@@ -1092,7 +1235,7 @@ impl Driver {
     #[inline(never)]
     fn outbox_failed(&self, error: StorageError) -> StorageError {
         if matches!(error, StorageError::CommitIndeterminate(_)) {
-            self.ended.store(true, Ordering::Release);
+            self.moved(Event::End(End::Failed));
         }
         error
     }
@@ -1131,7 +1274,7 @@ impl Driver {
         let generation = self.generation();
         let writable = self.writable();
         let Spare { keys: spare, scans } = std::mem::take(&mut *self.spare.lock());
-        if let Some(txn) = &mut open.txn {
+        if let Some(txn) = open.txn() {
             txn.lend(scans);
             let mut keys = Keys::new(txn, (&self.names, &self.kept), generation, writable, spare);
             let done = work(&mut keys);
@@ -1238,7 +1381,7 @@ pub fn fenced(ordered: bool) -> Result<(u64, u64), StorageError> {
     let path = ":memory:fenced";
     let driver = Driver::open(path, &lsm::bench_key())?;
     driver.begin_setup()?;
-    if let Some(txn) = driver.open.lock().txn.as_mut() {
+    if let Some(txn) = driver.open.lock().txn() {
         txn.write(b"fenced", vec![1]);
     }
     driver.outbox_stage(Frame::call(
@@ -1304,7 +1447,7 @@ pub fn committed(path: &str, commits: usize, full: bool) -> Result<Committed, St
         } else {
             driver.begin()?;
         }
-        if let Some(txn) = driver.open.lock().txn.as_mut() {
+        if let Some(txn) = driver.open.lock().txn() {
             txn.write(format!("row{at:08}").into_bytes(), row.clone());
         }
         driver.outbox_stage(Frame::call(
@@ -1438,7 +1581,7 @@ pub fn withdrawn(calls: usize) -> Result<(usize, bool), StorageError> {
         &lsm::bench_key(),
     )?;
     let write = |key: &str| {
-        if let Some(txn) = driver.open.lock().txn.as_mut() {
+        if let Some(txn) = driver.open.lock().txn() {
             txn.write(key.as_bytes(), vec![1]);
         }
     };
@@ -1537,7 +1680,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     };
     let commit = |driver: &Driver, id: &str, bytes: usize| -> Result<(), StorageError> {
         driver.begin()?;
-        if let Some(txn) = driver.open.lock().txn.as_mut() {
+        if let Some(txn) = driver.open.lock().txn() {
             txn.write(id.as_bytes(), noise(id, bytes));
         }
         driver.outbox_stage(Frame::call(
@@ -1553,7 +1696,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     };
     let driver = open()?;
     driver.begin_setup()?;
-    if let Some(txn) = driver.open.lock().txn.as_mut() {
+    if let Some(txn) = driver.open.lock().txn() {
         txn.write(b"setup", vec![1]);
     }
     driver.commit()?;
@@ -1587,7 +1730,7 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
     let (mut lost, mut doubled, mut split) = (0, 0, 0);
     for (id, code) in &answers {
         let live = driver.outbox_read(&mut |outbox| outbox.holds(id))?;
-        let held = match driver.open.lock().txn.as_ref() {
+        let held = match driver.open.lock().txn() {
             Some(txn) => txn.read(id.as_bytes()).map_err(engine)?.is_some(),
             None => false,
         };
@@ -1604,5 +1747,73 @@ pub fn filled(calls: usize) -> Result<Filled, StorageError> {
         answered,
         ended,
         served,
+    })
+}
+
+/// docs/spec/storage/close.md, Settled
+#[cfg(feature = "counters")]
+pub struct Unclosed {
+    pub failed: Option<&'static str>,
+    pub refused: Option<&'static str>,
+    pub fenced: bool,
+    pub closed: bool,
+    pub again: bool,
+}
+
+#[cfg(feature = "counters")]
+pub fn unclosed(rows: usize) -> Result<Unclosed, StorageError> {
+    let memory = Arc::new(lsm::MemoryIo::new());
+    let failing = Arc::new(AtomicBool::new(false));
+    let io: Arc<dyn lsm::Io> = Arc::new(Breaker {
+        io: Arc::clone(&memory),
+        armed: Arc::clone(&failing),
+        growing: false,
+    });
+    let names = crate::outbox::names("unclosed");
+    let files = [
+        io.open(&names[0]).map_err(engine)?,
+        io.open(&names[1]).map_err(engine)?,
+        io.open(&names[2]).map_err(engine)?,
+        io.open(&names[3]).map_err(engine)?,
+    ];
+    let driver = Driver::named(
+        &io,
+        "unclosed",
+        Outbox::open(files, crate::outbox::keyed())?,
+        &lsm::bench_key(),
+    )?;
+    for at in 0..=rows {
+        if at == 0 {
+            driver.begin_setup()?;
+        } else {
+            driver.begin()?;
+        }
+        if let Some(txn) = driver.open.lock().txn() {
+            txn.write(format!("row{at:08}").into_bytes(), noise("unclosed", 256));
+        }
+        driver.commit()?;
+    }
+    failing.store(true, Ordering::Release);
+    let mut failed = None;
+    while failed.is_none() {
+        match driver.close_step(true) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(error) => failed = Some(error.code()),
+        }
+    }
+    let refused = driver.begin().err().map(|error| error.code());
+    let fenced = driver.life() == Life::Fenced;
+    failing.store(false, Ordering::Release);
+    let mut closed = false;
+    while !closed {
+        closed = driver.close_step(true)?;
+    }
+    Ok(Unclosed {
+        failed,
+        refused,
+        fenced,
+        closed: driver.life() == Life::Closed,
+        again: driver.close_step(true).is_ok_and(|closed| closed),
     })
 }

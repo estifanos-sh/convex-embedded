@@ -13,6 +13,9 @@
 //!   call refused, typed;
 //! - **restart**: a link shared before a restart that came ahead of its `Invite` is registered
 //!   from the seed the store kept, with no call; a refusal of it is typed to the next call;
+//! - **raced escrow**: an escrow read refused while the join's append is out leaves the join to
+//!   that append's answer: the joiner's `keys.unlock` waits, the join files and completes, and the
+//!   device never forgets a join the deployment keeps;
 //! - **scoped link pin**: the inviter's root an invite text pinned counts in that audience alone,
 //!   so a second room the same inviter added this account to is not trusted (Trusted);
 //! - **via escalation**: a via pin of a member another member added fits only an audience naming
@@ -102,6 +105,9 @@ struct Acted {
     filed: u64,
     completed: u64,
     scoped: u64,
+    /// With `raced`, an escrow read refused while the join's append was out: the joiner's
+    /// `keys.unlock` then waited for the append's answer rather than ending refused.
+    raced: u64,
 }
 
 /// The invite act, end to end, and the scoped link pin it leaves.
@@ -109,7 +115,7 @@ struct Acted {
     clippy::too_many_lines,
     reason = "one invite from its mint to the joiner's own `Invited`, every answer given by hand"
 )]
-fn acted(seed: Digest) -> Result<Acted, String> {
+fn acted(seed: Digest, raced: bool) -> Result<Acted, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let joiner = Account::new(&mut entropy, "joiner").map_err(fail)?;
@@ -252,6 +258,15 @@ fn acted(seed: Digest) -> Result<Acted, String> {
         Some(Value::Bytes(proof)) => <[u8; 64]>::try_from(proof.as_slice()).ok(),
         _ => None,
     };
+    let waited_append = if raced {
+        joining.answer(vec![remote::KeyringAnswer::Read {
+            key: format!("escrow:{token}"),
+            result: Err(refusal("the escrow read lost its transaction")),
+        }]);
+        matches!(joining.unlock(&text), Ok(false))
+    } else {
+        true
+    };
     let account = joiner.root().map_err(fail)?;
     let key_of = invitation
         .as_ref()
@@ -312,6 +327,7 @@ fn acted(seed: Digest) -> Result<Acted, String> {
         filed,
         completed,
         scoped,
+        raced: u64::from(waited_append),
     })
 }
 
@@ -808,7 +824,8 @@ fn owed(seed: Digest) -> Result<u64, String> {
 }
 
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
-    let acted = acted([51; 32])?;
+    let raced = acted([59; 32], true)?;
+    let acted = acted([51; 32], false)?;
     let (refused, fits) = escalated([52; 32])?;
     let refreshed = refreshed([53; 32])?;
     let owed = owed([54; 32])?;
@@ -833,6 +850,10 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
             "restarted and refused: typed to the next call, nothing shared",
             restart_typed,
         ),
+        (
+            "an escrow refusal while the join is out: waits, then filed and completed",
+            raced.raced * raced.filed * raced.completed,
+        ),
         ("scoped link pin", acted.scoped),
         ("via escalation refused", refused * fits),
         ("stale escrow refreshed by a Key", refreshed),
@@ -853,7 +874,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ));
     }
     lines.push(format!(
-        "sealer: rooms acts: minted {} shared at mint {} shared {} join waited {} filed {} completed {} scoped {}; re-minted {} refused {}; restart ordered {} typed {}; via refused {} fits {}; escrow refreshed {}; unheld invite unescrowed {}; owed removal {}",
+        "sealer: rooms acts: minted {} shared at mint {} shared {} join waited {} filed {} completed {} scoped {}; re-minted {} refused {}; restart ordered {} typed {}; raced join waited {} filed {} completed {}; via refused {} fits {}; escrow refreshed {}; unheld invite unescrowed {}; owed removal {}",
         acted.minted,
         acted.early,
         acted.shared,
@@ -865,6 +886,9 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         refusing,
         restart_ordered,
         restart_typed,
+        raced.raced,
+        raced.filed,
+        raced.completed,
         refused,
         fits,
         refreshed,

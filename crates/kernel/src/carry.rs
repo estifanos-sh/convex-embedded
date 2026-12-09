@@ -9,7 +9,7 @@ use storage::{EmbeddedStore, StorageError};
 use value::Time;
 
 use super::{
-    ClientState, Core, IDLE, Phase, Step, Stored, client, done, failed, indeterminate, stage,
+    ClientState, Core, IDLE, Phase, Step, Stop, Stored, client, done, failed, indeterminate, stage,
 };
 
 impl Core {
@@ -100,7 +100,11 @@ impl Core {
     /// reopened instance replicates on: the calls in flight carry over to it rather than end with
     /// this one (docs/spec/sync/reset.md, Epoch). A host's close ends them as any close does.
     pub(crate) const fn carrying(&self) -> bool {
-        self.emptying && !self.closed
+        matches!(
+            self.phase,
+            Phase::Halted(Stop::Reopen { emptied: true })
+                | Phase::Fenced(Stop::Reopen { emptied: true })
+        )
     }
 
     /// A move to another partition spends the upload URLs minted in the one left, and the stages
@@ -172,7 +176,7 @@ impl Core {
     /// Answers the store's own calls the unit holds: the leader fences and resets in order, then
     /// every flush behind one sync, since a sync covers each commit before it.
     pub(super) fn serve(&mut self) {
-        let ended = matches!(self.phase, Phase::Fenced | Phase::Closed);
+        let ended = matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_));
         while let Some(ask) = self.asked.stored.pop_front() {
             let (call, answer) = match ask {
                 Stored::Fence {
@@ -219,9 +223,9 @@ impl Core {
         }
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
-                Phase::Fenced => Ok(()),
-                Phase::Closed => Err(self.refused()),
-                Phase::Open | Phase::Halted => self.edge(),
+                Phase::Fenced(_) => Ok(()),
+                Phase::Closed(_) => Err(self.refused()),
+                Phase::Open | Phase::Halted(_) => self.edge(),
             }
             .map_err(Failure::from);
             for call in std::mem::take(&mut self.asked.flushes) {
@@ -255,19 +259,19 @@ impl Core {
     /// the host comes back for the next.
     pub(super) fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
         match self.phase {
-            Phase::Halted if self.reopening => Ok(IDLE),
-            Phase::Open | Phase::Halted if self.setup.is_some() => self.migrate(now),
-            Phase::Open | Phase::Halted => {
+            Phase::Halted(stop) if stop.ended() => Ok(IDLE),
+            Phase::Open | Phase::Halted(_) if self.setup.is_some() => self.migrate(now),
+            Phase::Open | Phase::Halted(_) => {
                 let step = self.maintain()?;
                 if self.pages.maintained(step == Step::Busy) {
                     self.release_pages();
                 }
                 Ok(step)
             }
-            Phase::Fenced => {
+            Phase::Fenced(stop) => {
                 // A reopen that carries the calls closes in one unit, so no call of the host's
                 // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
-                let closed = if self.reopening && self.carrying() {
+                let closed = if stop == (Stop::Reopen { emptied: true }) {
                     self.anchor();
                     self.store.close().map(|()| true)
                 } else {
@@ -276,15 +280,15 @@ impl Core {
                 if closed.as_ref().is_ok_and(|closed| !closed) {
                     return Ok(Step::Busy);
                 }
-                self.phase = Phase::Closed;
+                self.phase = Phase::Closed(stop);
                 self.urls.sweep();
                 self.release_pages();
-                if self.reopening && self.asked.closes.is_empty() {
-                    self.reopen(now);
+                if let Stop::Reopen { emptied } = stop {
+                    self.reopen(now, emptied);
                     return Ok(Step::Busy);
                 }
                 self.refuse_carried();
-                if self.reopening {
+                if stop.ended() {
                     self.outbox.pay_all(&failed(&indeterminate().into()));
                 }
                 self.outbox.end();
@@ -294,7 +298,7 @@ impl Core {
                 }
                 Ok(IDLE)
             }
-            Phase::Closed => Ok(IDLE),
+            Phase::Closed(_) => Ok(IDLE),
         }
     }
 

@@ -23,6 +23,9 @@
 //!   sync/auth/partitions.yaml Clear (pushes the clear keeps queued land once; with none queued
 //!   the carry queues the unsent calls, Unpushed), `Incompatible`, `Stale` across a clear, and a store whose disk fills answering its commits failure, serving on
 //!   and reopening (`Withdrawn`: a commit's batch rides its outbox frame, so it is withdrawn whole).
+//! - F53: a close whose unit a full disk fails after `n` and `10n` rows: the handle stays fenced,
+//!   a commit refused `EMBEDDED_CLOSED`; space back, it closes and a second close answers alike
+//!   (`docs/spec/storage/close.md`, Target, Settled). Alone as `unclosed`.
 //! - F14: `n` and `10n` local rows, `rejected` revisions and files awaiting upload, each held
 //!   again after an emptying (`Kept`, `Restored`); the carry's cost held linear, its peak flat;
 //!   a name before its write is durable, a failed keep's or a refused row's restore, none.
@@ -270,6 +273,33 @@ fn withdrawn(n: usize) -> Result<bool, String> {
         "F6",
         "outbox withdrawn settlement: instance ended",
         (small.1, large.1),
+    ))
+}
+
+/// docs/spec/storage/close.md, Target, Settled: a close unit a full disk fails leaves the handle
+/// fenced, every commit refused `EMBEDDED_CLOSED`, not closed nor ended; space back, the close
+/// goes on to its end and a second close answers as the first.
+fn unclosed(n: usize) -> Result<bool, String> {
+    let held = |rows: usize| -> Result<bool, String> {
+        let unclosed = storage::unclosed(rows).map_err(|error| error.to_string())?;
+        println!(
+            "F53 close cut short at {rows} rows: unit {}, commit {}, fenced {}, closed {}, again {}",
+            unclosed.failed.unwrap_or("none"),
+            unclosed.refused.unwrap_or("none"),
+            unclosed.fenced,
+            unclosed.closed,
+            unclosed.again
+        );
+        Ok(unclosed.failed.is_some()
+            && unclosed.refused == Some("EMBEDDED_CLOSED")
+            && unclosed.fenced
+            && unclosed.closed
+            && unclosed.again)
+    };
+    Ok(each(
+        "F53",
+        "close cut short by a full disk: fenced, then closed",
+        (held(n)?, held(10 * n)?),
     ))
 }
 
@@ -1648,6 +1678,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Some("durable") => Some(durable(100, 5)),
         Some("elsewhere") => Some(elsewhere(10)),
         Some("doubled") => Some(doubled(1)),
+        Some("unclosed") => Some(unclosed(10)),
         Some("corrupt") => Some(super::corrupt::run(
             &std::env::temp_dir().join("device-harness"),
         )),
@@ -1699,6 +1730,7 @@ pub fn run(args: &[String]) -> ExitCode {
         full(n),
         withdrawn(n),
         filled(n),
+        unclosed(n),
         store(n),
         carry(10),
         elsewhere(10),
