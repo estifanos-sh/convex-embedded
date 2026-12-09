@@ -99,7 +99,7 @@ Nouns:
     public client API, the convex-mobile SDK shape (`AuthLoading`, `Encoding.swift`,
     `Decoding.swift`), and the states of its system tables (a scheduled function's `pending`). The
     nouns the types took: `Abort`, `Absorption`, `Accumulator`, `Addition`,
-    `Adoption`, `Alias`, `Arrival`, `Ask`, `Assembly`, `Attachment`, `Author`, `Awaited`,
+    `Adoption`, `Alias`, `Arrival`, `Ask`, `Assembly`, `Attachment`, `Auth`, `Author`, `Awaited`,
     `Backlog`, `Berth`, `Breaker`, `Buffered`, `CallPort`, `Capture`, `Card`, `Cleaner`, `Codec`,
     `Copy`, `Coverage`, `Debt`, `Debtor`, `Decoder`, `Delivery`, `Denial`, `Departure`, `Dialect`,
     `Disclosed`, `Display`, `Draft`, `Effects`, `Entry`, `Event`, `Exchange`, `Exit`, `Facts`, `Fault`, `Folder`,
@@ -116,7 +116,7 @@ Nouns:
     `Stance`, `Stash`, `Stepper`, `Stood`, `StorePort`, `Streamed`, `Subject`, `Tenure`, `Texts`,
     `Throw`, `Ticket`, `Tip`, `Titles`, `Tracked`, `Traffic`, `Trail`, `Trainer`, `Trigger`,
     `Unlanded`, `Unread`, `UnsavedPrompt`, `Veil`, `Venue`, `Verdict`, `Vertex`, `Viewer`, `Wire`,
-    `Withheld`.
+    `Withheld`, `Write`.
   from: []
 
 Snapshots:

@@ -11,7 +11,7 @@ struct RootScreen: View {
       if let workspace = app.workspace {
         WorkspaceScreen(app: app, workspace: workspace)
           .transition(.opacity)
-      } else if app.auth == .unknown {
+      } else if case .restore = app.auth {
         LoadingState()
       } else {
         SignInScreen(app: app).transition(.opacity)
@@ -27,6 +27,10 @@ private struct SignInScreen: View {
   let app: AppModel
   @State private var name = ""
   @FocusState private var focused: Bool
+
+  private var entered: Bool {
+    if case .entry = app.auth { true } else { false }
+  }
 
   var body: some View {
     let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -50,10 +54,10 @@ private struct SignInScreen: View {
         .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
         .padding(.top, Theme.spaceXxl)
       Button(action: submit) {
-        if app.auth == .asked { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue") }
+        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue") }
       }
       .buttonStyle(Ink())
-      .disabled(blank || app.auth == .asked)
+      .disabled(blank || entered)
       .padding(.top, Theme.spaceMd)
       if let failure = app.signInFailure {
         Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)

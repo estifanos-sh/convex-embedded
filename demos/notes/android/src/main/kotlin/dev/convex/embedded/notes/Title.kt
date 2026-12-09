@@ -26,21 +26,39 @@ class Title(
     private val scope: CoroutineScope,
     private val edit: suspend (base: String?, next: String) -> Unit,
 ) {
-    /** The base of a write that failed: the draft it was typed over is still unwritten. */
-    private class Failed(val base: String?)
+    /**
+     * Where this field's writes stand. Every write has a serial; a write's edit holds every edit
+     * typed since write `since`: its own, or, sent while a write failed, that failed write's on.
+     */
+    private sealed interface Write {
+        data object Settled : Write
+
+        /** [writes] still to resolve, of which [newest] was sent last and holds every edit since [since]. */
+        data class Sent(val writes: Int, val newest: Long, val since: Long) : Write
+
+        /**
+         * A write failed: the draft typed over [base], from write [since] on, is still unwritten,
+         * whatever the [writes] still to resolve answer, until the next write carries it.
+         */
+        data class Failed(val base: String?, val since: Long, val message: String, val writes: Int) : Write
+    }
 
     var draft by mutableStateOf("")
         private set
-    var saving by mutableStateOf(false)
-        private set
-    var failure by mutableStateOf<String?>(null)
-        private set
+    private var write by mutableStateOf<Write>(Write.Settled)
+    val saving: Boolean
+        get() = when (val now = write) {
+            Write.Settled -> false
+            is Write.Sent -> true
+            is Write.Failed -> now.writes > 0
+        }
+    val failure: String?
+        get() = (write as? Write.Failed)?.message
     var committed: ((Long) -> Unit)? = null
 
     /** Told once every keystroke typed so far is committed or has failed. */
     var settled: (() -> Unit)? = null
-    private var failed: Failed? = null
-    private var writes = 0
+    private var serial = 0L
 
     /** Ends once every write started so far has resolved. */
     private var last: Job? = null
@@ -55,10 +73,13 @@ class Title(
 
     /** A read of the title, shown unless a typed value is still to be written. */
     fun read(title: String) {
-        if (!saving && failed == null && title != draft) draft = title
+        if (write == Write.Settled && title != draft) draft = title
     }
 
-    fun retry() = write(draft, null)
+    /** Writes the draft again after a write failed; nothing otherwise. */
+    fun retry() {
+        if (write is Write.Failed) write(draft, null)
+    }
 
     /** Returns once every keystroke typed so far is committed or has failed. */
     suspend fun settle() {
@@ -66,12 +87,22 @@ class Title(
     }
 
     private fun write(next: String, base: String?) {
-        val from = failed?.base ?: base
-        failed = null
-        failure = null
-        writes++
-        saving = true
-        val since = SystemClock.elapsedRealtimeNanos()
+        val sent = ++serial
+        val (from, since) = when (val now = write) {
+            Write.Settled -> {
+                write = Write.Sent(1, sent, sent)
+                base to sent
+            }
+            is Write.Sent -> {
+                write = Write.Sent(now.writes + 1, sent, sent)
+                base to sent
+            }
+            is Write.Failed -> {
+                write = Write.Sent(now.writes + 1, sent, now.since)
+                now.base to now.since
+            }
+        }
+        val started = SystemClock.elapsedRealtimeNanos()
         val before = last
         // Undispatched, the edit runs on the caller's thread up to its first suspension, so writes
         // reach the client in the order they were typed.
@@ -85,17 +116,23 @@ class Title(
                 error
             }
             before?.join()
-            writes--
-            if (error == null) {
-                committed?.invoke(since)
-            } else {
-                if (failed == null) failed = Failed(from)
-                failure = explain(error)
-            }
-            if (writes == 0) {
-                saving = false
-                settled?.invoke()
-            }
+            write = answered(write, sent, since, from, error)
+            if (error == null) committed?.invoke(started)
+            if (!saving) settled?.invoke()
+        }
+    }
+
+    /**
+     * [now] once write [serial], holding the edits since [since] from [from], is answered. A
+     * failure leaves the draft unwritten unless a newer write already holds every edit it held.
+     */
+    private fun answered(now: Write, serial: Long, since: Long, from: String?, error: Exception?): Write = when (now) {
+        Write.Settled -> now
+        is Write.Failed -> if (error == null) now.copy(writes = now.writes - 1) else now.copy(message = explain(error), writes = now.writes - 1)
+        is Write.Sent -> when {
+            error != null && (now.newest == serial || now.since > since) -> Write.Failed(from, since, explain(error), now.writes - 1)
+            now.writes == 1 -> Write.Settled
+            else -> now.copy(writes = now.writes - 1)
         }
     }
 }

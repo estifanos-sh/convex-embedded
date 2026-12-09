@@ -117,12 +117,19 @@ final class SignIn: AuthProvider, @unchecked Sendable {
 /// shares with this user's other devices, and the signed-in user's workspace.
 @MainActor @Observable
 final class AppModel {
-  enum Auth: Equatable {
-    /// Reading whether this device signed in before.
-    case unknown
+  /// Where sign-in stands. `restore` and `entry` wait on a sign-in and end on its answer only
+  /// while still the current state (an entry by its number); `exit` waits on a sign-out, which a
+  /// sign-in awaits before it starts, so it never signs out the user who signed in meanwhile.
+  enum Auth {
+    /// Signing in again as the name this device signed in with last.
+    case restore
     case signedOut
-    case asked
-    case signedIn(String)
+    case failed(String)
+    /// Signing in as a name just given, the sign-in this number names.
+    case entry(Int)
+    case signedIn(Workspace)
+    /// Signing out: the task ends once the workspace closed and the client logged out.
+    case exit(Task<Void, Never>)
   }
 
   let client: ConvexClientWithAuth<Account>
@@ -133,12 +140,18 @@ final class AppModel {
   /// An invite link opened and not yet answered with Join or Not now, kept through sign-in.
   var invitation: Invitation?
   let perf = Perf()
-  private(set) var auth: Auth = .unknown
-  private(set) var workspace: Workspace?
+  private(set) var auth: Auth = .restore
+  /// The signed-in user's workspace, nil while not signed in.
+  var workspace: Workspace? {
+    if case .signedIn(let workspace) = auth { workspace } else { nil }
+  }
   /// Where this device's peer session stands: how many of the user's other devices it links to.
   private(set) var session: SessionState = .closed
-  var signInFailure: String?
+  var signInFailure: String? {
+    if case .failed(let message) = auth { message } else { nil }
+  }
   @ObservationIgnored private let provider: SignIn
+  @ObservationIgnored private var entries = 0
   @ObservationIgnored private var shared: Session?
   @ObservationIgnored private var following: AnyCancellable?
 
@@ -165,13 +178,15 @@ final class AppModel {
           }
         }
     }
-    guard auth == .unknown else { return }
+    guard case .restore = auth else { return }
     guard SignIn.remembered != nil else {
       auth = .signedOut
       return
     }
-    switch await client.loginFromCache() {
-    case .success(let account): signedIn(account)
+    let result = await client.loginFromCache()
+    guard case .restore = auth else { return }
+    switch result {
+    case .success(let account): auth = .signedIn(Workspace(app: self, name: account.name))
     case .failure: auth = .signedOut
     }
   }
@@ -182,28 +197,37 @@ final class AppModel {
 
   func signIn(_ name: String) async {
     let shown = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !shown.isEmpty, auth != .asked else { return }
-    auth = .asked
-    signInFailure = nil
+    guard !shown.isEmpty else { return }
+    while case .exit(let done) = auth { await done.value }
+    switch auth {
+    case .entry, .exit, .signedIn: return
+    case .restore, .signedOut, .failed: break
+    }
+    entries += 1
+    let entry = entries
+    auth = .entry(entry)
     provider.name = shown
-    switch await client.login() {
-    case .success(let account): signedIn(account)
-    case .failure(let error):
-      signInFailure = describe(error)
-      auth = .signedOut
+    let result = await client.login()
+    guard case .entry(entry) = auth else { return }
+    switch result {
+    case .success(let account): auth = .signedIn(Workspace(app: self, name: account.name))
+    case .failure(let error): auth = .failed(describe(error))
     }
   }
 
+  /// Signs out: the workspace closes, then the client logs out. A second call awaits the first.
   func signOut() async {
-    let closing = workspace
-    workspace = nil
-    await closing?.close()
-    await client.logout()
-    auth = .signedOut
-  }
-
-  private func signedIn(_ account: Account) {
-    auth = .signedIn(account.name)
-    workspace = Workspace(app: self, name: account.name)
+    switch auth {
+    case .exit(let done): await done.value
+    case .signedIn(let workspace):
+      let done = Task {
+        await workspace.close()
+        await self.client.logout()
+        self.auth = .signedOut
+      }
+      auth = .exit(done)
+      await done.value
+    case .restore, .signedOut, .failed, .entry: break
+    }
   }
 }

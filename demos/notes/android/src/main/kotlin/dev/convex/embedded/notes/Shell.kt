@@ -74,11 +74,10 @@ import kotlinx.coroutines.launch
 fun NotesScreen(app: AppModel) {
     NotesTheme(dark = app.dark ?: isSystemInDarkTheme()) {
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
-            val workspace = app.workspace
-            when {
-                workspace != null -> Shell(workspace)
-                app.restoring -> Waiting()
-                else -> SignInScreen(app)
+            when (val auth = app.auth) {
+                is AppModel.Auth.SignedIn -> Shell(auth.workspace)
+                AppModel.Auth.Restore -> Waiting()
+                AppModel.Auth.SignedOut, is AppModel.Auth.Failed, is AppModel.Auth.Entry, is AppModel.Auth.Exit -> SignInScreen(app)
             }
         }
     }
@@ -197,6 +196,7 @@ fun SignInScreen(app: AppModel) {
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim()) } }
+    val failure = (app.auth as? AppModel.Auth.Failed)?.message
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
@@ -211,14 +211,14 @@ fun SignInScreen(app: AppModel) {
                 onValueChange = { name = it },
                 label = { Text("Your name") },
                 singleLine = true,
-                isError = app.signFailure != null,
-                supportingText = app.signFailure?.let { failure -> { Text(failure) } },
+                isError = failure != null,
+                supportingText = failure?.let { failure -> { Text(failure) } },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(24.dp))
-            Primary("Continue", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && !app.signing)
+            Primary("Continue", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
             Spacer(Modifier.height(16.dp))
             Text(
                 "Signing in with the same name on another device lets you add it.",

@@ -18,7 +18,9 @@ import dev.convex.android.Session
 import dev.convex.android.SessionState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -86,16 +88,34 @@ class AppModel(private val context: Context) {
     val connection = Connection(scope, client, deployed = BuildConfig.DEPLOYMENT_URL.isNotEmpty())
     val perf = Perf()
 
-    /** The signed-in user's workspace; null while signed out. */
-    var workspace by mutableStateOf<Workspace?>(null)
-        private set
-    var signing by mutableStateOf(false)
+    /**
+     * Where sign-in stands. [Restore] and [Entry] wait on a sign-in and end on its answer, only
+     * while still the current state; [Exit] waits on a sign-out, which a sign-in awaits before it
+     * starts, so it never signs out the user who signed in meanwhile.
+     */
+    sealed interface Auth {
+        /** Signing in again as the name this device signed in with last. */
+        data object Restore : Auth
+
+        data object SignedOut : Auth
+
+        data class Failed(val message: String) : Auth
+
+        /** Signing in as a name just given. */
+        class Entry : Auth
+
+        data class SignedIn(val workspace: Workspace) : Auth
+
+        /** Signing out: [done] ends once the client is logged out. */
+        data class Exit(val done: Job) : Auth
+    }
+
+    var auth by mutableStateOf<Auth>(if (signIn.name != null) Auth.Restore else Auth.SignedOut)
         private set
 
-    /** Whether the name this device signed in with last is being signed in again. */
-    var restoring by mutableStateOf(signIn.name != null)
-        private set
-    var signFailure by mutableStateOf<String?>(null)
+    /** The signed-in user's workspace; null while not signed in. */
+    val workspace: Workspace?
+        get() = (auth as? Auth.SignedIn)?.workspace
 
     /**
      * The peer session with this user's other devices, always open: it dials nothing while no
@@ -120,28 +140,46 @@ class AppModel(private val context: Context) {
             } catch (_: Exception) {
             }
         }
-        if (signIn.name != null) scope.launch { start(client.loginFromCache()) }
+        if (auth == Auth.Restore) scope.launch { start(Auth.Restore, client.loginFromCache()) }
     }
 
     /** Signs in as [name]: the device signs its own token, so this works offline. */
     suspend fun signIn(name: String) {
-        if (signing) return
-        signing = true
-        signFailure = null
+        var now = auth
+        while (now is Auth.Exit) {
+            now.done.join()
+            now = auth
+        }
+        when (now) {
+            is Auth.Entry, is Auth.Exit -> return
+            is Auth.SignedIn -> now.workspace.close()
+            Auth.Restore, Auth.SignedOut, is Auth.Failed -> Unit
+        }
+        val entry = Auth.Entry()
+        auth = entry
         signIn.name = name
-        start(client.login(context))
-        signing = false
+        val result = try {
+            client.login(context)
+        } catch (error: CancellationException) {
+            if (auth === entry) auth = Auth.SignedOut
+            throw error
+        }
+        start(entry, result)
     }
 
-    private fun start(result: Result<String>) {
-        restoring = false
-        result.onSuccess { name ->
-            workspace?.close()
-            workspace = Workspace(this, name).also { opened ->
-                invited?.let { opened.go(Route.Join(it)) }
-                invited = null
-            }
-        }.onFailure { signFailure = explain(it) }
+    private fun start(asked: Auth, result: Result<String>) {
+        if (auth !== asked) return
+        auth = result.fold(
+            { name ->
+                Auth.SignedIn(
+                    Workspace(this, name).also { opened ->
+                        invited?.let { opened.go(Route.Join(it)) }
+                        invited = null
+                    },
+                )
+            },
+            { if (asked == Auth.Restore) Auth.SignedOut else Auth.Failed(explain(it)) },
+        )
     }
 
     /** Opens the invite link whose text is [text]: now, or once someone signs in. */
@@ -150,9 +188,23 @@ class AppModel(private val context: Context) {
         if (opened == null) invited = text else opened.go(Route.Join(text))
     }
 
+    /** Signs out: the workspace closes, then the client logs out. A second call awaits the first. */
     suspend fun signOut() {
-        workspace?.close()
-        workspace = null
-        client.logout(context)
+        when (val now = auth) {
+            is Auth.Exit -> now.done.join()
+            is Auth.SignedIn -> {
+                val done = scope.launch(start = CoroutineStart.LAZY) {
+                    try {
+                        client.logout(context)
+                    } finally {
+                        auth = Auth.SignedOut
+                    }
+                }
+                auth = Auth.Exit(done)
+                now.workspace.close()
+                done.join()
+            }
+            Auth.Restore, Auth.SignedOut, is Auth.Failed, is Auth.Entry -> Unit
+        }
     }
 }

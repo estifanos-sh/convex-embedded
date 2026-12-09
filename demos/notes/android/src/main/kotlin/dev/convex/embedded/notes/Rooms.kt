@@ -273,33 +273,53 @@ private fun RoleMenu(role: String, roles: List<Pair<String, String>>, remove: ((
  * unlock runs as the screen first shows, once however often it is shown.
  */
 class JoinModel(private val workspace: Workspace, val text: String) {
+    /**
+     * Where the invite stands. [Asked] waits on the unlock it names and ends on that answer only
+     * while still the current state; [Closed] is the screen gone, which no later answer leaves.
+     */
     sealed interface State {
-        data object Asked : State
+        class Asked : State
 
-        data class Opened(val token: String, val invite: Live<Invited?>, val inside: Pages<Inside>) : State
+        data class Opened(val token: String, val invite: Live<Invited?>, val inside: Pages<Inside>, val join: Join) : State
 
         data class Failed(val message: String, val again: Boolean) : State
+
+        data object Closed : State
     }
 
-    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed("This link is missing its last part. Open the whole link you were sent.", again = false) else State.Asked)
+    /** Join on an opened invite: [Asked] waits on `spaces:join` and the spaces list holding the space. */
+    sealed interface Join {
+        data object Idle : Join
+
+        class Asked : Join
+
+        data class Refused(val message: String) : Join
+    }
+
+    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed("This link is missing its last part. Open the whole link you were sent.", again = false) else State.Asked())
         private set
-    var joining by mutableStateOf(false)
-        private set
-    var failure by mutableStateOf<String?>(null)
-        private set
-    private var closed = false
+    val joining: Boolean
+        get() = (state as? State.Opened)?.join is Join.Asked
+    val failure: String?
+        get() = ((state as? State.Opened)?.join as? Join.Refused)?.message
 
     init {
-        if (state == State.Asked) open()
+        (state as? State.Asked)?.let(::unlock)
     }
 
     /** Files the join: as the screen first shows, and again after it failed. */
     fun open() {
-        state = State.Asked
+        if (state !is State.Failed) return
+        val asked = State.Asked()
+        state = asked
+        unlock(asked)
+    }
+
+    private fun unlock(asked: State.Asked) {
         workspace.scope.launch {
-            state = try {
+            val next = try {
                 val opened = workspace.client.mutation<Opened?>("_embedded/keys:unlock", mapOf("value" to text))
-                if (closed) return@launch
+                if (state !== asked) return@launch
                 if (opened == null) {
                     State.Failed("This isn’t an invite link. Open the whole link you were sent.", again = false)
                 } else {
@@ -307,6 +327,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
                         opened.token,
                         workspace.client.live<Invited?>(workspace.scope, "invites:get", mapOf("token" to opened.token)),
                         workspace.client.pages<Inside>(workspace.scope, "invites:members", mapOf("token" to opened.token), 8.0) { it.user },
+                        Join.Idle,
                     )
                 }
             } catch (error: CancellationException) {
@@ -314,35 +335,42 @@ class JoinModel(private val workspace: Workspace, val text: String) {
             } catch (error: Exception) {
                 State.Failed(joinRefusal(error), again = true)
             }
+            if (state === asked) state = next
         }
     }
 
     /**
      * Joins the space, then opens its home page once the spaces list holds it, so the page opens
-     * knowing whether the space is private.
+     * knowing whether the space is private. Nothing opens once the screen has closed.
      */
     fun join() {
         val opened = state as? State.Opened ?: return
-        if (joining) return
-        joining = true
-        failure = null
+        if (opened.join is Join.Asked) return
+        val asked = Join.Asked()
+        state = opened.copy(join = asked)
         workspace.scope.launch {
-            try {
+            val refused = try {
                 val space = workspace.client.mutation<String>("spaces:join", mapOf("token" to opened.token))
-                snapshotFlow { workspace.entry(space) != null || workspace.spaces.failure != null }.first { it }
-                enter(space, opened.invite.value?.home)
+                snapshotFlow { workspace.entry(space) != null || workspace.spaces.failure != null || (state as? State.Opened)?.join !== asked }.first { it }
+                val now = state as? State.Opened
+                if (now?.join === asked) {
+                    state = now.copy(join = Join.Idle)
+                    enter(space, now.invite.value?.home)
+                }
+                return@launch
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                failure = joinRefusal(error)
-            } finally {
-                joining = false
+                joinRefusal(error)
             }
+            val now = state as? State.Opened
+            if (now?.join === asked) state = now.copy(join = Join.Refused(refused))
         }
     }
 
     /** Leaves this screen for [space]'s [home] page, or the space when it has none. */
     fun enter(space: String, home: String?) {
+        if (state !is State.Opened) return
         if (workspace.route == Route.Join(text)) workspace.back()
         workspace.go(if (home == null) Route.Space(space) else Route.Page(home, space))
     }
@@ -353,11 +381,12 @@ class JoinModel(private val workspace: Workspace, val text: String) {
         opened.inside.reopen()
     }
 
+    /** The screen is gone: a join or unlock still running ends without a word. A second close does nothing more. */
     fun close() {
-        closed = true
-        val opened = state as? State.Opened ?: return
-        opened.invite.close()
-        opened.inside.close()
+        val opened = state as? State.Opened
+        state = State.Closed
+        opened?.invite?.close()
+        opened?.inside?.close()
     }
 }
 
@@ -366,7 +395,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
 fun JoinScreen(workspace: Workspace, text: String) {
     val join = remember(text) { workspace.joining(text) }
     when (val state = join.state) {
-        JoinModel.State.Asked -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
+        is JoinModel.State.Asked, JoinModel.State.Closed -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
         is JoinModel.State.Failed -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
             Empty(
                 "This invite didn’t open",
