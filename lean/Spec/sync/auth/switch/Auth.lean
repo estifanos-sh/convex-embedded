@@ -6,7 +6,7 @@ namespace Spec.sync.auth.switch.Auth
 inductive State where
   | Unset
   | Held (rejections : Nat) (confirmation : Spec.sync.auth.switch.Confirmation.State)
-  | Stale (rejections : Nat)
+  | Stale (rejections : Nat) (confirmation : Spec.sync.auth.switch.Confirmation.State)
   | Refused
   deriving DecidableEq, Repr
 
@@ -20,36 +20,36 @@ inductive Input where
 inductive Step : State → Input → State → Prop where
   | Unset_Token_Held {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
       Step .Unset .Token (.Held t_rejections t_confirmation)
-  | Unset_Rejected_Stale {t_rejections : Nat} :
-      Step .Unset .Rejected (.Stale t_rejections)
+  | Unset_Rejected_Stale {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step .Unset .Rejected (.Stale t_rejections t_confirmation)
   | Unset_Rejected_Refused :
       Step .Unset .Rejected .Refused
   | Unset_Switched_Unset :
       Step .Unset .Switched .Unset
   | Held_Token_Held {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
       Step (.Held s_rejections s_confirmation) .Token (.Held t_rejections t_confirmation)
-  | Held_Rejected_Stale {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} :
-      Step (.Held s_rejections s_confirmation) .Rejected (.Stale t_rejections)
+  | Held_Rejected_Stale {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Held s_rejections s_confirmation) .Rejected (.Stale t_rejections t_confirmation)
   | Held_Rejected_Refused {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} :
       Step (.Held s_rejections s_confirmation) .Rejected .Refused
   | Held_Confirmed_Held {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
       Step (.Held s_rejections s_confirmation) .Confirmed (.Held t_rejections t_confirmation)
   | Held_Switched_Unset {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} :
       Step (.Held s_rejections s_confirmation) .Switched .Unset
-  | Stale_Token_Held {s_rejections : Nat} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
-      Step (.Stale s_rejections) .Token (.Held t_rejections t_confirmation)
-  | Stale_Token_Stale {s_rejections : Nat} {t_rejections : Nat} :
-      Step (.Stale s_rejections) .Token (.Stale t_rejections)
-  | Stale_Token_Refused {s_rejections : Nat} :
-      Step (.Stale s_rejections) .Token .Refused
-  | Stale_Rejected_Stale {s_rejections : Nat} {t_rejections : Nat} :
-      Step (.Stale s_rejections) .Rejected (.Stale t_rejections)
-  | Stale_Rejected_Refused {s_rejections : Nat} :
-      Step (.Stale s_rejections) .Rejected .Refused
-  | Stale_Confirmed_Stale {s_rejections : Nat} {t_rejections : Nat} :
-      Step (.Stale s_rejections) .Confirmed (.Stale t_rejections)
-  | Stale_Switched_Unset {s_rejections : Nat} :
-      Step (.Stale s_rejections) .Switched .Unset
+  | Stale_Token_Held {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Token (.Held t_rejections t_confirmation)
+  | Stale_Token_Stale {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Token (.Stale t_rejections t_confirmation)
+  | Stale_Token_Refused {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Token .Refused
+  | Stale_Rejected_Stale {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Rejected (.Stale t_rejections t_confirmation)
+  | Stale_Rejected_Refused {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Rejected .Refused
+  | Stale_Confirmed_Stale {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} {t_rejections : Nat} {t_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Confirmed (.Stale t_rejections t_confirmation)
+  | Stale_Switched_Unset {s_rejections : Nat} {s_confirmation : Spec.sync.auth.switch.Confirmation.State} :
+      Step (.Stale s_rejections s_confirmation) .Switched .Unset
   | Refused_Token_Refused :
       Step .Refused .Token .Refused
   | Refused_Rejected_Refused :
