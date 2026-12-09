@@ -1,8 +1,8 @@
 //! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, CoreEffect, EmbeddedStore, Image, Listed, Outbox, Principal,
-    Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    Audience, BTreeMap, BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Listed, Outbox,
+    Principal, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -271,7 +271,12 @@ impl Rooms {
                 &mut self.unsent,
             )?;
             asked |= !dials.is_empty();
-            self.wanted.extend(dials);
+            for key in dials {
+                let dial = self.wanted.entry(key).or_insert(Dial::Asked);
+                if *dial == Dial::Unasked {
+                    *dial = Dial::Dialed;
+                }
+            }
         }
         for effect in self.effects.drain(..) {
             outbox.effect(&effect);

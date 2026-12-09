@@ -18,6 +18,21 @@ pub enum Presence {
 #[cfg(feature = "counters")]
 pub static STOOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/peers.yaml, Departed
+#[cfg(feature = "counters")]
+pub static JUDGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "counters")]
+fn judged(by: usize) {
+    JUDGED.fetch_add(
+        u64::try_from(by).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[cfg(not(feature = "counters"))]
+const fn judged(_: usize) {}
+
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -125,34 +140,32 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    #[must_use]
-    pub fn lost(&self) -> Vec<[u8; 32]> {
-        let room = &*self.room;
+    pub fn lost(&mut self) -> Vec<[u8; 32]> {
+        let room = &mut *self.room;
         let me = room.me();
-        let mut found = Vec::new();
-        for (&(author, turn), held) in room.frames.range((me, 0)..=(me, u32::MAX)) {
-            let beaten = held.motions.iter().any(|&(op, motion)| {
-                let Some(write) = usize::try_from(op).ok().and_then(|at| held.writes.get(at))
-                else {
-                    return false;
-                };
-                let placed = room
-                    .index
-                    .contains(&(write.unit().clone(), author, turn, op));
-                let Some(rank) = ranked(room, author, turn, op) else {
-                    return false;
-                };
-                motion == Motion::Depart
-                    && placed
-                    && room.writes(&write.cell).any(|(other, at, by)| {
-                        room.motion(other, at, by) == Motion::Depart
-                            && ranked(room, other, at, by).is_some_and(|held| held > rank)
-                    })
-            });
-            if beaten {
-                found.push(held.header.digest);
-            }
+        let mut found = BTreeSet::new();
+        for cell in std::mem::take(&mut room.departed) {
+            let departures: Vec<(Author, u32, Rank)> = room
+                .writes(&cell)
+                .filter(|&(author, turn, op)| room.motion(author, turn, op) == Motion::Depart)
+                .filter_map(|(author, turn, op)| {
+                    Some((author, turn, ranked(room, author, turn, op)?))
+                })
+                .collect();
+            judged(1 + departures.len());
+            let Some(top) = departures.iter().map(|(.., rank)| *rank).max() else {
+                continue;
+            };
+            found.extend(
+                departures
+                    .into_iter()
+                    .filter(|&(author, _, rank)| author == me && rank < top)
+                    .map(|(author, turn, _)| (author, turn)),
+            );
         }
         found
+            .into_iter()
+            .filter_map(|key| room.frames.get(&key).map(|held| held.header.digest))
+            .collect()
     }
 }

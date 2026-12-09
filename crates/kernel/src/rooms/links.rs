@@ -1,20 +1,28 @@
 //! The rooms' links and streams: dials, the streams a link opens, and the bytes each carries.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Digest, EmbeddedStore, Era, Link,
-    Listed, Outbox, Reader, Room, Rooms, Seated, Side, StorageError, Stream, VecDeque, Writer,
+    Audience, BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era,
+    Link, Listed, Outbox, Reader, Room, Rooms, Seated, Side, StorageError, Stream, VecDeque,
+    Writer, unasked,
 };
 
 impl Rooms {
     /// Whether a dial of `key` this end's rooms made is out.
     pub(crate) fn dials(&self, key: &[u8; 32]) -> bool {
-        self.dialing.contains(key)
+        matches!(self.wanted.get(key), Some(Dial::Dialed | Dial::Unasked))
     }
 
     /// A room's dial of `key` ended: a link, whose handshake `linked` reports, or none.
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
-        if link.is_none() {
-            self.dialing.remove(key);
+        if link.is_some() {
+            return;
+        }
+        match self.wanted.get_mut(key) {
+            Some(dial @ Dial::Dialed) => *dial = Dial::Asked,
+            Some(Dial::Unasked) => {
+                self.wanted.remove(key);
+            }
+            Some(Dial::Asked) | None => {}
         }
     }
 
@@ -107,7 +115,6 @@ impl Rooms {
                 channels: BTreeMap::new(),
             },
         );
-        self.dialing.remove(&key);
         self.wanted.remove(&key);
         self.open(link);
     }
@@ -320,12 +327,15 @@ impl Rooms {
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let linked: BTreeSet<[u8; 32]> = self.links.values().map(|link| link.key).collect();
-        self.wanted.retain(|key| !linked.contains(key));
-        for key in &self.wanted {
-            if self.dialing.contains(key)
-                || principal.contains_key(key)
-                || self.refused.contains(key)
-            {
+        unasked(&mut self.wanted, &|key| !linked.contains(key));
+        let asked: Vec<[u8; 32]> = self
+            .wanted
+            .iter()
+            .filter(|(_, dial)| **dial == Dial::Asked)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in &asked {
+            if principal.contains_key(key) || self.refused.contains(key) {
                 continue;
             }
             let addresses = store.book().read(key)?;
@@ -338,7 +348,7 @@ impl Rooms {
                 self.unsent = self.unsent.saturating_add(1);
                 continue;
             }
-            self.dialing.insert(*key);
+            self.wanted.insert(*key, Dial::Dialed);
             outbox.effect(&CoreEffect::Dial {
                 key: key.to_vec(),
                 addresses: storage::Addresses::encode(&addresses),

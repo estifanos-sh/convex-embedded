@@ -54,7 +54,7 @@ pub use self::types::{
 pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
 pub use storage::room::Record;
 #[cfg(feature = "counters")]
-pub use storage::room::STOOD;
+pub use storage::room::{JUDGED, STOOD};
 
 pub use storage::room::{Tables, projected};
 
@@ -196,6 +196,8 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Released
     again: BTreeSet<(String, String)>,
     shown: (Vec<(String, String)>, storage::Rendered),
+    /// docs/spec/storage/durability.md, Savepoint
+    uncommitted: Renders,
     members: Members,
     /// docs/spec/storage/durability.md, Marker
     kept: BTreeSet<(Author, u32)>,
@@ -221,6 +223,14 @@ pub struct Stream {
 #[inline(never)]
 fn injected() -> StorageError {
     StorageError::Invariant("a room's event failed as the bench asked".to_owned())
+}
+
+/// docs/spec/storage/durability.md, Savepoint
+#[derive(Default)]
+struct Renders {
+    rows: Vec<(String, String)>,
+    rendered: storage::Rendered,
+    again: BTreeSet<(String, String)>,
 }
 
 fn packed(author: Author) -> u64 {
@@ -266,6 +276,7 @@ impl Stream {
             rule,
             again: BTreeSet::new(),
             shown: (Vec::new(), storage::Rendered::default()),
+            uncommitted: Renders::default(),
             members: Members::default(),
             kept: BTreeSet::new(),
             overlay: Overlay::new(ring, &[]),
@@ -386,7 +397,9 @@ impl Stream {
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
     ) -> Result<T, StorageError> {
         if !event.lends(self.order) {
-            if !event.seated(self.order) {
+            let seated = event.seated(self.order);
+            self.settle(seated);
+            if !seated {
                 self.unqueue();
             }
             self.queued = self.out.len();
@@ -408,9 +421,22 @@ impl Stream {
         self.counts.landings = self.counts.landings.saturating_add(read);
         if done.is_err() {
             self.kept.clear();
-            self.again.clear();
+            self.settle(false);
         }
         done
+    }
+
+    /// docs/spec/storage/durability.md, Savepoint
+    fn settle(&mut self, committed: bool) {
+        let renders = std::mem::take(&mut self.uncommitted);
+        if committed {
+            self.shown.0.extend(renders.rows);
+            self.shown.1.moved |= renders.rendered.moved;
+            self.shown.1.placed.extend(renders.rendered.placed);
+            self.shown.1.left.extend(renders.rendered.left);
+        } else {
+            self.again.extend(renders.again);
+        }
     }
 
     /// The store whose residents hold the room's order.
@@ -529,22 +555,31 @@ impl Stream {
         self.counts.offered += u64::try_from(offered).unwrap_or(u64::MAX);
         self.counts.logged += u64::try_from(logged).unwrap_or(u64::MAX);
         if let Some((moved, rendered)) = order.facts.render(&renders) {
-            self.shown.0.extend(moved);
-            self.shown.1.moved |= rendered.moved;
-            self.shown.1.placed.extend(rendered.placed);
-            self.shown.1.left.extend(rendered.left);
+            let uncommitted = &mut self.uncommitted;
+            uncommitted.rows.extend(moved);
+            uncommitted.rendered.moved |= rendered.moved;
+            uncommitted.rendered.placed.extend(rendered.placed);
+            uncommitted.rendered.left.extend(rendered.left);
         }
+        self.uncommitted.again.extend(again);
     }
 
-    /// docs/spec/sync/peers.yaml, Released
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/storage/durability.md, Savepoint
     pub fn rendered(&mut self) -> (Vec<(String, String)>, storage::Rendered) {
+        let seated = self.room(|_| ()).is_some();
+        self.settle(seated);
         std::mem::take(&mut self.shown)
     }
 
     /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn owes(&self) -> bool {
-        !self.shown.0.is_empty() || !self.shown.1.placed.is_empty() || !self.shown.1.left.is_empty()
+        [&self.shown.0, &self.uncommitted.rows]
+            .iter()
+            .any(|rows| !rows.is_empty())
+            || [&self.shown.1, &self.uncommitted.rendered]
+                .iter()
+                .any(|rendered| !rendered.placed.is_empty() || !rendered.left.is_empty())
     }
 
     /// docs/spec/sync/peers.yaml, Released

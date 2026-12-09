@@ -105,6 +105,10 @@
 //!   departures of `m` from no epoch, all undecided at account 2: a presence of `m` visits the
 //!   departures of the epochs it asks of alone, so at k = 10 and 100 the departures it visits are
 //!   within twice (docs/spec/sync/peers.yaml, Departed; principles.Cost; review 1208-c's R-3).
+//! - `judged`: account 1 frames 100, then 1,000, departures offline, each of a row of its own,
+//!   then one more: the frames and cells a turn's `lost` visits are within twice; once account
+//!   2's deeper departure of that row arrives, `lost` finds account 1's departure of it
+//!   (docs/spec/sync/peers.yaml, Departed; principles.Cost).
 //! - `unframed`: account 1's device, seated in the room, commits a record writing only a row of
 //!   `logs`, a table no room's frames write: its framing reads no store key, for a room reads the
 //!   landings of its own tables' rows alone (principles.Cost; review 1208-c's `recall_rows`).
@@ -150,6 +154,9 @@
 //! - `regrown`: a failed event, then a commit rolled back after its event lent the order, each
 //!   followed by the logs growing the room's audience log while the order stands dropped: a frame
 //!   anchored at the new entry places (docs/spec/sync/peers.yaml, Room, Forked; review-wrooms5 B1).
+//!   Beside it, a landing that moves a row's render in an event that fails, or in a commit that
+//!   rolls back, reports no row; the landing committed after reports it once
+//!   (docs/spec/storage/durability.md, Savepoint; docs/spec/sync/peers.yaml, Released).
 //! - `spared`: an end takes a frame it relays and writes one of its own, then one of its events
 //!   fails and another event follows before its queue drains: the far end it relays to shows both
 //!   frames, as only the failed event's frames go unsent (Forked; review-wrooms5 #2).
@@ -3022,6 +3029,64 @@ fn stands() -> Result<String, String> {
     Ok(said)
 }
 
+fn departure(row: &str) -> Named {
+    Named {
+        field: String::new(),
+        motion: Motion::Depart,
+        ..named(row, "")
+    }
+}
+
+/// See the module's `judged`.
+fn judged_at(n: u32) -> Result<(u64, bool), String> {
+    use std::sync::atomic::Ordering;
+    let (mut writer, mut taker) = (end(1, 2), end(2, 2));
+    for at in 0..n {
+        writer
+            .frame(
+                &[departure(&format!("m{at}"))],
+                Principal::default(),
+                &mut sign(1),
+            )
+            .ok_or("the writer framed no departure")?;
+    }
+    if !writer.lost().is_empty() {
+        return Err(format!("{n} departures no one beat are lost"));
+    }
+    let beaten = writer
+        .frame(&[departure("m")], Principal::default(), &mut sign(1))
+        .ok_or("the writer framed no departure")?
+        .header
+        .digest;
+    remote::link::room::JUDGED.store(0, Ordering::Relaxed);
+    let unbeaten = writer.lost();
+    let visited = remote::link::room::JUDGED.load(Ordering::Relaxed);
+    if !unbeaten.is_empty() {
+        return Err(format!("a departure no one beat is lost at {n}"));
+    }
+    writer.linked(1, &key(2));
+    taker.linked(2, &key(1));
+    carried(&mut writer, &mut taker);
+    taker
+        .frame(&[departure("m")], Principal::default(), &mut sign(2))
+        .ok_or("the taker framed no departure")?;
+    carried(&mut writer, &mut taker);
+    Ok((visited, writer.lost() == [beaten]))
+}
+
+/// docs/spec/sync/peers.yaml, Departed: see the module's `judged`.
+fn judged() -> Result<String, String> {
+    let (small, found) = judged_at(100)?;
+    let (large, found_large) = judged_at(1_000)?;
+    let said = format!(
+        "frames and cells a turn's lost visits {small} -> {large} at 100 -> 1,000 own departures offline; the beaten departure found lost {found} -> {found_large}"
+    );
+    if large > small.max(1) * 2 || !found || !found_large {
+        return Err(said);
+    }
+    Ok(said)
+}
+
 /// docs/spec/sync/peers.yaml, Departed: see the module's `unframed`.
 fn unframed(dir: &Path) -> Result<String, String> {
     let (store, mut device, mut peer) = device(dir, "unframed")?;
@@ -4193,9 +4258,96 @@ fn regrown(dir: &Path) -> Result<String, String> {
             "after a {}: the frame anchored at the grown entry shows {shown}, {waits} frame(s) wait",
             if rolled { "rolled-back commit" } else { "failed event" }
         ));
+        let (reported, after, title) = unrendered_at(dir, rolled)?;
+        held &= reported == 0 && after == 1 && title == "Some(String(\"orig\"))";
+        said.push(format!(
+            "a landing's render in a {} reports {reported} row(s), committed after {after}, title {title}",
+            if rolled { "rolled-back commit" } else { "failed event" }
+        ));
     }
     let said = said.join("; ");
     if held { Ok(said) } else { Err(said) }
+}
+
+/// See the module's `regrown`.
+fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), String> {
+    let home = dir.join(format!("rooms-unrendered-{rolled}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let landed = value::Object::from([
+        ("team".to_owned(), value::Value::String(NAME.to_owned())),
+        ("title".to_owned(), value::Value::String("orig".to_owned())),
+    ]);
+    paged(&store, &x, landed, Vec::new())?;
+    store
+        .rooms()
+        .landed("notes", &x, false)
+        .map_err(|error| error.to_string())?;
+    let mut device = Stream::new(
+        (Arc::clone(&store), NAME),
+        RING,
+        key(1),
+        author(1),
+        &[1; 32],
+        &members(2),
+        (
+            tables(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| true),
+        ),
+    );
+    let mut peer = end(2, 2);
+    peer.linked(1, &key(1));
+    device.linked(2, &key(2));
+    carried(&mut peer, &mut device);
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carried(&mut peer, &mut device);
+    store
+        .rooms()
+        .event(|event| {
+            let again = event.unswitch()?.into_iter().collect();
+            device.again_in(event, &again)
+        })
+        .map_err(|error| error.to_string())?;
+    drop(device.rendered());
+    if field(&store, &x, "title") != "Some(String(\"p\"))" {
+        return Err(format!(
+            "account 2's write renders x's title {}",
+            field(&store, &x, "title")
+        ));
+    }
+    let mut marks = sequence::room::Marks::default();
+    marks.take(author(2), 0);
+    let units: [storage::room::Unit; 1] = [(String::new(), marks, Vec::new(), None)];
+    let rows: [(&str, &str, &[storage::room::Unit]); 1] = [("notes", &x, &units)];
+    let undone = store.rooms().event(|event| {
+        device.lend_in(event, |_, order| {
+            order.land(&rows);
+            if !rolled {
+                order
+                    .facts
+                    .fail(failed("the bench failed the landing's event"));
+            }
+        })?;
+        Err::<(), _>(failed("the bench rolled the landing's commit back"))
+    });
+    drop(undone);
+    let reported = device.rendered().0.len();
+    store
+        .rooms()
+        .event(|event| device.lend_in(event, |_, order| order.land(&rows)))
+        .map_err(|error| error.to_string())?;
+    let after = device.rendered().0.len();
+    Ok((reported, after, field(&store, &x, "title")))
 }
 
 /// [`regrown`] after a failed event, or a commit rolled back where `rolled`: whether the frame
@@ -4519,7 +4671,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 47] = [
+const ROWS: [&str; 48] = [
     "exchange",
     "forged",
     "principal",
@@ -4549,6 +4701,7 @@ const ROWS: [&str; 47] = [
     "reopened",
     "epoch",
     "stands",
+    "judged",
     "unframed",
     "typed",
     "resident",
@@ -4600,6 +4753,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "reopened" => vec![("reopened", reopened(dir))],
         "epoch" => vec![("epoch", epoch(dir))],
         "stands" => vec![("stands", stands())],
+        "judged" => vec![("judged", judged())],
         "unframed" => vec![("unframed", unframed(dir))],
         "typed" => vec![("typed", typed(dir))],
         "resident" => vec![("resident", resident(dir))],

@@ -160,6 +160,28 @@ impl Channel {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Dialed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dial {
+    Asked,
+    Dialed,
+    Unasked,
+}
+
+/// docs/spec/sync/peers.yaml, Dialed
+fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bool) {
+    wanted.retain(|key, dial| {
+        if asks(key) {
+            return true;
+        }
+        if *dial == Dial::Asked {
+            return false;
+        }
+        *dial = Dial::Unasked;
+        true
+    });
+}
+
 #[derive(Default)]
 pub(crate) struct Rooms {
     held: BTreeMap<Audience, Room>,
@@ -177,9 +199,8 @@ pub(crate) struct Rooms {
     /// the relays the book holds for them.
     asks: Vec<Home>,
     homes: BTreeMap<[u8; 32], Option<String>>,
-    /// The keys the streams asked dialed that no link reaches yet, and those a dial is out for.
-    wanted: BTreeSet<[u8; 32]>,
-    dialing: BTreeSet<[u8; 32]>,
+    /// docs/spec/sync/peers.yaml, Dialed
+    wanted: BTreeMap<[u8; 32], Dial>,
     /// docs/spec/sync/peers.yaml, Dialed: the keys whose end refused this device's link
     /// `identity`, its logs not seating this device, and what the rooms' logs held then: such a
     /// key is dialed again once they move, never on the link's end alone, which would dial it
@@ -449,7 +470,7 @@ impl Rooms {
         self.carried.clear();
         self.held.clear();
         self.asks.clear();
-        self.wanted.clear();
+        unasked(&mut self.wanted, &|_| false);
         self.ranked.clear();
         self.pending.clear();
         self.left.clear();
@@ -479,8 +500,10 @@ impl Rooms {
                 })
             })
             .collect();
-        self.wanted
-            .retain(|wanted| self.held.values().any(|room| room.seats(wanted)));
+        let held = &self.held;
+        unasked(&mut self.wanted, &|key| {
+            held.values().any(|room| room.seats(key))
+        });
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment decided this device's record
