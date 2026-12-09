@@ -126,7 +126,8 @@ private final class Unredirected: NSObject, URLSessionTaskDelegate {
 /// download's bytes as they arrive, and answers once the task ends.
 private final class Transfer: NSObject, URLSessionDataDelegate {
   private enum Kind {
-    case upload(body: (UInt32) throws -> Data?, feed: Feed?)
+    case upload(body: (UInt32) throws -> Data?)
+    case fed(body: (UInt32) throws -> Data?, Feed)
     case download(sink: (Data) throws -> Void)
   }
 
@@ -141,7 +142,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   private var phase = Phase.asked
 
   init(body: @escaping (UInt32) throws -> Data?, done: @escaping (Result<(Int, Data), Error>) -> Void) {
-    self.kind = .upload(body: body, feed: nil)
+    self.kind = .upload(body: body)
     self.done = done
   }
 
@@ -174,15 +175,22 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     _ session: URLSession, task: URLSessionTask,
     needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
   ) {
-    guard case .upload(let body, _) = kind else { return completionHandler(nil) }
+    let body: (UInt32) throws -> Data?
+    switch kind {
+    case .upload(let asked), .fed(let asked, _): body = asked
+    case .download: return completionHandler(nil)
+    }
     do {
-      guard let first = try body(0) else { return completionHandler(InputStream(data: Data())) }
+      guard let first = try body(0) else {
+        kind = .upload(body: body)
+        return completionHandler(InputStream(data: Data()))
+      }
       var input: InputStream?
       var output: OutputStream?
       Stream.getBoundStreams(withBufferSize: max(first.count, 1), inputStream: &input, outputStream: &output)
       guard let input, let output else { return completionHandler(nil) }
       output.open()
-      kind = .upload(body: body, feed: Feed(output: output, pending: first))
+      kind = .fed(body: body, Feed(output: output, pending: first))
       try feed()
       completionHandler(input)
     } catch {
@@ -206,8 +214,8 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   /// Writes the upload's chunks into the stream URLSession reads, as far as it has room, and
   /// closes it after the last.
   private func feed() throws {
-    guard case .upload(let body, var held?) = kind else { return }
-    defer { kind = .upload(body: body, feed: held.output.streamStatus == .closed ? nil : held) }
+    guard case .fed(let body, var held) = kind else { return }
+    defer { kind = held.output.streamStatus == .closed ? .upload(body: body) : .fed(body: body, held) }
     while held.output.hasSpaceAvailable {
       if held.offset == held.pending.count {
         guard let chunk = try body(held.index) else { return held.output.close() }
@@ -235,7 +243,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     guard case .answered(let status, var body) = phase else { return }
     switch kind {
-    case .upload:
+    case .upload, .fed:
       phase = .asked
       body.append(data)
       phase = .answered(status: status, body: body)

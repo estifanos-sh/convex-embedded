@@ -3,6 +3,7 @@ package dev.convex.android
 import android.content.Context
 import android.util.Log
 import dev.convex.embedded.wire.CallKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -466,7 +467,7 @@ class ConvexClientWithAuth<T>(
         val idTokenHandler = onIdTokenHandler()
         val result = strategy(idTokenHandler)
         owner.withLock {
-            if (auth !== asked) return result
+            if (auth !== asked) return result.fold({ Result.failure(CancellationException("a later login or logout superseded this login")) }, { result })
             result.onSuccess { authData ->
                 val token = authProvider.extractIdToken(authData)
                 val bridge = AuthTokenProviderBridge(

@@ -56,20 +56,26 @@ class EmbeddedContextProvider : ContentProvider() {
 /** The platform's reachability events: the one the core's `network` input and the reconnect clock follow. */
 internal class NetworkMonitor(context: Context, private val changed: (Boolean) -> Unit) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
+    private sealed interface Reach {
+        data object Offline : Reach
+
+        class Online(val network: Network) : Reach
+    }
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        private var current: Network? = null
+        private var reach: Reach = Reach.Offline
 
         @Synchronized
         override fun onAvailable(network: Network) {
-            current = network
+            reach = Reach.Online(network)
             changed(true)
         }
 
         // Switching networks reports the new default available before the old one lost.
         @Synchronized
         override fun onLost(network: Network) {
-            if (current != network) return
-            current = null
+            if ((reach as? Reach.Online)?.network != network) return
+            reach = Reach.Offline
             changed(false)
         }
     }

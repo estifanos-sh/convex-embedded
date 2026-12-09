@@ -410,7 +410,7 @@ private final class AuthSession<T>: @unchecked Sendable {
     _ bridge: AuthTokenProviderBridge, authData: T, for login: Login, on ffiClient: MobileConvexClientProtocol
   ) async throws {
     try await perform { now in
-      guard case .asked(let asked, let previous) = now, asked === login else { return (now, .success(())) }
+      guard case .asked(let asked, let previous) = now, asked === login else { return (now, .failure(CancellationError())) }
       do {
         try await ffiClient.setAuthCallback(provider: bridge)
         return (.settled(.signedIn(login, bridge, authData)), .success(()))

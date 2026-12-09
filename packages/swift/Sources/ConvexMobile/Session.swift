@@ -79,12 +79,13 @@ public final class Session: @unchecked Sendable {
   /// Guards `phase` and every send to `current`, so the state a handle reports moves with its phase;
   /// recursive because a subscriber may close the handle from the send it hears.
   private let lock = NSRecursiveLock()
-  private var phase = Phase.open(nil)
+  private var phase = Phase.asked
 
-  /// Where this handle stands: open, following the store's `shared` once its subscription is
-  /// made, or closed.
+  /// Where this handle stands: open before its subscription to the store's `shared` is made, open
+  /// following it, or closed.
   private enum Phase {
-    case open(AnyCancellable?)
+    case asked
+    case open(AnyCancellable)
     case closed
   }
 
@@ -93,7 +94,7 @@ public final class Session: @unchecked Sendable {
     current = CurrentValueSubject(Session.opened(device.shared.value))
     let followed = device.shared.sink { [weak self] state in self?.follow(Session.opened(state)) }
     lock.withLock {
-      if case .open = phase { phase = .open(followed) } else { followed.cancel() }
+      if case .asked = phase { phase = .open(followed) } else { followed.cancel() }
     }
   }
 
@@ -135,24 +136,28 @@ public final class Session: @unchecked Sendable {
   public func close() async {
     let was = lock.withLock { () -> Phase in
       let was = phase
-      guard case .open(let followed) = was else { return was }
+      switch was {
+      case .closed: return was
+      case .asked: break
+      case .open(let followed): followed.cancel()
+      }
       phase = .closed
-      followed?.cancel()
       current.send(.closed)
       return was
     }
-    guard case .open = was else { return }
+    if case .closed = was { return }
     _ = try? await client.share(false)
   }
 
   private func follow(_ state: SessionState) {
     lock.withLock {
-      guard case .open = phase, current.value != state else { return }
+      if case .closed = phase { return }
+      guard current.value != state else { return }
       current.send(state)
     }
   }
 
   deinit {
-    if case .open(let followed) = phase { followed?.cancel() }
+    if case .open(let followed) = phase { followed.cancel() }
   }
 }

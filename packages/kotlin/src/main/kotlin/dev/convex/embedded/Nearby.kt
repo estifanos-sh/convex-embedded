@@ -68,6 +68,12 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     object Closed : Phase
   }
 
+  private sealed interface Name {
+    data object Unknown : Name
+
+    class Known(val label: String, val addresses: List<Pair<InetAddress, Int>>) : Name
+  }
+
   private var state: State =
     State.Advertised(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) Browse() else null)
 
@@ -239,8 +245,11 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
 
     /** One instance the browse found on one network, and what its service-info callback last said. */
     private inner class Instance(val named: String, val network: Network?) : NsdManager.ServiceInfoCallback {
-      var label: String? = null
-      var addresses: List<Pair<InetAddress, Int>> = emptyList()
+      var name: Name = Name.Unknown
+
+      val label: String? get() = (name as? Name.Known)?.label
+
+      val addresses: List<Pair<InetAddress, Int>> get() = (name as? Name.Known)?.addresses.orEmpty()
 
       private val live: Boolean get() = instances[named] === this
 
@@ -258,22 +267,22 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
           was?.let(::report)
           return
         }
-        addresses = info.hostAddresses.filter(::usable).map { it to info.port }
+        name = Name.Known(label, info.hostAddresses.filter(::usable).map { it to info.port })
         if (was != label) {
           was?.let { keys[it]?.remove(this) }
           val held = keys.getOrPut(label) { HashSet() }
           held.firstOrNull { it.network == network }?.let(::forget)
           held.add(this)
-          this.label = label
           was?.let(::report)
         }
         report(label)
       }
 
       override fun onServiceLost() {
-        if (!live) return
-        addresses = emptyList()
-        label?.let(::report)
+        val known = name as? Name.Known
+        if (!live || known == null) return
+        name = Name.Known(known.label, emptyList())
+        report(known.label)
       }
 
       override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {

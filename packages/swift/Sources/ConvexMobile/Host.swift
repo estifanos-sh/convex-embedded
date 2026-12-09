@@ -367,15 +367,15 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   /// Queues `input` for the core's next turn; the number the core gave it when it opens a call or
-  /// a watch, 0 once the store stopped taking inputs.
+  /// a watch, none once the store stopped taking inputs.
   @discardableResult
-  private func numbered(_ input: Wire.CoreInput) -> UInt32 {
-    guard let core else { return 0 }
+  private func numbered(_ input: Wire.CoreInput) -> UInt32? {
+    guard let core else { return nil }
     do {
       return try core.give([input])
     } catch {
       fail(error)
-      return 0
+      return nil
     }
   }
 
@@ -401,13 +401,12 @@ final class Host: CorePerformer, @unchecked Sendable {
   func open(
     _ build: (UInt32) -> Wire.CoreInput,
     answered: @escaping (Result<Wire.CoreAnswer, Error>) -> Void
-  ) -> UInt32 {
+  ) -> UInt32? {
     let input = build(0)
-    let call = numbered(input)
-    guard call != 0 else {
+    guard let call = numbered(input) else {
       if case .call(_, let request) = input, request.kind == .mutation { handed.unmake() }
       answered(.failure(refusal))
-      return 0
+      return nil
     }
     answers[call] = answered
     switch input {
@@ -427,14 +426,17 @@ final class Host: CorePerformer, @unchecked Sendable {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
-          let id = self.open(build) { continuation.resume(with: $0) }
-          if case .abandoned = call.state, id != 0 { self.give(.abandon(call: id)) }
+          guard let id = self.open(build, answered: { continuation.resume(with: $0) }) else {
+            call.state = .refused
+            return
+          }
+          if case .abandoned = call.state { self.give(.abandon(call: id)) }
           call.state = .numbered(id)
         }
       }
     } onCancel: {
       queue.async {
-        if case .numbered(let id) = call.state, id != 0 { self.give(.abandon(call: id)) }
+        if case .numbered(let id) = call.state { self.give(.abandon(call: id)) }
         call.state = .abandoned
       }
     }
@@ -443,8 +445,7 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// Opens the watch `build` makes with the id 0, which the core numbers, `handler` hearing its
   /// answers.
   func watch(_ handler: Follower, _ build: (UInt32) -> Wire.CoreInput) throws -> UInt32 {
-    let watch = numbered(build(0))
-    guard watch != 0 else { throw refusal }
+    guard let watch = numbered(build(0)) else { throw refusal }
     watches[watch] = handler
     return watch
   }
@@ -941,11 +942,12 @@ private final class Shut: @unchecked Sendable {
 }
 
 /// A call as its cancellation finds it, on the host's queue: not yet made, abandoned by a caller
-/// cancelled before it was, or numbered by the core, 0 when refused.
+/// cancelled before it was, refused, or numbered by the core.
 private final class Handle: @unchecked Sendable {
   enum State {
     case unnumbered
     case abandoned
+    case refused
     case numbered(UInt32)
   }
 
