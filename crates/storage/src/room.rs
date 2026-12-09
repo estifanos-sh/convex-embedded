@@ -17,6 +17,7 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use sequence::room::{self, Author, Era, Header, Marks, Rank, Reference};
 
 pub use crate::store::order::{Event, Facts, Order};
+pub use crate::store::room::claims::Claims;
 pub use crate::store::room::moves::{Motion, Moved, Moves};
 
 /// docs/spec/sync/peers.yaml, Effects, Ranked: what frames a run's record in each room it wrote
@@ -809,9 +810,6 @@ pub struct Room {
     /// The landed marks of each fold unit a cell of which is held, read from the store as its
     /// first cell opens and gone with its last (docs/spec/sync/peers.yaml, Ranked).
     units: BTreeMap<UnitKey, Marks>,
-    /// The records whose last placed write left their cells since [`Room::left`] last took them:
-    /// decided everywhere this end shows them.
-    left: Vec<(Author, u32)>,
     removed: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Forked
     cuts: BTreeMap<Author, Conviction>,
@@ -838,6 +836,8 @@ pub struct Room {
     unoffered: BTreeSet<CellKey>,
     /// docs/spec/sync/peers.yaml, Departed
     moves: Moved,
+    /// docs/spec/sync/peers.yaml, Superseded
+    claims: Claims,
 }
 
 impl Room {
@@ -859,7 +859,6 @@ impl Room {
             cells: BTreeMap::new(),
             index: BTreeSet::new(),
             units: BTreeMap::new(),
-            left: Vec::new(),
             removed: BTreeSet::new(),
             cuts: BTreeMap::new(),
             proved: BTreeSet::new(),
@@ -872,6 +871,7 @@ impl Room {
             changes: BTreeMap::new(),
             unoffered: BTreeSet::new(),
             moves: Moved::default(),
+            claims: Claims::default(),
         }
     }
 
@@ -1572,7 +1572,7 @@ impl Room {
         if let Some(frame) = self.frames.get_mut(&(key.0, key.1)) {
             frame.placed = frame.placed.saturating_sub(1);
             if frame.placed == 0 {
-                self.left.push((key.0, key.1));
+                self.claims.unclaim((key.0, key.1));
             }
         }
         if effect == Effect::Reset && below {
@@ -1988,10 +1988,15 @@ impl Room {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Superseded: the records whose last placed write left their
-    /// cells since this was last asked, decided wherever this end showed them.
-    pub fn left(&mut self) -> Vec<(Author, u32)> {
-        std::mem::take(&mut self.left)
+    /// docs/spec/sync/peers.yaml, Superseded
+    #[must_use]
+    pub const fn claims(&self) -> &Claims {
+        &self.claims
+    }
+
+    /// docs/spec/sync/peers.yaml, Superseded
+    pub const fn claims_mut(&mut self) -> &mut Claims {
+        &mut self.claims
     }
 
     fn ready(&mut self, landings: &mut dyn Snapshots) {

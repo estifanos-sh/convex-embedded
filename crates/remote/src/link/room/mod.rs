@@ -39,7 +39,6 @@ use super::wire::{self, Records, Tip};
 
 mod bytes;
 mod cells;
-mod claims;
 mod deletes;
 mod departures;
 mod links;
@@ -260,21 +259,7 @@ pub struct Stream {
     /// signature, of a frame it holds or one pruned since, until every seated device may hold it;
     /// with the seated devices it went to, or came from, on a link whose far end holds its frame.
     rejections: BTreeMap<(Author, u32), ([u8; 64], BTreeSet<Author>)>,
-    /// docs/spec/sync/peers.yaml, Superseded: each cell of a foreign record an own record claimed,
-    /// by the record's author, its turn and the cell, which the record's undecided write keeps,
-    /// with the push of the first own record that overwrote it, which alone claims it, by the
-    /// number `claimed` gives that push.
-    claimants: BTreeMap<Claimed, u64>,
-    /// The claims each own push not yet settled made, by its mutation id, under the push's number,
-    /// so a refused push's claims are free again.
-    claimed: BTreeMap<String, (u64, Vec<Claimed>)>,
-    /// The number the next push to claim takes.
-    claiming: u64,
 }
-
-/// docs/spec/sync/peers.yaml, Superseded: a foreign record's cell an own record claimed: the
-/// record's author and turn, and the cell.
-type Claimed = (Author, u32, CellKey);
 
 #[cfg(feature = "counters")]
 #[cold]
@@ -342,9 +327,6 @@ impl Stream {
             queued: 0,
             counts: Counts::default(),
             rejections: BTreeMap::new(),
-            claimants: BTreeMap::new(),
-            claimed: BTreeMap::new(),
-            claiming: 0,
         };
         stream.seat(me, members);
         stream
@@ -469,7 +451,6 @@ impl Stream {
         let done = event.order((self.order, &name), |order| {
             let done = work(self, order);
             self.prune(order);
-            self.unclaim(order);
             let keep = self.taken_in(order);
             order.facts.keep(&keep);
             read = order.facts.reads();

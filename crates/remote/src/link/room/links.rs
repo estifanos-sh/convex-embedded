@@ -4,7 +4,10 @@ use storage::room::Order;
 
 use super::types::{Deletion, Message};
 use super::wired::Told;
-use super::{Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Out, Records, Stream, Tip};
+use super::{
+    Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Out, Records, Route, Stream, Tip,
+    packed,
+};
 
 impl Stream {
     /// docs/spec/sync/peers.yaml, Fingers: the finger links this end holds no link to, dialed.
@@ -287,5 +290,27 @@ impl Stream {
         {
             self.witness.ended(&root);
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each author's route.
+    #[must_use]
+    pub fn routes(&self) -> Vec<(Author, Route)> {
+        self.members
+            .values()
+            .filter_map(|author| Some((*author, self.routes.route(packed(*author))?)))
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each delete held, its account and the member devices
+    /// whose frames show they hold it.
+    #[must_use]
+    pub fn removals(&self) -> Vec<(u32, u32)> {
+        self.deletes
+            .iter()
+            .map(|(digest, (account, _))| {
+                let holders = self.carriers.get(digest).map_or_default(BTreeSet::len);
+                (*account, u32::try_from(holders).unwrap_or(u32::MAX))
+            })
+            .collect()
     }
 }
