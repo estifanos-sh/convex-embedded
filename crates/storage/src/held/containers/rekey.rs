@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{Content, Edited};
-use sequence::chunk::items::ItemId;
+use sequence::chunk::items::{Hung, ItemId};
 use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, resolve};
 use sequence::chunk::list;
 use sequence::chunk::map::Maps;
@@ -19,7 +19,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::{Seg, Span, Text, count};
 use value::Value;
 
-use super::write::spelled;
+use super::write::{expected, spelled};
 use super::{Containers, Docs, Draft, Head};
 use crate::error::StorageError;
 use crate::held::align::Snakes;
@@ -107,6 +107,7 @@ type Image = Option<(Run, i64)>;
 struct Own {
     gap: usize,
     image: Image,
+    parent: Hung,
 }
 
 /// One container's map from the seed to the log.
@@ -136,6 +137,21 @@ struct Lane {
     /// with no pair names, changed since: an op naming that seed item, or a key placed right
     /// after it, is refused.
     stray: bool,
+    siblings: Option<Siblings>,
+}
+
+/// docs/spec/fields/log.yaml, Unlanded
+#[derive(Default)]
+struct Siblings {
+    groups: FxHashMap<Hung, Group>,
+    seeded: Vec<ItemId>,
+    done: FxHashMap<Hung, BTreeSet<usize>>,
+}
+
+#[derive(Default)]
+struct Group {
+    cells: Vec<u32>,
+    anchored: Vec<u32>,
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: every container's map from the seed to the landed log.
@@ -247,7 +263,8 @@ impl Rekey {
                     #[cfg(feature = "counters")]
                     let _pairing = crate::Phase::enter("rekey: items");
                     snakes.counted.aligned += 1;
-                    Lane::items((&mine, &now), foreign, theirs.bare)
+                    let tree = (*content == Content::Tree).then_some(ours);
+                    Lane::items((&mine, &now), (foreign, tree), theirs.bare)
                 }
                 Content::Keyed => Lane::new(Cells::default(), Cells::default(), Vec::new()),
             };
@@ -279,6 +296,12 @@ impl Rekey {
             for (lane, at) in keyed {
                 if let Some(lane) = self.lanes.get_mut(lane) {
                     lane.done.remove(&at);
+                    if let Some(siblings) = &mut lane.siblings
+                        && let Some(own) = lane.own.get(at)
+                        && let Some(done) = siblings.done.get_mut(&own.parent)
+                    {
+                        done.remove(&at);
+                    }
                     if let Some(own) = lane.own.get_mut(at) {
                         own.image = None;
                     }
@@ -306,7 +329,8 @@ impl Rekey {
             let lane = self.lanes.get_mut(at).ok_or_else(|| lost("container"))?;
             let mut ops = Vec::with_capacity(edited.ops.len());
             for op in &edited.ops {
-                let op = owned(op, own)?;
+                let mut op = owned(op, own)?;
+                expected(&mut op, &mut |id| lane.held(id, own));
                 let mut placed = Vec::new();
                 let rewritten = lane.op(&op, (author, counter), &mut placed);
                 keyed.extend(placed.into_iter().map(|own| (at, own)));
@@ -345,6 +369,7 @@ impl Lane {
             router: Router::new(Vec::new()),
             foreign: false,
             stray: false,
+            siblings: None,
         }
     }
 
@@ -382,7 +407,17 @@ impl Lane {
     /// items by the `_id`s the log placed, an item pairs with the log's of its id, read as the
     /// items stream past, none collected; on one born from another value, by [`paired`]. The
     /// pairs the longest run of them in order keeps anchor an insert, the rest move.
-    fn items((ours, now): (&Laid<'_>, &Laid<'_>), foreign: bool, bare: Option<(u32, u32)>) -> Self {
+    fn items(
+        (ours, now): (&Laid<'_>, &Laid<'_>),
+        (foreign, tree): (bool, Option<&Docs>),
+        bare: Option<(u32, u32)>,
+    ) -> Self {
+        let nodes: FxHashMap<ItemId, Option<ItemId>> = tree
+            .iter()
+            .flat_map(|docs| docs.ids.values())
+            .flat_map(|ids| ids.entries.iter())
+            .filter_map(|entry| Some((entry.id, entry.node.as_ref()?.parent)))
+            .collect();
         let held = |laid: &Laid<'_>| {
             laid.chunks
                 .iter()
@@ -411,9 +446,14 @@ impl Lane {
         let mut ids = FxHashMap::with_capacity_and_hasher(seeds, rustc_hash::FxBuildHasher);
         let mut image = Vec::with_capacity(seeds);
         let mut mine = Vec::new();
+        let mut parents = Vec::with_capacity(if tree.is_some() { seeds } else { 0 });
         for (cell, (span, item)) in list::forward(&ours.chunks, 0).enumerate() {
             seed.push(&span.run, span.off, 1);
             ids.insert(item.id, cell);
+            if tree.is_some() {
+                let parent = nodes.get(&item.id).copied().flatten();
+                parents.push((parent.map_or(Hung::Root, Hung::Under), item.id));
+            }
             let spelled = bare.and_then(|bare| spelled(item.id, bare));
             // The head holds an unindexed writer's items under `UNINDEXED`, or its member index in
             // a peer session; its records name them `Who::OWN`.
@@ -436,13 +476,19 @@ impl Lane {
         } else {
             image
         };
-        let anchors = ordered_pairs(&image);
+        let (anchors, siblings) = if tree.is_some() {
+            let (anchors, siblings) = Siblings::new(&image, parents);
+            (anchors, Some(siblings))
+        } else {
+            (ordered_pairs(&image), None)
+        };
         let stray = foreign && image.iter().flatten().count() < logged.len();
         let mut lane = Self::new(seed.sorted(), log.sorted(), image);
         lane.ids = ids;
         lane.logged = logged;
         lane.foreign = foreign;
         lane.stray = stray;
+        lane.siblings = siblings;
         lane.anchored(&anchors);
         lane
     }
@@ -477,17 +523,23 @@ impl Lane {
         router: &Router,
         records: &[(&Draft, u32, (Author, Tie))],
     ) -> Result<(), StorageError> {
-        let mut keys: Vec<(Run, i64)> = Vec::new();
+        let mut keys: Vec<(Run, i64, Hung)> = Vec::new();
         for (edited, own) in records
             .iter()
             .flat_map(|(record, own, _)| record.edits.iter().map(move |edited| (edited, *own)))
             .filter(|(edited, _)| edited.address == address)
         {
             for op in &edited.ops {
+                let parent = self.siblings.as_ref().map_or(Hung::List, |siblings| {
+                    siblings.parent(op, &mut |id| {
+                        self.held(id, own);
+                        self.ids.get(id).copied()
+                    })
+                });
                 for span in placements(op) {
                     let run = resolve(&span.run, &[own]).map_err(crate::fields::engine)?;
                     for k in 0..span.len {
-                        keys.push((Run::clone(&run), span.off + count(k)));
+                        keys.push((Run::clone(&run), span.off + count(k), parent));
                     }
                 }
             }
@@ -496,7 +548,7 @@ impl Lane {
             return Ok(());
         }
         let mut failed = false;
-        keys.sort_by(|(a, x), (b, y)| {
+        keys.sort_by(|(a, x, _), (b, y, _)| {
             router
                 .cmp(&Key::char(a, *x), &Key::char(b, *y))
                 .unwrap_or_else(|_| {
@@ -504,20 +556,24 @@ impl Lane {
                     Ordering::Equal
                 })
         });
-        keys.dedup();
+        keys.dedup_by(|(a, x, _), (b, y, _)| **a == **b && x == y);
         if failed {
             return Err(lost("a minted key"));
         }
         self.own = Vec::with_capacity(keys.len());
         let mut floor = 0;
-        for (run, off) in keys {
+        for (run, off, parent) in keys {
             let gap = self.gap(router, &run, off, floor)?;
             floor = gap;
             self.by
                 .entry(Run::clone(&run))
                 .or_default()
                 .push((off, self.own.len()));
-            self.own.push(Own { gap, image: None });
+            self.own.push(Own {
+                gap,
+                image: None,
+                parent,
+            });
         }
         for offs in self.by.values_mut() {
             offs.sort_unstable_by_key(|(off, _)| *off);
@@ -584,24 +640,58 @@ impl Lane {
     fn anchors(&self, first: usize, last: usize) -> Result<(Image, Image), StorageError> {
         let gap = |at: usize| self.own.get(at).map_or_default(|own| own.gap);
         let image = |at: usize| self.own.get(at).and_then(|own| own.image.clone());
-        let own_before = self.done.range(..first).next_back().copied();
-        let after = gap(first).checked_sub(1);
+        let below =
+            |cells: &[u32], at: usize| cells.partition_point(|cell| (*cell as usize) < gap(at));
+        let (prior, seed_before, own_before, seed_after, own_after) = match &self.siblings {
+            Some(siblings)
+                if let Some(parent) = self.own.get(first).map(|own| own.parent)
+                    && parent != Hung::List
+                    && self.own.get(last).map(|own| own.parent) == Some(parent) =>
+            {
+                let (all, cells) = siblings
+                    .groups
+                    .get(&parent)
+                    .map_or((&[][..], &[][..]), |group| {
+                        (group.cells.as_slice(), group.anchored.as_slice())
+                    });
+                let done = siblings.done.get(&parent);
+                let before = below(cells, first);
+                (
+                    below(all, first)
+                        .checked_sub(1)
+                        .and_then(|at| all.get(at))
+                        .map(|cell| *cell as usize),
+                    before.checked_sub(1).and_then(|at| cells.get(at)).copied(),
+                    done.and_then(|done| done.range(..first).next_back())
+                        .copied(),
+                    cells.get(below(cells, last)).copied(),
+                    done.and_then(|done| done.range(last + 1..).next()).copied(),
+                )
+            }
+            _ => {
+                let after = gap(first).checked_sub(1);
+                (
+                    after,
+                    after.and_then(|cell| self.before.get(cell).copied().flatten()),
+                    self.done.range(..first).next_back().copied(),
+                    self.after.get(gap(last)).copied().flatten(),
+                    self.done.range(last + 1..).next().copied(),
+                )
+            }
+        };
         if self.stray
-            && let Some(cell) = after
+            && let Some(cell) = prior
             && own_before.is_none_or(|own| gap(own) <= cell)
             && self.image.get(cell).is_some_and(Option::is_none)
         {
             return Err(unpaired());
         }
-        let seed_before = after.and_then(|cell| self.before.get(cell).copied().flatten());
         let left = match (seed_before, own_before) {
             (Some(cell), Some(own)) if gap(own) > cell as usize => image(own),
             (Some(cell), _) => self.seed_image(cell),
             (None, Some(own)) => image(own),
             (None, None) => None,
         };
-        let seed_after = self.after.get(gap(last)).copied().flatten();
-        let own_after = self.done.range(last + 1..).next().copied();
         let right = match (seed_after, own_after) {
             (Some(cell), Some(own)) if gap(own) <= cell as usize => image(own),
             (Some(cell), _) => self.seed_image(cell),
@@ -690,6 +780,12 @@ impl Lane {
                 own.image = Some((Run::clone(&run), off + count(k)));
             }
             self.done.insert(at);
+            if let Some(siblings) = &mut self.siblings
+                && let Some(parent) = self.own.get(at).map(|own| own.parent)
+                && parent != Hung::List
+            {
+                siblings.done.entry(parent).or_default().insert(at);
+            }
             placed.push(at);
         }
         Ok(Span {
@@ -717,6 +813,18 @@ impl Lane {
             }
         }
         out
+    }
+
+    fn held(&self, id: &mut ItemId, own: u32) -> bool {
+        let named = ItemId {
+            author: Author::new(Who::Index(own), id.author.minter()),
+            counter: id.counter,
+        };
+        let moved = id.author.who() == Who::OWN && self.ids.contains_key(&named);
+        if moved {
+            *id = named;
+        }
+        moved
     }
 
     /// The log's id of the item `id` names: a seed item's image, none where the log no longer
@@ -1007,6 +1115,60 @@ fn ordered_pairs(image: &[Option<u32>]) -> Vec<bool> {
         at = back.get(cell as usize).copied().flatten();
     }
     anchors
+}
+
+impl Siblings {
+    fn new(image: &[Option<u32>], parents: Vec<(Hung, ItemId)>) -> (Vec<bool>, Self) {
+        let mut groups: FxHashMap<Hung, Group> = FxHashMap::default();
+        let mut seeded = Vec::with_capacity(parents.len());
+        for (cell, (parent, id)) in (0..).zip(parents) {
+            groups.entry(parent).or_default().cells.push(cell);
+            seeded.push(id);
+        }
+        let mut anchors = vec![false; image.len()];
+        for group in groups.values_mut() {
+            let images: Vec<Option<u32>> = group
+                .cells
+                .iter()
+                .map(|cell| image.get(*cell as usize).copied().flatten())
+                .collect();
+            for (cell, anchor) in group.cells.iter().zip(ordered_pairs(&images)) {
+                if let Some(slot) = anchors.get_mut(*cell as usize) {
+                    *slot = anchor;
+                }
+                if anchor {
+                    group.anchored.push(*cell);
+                }
+            }
+        }
+        let siblings = Self {
+            groups,
+            seeded,
+            ..Self::default()
+        };
+        (anchors, siblings)
+    }
+
+    fn parent(&self, op: &Op, cell: &mut dyn FnMut(&mut ItemId) -> Option<usize>) -> Hung {
+        match op {
+            Op::Nest {
+                parent: Some(id), ..
+            }
+            | Op::Hang {
+                parent: Some(id), ..
+            } => {
+                let mut id = *id;
+                Hung::Under(
+                    cell(&mut id)
+                        .and_then(|cell| self.seeded.get(cell))
+                        .copied()
+                        .unwrap_or(id),
+                )
+            }
+            Op::Nest { parent: None, .. } | Op::Hang { parent: None, .. } => Hung::Root,
+            _ => Hung::List,
+        }
+    }
 }
 
 /// docs/spec/fields/log.yaml, Unlanded: each stretch of chars the seed's text and the log's

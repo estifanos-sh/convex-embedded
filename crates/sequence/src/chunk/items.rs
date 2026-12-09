@@ -261,7 +261,7 @@ impl Placed {
 }
 
 /// What a move named of a tree's parent: nothing for a list's item, a root, or a node.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Hung {
     List,
     Root,
