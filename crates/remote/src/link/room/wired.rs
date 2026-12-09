@@ -64,14 +64,8 @@ pub(super) fn header_bytes(header: &Header) -> Vec<u8> {
     out.finish()
 }
 
-/// docs/spec/sync/peers.yaml, Room: what the author's device key signs of a frame, `sync/room-frame`
-/// over the room's id and the header's bytes.
-#[must_use]
-pub fn digest(room: &str, header: &[u8]) -> Digest {
-    let mut hasher = Hasher::new(Domain::ROOM_FRAME);
-    hasher.bytes(room.as_bytes()).bytes(header);
-    hasher.finish()
-}
+/// docs/spec/sync/peers.yaml, Room
+pub use storage::room::digest;
 
 /// docs/spec/sync/peers.yaml, Projected: a frame's body digest, `sync/room-body` over the room's id
 /// and its writes by name, which its header carries.

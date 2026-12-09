@@ -9,10 +9,11 @@ impl Stream {
     /// key's signature of a digest), withholds every frame from that account at once and rides
     /// every frame this end writes until the log orders the `Remove`.
     pub fn deleted(&mut self, root: &Key, at: u32, sign: &mut dyn FnMut(&Digest) -> [u8; 64]) {
-        let held = self
-            .roots
-            .get(root)
-            .is_some_and(|account| self.deletes.values().any(|(removed, _)| removed == account));
+        let held = self.members.seated(root).is_some_and(|account| {
+            self.deletes
+                .values()
+                .any(|(removed, _)| *removed == account)
+        });
         if held {
             return;
         }
@@ -69,12 +70,12 @@ impl Stream {
     pub(super) fn held(&mut self, deletion: &Deletion) -> Deleted {
         let statement =
             Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
-        let Some(account) = self.roots.get(&deletion.root).copied() else {
+        let Some(account) = self.members.seated(&deletion.root) else {
             return Deleted::Refused;
         };
         let signed = self
-            .keys
-            .get(&deletion.remover)
+            .members
+            .key(&deletion.remover)
             .is_some_and(|key| seal::roomed_by(key, &statement, &deletion.signature));
         if !signed {
             self.counts.forged += 1;
@@ -131,7 +132,7 @@ impl Stream {
     /// `root`, which decides its devices' undecided frames at the place the logs seated it.
     /// Answers whether the logs ever seated it here.
     pub fn removed_root(&mut self, root: &Key) -> bool {
-        match self.places.get(root).copied() {
+        match self.members.placed(root) {
             Some(account) => {
                 self.removed(account);
                 true

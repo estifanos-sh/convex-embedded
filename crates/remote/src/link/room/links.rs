@@ -19,8 +19,8 @@ impl Stream {
         for key in self.overlay.links(&self.key) {
             if self
                 .members
-                .get(&key)
-                .is_some_and(|author| !linked.contains(author) && !convicted.contains(author))
+                .author(&key)
+                .is_some_and(|author| !linked.contains(&author) && !convicted.contains(&author))
             {
                 self.out.push(Out::Dial { key });
             }
@@ -34,9 +34,8 @@ impl Stream {
             return;
         };
         let Some(account) = self
-            .roots
-            .get(&root)
-            .copied()
+            .members
+            .seated(&root)
             .filter(|account| *account != self.me.account)
         else {
             self.witness.ended(&root);
@@ -46,7 +45,7 @@ impl Stream {
             self.witness.ended(&root);
             return;
         }
-        let key = self.devices(account).next().copied();
+        let key = self.members.devices(account).next().copied();
         match key {
             Some(key) => self.out.push(Out::Dial { key }),
             None => self.witness.ended(&root),
@@ -61,8 +60,7 @@ impl Stream {
     fn linking(&mut self, order: &Order<'_, '_>, link: u32, key: &Key) {
         let Some(author) = self
             .members
-            .get(key)
-            .copied()
+            .author(key)
             .filter(|author| !order.room.convicts(*author))
         else {
             self.out.push(Out::Refuse { link });
@@ -286,7 +284,7 @@ impl Stream {
 
     pub(super) fn ended(&mut self, account: u32) {
         if let Some(root) = self.witness.stepped()
-            && self.roots.get(&root) == Some(&account)
+            && self.members.seated(&root) == Some(account)
         {
             self.witness.ended(&root);
         }
@@ -296,7 +294,7 @@ impl Stream {
     #[must_use]
     pub fn routes(&self) -> Vec<(Author, Route)> {
         self.members
-            .values()
+            .authors()
             .filter_map(|author| Some((*author, self.routes.route(packed(*author))?)))
             .collect()
     }

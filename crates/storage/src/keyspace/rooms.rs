@@ -136,6 +136,28 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    pub(crate) fn room_verdict(
+        &self,
+        identity: &str,
+        room: &str,
+        (author, turn): (u64, u32),
+    ) -> Result<Option<[u8; 64]>, StorageError> {
+        let Some(prefix) = self.room_held(Table::RoomFrames, identity, room)? else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.read(prefix.ordinal(author).ordinal(u64::from(turn)))? else {
+            return Ok(None);
+        };
+        let mut values = Values::new(&bytes);
+        values.int()?;
+        values.bytes()?;
+        values
+            .opt_bytes()?
+            .map(|signature| <[u8; 64]>::try_from(signature).map_err(|_| corrupt()))
+            .transpose()
+    }
+
     /// Writes `fact` of `room` in place, or drops it.
     pub(crate) fn room_fact_write(
         &mut self,

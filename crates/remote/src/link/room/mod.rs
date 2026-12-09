@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use self::members::Members;
 use self::wired::Wired;
 use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
@@ -40,6 +41,7 @@ use super::wire::{self, Records, Tip};
 mod bytes;
 mod deletes;
 mod links;
+mod members;
 mod messages;
 mod traffic;
 mod types;
@@ -202,12 +204,9 @@ pub struct Stream {
     /// docs/spec/sync/peers.yaml, Released
     again: BTreeSet<(String, String)>,
     shown: (Vec<(String, String)>, storage::Rendered),
-    members: BTreeMap<Key, Author>,
-    /// The device key the room's logs give each author.
-    keys: BTreeMap<Author, Key>,
+    members: Members,
     /// docs/spec/storage/durability.md, Marker
     kept: Kept,
-    roots: BTreeMap<Key, u32>,
     overlay: Overlay,
     witness: Witness,
     links: BTreeMap<u32, Far>,
@@ -216,9 +215,6 @@ pub struct Stream {
     /// The membership deletes this end holds that no ordered `Remove` has yet replaced, by digest:
     /// at most one an account, so never more than the log has members.
     deletes: BTreeMap<[u8; 32], (u32, Deletion)>,
-    /// Each account root the logs ever seated here, with its account place: an ordered `Remove`
-    /// names the root of an account the logs no longer seat.
-    places: BTreeMap<Key, u32>,
     /// The accounts a delete this end holds or an ordered `Remove` removed.
     withheld: BTreeSet<u32>,
     /// docs/spec/sync/peers.yaml, Observed: the member devices whose frames show each delete held.
@@ -228,10 +224,8 @@ pub struct Stream {
     /// transactions queued; a frame past them is one the transaction under way queued.
     queued: usize,
     pub counts: Counts,
-    /// docs/spec/sync/peers.yaml, Released: each `rejected` this end holds, its author's
-    /// signature, of a frame it holds or one pruned since, until every seated device may hold it;
-    /// with the seated devices it went to, or came from, on a link whose far end holds its frame.
-    rejections: BTreeMap<(Author, u32), ([u8; 64], BTreeSet<Author>)>,
+    /// docs/spec/sync/peers.yaml, Released
+    told: BTreeMap<(Author, u32), BTreeSet<Author>>,
 }
 
 #[cfg(feature = "counters")]
@@ -285,23 +279,20 @@ impl Stream {
             rule,
             again: BTreeSet::new(),
             shown: (Vec::new(), storage::Rendered::default()),
-            members: BTreeMap::new(),
-            keys: BTreeMap::new(),
+            members: Members::default(),
             kept: Kept::default(),
-            roots: BTreeMap::new(),
             overlay: Overlay::new(ring, &[]),
             witness: Witness::new(secret, &[]),
             links: BTreeMap::new(),
             routes: Routes::default(),
             heads: Heads::default(),
             deletes: BTreeMap::new(),
-            places: BTreeMap::new(),
             withheld: BTreeSet::new(),
             carriers: BTreeMap::new(),
             out: Vec::new(),
             queued: 0,
             counts: Counts::default(),
-            rejections: BTreeMap::new(),
+            told: BTreeMap::new(),
         };
         stream.seat(me, members);
         stream
@@ -326,23 +317,13 @@ impl Stream {
             })
             .collect();
         let roots: Vec<Key> = members.iter().map(|member| member.root).collect();
-        self.members.clear();
-        self.keys.clear();
-        self.roots.clear();
-        for member in members {
-            for device in &member.devices {
-                self.members.insert(device.key, device.author);
-                self.keys.insert(device.author, device.key);
-                self.roots.insert(member.root, device.author.account);
-                self.places.insert(member.root, device.author.account);
-            }
-        }
+        self.members.seat(members);
         self.overlay.seat(&seats);
         self.witness = Witness::new(&self.secret, &roots);
-        let seated: BTreeSet<Author> = self.members.values().copied().collect();
-        if !self.rejections.is_empty() {
+        let seated: BTreeSet<Author> = self.members.authors().copied().collect();
+        if !self.told.is_empty() {
             self.lend(|stream, order| {
-                let verdicts: Vec<(Author, u32)> = stream.rejections.keys().copied().collect();
+                let verdicts: Vec<(Author, u32)> = stream.told.keys().copied().collect();
                 for key in verdicts {
                     stream.retire(order, key);
                 }
@@ -496,16 +477,6 @@ impl Stream {
         work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
     ) -> Option<T> {
         self.lend(|_, order| work(order.room, &mut &order.facts))
-    }
-
-    /// The device keys the room's logs seat under `account`.
-    fn devices(&self, account: u32) -> impl Iterator<Item = &Key> + '_ {
-        let first = Author { account, device: 0 };
-        let last = Author {
-            account,
-            device: u32::MAX,
-        };
-        self.keys.range(first..=last).map(|(_, key)| key)
     }
 
     /// docs/spec/sync/peers.yaml, Forked: whether a proof this end holds convicts it, so it writes
@@ -725,8 +696,12 @@ impl Stream {
             .insert((frame.header.author, frame.header.turn));
     }
 
-    fn rejection(&self, key: (Author, u32)) -> Option<[u8; 64]> {
-        self.rejections.get(&key).map(|(signature, _)| *signature)
+    /// docs/spec/sync/peers.yaml, Released
+    fn rejection(&self, order: &Order<'_, '_>, key: (Author, u32)) -> Option<[u8; 64]> {
+        self.told
+            .contains_key(&key)
+            .then(|| order.facts.verdict(key.0, key.1))
+            .flatten()
     }
 
     /// docs/spec/sync/peers.yaml, Forked
@@ -794,7 +769,7 @@ impl Stream {
         let frames = kept
             .frames
             .iter()
-            .map(|key| order.kept(*key, self.rejection(*key)))
+            .map(|key| order.kept(*key, self.rejection(order, *key)))
             .collect();
         let mut facts = Vec::with_capacity(kept.deletes.len() + kept.proofs.len());
         for statement in kept.deletes {
@@ -840,7 +815,7 @@ impl Stream {
         let stored = event.stored(&self.name)?;
         let queued = event.pushes()?;
         self.kept = Kept::default();
-        self.rejections.clear();
+        self.told.clear();
         let (handle, name) = (self.order, Arc::clone(&self.name));
         let seated = event.seated(handle);
         let work = |order: &mut Order<'_, '_>| {
@@ -854,8 +829,8 @@ impl Stream {
                 }
             };
             self.kept.proofs.extend(proofs);
-            for (key, signature) in &verdicts {
-                self.rejections.insert(*key, (*signature, BTreeSet::new()));
+            for (key, _) in &verdicts {
+                self.told.insert(*key, BTreeSet::new());
             }
             // docs/spec/sync/peers.yaml, Released
             for (key, _) in verdicts {

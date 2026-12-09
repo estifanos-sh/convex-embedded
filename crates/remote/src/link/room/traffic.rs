@@ -612,8 +612,8 @@ impl Stream {
     /// Whether `signature` is the device key's the room's logs give `header`'s author, of the
     /// header's digest.
     pub(super) fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
-        self.keys
-            .get(&header.author)
+        self.members
+            .key(&header.author)
             .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
     }
 }

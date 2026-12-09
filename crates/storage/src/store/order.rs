@@ -275,6 +275,19 @@ impl Facts<'_, '_> {
         self.held(done);
     }
 
+    /// docs/spec/sync/peers.yaml, Released
+    #[must_use]
+    pub fn verdict(&self, author: sequence::room::Author, turn: u32) -> Option<[u8; 64]> {
+        let author = (u64::from(author.account) << 32) | u64::from(author.device);
+        let identity = self.txn.identity_key.read();
+        let done = self
+            .txn
+            .driver
+            .keys(&mut |keys| keys.room_verdict(&identity, self.room, (author, turn)));
+        drop(identity);
+        self.held(done).flatten()
+    }
+
     /// What the store holds of each row of `rows`, by table and whichever id names it.
     #[must_use]
     pub fn states(&self, rows: &[(String, String)]) -> Option<Vec<Option<RowState>>> {
