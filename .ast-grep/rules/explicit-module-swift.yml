@@ -1,0 +1,21 @@
+id: explicit-module-swift
+language: swift
+severity: warning
+message: Mutable state at module level or in a static; make it a property of the instance that owns it.
+note: |
+  docs/spec/principles.yaml, Explicit: a global or `static` stored `var` outlives every instance
+  and has no owner, queue or actor. A computed `static var` stores nothing and is not reported.
+files:
+  - packages/swift/Sources/**/*.swift
+  - demos/notes/swift/**/*.swift
+  - packages/platforms/react-native/**/*.swift
+ignores:
+  - packages/swift/Sources/ConvexMobile/ErrorCode.swift
+  - packages/swift/Sources/ConvexMobile/Wire/**
+rule:
+  kind: property_declaration
+  has: { kind: value_binding_pattern, regex: "^var$" }
+  not: { has: { kind: computed_property } }
+  any:
+    - inside: { kind: source_file }
+    - has: { kind: modifiers, regex: "\\bstatic\\b" }

@@ -1,0 +1,22 @@
+id: explicit-sentinel-ts
+language: typescript
+severity: warning
+message: A field holds a sentinel (-1, NaN) read as a state; make the state a variant or `undefined`.
+note: |
+  docs/spec/principles.yaml, Explicit: a mutable field that starts at `-1` or `NaN` means "none yet"
+  by a value of its own type, which arithmetic and comparison read as a real one.
+files:
+  - packages/embedded/src/**/*.ts
+  - demos/notes/**/*.ts
+  - demos/notes/**/*.tsx
+  - tools/**/*.ts
+ignores:
+  - "**/_generated/**"
+  - "**/_embedded/**"
+rule:
+  any:
+    - kind: public_field_definition
+      has: { field: value, regex: "^(-1|NaN|Number\\.NaN)$" }
+      not: { regex: "^((private|public|protected|static|declare|override)\\s+)*readonly\\s" }
+    - pattern: this.$F === -1
+    - pattern: this.$F !== -1

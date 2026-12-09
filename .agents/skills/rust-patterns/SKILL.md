@@ -97,14 +97,8 @@ the host hands the driver inputs and performs the effects it answers with.
 operations every completion is looked up in, a stale one dropped and counted. A lane's round trip
 names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer resumes it.
 
-The enum is the only place a phase lives:
+The enum is the only place a phase lives (`docs/spec/principles.yaml`, Explicit). Here that is:
 
-- **No field beside it.** A `bool`, `Option` or counter that says which phase the process is in
-  (`closed` beside a `Phase`, `ended` beside `Link::Ended`, a generation read as a stage) is a
-  second copy of the state that can disagree with it. Move its data into the variant that has it.
-  `RemoteDriver.ended` and the kernel `Core`'s `closed`, `reopening` and `emptying` are such
-  copies, kept as debt until their lanes remove them (the implicit-state-machines report in the
-  integration area's arch folder lists the rest).
 - **Only the owner changes it.** The state field is private to its module and changes in one
   exhaustive `match` over the state and the input, with no `_` arm, so a new variant fails to
   compile until every input answers it. Module privacy is the write guard and costs nothing.
@@ -223,7 +217,10 @@ first-class cost.
 1. Does a new view reach the store only through `Txn`, composed as `noun().noun().verb()`?
 2. Is each new generic function a thin shell over one non-generic body, its closures `dyn`?
 3. Does a new wait in the core name the input that ends it, as a state of an explicit `enum`
-   holding its id? Does any `bool`, `Option` or counter beside the enum say which phase it is in?
+   holding its id (`docs/spec/principles.yaml`, Explicit)? Read for what no rule sees: maps or sets
+   keyed alike that must agree (one map of a record), a value stored beside its source (derive
+   it), a method valid only after another (a variant that enables it), a sentinel in a local or
+   a constant (`u32::MAX` meaning "none"), and state behind an `Arc` that two threads change.
 4. Are errors the crate's one type, built `#[cold] #[inline(never)]`, with a lexicon code?
 5. Any needless `.clone()` or serde on a shipped path? (clippy refuses `unwrap`, `expect`, panics
    and `anyhow`; it cannot see a deep clone a borrow would serve.)

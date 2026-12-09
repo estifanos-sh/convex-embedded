@@ -1,0 +1,11 @@
+id: explicit-state-kotlin
+valid:
+  - "class Hold { private var closed = false\n fun close() { closed = true }\n fun open() { closed = false } }"
+  - "class Live { var state: State = State.Idle\n val ready = true }"
+  - "class Results { private var latest: Int? = null\n private var count = 0 }"
+invalid:
+  - "class Pages { var status: Status = Status.Idle\n private var healing = false }"
+  - "class Join { var state: State = State.Asked\n private var closed = false }"
+  - "class Device { private var shut = false\n fun close() { shut = true } }"
+  - "class Device { lateinit var core: Core\n fun close() {} }"
+  - "class Results { private var ended: Throwable? = null\n private var waiting: Job? = null }"

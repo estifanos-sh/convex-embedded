@@ -1,0 +1,15 @@
+id: explicit-sentinel
+language: rust
+severity: warning
+message: A field compared to a sentinel constant reads a state from a value; make the state a variant or an Option.
+note: |
+  docs/spec/principles.yaml, Explicit: `self.bound == usize::MAX` read as "unbounded" is a mode held
+  in a number. An outside format's marker (a ZIP64 field) is decoded at its boundary, never kept.
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - pattern: self.$F == $T::MAX
+    - pattern: self.$F != $T::MAX
+    - pattern: self.$F == $T::MIN
+    - pattern: self.$F != $T::MIN

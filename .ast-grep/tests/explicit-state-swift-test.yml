@@ -1,0 +1,10 @@
+id: explicit-state-swift
+valid:
+  - "final class Hold { private var closed = false\n func close() { closed = true }\n func open() { closed = false } }"
+  - "final class Pages { private(set) var status: Status = .idle\n var failed: Failure? { nil } }"
+  - "final class Live { var state = State.idle\n let ready = true }"
+invalid:
+  - "final class Pages { private(set) var status: Status = .idle\n private(set) var failed: Failure? }"
+  - "final class Pages { var state = State.idle\n private var healing = false }"
+  - "final class Host { private var shut = false\n func close() { shut = true } }"
+  - "final class Socket { private var waiting: (() -> Void)?\n var ended: (() -> Void)? }"

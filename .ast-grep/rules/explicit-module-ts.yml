@@ -1,0 +1,47 @@
+id: explicit-module-ts
+language: typescript
+severity: warning
+message: Mutable state at module level; make it a field of the class that owns it.
+note: |
+  docs/spec/principles.yaml, Explicit; code-patterns §7: a module-level `let` outlives every call
+  and has no owner, so nothing says who changes it or when. A script's counters and memos are
+  fields of the one value its entry builds.
+files:
+  - packages/embedded/src/**/*.ts
+  - demos/notes/**/*.ts
+  - demos/notes/**/*.tsx
+  - tools/**/*.ts
+ignores:
+  - "**/_generated/**"
+  - "**/_embedded/**"
+rule:
+  kind: variable_declarator
+  all:
+    - has: { field: name, pattern: $V }
+    - inside:
+        kind: lexical_declaration
+        regex: "^let\\s"
+        any:
+          - inside: { kind: program }
+          - inside: { kind: export_statement, inside: { kind: program } }
+    # Written from inside a function, so it outlives the call that wrote it; a script's
+    # straight-line accumulator is not reported.
+    - inside:
+        stopBy: end
+        kind: program
+        has:
+          stopBy: end
+          any:
+            - kind: assignment_expression
+              has: { field: left, pattern: $V }
+            - kind: augmented_assignment_expression
+              has: { field: left, pattern: $V }
+            - kind: update_expression
+              has: { pattern: $V }
+          inside:
+            stopBy: end
+            any:
+              - kind: function_declaration
+              - kind: arrow_function
+              - kind: function_expression
+              - kind: method_definition

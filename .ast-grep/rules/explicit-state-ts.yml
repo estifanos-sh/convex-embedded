@@ -1,0 +1,96 @@
+id: explicit-state-ts
+language: typescript
+severity: warning
+message: A stage held beside the state, or as loose fields of a process; make it a variant of the owner's one state union.
+note: |
+  docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a `boolean` or
+  optional field named for a stage (`closed`, `#ended`, `failed`, `settled`, an `-ing` word, ... or
+  its `is`/`has` form) in a class that also has a `state`, `phase`, `life` or `stage` field; a
+  mutable `boolean` named for a lifecycle (`closed`, `ended`, `failed`, `stopped`, ...) in a class
+  with an `open` or `close` method; and two or more optional fields named as a wait's data
+  (`pending`, `current`, `opened`, `inflight`, `waiting`) in one class. Move the data into the
+  variant that holds it (code-patterns §6).
+files:
+  - packages/embedded/src/**/*.ts
+  - demos/notes/**/*.ts
+  - demos/notes/**/*.tsx
+  - tools/**/*.ts
+ignores:
+  - packages/embedded/src/**/_generated/**
+  - demos/notes/**/_generated/**
+  - demos/notes/**/_embedded/**
+utils:
+  stage-name:
+    has:
+      field: name
+      regex: "^#?((is|has)(Closed|Ended|Closing|Done|Failed|Opened|Started|Stopped|Shut|Dropped|Ready|Held|Seated|Refused|Answered|Settled|Fenced|Live|Gone)|closed|ended|closing|done|failed|opened|started|stopped|shut|dropped|ready|seated|refused|answered|settled|fenced|live|gone)$"
+  lifecycle-name:
+    has:
+      field: name
+      regex: "^#?((is|has)(Closed|Ended|Closing|Done|Failed|Opened|Started|Stopped|Shut|Dropped|Fenced|Live|Gone)|closed|ended|closing|done|failed|opened|started|stopped|shut|dropped|fenced|live|gone)$"
+  boolean:
+    any:
+      - has: { field: type, regex: "^:\\s*boolean$" }
+      - has: { field: value, regex: "^(true|false)$" }
+  optional:
+    any:
+      - has: { regex: "^\\?$" }
+      - has: { field: type, regex: "\\|\\s*undefined|undefined\\s*\\|" }
+  mutable:
+    not: { regex: "^((private|public|protected|static|declare|override)\\s+)*readonly\\s" }
+  lifecycle-field:
+    all:
+      - matches: lifecycle-name
+      - matches: mutable
+      - any: [{ matches: boolean }, { matches: optional }]
+  wait-data:
+    all:
+      - has:
+          {
+            field: name,
+            regex: "^#?(pending|current|inflight|inFlight|waiting|waitingFor|closed|ended|closing|done|failed|opened|started|stopped|shut|dropped|fenced|gone)$",
+          }
+      - matches: optional
+rule:
+  kind: public_field_definition
+  all:
+    - matches: mutable
+    - has: { field: name, pattern: $NAME }
+    - not:
+        inside:
+          kind: class_body
+          has:
+            stopBy: end
+            kind: finally_clause
+            has: { stopBy: end, pattern: "this.$NAME = false" }
+    - any:
+        - all:
+            - any:
+                - all:
+                    - matches: stage-name
+                    - any: [{ matches: boolean }, { matches: optional }]
+                - all: [{ has: { field: name, regex: "^#?[a-z]+ing$" } }, { matches: boolean }]
+            - inside:
+                kind: class_body
+                has:
+                  kind: public_field_definition
+                  has: { field: name, regex: "^#?(state|phase|life|stage|status)$" }
+        - all:
+            - matches: lifecycle-name
+            - matches: boolean
+            - inside:
+                kind: class_body
+                has:
+                  kind: method_definition
+                  has: { field: name, regex: "^(open|close)$" }
+                  not: { regex: "^static\\s" }
+        - all:
+            - matches: lifecycle-field
+            - any:
+                - follows: { stopBy: end, kind: public_field_definition, matches: lifecycle-field }
+                - precedes: { stopBy: end, kind: public_field_definition, matches: lifecycle-field }
+        - all:
+            - matches: wait-data
+            - any:
+                - follows: { stopBy: end, kind: public_field_definition, matches: wait-data }
+                - precedes: { stopBy: end, kind: public_field_definition, matches: wait-data }

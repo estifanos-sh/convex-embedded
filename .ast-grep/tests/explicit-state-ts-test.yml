@@ -1,0 +1,12 @@
+id: explicit-state-ts
+valid:
+  - 'class Peer { private state: S = { kind: "closed" }; private readonly closed = false; }'
+  - "class Plain { private closed = false; read(): void {} }"
+  - "class Guard { private running = false; close(): void {} run(): void { try { this.running = true; } finally { this.running = false; } } }"
+  - "class Heads { #opened = false; #refused = false; }"
+invalid:
+  - 'class Loop { private state: S = { kind: "open" }; private closing: Promise<void> | undefined; }'
+  - 'class Port { state: S = { kind: "idle" }; protected ending = false; }'
+  - "class Devtools { private closed = false; close(): void { this.closed = true; } }"
+  - "class Transition { private ended = false; private closed = false; }"
+  - "class Watch { private pending?: number; private current?: string; }"

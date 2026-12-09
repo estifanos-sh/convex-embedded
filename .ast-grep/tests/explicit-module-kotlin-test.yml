@@ -1,0 +1,9 @@
+id: explicit-module-kotlin
+valid:
+  - "object Limits {\n  val size = 8\n}"
+  - "class A { var count = 0 }"
+  - "object Clock {\n  val now: Long get() = 0\n}"
+invalid:
+  - "object Android {\n  lateinit var application: Context\n}"
+  - "class Files {\n  companion object {\n    private var swept = false\n  }\n}"
+  - "var current = 0"

@@ -1,0 +1,8 @@
+id: explicit-sentinel-ts
+valid:
+  - "class R { static readonly NONE = -1; #at = 0; }"
+  - "function f(xs: number[]): boolean { return xs.indexOf(1) === -1; }"
+invalid:
+  - "class Reader { #textFrom = -1; }"
+  - "class Call { #through = -1; }"
+  - "class R { at = 0; f(): boolean { return this.at === -1; } }"

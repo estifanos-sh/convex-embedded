@@ -1,0 +1,8 @@
+id: explicit-module-swift
+valid:
+  - 'enum Chrome { static var model: String { "x" } }'
+  - "enum Limits { static let size = 8 }"
+  - "final class A { var count = 0 }"
+invalid:
+  - "final class Files { private static var swept = false }"
+  - "var current: Int = 0"

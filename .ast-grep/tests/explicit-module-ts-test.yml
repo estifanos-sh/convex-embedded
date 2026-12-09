@@ -1,0 +1,9 @@
+id: explicit-module-ts
+valid:
+  - "let out = \"\";\nfor (const x of xs) out += x;\nprocess.stdout.write(out);"
+  - "const table = new Map<string, number>();"
+  - "function f(): number { let n = 0; n += 1; return n; }"
+invalid:
+  - "let offline = false;\nsocket.on(\"data\", () => { offline = true; });"
+  - "let trained: string | undefined;\nfunction train(): string { return (trained ??= read()); }"
+  - "export let count = 0;\nexport function bump(): void { count++; }"

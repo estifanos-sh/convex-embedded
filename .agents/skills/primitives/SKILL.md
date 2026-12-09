@@ -27,8 +27,8 @@ the type.
 5. **Is the key fixed-width?** Use ordinals from `Names` (`keyspace/names.rs`) and packed 16-byte
    row ids (`keyspace/key.rs`). Never use `(String, String, String)` keys and never join strings
    with `\u0000`.
-6. **Is it a phase?** A flag, option or counter that says which stage something is in is a
-   variant of its owner's state enum (below), never a field beside it.
+6. **Is it a phase?** A flag, option, counter or sentinel that says which stage something is in
+   is a variant of its owner's state enum (below; `docs/spec/principles.yaml`, Explicit).
 
 ## The primitives
 
@@ -49,24 +49,21 @@ the type.
   (the one table of outstanding operations); `crates/kernel/src/client.rs` (`State`);
   `packages/embedded/src/storage/peer.ts` (`Peer`, the TypeScript shape).
 - **For:** anything with a phase: a connection, a store handle, a join, a dial, a reset, a close.
-- **Shape:**
-  - One `enum` (Rust), `state` union (TypeScript), enum with associated values (Swift) or sealed
-    class (Kotlin). Each variant holds only its own data.
-  - A wait holds the id or deadline its input carries (`Token { op }`). An input whose
-    id does not match is stale, dropped and counted.
-  - Only the owner changes it: a private field, one exhaustive match over state and input, on one
-    thread or queue. Observers read it through `Signal<T>`.
-  - A handle's lifecycle is `Open`, `Fenced { done }`, `Closed`, and `Ended { error }`. `Fenced`
-    is a close under way: it fenced commits at its target and steps toward it
-    (`docs/spec/storage/close.md`, Target, Steps). `Ended` is a failure, and keeps what close must
-    still free. A second close awaits `done`; a failed close step stays `Fenced` or ends, never
-    reaches `Closed`; the refusal is read off the state.
+- **Shape:** `docs/spec/principles.yaml`, Explicit: one sum type, each wait holding its id, changed
+  only by its owner. Here that is a private field and one exhaustive match over state and input;
+  an input whose id does not match the waiting variant is stale, dropped and counted; observers
+  read it through `Signal<T>`.
+- **Lifecycle:** `Open`, `Fenced { done }`, `Closed`, and `Ended { error }`. `Fenced` is a close
+  under way: it fenced commits at its target and steps toward it (`docs/spec/storage/close.md`,
+  Target, Steps). `Ended` is a failure, and keeps what close must still free. A second close awaits
+  `done`; a failed close step stays `Fenced` or ends, never reaches `Closed`; the refusal is read
+  off the state.
 - **Cost:** one match per input. Leaving a state drops its wait: nothing to cancel or sweep.
 - **Use this for:** every long-lived thing that can be in more than one phase.
-- **Never build:** a `bool`, `Option` or counter beside the enum that must agree with it (`closed`
-  beside a `Phase`, `ended` beside `Link::Ended`); a wait with no id; a check on one thread and a
-  write on another; a phase stored as optional fields beside a status (`sentAt?`, `failure?`).
-  Durable phases are one tagged field in their keyspace record or component row.
+- **Never build:** what Explicit forbids (`closed` beside a `Phase`, `ended` beside `Link::Ended`,
+  `sentAt?` and `failure?` beside a status). `vp run shape` reports the shapes a pattern sees
+  (the `explicit-*` rules in `.ast-grep/rules`). Durable phases are one tagged field in their keyspace record
+  or component row.
 
 ### Keyspaces
 
@@ -221,5 +218,7 @@ the type.
 5. No string-tuple keys, no `\u0000` joins, no per-call walks over a whole collection, no
    per-turn rebuilds.
 6. The reopen reads what is live, never the history.
-7. Every long-lived thing names its state enum; no flag, option or counter beside it states a
-   phase, and every wait holds the id of the input that ends it.
+7. Every long-lived thing names its state enum (`docs/spec/principles.yaml`, Explicit), and the
+   shapes no rule sees are checked by reading: two maps or sets keyed alike that must agree (one
+   keyed record), a value cached beside its source (a getter), a call valid only after another (a
+   state or typestate), a check on one thread and a write on another.

@@ -1,0 +1,22 @@
+id: explicit-module-kotlin
+language: kotlin
+severity: warning
+message: Mutable state at module level or in an object; make it a property of the instance that owns it.
+note: |
+  docs/spec/principles.yaml, Explicit: a top-level `var`, or a `var` of an `object` or companion,
+  outlives every instance and has no owner thread.
+files:
+  - packages/kotlin/src/**/*.kt
+  - demos/notes/android/**/*.kt
+  - packages/platforms/react-native/**/*.kt
+ignores:
+  - packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt
+  - packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/**
+rule:
+  kind: property_declaration
+  has: { kind: binding_pattern_kind, regex: "^var$" }
+  not: { has: { kind: getter } }
+  any:
+    - inside: { kind: source_file }
+    - inside: { kind: class_body, inside: { kind: object_declaration } }
+    - inside: { kind: class_body, inside: { kind: companion_object } }

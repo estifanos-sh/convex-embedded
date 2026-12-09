@@ -116,6 +116,16 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
    it; and sealed data (`docs/spec/fields/sealed.yaml`, Frozen): the envelopes, wraps, sender
    records and keyring entries only members' devices can write, in layouts frozen for good, which
    every later version reads.
+10. **No state is implicit** (`docs/spec/principles.yaml`, Explicit). A value whose fields make
+    sense only in some combinations is one sum type (Rust enum, TypeScript discriminated union,
+    Swift enum, Kotlin sealed type), each variant holding exactly the data valid in it. A process's
+    phase, lifecycle and every wait are variants of its one state value, each wait holding the id of
+    what ends it; no flag, option, counter, timestamp or sentinel (-1, 0, `""`, NaN, `MAX`) read as
+    a stage stands beside it. Collections kept in step are one keyed record; state is a field of
+    its owner, never a captured `let` or module state; a call valid only after another is a state
+    or a typestate; a derived value is derived, never stored beside its source. A state changes
+    only on its owner's thread, queue or actor. An invalid combination that can be written down is
+    a bug whether or not any path reaches it.
 
 ## Lanes
 

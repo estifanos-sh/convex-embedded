@@ -1,0 +1,7 @@
+id: explicit-sentinel
+valid:
+  - "fn f(count: u16) -> bool { count == u16::MAX }"
+  - "fn f(&self) -> usize { self.bytes.min(usize::MAX) }"
+invalid:
+  - "impl Fold { fn passed(&self) -> bool { self.bytes == usize::MAX } }"
+  - "impl Fold { fn bounded(&self) -> bool { self.bytes != usize::MAX } }"

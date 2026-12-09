@@ -1,0 +1,51 @@
+id: explicit-closure-ts
+language: typescript
+severity: warning
+message: A captured `let` holds state for a closure that outlives its call; make it a field of a class that owns it.
+note: |
+  docs/spec/principles.yaml, Explicit; code-patterns §6 ("never a closure holding locals"). Reported:
+  a `let` that a closure assigns, where the closure is returned, handed to a listener
+  (`addEventListener`, `subscribe`, `on`, `once`, `then`) or set as an `on*` handler, so the state
+  outlives the call that declared it. A closure that runs inside the call (`map`, `forEach`, a loop
+  body) is not reported.
+files:
+  - packages/embedded/src/**/*.ts
+  - demos/notes/**/*.ts
+  - demos/notes/**/*.tsx
+  - tools/**/*.ts
+ignores:
+  - "**/_generated/**"
+  - "**/_embedded/**"
+utils:
+  kept-closure:
+    all:
+      - any: [{ kind: arrow_function }, { kind: function_expression }]
+      - any:
+          - inside: { kind: return_statement }
+          - inside:
+              kind: arguments
+              inside:
+                kind: call_expression
+                has:
+                  { field: function, regex: "(addEventListener|subscribe|\\.on|\\.once|\\.then)$" }
+          - inside:
+              kind: assignment_expression
+              has: { field: left, kind: member_expression, regex: "\\.on[a-z]+$" }
+rule:
+  kind: variable_declarator
+  has: { field: name, pattern: $V }
+  inside:
+    kind: lexical_declaration
+    regex: "^let\\s"
+    inside:
+      kind: statement_block
+      has:
+        stopBy: end
+        matches: kept-closure
+        has:
+          stopBy: end
+          any:
+            - kind: assignment_expression
+              has: { field: left, pattern: $V }
+            - kind: update_expression
+              has: { pattern: $V }

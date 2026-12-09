@@ -1,0 +1,8 @@
+id: explicit-closure-ts
+valid:
+  - "function sum(xs: number[]): number { let n = 0; xs.forEach((x) => { n += x; }); return n; }"
+  - "function f(): () => number { let n = 0; n = 1; return () => n; }"
+invalid:
+  - "function watch(): () => void { let stopped = false; return () => { if (stopped) return; stopped = true; }; }"
+  - "function open(): void { let coordinator: C | undefined; global.onmessage = () => { coordinator = new C(); }; }"
+  - 'function listen(target: T): void { let count = 0; target.addEventListener("x", () => { count++; }); }'

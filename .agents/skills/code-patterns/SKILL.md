@@ -157,14 +157,13 @@ export class Peer {
 ```
 
 Its doc comment states the events that end each state (Principle 3): elapsed time never decides
-an outcome, and every wait ends on its event. The rest follows from one rule, that the union is
-the only place a phase lives:
+an outcome, and every wait ends on its event. The union is the only place a phase lives
+(`docs/spec/principles.yaml`, Explicit): no `boolean`, `| undefined` field, counter or sentinel
+beside it (`closed`, `pending`, `promise?`, `#through = -1`), no captured `let` or module `let`
+holding it, and a wait is a variant holding what ends it (`{ kind: "asked"; id }`, an answer for
+another id stale and dropped). `vp run shape` reports the shapes a pattern sees (the `explicit-*`
+rules in `.ast-grep/rules`).
 
-- **No flag beside it.** A `boolean`, `| undefined` field or counter that says which phase the
-  class is in (`closed`, `pending`, `promise?`, `generation` read as a stage) is a second copy of
-  the state that can disagree with it. Put its data in the variant that has it.
-- **A wait is a variant holding what ends it.** A request in flight is `{ kind: "asked"; id }`,
-  and the answer that carries `id` ends it; an answer for another id is stale and dropped.
 - **Close is a lifecycle, not a flag.** A handle that closes goes `open`, then
   `{ kind: "fenced"; done: Promise<void> }` (the close fenced commits at its target), then
   `closed`; a failure goes to `{ kind: "ended"; error }` and keeps whatever close must still free.
@@ -260,9 +259,12 @@ removes it.
    per file? A second name for an existing operation?
 4. **Boundaries.** Is untrusted input decoded once (`X.decode`, `decodeX`)? Any `is*` predicate,
    exported type predicate, `as`, `as unknown as`, `!` or `any`?
-5. **State.** Is a long-lived process a class with a `state` union, ended by events, not elapsed
-   time? Does any `boolean`, optional or counter field beside it say which phase the class is in?
-   Does each wait hold the id that ends it, and does a second `close` await the first?
+5. **State** (`docs/spec/principles.yaml`, Explicit). Is a long-lived process a class with a
+   `state` union, ended by events, not elapsed time, and does a second `close` await the first?
+   Read for what no rule sees: two maps or sets keyed alike that must agree (one map of a record),
+   a value stored beside the source it derives from (a getter), a method valid only after another
+   (a state its variant enables), a sentinel compared in a local (`=== ""` meaning "none"), and a
+   check on one thread or task and a write on another.
 6. **Errors.** Typed, through `lib/error.ts`, with an existing code and Convex's text where Convex
    has one?
 7. **One path.** A second implementation, a fallback, a threshold that switches algorithms, or a

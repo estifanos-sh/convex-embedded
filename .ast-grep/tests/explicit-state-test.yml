@@ -1,0 +1,13 @@
+id: explicit-state
+valid:
+  - "struct Link { state: State, writable: bool }"
+  - "struct Link { state: State, ready: Option<u64> }"
+  - "struct Plain { closed: bool }\nimpl Plain { fn read(&self) {} }"
+  - "struct Pair { pending: Option<u32>, count: u32 }"
+  - "#[napi(object)]\npub struct Heard { pub opened: Option<bool>, pub ended: Option<String> }"
+invalid:
+  - "struct Core { phase: Phase, closed: bool }"
+  - "struct Engine { state: State, failed: Option<Error> }"
+  - "struct Client { state: State, closing: bool }"
+  - "struct Store { ended: AtomicBool }\nimpl Store { fn close(&self) {} }"
+  - "struct Walk { current: Option<Key>, waiting: Option<u32> }"

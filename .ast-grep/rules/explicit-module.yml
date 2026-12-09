@@ -1,0 +1,13 @@
+id: explicit-module
+language: rust
+severity: warning
+message: Mutable state at module level; make it a field of the value that owns it.
+note: |
+  docs/spec/principles.yaml, Explicit: a `static mut` has no owner, so nothing says who may change it
+  or when. A static a foreign boundary forces (a C ABI or JNI handle table keyed by id, a process-wide
+  file lock) is not this shape and is held by review against the same rule.
+files:
+  - crates/**/*.rs
+rule:
+  kind: static_item
+  has: { kind: mutable_specifier }
