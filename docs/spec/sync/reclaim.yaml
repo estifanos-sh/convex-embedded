@@ -340,6 +340,9 @@ Peered:
     restored copy's record at a counter of the author's writer a member holds a placed record at
     stands there only above the held one, by stamp; the held one then leaves pending
     as a released record does (sync/peers.Released), and one arriving below it places nothing.
+    Where the two are each the author's signed frame at one `(author, draw, counter)`, a copy that
+    carried the device key, they are a fork, which convicts the device in the account scope as in
+    a room (sync/peers.Signed, sync/peers.Scope).
     Placement stays a join, so every member holds one record at the counter whatever order and
     however often the frames reach it (`lean/Embedded/PeerRemint.lean`, `place_comm`,
     `place_idem`, `orders`). A member runs no record: the author learns its record was taken from
@@ -357,6 +360,7 @@ Peered:
       sync/peers.Released,
       sync/peers.Stamp,
       sync/peers.Signed,
+      sync/peers.Scope,
       sync/peers.Indexed,
       principles.NoLoss,
     ]
@@ -372,8 +376,9 @@ Copies:
     appends its predecessor's `Remove`, which decides the frames the device before sent and never
     pushed. On Node, Bun and the browser a copy or restore carries its key store: it resumes its
     room authors where it held them, the device it was while no peer holds a later turn, and one
-    device running twice once one does, whose room frames at one turn of its room author are a fork
-    that convicts the device at every end holding both (sync/peers.yaml, Checked), after which it
+    device running twice once one does, whose frames at one turn of its room author, in any scope,
+    its account scope included, are a fork that convicts the device at every end holding both
+    (sync/peers.yaml, Checked, Scope), after which it
     unlocks as a new device.
   from: [Refused]
 

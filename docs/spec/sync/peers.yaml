@@ -769,7 +769,7 @@ Chain:
     turn; a frame is sent with the chain before it only where the far end's vector does not end at
     the frame before it, so a live stream carries none, and a frame arriving at an `(author, draw,
     counter)` the end holds is compared too. Two different frames at one `(author, draw, counter)`,
-    each its author's signed frame, are an equivocation, a fork the deployment decides (Signed); a
+    each its author's signed frame, are an equivocation, a fork that convicts its device (Signed); a
     chain the end cannot know, its frame reached out of order with none given, is compared with
     nothing. The chain stays the deployment's verifier: each record's push states its author's chain
     through the record's frame where the pushing end holds it (8 bytes), and the author's admission
@@ -806,10 +806,10 @@ Signed:
     room frame is sent only once durable (storage/durability.md, Marker): one queued by an event
     the store then refused is never sent, and one whose event committed is sent whatever reseats
     the room's order before it leaves, so a fork is one device
-    running twice, a copied key. On a room
-    stream an end holding both convicts the device as Forked does; on the principal's session no
-    member convicts: the deployment decides which of the two ran, by the writer's status and seal
-    (sync/reclaim.Peered). The link that brought the second frame stays open, its relayer having
+    running twice, a copied key. An end holding both convicts the device as Forked does, in every
+    scope, the principal's session, which is its account scope, included (Scope).
+    The link that brought the second frame stays open, its relayer
+    having
     forwarded only what the author signed, and a member's own frame is never refused so: it keeps
     what it wrote.
   from:
@@ -818,6 +818,7 @@ Signed:
       Chain,
       Released,
       Members,
+      Scope,
       errors/codes.PeerRefused,
       sync/keys.Slot,
       sync/keys.Strict,
@@ -904,7 +905,9 @@ Bounded:
 Return:
   rule: >-
     The deployment is one more end of the link rule: its vector is its admission rows (`readyThrough` a
-    replica) and a member's pull names the fingerprints it holds; a member with its lane up pushes
+    replica) and a member's pull names the fingerprints it holds. What a member pushes is a scope
+    rule (Scope): in an audience scope each end pushes its own records alone, for none crosses it
+    (Carried); in its account scope a member with its lane up pushes
     what the deployment lacks of the records it holds, its own, those a member handed it by custody
     over one hop while that member's lane is down, from its close or error to its reopen, and those
     a need carried to it once their author left the link set (Carried), in causal order, each
@@ -922,10 +925,11 @@ Return:
     field's log landed (fields/log.Unlanded) carries no row yet, and the landing makes its write a
     row on the frontier its value stood on, which may name such a row: it waits on the landing,
     and the landing, or the field let go, is the event that judges it again, by its rows as they
-    then stand. That wait holds whether or not the link machine runs, before the directory names
-    the member's index and after a restart with no handle open again, for the store's session and
-    its placed rows outlive both: a restart, the member's or another's, is not leaving and ends no
-    wait. The driver pushes none of the member's records from the first that waits so, and the
+    then stand. That wait holds whether or not the link machine runs, before its account log
+    names the device (Scope) and after a restart with no handle open again, for the store's
+    session and its placed rows outlive both: a restart, the member's or another's, is not
+    leaving and ends no wait. The driver pushes none of the member's records from the first
+    that waits so, and the
     wait ends only on the store's answer to the row (the feed's row, the log's answer that none
     will land, its writer sealed) or on the session's close (`Session.close()`), which lowers the
     record's rows (Closed), never on a refusal of the record or on elapsed time. One rule judges
@@ -946,6 +950,7 @@ Return:
       Link,
       Tree,
       Waited,
+      Scope,
       fields/log.Lowered,
       fields/log.Unlanded,
       mutations/admission.Carried,
@@ -987,8 +992,11 @@ Waited:
     [fields/conflicts.Framed, Stamp, Room, Released, Checked, principles.NoLoss, principles.Events]
 Carried:
   rule: >-
-    A record to carry crosses a link toward an end of its author's principal that must push it,
-    by custody or by need, and never a room stream (Room): a record never crosses principals. By
+    A stream carries records, by custody or by need, only in a scope every member of which is the
+    carrier's principal, and that is the account scope alone, whose members are the devices its
+    account log names (Scope): a record to carry crosses its author's account scope's stream toward
+    an end that must push it, and never an audience scope's (Room), so a record never crosses
+    principals (`lean/Embedded/RoomStore.lean`, `carry_principal`, `audience_carries_none`). By
     custody only while its author's lane is down, from its close or error to its reopen: each
     record of the author's it has not released to push goes, whole and once, to one linked
     neighbour that takes records to carry, the one it already hands them to or else the least key;
@@ -1025,6 +1033,8 @@ Carried:
     [
       Return,
       Link,
+      Scope,
+      Room,
       fields/log.Lowered,
       mutations/admission.Asked,
       principles.Cost,
@@ -1384,6 +1394,33 @@ Room:
       what: a roster of devices verified from signed chains, never from the server's word
       url: https://book.keybase.io/docs/teams/puk
 
+Scope:
+  rule: >-
+    Every room is a scope of the one peer engine, and so is the device's own account: the account
+    scope, whose keyring is the account's own log (sync/keys.yaml, Keyring), whose members are the
+    devices that log names, read from the verified log alone as a room's are and never from a
+    directory row, so a device is seated in it, and a `Session` links it to its own devices, only
+    once its account log names it (sync/keys.yaml, Approved), a `Session` thus needing keys; and
+    whose rows are those of tables naming no audience. A row's write is in one scope: the room its
+    audience field names, else its writer's account scope, so a plain row two principals wrote is in
+    two account scopes. A room author is a place in its scope's logs, unique within the scope
+    alone, so a fold unit's marks are kept per `(scope, author)`, a plain row's unit carrying one
+    for each principal's account scope that wrote it, and each verdict, `Remove`, proof and
+    conviction is its scope's: a frame is decided by its own scope's marks alone, and one place at
+    one turn in two scopes is no fork (`lean/Embedded/RoomStore.lean`, `marks_scoped`,
+    `two_scopes_one_unit`; `lean/Embedded/RoomOrder.lean`, `two_scopes_agree`). Every write of a
+    scope ranks under the scope's principal, so a floor its frames left blocks no other principal's
+    write and none is ever collected: its own later frames rank above it and a concurrent one below
+    it is absorbed whole (Ranked; `lean/Embedded/RoomOrder.lean`, `roomed_floor_stands`). A fork
+    convicts its device in every scope, the account scope included (Forked): its own account
+    removes it (sync/keys.yaml, Leave), and its unsent writes are refused as a
+    retired replica's and kept `rejected`. Two things alone differ by scope, each one
+    rule: which rows a record projects into it (Projected), and whether
+    records cross it by custody or need, which only the account scope, whose members are one
+    principal, allows (Carried). The `peers` report's `rooms`, which an application reads as
+    `client.peers()`, lists the audience scopes alone (Observed).
+  from: [sync/keys.Keyring, principles.OnePath, principles.Authorization, principles.NoLoss]
+
 Homes:
   rule: >-
     A member reaches a room's co-members of other principals by their home relays, which only the
@@ -1479,10 +1516,11 @@ Ranked:
     own by index. Each fold unit of a room row, its plain fields, which the push
     that writes them renders, and each collaborative field, which its fold renders
     (fields/sequencer.yaml, Lag; fields/merge.yaml, Holds), keeps beside its cells' sources one mark
-    a room author whose record it took in: one past the greatest room turn of that author's records
+    a `(scope, author)` whose record it took in (Scope): one past the greatest room turn of that
+    author's records
     its render took in, applied or refused, so a frame of that author is decided at the unit's
     cells exactly when its turn is below the unit's mark, none where the unit holds no mark of its
-    author. The transaction that renders the unit writes its marks: the push of a record that
+    `(scope, author)`. The transaction that renders the unit writes its marks: the push of a record that
     renders in its own transaction, the settle of a deferred one (fields/log.yaml, Deferred), the
     fold of a held field; each writes the unit's row anyway, so a mark contends for no document its
     render does not already write, and a deferred record's push, which renders nothing, moves none.
@@ -1592,6 +1630,7 @@ Ranked:
   from:
     [
       Room,
+      Scope,
       Placed,
       Projected,
       Released,
@@ -1736,7 +1775,9 @@ Forked:
     (Released), and never return or swap (`lean/Embedded/RoomOrder.lean`, `suffix_stays`); a frame
     of another author naming one of them places, above it; and the device is no member of the room,
     its room streams refused with `identity` and its links in no path, so Fingers routes around it.
-    Conviction is a room's: on the principal's session the deployment decides a fork (Signed). The
+    Conviction holds in every scope, the account scope included (Scope): a fork of the principal's
+    session convicts its device as a room's does, its unsent writes refused as a retired replica's
+    and kept `rejected` once its account removes it (sync/keys.yaml, Leave). The
     convicted device keeps and pushes what it wrote, which online the deployment's copy rules
     (Released); its account's other devices are untouched, and the field `convicted` of the `peers`
     report names it (Observed). An end keeps an undecided frame until its answer or a signed fact
@@ -1770,6 +1811,7 @@ Forked:
       Signed,
       Released,
       Room,
+      Scope,
       Fingers,
       Link,
       storage/durability.Marker,

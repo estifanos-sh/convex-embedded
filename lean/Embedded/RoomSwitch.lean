@@ -353,8 +353,8 @@ theorem offline_history_free (e f : End) (es fs : List Ev) (row : Nat)
 
 /-- The one in `RoomOrder`'s probe for `switch_splits`: A read the row online and switched off the
 undecided `fx`; B never did. Offline both show it. -/
-def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨0, 1, 5, 0, 0⟩⟩], [], [], [0], fun _ => none, []⟩
-def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨0, 1, 5, 0, 0⟩⟩], [], [], [], fun _ => none, []⟩
+def eA : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [0], fun _ => none, []⟩
+def eB : End := ⟨fun _ => 1, fun _ => false, [⟨50, 0, 7, ⟨1, 0, 1, 5, 0, 0⟩⟩], [], [], [], fun _ => none, []⟩
 
 theorem switch_heals : eA.render 0 = 1 ∧ eB.render 0 = 7 ∧
     (eA.step .down).render 0 = 7 ∧ (eB.step .down).render 0 = 7 := by
@@ -811,8 +811,8 @@ theorem shown_live (e : End) (c : FCell) (h : c ∈ e.shown) :
   omega
 
 def e0 : End := ⟨fun _ => 0, fun _ => false, [], [], [], [], fun _ => none, []⟩
-def fa : FCell := ⟨1, 0, 5, ⟨0, 1, 3, 4, 0⟩⟩
-def fb : FCell := ⟨2, 0, 7, ⟨0, 1, 3, 4, 0⟩⟩
+def fa : FCell := ⟨1, 0, 5, ⟨1, 0, 1, 3, 4, 0⟩⟩
+def fb : FCell := ⟨2, 0, 7, ⟨1, 0, 1, 3, 4, 0⟩⟩
 
 /-- **Fork by rank** (review 6, S4). A fork's two branches at one author and turn, in either
 arrival order, with the proof their meeting is: neither shows, as the order cuts both. -/
@@ -821,8 +821,8 @@ theorem fork_by_rank :
       (e0.run [.place fb, .place fa, .proof 3 4]).render 0 = 0 := by
   decide
 
-def low : FCell := ⟨3, 0, 4, ⟨0, 1, 2, 0, 0⟩⟩
-def eAns : End := ⟨fun _ => 20, fun _ => false, [], [], [], [], fun _ => some ⟨0, 9, 1, 0, 0⟩, []⟩
+def low : FCell := ⟨3, 0, 4, ⟨1, 0, 1, 2, 0, 0⟩⟩
+def eAns : End := ⟨fun _ => 20, fun _ => false, [], [], [], [], fun _ => some ⟨1, 0, 9, 1, 0, 0⟩, []⟩
 
 /-- **Floor absorbs** (review 6, S5). A placed reset ranked below the answer's source is absorbed
 in `End`, as in `RoomOrder.view`. -/

@@ -1,13 +1,17 @@
+import Embedded.RoomOrder
+
 /-!
 # A room's store: the room's view as one function of stored facts
 
 The executable model of `docs/spec/sync/peers.yaml` Ranked, Released and Departed over the facts
 an end stores. A room holds no resident decision state: every input is an event that adds a fact
-to the store, and the render reads the store. The facts are
+to the store, and the render reads the store. Every frame and fact is its scope's
+(`RoomOrder.Scope`), the account's own devices or an audience, and a room author is unique within
+its scope alone, so every key below is `(scope, author)`. The facts are
 
-* the frames the end holds (a set, keyed `(author, turn)`; a frame states its writes),
+* the frames the end holds (a set, keyed `(scope, author, turn)`; a frame states its writes),
 * the signed facts: verdicts (an author's `rejected`, and a lost mover's withdrawal, both naming a
-  frame), ordered `Remove`s (by account), proofs (by author, their least cut),
+  frame), ordered `Remove`s (by scope and account), proofs (by scope and author, their least cut),
 * one landing per fold unit, the latest snapshot the end landed of it (the deployment's answer at
   a snapshot `ts`; the answer for a unit is a fixed function of `ts`, its marks only growing).
 
@@ -24,6 +28,9 @@ no record of decided moves exists. The sum fold and agreement over one store are
 
 namespace Embedded
 namespace RoomStore
+
+open RoomOrder (Scope)
+
 /-- A cell: its fold unit (the row's plain fields, or one collaborative field), its field, and the
 epoch of the row its write states. The unit names no epoch. -/
 structure Cell where
@@ -48,6 +55,7 @@ structure W where
 deriving DecidableEq
 
 structure Frame where
+  scope : Scope
   id : Nat
   author : Nat
   account : Nat
@@ -56,10 +64,10 @@ structure Frame where
 deriving DecidableEq
 
 /-- What the deployment answered of a unit at a snapshot: its marks (one past the greatest turn of
-each author the unit's render took in), each cell's source rank and content, and, for a row's plain
-unit, the epoch the row stands in at the deployment. -/
+each `(scope, author)` the unit's render took in), each cell's source rank and content, and, for a
+row's plain unit, the epoch the row stands in at the deployment. -/
 structure Snap where
-  marks : Nat → Nat
+  marks : Scope × Nat → Nat
   floor : Cell → Option Nat
   content : Cell → Int
   epoch : Option Nat
@@ -68,22 +76,22 @@ structure Snap where
 structure Store where
   frames : List Frame
   rejected : List Nat
-  removed : List Nat
-  cuts : List (Nat × Nat)
+  removed : List (Scope × Nat)
+  cuts : List (Scope × Nat × Nat)
   landed : Nat → Nat
 
 inductive Ev where
   | frame (f : Frame)
   | verdict (id : Nat)
-  | remove (account : Nat)
-  | proof (author cut : Nat)
+  | remove (scope : Scope) (account : Nat)
+  | proof (scope : Scope) (author cut : Nat)
   | land (unit ts : Nat)
 
 def apply (s : Store) : Ev → Store
   | .frame f => { s with frames := f :: s.frames }
   | .verdict i => { s with rejected := i :: s.rejected }
-  | .remove a => { s with removed := a :: s.removed }
-  | .proof a t => { s with cuts := (a, t) :: s.cuts }
+  | .remove sc a => { s with removed := (sc, a) :: s.removed }
+  | .proof sc a t => { s with cuts := (sc, a, t) :: s.cuts }
   | .land u ts => { s with landed := fun v => if v = u then max (s.landed v) ts else s.landed v }
 
 /-- Two stores hold the same facts. -/
@@ -133,14 +141,15 @@ variable (answer : Nat → Nat → Snap)
 /-- The snapshot a cell landed with: its unit's latest, in every epoch of the row. -/
 def snap (s : Store) (c : Cell) : Snap := answer c.unit (s.landed c.unit)
 
-def cutAt (s : Store) (f : Frame) : Prop := ∃ t, (f.author, t) ∈ s.cuts ∧ t ≤ f.turn
+def cutAt (s : Store) (f : Frame) : Prop := ∃ t, (f.scope, f.author, t) ∈ s.cuts ∧ t ≤ f.turn
 
 /-- **The decision rule.** A frame is decided at a cell by the marks of the snapshot that cell
 landed with, by a verdict naming it, by its account's ordered `Remove`, or by a proof cutting its
 author's chain at or below its turn. Nothing else: no end's history, no record of the order the
 facts came in. -/
 def decided (s : Store) (f : Frame) (c : Cell) : Prop :=
-  f.turn < (snap answer s c).marks f.author ∨ f.id ∈ s.rejected ∨ f.account ∈ s.removed ∨ cutAt s f
+  f.turn < (snap answer s c).marks (f.scope, f.author) ∨ f.id ∈ s.rejected ∨
+    (f.scope, f.account) ∈ s.removed ∨ cutAt s f
 
 /-- A write placed at a cell: held, undecided there. -/
 def placed (s : Store) (c : Cell) (f : Frame) (w : W) : Prop :=
@@ -340,6 +349,101 @@ theorem decided_stays (hm : Monotone answer) (s : Store) (f : Frame) (c : Cell) 
   · right; left; cases e <;> simp [apply, h]
   · right; right; left; cases e <;> simp [apply, h]
   · right; right; right; refine ⟨t, ?_, hle⟩; cases e <;> simp [apply, ht]
+
+/-! ## Scopes: marks keyed `(scope, author)`, custody in the account scope alone
+
+A row's write is its scope's: the room its audience field names, else its writer's account scope,
+so a plain row two principals wrote is a unit of two account scopes, whose marks the deployment's
+render keeps for each `(scope, author)` that wrote it (owner, 2026-12-10, Q4). -/
+
+/-- **Marks scoped.** A frame's decision reads its own scope's marks alone: two answers that agree
+on the marks of `(f.scope, f.author)` decide it alike, whatever marks another scope's authors hold
+on the same unit, an author of the same place in another principal's account log among them. -/
+theorem marks_scoped (other : Nat → Nat → Snap) (s : Store) (f : Frame) (c : Cell)
+    (hm : ∀ u t, (other u t).marks (f.scope, f.author) = (answer u t).marks (f.scope, f.author)) :
+    decided other s f c ↔ decided answer s f c := by
+  simp only [decided, snap, hm]
+
+/-- Two principals' frames on one plain row's unit, each its account log's device 1 at turn 0. -/
+def onA : Frame := ⟨.account 3, 70, 1, 1, 0, [⟨⟨0, 0, 0⟩, .sum 1, 0⟩]⟩
+def onB : Frame := ⟨.account 4, 71, 1, 1, 0, [⟨⟨0, 0, 0⟩, .sum 1, 1⟩]⟩
+
+/-- The unit's render took in `onA` alone. -/
+def twoMarks : Snap := ⟨fun a => if a = (.account 3, 1) then 1 else 0, fun _ => none, fun _ => 10,
+  none⟩
+
+/-- The same marks keyed by author alone. -/
+def byAuthor : Snap := ⟨fun a => if a.2 = 1 then 1 else 0, fun _ => none, fun _ => 10, none⟩
+
+/-- **Two scopes on one unit.** The landing decides `onA` and leaves `onB` placed, in this arrival
+order and so in every one (`fold_perm`, `decided_same`); keyed by author alone, the mark `onA`'s
+render left would decide `onB` too, which the render never took in, and hide its write. -/
+theorem two_scopes_one_unit :
+    let s := (([.frame onB, .frame onA, .land 0 1] : List Ev).foldl apply ⟨[], [], [], [], fun _ => 0⟩)
+    decided (fun _ _ => twoMarks) s onA ⟨0, 0, 0⟩ ∧ ¬ decided (fun _ _ => twoMarks) s onB ⟨0, 0, 0⟩ ∧
+      decided (fun _ _ => byAuthor) s onB ⟨0, 0, 0⟩ := by
+  refine ⟨Or.inl (by decide), ?_, Or.inl (by decide)⟩
+  simp [decided, snap, cutAt, twoMarks, List.foldl, apply, onB]
+
+/-- A device as a scope seats it: its principal (account) and its place in that account's log. -/
+structure Member where
+  principal : Nat
+  device : Nat
+deriving DecidableEq
+
+/-- A scope as an end seats it, with the members its verified logs name. -/
+structure Seated where
+  scope : Scope
+  members : List Member
+
+/-- The account scope of the account rooted at `root`, seated from its account log: the devices
+the log names, and no other (owner, 2026-12-10, Q2: a device is seated only once its account log
+names it; never from the deployment's directory). -/
+def Seated.account (root : Nat) (log : List Nat) : Seated :=
+  ⟨.account root, log.map fun d => ⟨root, d⟩⟩
+
+theorem account_seats_named (root : Nat) (log : List Nat) (m : Member) :
+    m ∈ (Seated.account root log).members ↔ m.principal = root ∧ m.device ∈ log := by
+  obtain ⟨p, d⟩ := m
+  simp only [Seated.account, List.mem_map, Member.mk.injEq]
+  constructor
+  · rintro ⟨d', hd, rfl, rfl⟩; exact ⟨rfl, hd⟩
+  · rintro ⟨rfl, hd⟩; exact ⟨d, hd, rfl, rfl⟩
+
+/-- **The scope rule** (peers.yaml, Carried): a stream carries records by custody or by need in
+the account scope alone, whose members are one principal. -/
+def Seated.carries (s : Seated) : Bool :=
+  match s.scope with
+  | .account _ => true
+  | .audience _ => false
+
+/-- A record handed over a scope's stream: from one member to another, its author a member. -/
+structure Carry where
+  sender : Member
+  taker : Member
+  author : Member
+
+def Seated.admits (s : Seated) (c : Carry) : Prop :=
+  s.carries = true ∧ c.sender ∈ s.members ∧ c.taker ∈ s.members ∧ c.author ∈ s.members
+
+/-- **Carry stays within a principal.** A carried record's sender, taker and author are of one
+principal, every member of the scope that carries it the same principal: an account scope seated
+from its log seats no other, and an audience scope, whose members may be of any principal, carries
+nothing. -/
+theorem carry_principal (root : Nat) (log : List Nat) (sc : Seated) (c : Carry)
+    (hs : sc = Seated.account root log ∨ sc.carries = false) (h : sc.admits c) :
+    c.sender.principal = c.author.principal ∧ c.taker.principal = c.author.principal ∧
+      ∀ m ∈ sc.members, m.principal = c.author.principal := by
+  obtain ⟨hc, hf, ht, ha⟩ := h
+  rcases hs with rfl | hs
+  · have one : ∀ m ∈ (Seated.account root log).members, m.principal = root :=
+      fun m hm => ((account_seats_named root log m).1 hm).1
+    rw [one _ hf, one _ ht, one _ ha]
+    exact ⟨rfl, rfl, one⟩
+  · rw [hs] at hc; cases hc
+
+theorem audience_carries_none (a : Nat) (ms : List Member) (c : Carry) :
+    ¬ (Seated.mk (.audience a) ms).admits c := fun ⟨h, _⟩ => by cases h
 
 end RoomStore
 end Embedded

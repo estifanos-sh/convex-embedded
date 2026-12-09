@@ -842,8 +842,9 @@ Leave:
   rule: >-
     `keys.remove({ device })` on another device of the account appends its `Remove`, the link's, a
     fresh generation and the next link (Linked), with the keyless audiences' anchors that removal
-    owes (Anchored), and waits until the log no longer names it. A device a proof on a room's stream
-    convicts (sync/peers.yaml, Checked, Forked) is removed so by a device of its own account that
+    owes (Anchored), and waits until the log no longer names it. A device a proof on a scope's
+    stream, a room's or its account scope's, convicts (sync/peers.yaml, Checked, Forked, Scope)
+    is removed so by a device of its own account that
     holds the proof, through its account's own session, with no call, its `Remove` appended before
     any other append as a restore's predecessor's is (Slot), once while the log names it, and this
     procedure then runs on it as on any removed device; the convicted device holding the proof against itself writes no
@@ -853,9 +854,10 @@ Leave:
     convicted nowhere (sync/peers.yaml, Checked), so this reaches a memory clone resumed twice, a
     copy that carried its key store, a store a restore resumed at an older turn on Node, Bun or a
     browser, or a lying device alone, and the deletes the convicted device's cut frames carried stay
-    held, every device holding one owing its `Remove` (Added; sync/peers.yaml, Forked); a fork of the account's own
-    session convicts nobody, the deployment deciding it
-    (sync/reclaim.yaml, Peered). On this device it appends the `Remove` of itself alone, then
+    held, every device holding one owing its `Remove` (Added; sync/peers.yaml, Forked); a fork of
+    the account's own session convicts its device as a room's does, and its unsent writes are
+    refused as a retired replica's and kept `rejected` (sync/peers.yaml, Scope). On this device it
+    appends the `Remove` of itself alone, then
     empties its `device` slot, and its `recovery` slot where its host syncs none (Slot), and the
     call ends once each is emptied; the keys are let go, and the next stand of the store finds an
     empty slot and fills a fresh device's seed, locked. A device closes its endpoint at every relay
