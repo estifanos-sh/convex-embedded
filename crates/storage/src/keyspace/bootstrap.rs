@@ -180,10 +180,14 @@ impl Keys<'_> {
     /// docs/spec/storage/durability.md, Marker: the room frames the store has written, every
     /// partition's, which no clear takes back.
     pub(crate) fn room_framed(&mut self) -> Result<u32, StorageError> {
-        Ok(self
-            .bootstrap_number(FRAMED_KEY)?
-            .and_then(|framed| u32::try_from(framed).ok())
-            .unwrap_or_default())
+        let Some(bytes) = self.bootstrap_kept(FRAMED_KEY)? else {
+            return Ok(0);
+        };
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| text.parse::<i64>().ok())
+            .ok_or_else(|| unnumbered(FRAMED_KEY))
+            .map(|framed| u32::try_from(framed).unwrap_or_default())
     }
 
     /// docs/spec/storage/durability.md, Marker: one more room frame written, in its commit.

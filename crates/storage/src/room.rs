@@ -661,6 +661,21 @@ impl Proof {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Forked
+#[derive(Clone, Debug)]
+enum Conviction {
+    Cut { from: u32 },
+    Proved { proof: Box<Proof>, from: u32 },
+}
+
+impl Conviction {
+    const fn from(&self) -> u32 {
+        match self {
+            Self::Cut { from } | Self::Proved { from, .. } => *from,
+        }
+    }
+}
+
 /// docs/spec/sync/peers.yaml, Room: one room at this end.
 pub struct Room {
     me: Author,
@@ -702,10 +717,8 @@ pub struct Room {
     /// decided everywhere this end shows them.
     left: Vec<(Author, u32)>,
     removed: BTreeSet<u32>,
-    /// docs/spec/sync/peers.yaml, Forked: each convicted author's cut, with the proof of least
-    /// cut this end holds where a fork convicted it, and the authors whose proof is new since
-    /// [`Room::proved`] took them.
-    cuts: BTreeMap<Author, (u32, Option<Proof>)>,
+    /// docs/spec/sync/peers.yaml, Forked
+    cuts: BTreeMap<Author, Conviction>,
     proved: BTreeSet<Author>,
     tops: BTreeMap<Era, Tops>,
     /// Each cell's landed source, by digest, and how many cells it is the source of.
@@ -1255,7 +1268,9 @@ impl Room {
     }
 
     fn cut(&self, author: Author, turn: u32) -> bool {
-        self.cuts.get(&author).is_some_and(|(cut, _)| *cut <= turn)
+        self.cuts
+            .get(&author)
+            .is_some_and(|conviction| conviction.from() <= turn)
     }
 
     /// Places a checked frame's undecided writes; it is now one a later write of this end may
@@ -1602,17 +1617,19 @@ impl Room {
         let Some((author, cut)) = proof.cut() else {
             return false;
         };
-        if self
-            .proof(author)
-            .and_then(Proof::cut)
-            .is_some_and(|(_, held)| held <= cut)
-        {
-            return false;
+        match self.cuts.get(&author) {
+            Some(Conviction::Proved { from, .. }) if *from <= cut => return false,
+            Some(Conviction::Cut { from }) if *from < cut => return false,
+            _ => {}
         }
         self.convict(author, cut);
-        if let Some((_, held)) = self.cuts.get_mut(&author) {
-            *held = Some(proof);
-        }
+        self.cuts.insert(
+            author,
+            Conviction::Proved {
+                proof: Box::new(proof),
+                from: cut,
+            },
+        );
         self.proved.insert(author);
         true
     }
@@ -1655,7 +1672,10 @@ impl Room {
     /// The proof this end holds against `author`.
     #[must_use]
     pub fn proof(&self, author: Author) -> Option<&Proof> {
-        self.cuts.get(&author).and_then(|(_, proof)| proof.as_ref())
+        match self.cuts.get(&author)? {
+            Conviction::Proved { proof, .. } => Some(proof),
+            Conviction::Cut { .. } => None,
+        }
     }
 
     /// The authors whose proof this end took since this was last asked.
@@ -1742,9 +1762,11 @@ impl Room {
         if self.cut(author, turn) {
             return;
         }
-        let held = self.cuts.entry(author).or_insert((turn, None));
-        held.0 = held.0.min(turn);
-        let cut = held.0;
+        let cut = match self.cuts.get(&author) {
+            Some(conviction) => conviction.from().min(turn),
+            None => turn,
+        };
+        self.cuts.insert(author, Conviction::Cut { from: cut });
         let keys: Vec<(Author, u32)> = self
             .frames
             .range((author, cut)..=(author, u32::MAX))
