@@ -53,9 +53,9 @@ impl Containers {
         self.unnote(dot);
         self.frames.resets.unfile(dot);
         self.ranks.remove(&self.rank(&record));
-        self.stale |= record.sequence <= self.unfolded;
+        self.refold.mark(record.sequence <= self.unfolded);
         let named = self.departed(&record).unwrap_or_else(|_| {
-            self.stale = true;
+            self.refold.mark(true);
             true
         });
         if refused && !named {
@@ -89,7 +89,7 @@ impl Containers {
         }
         self.session = session;
         self.unkeep();
-        self.stale |= self.own.is_none();
+        self.refold.mark(self.own.is_none());
         if let Some(slot) = self.own_slot()?
             && let Some(own) = self.own
         {
@@ -665,7 +665,7 @@ impl Containers {
         #[cfg(feature = "counters")]
         drop(folding);
         self.view = view;
-        self.stale |= folded.is_err();
+        self.refold.mark(folded.is_err());
         folded?;
         #[cfg(feature = "counters")]
         let filing = crate::Phase::enter("enter: file");

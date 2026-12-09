@@ -45,6 +45,13 @@ pub trait Journal: Send + Sync {
 /// One generation of the commit log: a span of the journal's batches, not a file. The journal
 /// cuts what follows its last whole frame and seals each batch (docs/spec/storage/outbox.md, Tail
 /// and Cut), so a log holds only where its next batch goes and what a sync covered.
+/// docs/spec/storage/durability.md
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Synced {
+    Owed,
+    To(u64),
+}
+
 pub(crate) struct Log {
     journal: Arc<dyn Journal>,
     store: [u8; 16],
@@ -53,7 +60,7 @@ pub(crate) struct Log {
     /// The end the log was last synced to: a sync with nothing past it has nothing to make
     /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
     /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
-    synced: Option<u64>,
+    synced: Synced,
     /// The sequence of the first frame no completed sync covered, which every frame records.
     durable: u64,
 }
@@ -71,7 +78,7 @@ impl Log {
             store,
             end,
             next,
-            synced: Some(0),
+            synced: Synced::To(0),
             durable,
         }
     }
@@ -127,15 +134,15 @@ impl Log {
     pub(crate) fn empty(&mut self) {
         self.journal.retire(&self.store, self.next);
         self.end = 0;
-        self.synced = Some(0);
+        self.synced = Synced::To(0);
     }
 
     pub(crate) fn sync(&mut self) -> Result<(), Error> {
-        if self.synced == Some(self.end) {
+        if self.synced == Synced::To(self.end) {
             return Ok(());
         }
         self.journal.sync().map_err(|_| Error::Indeterminate)?;
-        self.synced = Some(self.end);
+        self.synced = Synced::To(self.end);
         self.durable = self.next;
         Ok(())
     }
@@ -145,14 +152,14 @@ impl Log {
     /// makes durable, and a fold may retire that log before a fence, so the fence that follows
     /// syncs this one even when nothing was appended to it.
     pub(crate) fn inherit(&mut self, earlier: &Self) {
-        if earlier.synced != Some(earlier.end) {
-            self.synced = None;
+        if earlier.synced != Synced::To(earlier.end) {
+            self.synced = Synced::Owed;
         }
     }
 
     /// Owes the next sync for writes no sync of this log covers, made on other files.
     pub(crate) const fn owe(&mut self) {
-        self.synced = None;
+        self.synced = Synced::Owed;
     }
 
     pub(crate) fn next(&self) -> u64 {

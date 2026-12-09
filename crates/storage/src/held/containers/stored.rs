@@ -5,7 +5,7 @@ use crate::held::flush::{
     Doc, Flush, Stored, Tip, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
     token_doc, token_of, unlaid, unmapped, unshape,
 };
-use crate::held::record::{Dot, Mutation};
+use crate::held::record::{Answer, Dot, Mutation};
 use crate::held::view::lost;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
@@ -164,7 +164,7 @@ impl Containers {
             let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep((at, content), was, (head, &touched), false);
         }
-        self.stale = true;
+        self.refold.mark(true);
         Ok(landing)
     }
 
@@ -211,7 +211,7 @@ impl Containers {
             }
         }
         if let Some(refused) = folded? {
-            self.stale = true;
+            self.refold.mark(true);
             return Err(refused);
         }
         for (at, doc) in traced.written.drain(..) {
@@ -224,7 +224,7 @@ impl Containers {
             self.unsaved_shapes.insert(at);
         }
         self.recycle(traced);
-        self.stale = true;
+        self.refold.mark(true);
         Ok(())
     }
 
@@ -324,8 +324,7 @@ impl Containers {
     /// retracted, which its store keeps across a reopen.
     pub fn retracted(&mut self, counter: i64) {
         if let Some(record) = self.records.get_mut(&counter) {
-            record.answered = true;
-            record.retracted = true;
+            record.answer = Answer::Retracted;
             self.unsaved_records.push(record.dot());
         }
     }
@@ -597,7 +596,7 @@ impl Containers {
         }
         field.unsaved_shapes.clear();
         field.unsaved_directories.clear();
-        field.stale = true;
+        field.refold.mark(true);
         Ok(field)
     }
 

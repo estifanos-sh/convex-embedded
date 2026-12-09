@@ -6,7 +6,7 @@
 //! - pages: `[RemoteHeldPages][identity][subscription]` → one record a subscription, its name a
 //!   packed field ([`Key::packed`]): the ordinal its rows are filed under while it holds any
 //!   (`super::memberships`), the page applied last (its receipt), the page staged over it (its
-//!   attempt: the page, the page before it, the store instance that opened it, and whether it
+//!   attempt: the page, the page before it, and the store instance that staged it, none while it
 //!   waits for a repull), each page id as its 32 bytes, then, while the subscription is a held
 //!   page, the scope entry it was opened for, its query and arguments, its position among the
 //!   entry's pages and its own retained result;
@@ -28,7 +28,7 @@ use super::marks::Mark;
 use super::record::{Record, Values};
 use super::table::Table;
 use crate::error::StorageError;
-use crate::types::{RemoteHeldPage, RemotePageAttempt, RemotePrint};
+use crate::types::{Attempt, RemoteHeldPage, RemotePageAttempt, RemotePrint};
 
 /// A queued push's header: the mutation it queues, the wall time it was queued at, and its
 /// record's counter, so the queue's front answers the counter without its envelope.
@@ -133,8 +133,10 @@ fn page_record_bytes(lead: &Lead, page: &[u8]) -> Vec<u8> {
             .flag(true)
             .bytes(&attempt.page)
             .opt_bytes(attempt.previous.as_ref().map(<[u8; PAGE_ID]>::as_slice))
-            .bytes(&attempt.opened_by)
-            .flag(attempt.ready),
+            .opt_bytes(match &attempt.state {
+                Attempt::Staged { by } => Some(by.as_slice()),
+                Attempt::Repull => None,
+            }),
         None => record.flag(false),
     };
     let mut bytes = record.into_bytes();
@@ -146,8 +148,7 @@ fn page_record_bytes(lead: &Lead, page: &[u8]) -> Vec<u8> {
 struct Attempted {
     page: [u8; PAGE_ID],
     previous: Option<[u8; PAGE_ID]>,
-    opened_by: [u8; 16],
-    ready: bool,
+    state: Attempt,
 }
 
 impl Attempted {
@@ -156,8 +157,7 @@ impl Attempted {
             subscription,
             page_id: page_id(&self.page),
             previous_page_id: self.previous.as_ref().map(page_id),
-            opened_by: self.opened_by,
-            ready_to_repull: self.ready,
+            state: self.state,
         }
     }
 }
@@ -183,8 +183,12 @@ impl Lead {
             Some(page) => Some(Attempted {
                 page: page_column(page)?,
                 previous: values.opt_bytes()?.map(page_column).transpose()?,
-                opened_by: values.bytes()?.try_into().map_err(|_| invalid_attempt())?,
-                ready: values.flag()?,
+                state: match values.opt_bytes()? {
+                    Some(by) => Attempt::Staged {
+                        by: by.try_into().map_err(|_| invalid_attempt())?,
+                    },
+                    None => Attempt::Repull,
+                },
             }),
             None => None,
         };
@@ -603,8 +607,7 @@ impl Keys<'_> {
             lead.attempt = Some(Attempted {
                 page,
                 previous,
-                opened_by: attempt.opened_by,
-                ready: attempt.ready_to_repull,
+                state: attempt.state,
             });
         })
     }

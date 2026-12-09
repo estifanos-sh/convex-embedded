@@ -11,7 +11,7 @@ use value::{Object, Value, Writer};
 
 use super::{CommitOptions, CommitResult, CommitSource, RowKey, StorageError, Txn};
 use crate::keyspace::session::{
-    Base, Cell, Chain, Clock, Did, Head, Prior, ROW, Rank, Signature, Turn,
+    Base, Cell, Chain, Clock, Did, Head, Member, Prior, ROW, Rank, Signature, Turn,
 };
 use crate::outbox::{Frame as OutboxFrame, Signer};
 use crate::push::{Frame, HeldRow, HeldWrite, Image, Need};
@@ -398,7 +398,10 @@ impl Txn<'_> {
     fn session_head_write(&self, head: Head) -> Result<(), StorageError> {
         let clock = self.session_clock()?;
         self.session_clock_write(Clock {
-            me: Some(head.me),
+            member: Member::Open {
+                me: head.me,
+                unstamped: clock.unstamped(),
+            },
             stamp: head.stamp,
             ..clock
         })
@@ -410,14 +413,17 @@ impl Txn<'_> {
     pub(super) fn session_open(&self, me: u32) -> Result<(), StorageError> {
         self.atomic(|| {
             let clock = self.session_clock()?;
-            if clock.me == Some(me) {
+            if clock.me() == Some(me) {
                 return Ok(());
             }
-            if clock.me == Some(Rank::UNASSIGNED) {
+            if clock.me() == Some(Rank::UNASSIGNED) {
                 self.session_assign(me)?;
             }
             self.session_clock_write(Clock {
-                me: Some(me),
+                member: Member::Open {
+                    me,
+                    unstamped: clock.unstamped(),
+                },
                 ..clock
             })
         })?;
@@ -835,26 +841,39 @@ impl Txn<'_> {
     /// and its gate is open.
     pub(super) fn session_queue_gated(&self, names: Vec<String>) -> Result<bool, StorageError> {
         let clock = self.session_clock()?;
-        Ok(clock.unstamped.is_none() && self.session_shut(clock, names)?.is_empty())
+        Ok(clock.unstamped().is_none() && self.session_shut(clock, names)?.is_empty())
     }
 
     /// docs/spec/sync/peers.yaml, Stamp: own frame `counter` waits on its gate at `WAITING`,
     /// and every own frame after it.
     pub(super) fn session_waits(&self, counter: Turn) -> Result<(), StorageError> {
         let clock = self.session_clock()?;
-        if clock.unstamped.is_none() {
-            self.session_clock_write(Clock {
-                unstamped: Some(counter),
+        match clock.member {
+            Member::Open {
+                me,
+                unstamped: None,
+            } => self.session_clock_write(Clock {
+                member: Member::Open {
+                    me,
+                    unstamped: Some(counter),
+                },
                 ..clock
-            })?;
+            }),
+            Member::Open {
+                unstamped: Some(_), ..
+            } => Ok(()),
+            Member::Closed => Err(closed()),
         }
-        Ok(())
     }
 
     /// The first own frame that waits, and the held fields its gate waits on.
     fn session_waiting_gate(&self) -> Result<Option<(Frame, Vec<String>)>, StorageError> {
         let clock = self.session_clock()?;
-        let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
+        let Member::Open {
+            me,
+            unstamped: Some(from),
+        } = clock.member
+        else {
             return Ok(None);
         };
         let identity = self.identity_key.read();
@@ -899,7 +918,11 @@ impl Txn<'_> {
             let registering = push && self.session_clock()?.registered.is_none();
             loop {
                 let clock = self.session_clock()?;
-                let (Some(from), Some(me)) = (clock.unstamped, clock.me) else {
+                let Member::Open {
+                    me,
+                    unstamped: Some(from),
+                } = clock.member
+                else {
                     return Ok(true);
                 };
                 if counter < from {
@@ -907,7 +930,10 @@ impl Txn<'_> {
                 }
                 let Some((mut frame, shut)) = self.session_waiting_gate()? else {
                     self.session_clock_write(Clock {
-                        unstamped: None,
+                        member: Member::Open {
+                            me,
+                            unstamped: None,
+                        },
                         ..clock
                     })?;
                     return Ok(true);
@@ -915,7 +941,10 @@ impl Txn<'_> {
                 if frame.turn() > counter {
                     if frame.turn() != from {
                         self.session_clock_write(Clock {
-                            unstamped: Some(frame.turn()),
+                            member: Member::Open {
+                                me,
+                                unstamped: Some(frame.turn()),
+                            },
                             ..clock
                         })?;
                     }
@@ -924,7 +953,10 @@ impl Txn<'_> {
                 if !registering && !shut.is_empty() {
                     if frame.turn() != from {
                         self.session_clock_write(Clock {
-                            unstamped: Some(frame.turn()),
+                            member: Member::Open {
+                                me,
+                                unstamped: Some(frame.turn()),
+                            },
                             ..clock
                         })?;
                     }
@@ -953,7 +985,10 @@ impl Txn<'_> {
                 let clock = self.session_clock()?;
                 self.session_clock_write(Clock {
                     stamp: clock.stamp.max(stamp),
-                    unstamped: Some(frame.turn().after()),
+                    member: Member::Open {
+                        me,
+                        unstamped: Some(frame.turn().after()),
+                    },
                     ..clock
                 })?;
             }
@@ -978,11 +1013,11 @@ impl Txn<'_> {
     /// `(counter, stamp)`: the one before the waiting frames, every one after it above every stamp.
     pub(super) fn session_sent(&self) -> Result<Option<(Turn, u64)>, StorageError> {
         let clock = self.session_clock()?;
-        let Some(me) = clock.me else {
+        let Some(me) = clock.me() else {
             return Ok(None);
         };
         let identity = self.identity_key.read();
-        let before = clock.unstamped.unwrap_or(Turn::MAX);
+        let before = clock.unstamped().unwrap_or(Turn::MAX);
         Ok(self
             .driver
             .keys(&mut |keys| keys.session_frame_before(&identity, me, before))?
@@ -2190,8 +2225,7 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.session_clear(&identity))?;
             let clock = self.session_clock()?;
             self.session_clock_write(Clock {
-                me: None,
-                unstamped: None,
+                member: Member::Closed,
                 ..clock
             })?;
             let commit = self.session_commit(rows)?;

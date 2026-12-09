@@ -170,23 +170,51 @@ pub(crate) struct Head {
 /// The store's clock in a partition, and the member while a session is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Clock {
-    pub(crate) me: Option<u32>,
+    pub(crate) member: Member,
     pub(crate) stamp: u64,
     /// docs/spec/fields/conflicts.yaml, Front: the commit timestamp at or before which the
     /// deployment registered the store under the partition's principal, the first a push answer
     /// that settled a record of it named.
     pub(crate) registered: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame that waits on its gate; it
-    /// and every own frame after it hold [`WAITING`] until a send stamps them, in turn order.
-    pub(crate) unstamped: Option<Turn>,
+}
+
+/// docs/spec/sync/peers.yaml, Closed
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Member {
+    #[default]
+    Closed,
+    Open {
+        me: u32,
+        /// docs/spec/sync/peers.yaml, Stamp: the member's first own frame that waits on its gate;
+        /// it and every own frame after it hold [`WAITING`] until a send stamps them, in turn
+        /// order.
+        unstamped: Option<Turn>,
+    },
 }
 
 impl Clock {
-    pub(crate) fn head(self) -> Option<Head> {
-        self.me.map(|me| Head {
-            me,
-            stamp: self.stamp,
-        })
+    pub(crate) const fn me(&self) -> Option<u32> {
+        match self.member {
+            Member::Open { me, .. } => Some(me),
+            Member::Closed => None,
+        }
+    }
+
+    pub(crate) const fn unstamped(&self) -> Option<Turn> {
+        match self.member {
+            Member::Open { unstamped, .. } => unstamped,
+            Member::Closed => None,
+        }
+    }
+
+    pub(crate) const fn head(self) -> Option<Head> {
+        match self.member {
+            Member::Open { me, .. } => Some(Head {
+                me,
+                stamp: self.stamp,
+            }),
+            Member::Closed => None,
+        }
     }
 }
 
@@ -442,11 +470,15 @@ impl Keys<'_> {
                     None => None,
                 };
                 values.end()?;
+                let member = match (me, unstamped) {
+                    (Some(me), unstamped) => Member::Open { me, unstamped },
+                    (None, None) => Member::Closed,
+                    (None, Some(_)) => return Err(corrupt("a wait with no member")),
+                };
                 Ok(Clock {
-                    me,
+                    member,
                     stamp,
                     registered,
-                    unstamped,
                 })
             })();
         })?;
@@ -460,11 +492,11 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.scoped(Table::Session, identity)?.into_bytes();
         let record = Record::default()
-            .opt_int(clock.me.map(i64::from))
+            .opt_int(clock.me().map(i64::from))
             .int(clock.stamp.cast_signed())
             .opt_int(clock.registered.map(u64::cast_signed))
-            .opt_int(clock.unstamped.map(|turn| turn.draw.cast_signed()));
-        let record = match clock.unstamped {
+            .opt_int(clock.unstamped().map(|turn| turn.draw.cast_signed()));
+        let record = match clock.unstamped() {
             Some(turn) => record.int(turn.counter.cast_signed()),
             None => record,
         };
@@ -788,7 +820,7 @@ impl Keys<'_> {
             let foreign = cell.did == Did::Inserted
                 && self
                     .session_clock(identity)?
-                    .me
+                    .me()
                     .is_some_and(|me| me != cell.order.author);
             if foreign {
                 self.session_unfiled_write(identity, table, row)?;
@@ -809,7 +841,7 @@ impl Keys<'_> {
         let foreign = did == Did::Inserted
             && self
                 .session_clock(identity)?
-                .me
+                .me()
                 .is_some_and(|me| me != author);
         if foreign {
             self.session_unfiled_delete(identity, table, row)?;

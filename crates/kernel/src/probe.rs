@@ -77,9 +77,9 @@ impl Core {
         let (counts, _) = self.store.fields().held(&[], |holds| {
             let mut counts = (0, 0);
             for record in holds.fields.values().flat_map(|field| field.recorded()) {
-                if record.answered {
+                if record.answer.answered() {
                     counts.0 += 1;
-                    counts.1 += usize::from(record.retracted);
+                    counts.1 += usize::from(record.answer.retracted());
                 }
             }
             Ok(counts)

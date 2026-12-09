@@ -499,7 +499,7 @@ fn counted(
                     .recorded()
                     .filter(|record| {
                         record.phase != Phase::Sent
-                            && !record.answered
+                            && !record.answer.answered()
                             && !queued.contains(&record.counter)
                     })
                     .count()
@@ -781,7 +781,7 @@ fn standing(
         .held(&[], |holds| {
             Ok(holds.fields.get(field).map_or((0, 0, 0), |held| {
                 held.recorded()
-                    .filter(|record| record.phase != Phase::Sent && !record.answered)
+                    .filter(|record| record.phase != Phase::Sent && !record.answer.answered())
                     .fold((0, 0, 0), |(retired, current, minted), record| {
                         let under = held.owners().of(record.counter).is_some();
                         (

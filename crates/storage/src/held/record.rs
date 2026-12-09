@@ -97,6 +97,44 @@ pub enum Phase {
     Sent,
 }
 
+/// docs/spec/fields/log.yaml, Removed, Prepared
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    #[default]
+    Unanswered,
+    Answered,
+    /// It stays in the view until the rows its call wrote are released, across a reopen.
+    Retracted,
+}
+
+impl Answer {
+    #[must_use]
+    pub const fn answered(self) -> bool {
+        !matches!(self, Self::Unanswered)
+    }
+
+    #[must_use]
+    pub const fn retracted(self) -> bool {
+        matches!(self, Self::Retracted)
+    }
+
+    /// docs/spec/fields/log.yaml, Removed: the deployment ran it.
+    pub const fn answer(&mut self) {
+        if let Self::Unanswered = self {
+            *self = Self::Answered;
+        }
+    }
+
+    #[must_use]
+    pub const fn kept(retracted: bool) -> Self {
+        if retracted {
+            Self::Retracted
+        } else {
+            Self::Unanswered
+        }
+    }
+}
+
 /// Whose record a held field holds: this device's own, or a session member's writer's by the slot
 /// the field holds that writer under (docs/spec/sync/peers.yaml, Placed, Indexed). Counters are
 /// each writer's own, and a fresh writer at its author's open counts again from where the cut left
@@ -248,12 +286,7 @@ pub struct Record {
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
-    /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
-    /// key decides from then (docs/spec/fields/log.yaml, Removed).
-    pub answered: bool,
-    /// The deployment answered it retracted: it stays in the view until the rows its call wrote
-    /// are released, across a reopen (docs/spec/fields/log.yaml, Prepared).
-    pub retracted: bool,
+    pub answer: Answer,
 }
 
 const _: () = assert!(size_of::<Record>() <= 40);
@@ -283,8 +316,7 @@ impl Record {
             }),
             phase: Phase::Local,
             emptied: Emptied::No,
-            answered: false,
-            retracted: false,
+            answer: Answer::Unanswered,
         }
     }
 

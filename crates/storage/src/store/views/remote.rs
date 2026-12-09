@@ -8,8 +8,8 @@ use crate::store::{
     RemoteSettlementWriteResult, RemoteWork, RowHead, RowKey, StorageError, Txn, Written,
 };
 use crate::types::{
-    HeldWritten, IdMap, IdMappingContent, Membership, Origin, OriginKind, PageRow, RemoteHeldUnits,
-    RemoteHeldWrite, RemoteVerdicts,
+    Attempt, HeldWritten, IdMap, IdMappingContent, Membership, Origin, OriginKind, PageRow,
+    RemoteHeldUnits, RemoteHeldWrite, RemoteVerdicts,
 };
 
 /// What a write that moves no row answers.
@@ -419,8 +419,7 @@ impl Txn<'_> {
             subscription: subscription.to_owned(),
             page_id: page_id.to_owned(),
             previous_page_id: None,
-            opened_by: owner,
-            ready_to_repull: false,
+            state: Attempt::Staged { by: owner },
         }
         .decode()?;
         let (previous, existing) = self.page_state(subscription)?;
@@ -428,19 +427,18 @@ impl Txn<'_> {
         let held = existing.is_none() && previous.as_deref() == Some(page_id);
         if let Some(existing) = existing {
             if existing.page_id == page_id {
-                if existing.opened_by != owner {
-                    return Err(StorageError::Unsatisfiable(
-                        "remote page attempt belongs to a previous store instance".to_owned(),
-                    ));
-                }
-                if !existing.ready_to_repull {
-                    return Ok((existing, true));
+                match existing.state {
+                    Attempt::Staged { by } if by != owner => {
+                        return Err(StorageError::Unsatisfiable(
+                            "remote page attempt belongs to a previous store instance".to_owned(),
+                        ));
+                    }
+                    Attempt::Staged { .. } => return Ok((existing, true)),
+                    Attempt::Repull => {}
                 }
             }
             if previous.as_deref() != Some(existing.page_id.as_str())
-                && !(existing.ready_to_repull
-                    && existing.opened_by == owner
-                    && previous == existing.previous_page_id)
+                && !(existing.state == Attempt::Repull && previous == existing.previous_page_id)
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote page attempt is unresolved".to_owned(),
@@ -453,8 +451,7 @@ impl Txn<'_> {
             subscription: subscription.to_owned(),
             page_id: page_id.to_owned(),
             previous_page_id: previous.filter(|previous| previous != page_id),
-            opened_by: owner,
-            ready_to_repull: false,
+            state: Attempt::Staged { by: owner },
         };
         attempt.decode()?;
         Ok((attempt, held))
@@ -537,7 +534,6 @@ impl Txn<'_> {
     /// docs/spec/sync/pages.yaml, Attempt
     fn held_untaken(&self, pages: &[RemoteHeldWrite]) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let owner = self.store().owner();
         self.atomic(|| {
             self.driver.keys(&mut |keys| {
                 for held in pages {
@@ -549,14 +545,13 @@ impl Txn<'_> {
                             subscription: subscription.clone(),
                             page_id: page_id.clone(),
                             previous_page_id: receipt.filter(|receipt| receipt != page_id),
-                            opened_by: owner,
-                            ready_to_repull: true,
+                            state: Attempt::Repull,
                         },
                     };
                     keys.page_attempt_write(
                         &identity,
                         &RemotePageAttempt {
-                            ready_to_repull: true,
+                            state: Attempt::Repull,
                             ..attempt
                         },
                     )?;
@@ -923,7 +918,6 @@ impl PageAttempt<'_> {
                     ));
                 };
                 let identity = txn.identity_key.read();
-                let open_id = txn.store().owner();
                 txn.driver.keys(&mut |keys| {
                     if resolution == RemotePageAttemptResolution::Applied {
                         keys.page_attempt_delete(&identity, subscription)
@@ -931,8 +925,7 @@ impl PageAttempt<'_> {
                         keys.page_attempt_write(
                             &identity,
                             &RemotePageAttempt {
-                                opened_by: open_id,
-                                ready_to_repull: true,
+                                state: Attempt::Repull,
                                 ..attempt.clone()
                             },
                         )

@@ -15,6 +15,25 @@ pub enum Phase {
     Closed,
 }
 
+/// docs/spec/storage/close.md, Terminal; docs/spec/storage/end.md, Failed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Open,
+    Fenced { target: (u64, u64) },
+    Closed,
+    Ended,
+}
+
+impl Stage {
+    const fn phase(self) -> Phase {
+        match self {
+            Self::Open => Phase::Open,
+            Self::Fenced { target } => Phase::Fenced { target },
+            Self::Closed | Self::Ended => Phase::Closed,
+        }
+    }
+}
+
 /// How far maintenance lags the commits that called for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pressure {
@@ -93,7 +112,7 @@ impl<'e> Maintenance<'e> {
             extent,
             log,
             pressure,
-            phase: state.phase,
+            phase: state.stage.phase(),
             files: self.engine.bound(state),
         }
     }
@@ -114,10 +133,10 @@ impl<'e> Maintenance<'e> {
             Wake::Commit => load.pressure > Pressure::None,
             Wake::Idle => load.extent > 0,
         };
-        if !due || (state.stepping && wake == Wake::Commit) {
+        if !due || (state.asked.handed() && wake == Wake::Commit) {
             return Ok(Next::None);
         }
-        state.stepping = true;
+        state.asked = state.asked.hand();
         let budget = match wake {
             Wake::Idle => STEP,
             Wake::Commit => usize::try_from(load.debt)

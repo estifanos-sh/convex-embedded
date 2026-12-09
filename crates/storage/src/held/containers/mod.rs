@@ -42,7 +42,7 @@ use crate::held::fine::{Fine, Numbered};
 use crate::held::flush::Doc;
 use crate::held::paged::Paged;
 use crate::held::readers::{FIRST_DOT, Readers};
-use crate::held::record::{Dot, Emptied, Mutation, Pair, Phase, Place, Version};
+use crate::held::record::{Answer, Dot, Emptied, Mutation, Pair, Phase, Place, Version};
 
 use super::BOUND;
 use super::owners::{Owners, Retired};
@@ -382,12 +382,7 @@ pub struct Draft {
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
-    /// The deployment ran it, whose run wrote the row's key in its own transaction, so the row's
-    /// key decides from then (docs/spec/fields/log.yaml, Removed).
-    pub answered: bool,
-    /// The deployment answered it retracted: it stays in the view until the rows its call wrote
-    /// are released, across a reopen (docs/spec/fields/log.yaml, Prepared).
-    pub retracted: bool,
+    pub answer: Answer,
 }
 
 /// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
@@ -885,9 +880,33 @@ pub(crate) enum Seed {
     Stood,
 }
 
+/// Whether the view folds every pending record again: none folded since the field opened or its
+/// head was laid again, an unindexed writer's session changed, or a fold failed part way
+/// (docs/spec/sync/peers.yaml, Indexed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Refold {
+    #[default]
+    Fresh,
+    Stale,
+    /// A writer's naming calls for it.
+    Renamed,
+}
+
+impl Refold {
+    const fn stale(self) -> bool {
+        !matches!(self, Self::Fresh)
+    }
+
+    const fn mark(&mut self, stale: bool) {
+        if stale && matches!(self, Self::Fresh) {
+            *self = Self::Stale;
+        }
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent facts of the field: its view stale, a naming's fold, its raw value and its writers unsaved"
+    reason = "independent facts of the field: its raw value, owners, shown and token unsaved"
 )]
 pub struct Containers {
     pub kind: Kind,
@@ -896,11 +915,7 @@ pub struct Containers {
     pub kinds: Vec<Kind>,
     pub head: Vec<Docs>,
     view: Vec<Docs>,
-    /// Whether the view folds every pending record again: none folded since the field opened or
-    /// its head was laid again, an unindexed writer's session changed, or a fold failed part way.
-    stale: bool,
-    /// Whether the fold of every record again `stale` calls for is a writer's naming's (Indexed).
-    naming: bool,
+    refold: Refold,
     /// The documents each pending record's fold read, by container, and the records that read
     /// each one, ordered by rank.
     readers: Readers,
@@ -1113,8 +1128,7 @@ impl Containers {
             kinds,
             head,
             view,
-            stale: false,
-            naming: false,
+            refold: Refold::Fresh,
             readers: Readers::default(),
             traces: None,
             closure: None,
@@ -1677,8 +1691,7 @@ impl Draft {
             hidden: false,
             room: None,
             emptied: Emptied::No,
-            answered: false,
-            retracted: false,
+            answer: Answer::Unanswered,
         }
     }
 
@@ -1713,7 +1726,7 @@ impl Draft {
         out.i64(self.counter);
         out.str(&self.mutation.id);
         out.u64(self.mutation.time.to_bits());
-        out.byte(self.emptied.flags(self.retracted));
+        out.byte(self.emptied.flags(self.answer.retracted()));
         out.option(self.author.as_ref(), &mut |out, author| out.u32(*author));
         if self.author.is_some() {
             out.u32(self.slot);
@@ -1805,7 +1818,7 @@ impl Draft {
         }
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
-        record.retracted = retracted;
+        record.answer = Answer::kept(retracted);
         record.author = author;
         record.stamp = stamp;
         record.frame = frame;

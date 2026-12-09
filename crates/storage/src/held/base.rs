@@ -346,6 +346,7 @@ impl Chars {
             return Ok(None);
         }
         fits(edit.text.chars().count())?;
+        self.view.room(edit.text.chars().count())?;
         let (counter, mut record) = self.commit(client, mutation);
         for (handle, len) in &edit.struck {
             self.strike_cells(&mut record, *handle, *len)?;

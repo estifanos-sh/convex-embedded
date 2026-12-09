@@ -656,10 +656,12 @@ impl Driver {
             return Ok(Some((RESERVE as u64).div_ceil(FRAME)));
         }
         let mut cleaning = self.arenas.cleaning.lock();
-        if !cleaning.due() || (cleaning.stepping && wake == lsm::Wake::Commit) {
+        if !cleaning.due()
+            || (cleaning.hand == crate::arena::Hand::Handed && wake == lsm::Wake::Commit)
+        {
             return Ok(None);
         }
-        cleaning.stepping = true;
+        cleaning.hand = crate::arena::Hand::Handed;
         Ok(Some((lsm::STEP as u64).div_ceil(FRAME).max(1)))
     }
 

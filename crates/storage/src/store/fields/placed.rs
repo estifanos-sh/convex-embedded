@@ -270,9 +270,9 @@ impl Txn<'_> {
         let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
         let started = stored.is_none();
         let meta = match stored {
-            Some(meta) if meta.landed => meta,
+            Some(meta) if meta.landed() => meta,
             None if inserted || self.fields_held_absent(place)? => Meta {
-                landed: true,
+                ground: crate::fields::Ground::Landed,
                 ..Meta::default()
             },
             stored => {
@@ -452,7 +452,7 @@ impl Txn<'_> {
             let at = at_place(&identity, place);
             let meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             let landed = match &meta {
-                Some(meta) => meta.landed,
+                Some(meta) => meta.landed(),
                 None => !offers.landing.is_empty() && self.fields_held_absent(place)?,
             };
             work.extend(offers.answered(meta.as_ref().map(|meta| &meta.known), landed));
@@ -597,7 +597,7 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let mut shown = meta.clone();
-        if shown.landed {
+        if shown.landed() {
             shown.rendered.get_or_insert_with(|| before.clone());
         }
         self.driver
@@ -882,7 +882,7 @@ impl Txn<'_> {
                 (asked.dot, asked.counter),
                 (&mut committed, flipped, handed),
             )?;
-            if meta.landed {
+            if meta.landed() {
                 committed.extend(self.fields_render(&asked.place, &kind)?);
             }
         }

@@ -320,8 +320,7 @@ impl Sorted {
             lower,
             upper,
             descending,
-            started: false,
-            ended: false,
+            pass: Pass::Fresh,
             walk: Walk {
                 block: 0,
                 at: 0,
@@ -473,13 +472,20 @@ pub(crate) struct Buffers {
 /// A run's entries within bounds, in one direction. Ascending, it walks each block from the
 /// restart run the lower bound falls in; descending, it reads one restart run at a time from the
 /// one the upper bound falls in and hands its entries out last first.
+/// docs/spec/storage/reads.md
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Fresh,
+    Begun,
+    Ended,
+}
+
 pub(crate) struct Entries<'a> {
     sorted: &'a Sorted,
     lower: Bound<&'a [u8]>,
     upper: Bound<&'a [u8]>,
     descending: bool,
-    started: bool,
-    ended: bool,
+    pass: Pass,
     /// Ascending: the walk itself. Descending: its block, the restart runs of the block still to
     /// read (the last one first) as its offset, and its key the one read last.
     walk: Walk,
@@ -500,10 +506,10 @@ impl<'a> Entries<'a> {
 
     /// Places the walk at its first entry.
     fn start(&mut self) -> Result<(), Error> {
-        self.started = true;
+        self.pass = Pass::Begun;
         let sorted = self.sorted;
         if sorted.blocks() == 0 {
-            self.ended = true;
+            self.pass = Pass::Ended;
             return Ok(());
         }
         if self.descending {
@@ -512,7 +518,7 @@ impl<'a> Entries<'a> {
                 Bound::Unbounded => sorted.blocks().checked_sub(1),
             };
             let Some(block) = block else {
-                self.ended = true;
+                self.pass = Pass::Ended;
                 return Ok(());
             };
             let view = sorted.view(block);
@@ -541,7 +547,7 @@ impl<'a> Entries<'a> {
     /// Appends the next key to `out` and answers what the run holds for it, or leaves `out` as it
     /// was once the walk ends.
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        if !self.started {
+        if self.pass == Pass::Fresh {
             self.start()?;
         }
         if self.descending {
@@ -552,13 +558,13 @@ impl<'a> Entries<'a> {
     }
 
     fn forth(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
-        while !self.ended {
+        while self.pass != Pass::Ended {
             let Some(kept) = self.walk.next(self.sorted)? else {
-                self.ended = true;
+                self.pass = Pass::Ended;
                 break;
             };
             if past(&self.walk.key, self.upper) {
-                self.ended = true;
+                self.pass = Pass::Ended;
                 break;
             }
             if short(&self.walk.key, self.lower) {
@@ -588,12 +594,12 @@ impl<'a> Entries<'a> {
                     .transpose()?;
                 return Ok(Some(Kept::new(value)));
             }
-            if self.ended {
+            if self.pass == Pass::Ended {
                 return Ok(None);
             }
             if self.walk.at == 0 {
                 if self.walk.block == 0 {
-                    self.ended = true;
+                    self.pass = Pass::Ended;
                     return Ok(None);
                 }
                 self.walk.block -= 1;
@@ -613,7 +619,7 @@ impl<'a> Entries<'a> {
                     break;
                 }
                 if short(&self.walk.key, self.lower) {
-                    self.ended = true;
+                    self.pass = Pass::Ended;
                     continue;
                 }
                 let start = length(self.keys.len());

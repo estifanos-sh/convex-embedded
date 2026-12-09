@@ -1,7 +1,7 @@
 //! A flush, a freeze and a fold, and the engine's close.
 
 use crate::Error;
-use crate::maintenance::{Maintenance, Phase};
+use crate::maintenance::{Maintenance, Stage};
 use crate::manifest::Manifest;
 use crate::segment::Segment;
 use crate::version::Mem;
@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError};
 
 #[cfg(feature = "counters")]
 use super::STEP;
-use super::{Clear, Engine, Frozen, Options, Progress, State, Target, Work};
+use super::{Clear, Engine, Fold, Frozen, Options, Progress, State, Target, Work};
 
 impl Engine {
     /// Makes every commit so far durable, and with `ordered` the writes the caller ordered on
@@ -62,17 +62,17 @@ impl Engine {
             log: Some(std::mem::replace(&mut state.log, log)),
             mem,
             generation: retired.generation,
-            taken: 0,
+            fold: Fold::Unplanned,
         }))
     }
 
     /// Whether the live log calls for a fold: it is past its backlog, or the engine is closing
     /// and it holds anything.
     pub(super) fn folds(&self, state: &State) -> bool {
-        match state.phase {
-            Phase::Open => state.log.size() > self.options.backlog,
-            Phase::Fenced { .. } => !state.live.is_empty(),
-            Phase::Closed => false,
+        match state.stage {
+            Stage::Open => state.log.size() > self.options.backlog,
+            Stage::Fenced { .. } => !state.live.is_empty(),
+            Stage::Closed | Stage::Ended => false,
         }
     }
 
@@ -95,7 +95,7 @@ impl Engine {
             let mut state = self.state()?;
             let clearing = self.clear_begin(&mut state);
             if state.frozen.is_none() && (self.folds(&state) || clearing) {
-                if state.phase == Phase::Open {
+                if state.stage == Stage::Open {
                     // A freeze's syncs are a step's worth of work: the fold starts at the next.
                     let segments = state.manifest.segments.clone();
                     self.freeze(&mut state, segments)?;
@@ -110,14 +110,14 @@ impl Engine {
                     log: None,
                     mem,
                     generation: state.manifest.generation,
-                    taken: 0,
+                    fold: Fold::Unplanned,
                 });
                 self.publish(&mut state);
             }
-            if state.frozen.is_none() {
+            let Some(frozen) = state.frozen.as_ref() else {
                 return Ok((0, Progress::Done));
-            }
-            if work.fold.is_some() {
+            };
+            if frozen.fold != Fold::Unplanned {
                 None
             } else if self.held(&state) {
                 return Ok((0, Progress::Held));
@@ -134,37 +134,37 @@ impl Engine {
         .and_then(|()| match work.fold.as_mut() {
             Some(job) => self.slice_job(job, budget),
             None => Ok((0, false)),
+        })
+        .and_then(|(done, whole)| match work.fold.take_if(|_| whole) {
+            Some(job) => {
+                let id = job.builder.id();
+                self.seal(job)
+                    .map(|(sealed, segment, _)| (done + sealed, Some(segment)))
+                    .inspect_err(|error| {
+                        if *error != Error::Indeterminate {
+                            self.io.retire(&Segment::name(&self.name, id)).ok();
+                        }
+                    })
+            }
+            None => Ok((done, None)),
         });
         let mut state = self.state()?;
         let failed = match sliced {
-            Ok((done, false)) => {
+            Ok((done, None)) => {
                 if let (Some(frozen), Some(job)) = (state.frozen.as_mut(), &work.fold) {
                     frozen.left = job.left();
                 }
                 return Ok((done, Progress::Unfolded));
             }
-            Ok((done, true)) => match work.fold.take() {
-                Some(job) => {
-                    let id = job.builder.id();
-                    match job.builder.finish(&self.cache) {
-                        Ok(segment) => match self.fold_publish(&mut state, segment) {
-                            Ok(retired) => {
-                                if retired.is_some_and(|frozen| frozen.log.is_none())
-                                    && state.frozen.is_none()
-                                {
-                                    state.log.empty();
-                                }
-                                return Ok((done, Progress::Done));
-                            }
-                            Err(error) => error,
-                        },
-                        Err(error) => {
-                            self.io.retire(&Segment::name(&self.name, id)).ok();
-                            error
-                        }
+            Ok((done, Some(segment))) => match self.fold_publish(&mut state, segment) {
+                Ok(retired) => {
+                    if retired.is_some_and(|frozen| frozen.log.is_none()) && state.frozen.is_none()
+                    {
+                        state.log.empty();
                     }
+                    return Ok((done, Progress::Done));
                 }
-                None => return Ok((done, Progress::Done)),
+                Err(error) => error,
             },
             Err(error) => {
                 if let Some(job) = work.fold.take()
@@ -178,7 +178,7 @@ impl Engine {
             }
         };
         if let Some(frozen) = state.frozen.as_mut() {
-            frozen.taken = 0;
+            frozen.fold = Fold::Unplanned;
             frozen.left = frozen.mem.work();
         }
         Err(failed)
@@ -205,7 +205,7 @@ impl Engine {
         let id = state.next;
         state.next += 1;
         if let Some(frozen) = state.frozen.as_mut() {
-            frozen.taken = taken;
+            frozen.fold = Fold::Planned { taken };
             frozen.left = own + members.iter().map(|segment| segment.work).sum::<u64>();
         }
         Some((mem, members, oldest, id))
@@ -224,7 +224,7 @@ impl Engine {
         state: &mut State,
         segment: Segment,
     ) -> Result<Option<Frozen>, Error> {
-        let taken = state.frozen.as_ref().map_or_default(|frozen| frozen.taken);
+        let taken = state.frozen.as_ref().map_or_default(Frozen::taken);
         let first = if state
             .frozen
             .as_ref()
@@ -237,7 +237,7 @@ impl Engine {
         let segments = std::iter::once(segment.id)
             .chain(state.manifest.segments[taken..].iter().copied())
             .collect();
-        let published = if state.phase == Phase::Open && self.folds(state) {
+        let published = if state.stage == Stage::Open && self.folds(state) {
             self.freeze(state, segments)
         } else {
             let next = Manifest {
@@ -333,7 +333,7 @@ impl Engine {
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
-        while maintenance.read()?.phase != Phase::Closed {
+        while maintenance.read()?.phase != crate::maintenance::Phase::Closed {
             maintenance.step(STEP)?;
         }
         Ok(())
@@ -347,7 +347,7 @@ impl Engine {
         let mut state = self.state()?;
         self.abandon(&mut work, &mut state);
         work.fold = None;
-        state.phase = Phase::Closed;
+        state.stage = Stage::Closed;
         state.live = Mem::default();
         state.frozen = None;
         state.segments = Arc::new([]);
@@ -360,7 +360,7 @@ impl Engine {
     /// Captures the close target and syncs the log to it: answers the target, or the one an
     /// earlier close captured.
     pub(crate) fn close_capture(&self, state: &mut State) -> Result<(u64, u64), Error> {
-        if let Phase::Fenced { target } = state.phase {
+        if let Stage::Fenced { target } = state.stage {
             return Ok(target);
         }
         let target = (state.manifest.generation, state.log.next());
@@ -369,8 +369,8 @@ impl Engine {
             self.end(state);
         }
         synced?;
-        if state.phase == Phase::Open {
-            state.phase = Phase::Fenced { target };
+        if state.stage == Stage::Open {
+            state.stage = Stage::Fenced { target };
         }
         Ok(target)
     }

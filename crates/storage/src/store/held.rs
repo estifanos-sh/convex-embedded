@@ -66,6 +66,15 @@ pub struct Written {
     pub kept: Vec<RetainedRevision>,
 }
 
+/// docs/spec/storage/durability.md, Cached: whether the fields the store keeps were read in:
+/// once, at the first touch after open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Cache {
+    #[default]
+    Unread,
+    Loaded,
+}
+
 /// The store's held fields, by reference.
 #[derive(Default)]
 pub struct Holds {
@@ -81,8 +90,7 @@ pub struct Holds {
     /// The fields that keep a landing or a gap past the floor: a floor that moves frees them
     /// without a touch of their own.
     trailing: BTreeSet<String>,
-    /// Whether the fields the store keeps were read in: once, at the first touch after open.
-    loaded: bool,
+    cache: Cache,
     /// The refusals the transaction under way keeps, which it takes before it commits.
     rejected: Vec<Rejected>,
     /// docs/spec/fields/sequencer.yaml, Lag: the fields whose row a commit deleted, or a refusal
@@ -1012,7 +1020,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let mut held = self.store().held.lock();
-        if !held.loaded {
+        if held.cache == Cache::Unread {
             return Ok(());
         }
         for (table, id) in rows {
@@ -1071,7 +1079,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let runtime = self.store().runtime(table)?;
         let mut held = self.store().held.lock();
-        if !held.loaded {
+        if held.cache == Cache::Unread {
             return Ok(());
         }
         for (def, kind) in runtime.def.merge_fields.iter().zip(&runtime.kinds) {
@@ -1260,7 +1268,7 @@ impl Txn<'_> {
     /// (docs/spec/storage/durability.md, Cached).
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
         let mut holds = self.store().held.lock();
-        if holds.loaded {
+        if holds.cache == Cache::Loaded {
             if !holds.unread.is_empty() {
                 self.held_reread(&mut holds)?;
             }
@@ -1280,7 +1288,7 @@ impl Txn<'_> {
             holds.fields.insert(reference.clone(), field);
             holds.places.insert(reference, place);
         }
-        holds.loaded = true;
+        holds.cache = Cache::Loaded;
         holds.note(Undo::Loaded);
         Ok(holds)
     }

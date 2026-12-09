@@ -13,15 +13,18 @@ use crate::version::Buffers;
 /// crossed once, so they cost a logarithm of the sources per boundary the walk passes, never a
 /// probe of every earlier source per entry; a source a range hides is moved past it by its index
 /// (`RocksDB`'s `table/merging_iterator.cc`, which seeks a child past a covering range tombstone).
+/// docs/spec/storage/reads.md
+#[derive(Clone, Copy)]
+enum Heads {
+    Unread,
+    Read { taken: Option<usize> },
+}
+
 pub(crate) struct Merge<'a> {
     members: Vec<Member<'a>>,
     /// The sources holding a head, ordered by it: the top is the next entry.
     heap: Vec<usize>,
-    /// Whether every source's first head was read.
-    started: bool,
-    /// The source whose head was handed out last, read again only when the next entry is asked
-    /// for, so a scan that stops reads nothing past its last entry.
-    taken: Option<usize>,
+    heads: Heads,
     /// Each source's next range boundary in the walk's direction, past which whether its ranges
     /// hold the walk's key changes.
     edges: BTreeSet<(&'a [u8], usize)>,
@@ -69,8 +72,7 @@ impl<'a> Merge<'a> {
         Self {
             members,
             heap,
-            started: false,
-            taken: None,
+            heads: Heads::Unread,
             edges: BTreeSet::new(),
             shaded: BTreeSet::new(),
             swept: false,
@@ -208,14 +210,15 @@ impl<'a> Merge<'a> {
     }
 
     fn step(&mut self) -> Result<Option<Item<'a>>, Error> {
-        if !self.started {
-            self.started = true;
+        if let Heads::Unread = self.heads {
+            self.heads = Heads::Read { taken: None };
             for index in 0..self.members.len() {
                 self.advance(index)?;
             }
         }
         loop {
-            if let Some(index) = self.taken.take() {
+            if let Heads::Read { taken: Some(index) } = self.heads {
+                self.heads = Heads::Read { taken: None };
                 self.advance(index)?;
             }
             let Some(winner) = self.pop() else {
@@ -224,7 +227,9 @@ impl<'a> Merge<'a> {
             let Some(item) = self.members[winner].head.take() else {
                 return Ok(None);
             };
-            self.taken = Some(winner);
+            self.heads = Heads::Read {
+                taken: Some(winner),
+            };
             // Later sources holding the same key lose it: each reads on past it.
             while let Some(&next) = self.heap.first() {
                 let same = self.members[next]

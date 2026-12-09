@@ -16,7 +16,7 @@ use value::{Reader, Refusal, Writer as Bytes};
 
 use super::owners::Owners;
 use super::record::{
-    Anchor, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Target, Version,
+    Anchor, Answer, Delete, Emptied, Insert, Mutation, Pair, Phase, Record, Target, Version,
 };
 use super::view::{Cell, Handle, State, inc_of, lost};
 use super::{Arrived, Chars};
@@ -156,7 +156,7 @@ impl Chars {
             counter,
             mutation: record.mutation().clone(),
             emptied: record.emptied,
-            retracted: record.retracted,
+            retracted: record.answer.retracted(),
             inserts,
             deletes,
             row: (record.phase != Phase::Local).then(|| record.row().to_vec()),
@@ -381,7 +381,7 @@ impl Chars {
         for kept in &saved.records {
             let mut record = Record::new(kept.mutation.clone());
             record.emptied = kept.emptied;
-            record.retracted = kept.retracted;
+            record.answer = Answer::kept(kept.retracted);
             record.sequence = kept.sequence;
             match &kept.row {
                 Some(row) => {

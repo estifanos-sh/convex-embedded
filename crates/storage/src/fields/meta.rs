@@ -34,8 +34,7 @@ pub(crate) struct Meta {
     pub(crate) next: u64,
     pub(crate) cursor: Option<Cursor>,
     pub(crate) known: Frontier,
-    pub(crate) landed: bool,
-    pub(crate) unlanded: Option<Unlanded>,
+    pub(crate) ground: Ground,
     /// docs/spec/fields/log.yaml, Unrendered: while rows wait unrendered, the frontier the
     /// document last rendered.
     pub(crate) rendered: Option<Frontier>,
@@ -113,6 +112,15 @@ pub(crate) struct Retired {
     pub(crate) writers: Vec<(Writer, u64)>,
 }
 
+/// docs/spec/fields/base.yaml, Landed; docs/spec/fields/log.yaml, Unlanded
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum Ground {
+    #[default]
+    Followed,
+    Unlanded(Unlanded),
+    Landed,
+}
+
 /// docs/spec/fields/log.yaml, Unlanded: writes of a field whose log the device does not hold.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Unlanded {
@@ -154,6 +162,39 @@ impl Typed {
 }
 
 impl Meta {
+    pub(crate) const fn landed(&self) -> bool {
+        matches!(self.ground, Ground::Landed)
+    }
+
+    pub(crate) const fn unlanded(&self) -> Option<&Unlanded> {
+        match &self.ground {
+            Ground::Unlanded(unlanded) => Some(unlanded),
+            Ground::Followed | Ground::Landed => None,
+        }
+    }
+
+    pub(crate) const fn unlanded_mut(&mut self) -> Option<&mut Unlanded> {
+        match &mut self.ground {
+            Ground::Unlanded(unlanded) => Some(unlanded),
+            Ground::Followed | Ground::Landed => None,
+        }
+    }
+
+    pub(crate) fn into_unlanded(self) -> Option<Unlanded> {
+        match self.ground {
+            Ground::Unlanded(unlanded) => Some(unlanded),
+            Ground::Followed | Ground::Landed => None,
+        }
+    }
+
+    /// docs/spec/fields/base.yaml, Landed: answers the writes made before it landed.
+    pub(crate) fn land(&mut self) -> Option<Unlanded> {
+        match std::mem::replace(&mut self.ground, Ground::Landed) {
+            Ground::Unlanded(unlanded) => Some(unlanded),
+            Ground::Followed | Ground::Landed => None,
+        }
+    }
+
     /// docs/spec/fields/log.yaml, Unrendered: the last row of `writer` the field holds left the
     /// fold, so what the field knows and its document last rendered of the writer fall to
     /// `below`, the writer's row before it, past each row before that the log never holds to the
@@ -286,14 +327,18 @@ impl Meta {
             out.i64(cursor.seq);
         });
         write_frontier(&mut out, &self.known);
-        out.bool(self.landed);
-        out.option(self.unlanded.as_ref(), &mut |out, unlanded| {
-            out.str(&unlanded.base);
-            out.str(&unlanded.grant.cap);
-            out.i64(unlanded.grant.up_to);
-            out.u64(unlanded.next);
-            out.bool(unlanded.opened);
-        });
+        match &self.ground {
+            Ground::Followed => out.u64(0),
+            Ground::Unlanded(unlanded) => {
+                out.u64(1);
+                out.str(&unlanded.base);
+                out.str(&unlanded.grant.cap);
+                out.i64(unlanded.grant.up_to);
+                out.u64(unlanded.next);
+                out.bool(unlanded.opened);
+            }
+            Ground::Landed => out.u64(2),
+        }
         out.option(self.rendered.as_ref(), &mut |out, rendered| {
             write_frontier(out, rendered);
         });
@@ -350,9 +395,9 @@ impl Meta {
             })
         })?;
         let known = read_frontier(&mut reader)?;
-        let landed = reader.bool()?;
-        let unlanded = reader.option(&mut |reader| {
-            Ok(Unlanded {
+        let ground = match reader.tag(3)? {
+            0 => Ground::Followed,
+            1 => Ground::Unlanded(Unlanded {
                 base: reader.str()?,
                 grant: Grant {
                     cap: reader.str()?,
@@ -360,8 +405,9 @@ impl Meta {
                 },
                 next: reader.u64()?,
                 opened: reader.bool()?,
-            })
-        })?;
+            }),
+            _ => Ground::Landed,
+        };
         let rendered = reader.option(&mut read_frontier)?;
         let round = reader.option(&mut |reader| {
             Ok(Round {
@@ -421,8 +467,7 @@ impl Meta {
             next,
             cursor,
             known,
-            landed,
-            unlanded,
+            ground,
             rendered,
             round,
             window,

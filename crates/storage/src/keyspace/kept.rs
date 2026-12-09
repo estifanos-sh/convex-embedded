@@ -100,10 +100,21 @@ pub(crate) struct Kept {
     marks: Vec<(u64, usize)>,
     /// The last savepoint's id.
     last: u64,
-    /// Whether a locked transaction is open.
-    open: bool,
-    /// Moves as each locked transaction begins and ends.
-    stamp: u64,
+    locked: Locked,
+}
+
+/// docs/spec/storage/durability.md, Savepoint: whether a locked transaction is open, and the
+/// stamp that moves as each begins and ends.
+#[derive(Debug, Clone, Copy)]
+enum Locked {
+    Shut(u64),
+    Open(u64),
+}
+
+impl Default for Locked {
+    fn default() -> Self {
+        Self::Shut(0)
+    }
 }
 
 impl Kept {
@@ -183,22 +194,25 @@ impl Kept {
 
     /// A locked transaction began.
     pub(crate) const fn begin(&mut self) {
-        self.open = true;
-        self.stamp += 1;
+        self.locked = match self.locked {
+            Locked::Shut(stamp) | Locked::Open(stamp) => Locked::Open(stamp + 1),
+        };
     }
 
     fn end(&mut self) {
         self.undo.clear();
         self.marks.clear();
-        if self.open {
-            self.open = false;
-            self.stamp += 1;
+        if let Locked::Open(stamp) = self.locked {
+            self.locked = Locked::Shut(stamp + 1);
         }
     }
 
     /// The stamp a snapshot pinned now reads under, while no locked transaction is open.
     pub(crate) const fn stamp(&self) -> Option<u64> {
-        if self.open { None } else { Some(self.stamp) }
+        match self.locked {
+            Locked::Shut(stamp) => Some(stamp),
+            Locked::Open(_) => None,
+        }
     }
 
     /// The transaction in flight committed.

@@ -466,7 +466,7 @@ impl Containers {
             }
         }
         self.unkeep();
-        self.stale = true;
+        self.refold.mark(true);
         Ok(())
     }
 

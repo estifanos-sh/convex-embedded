@@ -27,31 +27,37 @@ const DIGEST: usize = 32;
 
 /// docs/spec/queries/pagination.yaml, Complete
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Stamp {
-    valid: Option<i64>,
-    live: bool,
+pub(crate) enum Stamp {
+    #[default]
+    Unstamped,
+    Valid(i64),
+    Live(i64),
 }
 
 impl Stamp {
     pub(crate) const fn new(valid: Option<i64>, live: bool) -> Self {
-        Self {
-            valid,
-            live: live && valid.is_some(),
+        match valid {
+            None => Self::Unstamped,
+            Some(valid) if live => Self::Live(valid),
+            Some(valid) => Self::Valid(valid),
         }
     }
 
     pub(crate) const fn valid(self) -> Option<i64> {
-        self.valid
+        match self {
+            Self::Unstamped => None,
+            Self::Valid(valid) | Self::Live(valid) => Some(valid),
+        }
     }
 
     pub(crate) const fn live(self) -> bool {
-        self.live
+        matches!(self, Self::Live(_))
     }
 
     fn through(self, confirmed: Option<i64>) -> Option<i64> {
-        self.valid.map(|valid| {
+        self.valid().map(|valid| {
             confirmed
-                .filter(|_| self.live)
+                .filter(|_| self.live())
                 .map_or(valid, |at| at.max(valid))
         })
     }
@@ -255,10 +261,10 @@ impl Keys<'_> {
         }
         for ((key, position), valid) in leaving.iter().chain(left) {
             if let Some((digest, stamp)) = self.result_part_digest(identity, key, position)?
-                && stamp.live
+                && stamp.live()
             {
-                let left = Stamp::new(stamp.valid.map(|at| at.max(*valid)), false);
-                if left.valid == stamp.valid {
+                let left = Stamp::new(stamp.valid().map(|at| at.max(*valid)), false);
+                if left.valid() == stamp.valid() {
                     self.result_live_write(identity, (key, position), false)?;
                 } else {
                     self.result_digest_write(identity, (key, position), &digest, (stamp, left))?;
@@ -267,8 +273,8 @@ impl Keys<'_> {
         }
         for (key, position) in live {
             if let Some((_, stamp)) = self.result_part_digest(identity, key, position)?
-                && !stamp.live
-                && stamp.valid.is_some()
+                && !stamp.live()
+                && stamp.valid().is_some()
             {
                 self.result_live_write(identity, (key, position), true)?;
             }
@@ -369,15 +375,15 @@ impl Keys<'_> {
         digest: &[u8; 32],
         (before, stamp): (Stamp, Stamp),
     ) -> Result<(), StorageError> {
-        if before.live != stamp.live {
-            self.result_live_write(identity, (key, position), stamp.live)?;
+        if before.live() != stamp.live() {
+            self.result_live_write(identity, (key, position), stamp.live())?;
         }
         let key = self
             .result_digest_key(identity, key, position)?
             .into_bytes();
         let mut record = Vec::with_capacity(DIGEST + 8);
         record.extend_from_slice(digest);
-        if let Some(valid) = stamp.valid {
+        if let Some(valid) = stamp.valid() {
             record.extend_from_slice(&valid.to_be_bytes());
         }
         self.write(key, record);

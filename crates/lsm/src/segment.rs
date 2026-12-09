@@ -125,8 +125,6 @@ pub(crate) struct Builder {
     /// writes and syncs are paced by the entries.
     buffered: usize,
     unsynced: u64,
-    /// The table once sealed.
-    table: Option<Table>,
     /// The entries of the block closed last, and whether `closed` has answered it yet: a merge
     /// caches it when the blocks it replaces were hot.
     last_block: Vec<u8>,
@@ -180,7 +178,6 @@ impl Builder {
             hidden: 0,
             buffered: 0,
             unsynced: 0,
-            table: None,
             last_block: Vec::new(),
             fresh: false,
             packed: Vec::with_capacity(BLOCK + 1024),
@@ -367,9 +364,6 @@ impl Builder {
     /// Work its seal has left, as [`Self::seal`] spends it: the open block's and partition's
     /// bytes, and the table, which grows with each partition written until the seal.
     pub(crate) fn sealing(&self) -> u64 {
-        if self.table.is_some() {
-            return 0;
-        }
         let part = if !self.blocks.is_empty() || !self.block.is_empty() {
             Part::encoded(&self.blocks, self.hashes.len())
         } else {
@@ -379,12 +373,14 @@ impl Builder {
     }
 
     /// Writes what follows the last entry: the open block, the open partition, the table and the
-    /// footer, then syncs the file. Answers the bytes written. The table holds some 20 bytes and
-    /// a key a partition, so it is written whole.
-    pub(crate) fn seal(&mut self, ranges: &Ranges) -> Result<usize, Error> {
-        if self.table.is_some() {
-            return Ok(0);
-        }
+    /// footer, then syncs the file, and hands the builder to `then`, which may carry the block
+    /// it closed last. Answers the bytes written. The table holds some 20 bytes and a key a
+    /// partition, so it is written whole.
+    pub(crate) fn seal(
+        mut self,
+        ranges: &Ranges,
+        then: &mut dyn FnMut(&mut Self) -> Result<(), Error>,
+    ) -> Result<(Sealed, usize), Error> {
         self.close_block()?;
         self.close_part();
         self.flush()?;
@@ -414,8 +410,15 @@ impl Builder {
         sealed.extend_from_slice(&MAGIC.to_le_bytes());
         self.file.write(self.at, &sealed)?;
         self.file.order().map_err(|_| Error::Indeterminate)?;
-        self.table = Some(Table::decode(table)?);
-        Ok(sealed.len())
+        let table = Table::decode(table)?;
+        then(&mut self)?;
+        Ok((
+            Sealed {
+                builder: self,
+                table,
+            },
+            sealed.len(),
+        ))
     }
 
     fn table_data(cipher: &Cipher, id: u64, at: u64) -> Data {
@@ -425,23 +428,32 @@ impl Builder {
             &[&id.to_le_bytes(), &at.to_le_bytes()],
         )
     }
+}
 
-    /// The segment a sealed builder wrote, its table read in place from what the seal encoded.
-    pub(crate) fn finish(self, cache: &Arc<Cache>) -> Result<Segment, Error> {
-        let table = self
-            .table
-            .ok_or_else(|| Error::corrupt("segment", "finished before it was sealed"))?;
-        Ok(Segment {
-            id: self.id,
+/// docs/spec/storage/segments.md
+pub(crate) struct Sealed {
+    builder: Builder,
+    table: Table,
+}
+
+impl Sealed {
+    /// The segment it wrote, its table read in place from what the seal encoded.
+    pub(crate) fn finish(self, cache: &Arc<Cache>) -> Segment {
+        let Self {
+            builder: this,
+            table,
+        } = self;
+        Segment {
+            id: this.id,
             work: table.work,
             values: table.values,
             hidden: table.hidden,
-            file: self.file,
-            cipher: self.cipher,
-            salt: self.salt,
+            file: this.file,
+            cipher: this.cipher,
+            salt: this.salt,
             table,
             cache: Arc::clone(cache),
-        })
+        }
     }
 }
 
@@ -919,12 +931,22 @@ pub(crate) struct Entries<'a> {
     /// past it, from its last.
     slot: usize,
     take: usize,
-    /// Whether no entry past the last handed out lies within the bounds.
-    ended: bool,
+    end: End,
     /// Whether the blocks were narrowed to the bounds.
     bounded: bool,
-    /// A failure a seek met, which the next step answers.
-    failed: Option<Error>,
+}
+
+/// docs/spec/storage/reads.md
+enum End {
+    Open,
+    Reached,
+    Failed(Error),
+}
+
+impl End {
+    const fn reached(&self) -> bool {
+        !matches!(self, Self::Open)
+    }
 }
 
 impl Entries<'_> {
@@ -964,7 +986,7 @@ impl Entries<'_> {
                     rebuild(self.key, &entry)?;
                     at = next;
                     if past(self.key, self.upper) {
-                        self.ended = true;
+                        self.end = End::Reached;
                         break;
                     }
                     if !short(self.key, self.lower) {
@@ -972,7 +994,7 @@ impl Entries<'_> {
                     }
                 }
                 self.take = (self.take * 2).min(RESTART);
-                self.place = if self.ended || at >= block.end {
+                self.place = if self.end.reached() || at >= block.end {
                     Place::Next
                 } else {
                     Place::At(at)
@@ -997,7 +1019,9 @@ impl Entries<'_> {
                         keyed.push(self.key, entry.value);
                     }
                 }
-                self.ended = low;
+                if low {
+                    self.end = End::Reached;
+                }
                 self.place = if low || run == 0 {
                     Place::Next
                 } else {
@@ -1074,12 +1098,11 @@ impl Drop for Entries<'_> {
 impl<'a> Entries<'a> {
     /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
     pub(crate) fn seek(&mut self, key: &'a [u8]) {
-        if self.ended || self.within(key) {
+        if self.end.reached() || self.within(key) {
             return;
         }
         if let Err(error) = self.narrow(key) {
-            self.failed = Some(error);
-            self.ended = true;
+            self.end = End::Failed(error);
         }
     }
 
@@ -1101,7 +1124,7 @@ impl<'a> Entries<'a> {
             let end = segment.bound(key, false, &mut blocks.reader.part, admit)?;
             match end.checked_sub(1) {
                 Some(last) if last.min(ceiling) >= blocks.low => blocks.high = last.min(ceiling),
-                _ => self.ended = true,
+                _ => self.end = End::Reached,
             }
         } else {
             if short(key, self.lower) {
@@ -1116,7 +1139,7 @@ impl<'a> Entries<'a> {
             let containing = segment.containing(key, &mut blocks.reader.part, admit)?;
             blocks.low = containing.unwrap_or(0).max(floor);
             if blocks.low > blocks.high {
-                self.ended = true;
+                self.end = End::Reached;
             }
         }
         self.block = None;
@@ -1157,7 +1180,7 @@ impl<'a> Entries<'a> {
                 blocks.high = high;
                 blocks.last = low;
             }
-            _ => self.ended = true,
+            _ => self.end = End::Reached,
         }
         Ok(())
     }
@@ -1200,7 +1223,9 @@ impl<'a> Iterator for Entries<'a> {
     type Item = Result<Item<'a>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(error) = self.failed.take() {
+        if matches!(self.end, End::Failed(_))
+            && let End::Failed(error) = std::mem::replace(&mut self.end, End::Reached)
+        {
             return Some(Err(error));
         }
         loop {
@@ -1217,21 +1242,21 @@ impl<'a> Iterator for Entries<'a> {
             }
             if self.block.is_none() {
                 if let Err(error) = self.bound() {
-                    self.ended = true;
+                    self.end = End::Reached;
                     return Some(Err(error));
                 }
-                if self.ended {
+                if self.end.reached() {
                     return None;
                 }
                 match self.blocks.next()? {
                     Ok(block) => {
                         if let Err(error) = self.enter(block) {
-                            self.ended = true;
+                            self.end = End::Reached;
                             return Some(Err(error));
                         }
                     }
                     Err(error) => {
-                        self.ended = true;
+                        self.end = End::Reached;
                         return Some(Err(error));
                     }
                 }
@@ -1244,7 +1269,7 @@ impl<'a> Iterator for Entries<'a> {
             match filled {
                 Ok(parsed) => self.blocks.segment.cache.decoded(parsed),
                 Err(error) => {
-                    self.ended = true;
+                    self.end = End::Reached;
                     self.block = None;
                     return Some(Err(error));
                 }
@@ -1864,9 +1889,8 @@ impl Segment {
             spare,
             slot: 0,
             take: 1,
-            ended: false,
+            end: End::Open,
             bounded: false,
-            failed: None,
         })
     }
 }

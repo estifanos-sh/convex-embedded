@@ -713,8 +713,17 @@ pub struct RemotePageAttempt {
     pub subscription: String,
     pub page_id: String,
     pub previous_page_id: Option<String>,
-    pub(crate) opened_by: [u8; 16],
-    pub(crate) ready_to_repull: bool,
+    pub(crate) state: Attempt,
+}
+
+/// docs/spec/sync/pages.yaml, Attempt
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// Staged by the store instance `by`, whose write may have landed.
+    Staged {
+        by: [u8; 16],
+    },
+    Repull,
 }
 
 impl RemotePageAttempt {
@@ -725,7 +734,7 @@ impl RemotePageAttempt {
             ));
         }
         RemotePageReceipt::decode_id(&self.page_id)?;
-        if self.opened_by == [0; 16] {
+        if self.state == (Attempt::Staged { by: [0; 16] }) {
             return Err(StorageError::Unsatisfiable(
                 "remote page attempt requires a nonzero store open id".to_owned(),
             ));

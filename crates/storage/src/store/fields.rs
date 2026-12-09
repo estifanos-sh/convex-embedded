@@ -731,9 +731,9 @@ impl Txn<'_> {
                 continue;
             }
             let mut meta = match stored {
-                Some(meta) if meta.landed => meta,
+                Some(meta) if meta.landed() => meta,
                 None if starts => Meta {
-                    landed: true,
+                    ground: crate::fields::Ground::Landed,
                     ..Meta::default()
                 },
                 stored => {
@@ -855,7 +855,7 @@ impl Txn<'_> {
             .write(None, (&deployment, 1), (&deployment, 1), value)
             .map_err(engine)?;
         let mut meta = Meta {
-            landed: true,
+            ground: crate::fields::Ground::Landed,
             ..Meta::default()
         };
         if !ops.iter().any(|op| !Step::present(&op.path)) {
@@ -977,9 +977,9 @@ impl Txn<'_> {
                 continue;
             }
             let mut meta = match stored {
-                Some(meta) if meta.landed => meta,
+                Some(meta) if meta.landed() => meta,
                 None if starts => Meta {
-                    landed: true,
+                    ground: crate::fields::Ground::Landed,
                     ..Meta::default()
                 },
                 _ => return Err(unfolded()),
@@ -1287,7 +1287,7 @@ impl Txn<'_> {
         let kind = self.fields_kind(&place.0, &place.2)?;
         let local = local_place(place);
         let there = at_place(&identity, &local);
-        if meta.unlanded.is_none() {
+        if meta.unlanded().is_none() {
             let Some(base) = base else {
                 if followed {
                     self.fields_let_go(place)?;
@@ -1333,7 +1333,7 @@ impl Txn<'_> {
                 }
                 Some(false) => digest = digest_of(&empty(&kind)?),
             }
-            meta.unlanded = Some(Unlanded {
+            meta.ground = crate::fields::Ground::Unlanded(Unlanded {
                 base: digest,
                 opened: false,
                 grant: Grant { cap, up_to },
@@ -1349,7 +1349,7 @@ impl Txn<'_> {
         };
         let row = self.fields_local_row(&local, &kind, dot, (dot.0, clock), &value)?;
         let minted = row.ops.iter().map(sequence::fold::Op::minted).sum::<u64>();
-        let Some(unlanded) = meta.unlanded.as_mut() else {
+        let Some(unlanded) = meta.unlanded_mut() else {
             return Ok(None);
         };
         let ordinal = unlanded.next;
@@ -1446,12 +1446,13 @@ impl Txn<'_> {
         place: &FieldPlace,
         kind: &Kind,
         meta: &mut Meta,
+        unlanded: Option<Unlanded>,
     ) -> Result<bool, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let local = local_place(place);
         let there = at_place(&identity, &local);
-        let Some(unlanded) = meta.unlanded.take() else {
+        let Some(unlanded) = unlanded else {
             return Ok(true);
         };
         let Some(stand) = self.fields_stand(place, kind, &unlanded.base)? else {
@@ -1692,7 +1693,7 @@ impl Txn<'_> {
         let stood = self
             .driver
             .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
-            .and_then(|meta| meta.unlanded)
+            .and_then(Meta::into_unlanded)
             .map(|unlanded| unlanded.grant);
         if let Some(stood) = stood {
             self.fields_let_go(place)?;
@@ -1708,7 +1709,7 @@ impl Txn<'_> {
         let base = self
             .driver
             .keys(&mut |keys| keys.field_meta_read(at_place(&identity, place)))?
-            .and_then(|meta| meta.unlanded)
+            .and_then(Meta::into_unlanded)
             .map(|unlanded| unlanded.base);
         if let Some(base) = base {
             return Ok(base);
@@ -1755,7 +1756,7 @@ impl Txn<'_> {
                 let waits = self
                     .driver
                     .keys(&mut |keys| keys.field_meta_read(at))?
-                    .is_some_and(|meta| meta.unlanded.is_some());
+                    .is_some_and(|meta| meta.unlanded().is_some());
                 if waits {
                     return Ok(true);
                 }
@@ -1775,10 +1776,10 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
                 .unwrap_or_default();
-            if meta.landed && meta.unlanded.is_none() {
+            if meta.landed() && meta.unlanded().is_none() {
                 continue;
             }
-            let unlanded = meta.unlanded.as_ref().map_or_else(
+            let unlanded = meta.unlanded().map_or_else(
                 || "none".to_owned(),
                 |unlanded| {
                     format!(
@@ -1796,7 +1797,7 @@ impl Txn<'_> {
                 place.0,
                 place.1,
                 place.2,
-                meta.landed,
+                meta.landed(),
                 meta.next,
                 meta.cursor.map(|cursor| cursor.ts)
             ));
@@ -1821,7 +1822,7 @@ impl Txn<'_> {
                     field: &write.field,
                 };
                 let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-                if stored.is_some_and(|meta| meta.landed || meta.unlanded.is_some()) {
+                if stored.is_some_and(|meta| meta.landed() || meta.unlanded().is_some()) {
                     return Ok(None);
                 }
                 let Some(doc) = self.doc_before(&write.row.table, &write.row.document_id)? else {
@@ -1969,7 +1970,7 @@ impl Txn<'_> {
                 field: &grant.0,
             };
             let kept = self.driver.keys(&mut |keys| {
-                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed) {
+                if keys.field_meta_read(at)?.is_some_and(|meta| meta.landed()) {
                     keys.field_kept_delete(at)?;
                     return Ok(false);
                 }
@@ -2082,7 +2083,7 @@ impl Txn<'_> {
         };
         self.driver.keys(&mut |keys| {
             if let Some(mut meta) = keys.field_meta_read(at)?
-                && let Some(unlanded) = meta.unlanded.as_mut()
+                && let Some(unlanded) = meta.unlanded_mut()
             {
                 unlanded.grant = Grant {
                     cap: cap.to_owned(),
@@ -2131,7 +2132,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         meta: &Meta,
     ) -> Result<Follow, StorageError> {
-        let grant = match &meta.unlanded {
+        let grant = match meta.unlanded() {
             Some(unlanded) => Some(unlanded.grant.clone()),
             None => keys
                 .field_grant_read(at_place(identity, place))?
@@ -2146,12 +2147,9 @@ impl Txn<'_> {
             cursor: meta.cursor,
             cap,
             up_to,
-            landed: meta.landed,
-            unlanded: meta.unlanded.is_some(),
-            opened: meta
-                .unlanded
-                .as_ref()
-                .is_some_and(|unlanded| unlanded.opened),
+            landed: meta.landed(),
+            unlanded: meta.unlanded().is_some(),
+            opened: meta.unlanded().is_some_and(|unlanded| unlanded.opened),
             waits: meta.round.is_some(),
         })
     }
@@ -2269,7 +2267,7 @@ impl Txn<'_> {
             if self
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at_place(&identity, &place)))?
-                .is_some_and(|meta| meta.unlanded.is_some())
+                .is_some_and(|meta| meta.unlanded().is_some())
             {
                 waiting.push(place);
             }
@@ -2325,8 +2323,7 @@ impl Txn<'_> {
                     owed,
                     pending,
                     bound: meta
-                        .unlanded
-                        .as_ref()
+                        .unlanded()
                         .map(|unlanded| unlanded.grant.up_to)
                         .or_else(|| meta.round.and_then(|round| round.bound)),
                 });
@@ -2381,7 +2378,7 @@ impl Txn<'_> {
         self.driver.keys(&mut |keys| {
             if keys
                 .field_meta_read(at)?
-                .is_some_and(|meta| meta.unlanded.is_some())
+                .is_some_and(|meta| meta.unlanded().is_some())
             {
                 return Ok(true);
             }
@@ -2544,8 +2541,7 @@ impl Txn<'_> {
                 .and_then(|meta| meta.cursor)
                 .is_some_and(|cursor| page.tail.cursor.is_none_or(|end| end <= cursor));
             let past = held.as_ref().is_some_and(|meta| {
-                meta.unlanded
-                    .as_ref()
+                meta.unlanded()
                     .is_some_and(|unlanded| page.up_to > unlanded.grant.up_to)
                     || meta
                         .round
@@ -2668,7 +2664,7 @@ impl Txn<'_> {
                 meta = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
             }
             if let Some(meta) = meta
-                && meta.landed
+                && meta.landed()
             {
                 landed.push((place, meta, fed, taken));
             }
@@ -2821,7 +2817,7 @@ impl Txn<'_> {
             let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(key))? else {
                 continue;
             };
-            if !meta.landed || !self.fields_read(&place)? {
+            if !meta.landed() || !self.fields_read(&place)? {
                 continue;
             }
             if meta.round.is_some() {
@@ -2868,7 +2864,7 @@ impl Txn<'_> {
             let Some(meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
                 continue;
             };
-            if meta.landed
+            if meta.landed()
                 && meta
                     .round
                     .is_some_and(|round| round.bound.is_none_or(|bound| bound < ts))
@@ -3090,7 +3086,7 @@ impl Txn<'_> {
         }
         // docs/spec/fields/log.yaml, Unrendered: from the page holding a row the device holds
         // pending, the field's pages file with the row's render.
-        if meta.landed
+        if meta.landed()
             && (meta.window.is_some()
                 || stop
                     .owned
@@ -3163,7 +3159,7 @@ impl Txn<'_> {
                     .keys(&mut |keys| keys.field_base_write(at, named, base))?;
             }
         }
-        let bound = match &meta.unlanded {
+        let bound = match meta.unlanded() {
             Some(unlanded) => Some(unlanded.grant.up_to),
             None => self
                 .driver
@@ -3172,8 +3168,8 @@ impl Txn<'_> {
         };
         let current = bound.is_some() && bound == up_to;
         // docs/spec/fields/merge.yaml, Unlogged
-        if !meta.landed && !tail.more && current && meta.next == 0 && !super::held::holds(&kind) {
-            let seeded = match &meta.unlanded {
+        if !meta.landed() && !tail.more && current && meta.next == 0 && !super::held::holds(&kind) {
+            let seeded = match meta.unlanded() {
                 Some(unlanded) => !unlanded.opened && unlanded.base != digest_of(&empty(&kind)?),
                 None => self
                     .doc_before(&place.0, &place.1)?
@@ -3187,14 +3183,11 @@ impl Txn<'_> {
                 return Ok((Fed::Unseeded, Vec::new()));
             }
         }
-        let landing = !meta.landed && !tail.more && current && !stalled;
+        let landing = !meta.landed() && !tail.more && current && !stalled;
         if landing {
-            let handed = meta
-                .unlanded
-                .as_ref()
-                .map(|unlanded| unlanded.grant.clone());
-            meta.landed = true;
-            if !self.fields_compile(place, &kind, &mut meta)? {
+            let unlanded = meta.land();
+            let handed = unlanded.is_some();
+            if !self.fields_compile(place, &kind, &mut meta, unlanded)? {
                 return Ok((
                     Fed::Applied {
                         moved: false,
@@ -3203,11 +3196,11 @@ impl Txn<'_> {
                     committed,
                 ));
             }
-            if handed.is_some() {
+            if handed {
                 self.store().fields.lock().changed.insert(place.clone());
             }
         }
-        if meta.landed
+        if meta.landed()
             && self.fields_risen(
                 place,
                 &before,
@@ -3223,7 +3216,7 @@ impl Txn<'_> {
         }
         #[cfg(feature = "counters")]
         drop(landing_phase);
-        if meta.landed && (moved || landing) {
+        if meta.landed() && (moved || landing) {
             meta.rendered.get_or_insert(before);
         }
         self.driver
@@ -3500,7 +3493,7 @@ impl Txn<'_> {
         let ordinal = meta.next;
         meta.next += 1;
         meta.known.raise(writer, counter);
-        let landed = if meta.landed {
+        let landed = if meta.landed() {
             self.fields_landed_next()?
         } else {
             0
@@ -4289,7 +4282,7 @@ impl Txn<'_> {
                 .driver
                 .keys(&mut |keys| keys.field_meta_read(at))?
                 .map_or((false, false), |meta| {
-                    (meta.landed, meta.unlanded.is_some())
+                    (meta.landed(), meta.unlanded().is_some())
                 });
             if !landed && !unlanded {
                 continue;

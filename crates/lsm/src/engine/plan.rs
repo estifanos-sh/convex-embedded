@@ -3,7 +3,7 @@
 use crate::Error;
 use crate::cipher::Cipher;
 use crate::filter;
-use crate::maintenance::Phase;
+use crate::maintenance::Stage;
 use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
 use crate::range::Ranges;
@@ -19,7 +19,7 @@ impl Engine {
     pub(super) fn plan(&self, work: &mut Work) -> Result<(), Error> {
         let (members, oldest, id, target) = {
             let mut state = self.state()?;
-            if state.phase != Phase::Open && !self.held(&state) {
+            if state.stage != Stage::Open && !self.held(&state) {
                 return Ok(());
             }
             let called = Self::called(&state);
@@ -144,7 +144,6 @@ impl Engine {
             after: None,
             total,
             read: 0,
-            exhausted: false,
             carried: Carried::new(),
         })
     }
@@ -168,10 +167,9 @@ impl Engine {
                 self.state()?.merges[0].left = left;
                 return Ok((written, false));
             }
-            Ok((written, true)) => job
-                .builder
-                .finish(&self.cache)
-                .map(|segment| (written, segment, job.members)),
+            Ok((written, true)) => self
+                .seal(job)
+                .map(|(sealed, segment, members)| (written + sealed, segment, members)),
             Err(error) => Err(error),
         };
         let published = finished.and_then(|(written, segment, members)| {
@@ -284,7 +282,7 @@ impl Engine {
             written: 0,
             last: Vec::new(),
         };
-        let finished = job.exhausted || {
+        let finished = {
             let resume = job.after.take();
             let exhausted = match &spans {
                 None => {
@@ -314,7 +312,6 @@ impl Engine {
             } else {
                 resume
             };
-            job.exhausted = exhausted;
             if exhausted {
                 let mut kept = Ranges::default();
                 let cleared = spans.as_ref().unwrap_or(&job.ranges);
@@ -335,13 +332,26 @@ impl Engine {
             exhausted
         };
         job.spans = spans;
-        let written = slice.written;
-        if !finished {
-            return Ok((written, false));
-        }
-        let sealed = job.builder.seal(&job.ranges)?;
-        self.carry((&mut job.builder, &mut job.carried), &members)?;
-        Ok((written + sealed, true))
+        Ok((slice.written, finished))
+    }
+
+    /// Seals a merge whose run [`Self::slice_job`] wrote whole, carrying its last block, and
+    /// answers the bytes the seal wrote, its segment and its run.
+    pub(super) fn seal(&self, job: Job) -> Result<(usize, Segment, Vec<Arc<Segment>>), Error> {
+        let Job {
+            members,
+            ranges,
+            builder,
+            mut carried,
+            ..
+        } = job;
+        let run: Vec<&Segment> = members.iter().map(|segment| &**segment).collect();
+        let (sealed, written) = builder.seal(&ranges, &mut |builder| {
+            self.carry((builder, &mut carried), &run)
+        })?;
+        let segment = sealed.finish(&self.cache);
+        drop(run);
+        Ok((written, segment, members))
     }
 
     /// Writes the run's entries within `bounds` until the slice's budget is spent, each deletion

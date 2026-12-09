@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashSet;
 
+use super::Refold;
 use crate::error::StorageError;
 use crate::held::record::{Dot, Pair, Phase};
 use crate::held::session;
@@ -79,7 +80,7 @@ impl Containers {
     /// Whether the view stands folded with every move under it, as a naming renames it; a stale
     /// view folds every record again for its own cause.
     pub(super) fn ready(&mut self) -> bool {
-        !self.stale && self.fresh().is_ok()
+        !self.refold.stale() && self.fresh().is_ok()
     }
 
     /// The view's writer index `from` put as `to` where it stands ([`Containers::renamed`]) when
@@ -87,8 +88,7 @@ impl Containers {
     pub(super) fn rename(&mut self, ready: bool, from: u32, to: u32) {
         self.unkeep();
         if ready && self.renamed(from, to).is_err() {
-            self.stale = true;
-            self.naming = true;
+            self.refold = Refold::Renamed;
         }
     }
 
@@ -239,7 +239,7 @@ impl Containers {
                         && self.own.is_none()
                         && self.rename_head(held, retired.held).is_err()
                     {
-                        self.stale = true;
+                        self.refold.mark(true);
                     }
                 }
                 self.owners.writer = Some(writer);
@@ -307,7 +307,7 @@ impl Containers {
             }
         }
         if self.rename_head(held, index).is_err() {
-            self.stale = true;
+            self.refold.mark(true);
         }
         Ok(())
     }
@@ -378,7 +378,7 @@ impl Containers {
             }
             moved |= renamed;
         }
-        self.stale |= moved;
+        self.refold.mark(moved);
     }
 
     /// The view as it showed once the record `counter` was written: the head taken back over

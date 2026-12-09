@@ -1,5 +1,6 @@
 //! The view's fold of the pending records over the head, and its landing.
 
+use super::Refold;
 use crate::error::StorageError;
 use crate::fields::engine;
 use crate::held::BOUND;
@@ -168,7 +169,7 @@ impl Containers {
     /// every record again.
     pub(super) fn fresh(&mut self) -> Result<(), StorageError> {
         let freshened = self.refresh();
-        self.stale |= freshened.is_err();
+        self.refold.mark(freshened.is_err());
         freshened
     }
 
@@ -194,7 +195,7 @@ impl Containers {
         self.fold_into(&[], &[], &mut over, &records, &mut traced)?;
         let whole = records.len() as u64;
         self.folds.records += whole;
-        if std::mem::take(&mut self.naming) {
+        if std::mem::take(&mut self.refold) == Refold::Renamed {
             self.folds.named += whole;
         } else {
             self.folds.whole += whole;
@@ -205,14 +206,13 @@ impl Containers {
         self.readers.clear();
         self.fine.clear();
         self.note(&traced);
-        self.stale = false;
         self.unfolded = 0;
         self.cleared();
         Ok(())
     }
 
     pub(super) fn refresh(&mut self) -> Result<(), StorageError> {
-        if self.stale {
+        if self.refold.stale() {
             return self.rebuild();
         }
         self.land()?;
@@ -277,12 +277,9 @@ impl Containers {
             let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced);
             drop(records);
             self.view = view;
-            self.stale |= folded.is_err();
+            self.refold.mark(folded.is_err());
             folded?;
             self.folds.records += count;
-            if self.naming {
-                self.folds.named += count;
-            }
             self.folds.rebuilt += 1;
             for (dot, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
@@ -298,7 +295,6 @@ impl Containers {
                 }
             }
             if seeds.is_empty() {
-                self.naming = false;
                 self.note(&traced);
                 self.recycle(traced);
                 self.folds.items.resets.clear();

@@ -3,13 +3,13 @@
 use crate::Error;
 use crate::frame;
 use crate::log::Log;
-use crate::maintenance::Phase;
+use crate::maintenance::Stage;
 use crate::staged::Layer;
 use std::sync::{Arc, PoisonError};
 
 use super::{
-    Admit, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored, Transaction,
-    Work,
+    Admit, Asked, Batch, Clear, Engine, PACE, Progress, REPLAYED, STEP, State, Step, Stored,
+    Transaction, Work,
 };
 
 impl Engine {
@@ -79,7 +79,7 @@ impl Engine {
             Err(Error::Indeterminate) => self.end(&mut state),
             Err(_) => {
                 self.abandon(&mut work, &mut state);
-                state.failed = true;
+                state.asked = state.asked.fail();
             }
         }
         self.sweep(&mut state);
@@ -95,7 +95,7 @@ impl Engine {
     pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<usize>, Error> {
         let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
-        if state.phase != Phase::Open {
+        if state.stage != Stage::Open {
             return Err(Error::Fenced);
         }
         // Counted before the append: a failed one may have moved the log.
@@ -145,7 +145,7 @@ impl Engine {
             + Self::share(owed - accrued, appended, room)
                 .max(paced)
                 .min(owed - accrued);
-        let pay = if state.log.size() <= self.options.backlog || state.failed {
+        let pay = if state.log.size() <= self.options.backlog || state.asked.failed() {
             None
         } else if let Some(frozen) = &state.frozen {
             let frozen = frozen.log.as_ref().map_or_default(Log::size);
@@ -153,7 +153,7 @@ impl Engine {
             Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
         } else {
             // The step that freezes the log is queued behind this commit: it freezes it now.
-            state.stepping.then_some(0)
+            state.asked.handed().then_some(0)
         };
         self.publish(&mut state);
         Ok(pay.map(|pay| usize::try_from(pay).unwrap_or(usize::MAX)))
@@ -178,10 +178,9 @@ impl Engine {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let (phase, budget) = {
             let mut state = self.state()?;
-            state.stepping = false;
-            state.failed = false;
+            state.asked = Asked::Rest;
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
-            (state.phase, budget.max(owed.min(STEP)))
+            (state.stage, budget.max(owed.min(STEP)))
         };
         let stepped = self.stepped(&mut work, phase, budget);
         let mut state = self.state()?;
@@ -196,13 +195,13 @@ impl Engine {
             }
             Ok(done) => {
                 state.debt = state.debt.saturating_sub(done as u64);
-                if state.phase != Phase::Open
+                if state.stage != Stage::Open
                     && state.frozen.is_none()
                     && state.live.is_empty()
                     && work.jobs.is_empty()
                 {
                     self.abandon(&mut work, &mut state);
-                    state.phase = Phase::Closed;
+                    state.stage = Stage::Closed;
                     state.segments = Arc::new([]);
                     self.publish(&mut state);
                     self.cache.clear();
@@ -224,12 +223,12 @@ impl Engine {
     pub(super) fn stepped(
         &self,
         work: &mut Work,
-        phase: Phase,
+        phase: Stage,
         budget: usize,
     ) -> Result<usize, Error> {
         match phase {
-            Phase::Closed => Ok(0),
-            Phase::Fenced { .. } | Phase::Open => self.run(work, budget),
+            Stage::Closed | Stage::Ended => Ok(0),
+            Stage::Fenced { .. } | Stage::Open => self.run(work, budget),
         }
     }
 

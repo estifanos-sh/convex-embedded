@@ -110,14 +110,21 @@ pub(crate) enum Phase {
     },
 }
 
+/// docs/spec/storage/maintenance.md, Machine
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Hand {
+    #[default]
+    Rest,
+    Handed,
+}
+
 /// Cleaning's state machine, and what wakes it.
 #[derive(Default)]
 pub(crate) struct Cleaner {
     /// Whether the active arena may have dead bytes to weigh: something was let go or dropped
     /// since the last look.
     pub(crate) check: bool,
-    /// Whether a step was handed out and has not run: at most one is outstanding.
-    pub(crate) stepping: bool,
+    pub(crate) hand: Hand,
     pub(crate) phase: Phase,
 }
 

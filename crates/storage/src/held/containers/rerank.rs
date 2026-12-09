@@ -89,7 +89,7 @@ impl Containers {
     /// skipped there folded nothing and is not held, and folds nothing again where the head
     /// holds that floor. Answers false, having moved nothing, otherwise.
     pub(super) fn departed(&mut self, record: &Draft) -> Result<bool, StorageError> {
-        if self.stale
+        if self.refold.stale()
             || !self.landed.is_empty()
             || !self.replaced.is_empty()
             || !self.added.is_empty()
@@ -232,7 +232,7 @@ impl Containers {
         let folded = self.fold_into(&[], &[], &mut view, &order, &mut traced);
         drop(order);
         self.view = view;
-        self.stale |= folded.is_err();
+        self.refold.mark(folded.is_err());
         folded?;
         self.folds.records += count;
         self.note(&traced);

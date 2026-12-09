@@ -1,12 +1,12 @@
 use std::ops::{Bound, ControlFlow};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
 use crate::cipher::{Cipher, Key};
 use crate::frame::Framed;
 use crate::log::{Journal, Log};
-use crate::maintenance::Phase;
+use crate::maintenance::Stage;
 use crate::manifest::{Manifest, Slots};
 use crate::range::Ranges;
 use crate::segment::{self, Builder, Lane, Segment};
@@ -137,8 +137,6 @@ pub struct Engine {
     /// The version readers pin: the lock is held only to clone or swap the `Arc`, never across
     /// a read, a commit, a maintenance step or the drop of the version a swap replaced.
     current: Mutex<Arc<Version>>,
-    /// Whether durability became unknown and the engine answers nothing more.
-    ended: AtomicBool,
     /// Entries scans stepped onto, live or deleted (`Engine::steps`).
     steps: AtomicU64,
     /// Point lookups and scans transactions asked of the store (`Engine::counters`).
@@ -204,8 +202,6 @@ struct Job {
     total: u64,
     /// Bytes of the run's entries read so far.
     read: u64,
-    /// Whether every entry of the run is written, leaving the segment's table to write.
-    exhausted: bool,
     carried: Carried,
 }
 
@@ -216,12 +212,7 @@ type Carried = std::collections::BTreeMap<(u64, usize), usize>;
 impl Job {
     /// Bytes of work the merge has left: its entries', and its segment's table's.
     fn left(&self) -> u64 {
-        let entries = if self.exhausted {
-            0
-        } else {
-            self.total.saturating_sub(self.read)
-        };
-        entries + self.builder.sealing()
+        self.total.saturating_sub(self.read) + self.builder.sealing()
     }
 }
 
@@ -240,10 +231,65 @@ struct Frozen {
     log: Option<Log>,
     mem: Mem,
     generation: u64,
-    /// The newest segments the fold takes in, which its segment replaces.
-    taken: usize,
+    fold: Fold,
     /// Bytes of work the fold has left, as of its last slice.
     left: u64,
+}
+
+/// docs/spec/storage/maintenance.md, Machine
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    Unplanned,
+    /// The newest segments it takes in, which its segment replaces.
+    Planned {
+        taken: usize,
+    },
+}
+
+impl Frozen {
+    const fn taken(&self) -> usize {
+        match self.fold {
+            Fold::Unplanned => 0,
+            Fold::Planned { taken } => taken,
+        }
+    }
+}
+
+/// docs/spec/storage/maintenance.md, Machine: whether a step the machine asked for has not run
+/// yet (at most one is outstanding), and whether maintenance a commit paid failed, so no commit
+/// pays again until a step has run, which surfaces the failure or gets past it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Rest,
+    Handed,
+    Failed,
+    HandedFailed,
+}
+
+impl Asked {
+    pub(crate) const fn handed(self) -> bool {
+        matches!(self, Self::Handed | Self::HandedFailed)
+    }
+
+    const fn failed(self) -> bool {
+        matches!(self, Self::Failed | Self::HandedFailed)
+    }
+
+    pub(crate) const fn hand(self) -> Self {
+        if self.failed() {
+            Self::HandedFailed
+        } else {
+            Self::Handed
+        }
+    }
+
+    const fn fail(self) -> Self {
+        if self.handed() {
+            Self::HandedFailed
+        } else {
+            Self::Failed
+        }
+    }
 }
 
 pub(crate) struct State {
@@ -261,17 +307,12 @@ pub(crate) struct State {
     pub(crate) log: Log,
     slots: Slots,
     pub(crate) manifest: Manifest,
-    pub(crate) ended: bool,
-    /// Whether maintenance a commit paid failed: no commit pays again until a step has run, which
-    /// surfaces the failure or gets past it.
-    failed: bool,
     /// Work commits accrued and maintenance has not yet done, never more than the work owed: each
     /// commit accrues the share of the owed work not yet accrued that its bytes take of the room
     /// left before its log reaches the backlog.
     pub(crate) debt: u64,
-    pub(crate) phase: Phase,
-    /// Whether a step the machine asked for has not run yet: at most one is outstanding.
-    pub(crate) stepping: bool,
+    pub(crate) stage: Stage,
+    pub(crate) asked: Asked,
     /// Merges under way on disjoint runs, newest run first: `Work::jobs`, as a wake reads them.
     merges: Vec<Run>,
     clear: Clear,
@@ -384,11 +425,9 @@ impl Engine {
             log,
             slots,
             manifest,
-            ended: false,
-            failed: false,
             debt: 0,
-            phase: Phase::Open,
-            stepping: false,
+            stage: Stage::Open,
+            asked: Asked::Rest,
             merges: Vec::new(),
             clear: Clear::Idle,
             marked: Ranges::default(),
@@ -406,7 +445,6 @@ impl Engine {
             work: Mutex::new(Work::default()),
             staging: Mutex::default(),
             current,
-            ended: AtomicBool::new(false),
             steps: AtomicU64::new(0),
             deletions: AtomicU64::new(0),
             clears: AtomicU64::new(0),
@@ -504,7 +542,7 @@ impl Engine {
             )),
             mem,
             generation,
-            taken: 0,
+            fold: Fold::Unplanned,
         });
         let log = Log::journaled(journal, manifest.store, (next, live_bytes, durable));
         Ok((frozen, live, log))
@@ -529,7 +567,7 @@ impl Engine {
             segments: Arc::clone(&state.segments),
             stamp: state.stamp,
             commits: state.commits,
-            closed: state.phase == Phase::Closed,
+            stage: state.stage,
         }
     }
 
@@ -569,20 +607,18 @@ impl Engine {
 
     /// Ends the engine: durability became unknown, and nothing answers after.
     fn end(&self, state: &mut State) {
-        state.ended = true;
-        self.ended.store(true, Ordering::Release);
+        state.stage = Stage::Ended;
+        self.publish(state);
     }
 
     /// The version a reader reads, pinned: it stands whatever commits or steps follow.
     pub(crate) fn pin(&self) -> Result<Arc<Version>, Error> {
-        if self.ended.load(Ordering::Acquire) {
-            return Err(Error::Ended);
-        }
         let version = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
-        if version.closed {
-            return Err(Error::Fenced);
+        match version.stage {
+            Stage::Ended => Err(Error::Ended),
+            Stage::Closed => Err(Error::Fenced),
+            Stage::Open | Stage::Fenced { .. } => Ok(version),
         }
-        Ok(version)
     }
 
     /// Deletes every segment and log of the store that `manifest` does not name: what a crash
@@ -612,7 +648,7 @@ impl Engine {
 
     pub(crate) fn state(&self) -> Result<MutexGuard<'_, State>, Error> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.ended {
+        if state.stage == Stage::Ended {
             return Err(Error::Ended);
         }
         Ok(state)

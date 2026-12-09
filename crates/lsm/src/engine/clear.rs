@@ -1,18 +1,18 @@
 //! Clears, marks and the merges they wait on.
 
 use crate::Error;
-use crate::maintenance::Phase;
+use crate::maintenance::Stage;
 use crate::segment::Segment;
 use crate::version::Walk;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{Clear, Engine, STEP, State, Target, Work};
+use super::{Clear, Engine, Frozen, STEP, State, Target, Work};
 
 impl Engine {
     /// docs/spec/storage/segments.md, Clear: whether one is called for, and of every key.
     pub(super) fn clears(state: &State) -> Option<bool> {
-        if state.clear != Clear::Idle || state.phase != Phase::Open {
+        if state.clear != Clear::Idle || state.stage != Stage::Open {
             return None;
         }
         let stored = Self::stored(state);
@@ -34,7 +34,7 @@ impl Engine {
             Clear::Called(Target::Whole) => state.merges.is_empty(),
             _ => false,
         };
-        beside && state.phase == Phase::Open && state.frozen.is_none()
+        beside && state.stage == Stage::Open && state.frozen.is_none()
     }
 
     pub(super) fn clear_freezes(state: &State) -> bool {
@@ -185,7 +185,7 @@ impl Engine {
     /// The newest segments a merge may take: newer than every merge under way, and past those
     /// the fold under way takes in.
     pub(super) fn free(state: &State) -> &[Arc<Segment>] {
-        let start = state.frozen.as_ref().map_or_default(|frozen| frozen.taken);
+        let start = state.frozen.as_ref().map_or_default(Frozen::taken);
         let end = state
             .merges
             .first()

@@ -51,7 +51,8 @@ pub use flush::{
 };
 pub use owners::{Owners, Retired};
 pub use record::{
-    Anchor, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target, Version,
+    Anchor, Answer, Delete, Dot, Insert, Mutation, Pair, Phase, Place, Pushed, Record, Target,
+    Version,
 };
 pub use records::Records;
 pub use runs::Runs;
@@ -284,6 +285,7 @@ impl Chars {
         #[cfg(feature = "counters")]
         let started = crate::Phase::enter("insert record");
         fits(text.chars().count())?;
+        self.view.room(text.chars().count())?;
         let (counter, mut record) = self.commit(0, Mutation::default());
         #[cfg(feature = "counters")]
         drop(started);
@@ -475,7 +477,7 @@ impl Chars {
         let sent = self
             .records
             .iter()
-            .filter(|(_, record)| record.phase == Phase::Sent || record.answered)
+            .filter(|(_, record)| record.phase == Phase::Sent || record.answer.answered())
             .map(|(counter, _)| counter)
             .max();
         if self.owners.writer != Some(fresh)

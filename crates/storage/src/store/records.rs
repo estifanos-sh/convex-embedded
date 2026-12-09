@@ -1070,8 +1070,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         subscription: subscription.clone(),
                         page_id: page('a'),
                         previous_page_id: full.then(|| page('b')),
-                        opened_by: OWNER,
-                        ready_to_repull: full,
+                        state: if full {
+                            crate::types::Attempt::Repull
+                        } else {
+                            crate::types::Attempt::Staged { by: OWNER }
+                        },
                     },
                 )?;
                 keys.held_page_land(
@@ -1110,8 +1113,11 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                         subscription: subscription.clone(),
                         page_id: page('d'),
                         previous_page_id: Some(page('c')),
-                        opened_by: OWNER,
-                        ready_to_repull: full,
+                        state: if full {
+                            crate::types::Attempt::Repull
+                        } else {
+                            crate::types::Attempt::Staged { by: OWNER }
+                        },
                     },
                 )?;
                 if !full {
@@ -1170,10 +1176,12 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             keys.session_clock_write(
                 IDENTITY,
                 Clock {
-                    me: Some(2),
+                    member: crate::keyspace::session::Member::Open {
+                        me: 2,
+                        unstamped: Some(crate::Turn::new(1, 4)),
+                    },
                     stamp: 300,
                     registered: Some(1_700_000_000_000_000_000),
-                    unstamped: Some(crate::Turn::new(1, 4)),
                 },
             )?;
             keys.session_author_write(
@@ -1395,11 +1403,21 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     keys.field_meta_write(place, &crate::fields::Meta::default())?;
     keys.field_meta_write(
         crate::keyspace::fields::Place {
+            field: "landed",
+            ..place
+        },
+        &crate::fields::Meta {
+            ground: crate::fields::Ground::Landed,
+            ..crate::fields::Meta::default()
+        },
+    )?;
+    keys.field_meta_write(
+        crate::keyspace::fields::Place {
             field: "title",
             ..place
         },
         &crate::fields::Meta {
-            unlanded: Some(crate::fields::Unlanded {
+            ground: crate::fields::Ground::Unlanded(crate::fields::Unlanded {
                 base: "base".to_owned(),
                 grant: crate::fields::Grant {
                     cap: "cap".to_owned(),
@@ -1409,7 +1427,6 @@ fn field_samples(keys: &mut Keys<'_>) -> Result<(), StorageError> {
                 opened: true,
             }),
             known: sequence::fold::Frontier::new(vec![(writer, 3)]),
-            landed: true,
             rendered: Some(sequence::fold::Frontier::new(vec![(writer, 1)])),
             round: Some(crate::fields::Round {
                 bound: Some(4),

@@ -299,12 +299,12 @@ pub(crate) struct Layer {
 
 /// docs/spec/storage/durability.md, Savepoint: where a transaction stood when it was opened.
 #[derive(Debug, Clone, Copy)]
-pub struct Savepoint {
-    /// Where it begins in the undo log, or `None` when the layer was empty and no savepoint
-    /// around it notes writes.
-    at: Option<usize>,
-    /// Whether the savepoint around it notes writes.
-    noting: bool,
+pub struct Savepoint(Opened);
+
+#[derive(Debug, Clone, Copy)]
+enum Opened {
+    Bare,
+    Noted { at: usize, outer: bool },
 }
 
 /// What a layer stages under a key.
@@ -497,18 +497,20 @@ impl Layer {
     pub(crate) fn savepoint(&mut self) -> Savepoint {
         // Under a savepoint that notes, the undo log names the layer's slots, so emptying the
         // layer would take back that savepoint's work too.
-        let at = (self.noting || !self.is_empty()).then_some(self.undo.len());
-        let savepoint = Savepoint {
-            at,
-            noting: self.noting,
-        };
-        self.noting |= at.is_some();
+        if !self.noting && self.is_empty() {
+            return Savepoint(Opened::Bare);
+        }
+        let savepoint = Savepoint(Opened::Noted {
+            at: self.undo.len(),
+            outer: self.noting,
+        });
+        self.noting = true;
         savepoint
     }
 
     /// Takes back every write staged since `savepoint`, and closes it.
     pub(crate) fn rollback_to(&mut self, savepoint: Savepoint) {
-        let Some(mark) = savepoint.at else {
+        let Savepoint(Opened::Noted { at: mark, .. }) = savepoint else {
             self.bytes.clear();
             self.tree.clear();
             self.ranges.clear();
@@ -544,7 +546,10 @@ impl Layer {
 
     /// The undo log's room is kept for the transaction's next savepoint, and freed with it.
     fn close(&mut self, savepoint: Savepoint) {
-        self.noting = savepoint.noting;
+        self.noting = match savepoint.0 {
+            Opened::Bare => false,
+            Opened::Noted { outer, .. } => outer,
+        };
         if !self.noting {
             self.undo.clear();
         }

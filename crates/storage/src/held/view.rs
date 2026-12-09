@@ -355,6 +355,9 @@ pub(super) fn fits(chars: usize) -> Result<(), StorageError> {
 /// the value a write carries (docs/spec/runtime/limits/documents.yaml, Document).
 const PAST: u32 = 1 << 28;
 
+/// docs/spec/fields/kinds.yaml, Commands
+const HANDLES: u32 = 1 << 29;
+
 /// Whether `past` lies within [`PAST`] either way.
 fn packs(past: i64) -> bool {
     past.unsigned_abs() < u64::from(PAST)
@@ -597,6 +600,19 @@ impl View {
     #[must_use]
     pub const fn handles(&self) -> Handle {
         self.next
+    }
+
+    /// docs/spec/fields/kinds.yaml, Commands: whether `chars` more local cells take handles
+    /// below [`HANDLES`].
+    pub fn room(&self, chars: usize) -> Result<(), StorageError> {
+        let end = u32::try_from(chars)
+            .ok()
+            .and_then(|chars| self.next.checked_add(chars));
+        if end.is_some_and(|end| end <= HANDLES) {
+            Ok(())
+        } else {
+            Err(StorageError::crowded())
+        }
     }
 
     fn alloc(&mut self, len: u32) -> Handle {

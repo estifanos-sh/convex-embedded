@@ -310,8 +310,8 @@ pub(crate) struct Version {
     pub(crate) stamp: u64,
     /// Commits attempted when it was published: two reads under one count read one state.
     pub(crate) commits: u64,
-    /// Whether the engine closed and let go of what it held.
-    pub(crate) closed: bool,
+    /// docs/spec/storage/close.md, Terminal
+    pub(crate) stage: crate::maintenance::Stage,
     /// Which keys the segments' filters hold (`Options::filtered`).
     pub(crate) filtered: fn(&[u8]) -> bool,
 }

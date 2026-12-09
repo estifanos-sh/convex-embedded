@@ -76,7 +76,7 @@ impl Containers {
         let mut traced = self.traces.take().unwrap_or_default();
         let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
         self.view = view;
-        self.stale |= folded.is_err();
+        self.refold.mark(folded.is_err());
         if let Some(refused) = folded? {
             self.sequence -= 1;
             self.dirty.extend(
@@ -161,7 +161,7 @@ impl Containers {
         let answered = self
             .records
             .values()
-            .filter(|record| record.phase == Phase::Sent || record.answered)
+            .filter(|record| record.phase == Phase::Sent || record.answer.answered())
             .map(|record| record.counter)
             .max();
         let own = self.own.take();
@@ -260,7 +260,7 @@ impl Containers {
             .collect();
         if unsent.is_empty() {
             self.replace(heads, own, true)?;
-            self.stale |= foreign;
+            self.refold.mark(foreign);
             return Ok(Vec::new());
         }
         if self.own.is_none()
@@ -315,7 +315,7 @@ impl Containers {
         }
         #[cfg(feature = "counters")]
         drop(rewriting);
-        self.stale = true;
+        self.refold.mark(true);
         #[cfg(feature = "counters")]
         let _jumping = crate::Phase::enter("reseed: jump");
         self.replace(heads, own, true)?;
@@ -475,7 +475,7 @@ impl Containers {
         }
         if renamed {
             self.unkeep();
-            self.stale = true;
+            self.refold.mark(true);
         }
     }
 
@@ -920,8 +920,10 @@ impl Containers {
                 was.values = docs.named(was.chunks.values());
                 was.valued = docs.valued.clone();
                 let last = |valued: &Valued| valued.shelves.last().map(|shelf| shelf.number);
-                self.stale |= head.valued.given != docs.valued.given
-                    || last(&head.valued) != last(&docs.valued);
+                self.refold.mark(
+                    head.valued.given != docs.valued.given
+                        || last(&head.valued) != last(&docs.valued),
+                );
                 for values in head.values {
                     self.unsaved_docs.insert((at, Doc::Values, values.number));
                     docs.values.insert(values.number, values);

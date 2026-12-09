@@ -286,7 +286,7 @@ impl Txn<'_> {
     pub(crate) fn arenas_step(&self, budget: usize) -> Result<(usize, bool), StorageError> {
         let arenas = self.driver.arenas();
         let mut state = std::mem::take(&mut *arenas.cleaning.lock());
-        state.stepping = false;
+        state.hand = crate::arena::Hand::Rest;
         let stepped = if state.due() {
             self.clean(&mut state, budget as u64)
         } else {

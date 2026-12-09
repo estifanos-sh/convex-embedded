@@ -840,7 +840,7 @@ impl Device {
                     counter: record.counter,
                     writer: record.writer,
                     answered: record.phase == Phase::Sent,
-                    retracted: record.retracted,
+                    retracted: record.answer.retracted(),
                 });
             }
         }

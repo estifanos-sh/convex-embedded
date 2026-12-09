@@ -977,8 +977,8 @@ impl PushLane {
                             name: name.clone(),
                             counter: record.counter,
                             writer: record.writer,
-                            answered: record.answered,
-                            retracted: record.retracted,
+                            answered: record.answer.answered(),
+                            retracted: record.answer.retracted(),
                         });
                     }
                     if local {
