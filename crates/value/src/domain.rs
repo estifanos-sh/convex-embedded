@@ -29,7 +29,7 @@ impl Domain {
     pub const RESULT_PARTS: Self = Self::new(b"convex-embedded/store/result-parts\0");
     /// A query's result, to tell an unchanged answer from a new one.
     pub const FUNCTION_RESULT: Self = Self::new(b"convex-embedded/remote/function-result\0");
-    /// A result page's skeleton and the rows it splices in.
+    /// A result page's skeleton and the rows it splices in, whole, projected or beside it.
     pub const SKELETON: Self = Self::new(b"convex-embedded/remote/skeleton\0");
     /// The pages of a result joined, by their skeletons' digests.
     pub const SKELETON_JOIN: Self = Self::new(b"convex-embedded/remote/skeleton-join\0");

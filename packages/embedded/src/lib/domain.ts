@@ -38,7 +38,7 @@ export class Domain {
   static readonly RESULT_PARTS = new Domain("convex-embedded/store/result-parts");
   /** A query's result, to tell an unchanged answer from a new one. */
   static readonly FUNCTION_RESULT = new Domain("convex-embedded/remote/function-result");
-  /** A result page's skeleton and the rows it splices in. */
+  /** A result page's skeleton and the rows it splices in, whole, projected or beside it. */
   static readonly SKELETON = new Domain("convex-embedded/remote/skeleton");
   /** The pages of a result joined, by their skeletons' digests. */
   static readonly SKELETON_JOIN = new Domain("convex-embedded/remote/skeleton-join");
