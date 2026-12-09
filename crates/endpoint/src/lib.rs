@@ -462,6 +462,7 @@ enum Role {
 }
 
 // docs/spec/sync/peers.yaml, Gated, Dialed, Room
+// docs/spec/sync/peers.yaml, Connection
 enum Life {
     Handshake {
         dialed: Option<Key>,

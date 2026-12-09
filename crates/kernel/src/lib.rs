@@ -331,6 +331,7 @@ enum Stored {
 
 /// Where the store stands in its life: open, waiting for the client and the run in flight to end
 /// before it closes (`Halted`), closing one bounded unit at a time, or closed.
+/// docs/spec/storage/lifecycle.yaml, Core
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Open,
@@ -340,6 +341,7 @@ enum Phase {
 }
 
 /// docs/spec/storage/end.md, Reopen
+/// docs/spec/storage/lifecycle.yaml, Stop
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stop {
     Close { ended: bool },

@@ -313,25 +313,5 @@
     "spec/sync/peers.yaml#Members: nearby",
     "spec/sync/peers.yaml#Placed: row"
   ],
-  "explicit": [
-    "crates/kernel/src/client.rs#Client",
-    "crates/kernel/src/identity.rs#Provider",
-    "crates/kernel/src/lib.rs#Core",
-    "crates/lsm/src/engine.rs#Engine",
-    "crates/lsm/src/engine.rs#State",
-    "crates/lsm/src/segment.rs#Entries",
-    "crates/remote/src/driver/rows.rs#HeldPage",
-    "crates/storage/src/arena.rs#Cleaner",
-    "crates/storage/src/driver.rs#Driver",
-    "crates/storage/src/held/containers/mod.rs#Draft",
-    "crates/storage/src/held/field.rs#Recorded",
-    "crates/storage/src/held/record.rs#Record",
-    "demos/notes/web/src/lib/body.ts#Body",
-    "packages/embedded/src/client/client.ts#EmbeddedClient",
-    "packages/embedded/src/devtools.ts#EmbeddedDevtools",
-    "packages/embedded/src/lib/transition.ts#Transition",
-    "packages/embedded/src/storage/loop.ts#Loop",
-    "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/ConvexEmbeddedPlatform.kt#Socket",
-    "packages/platforms/react-native/ios/ConvexEmbeddedApple.swift#Socket"
-  ]
+  "explicit": []
 }

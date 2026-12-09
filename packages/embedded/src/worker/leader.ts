@@ -24,10 +24,10 @@ import type { Message } from "../browser/coordinator/protocol";
 import { Once } from "../lib/once";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
-import type { Receipt, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Receipt, Runner, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 
-/** {@link Superseded} */
+/** {@link Superseded} {@link Runner} */
 type Attachment =
   | { kind: "unattached"; gone: AbortController }
   | { kind: "asked"; queued: Array<() => void>; gone: AbortController }

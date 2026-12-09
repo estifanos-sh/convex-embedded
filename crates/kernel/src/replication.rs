@@ -49,6 +49,7 @@ pub(crate) struct Replication {
 }
 
 /// docs/spec/sync/status.yaml, States
+/// docs/spec/sync/replication.yaml, Attach
 #[derive(Default)]
 enum Attach {
     #[default]

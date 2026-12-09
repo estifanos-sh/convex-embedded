@@ -1,6 +1,6 @@
 id: explicit-module-swift
 language: swift
-severity: warning
+severity: error
 message: Mutable state at module level or in a static; make it a property of the instance that owns it.
 note: |
   docs/spec/principles.yaml, Explicit: a global or `static` stored `var` outlives every instance

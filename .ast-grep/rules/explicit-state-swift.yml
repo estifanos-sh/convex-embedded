@@ -1,6 +1,6 @@
 id: explicit-state-swift
 language: swift
-severity: warning
+severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a case of the owner's one state enum.
 note: |
   docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a stored `Bool` or

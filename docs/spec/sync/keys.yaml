@@ -1240,3 +1240,24 @@ Observed:
     device holds its newest generation) and the counts of sealed reads waiting and refused. It
     never carries a code, a key or a sealed value (fields/sealed.yaml, Recorded).
   from: [sync/peers.Observed, Unlocked, Split, Codes, fields/sealed.Recorded]
+
+Join:
+  rule: >-
+    A join an invite's unlock filed is unfiled until its `join` is sent; sent, holding the call's
+    id, until that call answers, filed when the application's join admitted it and refused, holding
+    the code and message, when it did not; refused at once when its unlock is refused before it is
+    sent; and filed, holding the completion proposed once its escrow reads, until this account's own
+    `Invited` lands. A join the store kept filed reopens filed, with no completion.
+  from: [Invited, Unlock, principles.Explicit]
+  machine:
+    states:
+      Unfiled: {}
+      Sent: { holds: { id: id }, ends: [Answered] }
+      Filed: { holds: { completion: id? } }
+      Refused: { holds: { code: opaque, message: opaque } }
+    inputs:
+      { Send: { holds: { id: id } }, Answered: { holds: { id: id } }, Refusal: {}, Proposed: {} }
+    transitions:
+      Unfiled: { Send: Sent, Refusal: Refused }
+      Sent: { Answered: [Filed, Refused] }
+      Filed: { Proposed: Filed }

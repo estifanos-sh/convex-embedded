@@ -1,6 +1,6 @@
 id: explicit-module
 language: rust
-severity: warning
+severity: error
 message: Mutable state at module level; make it a field of the value that owns it.
 note: |
   docs/spec/principles.yaml, Explicit: a `static mut` has no owner, so nothing says who may change it

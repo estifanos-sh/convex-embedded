@@ -137,6 +137,7 @@ internal class Device private constructor(
   var state: State = State.Asked
     private set
 
+  // docs/spec/storage/lifecycle.yaml, Host
   sealed interface State {
     data object Asked : State
 

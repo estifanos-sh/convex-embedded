@@ -1,6 +1,6 @@
 id: explicit-sentinel
 language: rust
-severity: warning
+severity: error
 message: A field compared to a sentinel constant reads a state from a value; make the state a variant or an Option.
 note: |
   docs/spec/principles.yaml, Explicit: `self.bound == usize::MAX` read as "unbounded" is a mode held

@@ -49,6 +49,7 @@ struct Escrow {
 }
 
 /// docs/spec/sync/keys.yaml, Invited
+/// docs/spec/sync/keys.yaml, Join
 enum Stage {
     Unfiled,
     Sent { id: u64 },

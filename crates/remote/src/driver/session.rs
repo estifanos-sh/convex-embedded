@@ -187,6 +187,7 @@ impl End {
 }
 
 /// The session's link to the deployment, each wait naming the input that ends it.
+/// docs/spec/sync/driver.yaml, Link
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     Down(Down),

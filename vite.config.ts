@@ -222,11 +222,12 @@ export default defineConfig({
           "node tools/build.ts clippy",
         ],
       },
-      // The keyed register's Lean model (`lean/`): every theorem compiles, none left to `sorry` or
-      // trusted to `native_decide`'s compiled evaluation.
+      // The keyed register's Lean model (`lean/`) and the spec's machines (`lean/Spec`, emitted by
+      // `tools/spec/emit.ts`): every theorem compiles, none left to `sorry` or trusted to
+      // `native_decide`'s compiled evaluation.
       lean: {
         command:
-          "! grep -rnwE 'sorry|native_decide' lean/Main.lean lean/Oracle lean/Embedded.lean lean/Embedded && cd lean && lake build Embedded oracle",
+          "! grep -rnwE 'sorry|native_decide' lean/Main.lean lean/Oracle lean/Embedded.lean lean/Embedded lean/Spec.lean lean/Spec && cd lean && lake build Embedded Spec oracle",
         cache: {
           input: [
             "lean/**/*.lean",

@@ -1,6 +1,6 @@
 id: explicit-state-kotlin
 language: kotlin
-severity: warning
+severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a case of the owner's one sealed state.
 note: |
   docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a `Boolean` or

@@ -2108,3 +2108,26 @@ Frozen:
     - name: DNS-Based Service Discovery
       what: a service type and TXT keys read before any handshake by every version
       url: https://www.rfc-editor.org/rfc/rfc6763
+
+Connection:
+  rule: >-
+    A peer connection at the endpoint is in its handshake, holding the key it dialed (none when it
+    accepted), its stream, whether that stream is blocked, whether early data was sent and its room
+    streams, until the handshake proves the far end: the endpoint opens it, holding the side, the
+    peer's key, its stream, whether it is blocked and its room streams; a dialer on the short offer
+    is withheld, holding its stream and whether it is blocked, until it closes (Gated); a rewound
+    handshake drops its stream. Any end, refusal or drop ends it.
+  from: [Gated, Dialed, Room, principles.Explicit]
+  machine:
+    states:
+      Handshake:
+        { holds: { dialed: opaque?, stream: opaque?, blocked: bool, early: bool, rooms: opaque } }
+      Withheld: { holds: { stream: opaque?, blocked: bool } }
+      Opened:
+        { holds: { side: opaque, peer: opaque, stream: opaque?, blocked: bool, rooms: opaque } }
+      Ended: {}
+    inputs: { Open: {}, Withhold: {}, Rewind: {}, End: {} }
+    transitions:
+      Handshake: { Open: [Opened, Ended], Withhold: Withheld, Rewind: Handshake, End: Ended }
+      Withheld: { End: Ended }
+      Opened: { End: Ended }

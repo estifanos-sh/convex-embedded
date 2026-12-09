@@ -251,3 +251,24 @@ Page:
       Suspended: { Resume: Live, Forgo: Suspended, Close: Fenced }
       Fenced: { Fail: Fenced, Let: Fenced, Forgo: Fenced, Close: Fenced, Done: Closed }
       Closed: { Close: Closed }
+
+Runner:
+  rule: >-
+    A runner the leader serves is unattached until its page attaches; asked, holding the requests
+    queued behind it, until the core answers the attach, or unattached again when a newer worker of
+    its client attaches first (Superseded); attached, holding the core's number for its provider;
+    and gone once its page left, until it attaches again. Each state holds the signal its leaving
+    aborts.
+  from: [Superseded, Leave, principles.Explicit]
+  machine:
+    states:
+      Unattached: { holds: { gone: opaque } }
+      Asked: { holds: { queued: opaque, gone: opaque } }
+      Attached: { holds: { provider: u32, gone: opaque } }
+      Gone: { holds: { gone: opaque } }
+    inputs: { Attach: {}, Answered: {}, Superseded: {}, Leave: {} }
+    transitions:
+      Unattached: { Attach: Asked, Leave: Gone }
+      Asked: { Answered: Attached, Superseded: Unattached, Leave: Gone }
+      Attached: { Attach: Attached, Leave: Gone }
+      Gone: { Attach: Asked, Leave: Gone }

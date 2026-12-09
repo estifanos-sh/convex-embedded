@@ -76,6 +76,7 @@ import type { Waits } from "../../../../docs/spec/storage/opfs.md";
 import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
 import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Client } from "../../../../docs/spec/storage/lifecycle.yaml";
 import type { Recorded } from "../../../../docs/spec/fields/sealed.yaml";
 
 /** The `_embedded/keys` mutation whose answer's token names the invite this client presents. */
@@ -1294,6 +1295,7 @@ export class EmbeddedClient implements QuerySource {
   }
 }
 
+/** {@link Client} */
 type Life =
   | { kind: "unopened" }
   | { kind: "open"; started: Promise<ClientState> }

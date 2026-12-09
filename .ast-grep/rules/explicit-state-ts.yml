@@ -1,6 +1,6 @@
 id: explicit-state-ts
 language: typescript
-severity: warning
+severity: error
 message: A stage held beside the state, or as loose fields of a process; make it a variant of the owner's one state union.
 note: |
   docs/spec/principles.yaml, Explicit, as explicit-state holds it for Rust. Reported: a `boolean` or

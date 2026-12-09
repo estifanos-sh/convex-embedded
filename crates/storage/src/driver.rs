@@ -39,6 +39,7 @@ fn unset() -> StorageError {
 }
 
 /// docs/spec/storage/close.md, Steps
+/// docs/spec/storage/lifecycle.yaml, Store
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Life {
     Unset,

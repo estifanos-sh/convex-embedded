@@ -89,7 +89,9 @@ export class Declarations {
     const end: unknown = Reflect.get(Reflect.get(Object(range), "end") ?? {}, "line");
     if (typeof line !== "number" || typeof end !== "number") return undefined;
     const code = Declarations.uncommented(text);
-    const body = Declarations.body(code);
+    const body = Declarations.body(
+      code.slice(Math.max(0, code.search(/\b(?:enum|struct|class|actor|extension|interface)\b/))),
+    );
     if (language === "rust") {
       const head = /\b(enum|struct)\s+(\w+)/.exec(code);
       if (head === null) return undefined;

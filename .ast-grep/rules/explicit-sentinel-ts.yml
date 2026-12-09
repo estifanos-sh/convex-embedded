@@ -1,6 +1,6 @@
 id: explicit-sentinel-ts
 language: typescript
-severity: warning
+severity: error
 message: A field holds a sentinel (-1, NaN) read as a state; make the state a variant or `undefined`.
 note: |
   docs/spec/principles.yaml, Explicit: a mutable field that starts at `-1` or `NaN` means "none yet"

@@ -39,8 +39,8 @@ Engine:
 
 Host:
   rule: >-
-    The Swift host is asked until the core's open answers, then open, holding the core and the
-    lease its activity keeps or the suspension that let it go. A failure ends it, holding the core
+    A native host (Swift, Kotlin) is asked until the core's open answers, then open, holding the
+    core and, on Swift, the lease its activity keeps or the suspension that let it go. A failure ends it, holding the core
     when the open answered, the refusal every later call reads and the lease still held; a close
     fences it, holding the task a second close awaits, and closes it once the core closed, holding
     the failure of its last sync.
@@ -59,3 +59,89 @@ Host:
       Fenced: { Stepped: Closed, Failed: Fenced }
       Ended: { Opened: Ended, Expired: Ended, Close: Fenced }
       Closed: { Close: Closed }
+
+Store:
+  rule: >-
+    The store's driver is unset until a setup begins, in setup until that setup commits, laid, or
+    rolls back, unset; a store whose layout is found is laid. A close fences it from any phase before
+    it ends and its last step closes it. A failure or a corruption ends it from any phase before it
+    closed, holding which, and a failed end that finds corruption ends corrupt; freeing an ended
+    store leaves it freed, holding the same end.
+  from: [Handle, storage/close.Steps, storage/end.Corrupt]
+  machine:
+    states:
+      Unset: {}
+      Setup: {}
+      Laid: {}
+      Fenced: {}
+      Closed: {}
+      Ended: { holds: { cause: opaque } }
+      Freed: { holds: { cause: opaque } }
+    inputs:
+      {
+        Begun: {},
+        Committed: {},
+        Undone: {},
+        Found: {},
+        Fence: {},
+        Close: {},
+        Failed: {},
+        Free: {},
+      }
+    transitions:
+      Unset: { Begun: Setup, Found: Laid, Fence: Fenced, Failed: Ended }
+      Setup: { Committed: Laid, Undone: Unset, Found: Laid, Fence: Fenced, Failed: Ended }
+      Laid: { Found: Laid, Fence: Fenced, Failed: Ended }
+      Fenced: { Close: Closed, Failed: Ended }
+      Ended: { Failed: Ended, Free: Freed }
+
+Core:
+  rule: >-
+    The core is open until it stops; halted, holding why, while its client and the run in flight
+    end; fenced, holding the same, while the store closes one bounded unit at a time; then closed,
+    holding it. A host's close halts an open core to close, and an instance that ended under it
+    halts it to reopen; a core freed with no close answered closes at once from any phase.
+  from: [Handle, storage/close.Steps, storage/close.Drained, storage/end.Reopen]
+  machine:
+    states:
+      Open: {}
+      Halted: { holds: { stop: Stop } }
+      Fenced: { holds: { stop: Stop } }
+      Closed: { holds: { stop: Stop } }
+    inputs: { Close: {}, Ended: {}, Drained: {}, Stepped: {}, Free: {} }
+    transitions:
+      Open: { Close: Halted, Ended: Halted, Free: Closed }
+      Halted: { Drained: Fenced, Free: Closed }
+      Fenced: { Stepped: [Fenced, Closed], Free: Closed }
+      Closed: { Free: Closed }
+
+Stop:
+  rule: >-
+    Why the core stops: a close, holding whether an end began it, or a reopen, holding whether the
+    store was emptied. A core freed while it stops to reopen closes as a close that ended.
+  from: [Core, storage/end.Reopen]
+  machine:
+    states:
+      Close: { holds: { ended: bool } }
+      Reopen: { holds: { emptied: bool } }
+    inputs: { Free: {} }
+    transitions:
+      Close: { Free: Close }
+      Reopen: { Free: Close }
+
+Client:
+  rule: >-
+    A client is unopened until its first call starts it; open, holding the start every later call
+    awaits; and ended once it closes, holding the start when one began. A call on an ended client
+    is refused `EMBEDDED_CLOSED`.
+  from: [Handle, storage/close.Settled]
+  machine:
+    states:
+      Unopened: {}
+      Open: { holds: { started: opaque } }
+      Ended: { holds: { started: opaque? } }
+    inputs: { Start: {}, Close: {} }
+    transitions:
+      Unopened: { Start: Open, Close: Ended }
+      Open: { Start: Open, Close: Ended }
+      Ended: { Start: Ended, Close: Ended }

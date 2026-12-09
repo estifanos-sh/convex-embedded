@@ -144,3 +144,40 @@ Seed:
       Unopened: { Sent: [Wire, Unopened], Moved: Unopened, Settled: Opened, Ungranted: Opened }
       Wire: { Answered: [Opened, Unopened], Moved: Wire, Settled: Wire, Ungranted: Opened }
       Opened: { Sent: [Wire, Unopened], Moved: Unopened, Settled: Opened, Ungranted: Opened }
+
+Link:
+  rule: >-
+    The session's link is down, holding why (nothing asked for it yet, a failure the reconnect clock
+    or the network coming up ends, or the network down), until a need dials; it asks its provider
+    for a token, holding the operation the answer names, then a socket, holding the socket a connect
+    or close names, and is open on that socket, holding the failed attempts in a row before the
+    deployment first answered on it. A failure or a lost socket takes it down; a close ends it, and
+    an ended link never connects again.
+  from: [Ends, Operations, principles.Explicit]
+  machine:
+    states:
+      Down: { holds: { why: opaque } }
+      Token: { holds: { op: id }, ends: [Token] }
+      Dialed: { holds: { socket: id }, ends: [Connected, Closed] }
+      Open: { holds: { socket: id, answered: u32? } }
+      Ended: {}
+    inputs:
+      Need: {}
+      Retry: {}
+      Network: {}
+      Token: { holds: { op: id } }
+      Connected: { holds: { socket: id } }
+      Closed: { holds: { socket: id } }
+      Close: {}
+    transitions:
+      Down:
+        {
+          Need: [Token, Dialed],
+          Retry: [Token, Dialed],
+          Network: [Down, Token, Dialed],
+          Close: Ended,
+        }
+      Token: { Token: [Dialed, Down], Network: Down, Close: Ended }
+      Dialed: { Connected: Open, Closed: Down, Network: Down, Close: Ended }
+      Open: { Closed: Down, Network: Down, Close: Ended }
+      Ended: { Close: Ended }

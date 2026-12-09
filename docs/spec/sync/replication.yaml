@@ -86,3 +86,20 @@ Failing:
     it read, a token, a reconnect), its failure the status's error meanwhile; no session starts
     again for it.
   from: [Terminal, principles.Convex, principles.Events, principles.Typed]
+
+Attach:
+  rule: >-
+    The core's replication is detached until a start asks the identity read; asked, holding the
+    read's failure and diagnostic (Failing), until a read accepts; then attached, holding them and the
+    landing count it attached at, until the session stops, which detaches it.
+  from: [Waiting, Failing, principles.Explicit]
+  machine:
+    states:
+      Detached: {}
+      Asked: { holds: { hold: opaque } }
+      Attached: { holds: { hold: opaque, moves: u32? } }
+    inputs: { Start: {}, Accepted: {}, Stop: {} }
+    transitions:
+      Detached: { Start: Asked }
+      Asked: { Accepted: Attached, Stop: Detached }
+      Attached: { Accepted: Attached, Stop: Detached }

@@ -1,6 +1,6 @@
 id: explicit-closure-ts
 language: typescript
-severity: warning
+severity: error
 message: A captured `let` holds state for a closure that outlives its call; make it a field of a class that owns it.
 note: |
   docs/spec/principles.yaml, Explicit; code-patterns §6 ("never a closure holding locals"). Reported:
