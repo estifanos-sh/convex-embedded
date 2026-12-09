@@ -49,7 +49,9 @@ enum State {
     #[cfg(feature = "stream")]
     Asked,
     Challenged,
-    Ready,
+    Ready {
+        served: bool,
+    },
 }
 
 /// What the relay's bytes carried.
@@ -76,6 +78,7 @@ enum Carried {
     /// The endpoint's own WebSocket over the host's byte stream, sealed by TLS over `https`.
     #[cfg(feature = "stream")]
     Stream {
+        addr: std::net::SocketAddr,
         tls: Option<Box<rustls::ClientConnection>>,
         /// The WebSocket's bytes before TLS seals them; empty over plain HTTP, where `out` is
         /// written directly.
@@ -98,8 +101,6 @@ pub(crate) struct Relay {
     /// Over the host's WebSocket, where each message queued in `out` ends.
     ends: Vec<usize>,
     pub(crate) copied: u64,
-    /// The relay sent a frame past its handshake: it serves this socket, not only admits it.
-    served: bool,
 }
 
 impl Relay {
@@ -108,6 +109,7 @@ impl Relay {
     #[cfg(feature = "stream")]
     pub(crate) fn stream(
         url: &Url,
+        addr: std::net::SocketAddr,
         token: Option<&str>,
         signer: Arc<Signer>,
         config: &Arc<rustls::ClientConfig>,
@@ -127,6 +129,7 @@ impl Relay {
             signer,
             bound: url.canonical(),
             carried: Carried::Stream {
+                addr,
                 tls,
                 plain: Vec::new(),
                 opened: BytesMut::new(),
@@ -134,7 +137,6 @@ impl Relay {
             out: Owed::default(),
             ends: Vec::new(),
             copied: 0,
-            served: false,
         };
         let mut request = format!(
             "GET {}relay HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Protocol: {PROTOCOL}\r\n",
@@ -164,16 +166,23 @@ impl Relay {
             out: Owed::default(),
             ends: Vec::new(),
             copied: 0,
-            served: false,
         }
     }
 
-    pub(crate) fn ready(&self) -> bool {
-        self.state == State::Ready
+    #[cfg(feature = "stream")]
+    pub(crate) const fn addr(&self) -> Option<std::net::SocketAddr> {
+        match self.carried {
+            Carried::Stream { addr, .. } => Some(addr),
+            Carried::Socket => None,
+        }
+    }
+
+    pub(crate) const fn ready(&self) -> bool {
+        matches!(self.state, State::Ready { .. })
     }
 
     pub(crate) const fn served(&self) -> bool {
-        self.served
+        matches!(self.state, State::Ready { served: true })
     }
 
     fn queue(&mut self, bytes: &[u8]) {
@@ -425,7 +434,7 @@ impl Relay {
             return Err(Down::Frame);
         };
         frame.advance(1);
-        match (kind, &self.state) {
+        match (kind, &mut self.state) {
             (CHALLENGE, State::Challenged) => {
                 let challenge = frame.get(..16).ok_or(Down::Frame)?;
                 let signed = blake3::Hasher::new_derive_key(SIGNED)
@@ -441,12 +450,12 @@ impl Relay {
                 self.message(0x2, &body, &[]);
             }
             (CONFIRMS, State::Challenged) => {
-                self.state = State::Ready;
+                self.state = State::Ready { served: false };
                 received.push_back(Received::Ready);
             }
             (DENIES, _) => return Err(Down::Denied),
-            (FROM_RELAY | FROM_RELAY_BATCH, State::Ready) => {
-                self.served = true;
+            (FROM_RELAY | FROM_RELAY_BATCH, State::Ready { served }) => {
+                *served = true;
                 let header = if kind == FROM_RELAY_BATCH { 35 } else { 33 };
                 if frame.len() < header {
                     return Err(Down::Frame);
@@ -464,8 +473,8 @@ impl Relay {
                     contents: frame,
                 });
             }
-            (PING, State::Ready) => {
-                self.served = true;
+            (PING, State::Ready { served }) => {
+                *served = true;
                 let mut body = [0u8; 9];
                 body[0] = PONG;
                 body[1..].copy_from_slice(frame.get(..8).ok_or(Down::Frame)?);

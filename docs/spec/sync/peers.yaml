@@ -377,7 +377,10 @@ Dialed:
     keystroke until one arrives, and a member that returns opens its endpoint, which dials this
     end, so a session's writes cost no book read or dial for the members it lacks. A browser has no UDP and no local
     discovery, so its book holds no address and every link it dials or accepts is relayed, the relay's
-    frames each one message of a WebSocket its worker opens, by the same endpoint. A relay that admits
+    frames each one message of a WebSocket its worker opens, by the same endpoint. The relay's socket is
+    one wait of the endpoint's, dialed under an id its host's open, messages and close each name:
+    an input naming another socket, one the endpoint let go of, is dropped, so a stale close never
+    ends the socket that replaced it. A relay that admits
     by token takes it as an `Authorization: Bearer` header from a native host and as the `token` query
     parameter of the WebSocket's URL from a browser, which cannot set that header: both forms stock
     iroh-relay reads, so a relay built on it, n0's hosted ones among them, admits either host. Both

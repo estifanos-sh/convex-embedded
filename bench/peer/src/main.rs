@@ -4,7 +4,7 @@
 //! - `endpoint peer|target|relay|gate|probe`: the stock processes, and the vendored endpoint against
 //!   them or a relay by URL (`endpoint.rs`);
 //! - `book lay|members`: the address book the `nearby` check's devices open (`book.rs`);
-//! - `link form|stream|waiting|lost|fresh|placed|behind|slots|spent|hostile|declared|all`: the link machine's tree, streams and lifecycle (`link.rs`);
+//! - `link form|stream|waiting|lost|fresh|placed|behind|slots|spent|hostile|declared|socket|all`: the link machine's tree, streams and lifecycle (`link.rs`);
 //! - `fingers`: a room's overlay, its degree, head bytes and a withholder routed around (`fingers.rs`);
 //! - `rooms`: one room's streams as bytes between real device keys and a real store (`rooms.rs`).
 #![expect(
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "rooms" => rooms::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link form | stream | waiting | lost | fresh | placed | behind | slots | spent | hostile | declared | all | fingers | rooms all"
+                "usage: bench-peer endpoint peer | target | relay | gate | probe <url> | book lay | members | link form | stream | waiting | lost | fresh | placed | behind | slots | spent | hostile | declared | socket | all | fingers | rooms all"
             );
             ExitCode::FAILURE
         }

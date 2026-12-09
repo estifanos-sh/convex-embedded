@@ -8,7 +8,7 @@
 //! holder performs the effects that are its own and decides nothing the step decided. An event a
 //! state does not take changes nothing and does nothing.
 
-use crate::{Ended, Refusal};
+use crate::{Ended, Key, Refusal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -26,9 +26,9 @@ pub enum Connected {
     Short,
     /// A resumed dial's early bytes discarded.
     Discarded,
-    /// A resumed dial's early stream discarded with nothing written to it.
-    Rewound,
-    Proven,
+    /// A resumed dial's early stream discarded with nothing written to it, the key proven.
+    Rewound(Key),
+    Proven(Key),
 }
 
 /// What the core's session makes of an opened link, in the order it decides
@@ -114,8 +114,8 @@ pub enum Effect {
     Lose,
     /// The dialer's early stream is opened again.
     Rewind,
-    /// The endpoint gives the link's open.
-    Open,
+    /// The endpoint gives the link's open, with the key its handshake proved.
+    Open(Key),
     /// The endpoint gives the link's end.
     Ended(Ended),
     /// The session reports the refusal's reason until a link opens.
@@ -304,11 +304,11 @@ fn handshake(side: Side, connected: Connected) -> (State, Effects) {
             Effects::of([Effect::Lose, Effect::Ended(Ended::Lost), Effect::Undial]),
         ),
         (Side::Accepted, Connected::Discarded) => (State::Dropped, Effects::of([Effect::Lose])),
-        (_, Connected::Rewound) => (
+        (_, Connected::Rewound(key)) => (
             State::Opened(side),
-            Effects::of([Effect::Rewind, Effect::Open]),
+            Effects::of([Effect::Rewind, Effect::Open(key)]),
         ),
-        (_, Connected::Proven) => (State::Opened(side), Effects::of([Effect::Open])),
+        (_, Connected::Proven(key)) => (State::Opened(side), Effects::of([Effect::Open(key)])),
     }
 }
 

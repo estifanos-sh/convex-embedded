@@ -36,6 +36,9 @@
 //!   under each: the writers the field keeps the index of, and the bytes its owners take in the
 //!   head it stores. Held when none is kept unframed and every one framed
 //!   (docs/spec/sync/peers.yaml, Indexed; `lean/Embedded/Cut.lean`, `framed_found`).
+//! - `socket`: the relay's socket A closes and B is dialed, then A's close and open arrive again
+//!   (docs/spec/sync/peers.yaml, Dialed): held when both are dropped as stale and B's own open
+//!   opens it.
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
@@ -902,6 +905,56 @@ fn spend(n: u32, framed: bool) -> Result<(usize, usize), StorageError> {
     Ok((owners.spent.len(), bytes.finish().len()))
 }
 
+/// docs/spec/sync/peers.yaml, Dialed: the relay's socket A opens and closes, socket B is dialed,
+/// then A's close and open arrive again. Held when B's wait outlives both and B's own open ends it.
+fn socket() -> bool {
+    use endpoint::{Config, Endpoint, Held, PROTOCOL, Protocol, Socket, Told, Url};
+    let Some(url) = Url::decode("http://127.0.0.1:9/") else {
+        return false;
+    };
+    let config = Config {
+        protocol: Protocol {
+            contract: "c".to_owned(),
+            schema: "s".to_owned(),
+        },
+        relay: Some((url, None)),
+        roots: None,
+    };
+    let Some(mut at) = Endpoint::new(&[7; 32], config) else {
+        return false;
+    };
+    let now = std::time::Instant::now();
+    let mut socket = Socket::new();
+    let mut told = Told::default();
+    socket.network(&mut at, true, &mut told);
+    let Some(a) = told.dial.as_ref().map(|dial| dial.socket) else {
+        return false;
+    };
+    socket.opened(&mut at, now, a, PROTOCOL, &mut told);
+    socket.closed(&mut at, now, a, &mut told);
+    let mut told = Told::default();
+    socket.network(&mut at, true, &mut told);
+    let Some(b) = told.dial.as_ref().map(|dial| dial.socket) else {
+        return false;
+    };
+    let dialed = socket.held();
+    socket.closed(&mut at, now, a, &mut told);
+    let after_close = socket.held();
+    socket.opened(&mut at, now, a, PROTOCOL, &mut told);
+    let after_open = socket.held();
+    socket.opened(&mut at, now, b, PROTOCOL, &mut told);
+    let opened = socket.held();
+    println!(
+        "link socket B {dialed:?}: after A's stale close {after_close:?}, after A's stale open {after_open:?}, after B's open {opened:?}, {} stale dropped",
+        socket.stale
+    );
+    dialed == (Held::Dialed { socket: b })
+        && after_close == dialed
+        && after_open == dialed
+        && opened == (Held::Open { socket: b })
+        && socket.stale == 2
+}
+
 fn spent() -> Result<bool, StorageError> {
     let mut held = true;
     for n in [100, 1_000] {
@@ -1542,9 +1595,9 @@ fn print(formed: &Formed) {
     );
 }
 
-const ROWS: [&str; 12] = [
+const ROWS: [&str; 13] = [
     "form", "stream", "waiting", "lost", "fresh", "placed", "behind", "slots", "spent", "hostile",
-    "declared", "greeted",
+    "declared", "greeted", "socket",
 ];
 
 fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
@@ -1561,6 +1614,7 @@ fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
         "hostile" => hostile(dir),
         "declared" => declared(dir),
         "greeted" => greeted(dir),
+        "socket" => Ok(socket()),
         _ => return None,
     })
 }
@@ -1588,7 +1642,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     if rows.is_empty() {
         eprintln!(
-            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | greeted [dir] | all [dir]"
+            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | greeted [dir] | socket | all [dir]"
         );
         return ExitCode::FAILURE;
     }

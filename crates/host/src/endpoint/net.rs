@@ -44,15 +44,18 @@ pub struct Resolved {
 enum Stream {
     None,
     Unresolved {
+        socket: u32,
         op: u64,
         asked: Option<Resolve>,
     },
     Dialed {
+        socket: u32,
         stream: TcpStream,
         addr: SocketAddr,
         untried: Vec<SocketAddr>,
     },
     Open {
+        socket: u32,
         stream: TcpStream,
     },
 }
@@ -170,12 +173,15 @@ impl Net {
 
     /// The relay host's addresses, or why there are none.
     pub fn resolved(&mut self, registry: &Registry, now: Instant, resolved: Resolved) {
-        if !matches!(self.stream, Stream::Unresolved { op, .. } if op == resolved.op) {
+        let Stream::Unresolved { socket, op, .. } = self.stream else {
+            return;
+        };
+        if op != resolved.op {
             return;
         }
         let mut untried = resolved.addrs.unwrap_or_default();
         untried.reverse();
-        self.next(registry, now, untried);
+        self.next(registry, now, socket, untried);
     }
 
     /// Dials `addr`, and the relay's stream when the dial goes through it ([`Socket::dial`]).
@@ -194,18 +200,22 @@ impl Net {
         if told.drop {
             self.release(registry);
         }
-        if told.dial.is_none() {
+        let Some(dial) = &told.dial else {
             return;
-        }
+        };
+        let socket = dial.socket;
         self.release(registry);
         let Some(url) = self.endpoint.relay() else {
-            return self.socket.closed(&mut self.endpoint, now);
+            return self
+                .socket
+                .closed(&mut self.endpoint, now, socket, &mut Told::default());
         };
         if let Ok(ip) = url.host.parse::<IpAddr>() {
-            self.next(registry, now, vec![SocketAddr::new(ip, url.port)]);
+            self.next(registry, now, socket, vec![SocketAddr::new(ip, url.port)]);
         } else {
             self.resolves = self.resolves.wrapping_add(1);
             self.stream = Stream::Unresolved {
+                socket,
                 op: self.resolves,
                 asked: Some(Resolve {
                     host: url.host.clone(),
@@ -216,10 +226,17 @@ impl Net {
         }
     }
 
-    fn next(&mut self, registry: &Registry, now: Instant, mut untried: Vec<SocketAddr>) {
+    fn next(
+        &mut self,
+        registry: &Registry,
+        now: Instant,
+        socket: u32,
+        mut untried: Vec<SocketAddr>,
+    ) {
         while let Some(addr) = untried.pop() {
             if let Some(stream) = connect(registry, self.relay_token, addr) {
                 self.stream = Stream::Dialed {
+                    socket,
                     stream,
                     addr,
                     untried,
@@ -228,7 +245,8 @@ impl Net {
             }
         }
         self.stream = Stream::None;
-        self.socket.closed(&mut self.endpoint, now);
+        self.socket
+            .closed(&mut self.endpoint, now, socket, &mut Told::default());
     }
 
     /// The network changed: the endpoint learns where its socket is reachable now, a relay
@@ -239,7 +257,7 @@ impl Net {
         let local = self.local(&addresses);
         self.endpoint.network_changed(now, local);
         let vanished = match &self.stream {
-            Stream::Dialed { stream, .. } | Stream::Open { stream } => {
+            Stream::Dialed { stream, .. } | Stream::Open { stream, .. } => {
                 !addresses.is_empty()
                     && stream.local_addr().is_ok_and(|addr| {
                         let ip = addr.ip().to_canonical();
@@ -346,7 +364,14 @@ impl Net {
     }
 
     fn relay(&mut self, registry: &Registry, now: Instant, told: &mut Told) {
-        if let Stream::Dialed { stream, addr, .. } = &mut self.stream {
+        if let Stream::Dialed {
+            socket,
+            stream,
+            addr,
+            ..
+        } = &mut self.stream
+        {
+            let (socket, addr) = (*socket, *addr);
             if !matches!(stream.take_error(), Ok(None)) {
                 return self.failed(registry, now);
             }
@@ -355,19 +380,20 @@ impl Net {
                 Err(error) if error.kind() == ErrorKind::NotConnected => return,
                 Err(_) => return self.failed(registry, now),
             }
-            let addr = *addr;
             let Stream::Dialed { stream, .. } = std::mem::replace(&mut self.stream, Stream::None)
             else {
                 return;
             };
-            self.stream = Stream::Open { stream };
-            self.socket.connected(&mut self.endpoint, now, addr, told);
+            self.stream = Stream::Open { socket, stream };
+            self.socket
+                .connected(&mut self.endpoint, now, socket, addr, told);
         }
-        let Stream::Open { stream } = &mut self.stream else {
+        let Stream::Open { socket, stream } = &mut self.stream else {
             return;
         };
+        let socket = *socket;
         let mut lost = None;
-        while matches!(self.socket.held(), Held::Open { .. }) {
+        while self.socket.held() == (Held::Open { socket }) {
             let had = self.relay_in.len();
             if self.relay_in.capacity() == had {
                 self.relay_in.reserve(MESSAGE);
@@ -382,7 +408,7 @@ impl Net {
                 Ok(read) => {
                     self.relay_in.truncate(had + read);
                     self.socket
-                        .bytes(&mut self.endpoint, now, &mut self.relay_in, told);
+                        .bytes(&mut self.endpoint, now, socket, &mut self.relay_in, told);
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
                     self.relay_in.truncate(had);
@@ -406,7 +432,7 @@ impl Net {
     /// Writes what the relay owes until its stream would block; the rest waits for its writable
     /// event. A failure to seal it is the next turn's ([`Socket::turn`]).
     fn flush(&mut self, registry: &Registry, now: Instant) {
-        let Stream::Open { stream } = &mut self.stream else {
+        let Stream::Open { stream, .. } = &mut self.stream else {
             return;
         };
         let Ok(Some(out)) = self.endpoint.relay_out() else {
@@ -436,35 +462,46 @@ impl Net {
 
     /// The relay's stream failed to connect: the next address is tried.
     fn failed(&mut self, registry: &Registry, now: Instant) {
-        let untried = match &mut self.stream {
-            Stream::Dialed { untried, .. } => std::mem::take(untried),
-            Stream::None | Stream::Unresolved { .. } | Stream::Open { .. } => Vec::new(),
+        let Stream::Dialed {
+            socket, untried, ..
+        } = &mut self.stream
+        else {
+            return;
         };
+        let (socket, untried) = (*socket, std::mem::take(untried));
         self.release(registry);
         self.down = Some(Down::Socket);
-        self.next(registry, now, untried);
+        self.next(registry, now, socket, untried);
     }
 
     /// The relay's open stream ended, `down` saying why.
     fn lost(&mut self, registry: &Registry, now: Instant, down: Down) {
-        self.release(registry);
+        let released = self.release(registry);
         self.down = Some(down);
-        self.socket.closed(&mut self.endpoint, now);
+        if let Some(socket) = released {
+            self.socket
+                .closed(&mut self.endpoint, now, socket, &mut Told::default());
+        }
     }
 
     /// Lets the relay's stream go.
-    fn release(&mut self, registry: &Registry) {
+    fn release(&mut self, registry: &Registry) -> Option<u32> {
+        self.relay_in.clear();
         match std::mem::replace(&mut self.stream, Stream::None) {
-            Stream::Dialed { mut stream, .. } | Stream::Open { mut stream } => {
+            Stream::Dialed {
+                socket, mut stream, ..
+            }
+            | Stream::Open { socket, mut stream } => {
                 #[expect(
                     clippy::unused_result_ok,
                     reason = "dropping the stream next closes it, which leaves the poll either way"
                 )]
                 registry.deregister(&mut stream).ok();
+                Some(socket)
             }
-            Stream::None | Stream::Unresolved { .. } => {}
+            Stream::Unresolved { socket, .. } => Some(socket),
+            Stream::None => None,
         }
-        self.relay_in.clear();
     }
 }
 

@@ -231,12 +231,14 @@ export class Endpoint implements NativeEndpoint {
     const state = this.state;
     if (state.kind === "closed") return;
     const drop = input.bool();
-    const dial = input.bool() ? { url: input.str(), protocol: input.str() } : undefined;
+    const dial = input.bool()
+      ? { socket: input.u32(), url: input.str(), protocol: input.str() }
+      : undefined;
     if (drop && state.socket !== undefined) {
       Endpoint.release(state.socket);
       state.socket = undefined;
     }
-    if (dial !== undefined) state.socket = this.connect(dial.url, dial.protocol);
+    if (dial !== undefined) state.socket = this.connect(dial.socket, dial.url, dial.protocol);
     const heard: Heard[] = [];
     for (let events = input.count(); events > 0; events--) heard.push(Endpoint.event(input));
     for (let messages = input.count(); messages > 0; messages--) {
@@ -296,37 +298,37 @@ export class Endpoint implements NativeEndpoint {
   }
 
   /**
-   * The relay's WebSocket at `url` under the subprotocol the module names, each of whose events
-   * reaches the module at once. A socket the
+   * The relay's WebSocket `id` at `url` under the subprotocol the module names, each of whose
+   * events reaches the module at once, naming `id` ({@link Dialed}). A socket the
    * browser refuses to open (a blocked port, an insecure URL under a secure page) is closed at
    * once, so the module never waits on its open.
    */
-  private connect(url: string, protocol: string): WebSocket | undefined {
+  private connect(id: number, url: string, protocol: string): WebSocket | undefined {
     let socket: WebSocket;
     try {
       socket = new WebSocket(url, protocol);
     } catch {
       this.orders.byte(5);
+      this.orders.u32(id);
       return undefined;
     }
     socket.binaryType = "arraybuffer";
-    const live = (): boolean => this.state.kind === "open" && this.state.socket === socket;
     socket.onopen = () => {
-      if (!live()) return;
       this.orders.byte(3);
+      this.orders.u32(id);
       this.orders.str(socket.protocol);
       this.exchange();
     };
     socket.onmessage = (event: MessageEvent<unknown>) => {
-      if (!live() || !(event.data instanceof ArrayBuffer)) return;
+      if (!(event.data instanceof ArrayBuffer)) return;
       this.orders.byte(4);
+      this.orders.u32(id);
       this.orders.bytes(new Uint8Array(event.data));
       this.exchange();
     };
     socket.onclose = () => {
-      if (!live() || this.state.kind !== "open") return;
-      this.state.socket = undefined;
       this.orders.byte(5);
+      this.orders.u32(id);
       this.exchange();
     };
     return socket;

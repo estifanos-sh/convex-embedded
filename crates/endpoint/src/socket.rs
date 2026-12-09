@@ -28,11 +28,18 @@ pub enum Held {
     Down,
     /// The reconnect wait runs until this instant.
     Backoff(Instant),
-    Dialed,
-    /// Open; `reached` once the relay's handshake completed on it.
-    Open {
-        reached: bool,
+    Dialed {
+        socket: u32,
     },
+    Open {
+        socket: u32,
+    },
+}
+
+// docs/spec/sync/peers.yaml, Dialed
+pub struct Dial {
+    pub socket: u32,
+    pub url: String,
 }
 
 /// What the host performs after an exchange's events: let go of its socket, then open one at the
@@ -40,7 +47,7 @@ pub enum Held {
 #[derive(Default)]
 pub struct Told {
     pub drop: bool,
-    pub dial: Option<String>,
+    pub dial: Option<Dial>,
     pub downs: Vec<Down>,
 }
 
@@ -48,6 +55,8 @@ pub struct Socket {
     held: Held,
     backoff: Backoff,
     relayed: bool,
+    dialed: u32,
+    pub stale: u64,
 }
 
 impl Default for Socket {
@@ -63,6 +72,8 @@ impl Socket {
             held: Held::Down,
             backoff: Backoff::default(),
             relayed: false,
+            dialed: 0,
+            stale: 0,
         }
     }
 
@@ -76,19 +87,32 @@ impl Socket {
         if matches!(self.held, Held::Down | Held::Backoff(_))
             && let Some(url) = endpoint.relay_socket()
         {
-            self.held = Held::Dialed;
-            told.dial = Some(url);
+            self.dialed = self.dialed.wrapping_add(1);
+            let socket = self.dialed;
+            self.held = Held::Dialed { socket };
+            told.dial = Some(Dial { socket, url });
         }
     }
 
     /// The relay's socket ended: one that reached the relay is dialed again after the reconnect
     /// wait, a failed attempt waits for the next event.
     fn ended(&mut self, endpoint: &mut Endpoint, now: Instant) {
+        let reached = endpoint.relayed();
         endpoint.relay_closed();
-        self.held = match self.held {
-            Held::Open { reached: true } => Held::Backoff(now + self.backoff.wait()),
-            _ => Held::Down,
+        self.held = if reached {
+            Held::Backoff(now + self.backoff.wait())
+        } else {
+            Held::Down
         };
+    }
+
+    // docs/spec/sync/peers.yaml, Dialed
+    fn holds(&mut self, socket: u32) -> bool {
+        let held = self.held == Held::Open { socket };
+        if !held {
+            self.stale += 1;
+        }
+        held
     }
 
     fn fail(&mut self, endpoint: &mut Endpoint, now: Instant, down: Down, told: &mut Told) {
@@ -113,11 +137,12 @@ impl Socket {
         link
     }
 
-    /// The host's WebSocket opened under `protocol`. A socket this did not ask for is let go.
+    /// The host's WebSocket `socket` opened under `protocol`.
     pub fn opened(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
+        socket: u32,
         protocol: &str,
         told: &mut Told,
     ) {
@@ -126,68 +151,73 @@ impl Socket {
         } else {
             Err(Down::Version)
         };
-        self.open(endpoint, now, carrier, told);
+        self.open(endpoint, now, socket, carrier, told);
     }
 
-    /// The host's byte stream to the relay connected, at `addr`. A stream this did not ask for is
-    /// let go.
+    /// The host's byte stream `socket` to the relay connected, at `addr`.
     #[cfg(feature = "stream")]
     pub fn connected(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
+        socket: u32,
         addr: SocketAddr,
         told: &mut Told,
     ) {
-        self.open(endpoint, now, Ok(Carrier::Stream(addr)), told);
+        self.open(endpoint, now, socket, Ok(Carrier::Stream(addr)), told);
     }
 
     fn open(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
+        socket: u32,
         carrier: Result<Carrier, Down>,
         told: &mut Told,
     ) {
         match self.held {
-            Held::Dialed => {}
-            Held::Open { .. } => return self.fail(endpoint, now, Down::Socket, told),
-            Held::Down | Held::Backoff(_) => {
-                told.drop = true;
+            Held::Dialed { socket: held } if held == socket => {}
+            Held::Open { socket: held } if held == socket => {
+                return self.fail(endpoint, now, Down::Socket, told);
+            }
+            Held::Dialed { .. } | Held::Open { .. } | Held::Down | Held::Backoff(_) => {
+                self.stale += 1;
                 return;
             }
         }
-        self.held = Held::Open { reached: false };
+        self.held = Held::Open { socket };
         if let Err(down) = carrier.and_then(|carrier| endpoint.relay_opened(now, carrier)) {
             self.fail(endpoint, now, down, told);
         }
     }
 
-    /// One binary message of the host's WebSocket, a relay frame; taken only while it is open.
+    /// One binary message of the host's WebSocket `socket`, a relay frame.
     pub fn message(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
+        socket: u32,
         message: BytesMut,
         told: &mut Told,
     ) {
-        if matches!(self.held, Held::Open { .. }) {
+        if self.holds(socket) {
             let taken = endpoint.relay_message(now, message);
             self.took(endpoint, now, taken, told);
         }
     }
 
-    /// Bytes read from the host's stream, those of a message cut short left in `bytes` for the
-    /// next read; taken only while it is open.
+    /// Bytes read from the host's stream `socket`, those of a message cut short left in `bytes`
+    /// for the next read.
     #[cfg(feature = "stream")]
     pub fn bytes(
         &mut self,
         endpoint: &mut Endpoint,
         now: Instant,
+        socket: u32,
         bytes: &mut BytesMut,
         told: &mut Told,
     ) {
-        if matches!(self.held, Held::Open { .. }) {
+        if self.holds(socket) {
             let fed = endpoint.relay_bytes(now, bytes);
             self.took(endpoint, now, fed, told);
         }
@@ -200,14 +230,8 @@ impl Socket {
         taken: Result<(), Down>,
         told: &mut Told,
     ) {
-        let Held::Open { reached } = self.held else {
-            return;
-        };
         match taken {
             Ok(()) => {
-                self.held = Held::Open {
-                    reached: reached || endpoint.relayed(),
-                };
                 if endpoint.relay_served() {
                     self.backoff.served();
                 }
@@ -216,10 +240,17 @@ impl Socket {
         }
     }
 
-    /// The host's socket closed or erred.
-    pub fn closed(&mut self, endpoint: &mut Endpoint, now: Instant) {
-        if matches!(self.held, Held::Dialed | Held::Open { .. }) {
-            self.ended(endpoint, now);
+    /// The host's socket `socket` closed or erred, or its dial found no address: the host lets go
+    /// of what it holds of it.
+    pub fn closed(&mut self, endpoint: &mut Endpoint, now: Instant, socket: u32, told: &mut Told) {
+        match self.held {
+            Held::Dialed { socket: held } | Held::Open { socket: held } if held == socket => {
+                told.drop = true;
+                self.ended(endpoint, now);
+            }
+            Held::Dialed { .. } | Held::Open { .. } | Held::Down | Held::Backoff(_) => {
+                self.stale += 1;
+            }
         }
     }
 
@@ -230,7 +261,7 @@ impl Socket {
             self.connect(endpoint, told);
             return;
         }
-        if matches!(self.held, Held::Dialed | Held::Open { .. }) {
+        if matches!(self.held, Held::Dialed { .. } | Held::Open { .. }) {
             told.drop = true;
             endpoint.relay_closed();
         }

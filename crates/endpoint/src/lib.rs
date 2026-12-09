@@ -50,7 +50,7 @@ use noq_proto::{
 pub use backoff::Backoff;
 pub use owed::Owed;
 pub use relay::{MESSAGE, Outbound};
-pub use socket::{Held, PROTOCOL, Socket, Told};
+pub use socket::{Dial, Held, PROTOCOL, Socket, Told};
 pub use unsent::Unsent;
 
 use peer::{Connected, Effect, Side, State};
@@ -450,20 +450,7 @@ pub struct Counts {
 }
 
 enum Role {
-    Peer {
-        peer: Option<Key>,
-        stream: Option<StreamId>,
-        /// Where its life stands (`peer.rs`): its `Ended` given, the slot frees once the
-        /// connection drains.
-        state: State,
-        blocked: bool,
-        /// Bytes went into a stream opened before the handshake, which a rejected 0-RTT
-        /// discards.
-        early: bool,
-        relay_path: Option<PathId>,
-        /// The link's other streams, each with whether it refused bytes since it last took all.
-        rooms: BTreeMap<StreamId, bool>,
-    },
+    Peer(Life),
     #[cfg_attr(
         not(feature = "stream"),
         expect(
@@ -472,6 +459,52 @@ enum Role {
         )
     )]
     Qad,
+}
+
+// docs/spec/sync/peers.yaml, Gated, Dialed, Room
+enum Life {
+    Handshake {
+        dialed: Option<Key>,
+        stream: Option<StreamId>,
+        blocked: bool,
+        early: bool,
+        rooms: BTreeMap<StreamId, bool>,
+    },
+    Withheld {
+        stream: Option<StreamId>,
+        blocked: bool,
+    },
+    Opened {
+        side: Side,
+        peer: Key,
+        stream: Option<StreamId>,
+        blocked: bool,
+        rooms: BTreeMap<StreamId, bool>,
+    },
+    Ended,
+}
+
+impl Life {
+    const fn state(&self) -> State {
+        match self {
+            Self::Handshake {
+                dialed: Some(_), ..
+            } => State::Handshake(Side::Dialed),
+            Self::Handshake { dialed: None, .. } => State::Handshake(Side::Accepted),
+            Self::Withheld { .. } => State::Withheld,
+            Self::Opened { side, .. } => State::Opened(*side),
+            Self::Ended => State::Ended,
+        }
+    }
+
+    const fn stream(&self) -> Option<StreamId> {
+        match self {
+            Self::Handshake { stream, .. }
+            | Self::Withheld { stream, .. }
+            | Self::Opened { stream, .. } => *stream,
+            Self::Ended => None,
+        }
+    }
 }
 
 struct Slot {
@@ -500,15 +533,13 @@ pub struct Endpoint {
     qad_transport: Arc<TransportConfig>,
     relay_url: Option<(Url, Option<String>)>,
     relay: Option<Relay>,
-    #[cfg(feature = "stream")]
-    relay_addr: Option<SocketAddr>,
     mapped: BTreeMap<Key, u32>,
     keys: Vec<Option<Route>>,
     unmapped: Vec<u32>,
     /// Boxed, so a turn takes a connection out of its slot without moving it.
     slots: Vec<Option<Box<Slot>>>,
     free: Vec<u32>,
-    by_handle: Vec<u32>,
+    by_handle: Vec<Option<u32>>,
     local: Vec<SocketAddr>,
     reflexive: Option<SocketAddr>,
     events: Vec<Event>,
@@ -597,19 +628,18 @@ fn connected(
     peer: Option<Key>,
     stream: Option<StreamId>,
     early: bool,
-) -> (Connected, Option<Key>) {
+) -> Connected {
     let Some(proven) = proven(conn).filter(|proven| peer.is_none_or(|peer| peer == *proven)) else {
-        return (Connected::Unproven, None);
+        return Connected::Unproven;
     };
     let discarded =
         !conn.accepted_0rtt() && stream.is_some_and(|id| id.initiator() == noq_proto::Side::Client);
-    let connected = match (speaks(conn, full), discarded, early) {
+    match (speaks(conn, full), discarded, early) {
         (false, _, _) => Connected::Short,
         (true, true, true) => Connected::Discarded,
-        (true, true, false) => Connected::Rewound,
-        (true, false, _) => Connected::Proven,
-    };
-    (connected, Some(proven))
+        (true, true, false) => Connected::Rewound(proven),
+        (true, false, _) => Connected::Proven(proven),
+    }
 }
 
 /// A room stream's number: its QUIC stream id, which is never the principal stream's 0, for the
@@ -684,8 +714,6 @@ impl Endpoint {
             qad_transport: Arc::new(qad_transport()),
             relay_url: config.relay,
             relay: None,
-            #[cfg(feature = "stream")]
-            relay_addr: None,
             mapped: BTreeMap::new(),
             keys: Vec::new(),
             unmapped: Vec::new(),
@@ -834,9 +862,9 @@ impl Endpoint {
             u32::try_from(self.slots.len() - 1).unwrap_or(u32::MAX)
         };
         if self.by_handle.len() <= handle.0 {
-            self.by_handle.resize(handle.0 + 1, u32::MAX);
+            self.by_handle.resize(handle.0 + 1, None);
         }
-        self.by_handle[handle.0] = at;
+        self.by_handle[handle.0] = Some(at);
         self.touch(at);
         at
     }
@@ -866,35 +894,26 @@ impl Endpoint {
         let connected = self
             .quic
             .connect(now, client, remote, &tls::name(&addr.key));
-        let Ok((handle, conn)) = connected else {
+        let Ok((handle, mut conn)) = connected else {
             if let Some(index) = index {
                 self.unmap(index);
             }
             return None;
         };
-        let relay_path = addr.direct.is_empty().then_some(PathId::ZERO);
+        let stream = conn.streams().open(Dir::Bi);
         let at = self.insert(
             handle,
             conn,
-            Role::Peer {
-                peer: Some(addr.key),
-                stream: None,
-                state: State::Handshake(Side::Dialed),
+            Role::Peer(Life::Handshake {
+                dialed: Some(addr.key),
+                stream,
                 blocked: false,
                 early: false,
-                relay_path,
                 rooms: BTreeMap::new(),
-            },
+            }),
         );
         if let Some(index) = index {
             self.hold(at, index);
-        }
-        if let Some(Some(slot)) = self.slots.get_mut(at as usize)
-            && let Role::Peer { stream, .. } = &mut slot.role
-        {
-            // Only a resumed session's remembered limits allow a stream before the handshake;
-            // otherwise `opened` opens it.
-            *stream = slot.conn.streams().open(Dir::Bi);
         }
         Some(Link(at))
     }
@@ -906,11 +925,11 @@ impl Endpoint {
             let Some(Some(slot)) = self.slots.get_mut(at) else {
                 continue;
             };
-            let Role::Peer {
-                peer: Some(peer),
-                state: State::Opened(Side::Dialed),
+            let Role::Peer(Life::Opened {
+                side: Side::Dialed,
+                peer,
                 ..
-            } = &slot.role
+            }) = &slot.role
             else {
                 continue;
             };
@@ -944,28 +963,13 @@ impl Endpoint {
         let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
             return 0;
         };
-        let Role::Peer {
-            stream: principal,
-            blocked,
-            state,
-            early,
-            rooms,
-            ..
-        } = &mut slot.role
-        else {
+        let Role::Peer(life) = &mut slot.role else {
             return 0;
         };
-        let handshake = match state {
-            State::Handshake(_) | State::Withheld => true,
-            State::Opened(_)
-            | State::Refused
-            | State::Linked
-            | State::Greeted
-            | State::Departed
-            | State::Orphan => false,
-            State::Ended | State::Dropped => return 0,
-        };
         if stream != 0 {
+            let (Life::Handshake { rooms, .. } | Life::Opened { rooms, .. }) = life else {
+                return 0;
+            };
             let Some((id, refused)) = rooms.iter_mut().find(|(id, _)| numbered(**id) == stream)
             else {
                 return 0;
@@ -975,15 +979,32 @@ impl Endpoint {
             *refused |= written < bytes.len();
             return written;
         }
+        let (Life::Handshake {
+            stream: principal,
+            blocked,
+            ..
+        }
+        | Life::Withheld {
+            stream: principal,
+            blocked,
+        }
+        | Life::Opened {
+            stream: principal,
+            blocked,
+            ..
+        }) = life
+        else {
+            return 0;
+        };
         let Some(id) = *principal else {
             *blocked = true;
             return 0;
         };
         let written = slot.conn.send_stream(id).write(bytes).unwrap_or(0);
-        *early |= handshake && written > 0;
         self.counts.copied_send += written as u64;
-        if written < bytes.len() {
-            *blocked = true;
+        *blocked |= written < bytes.len();
+        if let Life::Handshake { early, .. } = life {
+            *early |= written > 0;
         }
         written
     }
@@ -995,12 +1016,7 @@ impl Endpoint {
         let Some(Some(slot)) = self.slots.get_mut(link.0 as usize) else {
             return None;
         };
-        let Role::Peer {
-            state: State::Opened(_) | State::Linked | State::Greeted,
-            rooms,
-            ..
-        } = &mut slot.role
-        else {
+        let Role::Peer(Life::Opened { rooms, .. }) = &mut slot.role else {
             return None;
         };
         let id = slot.conn.streams().open(Dir::Bi)?;
@@ -1072,22 +1088,17 @@ impl Endpoint {
             Some(DatagramEvent::NewConnection(incoming)) => {
                 self.scratch.clear();
                 match self.quic.accept(incoming, now, &mut self.scratch, None) {
-                    Ok((handle, conn)) => {
-                        let relay_path = relay_index(&from).map(|_| PathId::ZERO);
-                        Some(self.insert(
-                            handle,
-                            conn,
-                            Role::Peer {
-                                peer: None,
-                                stream: None,
-                                state: State::Handshake(Side::Accepted),
-                                blocked: false,
-                                early: false,
-                                relay_path,
-                                rooms: BTreeMap::new(),
-                            },
-                        ))
-                    }
+                    Ok((handle, conn)) => Some(self.insert(
+                        handle,
+                        conn,
+                        Role::Peer(Life::Handshake {
+                            dialed: None,
+                            stream: None,
+                            blocked: false,
+                            early: false,
+                            rooms: BTreeMap::new(),
+                        }),
+                    )),
                     Err(refused) => {
                         if let Some(transmit) = refused.response {
                             self.respond(transmit.destination, transmit.size);
@@ -1097,7 +1108,7 @@ impl Endpoint {
                 }
             }
             Some(DatagramEvent::ConnectionEvent(handle, event)) => {
-                let &at = self.by_handle.get(handle.0)?;
+                let at = (*self.by_handle.get(handle.0)?)?;
                 if let Some(Some(slot)) = self.slots.get_mut(at as usize) {
                     slot.conn.handle_event(event);
                 }
@@ -1148,22 +1159,18 @@ impl Endpoint {
                 nonce[8..].copy_from_slice(&self.nonce.to_be_bytes());
                 self.relay = Some(Relay::stream(
                     url,
+                    addr,
                     token.as_deref(),
                     Arc::clone(&self.tls.signer),
                     &self.tls.relay,
                     nonce,
                 )?);
-                self.relay_addr = Some(addr);
             }
             Carrier::Socket => {
                 let Some((url, _)) = self.relay_url.as_ref() else {
                     return Err(Down::Address);
                 };
                 self.relay = Some(Relay::socket(Arc::clone(&self.tls.signer), url));
-                #[cfg(feature = "stream")]
-                {
-                    self.relay_addr = None;
-                }
             }
         }
         self.discover(now);
@@ -1245,11 +1252,7 @@ impl Endpoint {
             let Some(Some(slot)) = self.slots.get_mut(at) else {
                 continue;
             };
-            let Role::Peer {
-                state: State::Opened(side),
-                ..
-            } = slot.role
-            else {
+            let Role::Peer(Life::Opened { side, .. }) = slot.role else {
                 continue;
             };
             for gone in old.iter().filter(|addr| !self.local.contains(addr)) {
@@ -1286,11 +1289,7 @@ impl Endpoint {
             let Some(Some(slot)) = self.slots.get_mut(at) else {
                 continue;
             };
-            let Role::Peer {
-                state: State::Opened(side),
-                ..
-            } = slot.role
-            else {
+            let Role::Peer(Life::Opened { side, .. }) = slot.role else {
                 continue;
             };
             if let Some(old) = old.filter(|old| !self.local.contains(old)) {
@@ -1324,7 +1323,10 @@ impl Endpoint {
     /// Opens an address discovery connection to the relay's QUIC port, once at a time.
     #[cfg(feature = "stream")]
     fn discover(&mut self, now: Instant) {
-        let (Some((url, _)), Some(addr)) = (self.relay_url.as_ref(), self.relay_addr) else {
+        let (Some((url, _)), Some(addr)) = (
+            self.relay_url.as_ref(),
+            self.relay.as_ref().and_then(Relay::addr),
+        ) else {
             return;
         };
         if !url.secure
@@ -1422,7 +1424,7 @@ impl Endpoint {
 
     /// One event of a connection.
     fn react(&mut self, now: Instant, link: Link, slot: &mut Slot, event: Quic) {
-        let (peer, stream, state, early, relay_path) = match &slot.role {
+        let (stream, dialer) = match &slot.role {
             Role::Qad => {
                 if let Quic::Path(PathEvent::ObservedAddr { addr, .. }) = event {
                     self.reflected(now, canonical(addr));
@@ -1435,24 +1437,33 @@ impl Endpoint {
                 }
                 return;
             }
-            Role::Peer {
-                peer,
-                stream,
-                state,
-                early,
-                relay_path,
-                ..
-            } => (*peer, *stream, *state, *early, *relay_path),
+            Role::Peer(life) => (
+                life.stream(),
+                matches!(
+                    life,
+                    Life::Opened {
+                        side: Side::Dialed,
+                        ..
+                    }
+                ),
+            ),
         };
-        let dialer = state == State::Opened(Side::Dialed);
         match event {
             // A dialer on the short offer withheld its link at `Connected` and closes once the
             // handshake is confirmed, unless the acceptor's close came first: a close before then
             // is resent until the close timer ends it (86 datagrams to 8, `bench-peer endpoint gated`).
-            Quic::HandshakeConfirmed => self.live(now, link, slot, peer::Event::Confirmed, None),
+            Quic::HandshakeConfirmed => self.live(now, link, slot, peer::Event::Confirmed),
             Quic::Connected => {
-                let (connected, proven) = connected(&slot.conn, &self.full, peer, stream, early);
-                self.live(now, link, slot, peer::Event::Connected(connected), proven);
+                if let Role::Peer(Life::Handshake {
+                    dialed,
+                    stream,
+                    early,
+                    ..
+                }) = &slot.role
+                {
+                    let connected = connected(&slot.conn, &self.full, *dialed, *stream, *early);
+                    self.live(now, link, slot, peer::Event::Connected(connected));
+                }
             }
             Quic::Stream(StreamEvent::Opened { dir: Dir::Bi }) => {
                 if stream.is_none() {
@@ -1470,7 +1481,8 @@ impl Endpoint {
                 }
             }
             Quic::Stream(StreamEvent::Writable { id }) if Some(id) != stream => {
-                if let Role::Peer { rooms, .. } = &mut slot.role
+                if let Role::Peer(Life::Handshake { rooms, .. } | Life::Opened { rooms, .. }) =
+                    &mut slot.role
                     && let Some(refused) = rooms.get_mut(&id)
                     && std::mem::take(refused)
                 {
@@ -1491,6 +1503,10 @@ impl Endpoint {
                 let direct = conn
                     .network_path(id)
                     .is_ok_and(|path| relay_index(&path.remote()).is_none());
+                let relay_path = conn
+                    .network_path(PathId::ZERO)
+                    .is_ok_and(|path| relay_index(&path.remote()).is_some())
+                    .then_some(PathId::ZERO);
                 if direct && Some(id) != relay_path {
                     self.counts.direct += 1;
                     if let Some(relay) = relay_path {
@@ -1503,13 +1519,7 @@ impl Endpoint {
                 }
             }
             Quic::ConnectionLost { reason } => {
-                self.live(
-                    now,
-                    link,
-                    slot,
-                    peer::Event::Ended(Ended::reason(&reason)),
-                    None,
-                );
+                self.live(now, link, slot, peer::Event::Ended(Ended::reason(&reason)));
             }
             _ => {}
         }
@@ -1518,10 +1528,12 @@ impl Endpoint {
     /// docs/spec/sync/peers.yaml, Room: the streams the peer opened past the principal one, each
     /// taken as a room's, given as `Streamed` before its bytes.
     fn accepted(&mut self, link: Link, slot: &mut Slot) {
+        let Role::Peer(Life::Handshake { rooms, .. } | Life::Opened { rooms, .. }) = &mut slot.role
+        else {
+            return;
+        };
         while let Some(id) = slot.conn.streams().accept(Dir::Bi) {
-            if let Role::Peer { rooms, .. } = &mut slot.role {
-                rooms.insert(id, false);
-            }
+            rooms.insert(id, false);
             self.events.push(Event::Streamed {
                 link,
                 stream: numbered(id),
@@ -1531,9 +1543,15 @@ impl Endpoint {
 
     /// A link's stream is `stream` now; a link that refused bytes takes them again.
     fn streamed(&mut self, link: Link, slot: &mut Slot, now: Option<StreamId>) {
-        if let Role::Peer {
-            stream, blocked, ..
-        } = &mut slot.role
+        if let Role::Peer(
+            Life::Handshake {
+                stream, blocked, ..
+            }
+            | Life::Withheld { stream, blocked }
+            | Life::Opened {
+                stream, blocked, ..
+            },
+        ) = &mut slot.role
         {
             *stream = now;
             if std::mem::take(blocked) {
@@ -1545,19 +1563,12 @@ impl Endpoint {
     /// Steps the link's life (`peer.rs`) and performs the endpoint's effects: the close under a
     /// refusal's code or lost, the early stream opened again, the link's open with the key the
     /// handshake proved, and its end, given once. The rest are the core's.
-    fn live(
-        &mut self,
-        now: Instant,
-        link: Link,
-        slot: &mut Slot,
-        event: peer::Event,
-        proven: Option<Key>,
-    ) {
-        let Role::Peer { state, .. } = &mut slot.role else {
+    fn live(&mut self, now: Instant, link: Link, slot: &mut Slot, event: peer::Event) {
+        let Role::Peer(life) = &mut slot.role else {
             return;
         };
-        let (next, effects) = state.step(event);
-        *state = next;
+        let (next, effects) = life.state().step(event);
+        let mut life = std::mem::replace(life, Life::Ended);
         for effect in effects.iter() {
             match effect {
                 Effect::Refuse(refusal) => {
@@ -1566,17 +1577,32 @@ impl Endpoint {
                 }
                 Effect::Lose => slot.conn.close(now, VarInt::from_u32(0), Bytes::new()),
                 Effect::Rewind => {
-                    if let Role::Peer { stream, .. } = &mut slot.role {
+                    if let Life::Handshake { stream, .. } = &mut life {
                         *stream = None;
                     }
                 }
-                Effect::Open => {
-                    if let (Some(proven), Role::Peer { peer, stream, .. }) =
-                        (proven, &mut slot.role)
+                Effect::Open(peer) => {
+                    if let (
+                        Life::Handshake {
+                            stream,
+                            blocked,
+                            rooms,
+                            ..
+                        },
+                        State::Opened(side),
+                    ) = (life, next)
                     {
-                        *peer = Some(proven);
-                        let dialed = next == State::Opened(Side::Dialed);
-                        self.opened(link, &mut slot.conn, stream, proven, dialed);
+                        let stream =
+                            self.opened(link, &mut slot.conn, stream, peer, side == Side::Dialed);
+                        life = Life::Opened {
+                            side,
+                            peer,
+                            stream,
+                            blocked,
+                            rooms,
+                        };
+                    } else {
+                        life = Life::Ended;
                     }
                 }
                 Effect::Ended(ended) => {
@@ -1593,6 +1619,16 @@ impl Endpoint {
                 | Effect::Undial => {}
             }
         }
+        slot.role = Role::Peer(match (life, next) {
+            (
+                Life::Handshake {
+                    stream, blocked, ..
+                },
+                State::Withheld,
+            ) => Life::Withheld { stream, blocked },
+            (_, State::Ended | State::Dropped) => Life::Ended,
+            (kept, _) => kept,
+        });
     }
 
     /// A link's handshake proved `peer`: it advertises this endpoint's addresses for NAT
@@ -1602,10 +1638,10 @@ impl Endpoint {
         &mut self,
         link: Link,
         conn: &mut Connection,
-        stream: &mut Option<StreamId>,
+        stream: Option<StreamId>,
         peer: Key,
         dialed: bool,
-    ) {
+    ) -> Option<StreamId> {
         self.counts.opened += 1;
         for addr in self.local.iter().chain(self.reflexive.as_ref()) {
             #[expect(
@@ -1614,25 +1650,25 @@ impl Endpoint {
             )]
             conn.add_nat_traversal_address(mapped(*addr)).ok();
         }
-        if stream.is_none() {
-            *stream = if dialed {
+        let stream = stream.or_else(|| {
+            if dialed {
                 conn.streams().open(Dir::Bi)
             } else {
                 conn.streams().accept(Dir::Bi)
-            };
-        }
+            }
+        });
         self.events.push(Event::Opened { link, peer, dialed });
+        stream
     }
 
     /// The bytes an open link's streams hold, each chunk a slice of the datagram it came in: the
     /// principal stream's as stream 0, each room stream's by its number.
     fn read(&mut self, link: Link, slot: &mut Slot) {
-        let Role::Peer {
+        let Role::Peer(Life::Opened {
             stream: principal,
-            state: State::Opened(_),
             rooms,
             ..
-        } = &slot.role
+        }) = &slot.role
         else {
             return;
         };
@@ -1687,15 +1723,17 @@ impl Endpoint {
     /// The link ended: its `Ended` is given once, to a dialer always, to an acceptor once it was
     /// opened (`peer.rs`).
     fn gone(&mut self, now: Instant, link: Link, slot: &mut Slot, ended: Ended) {
-        self.live(now, link, slot, peer::Event::Ended(ended), None);
+        self.live(now, link, slot, peer::Event::Ended(ended));
     }
 
     fn release(&mut self, at: u32, slot: &Slot) {
         if let Some(old) = self.armed[at as usize].take() {
             self.deadlines.remove(&(old, at));
         }
-        if self.by_handle.get(slot.handle.0) == Some(&at) {
-            self.by_handle[slot.handle.0] = u32::MAX;
+        if let Some(held) = self.by_handle.get_mut(slot.handle.0)
+            && *held == Some(at)
+        {
+            *held = None;
         }
         for &index in &slot.relayed {
             if let Some(Some(mapping)) = self.keys.get_mut(index as usize) {

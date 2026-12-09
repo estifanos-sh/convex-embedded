@@ -95,11 +95,15 @@ impl Peer {
             }
             2 => endpoint.close(now, Link(input.u32()?)),
             3 => {
+                let id = input.u32()?;
                 let protocol = input.text()?;
-                socket.opened(endpoint, now, protocol, told);
+                socket.opened(endpoint, now, id, protocol, told);
             }
-            4 => message = Some(input.slice()?.len()),
-            5 => socket.closed(endpoint, now),
+            4 => message = Some((input.u32()?, input.slice()?.len())),
+            5 => {
+                let id = input.u32()?;
+                socket.closed(endpoint, now, id, told);
+            }
             6 => {
                 let online = input.bool()?;
                 socket.network(endpoint, online, told);
@@ -114,11 +118,11 @@ impl Peer {
             }
         }
         let read = input.at();
-        let len = message.unwrap_or_default();
+        let len = message.map_or_default(|(_, len)| len);
         bytes::Buf::advance(request, read - len);
-        if message.is_some() {
+        if let Some((id, _)) = message {
             let message = request.split_to(len);
-            socket.message(endpoint, now, message, told);
+            socket.message(endpoint, now, id, message, told);
         }
         Ok(())
     }
@@ -176,7 +180,7 @@ impl Peer {
             + told
                 .dial
                 .as_ref()
-                .map_or_default(|url| url.len() + PROTOCOL.len())
+                .map_or_default(|dial| 4 + dial.url.len() + PROTOCOL.len())
             + 40 * (events.len()
                 + exchanged.dialed.len()
                 + exchanged.writable.len()
@@ -192,8 +196,9 @@ impl Peer {
         }
         let mut out = Reply::ok(size);
         out.bool(told.drop);
-        out.option(told.dial.as_ref(), &mut |out, url| {
-            out.str(url);
+        out.option(told.dial.as_ref(), &mut |out, dial| {
+            out.u32(dial.socket);
+            out.str(&dial.url);
             out.str(PROTOCOL);
         });
         out.count(

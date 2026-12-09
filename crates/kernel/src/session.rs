@@ -212,7 +212,7 @@ impl Session {
                 | peer::Effect::Part
                 | peer::Effect::Lose
                 | peer::Effect::Rewind
-                | peer::Effect::Open
+                | peer::Effect::Open(_)
                 | peer::Effect::Ended(_) => {}
             }
         }
@@ -246,7 +246,7 @@ impl Session {
                 | peer::Effect::Replay
                 | peer::Effect::Lose
                 | peer::Effect::Rewind
-                | peer::Effect::Open
+                | peer::Effect::Open(_)
                 | peer::Effect::Undial
                 | peer::Effect::Ended(_) => {}
             }
