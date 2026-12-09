@@ -518,7 +518,7 @@ impl Stream {
         named: &[super::Named],
     ) {
         let values = named.iter().map(|write| write.value.clone()).collect();
-        let Some((writes, motions)) = super::departures::keyed(&order.facts, &header, named) else {
+        let Some((writes, motions)) = order.facts.keyed(&header, named) else {
             return;
         };
         let frame = Frame {

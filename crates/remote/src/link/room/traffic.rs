@@ -1,10 +1,15 @@
-//! What crosses the links: this end's own writes, the frames it takes, and where each goes.
+//! What crosses the links: this end's own writes, the rows they move, the frames it takes, and where
+//! each goes.
 
 use storage::room::Order;
 
-use super::persist::Read;
+use super::cells::{Projection, Record};
 use super::types::{Message, Motion, Named, Principal};
-use super::{BTreeSet, Frame, Greeted, Head, Header, Out, Sign, Stream, Taken, Write, packed};
+use super::wired::{body, digest, header_bytes};
+use super::{
+    BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Out, Presence, Push,
+    Sign, Stream, Taken, Value, Write, packed,
+};
 
 impl Stream {
     /// This end's own write, built in the commit of its write, carrying every delete it holds
@@ -28,7 +33,7 @@ impl Stream {
                 body,
                 (principal.writer, principal.counter),
                 deletes,
-                (sign, &mut Read(&order.facts)),
+                (sign, &mut &order.facts),
             );
             stream.sent(order, &frame);
             Some(frame)
@@ -180,7 +185,7 @@ impl Stream {
         frame: &Frame,
     ) -> Taken {
         self.counts.taken += 1;
-        let taken = order.room.take(frame, &mut Read(&order.facts));
+        let taken = order.room.take(frame, &mut &order.facts);
         let header = &frame.header;
         if let Some(link) = link {
             self.held_by(link, header.author, header.turn);
@@ -296,5 +301,304 @@ impl Stream {
         for link in takers {
             self.cross(order, link, &frame);
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: the departure of the row `(table, row)` from this room,
+    /// its id alone, stating the epoch it leaves; none where the row is not here.
+    pub fn departure(&mut self, table: &str, row: &str) -> Option<Named> {
+        self.lend(|stream, order| stream.departing(order, table, row))
+            .flatten()
+    }
+
+    fn departing(&self, order: &Order<'_, '_>, table: &str, row: &str) -> Option<Named> {
+        let Presence::Here(epoch) = order.stands(table, row).0 else {
+            return None;
+        };
+        Some(Named {
+            table: table.to_owned(),
+            row: row.to_owned(),
+            field: String::new(),
+            own: false,
+            effect: Effect::Reset,
+            epoch,
+            motion: Motion::Depart,
+            value: None,
+        })
+    }
+
+    /// docs/spec/sync/peers.yaml, Projected, Departed: the departures of the rows `push` moved out
+    /// of this room: each row this end met here and holds here whose image `ours` no longer
+    /// answers is this room's, its id alone.
+    pub(super) fn departing_rows(
+        &self,
+        order: &Order<'_, '_>,
+        push: &Push,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        push.after_images
+            .iter()
+            .filter_map(|image| match image {
+                Image::Value {
+                    table,
+                    row_id,
+                    value,
+                    ..
+                } if !ours(table, row_id, Some(value)) && self.holding(order, table, row_id) => {
+                    self.departing(order, table, row_id)
+                }
+                Image::Value { .. } | Image::Deleted { .. } => None,
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: `named`, a record's projection into this room, made
+    /// the arrival of each row it writes that the record's departures, by row and digest, moved
+    /// out of another room and that this end does not hold here.
+    pub(super) fn arriving(
+        &self,
+        order: &Order<'_, '_>,
+        departed: &BTreeMap<(String, String), [u8; 32]>,
+        named: &mut Vec<Named>,
+    ) {
+        let arrived: Vec<(String, String, [u8; 32])> = departed
+            .iter()
+            .filter(|((table, row), _)| {
+                named
+                    .iter()
+                    .any(|write| write.table == *table && write.row == *row)
+                    && (!self.holding(order, table, row)
+                        || order.stands(table, row).0 == Presence::Departed)
+            })
+            .map(|((table, row), digest)| (table.clone(), row.clone(), *digest))
+            .collect();
+        for (table, row, departure) in arrived {
+            Self::arrival(&table, &row, departure, named);
+        }
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: `named`, the row's whole state as its mover holds it,
+    /// made the arrival of `(table, row)` from the departure `departure`: led by the row's own
+    /// cell naming that departure, its writes of the row in the epoch the arrival opens.
+    pub fn arrival(table: &str, row: &str, departure: [u8; 32], named: &mut Vec<Named>) {
+        for write in named
+            .iter_mut()
+            .filter(|write| write.table == table && write.row == row)
+        {
+            write.epoch = None;
+        }
+        named.insert(
+            0,
+            Named {
+                table: table.to_owned(),
+                row: row.to_owned(),
+                field: String::new(),
+                own: false,
+                effect: Effect::Reset,
+                epoch: None,
+                motion: Motion::Arrive(departure),
+                value: None,
+            },
+        );
+    }
+
+    /// `named` with each staying write stating the epoch this end holds its row in, an arrival's
+    /// writes of its row and every motion as given.
+    pub(super) fn stated(&self, order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
+        let arrived: BTreeSet<(&str, &str)> = named
+            .iter()
+            .filter(|write| matches!(write.motion, Motion::Arrive(_)))
+            .map(|write| (write.table.as_str(), write.row.as_str()))
+            .collect();
+        named
+            .iter()
+            .map(|write| {
+                let mut stated = write.clone();
+                if write.motion == Motion::Stay
+                    && !arrived.contains(&(write.table.as_str(), write.row.as_str()))
+                {
+                    stated.epoch = order.stands(&write.table, &write.row).1;
+                }
+                stated
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: this end's own undecided departures a standing
+    /// undecided departure of the same epoch outranks, each once, whose arrivals elsewhere it
+    /// withdraws; only rows whose departures moved since the last read are judged. A departure the
+    /// marks decided moved the row at the deployment, whose landing states where it stands.
+    pub fn lost(&mut self) -> Vec<[u8; 32]> {
+        self.lend(|_, order| order.lost()).unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed: this end's verdict withdrawing its own arrival that
+    /// names the lost departure `departure`, framed and sent; none where it holds no such arrival
+    /// or writes no frame.
+    pub fn withdraw(
+        &mut self,
+        departure: &[u8; 32],
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Option<Frame> {
+        let (table, row, epoch) = self
+            .lend(|_, order| {
+                let (unit, epoch) = order.room.moves().own(departure)?;
+                let (table, row, _) = order.facts.spell(unit)?;
+                Some((table, row, *epoch))
+            })
+            .flatten()?;
+        let withdrawal = Named {
+            table,
+            row,
+            field: String::new(),
+            own: false,
+            effect: Effect::Reset,
+            epoch: Some(epoch),
+            motion: Motion::Withdraw(epoch.digest),
+            value: None,
+        };
+        self.frame(&[withdrawal], Principal::default(), sign)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
+    /// carried, landed whole and kept in this event's transaction, unless it repeats the unit's
+    /// last landing the store keeps, which then moves nothing: `unit` names its plain fields
+    /// (empty) or one collaborative field, `cells` each cell's name and source, `marks` the
+    /// unit's marks. A source's op index is its write's place in the frame this end holds, the
+    /// first where it holds none, whose turn the marks decide. A source whose frame inserted the
+    /// row under the id its author minted names the row's hosted id landing (Released): the marks
+    /// decide that frame's writes at every unit of the minted row too, so the row its insert
+    /// brought goes as the hosted one lands, never showing twice. `epoch` is the row's epoch the
+    /// answer's plain unit states (Departed), which every unit of the row lands under.
+    ///
+    /// Every unit of `rows`, each row's table, id and units, lands in one event, so an answer
+    /// costs one store transaction a room however many rows and units it carries.
+    pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) {
+        if rows.is_empty() {
+            return;
+        }
+        self.lend(|_, order| order.land(rows));
+    }
+
+    /// `named` keyed as this end keys cells, a cell met first keyed now: a harness that writes and
+    /// takes by key names its cells in its own order first.
+    pub fn number(&mut self, named: &[Named]) -> Vec<Write> {
+        self.lend(|_, order| {
+            named
+                .iter()
+                .filter_map(|write| {
+                    Some(Write {
+                        cell: order.facts.cell(
+                            (&write.table, &write.row, &write.field),
+                            write.own,
+                            write.epoch,
+                            true,
+                        )?,
+                        effect: write.effect,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// A record's writes to rows `ours` answers are this room's, by name
+    /// (docs/spec/sync/peers.yaml, Projected): what its run wrote, `written`, never the rest of the
+    /// row its after-image holds (Effects), so a value another account's write rendered into the
+    /// store's row never goes as this end's own.
+    pub fn project(
+        &mut self,
+        record: Record<'_>,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        self.lend(|stream, order| stream.projected(order, record, ours))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::project`] in the event under way, on its order.
+    pub(super) fn projected(
+        &self,
+        order: &Order<'_, '_>,
+        (push, written, held): Record<'_>,
+        ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
+    ) -> Vec<Named> {
+        let named = Projection::project((push, written, held), ours);
+        self.stated(order, &named)
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
+    /// and its header's under the room's id, the header signed by `sign` (the device key's
+    /// signature of a digest), then sent as [`Self::write`] sends; none once a proof this end holds
+    /// convicts it (Forked).
+    pub fn frame(
+        &mut self,
+        named: &[Named],
+        principal: Principal,
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Option<Frame> {
+        self.lend(|stream, order| stream.framing(order, named, principal, sign))
+            .flatten()
+    }
+
+    /// [`Self::frame`] in the event under way, on its order.
+    pub fn framing(
+        &mut self,
+        order: &mut Order<'_, '_>,
+        named: &[Named],
+        principal: Principal,
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Option<Frame> {
+        if order.room.convicts(self.me) {
+            return None;
+        }
+        let named = self.stated(order, named);
+        let body = body(&self.name, &named);
+        let deletes: Vec<[u8; 32]> = self.deletes.keys().copied().collect();
+        let name = &self.name;
+        let facts = &order.facts;
+        let mut admitted = true;
+        let frame = order.room.compose(
+            &mut |header| {
+                let values = named.iter().map(|write| write.value.clone()).collect();
+                let keyed = facts.keyed(header, &named);
+                admitted &= keyed.is_some();
+                let (writes, motions) = keyed.unwrap_or_default();
+                (writes, motions, values)
+            },
+            body,
+            (principal.writer, principal.counter),
+            deletes,
+            (
+                &mut |header| {
+                    let digest = digest(name, &header_bytes(header));
+                    (digest, sign(&digest))
+                },
+                &mut &*facts,
+            ),
+        );
+        if !admitted {
+            return None;
+        }
+        for ((op, write), named) in frame.writes.iter().enumerate().zip(&named) {
+            if !named.own
+                && !named.field.is_empty()
+                && named.motion == Motion::Stay
+                && write.effect == Effect::Reset
+            {
+                let op = u32::try_from(op).unwrap_or(u32::MAX);
+                order
+                    .room
+                    .own(&write.cell, (frame.header.author, frame.header.turn, op));
+            }
+        }
+        self.sent(order, &frame);
+        Some(frame)
+    }
+
+    /// Whether `signature` is the device key's the room's logs give `header`'s author, of the
+    /// header's digest.
+    pub(super) fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
+        self.keys
+            .get(&header.author)
+            .is_some_and(|key| seal::roomed_by(key, &header.digest, signature))
     }
 }

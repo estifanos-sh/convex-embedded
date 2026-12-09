@@ -2,109 +2,12 @@
 
 use super::wired::{ROOM_REJECTED, author_decode, author_encode};
 use super::{
-    Author, Digest, Domain, Effect, Epoch, Hasher, Head, Header, Key, Proof, Reader, Records,
-    Refusal, Tip, Value, Writer,
+    Author, Digest, Domain, Hasher, Head, Header, Key, Proof, Reader, Records, Refusal, Tip, Writer,
 };
-
-/// docs/spec/sync/peers.yaml, Departed: a row's epoch as the wire carries it: the arrival frame's
-/// room author, turn and digest.
-pub(super) fn epoch_encode(out: &mut Writer, epoch: &Epoch) {
-    author_encode(out, epoch.author);
-    out.u32(epoch.turn);
-    out.raw(&epoch.digest);
-}
-
-pub(super) fn epoch_decode(input: &mut Reader<'_>) -> Result<Epoch, Refusal> {
-    Ok(Epoch {
-        author: author_decode(input)?,
-        turn: input.u32()?,
-        digest: input.array()?,
-    })
-}
 
 pub use storage::room::Motion;
 
-/// One write of a frame's body by its cell's name, as the wire carries it and every end names it
-/// alike: its table and row, the field (none for the row itself), whether the field is a
-/// collaborative field's own fold unit, its effect, the row's epoch its author held it in (none
-/// for a row that never arrived, and for the arrival's own writes, which are in the epoch it
-/// opens), its motion, and what it writes that a member's reads show (Released): the value a plain
-/// field's reset writes (none for an unset), the image an insert writes at its row's own cell (none
-/// for a delete or a move), and the field-log row a collaborative field's reset carries (Projected),
-/// as bytes; none for a sum, which its effect carries, and for a held field's record.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Named {
-    pub table: String,
-    pub row: String,
-    pub field: String,
-    pub own: bool,
-    pub effect: Effect,
-    pub epoch: Option<Epoch>,
-    pub motion: Motion,
-    pub value: Option<Value>,
-}
-
-impl Named {
-    pub(super) fn encode(&self, out: &mut Writer) {
-        out.str(&self.table);
-        out.str(&self.row);
-        out.str(&self.field);
-        out.bool(self.own);
-        match self.effect {
-            Effect::Reset => out.byte(0),
-            Effect::Sum(amount) => {
-                out.byte(1);
-                out.i64(amount);
-            }
-        }
-        out.option(self.epoch.as_ref(), &mut |out, epoch| {
-            epoch_encode(out, epoch);
-        });
-        match self.motion {
-            Motion::Stay => out.byte(0),
-            Motion::Depart => out.byte(1),
-            Motion::Arrive(departure) => {
-                out.byte(2);
-                out.raw(&departure);
-            }
-            Motion::Withdraw(arrival) => {
-                out.byte(3);
-                out.raw(&arrival);
-            }
-        }
-        out.option(self.value.as_ref(), &mut |out, value| {
-            out.bytes(&value.encode());
-        });
-    }
-
-    pub(super) fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let (table, row, field, own) = (input.str()?, input.str()?, input.str()?, input.bool()?);
-        let effect = match input.byte()? {
-            0 => Effect::Reset,
-            1 => Effect::Sum(input.i64()?),
-            _ => return Err(input.refusal_at(input.at(), "a room write's effect")),
-        };
-        let epoch = input.option(&mut epoch_decode)?;
-        let motion = match input.byte()? {
-            0 => Motion::Stay,
-            1 => Motion::Depart,
-            2 => Motion::Arrive(input.array()?),
-            3 => Motion::Withdraw(input.array()?),
-            _ => return Err(input.refusal_at(input.at(), "a room write's motion")),
-        };
-        let value = input.option(&mut |input| Value::decode(&input.bytes()?))?;
-        Ok(Self {
-            table,
-            row,
-            field,
-            own,
-            effect,
-            epoch,
-            motion,
-            value,
-        })
-    }
-}
+pub use storage::room::Named;
 
 /// docs/spec/sync/peers.yaml, Ranked, Superseded: the principal record a room frame projects, its
 /// writer (the sequence writer its replica derives) and its counter, which its signed header

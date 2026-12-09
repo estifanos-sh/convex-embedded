@@ -283,12 +283,7 @@ impl Wired {
 /// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
 /// (empty) or one collaborative field, its marks, each cell's name and source, and, for the plain
 /// unit, the row's epoch at the deployment (Departed).
-pub type Unit = (
-    String,
-    Marks,
-    Vec<(String, Option<Reference>)>,
-    Option<Epoch>,
-);
+pub use storage::room::Unit;
 
 /// The room rows an answer carried (`Answer.rooms` of `packages/embedded/src/server/answer.ts`):
 /// each row's table, hosted id and fold units.

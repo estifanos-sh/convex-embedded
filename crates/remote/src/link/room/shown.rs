@@ -3,7 +3,6 @@
 use storage::room::{CellKey, Order, Room};
 
 use super::cells::Rendered;
-use super::persist::Read;
 use super::types::{Motion, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeSet, Carries, Epoch, Op, Presence, Stream, Value};
@@ -12,10 +11,6 @@ use storage::room::Change;
 /// A write taken out of its cell since the last render: its key, whether its frame still stood
 /// then (a landing decided it), and the collaborative value it set.
 type Left = (Op, bool, Option<Value>);
-
-/// The departures every presence visited, which the bench reads (review 1208-c's R-3).
-#[cfg(feature = "counters")]
-pub static STOOD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Stream {
     /// The rows whose render moved since the last render, and each row of `again`, by table and
@@ -150,7 +145,7 @@ impl Stream {
         switched: bool,
     ) -> Vec<(String, storage::room::Shown)> {
         use storage::room::Shown;
-        let (presence, epoch) = self.stands(order, table, row);
+        let (presence, epoch) = order.stands(table, row);
         if !matches!(presence, Presence::Here(_)) {
             let shown = if switched {
                 Shown::Landed
@@ -523,7 +518,7 @@ impl Stream {
     }
 
     fn found(&self, order: &Order<'_, '_>, table: &str, row: &str, field: &str) -> Option<CellKey> {
-        let Presence::Here(epoch) = self.stands(order, table, row).0 else {
+        let Presence::Here(epoch) = order.stands(table, row).0 else {
             return None;
         };
         let own = self
@@ -542,61 +537,9 @@ impl Stream {
         room.header(author, turn).map(|(header, _)| header.rank(op))
     }
 
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(super) fn stands(
-        &self,
-        order: &Order<'_, '_>,
-        table: &str,
-        row: &str,
-    ) -> (Presence, Option<Epoch>) {
-        let landed = Read(&order.facts).epoch(table, row);
-        let room = &*order.room;
-        let Some((unit, moves)) = order
-            .facts
-            .unit(table, row, None, false)
-            .and_then(|unit| Some((room.moves().row(&unit)?, unit)))
-            .map(|(moves, unit)| (unit, moves))
-        else {
-            return (Presence::Here(landed), landed);
-        };
-        let undecided = |author: Author, turn: u32| {
-            author == self.me
-                && room.live(author, turn)
-                && !room.decided(&unit, author, turn, &mut Read(&order.facts))
-        };
-        let departed = |epoch: Option<Epoch>| {
-            moves.leaving(epoch).any(|(author, turn, _)| {
-                #[cfg(feature = "counters")]
-                STOOD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                undecided(author, turn)
-            })
-        };
-        let withdrawn = |epoch: &Epoch| {
-            moves
-                .withdrawn(&epoch.digest)
-                .any(|(author, turn)| *author == epoch.author && room.live(*author, *turn))
-        };
-        let standing: Vec<(Option<sequence::room::Rank>, Epoch)> = moves
-            .arrivals()
-            .filter(|((author, turn), epoch)| {
-                undecided(*author, *turn) && !withdrawn(epoch) && !departed(Some(*epoch))
-            })
-            .map(|((author, turn), epoch)| (Self::rank(room, author, turn, 0), epoch))
-            .collect();
-        match standing[..] {
-            [(_, epoch)] => (Presence::Here(Some(epoch)), Some(epoch)),
-            [_, _, ..] => {
-                let newest = standing.iter().max_by_key(|(rank, _)| *rank);
-                (Presence::HeldOut, newest.map(|(_, epoch)| *epoch))
-            }
-            [] if departed(landed) => (Presence::Departed, None),
-            [] => (Presence::Here(landed), landed),
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Departed: where the row `(table, row)` stands in this room.
     pub fn presence(&mut self, table: &str, row: &str) -> Presence {
-        self.lend(|stream, order| stream.stands(order, table, row).0)
+        self.lend(|_, order| order.stands(table, row).0)
             .unwrap_or(Presence::Here(None))
     }
 
@@ -619,7 +562,7 @@ impl Stream {
                 order.room.moves().row(&unit).is_some()
                     || order.room.row_cells(unit.table, &unit.row).next().is_some()
             })
-            || Read(&order.facts).landing(table, row, "").is_some()
+            || order.facts.landed(table, row, "").is_some()
     }
 }
 

@@ -26,7 +26,7 @@ pub use sequence::room::{Author, Era, Marks, Reference};
 use storage::Writes;
 use storage::push::{Image, Push};
 pub use storage::room::Room;
-pub use storage::room::{CellKey, Epoch, Proof, UnitKey};
+pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
 use storage::room::{Effect, Event, Frame, Order, Pruned, Sign, Taken, Write};
 use storage::{EmbeddedStore, StorageError};
 use value::{Digest, Domain, Hasher, Reader, Refusal, Value, Writer};
@@ -40,7 +40,6 @@ use super::wire::{self, Records, Tip};
 mod bytes;
 mod cells;
 mod deletes;
-mod departures;
 mod links;
 mod messages;
 mod persist;
@@ -50,13 +49,13 @@ mod types;
 mod wired;
 
 pub use self::cells::{Framer, Ours, Record, Rendered, frames};
-#[cfg(feature = "counters")]
-pub use self::shown::STOOD;
 pub use self::shown::projected;
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
+#[cfg(feature = "counters")]
+pub use storage::room::STOOD;
 
 /// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room's frames may write, each with
 /// the collaborative fields this device's schema declares on it: the audience's table and every
@@ -187,19 +186,6 @@ struct Far {
     /// docs/spec/sync/peers.yaml, Room
     ahead: BTreeSet<(u32, u32, Author, u32)>,
     inbound: Inbound,
-}
-
-/// docs/spec/sync/peers.yaml, Departed: where a row stands in this room at this end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Presence {
-    /// The row renders here in its current epoch, none for a row that never arrived.
-    Here(Option<Epoch>),
-    /// A departure stands in the row's current epoch: the row is withheld here
-    /// (fields/disclosure.yaml, Withheld).
-    Departed,
-    /// Two live arrivals of the row, neither decided: it renders in neither until a withdrawal or
-    /// the deployment's answer.
-    HeldOut,
 }
 
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
@@ -532,7 +518,7 @@ impl Stream {
         &mut self,
         work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
     ) -> Option<T> {
-        self.lend(|_, order| work(order.room, &mut persist::Read(&order.facts)))
+        self.lend(|_, order| work(order.room, &mut &order.facts))
     }
 
     /// The device keys the room's logs seat under `account`.

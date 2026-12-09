@@ -3,15 +3,13 @@
 
 use std::sync::Arc;
 
-use storage::room::{
-    CellKey, Event, Fact, Facts, Keep, Kept as Record, Order, Snapshots, UnitKey, UnitLanded,
-};
+use storage::room::{CellKey, Event, Fact, Keep, Kept as Record, Order, UnitKey};
 
 use super::types::{Claim, Deletion, Message, Motion, Named, Place, Principal};
 use super::wired::{Wired, digest, header_bytes, undecoded};
 use super::{
-    Author, BTreeMap, BTreeSet, Deleted, Epoch, Frame, Header, Marks, Pruned, Reader, Reference,
-    StorageError, Stream, packed, unpacked,
+    Author, BTreeMap, BTreeSet, Deleted, Frame, Header, Pruned, Reader, StorageError, Stream,
+    packed, unpacked,
 };
 
 /// The kinds of fact a room keeps: a membership delete by its statement's digest, and an author's
@@ -27,60 +25,6 @@ fn unframed(bytes: &[u8]) -> Result<&[u8], StorageError> {
         .ok()
         .and_then(|length| bytes.get(reader.at()..reader.at() + length))
         .ok_or_else(undecoded)
-}
-
-/// docs/spec/sync/peers.yaml, Ranked, Departed: the landings the store keeps of a room, as an
-/// event reads them in its transaction.
-pub(super) struct Read<'a, 'o, 't>(pub(super) &'a Facts<'o, 't>);
-
-impl Read<'_, '_, '_> {
-    /// The last landing of the unit `unit` (empty for the plain fields) of the row
-    /// `(table, row)`; none where none landed. One that does not decode fails the event.
-    pub(super) fn landing(&self, table: &str, row: &str, unit: &str) -> Option<UnitLanded> {
-        let entry = self.0.landing(table, row, unit)?;
-        let landed = UnitLanded::decode(&entry).ok();
-        if landed.is_none() {
-            self.0.fail(undecoded());
-        }
-        landed
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed: the epoch the row's latest landing states, none where
-    /// it states none or the row never landed.
-    pub(super) fn epoch(&self, table: &str, row: &str) -> Option<Epoch> {
-        self.landing(table, row, "")?.epoch
-    }
-}
-
-impl Snapshots for Read<'_, '_, '_> {
-    fn marks(&mut self, unit: &UnitKey) -> Option<Marks> {
-        let (table, row, field) = self.0.spell(unit)?;
-        Some(
-            self.landing(&table, &row, field.as_deref().unwrap_or_default())?
-                .marks,
-        )
-    }
-
-    /// docs/spec/sync/peers.yaml, Departed: a collaborative field's cells land in the epoch the
-    /// row's plain unit states, the plain unit's in the epoch its landing states.
-    fn source(&mut self, cell: &CellKey) -> Option<(Reference, u32)> {
-        let (table, row, field) = self.0.spell(&cell.unit)?;
-        let landing = self.landing(&table, &row, field.as_deref().unwrap_or_default())?;
-        let epoch = if field.is_some() {
-            self.epoch(&table, &row)
-        } else {
-            landing.epoch
-        };
-        if epoch != cell.epoch() {
-            return None;
-        }
-        let name = self.0.field(cell)?;
-        landing
-            .cells
-            .iter()
-            .find(|(at, _)| *at == name)
-            .and_then(|(_, source)| *source)
-    }
 }
 
 impl Stream {
@@ -425,9 +369,7 @@ impl Stream {
                 match writes {
                     Some(writes) => {
                         let values = writes.iter().map(|write| write.value.clone()).collect();
-                        let Some((writes, motions)) =
-                            super::departures::keyed(&order.facts, &header, &writes)
-                        else {
+                        let Some((writes, motions)) = order.facts.keyed(&header, &writes) else {
                             return Ok(());
                         };
                         order.room.take(
@@ -438,7 +380,7 @@ impl Stream {
                                 motions,
                                 values,
                             },
-                            &mut Read(&order.facts),
+                            &mut &order.facts,
                         );
                     }
                     None => {
