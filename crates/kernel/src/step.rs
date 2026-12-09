@@ -319,7 +319,9 @@ impl Core {
     /// device key's slot asked or told last, and its owed `fill` after them.
     #[inline(never)]
     pub(super) fn reply(&mut self, mut step: Step) -> Vec<u8> {
-        if self.ending() {
+        // docs/spec/storage/close.md, Steps
+        let closing = !self.is_open() && self.failure == Some(self.refused().into());
+        if self.ending() || closing {
             // The instance's end is what every failure it raised says; the reopen answers it.
             self.failure = None;
         }

@@ -36,7 +36,9 @@ The fold freezes no log, since no commit follows: the memtable goes straight to 
 manifest names it and moves the log's first sequence past the log's frames, so the sync of the fence,
 the segment's barrier and the manifest's are all a close makes and the next open replays nothing. A
 power cut before that manifest replays the log; after it, whatever the log still holds is frames no
-open reads, cut by the open that finds them.
+open reads, cut by the open that finds them. A turn between its units fails nothing by the store's
+`EMBEDDED_CLOSED` refusal of work it reaches: that refusal is the close itself, which its `Settle`
+answers.
 
 ## Settled
 

@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { inspect } from "node:util";
 
 /** What a product check's report names its run by. */
 export interface Row {
@@ -63,9 +64,11 @@ export class Verdict {
     process.exit(1);
   }
 
+  /** The error's own stack, then each cause's: a bundled check's frames name no `/bench/` file. */
   static message(error: unknown): string {
-    if (!(error instanceof Error)) return String(error).slice(0, 600);
-    const frame = error.stack?.split("\n").find((line) => line.includes("/bench/"));
-    return `${error.message.slice(0, 600)}${frame === undefined ? "" : ` (${frame.trim()})`}`;
+    const lines: string[] = [];
+    for (let at: unknown = error; at !== undefined; at = at instanceof Error ? at.cause : undefined)
+      lines.push(at instanceof Error ? (at.stack ?? `${at.name}: ${at.message}`) : inspect(at));
+    return lines.join("\ncaused by: ");
   }
 }
