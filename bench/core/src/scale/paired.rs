@@ -86,6 +86,8 @@ use super::device::{Driven, request};
 use super::driver::base64;
 use super::heavy::Socket;
 
+pub(super) mod count;
+
 const RUN: &str = "paired";
 const URL: &str = "https://notes.example/join";
 /// Convex Auth's core under the socket's deployment: its tokens' issuer (`socket.ts`).
@@ -256,6 +258,8 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
+    /// [`Self::sent`] by whether the stream was the principal session's (channel 0) or a room's.
+    streams: BTreeMap<(usize, usize, bool), u64>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
     /// and their bytes.
     keyed: (u64, u64),
@@ -549,6 +553,8 @@ impl World {
                     inputs.push(CoreInput::Writable { link, channel });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
+                        *self.streams.entry((at, other, channel == 0)).or_default() +=
+                            bytes.len() as u64;
                         far.push((
                             other,
                             CoreInput::Received {
@@ -901,6 +907,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
+        streams: BTreeMap::new(),
     };
     world.socket.heard = Some(Vec::new());
     for (user, session) in [("alice", 1), ("bob", 2)] {

@@ -197,13 +197,18 @@ impl Socket {
 
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
     pub(super) fn written(&mut self) -> Result<u64, String> {
+        Ok(self.tables_written()?.values().sum())
+    }
+
+    /// The bytes every committed mutation of the deployment wrote so far, by table.
+    pub(super) fn tables_written(&mut self) -> Result<BTreeMap<String, u64>, String> {
         let answer = self.line(r#"{"written":true}"#)?;
         Ok(answer["written"]
             .as_object()
             .into_iter()
             .flatten()
-            .filter_map(|(_, bytes)| bytes.as_u64())
-            .sum())
+            .filter_map(|(table, bytes)| bytes.as_u64().map(|bytes| (table.clone(), bytes)))
+            .collect())
     }
 
     /// How many documents the deployment's `table` holds.
