@@ -187,7 +187,6 @@ export class Runs {
         {
           ...Replays.pushing(pushed),
           ...(admission === undefined ? {} : { admission }),
-          ...(marks.on ? { marked: true } : {}),
         },
       );
       admission = logged.at(-1)?.admission ?? admission;
@@ -451,11 +450,13 @@ export class Runs {
       Transport.why("tried", ran, tried.held ? "held" : "unheld");
       if (!tried.held) throw Untried.encode(ran);
     }
+    const spent = marks.record;
     marks.add("run", began);
     marks.line("timed", "run", ran);
     return {
       answers,
       contexts: opened.count,
+      spent,
       ...(ended === undefined ? {} : { ended }),
       ...(refused === undefined ? {} : { refused }),
     };

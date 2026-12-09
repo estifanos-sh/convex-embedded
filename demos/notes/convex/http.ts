@@ -1,7 +1,7 @@
 import { httpRouter } from "convex/server";
 
 import { components, internal } from "./_generated/api";
-import { decodeBatch } from "./telemetry";
+import { decodeBatch, decodeExecutions } from "./telemetry";
 import { httpAction, type ActionCtx } from "./_generated/server";
 
 const http = httpRouter();
@@ -136,6 +136,42 @@ const telemetry = httpAction(async (ctx, request) => {
   return response(null, 204, CORS);
 });
 
+// A webhook log stream's deliveries (docs.convex.dev/production/integrations/log-streams), signed
+// with HMAC-SHA256 under the secret the dashboard shows, which the deployment's
+// `LOG_STREAM_SECRET` holds; with none set, nothing is taken.
+const executions = httpAction(async (ctx, request) => {
+  const env: unknown = Reflect.get(Object(Reflect.get(globalThis, "process")), "env");
+  const secret: unknown = Reflect.get(Object(env), "LOG_STREAM_SECRET");
+  const signature = request.headers.get("x-webhook-signature")?.replace("sha256=", "");
+  const body = await request.arrayBuffer();
+  if (typeof secret !== "string" || signature === undefined || !/^[0-9a-f]+$/.test(signature))
+    return response("Unsigned", 401, { "Content-Type": "text/plain" });
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const bytes = new Uint8Array(signature.length / 2);
+  for (let at = 0; at < bytes.length; at += 1)
+    bytes[at] = Number.parseInt(signature.slice(2 * at, 2 * at + 2), 16);
+  if (!(await crypto.subtle.verify("HMAC", key, bytes, body)))
+    return response("Unsigned", 401, { "Content-Type": "text/plain" });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    parsed = undefined;
+  }
+  const decoded = decodeExecutions(parsed);
+  if (decoded === undefined)
+    return response("Not a log stream delivery", 400, { "Content-Type": "text/plain" });
+  if (decoded.length > 0)
+    await ctx.runMutation(internal.telemetry.executed, { executions: decoded });
+  return response(null, 204, {});
+});
+
 const CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST",
@@ -143,6 +179,8 @@ const CORS: Record<string, string> = {
 };
 
 http.route({ path: "/telemetry", method: "POST", handler: telemetry });
+
+http.route({ path: "/telemetry/executions", method: "POST", handler: executions });
 
 http.route({
   path: "/telemetry",

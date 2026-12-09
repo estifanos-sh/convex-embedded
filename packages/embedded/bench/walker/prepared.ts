@@ -247,6 +247,7 @@ class Model {
     return {
       answers,
       contexts: 1,
+      spent: {},
       ...(taken < run.records.length ? { ended: { at: taken, why } } : {}),
     };
   }

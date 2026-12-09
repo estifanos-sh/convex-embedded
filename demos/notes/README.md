@@ -81,6 +81,24 @@ A browser has no local network path, so it links only through a relay. n0's rela
 development and demos: no SLA, rate limited, and they see connection metadata. A production app
 runs its own ([Running a relay](../../docs/content/features/peers.md#running-a-relay)).
 
+## Server time beside the client spans
+
+Each push answer carries the deployment's own time per segment and the documents it read and
+wrote, which the client records as children of its `remote.push` span (`docs/spec/sync/status.yaml`,
+Hosted). What a function cannot see, Convex's retries after a write conflict and its time outside
+the handler, arrives through a webhook log stream (Pro plan,
+[Log streams](https://docs.convex.dev/production/integrations/log-streams)) at
+`/telemetry/executions`, stored one row per function execution in `executions`:
+
+1. Create a webhook stream, format `json`, whose URL is the deployment's
+   `https://<name>.convex.site/telemetry/executions` (dashboard: Settings, Integrations; or
+   `POST https://<name>.convex.cloud/api/v1/integrations` with a deploy key and
+   `{"logStreamType":"webhook","url":...,"format":"json","topics":["function_execution"]}`).
+2. Set its HMAC secret: `npx convex env set LOG_STREAM_SECRET <secret>`. Without it every
+   delivery is refused unsigned, and a stream whose first delivery was refused stands `failed`
+   until it is saved again (dashboard, or `PATCH .../api/v1/integrations/<id>` with its URL).
+3. Read `npx convex run telemetry:executions '{"since":<ms>}'` beside `telemetry:summary`.
+
 ## Trying it on two devices
 
 1. Set `CONVEX_EMBEDDED_RELAYS` as above, then push the functions (`npx convex dev`).

@@ -21,5 +21,26 @@
     "gate": "read cold scan 16",
     "owner": "wfilter",
     "cause": "decoded 4 -> 10, fetched 7,281 -> 22,026 B, allocations 14 -> 35: one index partition and one block a segment, flat a segment (2 units, about 3.6 -> 4.4 KB), times segments 2 -> 5, the tier rule's depth at rest (each segment outweighs all newer twice over); a scan never reads a filter since wfilter"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "a keystroke push makes one component call at depths 1, 19 and 1000",
+    "owner": "wpushtrace",
+    "cause": "the bar is the redesign's (one field engine, one clean path): 7-9 nested calls a push into a plain field and 61 into a collaborative text at depths 19 and 1000 (fields.push, rendered, chunks.hold, admit, seal and the run's own); unchanged from 12-03 to 12-09"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "a keystroke reads and writes within 1.6x a plain Convex patch's documents and its record's own at depths 1, 19 and 1000",
+    "owner": "wpushtrace",
+    "cause": "a plain patch reads 1 and writes 1; a keystroke push reads 7.0 at depth 1, 4.2-4.4 at 19 and 3.1 at 1000, and writes 2.5 (plain) and 5.0 (text) at depth 1: the admission, receipt, log and settle documents each record touches"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
+    "owner": "wpushtrace",
+    "cause": "two devices' pushes into their own notes conflict on admissions.by_writer: 30 of 1016 pushes (plain) and 34 of 1018 (text) at depth 1000, 2 of 21 (text) at 19; every push reads the by_writer range another device's push writes"
   }
 ]

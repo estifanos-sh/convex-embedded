@@ -214,6 +214,24 @@ const schema = defineEmbeddedSchema({
     attributes: v.array(spanAttribute),
     events: v.array(spanEvent),
   }).index("by_start", ["start"]),
+  // Each function execution a webhook log stream posts to `/telemetry/executions`, keyed by its
+  // request id: the server time, retries and write conflicts beside the client spans.
+  executions: defineTable({
+    requestId: v.string(),
+    path: v.string(),
+    type: v.string(),
+    status: v.string(),
+    error: v.optional(v.string()),
+    start: v.number(),
+    executionMs: v.number(),
+    userMs: v.optional(v.number()),
+    retries: v.number(),
+    conflict: v.optional(v.object({ table: v.string(), source: v.string() })),
+    read: v.number(),
+    written: v.number(),
+  })
+    .index("by_request", ["requestId"])
+    .index("by_start", ["start"]),
   recent: localTable({ page: v.id("pages"), at: v.number() })
     .index("by_page", ["page"])
     .index("by_at", ["at"]),

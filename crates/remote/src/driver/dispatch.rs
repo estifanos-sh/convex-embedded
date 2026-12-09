@@ -380,10 +380,12 @@ enum Next {
     Drained,
     /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
     /// one call (its arguments' bytes, an array's items) held back records that could go now.
-    /// `held` is the call's held member when it carries a held record.
+    /// `held` is the call's held member when it carries a held record; `behind` whether any
+    /// mutation stays queued after the call's last.
     Send {
         ready: Vec<Ready>,
         cut: bool,
+        behind: bool,
         held: Option<(HeldCall, Vec<u64>)>,
     },
 }
@@ -1582,7 +1584,9 @@ impl PushLane {
             answers,
             room,
             landed,
+            trace,
         } = RecordAnswer::decode_batch(&value, call.sent.iter().map(|sent| &**sent))?;
+        tick.hosted.push(trace);
         call.room = room;
         call.landed = landed;
         // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
@@ -1809,7 +1813,7 @@ impl PushLane {
             waited,
         }
         .measure();
-        let (ready, cut, member) = match session.store.write(|store| {
+        let (ready, cut, behind, member) = match session.store.write(|store| {
             Self::next(
                 store,
                 (writer, batch, held),
@@ -1820,18 +1824,23 @@ impl PushLane {
             )
         })? {
             Next::Hold => return Ok(tick),
-            Next::Drained if !sealing.is_empty() => (Vec::new(), false, None),
+            Next::Drained if !sealing.is_empty() => (Vec::new(), false, false, None),
             Next::Drained => {
                 self.drained();
                 return Ok(tick);
             }
-            Next::Send { ready, cut, held } => {
+            Next::Send {
+                ready,
+                cut,
+                behind,
+                held,
+            } => {
                 let held = held.map(|call| member(&self.watch, call, self.committed_at));
-                (ready, cut, held)
+                (ready, cut, behind, held)
             }
         };
         Self::arm(session, !sealing.is_empty())?;
-        let low = low(session, &ready, cut)?;
+        let low = low(session, &ready, behind)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
         let asked = ready.iter().any(Ready::asked);
@@ -2069,9 +2078,11 @@ impl PushLane {
             }
         }
         held.gate(store.session().gate()?);
-        if ready.is_empty() {
+        let Some(last) = ready.last() else {
             return Ok(Next::Hold);
-        }
+        };
+        let behind =
+            cut || queue.follows((last.envelope.commit_seq, last.envelope.mutation_id.as_str()))?;
         let held = if minting.entries.is_empty() {
             // docs/spec/fields/log.yaml, Prepared: a call naming only unfolded fields still names
             // its writer, whose `S` its check reads.
@@ -2096,7 +2107,12 @@ impl PushLane {
             }
             Some((carried(&call), call.forget))
         };
-        Ok(Next::Send { ready, cut, held })
+        Ok(Next::Send {
+            ready,
+            cut,
+            behind,
+            held,
+        })
     }
 }
 
@@ -2395,8 +2411,9 @@ fn held_verdicts(
 
 /// docs/spec/fields/conflicts.yaml, Front: the low a call of `ready` states, one less than the
 /// least stamp among the frames it carries not yet admitted, the clock when it carries none and
-/// none is queued behind it; none for a store with no session, or a cut call framing nothing.
-fn low(session: &Session, ready: &[Ready], cut: bool) -> RemoteResult<Option<u64>> {
+/// none is queued behind it; none for a store with no session, or a call framing nothing with a
+/// mutation queued behind it, whose frame may be stamped below the clock.
+fn low(session: &Session, ready: &[Ready], behind: bool) -> RemoteResult<Option<u64>> {
     let least = ready
         .iter()
         .filter(|ready| !ready.asked())
@@ -2406,7 +2423,7 @@ fn low(session: &Session, ready: &[Ready], cut: bool) -> RemoteResult<Option<u64
         .min();
     Ok(match least {
         Some(least) => Some(least.saturating_sub(1)),
-        None if cut => None,
+        None if behind => None,
         None => session.store.read(|store| Ok(store.session().stamp()?))?,
     })
 }

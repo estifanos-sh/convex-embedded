@@ -42,7 +42,11 @@
  * alone, with the documents its transaction read and wrote (`spent`); `{"ran": true}` is answered
  * the scheduled jobs run so far by name, the documents they read and wrote, and those a release
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
- * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pulls": true}` each query's runs
+ * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pushes": true}` each
+ * `embedded:push` a device core ran, its nested calls, documents read and written, records sent
+ * and answered and the conflicts it would meet (`{"frames": [], "pushes": [{calls, read, written,
+ * sent, answered, push, settle}]}`,
+ * {@link Socket.pushes}); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
  * invalidated, diverged}}}`, `diverged` the runs that answered it);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
@@ -149,6 +153,10 @@ const counted = (frame: Record<string, unknown>, name: string): number => {
   return value;
 };
 
+/** One `embedded:push`'s nested calls, documents read and written, and records carried and
+ * answered. */
+type Counted = { calls: number; read: number; written: number; sent: number; answered: number };
+
 class Socket {
   readonly #store: Versions;
   readonly #registry: Registry;
@@ -180,6 +188,16 @@ class Socket {
     conflicted: Record<string, number>;
     spent: Record<string, { read: number; written: number }>;
   } = { runs: 0, read: 0, written: 0, conflicted: {}, spent: {} };
+  /** Every push a device core's session ran and every job, in commit order, with its session and
+   * footprint; and each session's last push there. */
+  readonly #commits: { session: Session; job: boolean; footprint: Versions["footprint"] }[] = [];
+  readonly #pushed = new Map<Session, number>();
+  /** Each `embedded:push` a device core's session ran: its nested calls, the documents it read and
+   * wrote, and the reads Convex's OCC check would find written, by `table.index`, were it run beside
+   * each push of another session or job committed since its session's push before it (a device
+   * sends its next push once the last is answered; a job its push scheduled runs beside it), with
+   * the records it carried and those it answered. */
+  readonly #pushes: (Counted & { session: Session; at: number; since: number | undefined })[] = [];
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<
     string,
@@ -406,11 +424,25 @@ class Socket {
         throw new Error(
           "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.",
         );
+      const calls = this.#registry.calls;
       const value = await this.#registry.mutation(
         name,
         jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
       );
       const spent = this.#store.spent;
+      if (own && name === "embedded:push") {
+        const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
+        const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
+        this.#push({
+          calls: this.#registry.calls - calls,
+          read: spent?.documentsRead ?? 0,
+          written: spent?.documentsWritten ?? 0,
+          sent:
+            length(Reflect.get(Object(request), "records")) +
+            length(Reflect.get(Object(request), "asked")),
+          answered: length(Reflect.get(Object(value), "answers")),
+        });
+      }
       response = {
         success: true,
         result: convexToJson(Registry.value(value)),
@@ -451,6 +483,40 @@ class Socket {
     return frames;
   }
 
+  /** Keeps the push that just committed, with the commits since its session's push before it,
+   * which {@link pushes} checks it against. */
+  #push(counted: Counted): void {
+    const session = this.#session;
+    this.#pushes.push({
+      ...counted,
+      session,
+      at: this.#commits.length,
+      since: this.#pushed.get(session),
+    });
+    this.#pushed.set(session, this.#commits.length);
+    this.#commits.push({ session, job: false, footprint: this.#store.footprint });
+  }
+
+  /** Each push counted, its conflicts found only when asked, outside every answer. */
+  get pushes(): (Counted & { push: string[]; settle: string[] })[] {
+    return this.#pushes.map(({ session, at, since, ...counted }) => {
+      const footprint = this.#commits[at]?.footprint ?? { reads: [], writes: [] };
+      const beside = since === undefined ? [] : this.#commits.slice(since + 1, at);
+      const conflicts = (job: boolean): string[] => [
+        ...new Set(
+          beside
+            .filter((commit) => (job ? commit.job : !commit.job && commit.session !== session))
+            .flatMap((commit) => [
+              ...this.#store.overlap(footprint.reads, commit.footprint.writes),
+              ...this.#store.overlap(commit.footprint.reads, footprint.writes),
+            ])
+            .map((read) => ("index" in read ? `${read.table}.${read.index}` : read.table)),
+        ),
+      ];
+      return { ...counted, push: conflicts(false), settle: conflicts(true) };
+    });
+  }
+
   /** Every job scheduled until none is left, each answered with a transition where `own`; where
    * `released`, each whose reads an earlier one wrote into counted conflicted, but for the jobs
    * that scheduled it, through whose commits it was scheduled, so it never runs beside them. */
@@ -466,6 +532,7 @@ class Socket {
       const read = this.#store.spent?.documentsRead ?? 0;
       const written = this.#store.spent?.documentsWritten ?? 0;
       const named = this.#registry.last ?? "";
+      this.#commits.push({ session: this.#session, job: true, footprint: this.#store.footprint });
       const spent = this.#ran.spent[named] ?? { read: 0, written: 0 };
       this.#ran.spent[named] = { read: spent.read + read, written: spent.written + written };
       this.#ran.runs += 1;
@@ -801,6 +868,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "pushes") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], pushes: socket.pushes })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pulls") === true) {

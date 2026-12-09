@@ -83,6 +83,7 @@ import type {
 import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
 import type { Cut } from "../../../../docs/spec/fields/merge.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
+import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
   Guarded,
   Line,
@@ -298,6 +299,7 @@ export class Call {
           bytes: 0,
           largest: 0,
         }),
+        trace: await this.#trace(),
       };
     if (!(await this.#admit()))
       return {
@@ -309,6 +311,7 @@ export class Call {
           bytes: 0,
           largest: 0,
         }),
+        trace: await this.#trace(),
       };
     if ((request.retired ?? []).length > 0)
       await this.#guarded.runMutation(this.installation.component.fields.seal, {
@@ -390,6 +393,7 @@ export class Call {
   async #admit(): Promise<boolean> {
     const { request } = this;
     if ((request.asked ?? []).length === 0) return true;
+    const admitting = this.#marks.now();
     const { bound, answers, admission } = await this.#guarded.runMutation(
       this.installation.component.fields.admit,
       {
@@ -400,6 +404,7 @@ export class Call {
         records: request.asked ?? [],
       },
     );
+    this.#marks.add("admit", admitting);
     if (!bound) return false;
     this.#admission = admission;
     this.#through = admission?.readyThrough;
@@ -823,6 +828,7 @@ export class Call {
       ),
     );
     this.#marks.add("run", running);
+    this.#marks.merge(done.spent, "run");
     for (const [key, row] of trying) this.#tried.set(key, row);
     for (const { pushed: record } of held.slice(0, done.answers.length))
       this.#defer(record, trying);
@@ -1177,6 +1183,7 @@ export class Call {
 
   async #finish(): Promise<BatchAnswer> {
     const { request } = this;
+    const logging = this.#marks.now();
     const landed = [
       ...this.#bare.values(),
       ...((await this.#heads?.log(
@@ -1185,6 +1192,7 @@ export class Call {
         this.#born.size > 0 ? this.#births : {},
       )) ?? []),
     ];
+    this.#marks.add("log", logging);
     if (this.#born.size > 0) {
       if (this.#ran !== undefined)
         this.#most = Meter.most(this.#most, this.#ran, await this.#meter.used());
@@ -1223,17 +1231,31 @@ export class Call {
       this.#cut ? "cut" : "end",
     );
     const counters = [...(request.asked ?? []), ...request.records].map(({ counter }) => counter);
+    const trace = await this.#trace();
     if (request.carried === true)
       return {
         answers: this.#answers.map(({ outcome, readyThrough }, at) =>
           encodeAnswer({ outcome, readyThrough, rows: [] }, counters[at]),
         ),
         room,
+        trace,
       };
     return {
       answers: this.#answers.map((answer, at) => encodeAnswer(answer, counters[at])),
       room,
       ...(landed.length === 0 ? {} : { chunks: Paged.encode(landed) }),
+      trace,
+    };
+  }
+
+  /** {@link Hosted} */
+  async #trace(): Promise<BatchAnswer["trace"]> {
+    const metrics = await this.#meter.metrics();
+    return {
+      segments: this.#marks.spent,
+      read: metrics.documentsRead.used,
+      written: metrics.documentsWritten.used,
+      contexts: this.#opened.count,
     };
   }
 

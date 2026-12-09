@@ -17,9 +17,9 @@ use super::session::Session;
 use crate::fields::Spans;
 use crate::json::Json;
 use crate::link::wire::Replica;
-use crate::push::{Batch, PushEnvelope, ReplicaId};
+use crate::push::{Batch, Hosted, PushEnvelope, ReplicaId};
 use crate::sync::{FunctionResult, SerializedArgs};
-use crate::{RemoteResult, protocol};
+use crate::{RemoteResult, RemoteTick, protocol};
 
 /// A record the session released to push for its author, `author`'s record `push` framed as
 /// `frame`, as the replica `replica`, with the room frames its author signed in its commit as the
@@ -59,6 +59,14 @@ pub struct CarriedAnswer {
     pub counter: Turn,
     pub through: Option<Turn>,
     pub rejected: bool,
+}
+
+/// A carried batch's answer, decoded: each record's outcome and `readyThrough`, the room its
+/// transaction held past them, and its trace.
+struct Decoded {
+    verdicts: Vec<(String, i64)>,
+    room: usize,
+    trace: Hosted,
 }
 
 struct Call {
@@ -240,8 +248,9 @@ impl Carries {
 
     /// The deployment answered the call on the wire: each record it answered is admitted through
     /// its `readyThrough` or returned, and those its transaction had no room for go first in the
-    /// next call. A call it failed returns every record.
-    pub(crate) fn answered(&mut self, result: &FunctionResult) {
+    /// next call, its trace told to `tick` (docs/spec/sync/status.yaml, Hosted). A call it failed
+    /// returns every record.
+    pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         let Some(Call { author, mut sent }) = self.call.take() else {
             return;
         };
@@ -249,12 +258,18 @@ impl Carries {
             FunctionResult::Value(value) => Self::decode(value.bytes(), &sent).ok(),
             FunctionResult::ErrorMessage(_) | FunctionResult::ConvexError(_) => None,
         };
-        let Some((verdicts, room)) = answered else {
+        let Some(Decoded {
+            verdicts,
+            room,
+            trace,
+        }) = answered
+        else {
             self.room = None;
             self.returned(&sent);
             return;
         };
         self.room = Some(room);
+        tick.hosted.push(trace);
         let rest = sent.split_off(verdicts.len().min(sent.len()));
         for (record, (outcome, ready)) in sent.iter().zip(verdicts) {
             let counter = record.frame;
@@ -285,11 +300,12 @@ impl Carries {
     }
 
     /// A carried batch's answer: each record of `sent`'s outcome and `readyThrough`, absent where
-    /// it is the record's own counter (docs/spec/sync/push.yaml, Answered), and the room its
-    /// transaction held past them.
-    fn decode(value: &[u8], sent: &[Carry]) -> RemoteResult<(Vec<(String, i64)>, usize)> {
-        let batch = Spans::exact(value, "carried answer", &["answers", "room"])?;
+    /// it is the record's own counter (docs/spec/sync/push.yaml, Answered), the room its
+    /// transaction held past them, and its trace.
+    fn decode(value: &[u8], sent: &[Carry]) -> RemoteResult<Decoded> {
+        let batch = Spans::exact(value, "carried answer", &["answers", "room", "trace"])?;
         let room = batch.index("room")?;
+        let trace = Hosted::decode(batch.required("trace")?)?;
         let answers = batch
             .array("answers")?
             .zip(sent)
@@ -306,6 +322,10 @@ impl Carries {
                 Ok((answer.string("outcome")?, through))
             })
             .collect::<RemoteResult<_>>()?;
-        Ok((answers, room))
+        Ok(Decoded {
+            verdicts: answers,
+            room,
+            trace,
+        })
     }
 }

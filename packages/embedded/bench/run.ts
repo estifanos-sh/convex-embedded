@@ -38,8 +38,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
                             or costs: the fast cost rows of that table alone (core answered pushes,
-                            core page keystroke, core bounded, chunk laws, the outbox elsewhere and
-                            doubled), with the same reds.json rule,
+                            core pushed keystroke, core page keystroke, core bounded, chunk laws,
+                            the outbox elsewhere and doubled), with the same reds.json rule,
                             or two Node devices finding each other by DNS-SD and linking by
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
@@ -1309,6 +1309,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
 /** The scale rows `--race costs` keeps; the outbox selectors it adds run under `outbox scale`. */
 const COST_ROWS: ReadonlySet<string> = new Set([
   "core answered pushes",
+  "core pushed keystroke",
   "core page keystroke",
   "core bounded",
   "chunk laws",
@@ -1464,6 +1465,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
       ["scale", "waited", pack, socket, join(stores, "waited-unlanded"), "unlanded"],
     ],
     ["core answered pushes", core, ["scale", "answered", pack, socket, join(stores, "answered")]],
+    ["core pushed keystroke", core, ["scale", "pushed", pack, socket, join(stores, "pushed")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],
     ["core settled child", core, ["scale", "child", pack, socket, join(stores, "child")]],

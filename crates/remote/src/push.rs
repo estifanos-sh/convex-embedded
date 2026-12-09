@@ -1133,6 +1133,42 @@ pub(crate) struct Batched {
     pub(crate) answers: Vec<RecordAnswer>,
     pub(crate) room: usize,
     pub(crate) landed: Vec<(String, value::Shared)>,
+    pub(crate) trace: Hosted,
+}
+
+/// docs/spec/sync/status.yaml, Hosted: what a push call's transaction spent, as the deployment
+/// measured it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Hosted {
+    /// Each segment of the call and the milliseconds it took on the deployment's timer.
+    pub segments: Vec<(String, f64)>,
+    pub read: u64,
+    pub written: u64,
+    pub contexts: u64,
+}
+
+impl Hosted {
+    pub(crate) fn decode(bytes: &[u8]) -> RemoteResult<Self> {
+        let wire = Spans::exact(
+            bytes,
+            "push trace",
+            &["segments", "read", "written", "contexts"],
+        )?;
+        let mut segments = Vec::new();
+        for segment in wire.array("segments")? {
+            let segment = Spans::exact(segment, "push trace segment", &["name", "ms"])?;
+            let Some(Value::Float64(ms)) = segment.value("ms")? else {
+                return Err(segment.invalid("ms", "a number"));
+            };
+            segments.push((segment.string("name")?, ms));
+        }
+        Ok(Self {
+            segments,
+            read: wire.count("read")?,
+            written: wire.count("written")?,
+            contexts: wire.count("contexts")?,
+        })
+    }
 }
 
 /// One record's answer, decoded.
@@ -1207,9 +1243,10 @@ impl RecordAnswer {
         let batch = Spans::exact(
             shared.bytes(),
             "batch answer",
-            &["answers", "room", "chunks"],
+            &["answers", "room", "chunks", "trace"],
         )?;
         let room = batch.index("room")?;
+        let trace = Hosted::decode(batch.required("trace")?)?;
         let answers = batch.array("answers")?;
         if answers.len() > sent.len() {
             return Err(RemoteError::protocol(
@@ -1232,6 +1269,7 @@ impl RecordAnswer {
             answers,
             room,
             landed,
+            trace,
         })
     }
 

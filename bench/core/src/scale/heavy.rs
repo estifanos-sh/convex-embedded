@@ -195,6 +195,12 @@ impl Socket {
             .unwrap_or(0))
     }
 
+    /// Each `embedded:push` a device core ran so far, in commit order, as the socket counted it.
+    pub(super) fn pushes(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"pushes":true}"#)?;
+        Ok(answer["pushes"].as_array().cloned().unwrap_or_default())
+    }
+
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
     pub(super) fn written(&mut self) -> Result<u64, String> {
         Ok(self.tables_written()?.values().sum())

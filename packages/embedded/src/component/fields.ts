@@ -1121,19 +1121,18 @@ export const push = mutation({
     return {
       records: v.array(pushedValidator()),
       tails: tailsValidator(),
-      marked: v.optional(v.boolean()),
       admission: v.optional(admissionValidator()),
     };
   },
   get returns() {
     return v.object({
       records: v.array(loggedAnswerValidator()),
-      spent: v.optional(v.record(v.string(), v.number())),
+      spent: v.record(v.string(), v.number()),
     });
   },
-  handler: async (ctx, { records, tails: handed, marked, admission }) => {
+  handler: async (ctx, { records, tails: handed, admission }) => {
     const out: Infer<ReturnType<typeof loggedAnswerValidator>>[] = [];
-    const spent = new Spent(marked === true);
+    const spent = new Spent();
     const snapshot = ctx.meta.getSnapshotTs();
     const tails = await Author.handed(ctx.db, snapshot, handed);
     const admissions = new Admissions(ctx, admission);

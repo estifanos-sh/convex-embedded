@@ -259,6 +259,9 @@ pub struct RemoteTick {
     pub store_jobs: usize,
     /// Longest hosted round trip among the settlements.
     pub push_hosted_ms_max: u64,
+    /// docs/spec/sync/status.yaml, Hosted: what each push call answered this turn spent on the
+    /// deployment.
+    pub hosted: Vec<crate::push::Hosted>,
     /// Completions the core dropped as stale across drivers: a socket's events after it was
     /// superseded, a token for a link that moved on, an answer to nothing issued.
     pub stale: usize,
@@ -420,6 +423,7 @@ impl RemoteTick {
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
+        self.hosted.extend(other.hosted);
         self.stale = self.stale.max(other.stale);
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;

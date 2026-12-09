@@ -31,6 +31,7 @@ import { nextValidator, statusValidator } from "../component/status";
 import type { Replayed as Files } from "../../../../docs/spec/files/storage.yaml";
 import type { Carried as CarriedLaw, Claim } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Held, Run, Runs } from "../../../../docs/spec/mutations/replay.yaml";
+import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
 import type {
   Answered,
   Carried,
@@ -616,13 +617,20 @@ export const landedValidator = () =>
   v.object({ field: v.string(), chunks: v.union(unstartedValidator(), startedValidator()) });
 export type Landed = Infer<ReturnType<typeof landedValidator>>;
 
-/** {@link Carried} */
+/** {@link Carried}, {@link Hosted} */
 export const batchAnswerValidator = () =>
   v.object({
     answers: v.array(sentAnswerValidator()),
     room: v.number(),
     /** {@link Paged} */
     chunks: v.optional(pagedValidator(landedValidator())),
+    /** {@link Hosted} */
+    trace: v.object({
+      segments: v.array(v.object({ name: v.string(), ms: v.number() })),
+      read: v.number(),
+      written: v.number(),
+      contexts: v.number(),
+    }),
   });
 export type BatchAnswer = Infer<ReturnType<typeof batchAnswerValidator>>;
 
@@ -753,10 +761,13 @@ export const runValidator = () =>
   });
 export type RunRequest = Infer<ReturnType<typeof runValidator>>;
 
+/** {@link Hosted} */
 export const ranValidator = () =>
   v.object({
     answers: v.array(replayedValidator()),
     contexts: v.number(),
+    /** {@link Hosted} */
+    spent: v.record(v.string(), v.number()),
     ended: v.optional(v.object({ at: v.number(), why: v.string() })),
     refused: v.optional(
       v.object({ at: v.number(), error: errorValidator(), limit: v.optional(v.string()) }),

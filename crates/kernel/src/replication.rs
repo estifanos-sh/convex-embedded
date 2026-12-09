@@ -811,11 +811,12 @@ impl Core {
     }
 
     /// docs/spec/sync/status.yaml, Emitted
-    fn ticked(&mut self, tick: remote::RemoteTick) {
+    fn ticked(&mut self, mut tick: remote::RemoteTick) {
         let reconnected = tick.reconnected;
+        let hosted = std::mem::take(&mut tick.hosted);
         let tick: binding::Tick = tick.into();
         if let Some(mut trace) = self.outbox.traced() {
-            trace.tick(&tick, reconnected);
+            trace.tick(&tick, reconnected, &hosted);
         }
         self.outbox.effect(&CoreEffect::Tick { tick });
     }

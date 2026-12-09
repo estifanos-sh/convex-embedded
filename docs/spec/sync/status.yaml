@@ -155,6 +155,24 @@ Emitted:
     frames it carried. A host builds no span of what the core does.
   from: [Spans, Derived, principles.OnePath, principles.Events]
 
+Hosted:
+  rule: >-
+    Every push call's answer carries `trace`, what its transaction spent as the deployment measured
+    it: the time on the deployment's own timer each segment of the call took (`admit`, a record
+    run `alone`, a shared `run`, the `log` of its held fields, the whole `call`, and each segment a
+    run and the component's push it calls measured inside it, named under it: `run.replay`,
+    `run.push.admission`, `run.push.settle`), the documents its transaction read and wrote
+    (Convex's transaction metrics, the component's nested calls included), and the nested contexts
+    it opened. The core turns it into one `remote.push.hosted` span, a child of the `remote.push`
+    open when the answer lands, ending then, with those counts, and one child of it per segment,
+    laid back to back before the answer, a segment named under another laid inside it and the
+    call's time no segment names under `other`, so it reaches the host's exporters as every span
+    does and no second path carries it. A Convex retry of the call after a write conflict is not
+    visible to the transaction: its answer is the attempt that committed, and each attempt that
+    conflicted is seen only in the deployment's log stream, as a `function_execution` event of its
+    own under the call's request id carrying `occ_info`.
+  from: [Emitted, principles.OnePath]
+
 Observed:
   rule: >-
     The core opens a span only while its host observes spans (`observe` with `spans`), which a

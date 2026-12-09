@@ -319,7 +319,7 @@ impl Trace<'_> {
 
     /// One replication turn: its own span, its settlements, the round trip of its pushes, and the
     /// drain of a backlog a reconnect found.
-    pub(crate) fn tick(&mut self, tick: &Tick, reconnected: bool) {
+    pub(crate) fn tick(&mut self, tick: &Tick, reconnected: bool, hosted: &[remote::Hosted]) {
         let mut events = Vec::new();
         for event in &tick.events {
             match event {
@@ -409,7 +409,7 @@ impl Trace<'_> {
             );
         }
         self.drain(tick, reconnected, queued, inflight);
-        self.push(tick, inflight);
+        self.push(tick, inflight, hosted);
     }
 
     fn drain(&mut self, tick: &Tick, reconnected: bool, queued: u32, inflight: u32) {
@@ -454,7 +454,7 @@ impl Trace<'_> {
         };
     }
 
-    fn push(&mut self, tick: &Tick, inflight: u32) {
+    fn push(&mut self, tick: &Tick, inflight: u32, hosted: &[remote::Hosted]) {
         let parent = match &self.traced.drain {
             Drain::Queued { open, .. } => Some(open.id),
             Drain::Empty => None,
@@ -480,6 +480,9 @@ impl Trace<'_> {
                 failed + tick.push_failed,
             ),
         };
+        for each in hosted {
+            self.hosted(open.id, each);
+        }
         if inflight == 0 && accepted + failed > 0 {
             self.close(
                 open,
@@ -498,6 +501,80 @@ impl Trace<'_> {
                 failed,
             };
         }
+    }
+
+    /// docs/spec/sync/status.yaml, Hosted: one push call's spend on the deployment, ending now,
+    /// with a child per segment laid back to back before it, a segment named under another
+    /// (`run.push`) laid inside it, and `push.other` for the call's time no segment names.
+    fn hosted(&mut self, parent: u32, hosted: &remote::Hosted) {
+        let total = hosted
+            .segments
+            .iter()
+            .find(|(name, _)| name == "call")
+            .map_or_else(
+                || hosted.segments.iter().map(|(_, ms)| ms).sum(),
+                |(_, ms)| *ms,
+            );
+        let end = self.traced.now;
+        let start = end - total;
+        let id = self.closed(
+            "remote.push.hosted".to_owned(),
+            parent,
+            (start, end),
+            vec![
+                number("read", u32::try_from(hosted.read).unwrap_or(u32::MAX)),
+                number("written", u32::try_from(hosted.written).unwrap_or(u32::MAX)),
+                number(
+                    "contexts",
+                    u32::try_from(hosted.contexts).unwrap_or(u32::MAX),
+                ),
+            ],
+        );
+        let mut laid: Vec<(&str, u32, f64)> = Vec::new();
+        let mut at = start;
+        for (name, ms) in hosted.segments.iter().filter(|(name, _)| name != "call") {
+            let within = name
+                .rsplit_once('.')
+                .and_then(|(parent, _)| laid.iter_mut().find(|(laid, ..)| *laid == parent));
+            let (owner, from) = if let Some((_, owner, cursor)) = within {
+                let from = *cursor;
+                *cursor += ms;
+                (*owner, from)
+            } else {
+                let from = at;
+                at += ms;
+                (id, from)
+            };
+            let child = self.closed(format!("push.{name}"), owner, (from, from + ms), Vec::new());
+            laid.push((name, child, from));
+        }
+        if at < end {
+            self.closed("push.other".to_owned(), id, (at, end), Vec::new());
+        }
+    }
+
+    fn closed(
+        &mut self,
+        name: String,
+        parent: u32,
+        (start, end): (f64, f64),
+        attributes: Vec<SpanAttribute>,
+    ) -> u32 {
+        let traced = &mut *self.traced;
+        traced.next = traced.next.wrapping_add(1);
+        let id = traced.next;
+        self.emit(Span {
+            id,
+            parent: Some(parent),
+            name,
+            start,
+            attributes,
+            phase: SpanPhase::Closed {
+                end,
+                events: Vec::new(),
+            },
+        });
+        id
     }
 
     /// Replication's status moved: a phase other than `online` holds a connect open until it is

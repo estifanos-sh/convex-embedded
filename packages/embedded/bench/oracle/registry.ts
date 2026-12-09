@@ -73,6 +73,9 @@ export class Registry {
   job: string | undefined;
   /** Each nested mutation's calls and the bytes of the arguments handed them, by name. */
   readonly handed = new Map<string, { calls: number; bytes: number }>();
+  /** The nested calls every function made so far, queries and mutations, each a function
+   * execution of its own on Convex. */
+  calls = 0;
   /** Where set, each function call's arguments and result as Convex's JSON carries them, by
    * name: what crosses between functions (`large`). */
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
@@ -219,6 +222,7 @@ export class Registry {
         },
       ) => {
         const { name: called, run } = this.#handler(reference);
+        this.calls += 1;
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
         const ranges = options?.transactionLimits?.databaseQueries;
@@ -250,6 +254,7 @@ export class Registry {
       ) => {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
+        this.calls += 1;
         const given = crossed(args ?? {});
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;

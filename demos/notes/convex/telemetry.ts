@@ -160,3 +160,147 @@ export const summary = internalQuery({
       .sort((a, b) => a.name.localeCompare(b.name) || a.platform.localeCompare(b.platform));
   },
 });
+
+type Execution = {
+  requestId: string;
+  path: string;
+  type: string;
+  status: string;
+  error?: string;
+  start: number;
+  executionMs: number;
+  userMs?: number;
+  retries: number;
+  conflict?: { table: string; source: string };
+  read: number;
+  written: number;
+};
+
+/** The receiver's own executions, which a stream to this deployment would report back each
+ * delivery. */
+/** The characters of a failure's message kept: its code and first line, not its stack. */
+const ERROR = 300;
+
+const RECEIVER = new Set(["telemetry:executed", "POST /telemetry/executions"]);
+
+/** A log stream's `function_execution` event, or `undefined` for any other event or the
+ * receiver's own. */
+function decodeExecution(input: unknown): Execution | undefined {
+  const event = object(input);
+  if (event?.topic !== "function_execution") return undefined;
+  const fn = object(event.function);
+  if (typeof fn?.path === "string" && RECEIVER.has(fn.path)) return undefined;
+  const usage = object(event.usage);
+  const occ = object(event.occ_info);
+  const {
+    timestamp,
+    status,
+    error_message,
+    execution_time_ms,
+    user_execution_time_ms,
+    mutation_retry_count,
+  } = event;
+  if (
+    typeof fn?.request_id !== "string" ||
+    typeof fn.path !== "string" ||
+    typeof fn.type !== "string" ||
+    typeof status !== "string" ||
+    typeof timestamp !== "number" ||
+    typeof execution_time_ms !== "number"
+  )
+    return undefined;
+  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  return {
+    requestId: fn.request_id,
+    path: fn.path,
+    type: fn.type,
+    status,
+    ...(typeof error_message === "string" ? { error: error_message.slice(0, ERROR) } : {}),
+    start: timestamp - execution_time_ms,
+    executionMs: execution_time_ms,
+    ...(typeof user_execution_time_ms === "number" ? { userMs: user_execution_time_ms } : {}),
+    retries: count(mutation_retry_count),
+    ...(typeof occ?.table_name === "string" && typeof occ.write_source === "string"
+      ? { conflict: { table: occ.table_name, source: occ.write_source } }
+      : {}),
+    read: count(usage?.database_read_documents),
+    written: count(usage?.database_write_documents),
+  };
+}
+
+/** The `function_execution` events of a log stream webhook's body, a JSON array of events. */
+export function decodeExecutions(input: unknown): Execution[] | undefined {
+  if (!Array.isArray(input)) return undefined;
+  return input.flatMap((event) => decodeExecution(event) ?? []);
+}
+
+const execution = v.object({
+  requestId: v.string(),
+  path: v.string(),
+  type: v.string(),
+  status: v.string(),
+  error: v.optional(v.string()),
+  start: v.number(),
+  executionMs: v.number(),
+  userMs: v.optional(v.number()),
+  retries: v.number(),
+  conflict: v.optional(v.object({ table: v.string(), source: v.string() })),
+  read: v.number(),
+  written: v.number(),
+});
+
+/** One webhook delivery's function executions; a delivery the stream sends again adds nothing. */
+export const executed = internalMutation({
+  args: { executions: v.array(execution) },
+  returns: v.null(),
+  handler: async (ctx, { executions }) => {
+    for (const each of executions) {
+      const known = await ctx.db
+        .query("executions")
+        .withIndex("by_request", (q) => q.eq("requestId", each.requestId))
+        .collect();
+      if (known.some(({ path, start }) => path === each.path && start === each.start)) continue;
+      await ctx.db.insert("executions", each);
+    }
+    return null;
+  },
+});
+
+/** Per function path: the executions, their p50 and p95 server time, retries and conflicts. */
+export const executions = internalQuery({
+  args: { since: v.number(), until: v.optional(v.number()) },
+  returns: v.array(
+    v.object({
+      path: v.string(),
+      count: v.number(),
+      p50: v.number(),
+      p95: v.number(),
+      retries: v.number(),
+      conflicts: v.number(),
+    }),
+  ),
+  handler: async (ctx, { since, until }) => {
+    const rows = await ctx.db
+      .query("executions")
+      .withIndex("by_start", (q) =>
+        until === undefined ? q.gte("start", since) : q.gte("start", since).lt("start", until),
+      )
+      .collect();
+    const groups = new Map<string, { durations: number[]; retries: number; conflicts: number }>();
+    for (const { path, executionMs, retries, conflict } of rows) {
+      const group = groups.get(path) ?? { durations: [], retries: 0, conflicts: 0 };
+      group.durations.push(executionMs);
+      group.retries += retries;
+      group.conflicts += conflict === undefined ? 0 : 1;
+      groups.set(path, group);
+    }
+    return [...groups]
+      .map(([path, { durations, retries, conflicts }]) => {
+        durations.sort((a, b) => a - b);
+        const at = (q: number) =>
+          durations[Math.min(durations.length - 1, Math.floor(q * durations.length))] ?? 0;
+        return { path, count: durations.length, p50: at(0.5), p95: at(0.95), retries, conflicts };
+      })
+      .sort((a, b) => a.path.localeCompare(b.path));
+  },
+});

@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactElement } from "react";
 import { api } from "~convex/_generated/api";
 
 import { Icon } from "./icon";
+import { useLock } from "./keys";
 import { client, router } from "./lib/client";
 import { Banner, decodeFailure, type Attempt } from "./ui";
 
@@ -32,6 +33,7 @@ export function NewSpace(props: {
   const [kind, setKind] = useState<Kind>("shared");
   const [name, setName] = useState("");
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const keyed = useLock().kind === "unlocked";
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setAttempt({ kind: "running" });
@@ -100,7 +102,7 @@ export function NewSpace(props: {
             <button
               className="button primary block"
               type="submit"
-              disabled={attempt.kind === "running"}
+              disabled={attempt.kind === "running" || !keyed}
             >
               {attempt.kind === "running" ? <span className="spinner" /> : null}
               Create space
@@ -119,6 +121,7 @@ export function NewSpace(props: {
 export function FirstSpace(props: { onMore: () => void }): ReactElement {
   const [name, setName] = useState("");
   const [attempt, setAttempt] = useState<Attempt>({ kind: "idle" });
+  const keyed = useLock().kind === "unlocked";
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
     setAttempt({ kind: "running" });
@@ -144,7 +147,7 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
         <button
           className="button primary"
           type="submit"
-          disabled={attempt.kind === "running" || name.trim() === ""}
+          disabled={attempt.kind === "running" || name.trim() === "" || !keyed}
         >
           {attempt.kind === "running" ? <span className="spinner" /> : null}
           Create space

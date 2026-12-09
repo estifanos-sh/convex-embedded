@@ -1816,7 +1816,7 @@ impl RemoteDriver {
             Waiter::Reset => self.reset_answered(&result, tick),
             Waiter::Directory => self.directory.answered(&result, tick),
             Waiter::Keyring { id } => self.keyrings.answered(id, &result),
-            Waiter::Carry => self.carries.answered(&result),
+            Waiter::Carry => self.carries.answered(&result, tick),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
             Waiter::Stamp | Waiter::Epoch if self.authenticating() => {}
