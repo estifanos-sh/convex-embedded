@@ -2,7 +2,7 @@
 extension Wire {
   enum Contract {
     static let bridge = "sha256:290066dd7e4f79613ab65f9552015a052f57ae37780addff782920f3ea0838c3"
-    static let wire = "sha256:fd0b4f5d4b7d2e6c47221185237a09862f93d4671b9f7302c7a9797c2bcbf10c"
+    static let wire = "sha256:684f7d27ca17a5fe3b523f6c28801db177c3951bfe16f841458d72cf5288f43e"
     static let storage = "sha256:e5f4b909059a834078ca46b555e4b33a8f7d83e4760b3e9cc7cecc85b5334787"
   }
 }
