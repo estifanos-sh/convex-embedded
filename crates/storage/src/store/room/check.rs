@@ -248,10 +248,9 @@ impl Room {
             .is_some_and(|held| held.stage == Stage::HeaderAhead);
         if let Some(held) = self.frames.get_mut(&key) {
             held.writes.clone_from(&frame.writes);
+            held.motions.clone_from(&frame.motions);
             held.values.clone_from(&frame.values);
         }
-        self.moves
-            .note(key, frame.header.digest, key.0 == self.me, frame);
         if waits {
             self.stage(key, Stage::BodyAhead);
             return Taken::Waits;
@@ -292,15 +291,15 @@ impl Room {
         }
         // docs/spec/sync/peers.yaml, Forked: a convicted chain's bodies past its cut are not kept.
         let cut = self.cut(header.author, header.turn);
-        let (writes, values) = if cut {
-            (Vec::new(), Vec::new())
+        let (writes, motions, values) = if cut {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
-            (frame.writes.clone(), frame.values.clone())
+            (
+                frame.writes.clone(),
+                frame.motions.clone(),
+                frame.values.clone(),
+            )
         };
-        if bodied && !cut {
-            self.moves
-                .note(key, header.digest, header.author == self.me, frame);
-        }
         let stage = match (bodied, cut) {
             (false, _) => Stage::Header,
             (true, true) => Stage::Cut,
@@ -312,6 +311,7 @@ impl Room {
                 header: header.clone(),
                 signature: frame.signature,
                 writes,
+                motions,
                 values,
                 stage,
                 depth: header.depth(),

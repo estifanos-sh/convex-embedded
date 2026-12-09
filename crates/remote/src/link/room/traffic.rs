@@ -444,17 +444,12 @@ impl Stream {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: this end's own undecided departures a standing
-    /// undecided departure of the same epoch outranks, each once, whose arrivals elsewhere it
-    /// withdraws; only rows whose departures moved since the last read are judged. A departure the
-    /// marks decided moved the row at the deployment, whose landing states where it stands.
+    /// docs/spec/sync/peers.yaml, Departed
     pub fn lost(&mut self) -> Vec<[u8; 32]> {
         self.lend(|_, order| order.lost()).unwrap_or_default()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: this end's verdict withdrawing its own arrival that
-    /// names the lost departure `departure`, framed and sent; none where it holds no such arrival
-    /// or writes no frame.
+    /// docs/spec/sync/peers.yaml, Departed
     pub fn withdraw(
         &mut self,
         departure: &[u8; 32],
@@ -462,9 +457,9 @@ impl Stream {
     ) -> Option<Frame> {
         let (table, row, epoch) = self
             .lend(|_, order| {
-                let (unit, epoch) = order.room.moves().own(departure)?;
-                let (table, row, _) = order.facts.spell(unit)?;
-                Some((table, row, *epoch))
+                let (unit, epoch) = order.room.arrived(departure)?;
+                let (table, row, _) = order.facts.spell(&unit)?;
+                Some((table, row, epoch))
             })
             .flatten()?;
         let withdrawal = Named {

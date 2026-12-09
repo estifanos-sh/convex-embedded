@@ -15,7 +15,7 @@ pub use self::check::{Proof, Taken};
 pub use self::claims::Claims;
 pub use self::landing::Unit;
 pub use self::landing::{LandedUnits, UnitLanded};
-pub use self::moves::{Motion, Moved, Moves};
+pub use self::moves::Motion;
 pub use self::named::{Keyed, Named};
 #[cfg(feature = "counters")]
 pub use self::order::WORK;

@@ -823,7 +823,7 @@ impl Stream {
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
     pub fn moves(&self) -> usize {
-        self.room(|room| room.moves().resident()).unwrap_or(0)
+        self.room(Room::moves).unwrap_or(0)
     }
 
     /// docs/spec/storage/durability.md, Savepoint

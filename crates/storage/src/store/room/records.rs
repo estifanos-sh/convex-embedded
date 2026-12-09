@@ -406,12 +406,8 @@ impl Order<'_, '_> {
     /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn met(&self) -> BTreeSet<(String, String)> {
-        let units: BTreeSet<&crate::room::UnitKey> = self
-            .room
-            .occupied()
-            .map(|cell| &cell.unit)
-            .chain(self.room.moves().rows())
-            .collect();
+        let units: BTreeSet<&crate::room::UnitKey> =
+            self.room.occupied().map(|cell| &cell.unit).collect();
         units
             .into_iter()
             .filter_map(|unit| self.facts.spell(unit))

@@ -20,7 +20,7 @@ use super::check::Conviction;
 use super::render::{Change, note};
 use crate::store::order::Event;
 use crate::store::room::claims::Claims;
-use crate::store::room::moves::{Motion, Moved};
+use crate::store::room::moves::Motion;
 
 /// docs/spec/sync/peers.yaml, Effects, Ranked: what frames a run's record in each room it wrote
 /// rows of, inside the transaction of its commit, given that transaction, the record's mutation
@@ -256,6 +256,8 @@ pub(super) struct Held {
     pub(super) header: Header,
     pub(super) signature: [u8; 64],
     pub(super) writes: Vec<Write>,
+    /// docs/spec/sync/peers.yaml, Departed
+    pub(super) motions: Vec<(u32, Motion)>,
     pub(super) values: Vec<Option<value::Value>>,
     pub(super) stage: Stage,
     pub(super) depth: u64,
@@ -273,12 +275,12 @@ pub(super) struct Held {
 }
 
 impl Held {
-    fn frame(&self, moves: &Moved) -> Frame {
+    fn frame(&self) -> Frame {
         Frame {
             header: self.header.clone(),
             signature: self.signature,
             writes: self.writes.clone(),
-            motions: moves.motions((self.header.author, self.header.turn)),
+            motions: self.motions.clone(),
             values: self.values.clone(),
         }
     }
@@ -501,8 +503,6 @@ pub struct Room {
     /// The cells whose next render offers every write standing there: a render that reached no
     /// store, or a switched row's, which took back what it offered.
     pub(super) unoffered: BTreeSet<CellKey>,
-    /// docs/spec/sync/peers.yaml, Departed
-    pub(super) moves: Moved,
     /// docs/spec/sync/peers.yaml, Superseded
     pub(super) claims: Claims,
 }
@@ -537,7 +537,6 @@ impl Room {
             unheld: BTreeSet::new(),
             changes: BTreeMap::new(),
             unoffered: BTreeSet::new(),
-            moves: Moved::default(),
             claims: Claims::default(),
         }
     }
@@ -1228,6 +1227,7 @@ impl Room {
                 if let Some(held) = self.frames.get_mut(&key) {
                     held.values = Vec::new();
                     held.writes = Vec::new();
+                    held.motions = Vec::new();
                 }
                 pruned.push((key.0, key.1, Pruned::Header));
             } else {
@@ -1240,34 +1240,64 @@ impl Room {
                 }
             }
         }
-        for (author, turn, _) in &pruned {
-            self.moves.decide((*author, *turn));
-        }
         pruned
     }
 
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
-    pub const fn moves(&self) -> &Moved {
-        &self.moves
+    pub fn motion(&self, author: Author, turn: u32, op: u32) -> Motion {
+        self.frames
+            .get(&(author, turn))
+            .and_then(|held| {
+                let at = held.motions.binary_search_by_key(&op, |(at, _)| *at).ok()?;
+                held.motions.get(at).map(|(_, motion)| *motion)
+            })
+            .unwrap_or_default()
+    }
+
+    /// docs/spec/sync/peers.yaml, Departed
+    pub fn motions<'a>(
+        &'a self,
+        unit: &UnitKey,
+    ) -> impl Iterator<Item = (u32, u32, Motion, Option<Epoch>)> + 'a {
+        let me = self.me;
+        self.index
+            .range((unit.clone(), me, 0, 0)..=(unit.clone(), me, u32::MAX, u32::MAX))
+            .filter_map(move |(_, _, turn, op)| {
+                let held = self.frames.get(&(me, *turn))?;
+                let motion = self.motion(me, *turn, *op);
+                let write = held.writes.get(usize::try_from(*op).ok()?)?;
+                (motion != Motion::Stay).then(|| (*turn, *op, motion, write.cell.epoch()))
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Departed
     #[must_use]
-    pub fn motion(&self, author: Author, turn: u32, op: u32) -> Motion {
-        if self
-            .frames
-            .get(&(author, turn))
-            .is_none_or(|held| held.writes.len() <= usize::try_from(op).unwrap_or(usize::MAX))
-        {
-            return Motion::Stay;
-        }
-        self.moves.motion((author, turn, op))
+    pub fn arrived(&self, departure: &[u8; 32]) -> Option<(UnitKey, Epoch)> {
+        let me = self.me;
+        self.frames
+            .range((me, 0)..=(me, u32::MAX))
+            .flat_map(|(_, held)| held.motions.iter().map(move |motion| (held, *motion)))
+            .find_map(|(held, (op, motion))| {
+                let write = held.writes.get(usize::try_from(op).ok()?)?;
+                let epoch = write.cell.epoch()?;
+                let placed = self
+                    .index
+                    .contains(&(write.unit().clone(), me, held.header.turn, op));
+                (motion == Motion::Arrive(*departure) && placed)
+                    .then(|| (write.unit().clone(), epoch))
+            })
+            .filter(|(unit, epoch)| {
+                !self
+                    .motions(unit)
+                    .any(|(.., motion, _)| motion == Motion::Withdraw(epoch.digest))
+            })
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    pub const fn moves_mut(&mut self) -> &mut Moved {
-        &mut self.moves
+    #[must_use]
+    pub fn moves(&self) -> usize {
+        self.frames.values().map(|held| held.motions.len()).sum()
     }
 
     /// docs/spec/sync/peers.yaml, Released: the answer of this end's own record `(writer,
@@ -1483,7 +1513,7 @@ impl Room {
         self.frames
             .get(&(author, turn))
             .filter(|held| self.relays(&held.header))
-            .map(|held| held.frame(&self.moves))
+            .map(Held::frame)
     }
 
     /// `author`'s frames from `from` on that this end may relay: none its conviction cut, none
@@ -1495,7 +1525,7 @@ impl Room {
         self.frames
             .range((author, from)..=(author, u32::MAX))
             .filter(|(_, held)| self.relays(&held.header))
-            .map(|(_, held)| held.frame(&self.moves))
+            .map(|(_, held)| held.frame())
             .collect()
     }
 }

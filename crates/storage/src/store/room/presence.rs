@@ -1,9 +1,11 @@
 //! docs/spec/sync/peers.yaml, Departed
 
+use std::collections::BTreeSet;
+
 use sequence::room::{Author, Marks, Rank, Reference};
 
 use crate::error::StorageError;
-use crate::room::{CellKey, Epoch, Facts, Order, Room, Snapshots, UnitKey, UnitLanded};
+use crate::room::{CellKey, Epoch, Facts, Motion, Order, Room, Snapshots, UnitKey, UnitLanded};
 
 /// docs/spec/sync/peers.yaml, Departed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,39 +83,35 @@ impl Order<'_, '_> {
     #[must_use]
     pub fn stands(&self, table: &str, row: &str) -> (Presence, Option<Epoch>) {
         let landed = self.facts.epoch(table, row);
-        let room = &*self.room;
-        let me = room.me();
-        let Some((unit, moves)) = self
-            .facts
-            .unit(table, row, None, false)
-            .and_then(|unit| Some((room.moves().row(&unit)?, unit)))
-            .map(|(moves, unit)| (unit, moves))
-        else {
+        let Some(unit) = self.facts.unit(table, row, None, false) else {
             return (Presence::Here(landed), landed);
         };
-        let undecided = |author: Author, turn: u32| {
-            author == me
-                && room.live(author, turn)
-                && !room.decided(&unit, author, turn, &mut &self.facts)
-        };
+        let room = &*self.room;
+        let mut arrivals = Vec::new();
+        let mut left = BTreeSet::new();
+        let mut withdrawn = BTreeSet::new();
+        for (turn, op, motion, epoch) in room.motions(&unit) {
+            match (motion, epoch) {
+                (Motion::Arrive(_), Some(epoch)) => arrivals.push((turn, op, epoch)),
+                (Motion::Depart, left_epoch) => {
+                    left.insert(left_epoch);
+                }
+                (Motion::Withdraw(arrival), _) => {
+                    withdrawn.insert(arrival);
+                }
+                (Motion::Arrive(_) | Motion::Stay, _) => {}
+            }
+        }
         let departed = |epoch: Option<Epoch>| {
-            moves.leaving(epoch).any(|(author, turn, _)| {
-                #[cfg(feature = "counters")]
-                STOOD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                undecided(author, turn)
-            })
+            let hit = left.contains(&epoch);
+            #[cfg(feature = "counters")]
+            STOOD.fetch_add(u64::from(hit), std::sync::atomic::Ordering::Relaxed);
+            hit
         };
-        let withdrawn = |epoch: &Epoch| {
-            moves
-                .withdrawn(&epoch.digest)
-                .any(|(author, turn)| *author == epoch.author && room.live(*author, *turn))
-        };
-        let standing: Vec<(Option<sequence::room::Rank>, Epoch)> = moves
-            .arrivals()
-            .filter(|((author, turn), epoch)| {
-                undecided(*author, *turn) && !withdrawn(epoch) && !departed(Some(*epoch))
-            })
-            .map(|((author, turn), epoch)| (ranked(room, author, turn, 0), epoch))
+        let standing: Vec<(Option<Rank>, Epoch)> = arrivals
+            .into_iter()
+            .filter(|(.., epoch)| !withdrawn.contains(&epoch.digest) && !departed(Some(*epoch)))
+            .map(|(turn, op, epoch)| (ranked(room, room.me(), turn, op), epoch))
             .collect();
         match standing[..] {
             [(_, epoch)] => (Presence::Here(Some(epoch)), Some(epoch)),
@@ -127,38 +125,34 @@ impl Order<'_, '_> {
     }
 
     /// docs/spec/sync/peers.yaml, Departed
-    pub fn lost(&mut self) -> Vec<[u8; 32]> {
-        let me = self.room.me();
-        let mut found = Vec::new();
-        let contested = self.room.moves_mut().contested();
+    #[must_use]
+    pub fn lost(&self) -> Vec<[u8; 32]> {
         let room = &*self.room;
-        for row in &contested {
-            let Some(moves) = room.moves().row(row) else {
-                continue;
-            };
-            let standing = |author: Author, turn: u32| {
-                room.live(author, turn) && !room.decided(row, author, turn, &mut &self.facts)
-            };
-            for ((author, turn), left, op) in moves.departures() {
-                if author != me || !standing(author, turn) {
-                    continue;
-                }
-                let Some(rank) = ranked(room, author, turn, op) else {
-                    continue;
+        let me = room.me();
+        let mut found = Vec::new();
+        for (&(author, turn), held) in room.frames.range((me, 0)..=(me, u32::MAX)) {
+            let beaten = held.motions.iter().any(|&(op, motion)| {
+                let Some(write) = usize::try_from(op).ok().and_then(|at| held.writes.get(at))
+                else {
+                    return false;
                 };
-                let beaten = moves.leaving(left).any(|(other, at, by)| {
-                    standing(other, at)
-                        && ranked(room, other, at, by).is_some_and(|held| held > rank)
-                });
-                if let (true, Some((header, _))) = (beaten, room.header(author, turn)) {
-                    found.push(((author, turn), header.digest));
-                }
+                let placed = room
+                    .index
+                    .contains(&(write.unit().clone(), author, turn, op));
+                let Some(rank) = ranked(room, author, turn, op) else {
+                    return false;
+                };
+                motion == Motion::Depart
+                    && placed
+                    && room.writes(&write.cell).any(|(other, at, by)| {
+                        room.motion(other, at, by) == Motion::Depart
+                            && ranked(room, other, at, by).is_some_and(|held| held > rank)
+                    })
+            });
+            if beaten {
+                found.push(held.header.digest);
             }
         }
         found
-            .into_iter()
-            .filter(|(key, _)| self.room.moves_mut().lose(*key))
-            .map(|(_, digest)| digest)
-            .collect()
     }
 }

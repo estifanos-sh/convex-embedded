@@ -672,10 +672,7 @@ impl Order<'_, '_> {
         }
         self.facts
             .unit(table, row, None, false)
-            .is_some_and(|unit| {
-                self.room.moves().row(&unit).is_some()
-                    || self.room.row_cells(unit.table, &unit.row).next().is_some()
-            })
+            .is_some_and(|unit| self.room.row_cells(unit.table, &unit.row).next().is_some())
             || self.facts.landed(table, row, "").is_some()
     }
 }
