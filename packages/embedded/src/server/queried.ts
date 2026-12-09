@@ -17,9 +17,7 @@ import { Answer, askValidator, type Answered } from "./answer";
 import { keysValidator } from "./bounds";
 import { boundaryValidator } from "../component/pages";
 import { Crossed } from "./crossed";
-import { componentIdentity, QueryRun, type QueryRow, transportResultValidator } from "./query";
-import type { Installation } from "./installation";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import { componentIdentity, QueryRun, transportResultValidator } from "./query";
 import { Transport } from "./transport";
 
 export type QueryTransport = Infer<ReturnType<typeof transportValidator>>;
@@ -99,7 +97,6 @@ export class Queried {
           ran.capture.minted,
           transport.ask,
         );
-        answered = await Queried.#roomed(ctx, installation, rows, answered);
       } catch (thrown) {
         ran = {
           kind: "thrown",
@@ -145,28 +142,6 @@ export class Queried {
       ...(capture.journaled ? { journaled: true as const } : {}),
       ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),
     };
-  }
-
-  /**
-   * {@link Ranked}: every answer returning a room's rows, a row of a table with an audience,
-   * sealed or keyless, carries each such row's fold units, whether or not its part moved, so a
-   * moved mark always reaches the device, one component read for them all. An answer of no room
-   * row carries none and costs nothing more.
-   */
-  static async #roomed(
-    this: void,
-    ctx: GenericQueryCtx<GenericDataModel>,
-    installation: Installation,
-    rows: readonly QueryRow[],
-    answered: Answered,
-  ): Promise<Answered> {
-    const roomed = rows.filter(({ table }) => installation.roomed(table));
-    if (roomed.length === 0) return answered;
-    const units = await ctx.runQuery(installation.component.rooms.units, {
-      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
-    });
-    // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
-    return { ...answered, rooms: Answer.rooms(units).slice().buffer };
   }
 }
 

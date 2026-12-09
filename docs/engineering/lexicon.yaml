@@ -273,6 +273,7 @@ Nouns:
     `Shown`,
     `Side`,
     `Signer`,
+    `Sized`,
     `Sketch`,
     `SliceStatus`,
     `Snapshot`,

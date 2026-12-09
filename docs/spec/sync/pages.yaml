@@ -632,11 +632,13 @@ Cost:
     bytes a returned row, plus 8 bytes a withheld row only when the withheld rows joined or left
     (Withholds); and the watch held again names 8 bytes a row the page holds. A result object
     holding a returned row with keys beyond the row's leaves only those keys in the part
-    (Projected), so a join's open costs its result once and its one-row change that row. A run counts its answer's
-    bytes as it adds each row, the part and fingerprints first, and one that would carry it past
-    Convex's return (`functionResultBytes`, 16 MiB) is refused `EMBEDDED_INADMISSIBLE`
-    `limitExceeded` with Convex's text for that function's result before it reads another row's
-    files, so no oversized answer leaves it and nothing is written. A change costs a watched page, per identity and held state (fingerprints and
+    (Projected), so a join's open costs its result once and its one-row change that row. A run
+    builds its answer through one count of its bytes, adding each part as it is built: the
+    fingerprints and part first, each row after its files' documents are read, then the members,
+    the withheld sum, the followed fields, each file entry and the room units (sync/peers.yaml,
+    Ranked); the first part that would carry it past Convex's return (`functionResultBytes`, 16
+    MiB) is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text for that function's
+    result, so no oversized answer leaves it and nothing is written. A change costs a watched page, per identity and held state (fingerprints and
     part digest) of the devices holding it, one run of its watch, which carries the rows it
     changed, and one run of the watch held again naming them, which carries none; K changes send K
     bodies, never K², since the answer is absolute: the device diffs fingerprints, the deployment

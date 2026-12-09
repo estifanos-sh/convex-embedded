@@ -4,9 +4,10 @@
  * against its result's, and whether a join whose result is about 10 MiB is answered.
  */
 import { componentsGeneric } from "convex/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema";
+import { record } from "../../src/lib/record";
 import { DocumentSize } from "../../src/lib/size";
 import { Answer, type Answered } from "../../src/server/answer";
 import type { EmbeddedComponent } from "../../src/server/define";
@@ -116,9 +117,86 @@ export class JoinCost {
     }
   }
 
+  /**
+   * {@link Cost}: a whole answer of 200 rows each naming 200 files, the first 20 rows known, so
+   * its rows and changes stay near 2 MiB while its files and members carry it past 16 MiB: the
+   * rows' bytes, and the answer's bytes or the refusal's code.
+   */
+  static async filed(): Promise<{ rows: number; answer: number | string }> {
+    const named = (fields: { files: string[] }) =>
+      fields.files.map((id) => ({ id, tables: ["_storage"] }));
+    const installation: Installation = {
+      walks: new Map([["posts", { references: named }]]),
+      roomed: () => false,
+    } as never;
+    const ctx: never = {
+      db: {
+        system: {
+          normalizeId: (_table: string, id: string) => id,
+          get: async (_table: string, id: string) => ({
+            _id: id,
+            _creationTime: 1,
+            sha256: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            size: 1,
+            contentType: "application/octet-stream",
+          }),
+        },
+      },
+      storage: { getUrl: async (id: string) => `https://files.example/${id}`.padEnd(400, "x") },
+      meta: {
+        getFunctionMetadata: async () => ({ name: "posts:filed", visibility: "public" }),
+      },
+    } as never;
+    const posts = Array.from({ length: 200 }, (_, at) => ({
+      _id: `posts|${at}`,
+      _creationTime: at,
+      files: Array.from(
+        { length: 200 },
+        (_, file) => `file${String(at * 200 + file).padStart(26, "0")}`,
+      ),
+    }));
+    const rows = (of: readonly (typeof posts)[number][]): QueryRow[] =>
+      of.map((fields) => ({ table: "posts", rowId: fields._id, fields, mergeFields: [] }));
+    const first = posts.slice(0, 20);
+    const held = rows(first);
+    const known = await Answer.of(
+      ctx,
+      installation,
+      first,
+      held,
+      Answer.disclosed(first, held),
+      [],
+      {
+        known: new ArrayBuffer(0),
+        whole: false,
+      },
+    );
+    const all = rows(posts);
+    const bytes = DocumentSize.value(posts);
+    try {
+      const answered = await Answer.of(
+        ctx,
+        installation,
+        posts,
+        all,
+        Answer.disclosed(posts, all),
+        [],
+        {
+          known: known.prints,
+          whole: true,
+        },
+      );
+      return { rows: bytes, answer: DocumentSize.value(answered) };
+    } catch (error) {
+      const data = error instanceof ConvexError ? record(error.data) : undefined;
+      return { rows: bytes, answer: `${String(data?.code)} ${String(data?.refusal)}` };
+    }
+  }
+
   static async lines(): Promise<{ lines: string[]; flat: boolean }> {
     const [small, large] = [await JoinCost.run(50), await JoinCost.run(500)];
     const big = await JoinCost.large();
+    const filed = await JoinCost.filed();
     const gates = [
       [
         "J1",
@@ -144,6 +222,9 @@ export class JoinCost {
     const answered = typeof big.answer === "number";
     lines.push(
       `gate ${JSON.stringify({ gate: "J3 join of 10 MiB answered (TS)", result: big.result, answer: big.answer, pass: answered })}`,
+    );
+    lines.push(
+      `gate ${JSON.stringify({ gate: "J4 answer past 16 MiB by its files refused (TS)", rows: filed.rows, answer: filed.answer, pass: filed.answer === "EMBEDDED_INADMISSIBLE limitExceeded" })}`,
     );
     return { lines, flat: lines.every((line) => line.includes('"pass":true')) };
   }

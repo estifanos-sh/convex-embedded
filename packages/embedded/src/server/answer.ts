@@ -13,11 +13,7 @@ import { Hex } from "../lib/digest";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
-import { inadmissible } from "../lib/error";
-import { Limit } from "../lib/limit";
-import { LIMITS } from "../lib/limits";
 import { Prints } from "../lib/prints";
-import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { refusal } from "../runtime/context/values";
 import { fieldValue } from "../schema/field";
@@ -27,13 +23,13 @@ import { type Paged, pagedValidator } from "./paged";
 import type { Installation } from "./installation";
 import { KnownPrints } from "./known";
 import { Position } from "./position";
+import { Sized } from "./sized";
 import { WithheldRow } from "./withheld";
 import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
 import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 import type {
-  Cost,
   Fingerprint,
   Known,
   Lean,
@@ -171,7 +167,7 @@ type StoredFile = {
   document: DocumentByName<SystemDataModel, "_storage">;
 };
 
-type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta">;
+type Reader = Pick<GenericQueryCtx<GenericDataModel>, "db" | "storage" | "meta" | "runQuery">;
 
 /** {@link Reduced}, {@link Fingerprint}, {@link Lean} */
 export class Answer {
@@ -265,19 +261,13 @@ export class Answer {
     const none: string[] = [];
     const withholds = new WithheldSum();
     const part = resultPart(value, rows, returned, minted);
-    const carried = part.resultHash === ask.result ? undefined : Answer.#part(value, rows, part);
-    let bytes = prints.byteLength + DocumentSize.value(carried ?? null);
-    const changes: Answered["changes"] = [];
-    /** {@link Cost} */
+    const sized = new Sized(ctx.meta);
+    await sized.set("prints", prints.buffer);
+    await sized.set("resultHash", part.resultHash);
+    if (part.resultHash !== ask.result) await sized.set("part", Answer.#part(value, rows, part));
     const send = async (held: Sent) => {
-      const change = Answer.#change(held);
-      bytes += DocumentSize.value(change);
-      if (bytes > LIMITS.functionResultBytes) {
-        const { name } = await ctx.meta.getFunctionMetadata();
-        throw inadmissible("limitExceeded", Limit.result(name, bytes));
-      }
+      await sized.add("changes", Answer.#change(held));
       sent.push(held);
-      changes.push(change);
     };
     for (let at = 0; at < rows.length; at += 1) {
       const row = rows[at];
@@ -310,30 +300,53 @@ export class Answer {
       prints.set(print, at * 8);
       if (!known.has(printed, at * 8)) await send({ row, files });
     }
-    const follows = new Set(ask.follows);
-    const left = !ask.whole && printing && withholds.names(ask.withholds);
-    return {
-      prints: left ? Answer.#returned(prints, rows, returned) : prints.buffer,
-      ...(left ? { withholds: withholds.encode() } : {}),
-      ...(ask.follows === undefined
-        ? {}
-        : {
-            followed: rows.flatMap((row) =>
-              !returned.has(row)
-                ? []
-                : row.mergeFields
-                    .map((field) => Lineage.ref(row.table, row.rowId, field))
-                    .filter((ref) => follows.has(ref)),
-            ),
-          }),
-      ...(ask.whole && sent.length !== rows.length
-        ? { members: rows.map(({ table, rowId }) => ({ table, rowId })) }
-        : {}),
-      changes,
-      files: await Answer.#files(ctx, sent, stored),
-      ...(carried === undefined ? {} : { part: carried }),
-      resultHash: part.resultHash,
-    };
+    if (!ask.whole && printing && withholds.names(ask.withholds)) {
+      await sized.set("prints", Answer.#returned(prints, rows, returned));
+      await sized.set("withholds", withholds.encode());
+    }
+    if (ask.follows !== undefined) {
+      const follows = new Set(ask.follows);
+      await sized.set(
+        "followed",
+        rows.flatMap((row) =>
+          !returned.has(row)
+            ? []
+            : row.mergeFields
+                .map((field) => Lineage.ref(row.table, row.rowId, field))
+                .filter((ref) => follows.has(ref)),
+        ),
+      );
+    }
+    if (ask.whole && sent.length !== rows.length)
+      await sized.set(
+        "members",
+        rows.map(({ table, rowId }) => ({ table, rowId })),
+      );
+    await Answer.#files(ctx, sent, stored, sized);
+    await Answer.#roomed(ctx, installation, rows, sized);
+    return sized.answered;
+  }
+
+  /**
+   * {@link Ranked}: every answer returning a room's rows, a row of a table with an audience,
+   * sealed or keyless, carries each such row's fold units, whether or not its part moved, so a
+   * moved mark always reaches the device, one component read for them all. An answer of no room
+   * row carries none and costs nothing more.
+   */
+  static async #roomed(
+    this: void,
+    ctx: Reader,
+    installation: Installation,
+    rows: readonly QueryRow[],
+    sized: Sized,
+  ): Promise<void> {
+    const roomed = rows.filter(({ table }) => installation.roomed(table));
+    if (roomed.length === 0) return;
+    const units = await ctx.runQuery(installation.component.rooms.units, {
+      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
+    });
+    // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
+    await sized.set("rooms", Answer.rooms(units).slice().buffer);
   }
 
   static #change(this: void, { row, files, text }: Sent): Answered["changes"][number] {
@@ -447,13 +460,13 @@ export class Answer {
     ctx: Reader,
     sent: readonly Sent[],
     stored: ReadonlyMap<string, StoredFile | null>,
-  ) {
-    if (stored.size === 0) return [];
-    const files = [];
+    sized: Sized,
+  ): Promise<void> {
+    if (stored.size === 0) return;
     for (const id of [...new Set(sent.flatMap((row) => row.files))].sort()) {
       const held = stored.get(id) ?? null;
       const url = held === null ? null : await ctx.storage.getUrl(held.storageId);
-      files.push({
+      await sized.add("files", {
         storageId: id,
         file:
           held === null || url === null
@@ -470,7 +483,6 @@ export class Answer {
               },
       });
     }
-    return files;
   }
 
   /** A `_storage` document carries its digest base64; the device keeps it hex. */

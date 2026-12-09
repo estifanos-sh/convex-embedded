@@ -19,6 +19,7 @@ export class FilesCost {
           { references: (fields: { file: string }) => [{ id: fields.file, tables: ["_storage"] }] },
         ],
       ]),
+      roomed: () => false,
     } as unknown as Installation;
     const counted: Counted = { urls: 0, bytes: 0 };
     const ctx = {

@@ -50,7 +50,12 @@ export class SplitCost {
   static async run(rows: number, layout: Layout): Promise<Counted> {
     const component = componentsGeneric().embedded;
     const mergeFields = new Map([[TABLE, new Map([[FIELD, { field: FIELD }]])]]);
-    const installation = { component, walks: new Map(), mergeFields } as unknown as Installation;
+    const installation = {
+      component,
+      walks: new Map(),
+      mergeFields,
+      roomed: () => false,
+    } as unknown as Installation;
     const keysPath = referencePath(component.rows.page);
     const ring = {
       mac: new Uint8Array(32).fill(1).buffer,
