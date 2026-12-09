@@ -134,9 +134,9 @@ pub(crate) struct Abort {
     pub(crate) message: String,
 }
 
-/// How a module's import ended where QuickJS keeps no error of its own: a module whose top level
-/// ran past its budget or met an uncatchable error is left errored with the interrupt's own
-/// error, and one whose top level left a promise rejected is left evaluated.
+/// How a run or a module's import ended past every catch, where QuickJS keeps no error of its own:
+/// a module whose top level ran past its budget or met an uncatchable error is left errored with
+/// the interrupt's own error, and one whose top level left a promise rejected is left evaluated.
 pub(crate) enum Failed {
     Exceeded,
     /// What ended its import past every catch, the whole failure of every run that reaches it.
@@ -153,14 +153,6 @@ pub(crate) struct Caller {
     random: Random,
     /// Polls the run had spent in this engine call that its interrupt handler had not yet seen.
     unseen: u64,
-}
-
-/// How a module's top level ended, beside what its evaluation answered.
-pub(crate) struct Imported {
-    pub(crate) exceeded: bool,
-    pub(crate) failed: Option<Abort>,
-    /// The reason of the first promise the top level left rejected with no handler.
-    pub(crate) rejected: Option<JSValue>,
 }
 
 /// An effect a run awaits: the run, and the resolving functions of the promise it awaits.
@@ -190,11 +182,8 @@ pub(crate) struct Segment {
     calls: u64,
     /// The interrupt counter when this call began, from which the polls in it are counted.
     start: c_int,
-    pub(crate) exceeded: bool,
-    /// What ended the run past every catch (`run.fail`, a failure of the device).
-    pub(crate) failed: Option<Abort>,
     /// docs/spec/mutations/nested.yaml, Dangling
-    rejection: Option<JSValue>,
+    ended: Option<Failed>,
     /// Whether a module's top level is on the stack: Convex's import phase, where an action's
     /// async operations are refused (`require_executing`).
     pub(crate) importing: bool,
@@ -203,7 +192,12 @@ pub(crate) struct Segment {
 impl Segment {
     /// Whether the run has ended past every catch: its budget spent, or a developer error.
     pub(crate) fn ended(&self) -> bool {
-        self.exceeded || self.failed.is_some() || self.rejection.is_some()
+        self.ended.is_some()
+    }
+
+    /// Ends the run as `how` unless an earlier ending already ended it.
+    pub(crate) fn end(&mut self, how: Failed) {
+        self.ended.get_or_insert(how);
     }
 
     /// Interrupt handler calls the run has spent.
@@ -296,9 +290,7 @@ impl State {
             budget: self.segment.budget.map(|_| budget::CALLS),
             calls: 0,
             start,
-            exceeded: false,
-            failed: None,
-            rejection: None,
+            ended: None,
             importing: true,
         };
         let unseen = self.segment.unseen(ctx);
@@ -311,16 +303,16 @@ impl State {
     }
 
     /// Restores the run [`State::import`] stood aside, its clock, draws and spent work as they
-    /// were, and answers how the import ended.
-    pub(crate) fn resume(&mut self, ctx: *mut JSContext, mut caller: Caller) -> Imported {
+    /// were, and answers how the import ended: past every catch, or else with the first promise
+    /// its top level left rejected with no handler.
+    pub(crate) fn resume(&mut self, ctx: *mut JSContext, mut caller: Caller) -> Option<Failed> {
         // SAFETY: the context is live.
         let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
         caller.segment.start =
             counter.saturating_add(c_int::try_from(caller.unseen).unwrap_or(c_int::MAX));
-        let import = std::mem::replace(&mut self.segment, caller.segment);
+        let mut import = std::mem::replace(&mut self.segment, caller.segment);
         self.now = caller.now;
         self.random = caller.random;
-        let mut rejected = None;
         for Unhandled {
             promise, reason, ..
         } in self.rejected.extract_if(.., |held| held.importing)
@@ -328,18 +320,14 @@ impl State {
             // SAFETY: both are references the tracker took; the first reason is handed on.
             unsafe {
                 sys::JS_FreeValue(ctx, promise);
-                if rejected.is_none() {
-                    rejected = Some(reason);
+                if import.ended.is_none() {
+                    import.ended = Some(Failed::Rejected(reason));
                 } else {
                     sys::JS_FreeValue(ctx, reason);
                 }
             }
         }
-        Imported {
-            exceeded: import.exceeded,
-            failed: import.failed,
-            rejected,
-        }
+        import.ended
     }
 
     pub(crate) fn realm(&self, ctx: *mut JSContext) -> Realm {
@@ -424,9 +412,7 @@ impl Engine {
                 budget: Some(budget::CALLS),
                 calls: 0,
                 start: 0,
-                exceeded: false,
-                failed: None,
-                rejection: None,
+                ended: None,
                 importing: false,
             },
             builder: Builder::default(),
@@ -655,13 +641,11 @@ impl Engine {
                 budget,
                 calls: 0,
                 start,
-                exceeded: false,
-                failed: None,
-                rejection: None,
+                ended: None,
                 importing: false,
             },
         );
-        if let Some(reason) = ended.rejection {
+        if let Some(Failed::Rejected(reason)) = ended.ended {
             // SAFETY: the reason is a reference the tracker took, which the segment held.
             unsafe { sys::JS_FreeValue(ctx, reason) };
         }
@@ -1036,31 +1020,37 @@ impl Engine {
     /// Finishes a run that ended past every catch: its budget spent, or Convex's uncatchable
     /// developer error, whose text is its failure's whole message.
     fn exceeded(&mut self, run: RunId) {
-        if let Some(reason) = state(self.ctx()).segment.rejection.take() {
-            self.forget_rejections(run);
-            self.threw(run, reason);
-            return;
-        }
+        let segment = &mut state(self.ctx()).segment;
+        let ended = match segment.ended {
+            Some(Failed::Exceeded) | None => None,
+            Some(Failed::Ended(_) | Failed::Rejected(_)) => segment.ended.take(),
+        };
         self.forget_rejections(run);
-        let failed = state(self.ctx()).segment.failed.take();
-        if let Some(port) = self.port() {
-            match &failed {
-                Some(Abort { code, message }) => port.finish(
-                    run,
-                    Outcome::Threw(Thrown {
-                        code: *code,
-                        refusal: None,
-                        name: if code.is_some() {
-                            "ConvexEmbeddedError"
-                        } else {
-                            ""
-                        },
-                        message,
-                        stack: "",
-                        data: None,
-                    }),
-                ),
-                None => port.finish(run, Outcome::Exceeded(budget::MESSAGE)),
+        match ended {
+            Some(Failed::Rejected(reason)) => self.threw(run, reason),
+            Some(Failed::Ended(Abort { code, message })) => {
+                if let Some(port) = self.port() {
+                    port.finish(
+                        run,
+                        Outcome::Threw(Thrown {
+                            code,
+                            refusal: None,
+                            name: if code.is_some() {
+                                "ConvexEmbeddedError"
+                            } else {
+                                ""
+                            },
+                            message: &message,
+                            stack: "",
+                            data: None,
+                        }),
+                    );
+                }
+            }
+            Some(Failed::Exceeded) | None => {
+                if let Some(port) = self.port() {
+                    port.finish(run, Outcome::Exceeded(budget::MESSAGE));
+                }
             }
         }
     }
@@ -1239,8 +1229,9 @@ impl Engine {
         {
             return;
         }
-        let reason = self.take_rejection(run);
-        state(ctx).segment.rejection = reason;
+        if let Some(reason) = self.take_rejection(run) {
+            state(ctx).segment.end(Failed::Rejected(reason));
+        }
     }
 
     /// Marks `promise` handled: a run's own promise, which the engine reads.
@@ -1588,15 +1579,14 @@ unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_in
     // SAFETY: the opaque is the engine's state, live as long as its runtime.
     let segment = unsafe { &mut (*opaque.cast::<State>()).segment };
     segment.calls += 1;
-    if segment.failed.is_some() || segment.rejection.is_some() {
+    if segment.ended() {
         return 1;
     }
-    if segment.exceeded
-        || segment
-            .budget
-            .is_some_and(|budget| segment.spent() > budget)
+    if segment
+        .budget
+        .is_some_and(|budget| segment.spent() > budget)
     {
-        segment.exceeded = true;
+        segment.end(Failed::Exceeded);
         return 1;
     }
     0
@@ -1610,13 +1600,10 @@ unsafe extern "C" fn unreadable(ctx: *mut JSContext, reason: *const c_char) {
     let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
     let message = format!("a function body the engine cannot read: {reason}");
     let code = ScriptError::pack(&message).code();
-    let segment = &mut state(ctx).segment;
-    if segment.failed.is_none() {
-        segment.failed = Some(Abort {
-            code: Some(code),
-            message,
-        });
-    }
+    state(ctx).segment.end(Failed::Ended(Abort {
+        code: Some(code),
+        message,
+    }));
 }
 
 /// QuickJS's promise rejection tracker: a promise rejected with no handler is kept until one is

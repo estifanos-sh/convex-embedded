@@ -38,8 +38,8 @@ import type { Born, Holds } from "../../../../../docs/spec/fields/merge.yaml";
  * ({@link Values}). */
 export type Identity = "id" | "value";
 
-/** A view's place {@link List.#matched} matched to a written item already. */
-const TAKEN = -1;
+/** A view's place as {@link List.#matched} finds it: open, or matched to a written item already. */
+type Place = { readonly kind: "open"; readonly index: number } | { readonly kind: "taken" };
 
 /** The keys of a written object item that name it rather than hold its value. */
 const LISTED: readonly string[] = ["_id"];
@@ -173,8 +173,8 @@ export class List {
   ): (number | undefined)[] | null {
     const out: (number | undefined)[] = [];
     if (identity === "id") {
-      const at = new Map<string, number>();
-      view.forEach(([, item], index) => at.set(item.id.text, index));
+      const at = new Map<string, Place>();
+      view.forEach(([, item], index) => at.set(item.id.text, { kind: "open", index }));
       const fresh = new Set<string>();
       for (const each of written) {
         const named = List.#named(each);
@@ -183,17 +183,17 @@ export class List {
           out.push(undefined);
           continue;
         }
-        const index = at.get(named);
-        if (index === undefined) {
+        const place = at.get(named);
+        if (place === undefined) {
           if (born === undefined || List.keeps(named, born) === undefined || fresh.has(named))
             return null;
           fresh.add(named);
           out.push(undefined);
           continue;
         }
-        if (index === TAKEN) return null;
-        at.set(named, TAKEN);
-        out.push(index);
+        if (place.kind === "taken") return null;
+        at.set(named, { kind: "taken" });
+        out.push(place.index);
       }
       return out;
     }

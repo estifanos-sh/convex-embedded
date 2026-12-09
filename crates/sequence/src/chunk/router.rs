@@ -153,18 +153,16 @@ impl Router {
     /// finish costs the entries from the first it replaced once, however many chunks it cut.
     /// Answers the ranks it wrote.
     pub fn seat(&mut self, made: &Chosen<Inc, Vec<Entry>>) -> Result<usize, Error> {
-        let mut first = usize::MAX;
-        for inc in made.keys() {
-            if let Some(rank) = self.ranks.get(inc) {
-                first = first.min(*rank);
-            }
-        }
-        if first == usize::MAX {
+        let Some(first) = made
+            .keys()
+            .filter_map(|inc| self.ranks.get(inc).copied())
+            .min()
+        else {
             return match made.keys().next() {
                 Some(inc) => Err(unknown(*inc)),
                 None => Ok(0),
             };
-        }
+        };
         let rest = self.entries.split_off(first);
         let ranks = self.ranks.changed();
         let mut replaced = 0;

@@ -50,27 +50,27 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             (Ok(()), evaluated)
         }
     };
-    let imported = state(ctx).resume(ctx, caller);
-    if let Err(fault) = linked {
-        free(ctx, imported.rejected);
-        return Err(fault);
-    }
-    if evaluated.is_exception() {
-        free(ctx, imported.rejected);
-        return Err(Fault::Thrown);
-    }
     // QuickJS can neither evaluate an errored module again nor forget one, and an import runs at
     // the import clock and seed on a budget of its own, so evaluating it again would end the same
     // way: the module keeps how its import ended, typed as it ended, for every later call, as
     // Convex's evaluation for each request ends it again.
-    let ended = if imported.exceeded {
-        Some((Failed::Exceeded, Fault::Exceeded))
-    } else {
-        imported
-            .failed
-            .as_ref()
-            .map(|ending| (Failed::Ended(ending.clone()), Fault::Failed(ending.clone())))
+    let (ended, rejected) = match state(ctx).resume(ctx, caller) {
+        Some(Failed::Exceeded) => (Some((Failed::Exceeded, Fault::Exceeded)), None),
+        Some(Failed::Ended(ending)) => {
+            let fault = Fault::Failed(ending.clone());
+            (Some((Failed::Ended(ending), fault)), None)
+        }
+        Some(Failed::Rejected(reason)) => (None, Some(reason)),
+        None => (None, None),
     };
+    if let Err(fault) = linked {
+        free(ctx, rejected);
+        return Err(fault);
+    }
+    if evaluated.is_exception() {
+        free(ctx, rejected);
+        return Err(Fault::Thrown);
+    }
     // SAFETY: `evaluated` is the promise of the module's evaluation, owned here and freed once;
     // its result, a reference of its own, is thrown or freed once.
     let settled = unsafe {
@@ -93,10 +93,10 @@ fn evaluate(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         }
     };
     if let Err(fault) = settled {
-        free(ctx, imported.rejected);
+        free(ctx, rejected);
         return Err(fault);
     }
-    if let Some(reason) = imported.rejected {
+    if let Some(reason) = rejected {
         // SAFETY: the state keeps `reason`; the context takes a reference of its own.
         unsafe { sys::JS_Throw(ctx, sys::JS_DupValue(ctx, reason)) };
         state(ctx)

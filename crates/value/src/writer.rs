@@ -12,19 +12,47 @@ use crate::{Fault, Message, Parts, Refusal};
 /// buffer of its own first.
 #[derive(Debug, Default)]
 pub struct Writer<'a> {
-    bytes: Vec<u8>,
-    measured: Option<usize>,
-    hashed: Option<Sha256>,
-    sipped: Option<crate::sip::Feed>,
-    summed: Option<u64>,
-    filled: Option<(&'a mut [u8], usize)>,
-    /// How many bytes a [`Self::filling`] writer was given past the end of its buffer.
-    spilled: usize,
-    /// Where among the bytes the pieces stand ([`Message`]).
-    place: usize,
-    pieces: Vec<Vec<u8>>,
-    /// What a measure counted of its parts: their bytes, and at most how many pieces they leave.
-    parted: (usize, usize),
+    sink: Sink<'a>,
+}
+
+#[derive(Debug)]
+enum Sink<'a> {
+    /// Held, with where among the bytes the pieces of its parts stand ([`Message`]).
+    Buffer {
+        bytes: Vec<u8>,
+        place: usize,
+        pieces: Vec<Vec<u8>>,
+    },
+    /// Counted, with its parts' bytes and at most how many pieces they leave.
+    Measure {
+        size: usize,
+        parted: (usize, usize),
+    },
+    Hash(Sha256),
+    Sip(crate::sip::Feed),
+    Sum(u64),
+    /// Written into a caller's buffer, with how many bytes it was given past the buffer's end.
+    Fill {
+        out: &'a mut [u8],
+        at: usize,
+        spilled: usize,
+    },
+}
+
+impl Default for Sink<'_> {
+    fn default() -> Self {
+        Self::held(Vec::new())
+    }
+}
+
+impl Sink<'_> {
+    const fn held(bytes: Vec<u8>) -> Self {
+        Self::Buffer {
+            bytes,
+            place: 0,
+            pieces: Vec::new(),
+        }
+    }
 }
 
 impl<'a> Writer<'a> {
@@ -35,63 +63,63 @@ impl<'a> Writer<'a> {
 
     #[must_use]
     pub fn with_capacity(bytes: usize) -> Self {
-        Self {
-            bytes: Vec::with_capacity(bytes),
-            ..Self::default()
-        }
+        Self::extending(Vec::with_capacity(bytes))
     }
 
     /// A writer that writes after the bytes `bytes` holds, which [`Self::finish`] hands back with
     /// what it wrote: a caller's buffer, as a store transaction's, is encoded into in place.
     #[must_use]
-    pub fn extending(bytes: Vec<u8>) -> Self {
+    pub const fn extending(bytes: Vec<u8>) -> Self {
         Self {
-            bytes,
-            ..Self::default()
+            sink: Sink::held(bytes),
         }
     }
 
     /// Room for at least `additional` more bytes, and no more: a payload that dwarfs what the
     /// writer holds is not doubled into.
     pub fn reserve_exact(&mut self, additional: usize) {
-        if self.measured.is_none() {
-            self.bytes.reserve_exact(additional);
+        if let Sink::Buffer { bytes, .. } = &mut self.sink {
+            bytes.reserve_exact(additional);
         }
     }
 
     /// Room for at least `additional` more bytes: the buffer doubles only when that is more, so
     /// a payload larger than what the writer holds is allocated once, at its size.
     pub fn reserve(&mut self, additional: usize) {
-        if self.measured.is_none() {
-            self.bytes.reserve(additional);
+        if let Sink::Buffer { bytes, .. } = &mut self.sink {
+            bytes.reserve(additional);
         }
     }
 
     /// A writer that holds nothing and counts what it is given.
     #[must_use]
-    pub fn measure() -> Self {
+    pub const fn measure() -> Self {
         Self {
-            measured: Some(0),
-            ..Self::default()
+            sink: Sink::Measure {
+                size: 0,
+                parted: (0, 0),
+            },
         }
     }
 
     /// A writer that writes into `out`, front to back, so `out` is sized by a [`Self::measure`]
     /// first; what it is given past `out`'s end is refused by [`Self::filled`].
     #[must_use]
-    pub fn filling(out: &'a mut [u8]) -> Self {
+    pub const fn filling(out: &'a mut [u8]) -> Self {
         Self {
-            filled: Some((out, 0)),
-            ..Self::default()
+            sink: Sink::Fill {
+                out,
+                at: 0,
+                spilled: 0,
+            },
         }
     }
 
     /// A writer that holds nothing and feeds what it is given to `hash`.
     #[must_use]
-    pub(crate) fn hashing(hash: Sha256) -> Self {
+    pub(crate) const fn hashing(hash: Sha256) -> Self {
         Self {
-            hashed: Some(hash),
-            ..Self::default()
+            sink: Sink::Hash(hash),
         }
     }
 
@@ -99,39 +127,52 @@ impl<'a> Writer<'a> {
     #[must_use]
     pub fn sipping(sip: &crate::Sip) -> Self {
         Self {
-            sipped: Some(sip.feed()),
-            ..Self::default()
+            sink: Sink::Sip(sip.feed()),
         }
     }
 
     /// The hash a [`Self::sipping`] writer fed, as [`crate::Sip::hash`] of its bytes.
     #[must_use]
     pub fn sipped(self) -> [u8; 8] {
-        self.sipped.map_or([0; 8], crate::sip::Feed::finish)
+        match self.sink {
+            Sink::Sip(feed) => feed.finish(),
+            Sink::Buffer { .. }
+            | Sink::Measure { .. }
+            | Sink::Hash(_)
+            | Sink::Sum(_)
+            | Sink::Fill { .. } => [0; 8],
+        }
     }
 
     /// A writer that holds nothing and folds what it is given into a 64-bit FNV-1a sum.
     #[must_use]
-    pub fn summing() -> Self {
+    pub const fn summing() -> Self {
         Self {
-            summed: Some(0xcbf2_9ce4_8422_2325),
-            ..Self::default()
+            sink: Sink::Sum(0xcbf2_9ce4_8422_2325),
         }
     }
 
     /// The sum a [`Self::summing`] writer folded.
     #[must_use]
-    pub fn summed(&self) -> u64 {
-        self.summed.unwrap_or_default()
+    pub const fn summed(&self) -> u64 {
+        match self.sink {
+            Sink::Sum(sum) => sum,
+            Sink::Buffer { .. }
+            | Sink::Measure { .. }
+            | Sink::Hash(_)
+            | Sink::Sip(_)
+            | Sink::Fill { .. } => 0,
+        }
     }
 
     /// How many bytes a [`Self::filling`] writer wrote, or `Overflow` when it was given more than
     /// its buffer holds.
     pub fn filled(self) -> Result<usize, Refusal> {
-        match self.filled {
-            Some((out, _)) if self.spilled > 0 => Err(Self::spill(out.len())),
-            Some((_, at)) => Ok(at),
-            None => Ok(self.bytes.len()),
+        match self.sink {
+            Sink::Fill { out, spilled, .. } if spilled > 0 => Err(Self::spill(out.len())),
+            Sink::Fill { at, .. } => Ok(at),
+            Sink::Buffer { bytes, .. } => Ok(bytes.len()),
+            Sink::Measure { .. } | Sink::Hash(_) | Sink::Sip(_) | Sink::Sum(_) => Ok(0),
         }
     }
 
@@ -149,28 +190,51 @@ impl<'a> Writer<'a> {
     /// The hash a [`Self::hashing`] writer fed.
     #[must_use]
     pub(crate) fn hashed(self) -> Sha256 {
-        self.hashed.unwrap_or_default()
+        match self.sink {
+            Sink::Hash(hash) => hash,
+            Sink::Buffer { .. }
+            | Sink::Measure { .. }
+            | Sink::Sip(_)
+            | Sink::Sum(_)
+            | Sink::Fill { .. } => Sha256::default(),
+        }
     }
 
     /// The bytes written so far, held or counted.
     #[must_use]
-    pub fn size(&self) -> usize {
-        self.measured.unwrap_or(self.bytes.len())
+    pub const fn size(&self) -> usize {
+        match &self.sink {
+            Sink::Buffer { bytes, .. } => bytes.len(),
+            Sink::Measure { size, .. } => *size,
+            Sink::Fill { at, .. } => *at,
+            Sink::Hash(_) | Sink::Sip(_) | Sink::Sum(_) => 0,
+        }
     }
 
     /// The bytes a measured message holds itself: its size less its parts' pieces.
     #[must_use]
     pub const fn inline(&self) -> usize {
-        match self.measured {
-            Some(measured) => measured - self.parted.0,
-            None => self.bytes.len(),
+        match &self.sink {
+            Sink::Measure { size, parted } => *size - parted.0,
+            Sink::Buffer { .. }
+            | Sink::Hash(_)
+            | Sink::Sip(_)
+            | Sink::Sum(_)
+            | Sink::Fill { .. } => self.size(),
         }
     }
 
     /// At most how many pieces a measured message hands over.
     #[must_use]
     pub const fn parted(&self) -> usize {
-        self.parted.1
+        match &self.sink {
+            Sink::Measure { parted, .. } => parted.1,
+            Sink::Buffer { .. }
+            | Sink::Hash(_)
+            | Sink::Sip(_)
+            | Sink::Sum(_)
+            | Sink::Fill { .. } => 0,
+        }
     }
 
     /// The bytes as one buffer: a message that wrote parts is joined, once. Out of line, since
@@ -184,33 +248,58 @@ impl<'a> Writer<'a> {
     /// The message as it was built: its bytes, and every part's pieces where it was written.
     #[must_use]
     pub fn message(self) -> Message {
-        Message {
-            bytes: self.bytes,
-            place: self.place,
-            pieces: self.pieces,
+        match self.sink {
+            Sink::Buffer {
+                bytes,
+                place,
+                pieces,
+            } => Message {
+                bytes,
+                place,
+                pieces,
+            },
+            Sink::Measure { .. }
+            | Sink::Hash(_)
+            | Sink::Sip(_)
+            | Sink::Sum(_)
+            | Sink::Fill { .. } => Message {
+                bytes: Vec::new(),
+                place: 0,
+                pieces: Vec::new(),
+            },
         }
     }
 
     /// `parts` as one bytes field, its pieces moved into the message rather than copied: a
     /// measure counts them apart from the bytes the writer holds ([`Self::inline`]). The first
     /// parts' pieces stand where they were written; a later one's follow the bytes written since,
-    /// moved out to a piece before them.
+    /// moved out to a piece before them. A writer that holds no message is given their bytes.
     pub fn parts(&mut self, parts: &Parts) {
         self.count(parts.len());
-        match &mut self.measured {
-            Some(measured) => {
-                *measured += parts.len();
-                self.parted.0 += parts.len();
-                self.parted.1 += 1 + parts.count();
+        match &mut self.sink {
+            Sink::Measure { size, parted } => {
+                *size += parts.len();
+                parted.0 += parts.len();
+                parted.1 += 1 + parts.count();
             }
-            None if self.pieces.is_empty() => {
-                self.place = self.bytes.len();
-                self.pieces = parts.take();
+            Sink::Buffer {
+                bytes,
+                place,
+                pieces,
+            } => {
+                if pieces.is_empty() {
+                    *place = bytes.len();
+                    *pieces = parts.take();
+                } else {
+                    let between = bytes.split_off(*place);
+                    pieces.push(between);
+                    pieces.extend(parts.take());
+                }
             }
-            None => {
-                let between = self.bytes.split_off(self.place);
-                self.pieces.push(between);
-                self.pieces.extend(parts.take());
+            Sink::Hash(_) | Sink::Sip(_) | Sink::Sum(_) | Sink::Fill { .. } => {
+                for piece in parts.pieces().iter() {
+                    self.extend(piece);
+                }
             }
         }
     }
@@ -220,26 +309,25 @@ impl<'a> Writer<'a> {
     }
 
     fn extend(&mut self, bytes: &[u8]) {
-        if let Some(hash) = &mut self.hashed {
-            hash.update(bytes);
-        } else if let Some(feed) = &mut self.sipped {
-            feed.update(bytes);
-        } else if let Some(sum) = &mut self.summed {
-            for byte in bytes {
-                *sum = (*sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        match &mut self.sink {
+            Sink::Buffer { bytes: held, .. } => held.extend_from_slice(bytes),
+            Sink::Measure { size, .. } => *size += bytes.len(),
+            Sink::Hash(hash) => hash.update(bytes),
+            Sink::Sip(feed) => feed.update(bytes),
+            Sink::Sum(sum) => {
+                for byte in bytes {
+                    *sum = (*sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+                }
             }
-        } else if let Some(measured) = &mut self.measured {
-            *measured += bytes.len();
-        } else if let Some((out, at)) = &mut self.filled {
-            let end = *at + bytes.len();
-            if let Some(room) = out.get_mut(*at..end) {
-                room.copy_from_slice(bytes);
-            } else {
-                self.spilled += bytes.len();
+            Sink::Fill { out, at, spilled } => {
+                let end = *at + bytes.len();
+                if let Some(room) = out.get_mut(*at..end) {
+                    room.copy_from_slice(bytes);
+                } else {
+                    *spilled += bytes.len();
+                }
+                *at = end;
             }
-            *at = end;
-        } else {
-            self.bytes.extend_from_slice(bytes);
         }
     }
 
@@ -252,28 +340,24 @@ impl<'a> Writer<'a> {
     }
 
     pub fn u64(&mut self, value: u64) {
-        if let Some(measured) = &mut self.measured {
-            *measured += Self::width(value);
-        } else if self.hashed.is_none()
-            && self.sipped.is_none()
-            && self.summed.is_none()
-            && self.filled.is_none()
-        {
-            Self::varint(&mut self.bytes, value);
-        } else {
-            let mut spelled = [0u8; 10];
-            let mut width = 0;
-            let mut rest = value;
-            loop {
-                let low = rest.to_le_bytes()[0] & 0x7f;
-                rest >>= 7;
-                spelled[width] = if rest == 0 { low } else { low | 0x80 };
-                width += 1;
-                if rest == 0 {
-                    break;
+        match &mut self.sink {
+            Sink::Measure { size, .. } => *size += Self::width(value),
+            Sink::Buffer { bytes, .. } => Self::varint(bytes, value),
+            Sink::Hash(_) | Sink::Sip(_) | Sink::Sum(_) | Sink::Fill { .. } => {
+                let mut spelled = [0u8; 10];
+                let mut width = 0;
+                let mut rest = value;
+                loop {
+                    let low = rest.to_le_bytes()[0] & 0x7f;
+                    rest >>= 7;
+                    spelled[width] = if rest == 0 { low } else { low | 0x80 };
+                    width += 1;
+                    if rest == 0 {
+                        break;
+                    }
                 }
+                self.extend(&spelled[..width]);
             }
-            self.extend(&spelled[..width]);
         }
     }
 

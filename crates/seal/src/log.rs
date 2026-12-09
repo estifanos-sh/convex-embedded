@@ -259,9 +259,8 @@ pub struct Log {
     /// place of the entry adding it and of the one removing it (docs/spec/sync/keys.yaml, Anchored).
     tips: Vec<Digest>,
     tenure: BTreeMap<[u8; 32], Vec<(u64, u64)>>,
-    /// A `Reset` no `Key` has followed yet: no `Linked` or `Labeled` until one does
-    /// (docs/spec/sync/keys.yaml, Linked, Labeled).
-    unkeyed: bool,
+    /// An account's keys: unkeyed, keyed with its current link, or reset with no `Key` since.
+    keys: Keys,
     pins: BTreeSet<Digest>,
     /// An audience's signers before its first `Key`, each with its entry's anchor, admitted under
     /// that key's generation.
@@ -299,8 +298,7 @@ pub struct Log {
     /// each re-append past the one before it, so one entry is re-appended once
     /// (docs/spec/sync/keys.yaml, Reappended).
     reappended: u64,
-    /// An account's current link, and each device's label of itself.
-    coded: Option<Coded>,
+    /// Each device's label of itself.
     labels: BTreeMap<[u8; 32], Labeled>,
     /// An account's: each current device an `Approved` added, by the proof it carries, which only
     /// that device checks (docs/spec/sync/keys.yaml, Approved).
@@ -318,6 +316,19 @@ pub struct Log {
     /// signed for, which a keyless re-anchor voids once that account removed the device
     /// (docs/spec/sync/keys.yaml, Anchored).
     entered: BTreeMap<Digest, ([u8; 32], Digest)>,
+}
+
+/// docs/spec/sync/keys.yaml, Linked
+enum Keys {
+    Unkeyed,
+    Keyed(Option<Coded>),
+    Reset,
+}
+
+impl Keys {
+    const fn keyed(&self) -> bool {
+        matches!(self, Self::Keyed(_))
+    }
 }
 
 /// An account's `Linked` entry, at the generation newest at its place.
@@ -409,7 +420,7 @@ impl Log {
             signed: BTreeMap::new(),
             tips,
             tenure,
-            unkeyed: false,
+            keys: Keys::Unkeyed,
             pins: BTreeSet::new(),
             pending,
             reached: BTreeMap::new(),
@@ -422,7 +433,6 @@ impl Log {
             removing: BTreeSet::new(),
             succeeds: None,
             reappended: 0,
-            coded: None,
             labels: BTreeMap::new(),
             approvals: BTreeMap::new(),
             invites: BTreeMap::new(),
@@ -506,22 +516,20 @@ impl Log {
                 self.add(member)?;
             }
             (Op::Linked { key, nonce, sealed }, Kind::Device)
-                if !self.holds(Kind::Link) && !self.generations.is_empty() && !self.unkeyed =>
+                if !self.holds(Kind::Link) && self.keys.keyed() =>
             {
                 self.add(&Member {
                     kind: Kind::Link,
                     key: *key,
                 })?;
-                self.coded = Some(Coded {
+                self.keys = Keys::Keyed(Some(Coded {
                     generation: self.newest().unwrap_or_default(),
                     key: *key,
                     nonce: *nonce,
                     sealed: *sealed,
-                });
+                }));
             }
-            (Op::Approved { member, proof }, Kind::Device)
-                if !self.generations.is_empty() && !self.unkeyed =>
-            {
+            (Op::Approved { member, proof }, Kind::Device) if self.keys.keyed() => {
                 self.add(&Member {
                     kind: Kind::Device,
                     key: *member,
@@ -529,9 +537,7 @@ impl Log {
                 self.approvals.insert(*member, *proof);
             }
             (Op::Labeled { nonce, sealed }, Kind::Device)
-                if !self.labels.contains_key(&signer)
-                    && !self.generations.is_empty()
-                    && !self.unkeyed =>
+                if !self.labels.contains_key(&signer) && self.keys.keyed() =>
             {
                 self.labels.insert(
                     signer,
@@ -601,8 +607,7 @@ impl Log {
         }
         self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
         self.approvals.retain(|device, _| device == keep);
-        self.coded = None;
-        self.unkeyed = true;
+        self.keys = Keys::Reset;
         Ok(())
     }
 
@@ -632,7 +637,9 @@ impl Log {
         if commitment.finish() != *members {
             return Err(SealError::forged("a key's members"));
         }
-        self.unkeyed = false;
+        if !self.keys.keyed() {
+            self.keys = Keys::Keyed(None);
+        }
         self.push(Generation {
             id: *id,
             recipient: *recipient,
@@ -1429,12 +1436,10 @@ impl Log {
             close(&mut self.tenure, &member.key, self.length);
             self.approvals.remove(&member.key);
         }
-        if self
-            .coded
-            .as_ref()
-            .is_some_and(|coded| coded.key == member.key)
+        if let Keys::Keyed(coded) = &mut self.keys
+            && coded.as_ref().is_some_and(|coded| coded.key == member.key)
         {
-            self.coded = None;
+            *coded = None;
         }
         Ok(())
     }
@@ -1447,14 +1452,17 @@ impl Log {
     /// sealed under (docs/spec/sync/keys.yaml, Linked).
     #[must_use]
     pub const fn coded(&self) -> Option<&Coded> {
-        self.coded.as_ref()
+        match &self.keys {
+            Keys::Keyed(coded) => coded.as_ref(),
+            Keys::Unkeyed | Keys::Reset => None,
+        }
     }
 
     /// Whether a `Reset` is the log's last change of its members no `Key` has followed, before
     /// which it takes no `Linked` (docs/spec/sync/keys.yaml, Linked).
     #[must_use]
     pub const fn unkeyed(&self) -> bool {
-        self.unkeyed
+        matches!(self.keys, Keys::Reset)
     }
 
     /// Whether the link member `key` has added its one device (docs/spec/sync/keys.yaml, Linked).

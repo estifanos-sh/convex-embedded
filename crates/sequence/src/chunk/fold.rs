@@ -382,18 +382,25 @@ pub struct Bound {
 impl Bound {
     /// docs/spec/fields/log.yaml, Paged
     pub const RUNS: usize = 256;
+}
 
-    /// Whether a document whose encoded length `encoded` answers passes its bytes, encoded only
-    /// where it can: no encoding is longer than `usize::MAX` bytes, the bound of a device's fold,
-    /// which never splits, so a device's view encodes nothing it folds.
-    pub(super) fn passed(
-        &self,
+/// docs/spec/fields/merge.yaml, Born
+pub enum Split<'a> {
+    Never,
+    Past { bound: &'a Bound, next: &'a mut Inc },
+}
+
+impl Split<'_> {
+    /// The counter a split numbers its new chunk from, when a document whose encoded length
+    /// `encoded` answers passes the bound's bytes.
+    pub(super) fn past(
+        &mut self,
         encoded: impl FnOnce() -> Result<usize, Error>,
-    ) -> Result<bool, Error> {
-        if self.bytes == usize::MAX {
-            return Ok(false);
+    ) -> Result<Option<&mut Inc>, Error> {
+        match self {
+            Self::Never => Ok(None),
+            Self::Past { bound, next } => Ok((encoded()? > bound.bytes).then_some(&mut **next)),
         }
-        Ok(encoded()? > self.bytes)
     }
 }
 
@@ -809,15 +816,14 @@ impl Fold<'_> {
     }
 }
 
-/// Every index chunk of `queue` into `out`, one past `bound`'s bytes split in two by id, new
-/// numbers counted from `next`; `queue` left empty.
+/// Every index chunk of `queue` into `out`, one `split` passes split in two by id; `queue` left
+/// empty.
 pub(super) fn shelve(
     index: &mut Index,
     held: &mut Chosen<Inc, Ids>,
     queue: &mut Vec<Inc>,
     out: &mut Vec<Ids>,
-    bound: &Bound,
-    next: &mut Inc,
+    split: &mut Split<'_>,
     version: u32,
 ) -> Result<usize, Error> {
     let mut splits = 0;
@@ -826,7 +832,9 @@ pub(super) fn shelve(
         let Some(mut ids) = held.remove(&number) else {
             continue;
         };
-        if ids.entries.len() + ids.kept.len() >= 2 && bound.passed(|| ids.measured())? {
+        if ids.entries.len() + ids.kept.len() >= 2
+            && let Some(next) = split.past(|| ids.measured())?
+        {
             // The middle of its entries and its kept ops together: a writer's kept ops lie past
             // its last put, so the entries' middle alone would leave every one in the upper half.
             let mut all: Vec<ItemId> = ids

@@ -65,12 +65,12 @@ impl Origin for Renamed {
     }
 }
 
-/// A file being placed: its bytes are appended as they arrive, and it is removed unless
-/// [`Install::seal`] takes it.
+/// A file being placed: its bytes are appended as they arrive, and its part path is removed when
+/// it drops, which after [`Install::seal`] renamed it away holds nothing.
 pub struct Part {
     file: String,
     path: PathBuf,
-    out: Option<File>,
+    out: File,
     verifier: Option<Verifier>,
 }
 
@@ -78,10 +78,8 @@ impl Part {
     /// # Errors
     /// [`Error::Unwritten`] when the directory refuses the write.
     pub fn write(&mut self, piece: &[u8]) -> Result<(), Error> {
-        let Some(out) = self.out.as_mut() else {
-            return Err(unwritten(&self.path, &ErrorKind::NotFound.into()));
-        };
-        out.write_all(piece)
+        self.out
+            .write_all(piece)
             .map_err(|error| unwritten(&self.path, &error))?;
         if let Some(verifier) = self.verifier.as_mut() {
             verifier.update(piece);
@@ -92,14 +90,12 @@ impl Part {
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if self.out.take().is_some() {
-            #[expect(
-                clippy::unused_result_ok,
-                reason = "an unfinished part left behind is never read as whole, and the next \
-                    install replaces it"
-            )]
-            std::fs::remove_file(&self.path).ok();
-        }
+        #[expect(
+            clippy::unused_result_ok,
+            reason = "an unfinished part left behind is never read as whole, and the next \
+                install replaces it; a sealed one was renamed away"
+        )]
+        std::fs::remove_file(&self.path).ok();
     }
 }
 
@@ -147,7 +143,7 @@ impl Install {
         Ok(Part {
             file: file.to_owned(),
             path,
-            out: Some(out),
+            out,
             verifier,
         })
     }
@@ -159,18 +155,14 @@ impl Install {
     /// [`Error::Malformed`] for bytes that are not the file's, [`Error::Unwritten`] when the
     /// directory refuses the write; the part is removed either way.
     pub fn seal(&self, mut part: Part) -> Result<(), Error> {
-        let Some(out) = part.out.as_ref() else {
-            return Err(unwritten(&part.path, &ErrorKind::NotFound.into()));
-        };
-        out.sync_all()
+        part.out
+            .sync_all()
             .map_err(|error| unwritten(&part.path, &error))?;
         if let Some(verifier) = part.verifier.take() {
             verifier.finish()?;
         }
         let path = self.dir.join(&part.file);
-        std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))?;
-        part.out = None;
-        Ok(())
+        std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))
     }
 
     /// Places the pack `origin` holds, built for `engine`, and answers its manifest. A section

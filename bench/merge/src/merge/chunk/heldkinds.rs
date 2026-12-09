@@ -12,7 +12,7 @@ use remote::held::{
 };
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Chunks as _, Content, Edited, Fold};
+use sequence::chunk::fold::{Bound, Chunks as _, Content, Edited, Fold, Split};
 use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::keyed::Slots;
@@ -248,8 +248,10 @@ impl Hosted {
                         Some(values) => Ok(values),
                         None => reader.values(number),
                     },
-                    &BOUND,
-                    &mut self.next,
+                    &mut Split::Past {
+                        bound: &BOUND,
+                        next: &mut self.next,
+                    },
                     self.version,
                 )
                 .map_err(|e| e.to_string())?;

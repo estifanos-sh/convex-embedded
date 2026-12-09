@@ -129,15 +129,14 @@ impl<F: Edge + Clone> Directory<F> {
                 Err(unshelved())
             };
         }
-        let mut first = usize::MAX;
-        for number in seats.after.keys() {
-            if let Some(rank) = self.ranks.get(number) {
-                first = first.min(*rank);
-            }
-        }
-        if first == usize::MAX {
+        let Some(first) = seats
+            .after
+            .keys()
+            .filter_map(|number| self.ranks.get(number).copied())
+            .min()
+        else {
             return Err(unshelved());
-        }
+        };
         let rest = self.shelves.split_off(first);
         let mut stack = Vec::new();
         for shelf in &rest {

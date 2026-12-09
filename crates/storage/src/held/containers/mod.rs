@@ -22,8 +22,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::{self, Chunk};
 use sequence::chunk::fold::{
-    self, Bound, Chunks, Content, Doc as Read, Edited, Fold, Names, Scratch, Touch, Unchanged,
-    View, Views,
+    self, Chunks, Content, Doc as Read, Edited, Fold, Names, Scratch, Touch, Unchanged, View, Views,
 };
 use sequence::chunk::items::{Ids, Index, Item, ItemId, Items, Placed};
 use sequence::chunk::key::{Author, Inc, Run, Tie, Who, resolve};
@@ -85,14 +84,6 @@ pub struct Tables {
     pub ranks: usize,
     pub unsaved: usize,
 }
-
-/// A device's fold never re-keys or splits: its chunks are the deployment's, and only the
-/// deployment's fold and a first state write new incarnations (docs/spec/fields/merge.yaml, Born).
-const UNBOUNDED: Bound = Bound {
-    bytes: usize::MAX,
-    chars: usize::MAX,
-    runs: usize::MAX,
-};
 
 /// One container as an answer carries it: what replaced since the device's version, and the maps
 /// of the incarnations re-keyed since.

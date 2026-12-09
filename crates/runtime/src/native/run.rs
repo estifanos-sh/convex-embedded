@@ -3,7 +3,7 @@
 //! running (Convex's import phase, which refuses them in an action too); and how it ends the run
 //! past every catch, as Convex's `throwUncatchableDeveloperError` ends a function.
 
-use crate::engine::{Abort, state};
+use crate::engine::{Abort, Failed, state};
 use crate::native::{Call, Entry, Fault, entry};
 use crate::port::Kind;
 use crate::sys::{self, JSContext, JSValue};
@@ -53,17 +53,14 @@ fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 /// Ends the run whose JavaScript is on `ctx`'s stack with `message`, past every catch; answers
 /// the exception marker.
 pub(crate) fn fail(ctx: *mut JSContext, ending: Abort) -> JSValue {
-    let segment = &mut state(ctx).segment;
-    if segment.failed.is_none() {
-        segment.failed = Some(ending);
-    }
+    state(ctx).segment.end(Failed::Ended(ending));
     uncatchable(ctx)
 }
 
 /// Ends the run whose JavaScript is on `ctx`'s stack as past its budget, past every catch;
 /// answers the exception marker.
 pub(crate) fn exceed(ctx: *mut JSContext) -> JSValue {
-    state(ctx).segment.exceeded = true;
+    state(ctx).segment.end(Failed::Exceeded);
     uncatchable(ctx)
 }
 

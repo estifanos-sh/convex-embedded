@@ -15,7 +15,7 @@ use value::Value;
 
 use super::keyed::apply;
 use super::{
-    Bound, Content, Doc, Fold, Folded, Scratch, Touched, Unchanged, inc_of, rekey, shelve,
+    Bound, Content, Doc, Fold, Folded, Scratch, Split, Touched, Unchanged, inc_of, rekey, shelve,
     unkinded, unread,
 };
 
@@ -338,11 +338,17 @@ impl Fold<'_> {
 
     /// Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count
     /// from `next`, and the maps are made at `version`.
-    pub fn finish(mut self, bound: &Bound, next: &mut Inc, version: u32) -> Result<Folded, Error> {
+    pub fn finish(self, bound: &Bound, next: &mut Inc, version: u32) -> Result<Folded, Error> {
+        self.finish_under(&mut Split::Past { bound, next }, version)
+    }
+
+    /// Writes every chunk the fold touched, re-keying one `split` passes; the maps are made at
+    /// `version`.
+    pub fn finish_under(mut self, split: &mut Split<'_>, version: u32) -> Result<Folded, Error> {
         let mut queue = std::mem::take(&mut self.touched);
         let (mut chunks, mut maps, mut ids, mut slots) = std::mem::take(&mut self.out);
         let (by_levels, seated) =
-            self.rekeys(&mut queue, &mut chunks, &mut maps, bound, next, version)?;
+            self.rekeys(&mut queue, &mut chunks, &mut maps, split, version)?;
         self.rekeyed(&maps)?;
         let mut shelved = std::mem::take(&mut self.shelved);
         shelved.retain(|number| self.changed.contains(number));
@@ -351,11 +357,10 @@ impl Fold<'_> {
             &mut self.ids,
             &mut shelved,
             &mut ids,
-            bound,
-            next,
+            split,
             version,
         )?;
-        self.restock(bound, next, version, &mut splits, &mut slots)?;
+        self.restock(split, version, &mut splits, &mut slots)?;
         if self.content == Content::Marks {
             for chunk in &chunks {
                 self.counts.count(chunk, 1);
@@ -446,8 +451,7 @@ impl Fold<'_> {
         queue: &mut Vec<Inc>,
         chunks: &mut Vec<Chunk>,
         maps: &mut Vec<Map>,
-        bound: &Bound,
-        next: &mut Inc,
+        split: &mut Split<'_>,
         version: u32,
     ) -> Result<(usize, usize), Error> {
         let mut by_levels = 0;
@@ -458,19 +462,28 @@ impl Fold<'_> {
             };
             let chars = chunk.text.chars();
             let (runs, deep) = chunk.runs();
-            let over = chars > bound.chars || bound.passed(|| chunk.measured())?;
             let flat = chunk.text.segs.len() <= 1
                 && chunk
                     .text
                     .segs
                     .first()
                     .is_none_or(|seg| seg.run.len() == 1 && seg.off == 0);
-            let parts = if over && chars >= 2 {
-                2
-            } else {
-                usize::from((over || runs > bound.runs || deep > bound.runs) && !flat)
+            let rekeyed = match split {
+                Split::Never => None,
+                Split::Past { bound, next } => {
+                    let over = chars > bound.chars || chunk.measured()? > bound.bytes;
+                    let parts = if over && chars >= 2 {
+                        2
+                    } else {
+                        usize::from((over || runs > bound.runs || deep > bound.runs) && !flat)
+                    };
+                    if parts > 0 && !over && runs <= bound.runs {
+                        by_levels += 1;
+                    }
+                    (parts > 0).then_some((parts, &mut **next))
+                }
             };
-            if parts == 0 {
+            let Some((parts, next)) = rekeyed else {
                 // A chunk this finish made is seated at its end, its entry as it was made.
                 if self.router.holds(inc) {
                     let chars = u32::try_from(chars).unwrap_or(u32::MAX);
@@ -481,10 +494,7 @@ impl Fold<'_> {
                 }
                 chunks.push(chunk);
                 continue;
-            }
-            if !over && runs <= bound.runs {
-                by_levels += 1;
-            }
+            };
             let (made, map) = rekey(&chunk, parts, next, version, &self.router)?;
             let entries: Vec<Entry> = made
                 .iter()

@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use sequence::Kind;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self, Bound, Chunks, Content, Edited, Fold, View};
+use sequence::chunk::fold::{self, Bound, Chunks, Content, Edited, Fold, Split, View};
 use sequence::chunk::items::{Ids, Index, ItemId, Items};
 use sequence::chunk::key::{Author, Inc, Tie, Who};
 use sequence::chunk::keyed::{Directory, Slots};
@@ -354,8 +354,10 @@ impl Container {
                     Some(values) => Ok(values),
                     None => store.values(number),
                 },
-                &BOUND,
-                &mut self.next,
+                &mut Split::Past {
+                    bound: &BOUND,
+                    next: &mut self.next,
+                },
                 self.version,
             )
             .map_err(fault)?;

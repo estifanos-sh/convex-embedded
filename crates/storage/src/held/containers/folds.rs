@@ -8,7 +8,7 @@ use crate::held::record::Dot;
 use crate::held::view::{inc_of, lost};
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Chunks, Content, Doc as Read, Fold, Folded};
+use sequence::chunk::fold::{Chunks, Content, Doc as Read, Fold, Folded, Split};
 use sequence::chunk::items::{Ids, ItemId};
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
@@ -17,8 +17,7 @@ use sequence::chunk::values::Values;
 use std::collections::BTreeSet;
 
 use super::{
-    Containers, Docs, Draft, Effects, Over, Rank, Scratch, Traces, UNBOUNDED, holds, item_at,
-    standing_key,
+    Containers, Docs, Draft, Effects, Over, Rank, Scratch, Traces, holds, item_at, standing_key,
 };
 
 /// Where a fold's cut lands: a view, which never re-keys and whose rich texts' value chunks take
@@ -139,14 +138,16 @@ impl Containers {
                 traced.add(record.dot(), at, &mut fold);
             }
             traced.names = fold.take_names();
-            let mut never = Inc::MAX;
-            let (bound, counter) = match next.as_deref_mut() {
-                Some(next) => (&BOUND, next),
-                None => (&UNBOUNDED, &mut never),
+            let mut split = match next.as_deref_mut() {
+                Some(next) => Split::Past {
+                    bound: &BOUND,
+                    next,
+                },
+                None => Split::Never,
             };
-            let mut folded = fold.finish(bound, counter, 0).map_err(engine)?;
+            let mut folded = fold.finish_under(&mut split, 0).map_err(engine)?;
             if content == Content::Marks {
-                revalued(&mut folded, &mut reader, headed.then_some((bound, counter)))?;
+                revalued(&mut folded, &mut reader, headed.then_some(&mut split))?;
             }
             traced.moved = reader.moved;
             traced.moved.clear();
@@ -651,13 +652,12 @@ fn written(
     folded.into_scratch()
 }
 
-/// The rich text's value chunks a fold entered, kept in its view, and with `head` (the bound and
-/// counter its splits take) the counts its finish names applied to them (docs/spec/fields/log.yaml,
-/// Valued).
+/// The rich text's value chunks a fold entered, kept in its view, and with `head` (the split its
+/// chunks take) the counts its finish names applied to them (docs/spec/fields/log.yaml, Valued).
 fn revalued(
     folded: &mut Folded,
     reader: &mut Over<'_>,
-    head: Option<(&Bound, &mut Inc)>,
+    head: Option<&mut Split<'_>>,
 ) -> Result<(), StorageError> {
     let mut valued = std::mem::take(&mut folded.valued);
     let mut entered: FxHashMap<Inc, Values> = folded
@@ -665,7 +665,7 @@ fn revalued(
         .drain(..)
         .map(|values| (values.number, values))
         .collect();
-    if let Some((bound, counter)) = head {
+    if let Some(split) = head {
         let applied = valued
             .apply(
                 &folded.counts,
@@ -673,8 +673,7 @@ fn revalued(
                     Some(chunk) => Ok(chunk),
                     None => reader.values(number),
                 },
-                bound,
-                counter,
+                split,
                 0,
             )
             .map_err(engine)?;

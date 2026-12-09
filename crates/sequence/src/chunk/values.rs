@@ -28,7 +28,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::error::Error;
 
 use super::codec::Chunk;
-use super::fold::Bound;
+use super::fold::Split;
 use super::key::Inc;
 use super::{Chosen, ChosenSet};
 
@@ -211,14 +211,13 @@ impl Valued {
     }
 
     /// `counts` added to the entries `read` answers the value chunks of, an entry left at none
-    /// dropped: a chunk past `bound`'s bytes split in halves by id, the new numbered past `next`,
-    /// each written at `version`; a chunk left empty dropped, but the directory's only one.
+    /// dropped: a chunk `split` passes split in halves by id, each written at `version`; a chunk
+    /// left empty dropped, but the directory's only one.
     pub fn apply(
         &mut self,
         counts: &Counts,
         read: &mut dyn FnMut(Inc) -> Result<Values, Error>,
-        bound: &Bound,
-        next: &mut Inc,
+        split: &mut Split<'_>,
         version: u32,
     ) -> Result<Applied, Error> {
         let mut held: BTreeMap<Inc, Values> = BTreeMap::new();
@@ -254,10 +253,15 @@ impl Valued {
             let mut pending = vec![values];
             let mut made = Vec::new();
             while let Some(mut values) = pending.pop() {
-                if values.entries.len() < 2 || !bound.passed(|| Ok(values.measured()))? {
+                let next = if values.entries.len() < 2 {
+                    None
+                } else {
+                    split.past(|| Ok(values.measured()))?
+                };
+                let Some(next) = next else {
                     made.push(values);
                     continue;
-                }
+                };
                 let half = values.entries.split_off(values.entries.len() / 2);
                 *next += 1;
                 pending.push(Values {

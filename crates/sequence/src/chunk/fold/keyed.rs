@@ -12,7 +12,7 @@ use super::super::directory::Seats;
 use super::super::keyed::{Act, Plan, Shelf, Slots, least, plan};
 use super::super::op::Op;
 use super::super::rank::Rank;
-use super::{Bound, Doc, Fold, Inc, Touch, Touched, unkinded};
+use super::{Doc, Fold, Inc, Split, Touch, Touched, unkinded};
 
 #[cold]
 #[optimize(size)]
@@ -198,12 +198,10 @@ impl Fold<'_> {
         self.slots.get_mut(&number).ok_or_else(unfiled)
     }
 
-    /// Every chunk an op changed into `out`, one past `bound`'s bytes split in two by name, new
-    /// numbers counted from `next`.
+    /// Every chunk an op changed into `out`, one `split` passes split in two by name.
     pub(super) fn restock(
         &mut self,
-        bound: &Bound,
-        next: &mut Inc,
+        split: &mut Split<'_>,
         version: u32,
         splits: &mut usize,
         out: &mut Vec<Slots>,
@@ -216,7 +214,9 @@ impl Fold<'_> {
                 continue;
             };
             slots.collect(&self.fronts);
-            if slots.entries.len() >= 2 && bound.passed(|| Ok(slots.measured()))? {
+            if slots.entries.len() >= 2
+                && let Some(next) = split.past(|| Ok(slots.measured()))?
+            {
                 let half = slots.entries.split_off(slots.entries.len() / 2);
                 let low = slots.entries.last().ok_or_else(unfiled)?;
                 let high = half.first().ok_or_else(unfiled)?;

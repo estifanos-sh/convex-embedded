@@ -237,17 +237,17 @@ fn matched(
     let mut out = Vec::with_capacity(written.len());
     match identity {
         Identity::Id => {
-            let mut at: Chosen<ItemId, usize> = Chosen::default();
+            let mut at: Chosen<ItemId, Option<usize>> = Chosen::default();
             at.reserve(view.len());
             for (index, (_, item)) in view.iter().enumerate() {
-                at.insert(item.id, index);
+                at.insert(item.id, Some(index));
             }
             let mut fresh = ChosenSet::default();
             for each in written {
                 out.push(match named(each) {
                     Named::New => None,
                     Named::Id(id) => match at.get_mut(&id) {
-                        Some(slot) if *slot != TAKEN => Some(std::mem::replace(slot, TAKEN)),
+                        Some(slot @ Some(_)) => slot.take(),
                         None if born.is_some_and(|author| keeps(id, author))
                             && fresh.insert(id) =>
                         {
@@ -777,9 +777,6 @@ pub(super) fn nested(
 
 /// The keys of a written object item that name it rather than hold its value.
 const LISTED: &[&str] = &["_id"];
-
-/// A view's place [`matched`] matched to a written item already.
-const TAKEN: usize = usize::MAX;
 
 /// The keyed ops that take the entries `now` holds of `item`'s declared keys, `declared` its
 /// kind, back to those `item` holds, each naming the item: what a base before a landing that

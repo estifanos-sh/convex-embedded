@@ -11,7 +11,7 @@ use std::rc::Rc;
 use sequence::Writer;
 use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{Bound, Chunks, Content, Fold};
+use sequence::chunk::fold::{Bound, Chunks, Content, Fold, Split};
 use sequence::chunk::key::{Author, El, Inc, Key, Run, Tie, Who, levels, resolve};
 use sequence::chunk::map::Maps;
 use sequence::chunk::marks::{Marks, Stretch};
@@ -275,8 +275,10 @@ impl Container {
                     Some(values) => Ok(values),
                     None => store.values(number),
                 },
-                &self.bound,
-                &mut self.next,
+                &mut Split::Past {
+                    bound: &self.bound,
+                    next: &mut self.next,
+                },
                 self.version,
             )
             .map_err(fault)?;

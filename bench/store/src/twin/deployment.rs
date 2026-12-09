@@ -28,7 +28,9 @@ use std::rc::Rc;
 
 use remote::held::{Admitted, Chunks, Code, Page, Pair, Shape, Verdict, Version};
 use sequence::chunk::codec::Chunk;
-use sequence::chunk::fold::{self as folds, Bound, Chunks as _, Content, Edited, Fold, View};
+use sequence::chunk::fold::{
+    self as folds, Bound, Chunks as _, Content, Edited, Fold, Split, View,
+};
 use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
@@ -808,8 +810,10 @@ impl Deployment {
                         Some(values) => Ok(values),
                         None => reader.values(number),
                     },
-                    &bound,
-                    &mut self.next,
+                    &mut Split::Past {
+                        bound: &bound,
+                        next: &mut self.next,
+                    },
                     version,
                 )
                 .map_err(|e| e.to_string())?;
