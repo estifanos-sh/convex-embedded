@@ -2,4 +2,4 @@
 export const CURRENT_HOST_BRIDGE_CONTRACT_ID =
   "sha256:8e27d731fc81d3000c7ced9edfd2d0313d1dec057322ab4c6d04febd4782cf50" as const;
 export const CURRENT_WIRE_CONTRACT_ID =
-  "sha256:6114cfb8abf16cbf6f4cfa8b85c7b886cda3d51ffb7d5e4cb2fae5e0fe3f2ce7" as const;
+  "sha256:9a35b0dac88335e3fdb519b5c1efd4544a253f7568440cf12d66b9c5335fcb85" as const;
