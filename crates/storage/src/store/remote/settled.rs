@@ -158,6 +158,10 @@ impl Txn<'_> {
         )?;
         self.rev_delete_current(&member.table, &local_id)?;
         self.origin_base_forget(&member.table, &local_id)?;
+        self.origin_units_drop(&member.table, &local_id)?;
+        if member.server_document_id != local_id {
+            self.origin_units_drop(&member.table, &member.server_document_id)?;
+        }
         self.fields_row_left(&member.table, &local_id)?;
         projection.committed.push(commit);
         Ok(true)

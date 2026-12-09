@@ -375,6 +375,51 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    pub(in super::super) fn origin_units_drop(
+        &self,
+        table: &str,
+        row: &str,
+    ) -> Result<(), StorageError> {
+        if !self.rooms_rowed()? {
+            return Ok(());
+        }
+        let Some(projection) = self.origin_projection(table, row)? else {
+            return Ok(());
+        };
+        if projection.units.is_empty() {
+            return Ok(());
+        }
+        let key = origin_key(&[table.as_bytes(), row.as_bytes()]);
+        let units = Units::new();
+        match projection {
+            Projection {
+                head: Some(head),
+                row,
+                applied,
+                standing,
+                ..
+            } => self.origin_write(
+                OriginKind::RemoteProjection,
+                &key,
+                &Origin::projection_payload(
+                    &head,
+                    row.as_ref(),
+                    applied.as_ref(),
+                    standing,
+                    &units,
+                ),
+            )?,
+            Projection { standing, .. } if standing.stands() => self.origin_write(
+                OriginKind::RemoteProjection,
+                &key,
+                &Origin::projection_unheaded(standing, &units),
+            )?,
+            Projection { .. } => self.origin_delete(OriginKind::RemoteProjection, &key)?,
+        }
+        self.origin_rowed_add(-1)
+    }
+
     /// docs/spec/sync/peers.yaml, Released: `table`'s row `local_id` holds what a render left as
     /// `standing` where `projection` held `before`, its landed copy kept as `projection` keeps it;
     /// a row that keeps neither keeps no record. The partition's count of rows a render stands on
@@ -440,9 +485,7 @@ impl Txn<'_> {
         self.driver
             .keys(&mut |keys| keys.count_add(&identity, Count::Stood, delta))?;
         drop(identity);
-        if delta > 0 {
-            self.store().rowed.write(Some(true));
-        }
+        self.store().rowed.write((delta > 0).then_some(true));
         Ok(())
     }
 

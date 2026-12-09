@@ -102,6 +102,16 @@ impl Maintenance<'_> {
         Ok(out)
     }
 
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    #[cfg(feature = "counters")]
+    pub fn stood(&self) -> Result<usize, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver
+                .keys(&mut |keys| keys.count_read(&identity, crate::keyspace::counts::Count::Stood))
+        })
+    }
+
     /// The commits the engine attempted since it opened, counted for the gates that hold a path
     /// to the commits it makes.
     #[cfg(feature = "counters")]

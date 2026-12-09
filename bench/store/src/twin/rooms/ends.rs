@@ -851,7 +851,7 @@ impl Drop for Product {
             account: u32::MAX,
             device: u32::MAX,
         };
-        if self.fault.is_none() && store.rooms().clear(NAME, none).is_ok() {
+        if self.fault.is_none() && store.rooms().clear(NAME, none, &[]).is_ok() {
             let home = std::mem::take(&mut self.home);
             IDLE.with_borrow_mut(|idle| idle.push((home, store)));
         } else {

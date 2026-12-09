@@ -157,6 +157,10 @@
 //!   is seated; the room seated after takes that frame and shows `x` as landed, for the page's
 //!   commit kept the marks on the row (docs/spec/sync/peers.yaml, Ranked). Without the landing
 //!   (the control) the frame shows.
+//! - `released`: a page lands row `x` with a unit landing, then a page that no longer lists it
+//!   lets `x` leave the device: no projection record and no count of rows a render stands on stay
+//!   (docs/spec/sync/peers.yaml, Released). `vacated` beside it: the room meets `x` through
+//!   account 2's frame, then the logs seat the device in no room: the clear lets go of `x`'s units.
 
 #![expect(
     clippy::arc_with_non_send_sync,
@@ -3723,6 +3727,124 @@ fn unseated(dir: &Path) -> Result<String, String> {
     }
 }
 
+/// The partition's projection records and its count of rows a render stands on.
+fn projected(store: &EmbeddedStore) -> Result<(u64, usize), String> {
+    let failed = |error: StorageError| error.to_string();
+    let held = store.maintenance().held().map_err(failed)?;
+    let records = held.get("Origin").map_or(0, |held| held[0]);
+    Ok((records, store.maintenance().stood().map_err(failed)?))
+}
+
+/// Row `x` of a store, landed with a unit landing of `marks` by a page of `s1`.
+fn landed_row(
+    home: &Path,
+    marks: sequence::room::Marks,
+) -> Result<(Arc<EmbeddedStore>, String), String> {
+    std::fs::remove_dir_all(home).ok();
+    let store = tabled(home)?;
+    let x = bench_trace::fixture::minted("notes", 0);
+    let landing = storage::room::UnitLanded {
+        ts: Some(1),
+        marks,
+        cells: Vec::new(),
+        minted: Vec::new(),
+        epoch: None,
+    };
+    paged(
+        &store,
+        &x,
+        value::Object::from([
+            ("team".to_owned(), value::Value::String(NAME.to_owned())),
+            ("title".to_owned(), value::Value::String("orig".to_owned())),
+        ]),
+        vec![(
+            "notes".to_owned(),
+            x.clone(),
+            vec![(String::new(), landing)],
+        )],
+    )?;
+    Ok((store, x))
+}
+
+fn released(dir: &Path) -> Result<String, String> {
+    let (store, x) = landed_row(
+        &dir.join("rooms-released"),
+        sequence::room::Marks::default(),
+    )?;
+    let landed = projected(&store)?;
+    store
+        .remote()
+        .page()
+        .write(storage::RemotePageWrite {
+            withheld: Vec::new(),
+            subscription: "s1".to_owned(),
+            members: storage::Membership::Whole(Vec::new()),
+            projections: Vec::new(),
+            holdings: Vec::new(),
+            files: Vec::new(),
+            received_time: 2,
+            results: Vec::new(),
+            kept: false,
+            stands: false,
+            observed: None,
+            read_at: None,
+            tails: Vec::new(),
+            landed: Vec::new(),
+        })
+        .map_err(|error| error.to_string())?;
+    let gone = field(&store, &x, "title");
+    let left = projected(&store)?;
+    let said = format!(
+        "(projection records, rows stood) {landed:?} landed, {left:?} once x left ({gone})"
+    );
+    if gone == "no row" && left == (0, 0) {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
+fn vacated(dir: &Path) -> Result<String, String> {
+    let (store, x) = landed_row(&dir.join("rooms-vacated"), sequence::room::Marks::default())?;
+    let failed = |error: StorageError| error.to_string();
+    let mut device = opened(&store, members(2))?;
+    device.user(root(2), "user 2");
+    let mut peer = end(2, 2);
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut title = named(&x, "title");
+    title.value = Some(value::Value::String("p".to_owned()));
+    peer.frame(
+        &[title],
+        Principal {
+            writer: [0xcd; 17],
+            counter: 1,
+        },
+        &mut sign(2),
+    );
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let seated = projected(&store)?;
+    device
+        .unseated(&store, (&key(1), &[1; 32]))
+        .map_err(failed)?;
+    device.show(&store, false).map_err(failed)?;
+    let units = store
+        .rooms()
+        .states(&[("notes".to_owned(), x.clone())])
+        .map_err(failed)?;
+    let left = projected(&store)?;
+    let said = format!(
+        "(projection records, rows stood) {seated:?} seated, {left:?} once the device left the room; x shows {}",
+        field(&store, &x, "title")
+    );
+    if left == (0, 0) && units.first().is_some_and(Option::is_some) {
+        Ok(said)
+    } else {
+        Err(said)
+    }
+}
+
 /// The own frame the push `mutation` carries, as (turn, digest's first bytes).
 fn pushed_turn(store: &EmbeddedStore, mutation: &str) -> Result<(u32, String), String> {
     let pushed = store
@@ -4385,7 +4507,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 45] = [
+const ROWS: [&str; 47] = [
     "exchange",
     "forged",
     "principal",
@@ -4431,6 +4553,8 @@ const ROWS: [&str; 45] = [
     "claim",
     "regreeted",
     "unseated",
+    "released",
+    "vacated",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -4480,6 +4604,8 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "claim" => vec![("claim", claim())],
         "regreeted" => vec![("regreeted", regreeted())],
         "unseated" => vec![("unseated", unseated(dir))],
+        "released" => vec![("released", released(dir))],
+        "vacated" => vec![("vacated", vacated(dir))],
         _ => Vec::new(),
     }
 }

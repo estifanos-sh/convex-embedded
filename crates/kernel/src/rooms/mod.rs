@@ -364,7 +364,18 @@ impl Rooms {
         self.pending.extend(rendered.placed);
         self.left.extend(rendered.left);
         self.ranked.extend(rows);
-        store.rooms().clear(room.stream.name(), room.stream.me())
+        let claimed: BTreeSet<(String, String)> = if again.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.held
+                .values_mut()
+                .flat_map(|held| held.stream.met())
+                .collect()
+        };
+        let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
+        store
+            .rooms()
+            .clear(room.stream.name(), room.stream.me(), &unclaimed)
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`

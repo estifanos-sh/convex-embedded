@@ -151,13 +151,23 @@ impl Rooms<'_> {
     /// docs/spec/sync/peers.yaml, Room, Forked: the device left `room`: all the partition kept of
     /// it goes but the frame records of `me`, this device's room author, which the store reads in
     /// the same commit ([`crate::keyspace::Keys::room_clear_but`]).
-    pub fn clear(&self, room: &str, me: sequence::room::Author) -> Result<(), StorageError> {
+    pub fn clear(
+        &self,
+        room: &str,
+        me: sequence::room::Author,
+        rows: &[(String, String)],
+    ) -> Result<(), StorageError> {
         let author = (u64::from(me.account) << 32) | u64::from(me.device);
         self.store.read(|txn| {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 txn.driver
-                    .keys(&mut |keys| keys.room_clear_but(&identity, room, author))
+                    .keys(&mut |keys| keys.room_clear_but(&identity, room, author))?;
+                drop(identity);
+                for (table, row) in rows {
+                    txn.origin_units_drop(table, row)?;
+                }
+                Ok(())
             })
         })
     }
