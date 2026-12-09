@@ -359,21 +359,56 @@ const FLOORED: usize = 8;
 const VISITED: usize = 9;
 const REPORTED: usize = 10;
 
+/// docs/spec/sync/peers.yaml, Projected, Room, Forked: where a held frame stands. Only
+/// [`Room::stage`] enters or leaves an anchor-awaiting stage, so the `ahead` index holds exactly
+/// the frames in one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// Its signed header alone, its body awaited.
+    Header,
+    /// Its header alone, anchored past the log this end holds.
+    HeaderAhead,
+    /// Its body held, anchored past the log this end holds.
+    BodyAhead,
+    /// Its body held and checked: `settled` of its writes a landing's marks decided, all of them
+    /// settling it.
+    Placed { settled: u32 },
+    /// Its body held past its author's cut: its writes let go, its record's at the next prune.
+    Cut,
+    /// Decided and let go to its signed header: a body is never taken again.
+    Kept,
+}
+
+impl Stage {
+    /// Whether the frame's record keeps its body.
+    const fn bodied(self) -> bool {
+        matches!(self, Self::BodyAhead | Self::Placed { .. } | Self::Cut)
+    }
+
+    const fn ahead(self) -> bool {
+        matches!(self, Self::HeaderAhead | Self::BodyAhead)
+    }
+
+    const fn settled(self) -> u32 {
+        match self {
+            Self::Placed { settled } => settled,
+            Self::Header | Self::HeaderAhead | Self::BodyAhead | Self::Cut | Self::Kept => 0,
+        }
+    }
+}
+
 struct Held {
     header: Header,
     signature: [u8; 64],
     writes: Vec<Write>,
     values: Vec<Option<value::Value>>,
-    bodied: bool,
+    stage: Stage,
     depth: u64,
     /// docs/spec/sync/peers.yaml, Released: its author's `rejected` names it.
     rejected: bool,
     /// docs/spec/sync/peers.yaml, Ranked (the record floor): how many of its placed resets rank
     /// below their cell's landed floor; a record with any is absorbed at every cell it resets.
     under: u32,
-    /// docs/spec/sync/peers.yaml, Forked: how many of its writes a landing's marks decided, as its
-    /// placement skipped them or a landing took them out: all of them settle it.
-    settled: u32,
     /// docs/spec/sync/peers.yaml, Released: how many of its writes stand placed at their cells:
     /// one or more, and this end shows the record.
     placed: u32,
@@ -392,7 +427,7 @@ impl Held {
         }
     }
 
-    fn waiting(&self) -> (u32, u32, Author, u32) {
+    fn anchor(&self) -> (u32, u32, Author, u32) {
         (
             self.header.era.successions,
             self.header.anchor,
@@ -757,8 +792,8 @@ pub struct Room {
     principals: BTreeMap<([u8; 17], u64), (Author, u32)>,
     /// Who names each digest: a header that arrives later is checked against them.
     naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
-    /// Frames anchored past the log held: by root and anchor, then author and turn.
-    waiting: BTreeSet<(u32, u32, Author, u32)>,
+    /// The frames in an anchor-awaiting [`Stage`]: by root and anchor, then author and turn.
+    ahead: BTreeSet<(u32, u32, Author, u32)>,
     /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's log read through
     /// the length the deployment last answered, so a frame anchored past it is refused.
     read: bool,
@@ -814,7 +849,7 @@ impl Room {
             digests: BTreeMap::new(),
             principals: BTreeMap::new(),
             naming: BTreeMap::new(),
-            waiting: BTreeSet::new(),
+            ahead: BTreeSet::new(),
             read: false,
             refused: Vec::new(),
             cells: BTreeMap::new(),
@@ -1149,7 +1184,21 @@ impl Room {
     pub fn bodied(&self, author: Author, turn: u32) -> bool {
         self.frames
             .get(&(author, turn))
-            .is_some_and(|held| held.bodied)
+            .is_some_and(|held| held.stage.bodied())
+    }
+
+    /// Moves `key`'s frame to `stage`, keeping the `ahead` index.
+    fn stage(&mut self, key: (Author, u32), stage: Stage) {
+        let Some(held) = self.frames.get_mut(&key) else {
+            return;
+        };
+        if held.stage.ahead() {
+            self.ahead.remove(&held.anchor());
+        }
+        if stage.ahead() {
+            self.ahead.insert(held.anchor());
+        }
+        held.stage = stage;
     }
 
     /// `landings` is none for a header alone, which places nothing.
@@ -1168,7 +1217,9 @@ impl Room {
                 self.prove(proof);
                 return Taken::Convicted;
             }
-            let Some(landings) = landings.filter(|_| !held.bodied) else {
+            let Some(landings) =
+                landings.filter(|_| matches!(held.stage, Stage::Header | Stage::HeaderAhead))
+            else {
                 return Taken::Held;
             };
             return self.body(key, frame, landings);
@@ -1230,12 +1281,14 @@ impl Room {
             return Taken::Convicted;
         }
         if entry.is_none() {
-            self.waiting.insert((
-                header.era.successions,
-                header.anchor,
-                header.author,
-                header.turn,
-            ));
+            let ahead = match self.frames.get(&key).map(|held| held.stage) {
+                Some(Stage::Placed { .. }) => Stage::BodyAhead,
+                Some(Stage::Header) => Stage::HeaderAhead,
+                Some(Stage::HeaderAhead | Stage::BodyAhead | Stage::Cut | Stage::Kept) | None => {
+                    return if bodied { Taken::Waits } else { Taken::Headed };
+                }
+            };
+            self.stage(key, ahead);
             return if bodied { Taken::Waits } else { Taken::Headed };
         }
         if self.cut(header.author, header.turn) {
@@ -1251,24 +1304,23 @@ impl Room {
     /// The body of a frame held as its header alone arrived: placed now, or as its anchor lands.
     fn body(&mut self, key: (Author, u32), frame: &Frame, landings: &mut dyn Snapshots) -> Taken {
         self.unsettled.insert(key);
-        let cut = self.cut(key.0, key.1);
+        if self.cut(key.0, key.1) {
+            self.stage(key, Stage::Cut);
+            return Taken::Convicted;
+        }
         let waits = self
             .frames
             .get(&key)
-            .is_some_and(|held| self.waiting.contains(&held.waiting()));
+            .is_some_and(|held| held.stage == Stage::HeaderAhead);
         if let Some(held) = self.frames.get_mut(&key) {
-            held.bodied = true;
-            if !cut {
-                held.writes.clone_from(&frame.writes);
-                held.values.clone_from(&frame.values);
-            }
-        }
-        if cut {
-            return Taken::Convicted;
+            held.writes.clone_from(&frame.writes);
+            held.values.clone_from(&frame.values);
         }
         if waits {
+            self.stage(key, Stage::BodyAhead);
             return Taken::Waits;
         }
+        self.stage(key, Stage::Placed { settled: 0 });
         self.place(key, landings);
         Taken::Placed
     }
@@ -1303,10 +1355,16 @@ impl Room {
                 .or_insert(key);
         }
         // docs/spec/sync/peers.yaml, Forked: a convicted chain's bodies past its cut are not kept.
-        let (writes, values) = if self.cut(header.author, header.turn) {
+        let cut = self.cut(header.author, header.turn);
+        let (writes, values) = if cut {
             (Vec::new(), Vec::new())
         } else {
             (frame.writes.clone(), frame.values.clone())
+        };
+        let stage = match (bodied, cut) {
+            (false, _) => Stage::Header,
+            (true, true) => Stage::Cut,
+            (true, false) => Stage::Placed { settled: 0 },
         };
         self.frames.insert(
             key,
@@ -1315,11 +1373,10 @@ impl Room {
                 signature: frame.signature,
                 writes,
                 values,
-                bodied,
+                stage,
                 depth: header.depth(),
                 rejected: false,
                 under: 0,
-                settled: 0,
                 placed: 0,
                 owed: false,
             },
@@ -1336,7 +1393,11 @@ impl Room {
     /// name as `top`. A write the marks its unit landed decide is not placed and counts toward the
     /// frame's settling.
     fn place(&mut self, key: (Author, u32), landings: &mut dyn Snapshots) {
-        let Some(held) = self.frames.get(&key).filter(|held| held.bodied) else {
+        let Some(held) = self
+            .frames
+            .get(&key)
+            .filter(|held| matches!(held.stage, Stage::Placed { .. }))
+        else {
             return;
         };
         self.unsettled.insert(key);
@@ -1359,8 +1420,10 @@ impl Room {
                 placed.push((write, rank));
             }
         }
-        if let Some(held) = self.frames.get_mut(&key) {
-            held.settled = held.settled.saturating_add(settled);
+        if let Some(held) = self.frames.get_mut(&key)
+            && let Stage::Placed { settled: was } = &mut held.stage
+        {
+            *was = was.saturating_add(settled);
         }
         count(PLACED, placed.len());
         for (write, rank) in placed {
@@ -1628,7 +1691,7 @@ impl Room {
     pub fn live(&self, author: Author, turn: u32) -> bool {
         self.frames
             .get(&(author, turn))
-            .is_some_and(|held| held.bodied)
+            .is_some_and(|held| held.stage.bodied())
             && !self.rejected((author, turn))
             && !self.removed.contains(&author.account)
             && !self.cut(author, turn)
@@ -1792,7 +1855,7 @@ impl Room {
             (
                 &held.header,
                 &held.signature,
-                held.bodied.then_some(held.writes.as_slice()),
+                held.stage.bodied().then_some(held.writes.as_slice()),
             )
         })
     }
@@ -1838,9 +1901,15 @@ impl Room {
         for key in keys {
             self.unplace(key);
             self.unsettled.insert(key);
-            if let Some(held) = self.frames.get_mut(&key) {
-                held.values = Vec::new();
-                held.writes = Vec::new();
+            let Some(held) = self.frames.get_mut(&key) else {
+                continue;
+            };
+            held.values = Vec::new();
+            held.writes = Vec::new();
+            match held.stage {
+                Stage::BodyAhead | Stage::Placed { .. } => self.stage(key, Stage::Cut),
+                Stage::HeaderAhead => self.stage(key, Stage::Header),
+                Stage::Header | Stage::Cut | Stage::Kept => {}
             }
         }
     }
@@ -1881,7 +1950,7 @@ impl Room {
     fn refuse(&mut self) {
         let newest = self.successions();
         let mut refused: Vec<(u32, u32, Author, u32)> = self
-            .waiting
+            .ahead
             .range(..(self.first(), 0, Author::default(), 0))
             .copied()
             .collect();
@@ -1894,15 +1963,13 @@ impl Room {
                 .checked_add(1)
                 .map_or(Unbounded, |next| Excluded((next, 0, Author::default(), 0)));
             refused.extend(
-                self.waiting
+                self.ahead
                     .range((Included((root, past, Author::default(), 0)), end))
                     .copied(),
             );
         }
         count(SCANNED, refused.len());
-        for key in refused {
-            self.waiting.remove(&key);
-            let (_, _, author, turn) = key;
+        for (_, _, author, turn) in refused {
             self.forget((author, turn));
             self.refused.push((author, turn));
         }
@@ -1918,7 +1985,7 @@ impl Room {
         let root = self.successions();
         let length = self.length();
         let ready: Vec<(u32, u32, Author, u32)> = self
-            .waiting
+            .ahead
             .range(
                 (root, 0, Author::default(), 0)
                     ..(root, length.saturating_add(1), Author::default(), 0),
@@ -1926,26 +1993,40 @@ impl Room {
             .copied()
             .collect();
         count(SCANNED, ready.len());
-        for key in ready {
-            self.waiting.remove(&key);
-            let (_, _, author, turn) = key;
-            let Some(held) = self.frames.get(&(author, turn)) else {
+        for (_, _, author, turn) in ready {
+            let key = (author, turn);
+            let Some(held) = self.frames.get(&key) else {
                 continue;
             };
-            match self.entry(&held.header) {
-                Some((log, _)) if log != held.header.log => {
-                    self.forget((author, turn));
-                    self.refused.push((author, turn));
+            let entry = self.entry(&held.header);
+            let (log, era, landed) = (
+                held.header.log,
+                held.header.era,
+                match held.stage {
+                    Stage::BodyAhead => Stage::Placed { settled: 0 },
+                    Stage::Header
+                    | Stage::HeaderAhead
+                    | Stage::Placed { .. }
+                    | Stage::Cut
+                    | Stage::Kept => Stage::Header,
+                },
+            );
+            match entry {
+                Some((held, _)) if held != log => {
+                    self.forget(key);
+                    self.refused.push(key);
                 }
-                Some((_, era)) if era != held.header.era => self.convict(author, turn),
+                Some((_, held)) if held != era => {
+                    self.stage(key, landed);
+                    self.convict(author, turn);
+                }
                 Some(_) => {
+                    self.stage(key, landed);
                     if !self.cut(author, turn) {
-                        self.place((author, turn), landings);
+                        self.place(key, landings);
                     }
                 }
-                None => {
-                    self.waiting.insert(key);
-                }
+                None => {}
             }
         }
     }
@@ -1983,13 +2064,15 @@ impl Room {
                 }
             }
         }
-        self.waiting.remove(&held.waiting());
+        if held.stage.ahead() {
+            self.ahead.remove(&held.anchor());
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Forked: whether every write of `held` is decided at its unit by
     /// that unit's landed marks: no answer this end lands can place it again.
     fn settled(held: &Held) -> bool {
-        usize::try_from(held.settled).is_ok_and(|settled| settled >= held.writes.len())
+        usize::try_from(held.stage.settled()).is_ok_and(|settled| settled >= held.writes.len())
     }
 
     /// Whether `key` is its author's last frame held, which the author's next names as `prev` and
@@ -2006,7 +2089,7 @@ impl Room {
         self.naming.get(digest).is_some_and(|namers| {
             namers.iter().any(|namer| {
                 self.frames.get(namer).is_some_and(|held| {
-                    held.bodied
+                    held.stage.bodied()
                         && !self.removed.contains(&namer.0.account)
                         && !held.rejected
                         && !self.cut(namer.0, namer.1)
@@ -2038,10 +2121,11 @@ impl Room {
             };
             let removed = self.removed.contains(&key.0.account);
             let decided = removed || held.rejected || self.cut(key.0, key.1);
-            if held.owed || !decided && held.bodied && !Self::settled(held) {
+            let bodied = held.stage.bodied();
+            if held.owed || !decided && bodied && !Self::settled(held) {
                 continue;
             }
-            judge(&held.header, held.bodied && !decided);
+            judge(&held.header, bodied && !decided);
             let named: Vec<[u8; 32]> = held
                 .header
                 .references
@@ -2049,11 +2133,11 @@ impl Room {
                 .map(|reference| reference.digest)
                 .collect();
             if !removed && (self.last(key) || self.named(&held.header.digest)) {
-                if !held.bodied {
+                if !bodied {
                     continue;
                 }
+                self.stage(key, Stage::Kept);
                 if let Some(held) = self.frames.get_mut(&key) {
-                    held.bodied = false;
                     held.values = Vec::new();
                     held.writes = Vec::new();
                 }
@@ -2154,7 +2238,9 @@ impl Room {
             let Some(held) = self.frames.get_mut(&(key.0, key.1)) else {
                 continue;
             };
-            held.settled = held.settled.saturating_add(1);
+            if let Stage::Placed { settled } = &mut held.stage {
+                *settled = settled.saturating_add(1);
+            }
             let Some(cell) = usize::try_from(key.2)
                 .ok()
                 .and_then(|op| held.writes.get(op))
@@ -2387,7 +2473,7 @@ impl Room {
     /// Frames held that wait for the audience log to reach their anchor.
     #[must_use]
     pub fn waits(&self) -> usize {
-        self.waiting.len()
+        self.ahead.len()
     }
 
     /// The room authors this end holds a proof against.
