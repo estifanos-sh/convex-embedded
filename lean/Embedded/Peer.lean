@@ -12,9 +12,10 @@ offer, which the acceptor refuses `schema` as its handshake completes and the di
 handshake is confirmed; a resumed dial whose early bytes the far end discarded is lost; any other
 opens. A dialer hears every end of its link; an acceptor hears none of a link it refused before
 the link opened (Gated). The core's session takes the opened link (Members): a link no session
-stands for, or the second link to a member that the greater key dialed, is closed; one to a key
-no member holds is refused `identity`; one to a member the account log removed is counted and
-refused `identity`; a member's is counted and sends `hello`. The link machine refuses `identity`
+stands for, or the second link to a member that the greater key dialed (of two one key dialed,
+the older), is closed; one to a key no member holds is refused `identity`; one to a member the
+account log removed is counted and refused `identity`; a member's is counted and sends `hello`.
+The link machine refuses `identity`
 a `hello` whose chains differ from what this end holds (Chain) and a frame its author did not sign
 (Signed), `limit` a message past the bound (`docs/spec/runtime/limits/`), closes a stream that does
 not decode, refuses `identity` every link to a device the account log removed (Members), and is

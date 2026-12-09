@@ -355,7 +355,9 @@ impl Session {
 
     /// docs/spec/sync/peers.yaml, Members: a link to `peer` opened with its key proven; `member`
     /// is whether the session wants it. Of two links to one member, the one the greater key
-    /// dialed closes, which both ends compute alike.
+    /// dialed closes, which both ends compute alike; of two one end dialed, the older closes: an
+    /// end dials only a member it holds no link to, so its second dial says the first ended there,
+    /// though QUIC's idle deadline may not yet have passed at this end.
     pub(crate) fn linked(
         &mut self,
         store: &EmbeddedStore,
@@ -379,7 +381,7 @@ impl Session {
             .lives
             .iter()
             .find(|(_, state)| state.peer() == Some(Key(peer)) && state.counted())
-            .map(|(other, state)| (*other, greater(dialed) || !greater(state.dialed())));
+            .map(|(other, state)| (*other, dialed != state.dialed() && greater(dialed)));
         let side = if dialed { Side::Dialed } else { Side::Accepted };
         self.lives.insert(
             link,

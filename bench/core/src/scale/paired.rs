@@ -49,6 +49,11 @@
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
 //!   (docs/spec/sync/peers.yaml, Carried).
+//! - `halfopen`: the link between Alice's two devices ends idle at the end that dialed it while
+//!   the end that accepted it still counts it, as QUIC's idle deadline can pass at one end first:
+//!   the dialer dials again and the acceptor takes the new link over the one it still counts, so
+//!   the world quiets with one link between them and Alice's offline write reaches the
+//!   deployment through her second device (docs/spec/sync/peers.yaml, Members, Dialed).
 //! - `removed`: Bob, offline, writes while still seated; Alice removes him (`vaults:remove`) and
 //!   writes offline: no byte crosses to Bob, whose view lacks the row.
 //! - `learns`: Bob returns; his log read is refused naming the `Remove`, which his keys verify
@@ -70,7 +75,7 @@
     reason = "a row's `n` is a small whole number the harness wrote"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -241,6 +246,8 @@ struct World {
     peers: Vec<Peer>,
     /// Each link's far end, by the device and its own id for the link.
     links: BTreeMap<(usize, u32), (usize, u32)>,
+    /// The end of each link that dialed it.
+    dialers: BTreeSet<(usize, u32)>,
     next: u32,
     dials: u64,
     /// The dials each device asked.
@@ -482,6 +489,7 @@ impl World {
                             self.next += 2;
                             self.links.insert((at, near), (other, theirs));
                             self.links.insert((other, theirs), (at, near));
+                            self.dialers.insert((at, near));
                             inputs.push(CoreInput::Dialed {
                                 key: key.clone(),
                                 link: Some(near),
@@ -885,6 +893,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         socket: Socket::open(program)?,
         peers: Vec::new(),
         links: BTreeMap::new(),
+        dialers: BTreeSet::new(),
         next: 1,
         dials: 0,
         dialed: BTreeMap::new(),
@@ -1341,6 +1350,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     own_refused(&mut world, &vault, judged)?;
     carried(&mut world, pack, dir, &vault, judged)?;
+    halfopen(&mut world, &vault, judged)?;
     let unsent = world.call(
         1,
         CallKind::Mutation,
@@ -1561,6 +1571,64 @@ fn carried(
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
+    world.network(0, true)
+}
+
+fn halfopen(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    let pair = world
+        .links
+        .iter()
+        .find(|((near, _), (far, _))| (*near, *far) == (0, 2))
+        .map(|(near, far)| (*near, *far));
+    let Some((first, second)) = pair else {
+        judged.check("halfopen", false, "alice's devices hold no link".to_owned());
+        return Ok(());
+    };
+    let (dialer, acceptor) = if world.dialers.contains(&first) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    world.links.remove(&dialer);
+    world.links.remove(&acceptor);
+    let dials = world.dials;
+    world
+        .peers
+        .get_mut(dialer.0)
+        .ok_or("no such device")?
+        .inbox
+        .push(CoreInput::Unlinked {
+            link: dialer.1,
+            ended: "idle".to_owned(),
+        });
+    let quiet = world.settle();
+    let redials = world.dials - dials;
+    let linked = world
+        .links
+        .iter()
+        .filter(|((near, _), (far, _))| (*near, *far) == (0, 2))
+        .count();
+    let wrote = quiet.clone().and_then(|()| {
+        world.network(0, false)?;
+        world.call(
+            0,
+            CallKind::Mutation,
+            "vaults:write",
+            &row(vault, 6.0, "alice"),
+        )
+    });
+    let deployed = world.deployed(vault)?;
+    judged.check(
+        "halfopen",
+        quiet.is_ok() && wrote.is_ok() && linked == 1 && deployed.contains(&6),
+        format!(
+            "the link device {} dialed ended idle there alone: {}, {redials} dial(s) after, {linked} link(s) between alice's devices; alice wrote 6 offline: {}; deployment {deployed:?}",
+            dialer.0,
+            quiet.as_ref().map_or_else(Clone::clone, |()| "quiet".to_owned()),
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    quiet?;
     world.network(0, true)
 }
 
