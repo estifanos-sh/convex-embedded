@@ -2,7 +2,6 @@
 
 use storage::room::{CellKey, Order, Room};
 
-use super::cells::Rendered;
 use super::types::{Motion, Principal};
 use super::wired::header_bytes;
 use super::{Author, BTreeSet, Carries, Epoch, Op, Presence, Stream, Value};
@@ -11,6 +10,10 @@ use storage::room::Change;
 /// A write taken out of its cell since the last render: its key, whether its frame still stood
 /// then (a landing decided it), and the collaborative value it set.
 type Left = (Op, bool, Option<Value>);
+
+/// docs/spec/sync/peers.yaml, Released: one row's render, by its table and the id its frames name
+/// it by, and what each of its plain cells shows, by field.
+pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 
 impl Stream {
     /// The rows whose render moved since the last render, and each row of `again`, by table and

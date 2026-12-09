@@ -1,15 +1,80 @@
 //! What crosses the links: this end's own writes, the rows they move, the frames it takes, and where
 //! each goes.
 
-use storage::room::Order;
+use storage::room::{Event, Order, Record};
 
-use super::cells::{Projection, Record};
 use super::types::{Message, Motion, Named, Principal};
 use super::wired::{body, digest, header_bytes};
 use super::{
     BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Out, Presence, Push,
     Sign, Stream, Taken, Value, Write, packed,
 };
+
+/// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
+pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
+
+/// What frames a room's writes at a place of [`frames`]' streams, given its stream and its order
+/// lent in the commit's transaction, answering the frame's digest, none where that stream writes
+/// no frame (docs/spec/sync/peers.yaml, Forked).
+pub type Framer<'a> =
+    dyn FnMut(usize, &mut Stream, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
+
+/// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
+/// projected into the room of each of `streams` inside that commit's transaction, `event`, each
+/// room's order lent to it once a pass: `ours` answering whether a row, given its whole image, is
+/// the room's at that place, framed by `frame` (given the room's place, its stream, its order and
+/// its writes, it answers the frame's digest). A room the record moves a row out of frames first,
+/// its departures and the rest of its projection in its one frame, so the arrival of that row
+/// elsewhere names that frame's digest; a room the record writes nothing of frames nothing.
+///
+/// # Errors
+/// A room's event that failed in the commit's transaction, which fails the commit: a room whose
+/// order an earlier event dropped is seated again from its records first, so only the store's
+/// failure, or a record of it that does not decode, fails a commit.
+pub fn frames(
+    event: &Event<'_, '_>,
+    streams: &mut [&mut Stream],
+    (push, written, held): Record<'_>,
+    ours: &Ours<'_>,
+    frame: &mut Framer<'_>,
+) -> Result<(), storage::StorageError> {
+    let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
+    let mut framed: BTreeSet<usize> = BTreeSet::new();
+    for leaving in [true, false] {
+        for (at, stream) in streams.iter_mut().enumerate() {
+            if framed.contains(&at) {
+                continue;
+            }
+            let ours = |table: &str, row: &str, value: Option<&Value>| ours(at, table, row, value);
+            let moved = stream.lend_in(event, |stream, order| {
+                let mut named = stream.departing_rows(order, push, &ours);
+                if leaving == named.is_empty() {
+                    return None;
+                }
+                let left: Vec<(String, String)> = named
+                    .iter()
+                    .map(|departure| (departure.table.clone(), departure.row.clone()))
+                    .collect();
+                named.extend(stream.projected(order, (push, written, held), &ours));
+                if named.is_empty() {
+                    return Some(None);
+                }
+                stream.arriving(order, &departed, &mut named);
+                Some(frame(at, stream, order, &named).map(|digest| (left, digest)))
+            })?;
+            let Some(moved) = moved else {
+                continue;
+            };
+            framed.insert(at);
+            if let Some((left, digest)) = moved {
+                for row in left {
+                    departed.insert(row, digest);
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 impl Stream {
     /// This end's own write, built in the commit of its write, carrying every delete it holds
@@ -521,7 +586,7 @@ impl Stream {
         (push, written, held): Record<'_>,
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
-        let named = Projection::project((push, written, held), ours);
+        let named = Named::project((push, written, held), ours);
         self.stated(order, &named)
     }
 

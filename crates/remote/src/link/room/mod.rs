@@ -23,7 +23,6 @@ use std::sync::Arc;
 
 use sequence::room::Header;
 pub use sequence::room::{Author, Era, Marks, Reference};
-use storage::Writes;
 use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
@@ -38,7 +37,6 @@ use super::tree::Key;
 use super::wire::{self, Records, Tip};
 
 mod bytes;
-mod cells;
 mod deletes;
 mod links;
 mod messages;
@@ -48,12 +46,14 @@ mod traffic;
 mod types;
 mod wired;
 
-pub use self::cells::{Framer, Ours, Record, Rendered, frames};
+pub use self::shown::Rendered;
 pub use self::shown::projected;
+pub use self::traffic::{Framer, Ours, frames};
 pub use self::types::{
     Claim, Deletion, Device, Member, Message, Motion, Named, Place, Principal, statement,
 };
 pub use self::wired::{KEYS, Told, Unit, body, digest, landed, units};
+pub use storage::room::Record;
 #[cfg(feature = "counters")]
 pub use storage::room::STOOD;
 

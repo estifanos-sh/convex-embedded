@@ -21,6 +21,7 @@ pub use crate::store::room::claims::Claims;
 pub use crate::store::room::landing::Unit;
 pub use crate::store::room::moves::{Motion, Moved, Moves};
 pub use crate::store::room::named::Named;
+pub use crate::store::room::own::Record;
 pub use crate::store::room::presence::Presence;
 #[cfg(feature = "counters")]
 pub use crate::store::room::presence::STOOD;
