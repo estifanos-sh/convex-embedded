@@ -45,6 +45,7 @@ import {
   type View as Shown,
 } from "./body";
 import { device } from "./device";
+import { Icon } from "./icon";
 import {
   caret,
   ios,
@@ -82,6 +83,8 @@ import type { Signal } from "../../lib/signal";
 
 type Glyph = Extract<SymbolViewProps["name"], { ios?: unknown }>;
 const INDENT = 22;
+/** The grip's gutter, left of the page column, so every block's text aligns with the title. */
+const GUTTER = 20;
 
 type BlockEntry = Extract<Entry, { kind: "block" }>;
 type UploadEntry = Extract<Entry, { kind: "upload" }>;
@@ -176,6 +179,15 @@ function Symbol({ name, size = 18, color }: { name: Glyph; size?: number; color?
 function Handle({ body, id }: { body: Body; id: BlockId }) {
   const colors = usePalette();
   const styles = sheets[useScheme()];
+  const shown = useSyncExternalStore(
+    (listener) => {
+      const ends = [body.focused, body.selected, body.drag].map((signal) =>
+        signal.subscribe(listener),
+      );
+      return () => ends.forEach((end) => end());
+    },
+    () => body.focused.get() === id || body.selected.get().has(id) || body.drag.get()?.id === id,
+  );
   const start = useRef<number | null>(null);
   const grant = useCallback(
     (event: GestureResponderEvent) => {
@@ -222,13 +234,9 @@ function Handle({ body, id }: { body: Body; id: BlockId }) {
       onResponderTerminate={end}
       onResponderTerminationRequest={() => false}
       onStartShouldSetResponder={() => true}
-      style={styles.handle}
+      style={[styles.handle, !shown && styles.hidden]}
     >
-      <Symbol
-        color={colors.content.tertiary}
-        name={{ ios: "line.3.horizontal", android: "drag_indicator" }}
-        size={14}
-      />
+      <Icon color={colors.content.tertiary} name="drag" size={16} />
     </View>
   );
 }
@@ -302,7 +310,7 @@ function Shown({
         )}
       </View>
       {drag === "below" ? (
-        <View style={[styles.drop, styles.dropBelow, { left: entry.depth * INDENT }]} />
+        <View style={[styles.drop, styles.dropBelow, { left: GUTTER + entry.depth * INDENT }]} />
       ) : null}
     </View>
   );
@@ -1049,6 +1057,7 @@ function sheet(colors: Palette) {
     row: {
       flexDirection: "row",
       alignItems: "flex-start",
+      marginLeft: space.sm - GUTTER,
       borderRadius: radius.small,
     },
     selected: {
@@ -1066,16 +1075,19 @@ function sheet(colors: Palette) {
     },
     dropAbove: {
       top: -1,
-      left: 0,
+      left: GUTTER,
     },
     dropBelow: {
       bottom: -1,
     },
     handle: {
-      width: 22,
+      width: GUTTER,
       height: 34,
       alignItems: "center",
       justifyContent: "center",
+    },
+    hidden: {
+      opacity: 0,
     },
     content: {
       flex: 1,

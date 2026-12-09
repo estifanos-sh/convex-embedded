@@ -367,7 +367,6 @@ private fun Editor(page: PageModel, insets: Boolean, together: @Composable () ->
                 BlockItem(
                     body = body,
                     entry = entry,
-                    dragging = if (moving) dragged.floatValue else 0f,
                     lift = lifting,
                     drop = dropping,
                     modifier = Modifier

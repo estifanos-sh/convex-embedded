@@ -1,13 +1,35 @@
 /**
  * The one icon map of the notes demos: each meaning names an SF Symbol (iOS, `expo-symbols`) and a
- * Material Symbol (Android and the web, Rounded). `fill` is the Material fill axis. The Swift and
- * Kotlin libraries get it from `demos/notes/lib/theme.write.ts`.
+ * Material Symbol (Android and the web, Rounded), or, where SF Symbols has none, the dots iOS draws
+ * in its place. `fill` is the Material fill axis. The Swift and Kotlin libraries get it from
+ * `demos/notes/lib/theme.write.ts`.
  */
 export interface Glyph {
   readonly sf: string;
   readonly material: string;
   readonly fill?: true;
 }
+
+/** A glyph iOS draws: round dots of `radius` centred at `dots` on Material's 24-point grid. */
+export interface Drawn {
+  readonly dots: readonly (readonly [number, number])[];
+  readonly radius: number;
+  readonly material: string;
+}
+
+/** Material's `drag_indicator`, two columns of three dots: SF Symbols has no six-dot grip. */
+export const grip = {
+  dots: [
+    [9, 6],
+    [15, 6],
+    [9, 12],
+    [15, 12],
+    [9, 18],
+    [15, 18],
+  ],
+  radius: 2,
+  material: "drag_indicator",
+} as const satisfies Drawn;
 
 export const icons = {
   page: { sf: "doc.text", material: "description" },
@@ -30,11 +52,11 @@ export const icons = {
   showCode: { sf: "qrcode", material: "qr_code_2" },
   scanCode: { sf: "qrcode.viewfinder", material: "qr_code_scanner" },
   synced: { sf: "checkmark.icloud", material: "cloud_done" },
-  syncing: { sf: "arrow.triangle.2.circlepath", material: "sync" },
+  unsettled: { sf: "arrow.triangle.2.circlepath", material: "sync" },
   offline: { sf: "icloud.slash", material: "cloud_off" },
   refused: { sf: "exclamationmark.triangle", material: "warning" },
   comment: { sf: "bubble.left", material: "chat_bubble" },
-  drag: { sf: "line.3.horizontal", material: "drag_indicator" },
+  drag: grip,
   more: { sf: "ellipsis", material: "more_horiz" },
   disclosure: { sf: "chevron.right", material: "chevron_right" },
   image: { sf: "photo", material: "image" },
@@ -71,4 +93,4 @@ export const icons = {
   signOut: { sf: "rectangle.portrait.and.arrow.right", material: "logout" },
   reaction: { sf: "face.smiling", material: "add_reaction" },
   keyboard: { sf: "keyboard", material: "keyboard" },
-} as const satisfies Record<string, Glyph>;
+} as const satisfies Record<string, Glyph | Drawn>;

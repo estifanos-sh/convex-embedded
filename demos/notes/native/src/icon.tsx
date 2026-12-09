@@ -1,6 +1,7 @@
 import { SymbolView } from "expo-symbols";
+import { View } from "react-native";
 
-import { icons, type Glyph } from "../../lib/icons";
+import { icons, type Drawn, type Glyph } from "../../lib/icons";
 import { icon, ios } from "./theme";
 
 /** The native screens' own meanings, beside the shared map: system chrome no other demo draws. */
@@ -18,8 +19,9 @@ const meanings = { ...icons, ...chrome };
 export type Sense = keyof typeof meanings;
 
 /**
- * One meaning of the icon map: its SF Symbol on iOS, its Material Symbol (Rounded) on Android, at
- * a size of `icon` and the weight of the text beside it.
+ * One meaning of the icon map: its SF Symbol on iOS, or the dots drawn where SF Symbols has none,
+ * and its Material Symbol (Rounded) on Android, at a size of `icon` and the weight of the text
+ * beside it.
  */
 export function Icon({
   name,
@@ -33,6 +35,12 @@ export function Icon({
   medium?: boolean;
 }) {
   const glyph = meanings[name];
+  if ("dots" in glyph)
+    return ios ? (
+      <Dots color={color} glyph={glyph} size={size} />
+    ) : (
+      <SymbolView name={{ android: glyph.material }} size={size} tintColor={color} />
+    );
   return (
     <SymbolView
       name={{ ios: glyph.sf, android: glyph.material }}
@@ -40,5 +48,28 @@ export function Icon({
       tintColor={color}
       weight={ios ? (medium ? "medium" : "regular") : undefined}
     />
+  );
+}
+
+function Dots({ glyph, size, color }: { glyph: Drawn; size: number; color: string }) {
+  const scale = size / 24;
+  const width = 2 * glyph.radius * scale;
+  return (
+    <View style={{ width: size, height: size }}>
+      {glyph.dots.map(([x, y]) => (
+        <View
+          key={`${x},${y}`}
+          style={{
+            position: "absolute",
+            left: (x - glyph.radius) * scale,
+            top: (y - glyph.radius) * scale,
+            width,
+            height: width,
+            borderRadius: width / 2,
+            backgroundColor: color,
+          }}
+        />
+      ))}
+    </View>
   );
 }

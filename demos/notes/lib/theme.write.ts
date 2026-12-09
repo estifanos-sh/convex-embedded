@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { icons } from "./icons.ts";
+import { grip, icons } from "./icons.ts";
 import {
   corner,
   curve,
@@ -228,17 +228,28 @@ const kotlin = [
 ].join("\n");
 
 const glyphs = Object.entries(icons);
+const symbols = glyphs.flatMap(([name, glyph]) =>
+  "sf" in glyph ? [[name, glyph.sf] as const] : [],
+);
 const swiftIcons = [
   `// ${header}`,
   "",
+  "import CoreGraphics",
+  "",
   "enum Icon: String {",
-  ...glyphs.map(([name]) => `  case ${name}`),
+  ...symbols.map(([name]) => `  case ${name}`),
   "",
   "  var symbol: String {",
   "    switch self {",
-  ...glyphs.map(([name, glyph]) => `    case .${name}: "${glyph.sf}"`),
+  ...symbols.map(([name, sf]) => `    case .${name}: "${sf}"`),
   "    }",
   "  }",
+  "}",
+  "",
+  "/// Material's `drag_indicator`, which SF Symbols lacks: dots on a 24-point grid.",
+  "enum Grip {",
+  `  static let dots: [CGPoint] = [${grip.dots.map(([x, y]) => `.init(x: ${x}, y: ${y})`).join(", ")}]`,
+  `  static let radius: CGFloat = ${grip.radius}`,
   "}",
   "",
 ].join("\n");

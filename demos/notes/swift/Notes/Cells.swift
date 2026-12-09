@@ -57,15 +57,28 @@ final class BlockTextView: UITextView {
 
 /// A block of text: its marker (bullet, number, checkbox, toggle, quote bar, callout), indented by
 /// its depth, beside its input.
-/// A block's drag handle in the gutter: a long press on it lifts the block, which the collection
-/// view's drag interaction then moves.
+/// A block's grip in the gutter left of the page column, shown on the block with the caret or
+/// selected or lifted: a long press on it lifts the block, which the collection view's drag
+/// interaction then moves.
 final class Handle: UIImageView {
+  static let size: CGFloat = 16
+
+  private static let grip = UIGraphicsImageRenderer(size: CGSize(width: size, height: size)).image { context in
+    let scale = size / 24
+    for dot in Grip.dots {
+      let radius = Grip.radius * scale
+      context.cgContext.fillEllipse(
+        in: CGRect(x: dot.x * scale - radius, y: dot.y * scale - radius, width: 2 * radius, height: 2 * radius))
+    }
+  }.withRenderingMode(.alwaysTemplate)
+
   init() {
-    super.init(image: UIImage(systemName: "line.3.horizontal", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)))
+    super.init(image: Self.grip)
     tintColor = Theme.UI.contentTertiary
     contentMode = .center
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false
+    isHidden = true
   }
 
   required init?(coder: NSCoder) { nil }
@@ -74,10 +87,15 @@ final class Handle: UIImageView {
   func place(in cell: UIView, beside leading: NSLayoutXAxisAnchor, on line: NSLayoutYAxisAnchor, offset: CGFloat = 0) {
     cell.addSubview(self)
     NSLayoutConstraint.activate([
-      widthAnchor.constraint(equalToConstant: 22),
-      trailingAnchor.constraint(equalTo: leading, constant: -2),
+      widthAnchor.constraint(equalToConstant: Self.size),
+      trailingAnchor.constraint(equalTo: leading, constant: -1),
       centerYAnchor.constraint(equalTo: line, constant: offset),
     ])
+  }
+
+  /// Shown on a block with the caret, selected, or lifted.
+  func show(_ state: UICellConfigurationState, caret: Bool = false) {
+    isHidden = !(caret || state.isSelected || state.cellDragState != .none)
   }
 }
 
@@ -89,7 +107,7 @@ final class TextCell: UICollectionViewCell {
   private let chrome = UIView()
   private let hint = UILabel()
   private let handle = Handle()
-  private var lead: CGFloat = 28
+  private var lead: CGFloat = 16
   private var markerWidth: CGFloat = 0
   private var markerHeight: CGFloat = 22
   private var top: CGFloat = 3
@@ -169,8 +187,8 @@ final class TextCell: UICollectionViewCell {
       hint.sizeToFit()
       hint.frame.origin = CGPoint(x: input.frame.minX + inset.left, y: top + inset.top)
     }
-    let grip = handle.intrinsicContentSize.height
-    handle.frame = CGRect(x: lead - 24, y: marker.frame.midY - grip / 2, width: 22, height: grip)
+    handle.frame = CGRect(
+      x: lead - Handle.size - 1, y: marker.frame.midY - Handle.size / 2, width: Handle.size, height: Handle.size)
     if refit {
       refit = false
       fit()
@@ -198,7 +216,7 @@ final class TextCell: UICollectionViewCell {
     let heading = type == "heading" ? Int(row.props["level"]?.number ?? 1) : 0
     top = [3, 18, 14, 10][min(heading, 3)] + (code || type == "callout" ? 10 : 0)
     bottom = 3 + (code || type == "callout" ? 10 : 0)
-    lead = 28 + CGFloat(line.depth) * 26
+    lead = 16 + CGFloat(line.depth) * 26
     markerHeight = ceil(font.lineHeight)
     chrome.isHidden = type != "callout"
     bar.isHidden = type != "quote"
@@ -263,7 +281,12 @@ final class TextCell: UICollectionViewCell {
   /// Shows the placeholder in an empty block being typed into, or in any empty block not of text.
   func refresh() {
     hint.isHidden = !(input.text ?? "").isEmpty || !(input.isFirstResponder || hint.text != Self.hint("paragraph", 0))
+    setNeedsUpdateConfiguration()
     setNeedsLayout()
+  }
+
+  override func updateConfiguration(using state: UICellConfigurationState) {
+    handle.show(state, caret: input.isFirstResponder)
   }
 
   /// The input's fonts follow a size change after this runs, so its height is measured in layout.
@@ -326,6 +349,7 @@ final class TextCell: UICollectionViewCell {
 /// A divider: a rule across the page.
 final class RuleCell: UICollectionViewCell {
   private let rule = UIView()
+  private let handle = Handle()
   private var lead: NSLayoutConstraint!
 
   override init(frame: CGRect) {
@@ -334,7 +358,7 @@ final class RuleCell: UICollectionViewCell {
     rule.backgroundColor = Theme.UI.lineStandard
     rule.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(rule)
-    lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
+    lead = rule.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
     let height = contentView.heightAnchor.constraint(equalToConstant: 28)
     height.priority = .init(999)
     NSLayoutConstraint.activate([
@@ -343,7 +367,7 @@ final class RuleCell: UICollectionViewCell {
       rule.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
       rule.heightAnchor.constraint(equalToConstant: 1),
     ])
-    Handle().place(in: contentView, beside: rule.leadingAnchor, on: contentView.centerYAnchor)
+    handle.place(in: contentView, beside: rule.leadingAnchor, on: contentView.centerYAnchor)
     isAccessibilityElement = true
     accessibilityLabel = "Divider"
   }
@@ -354,8 +378,12 @@ final class RuleCell: UICollectionViewCell {
     didSet { contentView.backgroundColor = isSelected ? Theme.UI.backgroundSelected : .clear }
   }
 
+  override func updateConfiguration(using state: UICellConfigurationState) {
+    handle.show(state)
+  }
+
   func fill(_ line: Line) {
-    lead.constant = 28 + CGFloat(line.depth) * 26
+    lead.constant = 16 + CGFloat(line.depth) * 26
   }
 }
 
@@ -363,6 +391,7 @@ final class RuleCell: UICollectionViewCell {
 /// content edited on the web.
 final class MediaCell: UICollectionViewCell {
   private let stack = UIStackView()
+  private let handle = Handle()
   private var lead: NSLayoutConstraint!
   private var shown = ""
 
@@ -374,7 +403,7 @@ final class MediaCell: UICollectionViewCell {
     stack.spacing = 6
     stack.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(stack)
-    lead = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 28)
+    lead = stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
     let bottom = contentView.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 8)
     bottom.priority = .init(999)
     NSLayoutConstraint.activate([
@@ -382,7 +411,7 @@ final class MediaCell: UICollectionViewCell {
       stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
       stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
     ])
-    Handle().place(in: contentView, beside: stack.leadingAnchor, on: stack.topAnchor, offset: 11)
+    handle.place(in: contentView, beside: stack.leadingAnchor, on: stack.topAnchor, offset: 11)
   }
 
   required init?(coder: NSCoder) { nil }
@@ -401,8 +430,12 @@ final class MediaCell: UICollectionViewCell {
     didSet { contentView.backgroundColor = isSelected ? Theme.UI.backgroundSelected : .clear }
   }
 
+  override func updateConfiguration(using state: UICellConfigurationState) {
+    handle.show(state)
+  }
+
   func fill(_ row: BlockRow, _ line: Line, file: (String) -> URL?, loaded: @escaping () -> Void) {
-    lead.constant = 28 + CGFloat(line.depth) * 26
+    lead.constant = 16 + CGFloat(line.depth) * 26
     let address = row.props["url"]?.string ?? ""
     let url = address.hasPrefix(Self.attached) ? file(String(address.dropFirst(Self.attached.count))) : URL(string: address)
     let key = "\(row.id)\(row.props)\(String(describing: row.table))\(url?.absoluteString ?? "")"

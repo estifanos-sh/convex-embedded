@@ -235,7 +235,6 @@ fun proseOf(row: BlockRow?): TextStyle {
 fun BlockItem(
     body: Body,
     entry: Body.Entry,
-    dragging: Float,
     lift: (id: String, first: Boolean, delta: Float) -> Unit,
     drop: (id: String) -> Unit,
     modifier: Modifier = Modifier,
@@ -266,7 +265,7 @@ fun BlockItem(
         modifier
             .fillMaxWidth()
             .background(if (selected) palette.backgroundSelected else Color.Transparent, RoundedCornerShape(Theme.radiusSmall))
-            .padding(start = 4.dp + 24.dp * entry.depth, end = 20.dp),
+            .padding(start = 24.dp * entry.depth, end = 20.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
@@ -311,8 +310,8 @@ fun BlockItem(
             Icon(
                 painterResource(R.drawable.ic_drag_indicator),
                 contentDescription = null,
-                tint = colors.onSurfaceVariant.copy(alpha = if (body.focused == entry.id || selected || dragging != 0f) 0.9f else 0.35f),
-                modifier = Modifier.size(18.dp),
+                tint = if (body.focused == entry.id || selected || body.dragging == entry.id) palette.contentTertiary else Color.Transparent,
+                modifier = Modifier.size(16.dp),
             )
         }
         Marker(body, row, entry)
