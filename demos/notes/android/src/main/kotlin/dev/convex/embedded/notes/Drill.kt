@@ -33,6 +33,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  *   with the page's first paragraph, so keys an `adb shell input` sends land there; `title:<text>`
  *   then presses Enter there and types `text`, a key a frame, as the field's input hands each over;
  * - `dump` logs each shared space's pages, each as its title and its blocks' text in order;
+ * - `peers` logs the session's links and each room member's turns and the user carrying them;
+ * - `request` logs the text a locked device asks one of its account's devices to scan;
+ *   `unlock:<text>` gives a text to `keys.unlock`, as a scan of it does;
  * - `newspace:<title>` makes a shared space of that title on this device and opens it.
  *
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
@@ -123,6 +126,17 @@ object Drill {
                 title(page, rest)
             }
             "dump" -> dump(workspace)
+            "request" -> {
+                until { workspace.keys.value?.let { it.request != null || it.kind == "unlocked" } == true }
+                Log.i(TAG, "drill request ${workspace.keys.value?.request ?: "none"}")
+            }
+            "unlock" -> Log.i(TAG, "drill unlock ${workspace.unlock(rest)}")
+            "peers" -> {
+                val rooms = workspace.client.peersFlow.first().joinToString(" | ") { room ->
+                    "${room.audience}: " + room.members.joinToString(", ") { "${it.user} ${it.held}/${it.heard} via ${it.via ?: "none"}" }
+                }
+                Log.i(TAG, "drill peers session ${app.session} rooms $rooms")
+            }
             "newspace" -> {
                 workspace.createSpace(private = false, title = rest)
                 until { workspace.spaces.results.any { workspace.name(it) == rest } || workspace.spaces.failure != null }

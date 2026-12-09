@@ -21,7 +21,10 @@ import SwiftUI
 /// types on, in the one field that holds the title and the line under it,
 /// `-drill lead:<title>|<offset>|<keys>` types into that field at a UTF-16 offset (`⏎` Enter, `⌫`
 /// backspace), `-drill kill` ends the process at once, as the system kills it, and `-drill dump` logs each shared
-/// page's title and block texts in order, and a block's `text` where it differs from its content;
+/// page's title and block texts in order, and a block's `text` where it differs from its content,
+/// `-drill peers` logs the session's links and each room member's turns and carrier, `-drill request`
+/// logs the text a locked device asks one of its account's devices to scan, and `-drill unlock:<text>`
+/// gives a text to `keys.unlock`, as a scan of it does;
 /// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does.
 /// Several steps are joined by `,`.
 @MainActor
@@ -47,6 +50,14 @@ enum Drill {
       await measure(app, workspace)
     } else if step == "dump" {
       await dump(workspace)
+    } else if step == "peers" {
+      await peers(app, workspace)
+    } else if step == "request" {
+      await until { workspace.keys.value?.request != nil || workspace.keys.value?.kind == .unlocked }
+      log.notice("drill request \(workspace.keys.value?.request ?? "none", privacy: .public)")
+    } else if step.hasPrefix("unlock:") {
+      let failure = await workspace.unlock(String(step.dropFirst("unlock:".count)))
+      log.notice("drill unlock \(failure ?? "ok", privacy: .public)")
     } else if step.hasPrefix("write:") {
       await write(String(step.dropFirst("write:".count)), workspace)
     } else if step.hasPrefix("type:") {
@@ -360,6 +371,19 @@ enum Drill {
       }
       log.notice("dump \(space.name, privacy: .public): \(shown.sorted().joined(separator: " || "), privacy: .public)")
     }
+  }
+
+  /// Logs the session's links and, for each room, each member's held and heard turns and the user
+  /// whose device carries them here.
+  private static func peers(_ app: AppModel, _ workspace: Workspace) async {
+    var rooms: [String] = []
+    for await report in workspace.client.watchPeers().values {
+      rooms = report.map { room in
+        "\(room.audience): " + room.members.map { "\($0.user) \($0.held)/\($0.heard) via \($0.via ?? "none")" }.joined(separator: ", ")
+      }
+      break
+    }
+    log.notice("peers session \(String(describing: app.session), privacy: .public) rooms \(rooms.joined(separator: " | "), privacy: .public)")
   }
 
   private static func answer(_ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?]) async -> JSON? {

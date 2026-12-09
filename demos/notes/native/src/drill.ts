@@ -7,6 +7,7 @@ import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
+import { state, unlock } from "./keys";
 import type { Joins } from "./joins";
 import type { Navigator } from "./navigator";
 
@@ -19,7 +20,11 @@ import type { Space } from "../../lib/workspace";
  * owners a person's keys drive, so a simulator or emulator run with no hand on it shows the
  * editor's writes, as the Swift and Android apps' drills do (`demos/notes/swift/Notes/Drill.swift`):
  * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, its home page blank;
- * `join:<text>` opens an invite link's text, as its link would;
+ * `join:<text>` opens an invite link's text, as its link would; `request` logs the text a locked
+ * device asks one of its account's devices to scan, and `unlock:<text>` gives a text to
+ * `keys.unlock`, as a scan does; `dump` logs each shared space's pages, each its title and its
+ * blocks' text; `write:<title>:<text>` makes a page of that title in the first shared space and
+ * writes `text` into its one block a key at a time;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `open:<page>` opens the page; `enter:<page>:<text>`
  * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
@@ -68,6 +73,65 @@ export class Drill {
     if (verb === "join") {
       if (id !== "") this.joins.open(id);
       this.navigator.reset([{ kind: "join", text: id }]);
+      return;
+    }
+    if (verb === "request") {
+      const keys = await this.client.query(state, {});
+      console.info(`drill request ${keys.request ?? "none"}`);
+      return;
+    }
+    if (verb === "unlock") {
+      await this.client.mutation(unlock, { value: id }).then(
+        () => console.info("drill unlock ok"),
+        (error: unknown) => console.info(`drill unlock ${String(error)}`),
+      );
+      return;
+    }
+    if (verb === "dump") {
+      const all = { numItems: 200, cursor: null };
+      for (const held of this.spaces.get()) {
+        if (held.space.kind === "private") continue;
+        const pages = await this.client.query(api.pages.list, {
+          space: held.space._id,
+          paginationOpts: all,
+        });
+        const shown: string[] = [];
+        for (const page of pages.page) {
+          const blocks = await this.client.query(api.pages.blocks, {
+            id: page._id,
+            paginationOpts: all,
+          });
+          shown.push(`${page.title} => ${blocks.page.map((row) => row.content.text).join(" / ")}`);
+        }
+        console.info(`drill dump ${held.space._id}: ${shown.sort().join(" || ")}`);
+      }
+      return;
+    }
+    if (verb === "write") {
+      await until(this.spaces, (spaces) => spaces.some((held) => held.space.kind === "shared"));
+      const space = this.spaces.get().find((held) => held.space.kind === "shared")?.space._id;
+      if (space === undefined) return;
+      const page = await this.client.mutation(api.pages.create, {
+        space,
+        parent: null,
+        after: null,
+        title: id,
+      });
+      const block = await this.client.mutation(api.blocks.insert, {
+        space,
+        page,
+        parent: null,
+        after: null,
+        type: "paragraph",
+        props: {},
+        text: "",
+      });
+      let shown = "";
+      for (const key of Array.from(text)) {
+        await this.client.mutation(api.blocks.type, { id: block, text: shown + key, base: shown });
+        shown += key;
+      }
+      console.info(`drill write ${id} done`);
       return;
     }
     if (verb === "space") {

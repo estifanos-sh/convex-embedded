@@ -1,9 +1,10 @@
 import { useMutation } from "convex/react";
-import { useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useContext, useEffect, useState } from "react";
+import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { menus } from "./client";
+import { Shelf } from "./bodies";
+import { drill, menus } from "./client";
 import { saidOfCode } from "./failure";
 import { unlock } from "./keys";
 import { DeviceMark } from "./mark";
@@ -36,6 +37,12 @@ export function LockedScreen({
   const run = useMutation(unlock);
   const [scanning, setScanning] = useState(false);
   const [step, setStep] = useState<Step>({ kind: "idle" });
+  const bodies = useContext(Shelf);
+  useEffect(() => {
+    drill.launch(bodies);
+    const subscription = Linking.addEventListener("url", ({ url }) => drill.follow(url, bodies));
+    return () => subscription.remove();
+  }, [bodies]);
   const tried = (value: string) => {
     setScanning(false);
     setStep({ kind: "busy" });
