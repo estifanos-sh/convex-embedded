@@ -143,6 +143,45 @@ impl Keys<'_> {
         Ok(out)
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub(crate) fn held_owned(&self, identity: &str) -> Result<Vec<FieldPlace>, StorageError> {
+        let prefix = self.scoped(Table::FieldHeldRecords, identity)?;
+        let mut own = Vec::new();
+        let mut floor = prefix.as_bytes().to_vec();
+        loop {
+            let mut first = None;
+            self.range_from(
+                &prefix,
+                &floor,
+                None,
+                lsm::Order::Asc,
+                1,
+                lsm::Admit::Cache,
+                &mut |mut fields, _| {
+                    let rest = fields.rest();
+                    let table = self.named(Kind::Table, fields.ordinal()?)?;
+                    let id = read_id(&mut fields, &table)?;
+                    let field = self.named(Kind::Field, fields.ordinal()?)?;
+                    let place = rest
+                        .len()
+                        .checked_sub(fields.rest().len())
+                        .and_then(|at| rest.get(..at))
+                        .unwrap_or_default()
+                        .to_vec();
+                    first = Some((place, fields.ordinal()? == 0, (table, id, field)));
+                    Ok(false)
+                },
+            )?;
+            let Some((place, owned, at)) = first else {
+                return Ok(own);
+            };
+            if owned {
+                own.push(at);
+            }
+            floor = super::key::Key::past(prefix.clone().fixed(&place).as_bytes());
+        }
+    }
+
     /// Those of `writers` some held field of `identity` holds an own pending record of, answered
     /// or not, each once, by the writer the record was minted under (docs/spec/sync/reclaim.yaml,
     /// Owners): a walk of the identity's pending records, ended once every one of `writers` was

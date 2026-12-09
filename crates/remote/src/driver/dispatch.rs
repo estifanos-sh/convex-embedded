@@ -261,29 +261,21 @@ impl Mints {
         Ok(true)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: every held field the records queued from `envelope`
-    /// on write is held, so the chunks of each field a waiting burst writes are asked for in the
-    /// one turn dispatch stops at it, rather than each once dispatch reaches its record. Each
-    /// queued record is walked once ([`Held::behind`]).
-    fn behind(store: &EmbeddedStore, held: &mut Held, envelope: &PushEnvelope) -> RemoteResult<()> {
-        let at = (envelope.commit_seq, envelope.mutation_id.clone());
-        let mut cursor = match held.behind() {
-            Some(walked) if *walked >= at => walked.clone(),
-            _ => {
-                for entry in &envelope.held {
-                    held.hold(&entry.held);
-                }
-                at
-            }
+    /// docs/spec/fields/log.yaml, Unlanded: every held field a queued record writes is held, so
+    /// the chunks of each field a waiting burst writes are asked for in the one turn dispatch
+    /// stops at it, rather than each once dispatch reaches its record. They are read by field,
+    /// again only once a push was queued past the last one they covered ([`Held::behind`]).
+    fn behind(store: &EmbeddedStore, held: &mut Held) -> RemoteResult<()> {
+        let Some(last) = store.remote().envelope().last()? else {
+            return Ok(());
         };
-        let queue = store.remote().envelope();
-        while let Some(item) = queue.after(Some((cursor.0, cursor.1.as_str())))? {
-            for entry in &item.push.held {
-                held.hold(&entry.field);
-            }
-            cursor = (item.push.commit_seq, item.push.mutation_id);
+        if held.behind().is_some_and(|walked| *walked >= last) {
+            return Ok(());
         }
-        held.walked(cursor);
+        for name in store.fields().owned()? {
+            held.hold(&name);
+        }
+        held.walked(last);
         Ok(())
     }
 
@@ -2029,7 +2021,7 @@ impl PushLane {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
                     if !minting.ready(store, held, &envelope)? {
-                        Mints::behind(store, held, &envelope)?;
+                        Mints::behind(store, held)?;
                         break;
                     }
                     unkeyed = Mints::unkeyed(store, &mut envelope)?;

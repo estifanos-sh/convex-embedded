@@ -455,6 +455,18 @@ impl Fields<'_> {
             .read(|txn| Ok::<_, StorageError>(txn.held_fallen()))
     }
 
+    /// docs/spec/fields/log.yaml, Unlanded
+    pub fn owned(&self) -> Result<Vec<String>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            let places = txn.driver.keys(&mut |keys| keys.held_owned(&identity))?;
+            Ok(places
+                .iter()
+                .map(|(table, row, field)| crate::store::reference(table, row, field))
+                .collect())
+        })
+    }
+
     /// docs/spec/fields/merge.yaml, Holds: of the held fields `names`, those whose row waits at a
     /// bound below the transition `ts`, whose answers there stay untaken until the row renders.
     pub fn waiting(

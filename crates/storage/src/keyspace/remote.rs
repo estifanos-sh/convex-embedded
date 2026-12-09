@@ -468,6 +468,28 @@ impl Keys<'_> {
         Ok(high)
     }
 
+    pub(crate) fn remote_last(
+        &mut self,
+        identity: &str,
+    ) -> Result<Option<(i64, String)>, StorageError> {
+        let queue = self.envelopes(identity)?;
+        let mut last = None;
+        let ranged = self.queue_range(
+            &queue,
+            None,
+            lsm::Order::Desc,
+            1,
+            &mut |mut fields, value| {
+                let commit_seq = fields.ordinal()?.cast_signed();
+                last = Some((commit_seq, Header::decode(value)?.mutation_id));
+                Ok(false)
+            },
+        );
+        self.queue_done(queue);
+        ranged?;
+        Ok(last)
+    }
+
     fn page_key(&self, identity: &str, subscription: &str) -> Result<Key, StorageError> {
         Ok(self
             .scoped(Table::RemoteHeldPages, identity)?

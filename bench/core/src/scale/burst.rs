@@ -17,7 +17,9 @@ use super::answered::held;
 use super::device::{Driven, request};
 use super::heavy::Socket;
 
-const N: u64 = 30;
+/// Past the records one call carries (docs/spec/sync/push.yaml, Carried), so the call that drains
+/// first is full at both backlogs and the largest drain turn differs only by the backlog.
+const N: u64 = 100;
 /// The keystrokes typed while the backlog drains.
 const TYPED: u32 = 50;
 /// The turns a keystroke may wait before the gate calls it stuck.

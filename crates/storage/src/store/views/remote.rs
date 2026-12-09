@@ -326,6 +326,13 @@ impl Envelope<'_> {
             .read(|txn| Ok(txn.push_after(Some(previous))?.is_some()))
     }
 
+    pub fn last(&self) -> Result<Option<(i64, String)>, StorageError> {
+        self.store.read(|txn| {
+            let identity = txn.identity_key.read();
+            txn.driver.keys(&mut |keys| keys.remote_last(&identity))
+        })
+    }
+
     /// The lowest and the highest commit sequence the queued pushes hold: none, and 0, for an
     /// empty queue.
     pub fn span(&self) -> Result<(Option<i64>, i64), StorageError> {
