@@ -1,5 +1,5 @@
 /**
- * {@link Runs}: the runs one push's `Placing.put` holds and its pages store, unsettled and settled,
+ * {@link Runs}: the runs one push's `Placer.put` holds and its pages store, unsettled and settled,
  * at `n` and `10n` records of one writer, each typing one scalar or replacing the text whole.
  */
 import { Fragment } from "../../src/component/sequenced/fragment";

@@ -125,7 +125,7 @@ const _: () = assert!(size_of::<Filed>() == 56);
 #[cfg(not(target_arch = "x86"))]
 const _: () = assert!(size_of::<PlacedRead>() == 40);
 #[cfg(target_arch = "x86")]
-const _: () = assert!(size_of::<Placing>() == 36);
+const _: () = assert!(size_of::<PlacedRead>() == 36);
 
 impl Filed {
     const fn new((key, item): Key, (stamp, author, tie, rank): Rank, dot: Dot) -> Self {

@@ -1,6 +1,6 @@
 /**
  * {@link Intervals}, {@link Marks}: the linear searches the fold's placing and a text's cuts make,
- * counted as the elements `Array.prototype.find` visits while one `Placing.open` places `u` and
+ * counted as the elements `Array.prototype.find` visits while one `Placer.open` places `u` and
  * `10u` single-character units of one writer, each to the left of the one before it, and one
  * `Cuts.apply` of a cut into `m` and `10m` mark stretches.
  */
@@ -96,7 +96,7 @@ export class FindCost {
       [
         "G6",
         "placing minter (TS)",
-        "elements `find` visits in one Placing.open of u typed units",
+        "elements `find` visits in one Placer.open of u typed units",
         200,
         (n) => FindCost.minter(n),
       ],
