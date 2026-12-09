@@ -414,6 +414,125 @@ fn scanned(n: u32, limits: &[usize]) -> Result<Vec<(u64, u64, u64)>, Error> {
     Ok(out)
 }
 
+/// What one read cost, averaged over its probes: blocks and partitions decoded from files, the
+/// bytes the files were asked for, the entries parsed from blocks, and allocations and the bytes
+/// they asked for.
+#[derive(Clone, Copy, Default)]
+struct Read {
+    misses: u64,
+    fetched: u64,
+    parsed: u64,
+    allocations: u64,
+    allocated: u64,
+}
+
+/// A cold open, then cold and warm point reads and scans of sixteen, over a store of `n` rows at
+/// rest, each read from one of 100 keys spread across it: a cold read follows `uncache`, a warm
+/// one the same read.
+fn reads(n: u32) -> Result<[Read; 5], Error> {
+    let counts: &'static Counts = Box::leak(Box::default());
+    let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let options = Options {
+        backlog: BACKLOG,
+        ..Options::default()
+    };
+    let engine = Arc::new(Engine::spooled(Arc::clone(&io), "reads", options)?);
+    for start in (0..n).step_by(BATCH as usize) {
+        let mut txn = engine.transaction();
+        for at in start..(start + BATCH).min(n) {
+            txn.write(key(at), vec![(at % 251) as u8; VALUE]);
+        }
+        txn.commit(false)?;
+        host(&engine, Wake::Commit)?;
+    }
+    host(&engine, Wake::Idle)?;
+    engine.close()?;
+    drop(engine);
+    let fetched = || counts.read()[Class::Segment as usize].fetched;
+    let (bytes, open) = (fetched(), 0);
+    let (usage, opened) = HEAP.measure(|| Engine::spooled(Arc::clone(&io), "reads", options));
+    let engine = Arc::new(opened?);
+    let mut out = [Read::default(); 5];
+    out[open] = Read {
+        misses: engine.counters().misses,
+        fetched: fetched() - bytes,
+        parsed: 0,
+        allocations: usage.blocks,
+        allocated: usage.allocated,
+    };
+    let mut scratch = lsm::Scratch::default();
+    for (slot, cold, limit) in [(1, true, 0), (2, false, 0), (3, true, 16), (4, false, 16)] {
+        let mut total = Read::default();
+        for probe in 0..100 {
+            let at = key(probe * (n / 100) + 7);
+            let txn = engine.transaction();
+            txn.lend(scratch);
+            let once = || {
+                if limit == 0 {
+                    txn.read_as(&at, lsm::Admit::Cache, &mut |_| {}).map(drop)
+                } else {
+                    txn.visit(
+                        Bound::Included(&at),
+                        Bound::Unbounded,
+                        Order::Asc,
+                        limit,
+                        &mut |_, _| ControlFlow::Continue(()),
+                    )
+                }
+            };
+            if cold {
+                engine.uncache();
+            } else {
+                once()?;
+            }
+            let (before, bytes) = (engine.counters(), fetched());
+            let (usage, read) = HEAP.measure(once);
+            read?;
+            scratch = txn.scratch();
+            let after = engine.counters();
+            total.misses += after.misses - before.misses;
+            total.fetched += fetched() - bytes;
+            total.parsed += after.decoded - before.decoded;
+            total.allocations += usage.blocks;
+            total.allocated += usage.allocated;
+        }
+        out[slot] = Read {
+            misses: total.misses / 100,
+            fetched: total.fetched / 100,
+            parsed: total.parsed / 100,
+            allocations: total.allocations / 100,
+            allocated: total.allocated / 100,
+        };
+    }
+    Ok(out)
+}
+
+/// The read gates at `n` and `10n`: what a cold open, a point read and a scan of sixteen cost,
+/// cold and warm, each flat.
+fn read(n: u32) -> Result<bool, Error> {
+    const NAMES: [&str; 5] = [
+        "cold open",
+        "cold get",
+        "warm get",
+        "cold scan 16",
+        "warm scan 16",
+    ];
+    let (small, large) = (reads(n)?, reads(10 * n)?);
+    let mut pass = true;
+    for ((name, small), large) in NAMES.iter().zip(small).zip(large) {
+        for (unit, small, large) in [
+            ("decoded", small.misses, large.misses),
+            ("fetched bytes", small.fetched, large.fetched),
+            ("parsed", small.parsed, large.parsed),
+            ("allocations", small.allocations, large.allocations),
+            ("allocated bytes", small.allocated, large.allocated),
+        ] {
+            pass &= super::flat("read", name, unit, u64::from(n), small, large);
+        }
+    }
+    Ok(pass)
+}
+
 /// The scan gates at `n` and `10n`: entries parsed and allocations per scan flat.
 fn scans(n: u32) -> Result<bool, Error> {
     const LIMITS: [usize; 3] = [1, 16, 64];
@@ -1484,9 +1603,17 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut flat = match (churned(20_000), drained(20_000), scans(20_000)) {
-        (Ok(churn), Ok(drain), Ok(scan)) => churn & drain & scan,
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+    let mut flat = match (
+        churned(20_000),
+        drained(20_000),
+        scans(20_000),
+        read(20_000),
+    ) {
+        (Ok(churn), Ok(drain), Ok(scan), Ok(read)) => churn & drain & scan & read,
+        (Err(error), _, _, _)
+        | (_, Err(error), _, _)
+        | (_, _, Err(error), _)
+        | (_, _, _, Err(error)) => {
             eprintln!("scale: {error}");
             return ExitCode::FAILURE;
         }

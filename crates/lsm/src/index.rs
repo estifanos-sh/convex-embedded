@@ -405,9 +405,10 @@ pub(crate) struct Ended {
     pub(crate) work: u64,
 }
 
-/// One partition of a segment's block index and filter, read in place.
+/// One partition of a segment's block index and filter, read in place: in the buffer its file was
+/// read into, its tag past its end, since a shrink to its length would copy it whole.
 pub(crate) struct Part {
-    bytes: Box<[u8]>,
+    bytes: Vec<u8>,
     /// The segment it belongs to.
     pub(crate) segment: u64,
     /// The segment's number of its first block.
@@ -472,7 +473,7 @@ impl Part {
             return Err(malformed("bytes past its filter"));
         }
         Ok(Self {
-            bytes: bytes.into_boxed_slice(),
+            bytes,
             segment,
             number,
             start,
@@ -484,9 +485,9 @@ impl Part {
         })
     }
 
-    /// The bytes it holds, as the cache counts them.
+    /// The bytes it holds, as the cache counts them: what it allocated.
     pub(crate) fn held(&self) -> usize {
-        std::mem::size_of::<Self>() + self.bytes.len()
+        std::mem::size_of::<Self>() + self.bytes.capacity()
     }
 
     /// Whether it indexes the segment's block `number`.
