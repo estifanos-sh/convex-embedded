@@ -465,7 +465,8 @@ own bytes cannot be read, and only what the outbox already holds survives it. A 
 kept index waiting and runs any compaction due, so what it then appends moves nothing; it writes its
 items at the end of the kept file, orders them, then appends the kept index naming them with every run
 before; a keep that fails empties nothing, so its items are dead and an index it appended is
-written over, synced, by the one before it.
+written over, synced, by the one before it. Once a sync made a keep's index durable, nothing writes
+the one before it again.
 
 ## Restored
 

@@ -2235,7 +2235,7 @@ struct Batch {
 /// What the current file of calls holds, by the frames read or written into it.
 #[derive(Default)]
 struct Index {
-    rows: Option<Rows>,
+    rows: Looked,
     bound: FxHashMap<String, String>,
     /// The partitions renames were bound in since the region was written, each with the device ids
     /// it renamed.
@@ -2266,7 +2266,7 @@ struct Index {
 impl Index {
     fn scanning() -> Self {
         Self {
-            rows: Some(Rows::default()),
+            rows: Looked::Transient(Rows::default()),
             ..Self::default()
         }
     }
@@ -2418,7 +2418,7 @@ impl Index {
         body: &[u8],
         spot: Spot,
     ) -> Result<(), StorageError> {
-        let stands = if self.rows.is_some() {
+        let stands = if self.rows.rows().is_some() {
             Called::stands(body)?
         } else {
             Vec::new()
@@ -2439,7 +2439,7 @@ impl Index {
         spot: Spot,
         coded: bool,
     ) -> Result<(), StorageError> {
-        let Some(held) = &mut self.rows else {
+        let Some(held) = self.rows.rows_mut() else {
             self.live += spot.weight;
             self.calls += 1;
             return Ok(());
@@ -2507,7 +2507,7 @@ impl Index {
     /// Takes the coded base of `row` (its partition, table and key) into the index, its row's
     /// newest, which the base before it is no longer (docs/spec/storage/outbox.md, Base).
     fn take_based(&mut self, row: Row, spot: Spot) {
-        let Some(held) = &mut self.rows else {
+        let Some(held) = self.rows.rows_mut() else {
             self.live += spot.weight;
             return;
         };
@@ -2532,7 +2532,7 @@ impl Index {
     }
 
     fn take_base(&mut self, row: Row, spot: Spot) {
-        let Some(held) = &mut self.rows else {
+        let Some(held) = self.rows.rows_mut() else {
             self.live += spot.weight;
             return;
         };
@@ -2543,7 +2543,7 @@ impl Index {
 
     fn take_settled(&mut self, count: usize, ids: &mut dyn Iterator<Item = &str>, weight: u64) {
         self.dead += weight;
-        let Some(held) = &mut self.rows else {
+        let Some(held) = self.rows.rows_mut() else {
             let settled = (count as u64).min(self.calls);
             if settled > 0 {
                 let share = if settled == self.calls {
@@ -2644,7 +2644,7 @@ impl Index {
 
     /// docs/spec/storage/outbox.md, Framed: live while its call is.
     fn take_framed(&mut self, id: &str, framing: Signer, spot: Spot) {
-        let Some(held) = &mut self.rows else {
+        let Some(held) = self.rows.rows_mut() else {
             self.live += spot.weight;
             return;
         };
@@ -2895,10 +2895,6 @@ pub(crate) type Restorer<'a> =
     &'a mut dyn FnMut(&mut Items, &Latest, &mut Vec<(u64, u64)>) -> Result<usize, StorageError>;
 
 /// The two files of calls, the two kept files, and what the current ones hold.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the open: written, durable, holding and left"
-)]
 pub(crate) struct Outbox {
     files: [Arc<dyn lsm::File>; 2],
     shelves: [Arc<dyn lsm::File>; 2],
@@ -2916,20 +2912,12 @@ pub(crate) struct Outbox {
     held: u64,
     index: Index,
     filled: [u64; 2],
-    /// The runs a keep under way wrote, and once it appended its index, the
-    /// index before it, which a keep that fails writes again.
-    keeping: Vec<Run>,
-    unkept: Option<Kept>,
+    /// docs/spec/storage/outbox.md, Kept
+    stash: Stash,
     naming: Option<Kept>,
     named: usize,
-    /// Kept files to empty once an index naming none of their bytes is written, and once it is
-    /// synced.
-    retiring: [bool; 2],
-    retired: [bool; 2],
-    /// docs/spec/storage/outbox.md, Key: the file of calls beside the current one an open found of
-    /// an earlier format, or holding bytes but no header, emptied by the first fence or sync after
-    /// the current file is ordered, or by the compaction that lays into it.
-    earlier: Option<usize>,
+    /// docs/spec/storage/outbox.md, Compact
+    retire: [Shelf; 2],
     /// Whether frames were written since the last sync, and whether the current file has been
     /// synced since it became current: until then the other file is what a power cut falls back
     /// to, so no compaction may overwrite it.
@@ -2937,23 +2925,11 @@ pub(crate) struct Outbox {
     durable: bool,
     /// docs/spec/storage/outbox.md, Compact
     pinned: [bool; 2],
-    /// docs/spec/storage/outbox.md, Index
-    holding: bool,
-    /// docs/spec/storage/outbox.md, Batch: the frames the open transaction's commit carries, and
-    /// once its batch laid them, whether or not it failed; and what failed the last batch.
-    carried: Vec<Frame>,
-    laid: bool,
-    failure: Option<StorageError>,
-    /// docs/spec/storage/outbox.md, Left: whether the other file of calls is left, which nothing
-    /// writes, no compaction lays into and no move of a kept file overwrites; what the store's
-    /// open must write once the store opened; whether this open left it; and what it holds once
-    /// a reopen read it whole.
-    left: bool,
+    /// docs/spec/storage/outbox.md, Batch
+    carry: Carry,
+    /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
+    other: Other,
     renew: Renew,
-    /// docs/spec/storage/outbox.md, Batch: whether a file this open found left may hold batches
-    /// past the current file's.
-    ahead: bool,
-    rejoining: Option<Rejoin>,
     /// The highest epoch a header read names, below every epoch laid after it.
     floor: u64,
     /// The current file's region and its checksum, which its header names.
@@ -2973,6 +2949,99 @@ enum Renew {
     /// The other file is left and the current one holds nothing: the header it is laid with
     /// names it so.
     Record,
+}
+
+/// docs/spec/storage/outbox.md, Batch; docs/spec/storage/outbox.md, Withdrawn
+enum Carry {
+    Idle,
+    Carried(Vec<Frame>),
+    Laid {
+        frames: Vec<Frame>,
+        failure: Option<StorageError>,
+    },
+    Failed(StorageError),
+}
+
+/// docs/spec/storage/outbox.md, Compact
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shelf {
+    Live,
+    Unnamed,
+    Retired,
+}
+
+impl Shelf {
+    const fn unnamed(self) -> Self {
+        match self {
+            Self::Live | Self::Unnamed => Self::Unnamed,
+            Self::Retired => Self::Retired,
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Kept
+enum Stash {
+    Idle,
+    Written(Vec<Run>),
+    Ended { before: Kept },
+}
+
+/// docs/spec/storage/outbox.md, Index
+#[derive(Default)]
+enum Looked {
+    #[default]
+    Unread,
+    Transient(Rows),
+    Held(Rows),
+}
+
+impl Looked {
+    const fn rows(&self) -> Option<&Rows> {
+        match self {
+            Self::Unread => None,
+            Self::Transient(rows) | Self::Held(rows) => Some(rows),
+        }
+    }
+
+    const fn rows_mut(&mut self) -> Option<&mut Rows> {
+        match self {
+            Self::Unread => None,
+            Self::Transient(rows) | Self::Held(rows) => Some(rows),
+        }
+    }
+
+    fn hold(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Unread => Self::Unread,
+            Self::Transient(rows) | Self::Held(rows) => Self::Held(rows),
+        };
+    }
+
+    fn shed(&mut self) {
+        if let Self::Transient(_) = self {
+            *self = Self::Unread;
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
+enum Other {
+    Plain,
+    Earlier,
+    Left {
+        ahead: bool,
+        rejoin: Option<Box<Rejoin>>,
+    },
+}
+
+impl Other {
+    const fn left(&self) -> bool {
+        matches!(self, Self::Left { .. })
+    }
+
+    const fn earlier(&self) -> bool {
+        matches!(self, Self::Earlier)
+    }
 }
 
 /// A left file of calls a reopen read whole: its form, what it holds, and the calls the current
@@ -3049,45 +3118,37 @@ impl Outbox {
             outbox.end = scanned.end;
             outbox.held = size;
             outbox.index = scanned.index;
-            outbox.holding = true;
-            outbox.left = header.left || unread[other];
-            outbox.ahead = unread[other]
-                && !header.left
-                && (versions[other].is_none() || epochs[other] > header.epoch);
-            if outbox.left && header.version != VERSION {
+            outbox.index.rows.hold();
+            let left = header.left || unread[other];
+            if left && header.version != VERSION {
                 return Err(unrenewed());
             }
             if scanned.unread {
-                if outbox.left {
+                if left {
                     return Err(unrenewed());
                 }
                 outbox.renew = Renew::Relay;
             } else {
                 header.mend(outbox.files[index].as_ref());
                 outbox.cut(scanned.last)?;
-                if !header.left && outbox.left {
+                if !header.left && left {
                     outbox.renew = Renew::Mark;
                 }
             }
             // docs/spec/storage/outbox.md, Order
             outbox.written = true;
-            for (file, retired) in outbox.retired.iter_mut().enumerate() {
-                *retired = !outbox.index.kept.names(file);
+            for (file, shelf) in outbox.retire.iter_mut().enumerate() {
+                if !outbox.index.kept.names(file) {
+                    *shelf = Shelf::Retired;
+                }
             }
-            if !outbox.left {
-                let earlier = match versions[other] {
-                    Some(version) => version != VERSION || epochs[other] > header.epoch,
-                    None => outbox.files[other].size().map_err(io)? > 0,
-                };
-                outbox.earlier = earlier.then_some(other);
-            }
-            if header.left && !unread[other] {
-                let read = headers
-                    .iter_mut()
-                    .find_map(|slot| slot.take_if(|(index, _)| *index == other));
-                outbox.rejoining =
-                    outbox.reread(other, read.map(|(_, header)| header), scanned.known)?;
-            }
+            let read = headers
+                .iter_mut()
+                .find_map(|slot| slot.take_if(|(index, _)| *index == other))
+                .map(|(_, header)| header);
+            let found = versions[other].map(|version| (version, epochs[other]));
+            outbox.other =
+                outbox.beside(&header, left, (unread[other], found), read, scanned.known)?;
             return Ok(outbox);
         }
         if unread[0] && unread[1] {
@@ -3095,12 +3156,46 @@ impl Outbox {
         }
         outbox.id = outbox.cipher.id();
         outbox.version = VERSION;
-        outbox.left = unread.contains(&true);
-        if outbox.left {
+        if unread.contains(&true) {
+            outbox.other = Other::Left {
+                ahead: false,
+                rejoin: None,
+            };
             outbox.renew = Renew::Record;
         }
         outbox.current = usize::from(unread[0]);
         Ok(outbox)
+    }
+
+    /// docs/spec/storage/outbox.md, Key; docs/spec/storage/outbox.md, Left
+    fn beside(
+        &self,
+        header: &Header,
+        left: bool,
+        (unread, found): (bool, Option<(u8, u64)>),
+        read: Option<Header>,
+        known: FxHashSet<String>,
+    ) -> Result<Other, StorageError> {
+        let other = 1 - self.current;
+        if left {
+            let ahead =
+                unread && !header.left && found.is_none_or(|(_, epoch)| epoch > header.epoch);
+            let rejoin = if header.left && !unread {
+                self.reread(other, read, known)?.map(Box::new)
+            } else {
+                None
+            };
+            return Ok(Other::Left { ahead, rejoin });
+        }
+        let earlier = match found {
+            Some((version, epoch)) => version != VERSION || epoch > header.epoch,
+            None => self.files[other].size().map_err(io)? > 0,
+        };
+        Ok(if earlier {
+            Other::Earlier
+        } else {
+            Other::Plain
+        })
     }
 
     fn new(
@@ -3123,24 +3218,16 @@ impl Outbox {
             held: 0,
             index: Index::default(),
             filled,
-            keeping: Vec::new(),
-            unkept: None,
+            stash: Stash::Idle,
             naming: None,
             named: 0,
-            retiring: [false; 2],
-            retired: [false; 2],
-            earlier: None,
+            retire: [Shelf::Live; 2],
             written: false,
             durable: false,
             pinned: [true; 2],
-            holding: false,
-            carried: Vec::new(),
-            laid: false,
-            failure: None,
-            left: false,
+            carry: Carry::Idle,
+            other: Other::Plain,
             renew: Renew::Nothing,
-            ahead: false,
-            rejoining: None,
             floor,
             region: (0, lsm::Accumulator::new().finish()),
             packer: lsm::Packer::default(),
@@ -3214,20 +3301,26 @@ impl Outbox {
         if upgrading {
             self.id = self.cipher.id();
         }
-        self.left = relaying;
+        if relaying {
+            self.other = Other::Left {
+                ahead: false,
+                rejoin: None,
+            };
+        }
         self.sync()?;
-        let from = self.current;
         let kept = self.index.kept.clone();
         if upgrading && !kept.runs.is_empty() {
             let moved = self.move_runs(&kept, true)?;
-            self.retiring[kept.file] = moved.left.is_empty();
+            if moved.left.is_empty() {
+                self.retire[kept.file] = self.retire[kept.file].unnamed();
+            }
             self.naming = Some(moved);
         }
         self.shelved = VERSION;
         self.compact(false)?;
         self.renew = Renew::Nothing;
         if !relaying {
-            self.earlier = Some(from);
+            self.other = Other::Earlier;
         }
         self.sync()
     }
@@ -3238,19 +3331,30 @@ impl Outbox {
         let header = Header::new(&self.cipher, self.id, self.epoch, self.region, left);
         let file = self.files[self.current].as_ref();
         header.write(file).and_then(|()| file.sync()).map_err(io)?;
-        self.left = left;
+        if !left {
+            self.other = Other::Plain;
+        }
         Ok(())
     }
 
     pub(crate) const fn rejoining(&self) -> bool {
-        self.rejoining.is_some()
+        matches!(
+            self.other,
+            Other::Left {
+                rejoin: Some(_),
+                ..
+            }
+        )
     }
 
     /// docs/spec/storage/outbox.md, Left: appends each live call of the left file the current one
     /// names none of, after its bases, and the renames it bound that the current file lacks; then syncs it, empties the left file and writes the current one's
     /// header again naming none. One that fails refuses the open, the left file left whole.
     pub(crate) fn rejoin(&mut self) -> Result<(), StorageError> {
-        let Some(rejoin) = self.rejoining.take() else {
+        let Other::Left { rejoin, .. } = &mut self.other else {
+            return Ok(());
+        };
+        let Some(rejoin) = rejoin.take() else {
             return Ok(());
         };
         self.rejoined(&rejoin).map_err(aborted)
@@ -3308,14 +3412,14 @@ impl Outbox {
             let spot = writer.written(&frame)?;
             index.take(Written::Plain(frame), spot)?;
         }
-        let Some(left) = &rejoin.index.rows else {
+        let Some(left) = rejoin.index.rows.rows() else {
             return Ok(());
         };
         let mut laid = FxHashSet::default();
         for call in left.calls.iter().flatten() {
             let named = index
                 .rows
-                .as_ref()
+                .rows()
                 .is_some_and(|rows| rows.at.contains_key(&call.id));
             if named || rejoin.known.contains(&call.id) {
                 continue;
@@ -3327,7 +3431,7 @@ impl Outbox {
                 left.stood.get(*base).is_some_and(|stood| {
                     index
                         .rows
-                        .as_ref()
+                        .rows()
                         .is_some_and(|rows| rows.keys.contains_key(&stood.row))
                 })
             };
@@ -3477,7 +3581,10 @@ impl Outbox {
         size: usize,
         encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), lsm::Error> {
-        let frames = std::mem::take(&mut self.carried);
+        let (frames, carried) = match std::mem::replace(&mut self.carry, Carry::Idle) {
+            Carry::Carried(frames) => (frames, true),
+            Carry::Idle | Carry::Laid { .. } | Carry::Failed(_) => (Vec::new(), false),
+        };
         let laid = self.packed(size, encode).and_then(|packed| {
             let batch = Batched {
                 store: *store,
@@ -3487,19 +3594,23 @@ impl Outbox {
             };
             self.lay_frames(&frames, Some(batch))
         });
-        (self.carried, self.laid) = (frames, true);
-        match laid {
-            Ok(_) => Ok(()),
+        let (failure, answer) = match laid {
+            Ok(_) => (None, Ok(())),
             Err(error) => {
                 let failed = if error.code() == "EMBEDDED_COMMIT_INDETERMINATE" {
                     lsm::Error::Indeterminate
                 } else {
                     lsm::Error::Withdrawn
                 };
-                self.failure = Some(error);
-                Err(failed)
+                (Some(error), Err(failed))
             }
-        }
+        };
+        self.carry = match (carried, failure) {
+            (true, failure) => Carry::Laid { frames, failure },
+            (false, Some(failure)) => Carry::Failed(failure),
+            (false, None) => Carry::Idle,
+        };
+        answer
     }
 
     /// The `size` bytes `encode` appends, packed behind themselves in one buffer, their size after
@@ -3520,22 +3631,38 @@ impl Outbox {
 
     /// The frames the open transaction's commit carries, written with its batch.
     pub(crate) fn carry(&mut self, frames: Vec<Frame>) {
-        (self.carried, self.laid) = (frames, false);
+        self.carry = Carry::Carried(frames);
     }
 
     /// The frames carried, and whether a batch laid them: those no batch took are an empty
     /// transaction's, which the store writes alone, or those of a commit that failed before its
     /// batch, which it drops.
     pub(crate) fn uncarry(&mut self) -> (Vec<Frame>, bool) {
-        (
-            std::mem::take(&mut self.carried),
-            std::mem::take(&mut self.laid),
-        )
+        match std::mem::replace(&mut self.carry, Carry::Idle) {
+            Carry::Idle => (Vec::new(), false),
+            Carry::Carried(frames) => (frames, false),
+            Carry::Laid { frames, failure } => {
+                if let Some(failure) = failure {
+                    self.carry = Carry::Failed(failure);
+                }
+                (frames, true)
+            }
+            Carry::Failed(failure) => {
+                self.carry = Carry::Failed(failure);
+                (Vec::new(), false)
+            }
+        }
     }
 
     /// What failed the last batch, once.
     pub(crate) fn failure(&mut self) -> Option<StorageError> {
-        self.failure.take()
+        match std::mem::replace(&mut self.carry, Carry::Idle) {
+            Carry::Failed(failure) => Some(failure),
+            carry => {
+                self.carry = carry;
+                None
+            }
+        }
     }
 
     /// docs/spec/storage/outbox.md, Batch: hands each batch of store `store` from `from` on to
@@ -3548,7 +3675,7 @@ impl Outbox {
         from: u64,
         apply: &mut dyn FnMut(u64, u64, &[u8]),
     ) -> Result<(), StorageError> {
-        if self.renew == Renew::Relay || self.ahead {
+        if self.renew == Renew::Relay || matches!(self.other, Other::Left { ahead: true, .. }) {
             return Err(unreplayed());
         }
         self.index.retire(*store, from);
@@ -3696,8 +3823,10 @@ impl Outbox {
         for (file, pinned) in self.pinned.iter_mut().enumerate() {
             *pinned |= self.index.kept.names(file);
         }
-        for (retired, retiring) in self.retired.iter_mut().zip(&mut self.retiring) {
-            *retired |= std::mem::take(retiring);
+        for shelf in &mut self.retire {
+            if *shelf == Shelf::Unnamed {
+                *shelf = Shelf::Retired;
+            }
         }
     }
 
@@ -3725,16 +3854,14 @@ impl Outbox {
         if self.version != VERSION {
             return Err(unupgraded());
         }
-        if self.end == 0 || self.left || !self.index.due(self.end) {
+        if self.end == 0 || self.other.left() || !self.index.due(self.end) {
             return Ok(());
         }
-        if self.index.rows.is_none() {
+        if self.index.rows.rows().is_none() {
             self.look()?;
             if !self.index.due(self.end) {
                 self.index.waits = self.end + self.index.live;
-                if !self.holding {
-                    self.index.rows = None;
-                }
+                self.index.rows.shed();
                 return Ok(());
             }
         }
@@ -3848,27 +3975,32 @@ impl Outbox {
     }
 
     fn rows(&mut self) -> Result<&Rows, StorageError> {
-        if self.index.rows.is_none() {
+        if self.index.rows.rows().is_none() {
             self.look()?;
         }
-        self.holding = true;
+        self.index.rows.hold();
         self.index
             .rows
-            .as_ref()
+            .rows()
             .ok_or_else(|| unreadable("a look left no rows"))
     }
 
     /// docs/spec/storage/outbox.md, Index
     pub(crate) fn release(&mut self) {
-        self.holding = false;
-        self.index.rows = None;
+        self.index.rows = Looked::Unread;
     }
 
     /// Makes the current file hold a header of the next epoch and nothing else.
     fn start(&mut self) -> Result<(), StorageError> {
         self.epoch = self.next();
         self.region = (0, lsm::Accumulator::new().finish());
-        let header = Header::new(&self.cipher, self.id, self.epoch, self.region, self.left);
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            self.epoch,
+            self.region,
+            self.other.left(),
+        );
         let mut bytes = vec![0; FRAMES + 2 * RESERVE];
         bytes[..SEALED_HEADER].copy_from_slice(&header.bytes);
         bytes[COPY..FRAMES].copy_from_slice(&header.bytes);
@@ -3929,9 +4061,7 @@ impl Outbox {
         let (kept, unbound) = match rebound {
             Ok(rebound) => rebound,
             Err(error) => {
-                if !self.holding {
-                    self.index.rows = None;
-                }
+                self.index.rows.shed();
                 return Err(error);
             }
         };
@@ -3942,11 +4072,9 @@ impl Outbox {
         let (index, region, sum) = match laid {
             Ok(laid) => laid,
             Err(error) => {
-                if !self.holding {
-                    self.index.rows = None;
-                }
+                self.index.rows.shed();
                 if let Some(from) = moved {
-                    self.retired[1 - from] = true;
+                    self.retire[1 - from] = Shelf::Retired;
                 }
                 return Err(match file.truncate(0).and_then(|()| file.sync()) {
                     Ok(()) => error,
@@ -3954,13 +4082,16 @@ impl Outbox {
                 });
             }
         };
+        let held = matches!(self.index.rows, Looked::Held(_));
         self.index = index;
-        if !self.holding {
-            self.index.rows = None;
+        if held {
+            self.index.rows.hold();
+        } else {
+            self.index.rows.shed();
         }
         self.current = other;
-        if self.earlier == Some(other) {
-            self.earlier = None;
+        if self.other.earlier() {
+            self.other = Other::Plain;
         }
         self.epoch = self.next();
         self.region = (region, sum);
@@ -3968,10 +4099,10 @@ impl Outbox {
         self.end = FRAMES as u64 + region;
         self.held = self.end + 2 * RESERVE as u64;
         if let Some(from) = moved {
-            self.retiring[from] = true;
+            self.retire[from] = self.retire[from].unnamed();
         }
         if leaving && kept.left.is_empty() {
-            self.retiring[1 - kept.file] = true;
+            self.retire[1 - kept.file] = self.retire[1 - kept.file].unnamed();
         }
         self.named();
         self.written = true;
@@ -3991,7 +4122,7 @@ impl Outbox {
         let held = self
             .index
             .rows
-            .as_ref()
+            .rows()
             .ok_or_else(|| unreadable("a compaction without its rows"))?;
         file.truncate(0).map_err(io)?;
         let epoch = self.next();
@@ -4078,7 +4209,13 @@ impl Outbox {
         writer.flush()?;
         let region = end - FRAMES as u64;
         let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
-        let header = Header::new(&self.cipher, self.id, epoch, (region, sum), self.left);
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            epoch,
+            (region, sum),
+            self.other.left(),
+        );
         header.write(file).map_err(io)?;
         Ok((index, region, sum))
     }
@@ -4362,22 +4499,24 @@ impl Outbox {
         if self.version != VERSION {
             return Err(unupgraded());
         }
-        self.keeping.clear();
-        self.unkept = None;
+        self.stash = Stash::Idle;
         if self.naming.is_some() {
             self.append(&[])?;
         }
         self.tidy()?;
         if self.index.kept.runs.is_empty() {
-            for (file, retired) in self.retired.iter_mut().enumerate() {
-                *retired |= !self.index.kept.names(file);
+            for (file, shelf) in self.retire.iter_mut().enumerate() {
+                if !self.index.kept.names(file) {
+                    *shelf = Shelf::Retired;
+                }
             }
         }
-        if self.retired.contains(&true) {
+        if self.retire.contains(&Shelf::Retired) {
             self.sync()?;
         }
         let file = self.index.kept.file;
-        self.retired[file] = false;
+        self.retire[file] = Shelf::Live;
+        self.stash = Stash::Written(Vec::new());
         Ok(())
     }
 
@@ -4403,7 +4542,7 @@ impl Outbox {
         }
         writer.flush()?;
         self.filled[file] = writer.end();
-        extend(&mut self.keeping, identity, from, writer.end() - from);
+        self.stashed(identity, from, writer.end() - from);
         Ok(())
     }
 
@@ -4426,7 +4565,7 @@ impl Outbox {
         }
         writer.flush()?;
         self.filled[file] = writer.end();
-        extend(&mut self.keeping, identity, from, writer.end() - from);
+        self.stashed(identity, from, writer.end() - from);
         Ok(())
     }
 
@@ -4482,39 +4621,53 @@ impl Outbox {
             ));
         }
         self.filled[into] = writer.end();
-        extend(&mut self.keeping, identity, from, writer.end() - from);
+        self.stashed(identity, from, writer.end() - from);
         Ok(())
     }
 
     /// Ends a keep: what it wrote is ordered, and the kept index naming it with every run held
     /// before is appended, unsynced: the caller's fence makes them durable.
     pub(crate) fn keep_end(&mut self) -> Result<(), StorageError> {
-        if self.keeping.is_empty() {
-            return Ok(());
-        }
+        let mut runs = match std::mem::replace(&mut self.stash, Stash::Idle) {
+            Stash::Written(runs) if !runs.is_empty() => runs,
+            Stash::Idle | Stash::Written(_) | Stash::Ended { .. } => return Ok(()),
+        };
         let file = self.index.kept.file;
         self.shelves[file].order().map_err(io)?;
         let before = self.index.kept.clone();
         let mut kept = before.clone();
-        kept.runs.append(&mut self.keeping);
+        kept.runs.append(&mut runs);
         sorted(&mut kept.runs);
         self.naming = Some(kept);
         if let Err(error) = self.append(&[]) {
             self.naming = None;
             return Err(error);
         }
-        self.unkept = Some(before);
+        self.stash = Stash::Ended { before };
         Ok(())
+    }
+
+    fn stashed(&mut self, identity: &str, at: u64, length: u64) {
+        match &mut self.stash {
+            Stash::Written(runs) => extend(runs, identity, at, length),
+            Stash::Idle | Stash::Ended { .. } => {
+                let mut runs = Vec::new();
+                extend(&mut runs, identity, at, length);
+                self.stash = Stash::Written(runs);
+            }
+        }
     }
 
     /// A keep that failed takes nothing: what it wrote is dead, and an index it appended waits to
     /// be written over by the one before it, which answers whether one waits.
     pub(crate) fn unkeep(&mut self) -> bool {
-        self.keeping.clear();
-        self.unkept.take().is_some_and(|before| {
-            self.naming = Some(before);
-            true
-        })
+        match std::mem::replace(&mut self.stash, Stash::Idle) {
+            Stash::Ended { before } => {
+                self.naming = Some(before);
+                true
+            }
+            Stash::Idle | Stash::Written(_) => false,
+        }
     }
 
     /// docs/spec/storage/outbox.md, Restored and Compact: the extents `restored` leave the kept
@@ -4538,15 +4691,17 @@ impl Outbox {
             left: kept.left,
         };
         if kept.runs.is_empty() {
-            for (file, retiring) in self.retiring.iter_mut().enumerate() {
-                *retiring |= !kept.names(file);
+            for (file, shelf) in self.retire.iter_mut().enumerate() {
+                if !kept.names(file) {
+                    *shelf = shelf.unnamed();
+                }
             }
             self.naming = Some(kept);
             return;
         }
         let (kept, moved) = self.reclaim(kept);
         if let Some(from) = moved {
-            self.retiring[from] = true;
+            self.retire[from] = self.retire[from].unnamed();
         }
         self.naming = Some(kept);
     }
@@ -4557,7 +4712,7 @@ impl Outbox {
         let live: u64 = kept.runs.iter().map(|run| run.length).sum();
         let from = kept.file;
         if !kept.left.is_empty()
-            || self.left
+            || self.other.left()
             || self.pinned[1 - from]
             || self.filled[from].saturating_sub(live) < live.max(RESERVE as u64)
         {
@@ -4566,7 +4721,7 @@ impl Outbox {
         if let Ok(moved) = self.move_runs(&kept, false) {
             (moved, Some(from))
         } else {
-            self.retired[1 - from] = true;
+            self.retire[1 - from] = Shelf::Retired;
             (kept, None)
         }
     }
@@ -4585,8 +4740,7 @@ impl Outbox {
             Arc::clone(&self.shelves[to]),
         );
         target.truncate(0).map_err(io)?;
-        self.retired[to] = false;
-        self.retiring[to] = false;
+        self.retire[to] = Shelf::Live;
         self.filled[to] = 0;
         let mut reader = Reader::new(Arc::clone(&source), self.shelf(from), 0, 0);
         let into = Self::kept(to);
@@ -4719,7 +4873,7 @@ impl Outbox {
             return Err(error);
         }
         if moved.left.is_empty() {
-            self.retiring[from] = true;
+            self.retire[from] = self.retire[from].unnamed();
         }
         self.naming = Some(moved);
         Ok(())
@@ -4735,6 +4889,9 @@ impl Outbox {
         }
         self.fenced();
         self.empty(|file| file.sync());
+        if let Stash::Ended { .. } = self.stash {
+            self.stash = Stash::Idle;
+        }
         Ok(())
     }
 
@@ -4742,15 +4899,17 @@ impl Outbox {
     /// once the current file is (docs/spec/storage/outbox.md, Key); one that fails waits for the
     /// next.
     fn empty(&mut self, durable: fn(&dyn lsm::File) -> Result<(), lsm::Error>) {
-        for (file, retired) in self.retired.iter_mut().enumerate() {
-            if *retired && !self.left && self.shelves[file].truncate(0).is_ok() {
-                *retired = false;
+        let left = self.other.left();
+        for (file, shelf) in self.retire.iter_mut().enumerate() {
+            if *shelf == Shelf::Retired && !left && self.shelves[file].truncate(0).is_ok() {
+                *shelf = Shelf::Live;
                 self.filled[file] = 0;
             }
         }
-        let Some(file) = self.earlier.filter(|&file| file != self.current) else {
+        if !self.other.earlier() {
             return;
-        };
+        }
+        let file = 1 - self.current;
         let calls = self.files[file].as_ref();
         let emptied = calls
             .truncate(0)
@@ -4763,7 +4922,7 @@ impl Outbox {
                     .try_for_each(|(shelf, _)| durable(shelf.as_ref()))
             });
         if emptied.is_ok() {
-            self.earlier = None;
+            self.other = Other::Plain;
         }
     }
 
@@ -4781,8 +4940,8 @@ impl Outbox {
             self.written = false;
         }
         self.fenced();
-        if self.earlier.is_some() || self.retired.contains(&true) {
-            written |= self.earlier.is_some();
+        if self.other.earlier() || self.retire.contains(&Shelf::Retired) {
+            written |= self.other.earlier();
             self.empty(|file| file.order());
         }
         Ok(written)
@@ -4791,7 +4950,7 @@ impl Outbox {
     /// Whether a fence owes the outbox a sync: frames written since the last, or files to empty
     /// once one makes the current file durable.
     pub(crate) fn owes(&self) -> bool {
-        self.written || self.earlier.is_some() || self.retired.contains(&true)
+        self.written || self.other.earlier() || self.retire.contains(&Shelf::Retired)
     }
 
     fn fenced(&mut self) {
@@ -4818,7 +4977,7 @@ impl Outbox {
     pub(crate) fn carrying(&self, id: &str) -> bool {
         self.index
             .rows
-            .as_ref()
+            .rows()
             .is_some_and(|rows| rows.at.contains_key(id))
     }
 
@@ -4838,7 +4997,7 @@ impl Outbox {
     /// each image rebuilt from its row's base.
     pub(crate) fn read(&mut self, id: &str) -> Result<Option<Carried>, StorageError> {
         self.rows()?;
-        let Some(rows) = &self.index.rows else {
+        let Some(rows) = self.index.rows.rows() else {
             return Ok(None);
         };
         let Some(call) = rows
