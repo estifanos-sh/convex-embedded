@@ -206,7 +206,8 @@ Lean:
     changes are not all of them in order, and its result's rows only where they are not its items
     (a `page`'s, or a result that is an array), each its member in order, naming once
     (`resultKeys`) the keys of each where
-    every item is the same projection (Projected). Its changes, files and members go in pages of
+    every item is the same projection (Projected); where only its first items are, it names their
+    count (`resultItems`) and lists the rest. Its changes, files and members go in pages of
     at most Convex's 8,192 items an array (sync/push.yaml, Sent), so a page whose run reads more
     rows than one array holds answers as plain Convex answers its query. So each fact goes down
     once, and an open's answer costs its rows' bodies.
@@ -214,12 +215,14 @@ Lean:
 
 Projected:
   rule: >-
-    A result object holding the `_id` of a row the run returned (Unreturned) and otherwise only
-    values equal to the row's own is spliced in as that row: whole, or, holding fewer of its fields,
-    as its projection onto the keys it holds, in their order, which the device reads from the row it
-    holds. So the result part changes only with what its rows do not carry (its shape, its order,
-    its other values), and a row's change moves the row alone. Everything else travels literally,
-    as Convex sends it.
+    A result object holding the `_id` of a row the run returned (Unreturned) is spliced in as that
+    row: whole where it holds each of the row's fields at the row's value, else as its projection
+    onto the keys it holds at the row's value, which the device reads from the row it holds. Its
+    other keys (a join's `author`, a value the handler changed) stay in the part at the object's
+    place, each spliced again where it holds a returned row, and the device writes them beside the
+    row's fields. So the result part changes only with what its rows do not carry (its shape, its
+    order, its other values), a row's bytes go down once, and a row's change moves the row alone.
+    Everything else travels literally, as Convex sends it.
   from: [Lean, Fingerprint, Unreturned, principles.Cost]
 
 Unreturned:
@@ -628,8 +631,8 @@ Cost:
     `table|id`; a change's answer costs the rows that changed, the part when its hash moved, and 8
     bytes a returned row, plus 8 bytes a withheld row only when the withheld rows joined or left
     (Withholds); and the watch held again names 8 bytes a row the page holds. A result object
-    holding a returned row with keys beyond the row's travels literally (Projected), so its part
-    moves with any change to the row and costs the whole result again. A run counts its answer's
+    holding a returned row with keys beyond the row's leaves only those keys in the part
+    (Projected), so a join's open costs its result once and its one-row change that row. A run counts its answer's
     bytes as it adds each row, the part and fingerprints first, and one that would carry it past
     Convex's return (`functionResultBytes`, 16 MiB) is refused `EMBEDDED_INADMISSIBLE`
     `limitExceeded` with Convex's text for that function's result before it reads another row's

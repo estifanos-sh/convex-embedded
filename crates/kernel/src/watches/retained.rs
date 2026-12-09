@@ -569,7 +569,11 @@ impl<'a> Retained<'a> {
                         ))
                     })?,
             };
-            let document = Splice::Value(projected(document, &row.keys));
+            let document = projected(document, &row.keys);
+            let document = match entry.skeleton.pointer(&row.path) {
+                Some(Value::Object(_)) => Splice::Merged(document),
+                _ => Splice::Value(document),
+            };
             spliced.splices.insert(&row.path, document);
         }
         let walks: Vec<&Walk> = returns.into_iter().collect();
@@ -591,13 +595,16 @@ impl<'a> Retained<'a> {
         pointer: &mut String,
     ) -> Result<(), StorageError> {
         if let Some(splice) = spliced.splices.get_mut(pointer.as_str()) {
-            if let Splice::Value(value) = splice {
-                for walk in walks {
-                    walk.rewrite(value, &mut |tables, id| self.typed(tables, id))?;
-                }
-                self.localize_ids(value)?;
+            let (Splice::Value(value) | Splice::Merged(value)) = splice else {
+                return Ok(());
+            };
+            for walk in walks {
+                walk.rewrite(value, &mut |tables, id| self.typed(tables, id))?;
             }
-            return Ok(());
+            self.localize_ids(value)?;
+            if !matches!(splice, Splice::Merged(_)) {
+                return Ok(());
+            }
         }
         match value {
             Value::String(id) => {
@@ -874,6 +881,8 @@ fn keyed(pointer: &mut String, name: &str) {
 /// What a place of a retained result's skeleton is written as.
 enum Splice {
     Value(Value),
+    /// docs/spec/sync/pages.yaml, Projected
+    Merged(Value),
     /// docs/spec/queries/watches.yaml, Overlay: an object's field the run does not return. An
     /// array's item stays the skeleton's.
     Absent,
@@ -885,7 +894,7 @@ enum Splice {
 /// size, straight from the skeleton and the rows, never first a copy of either.
 pub(super) struct Spliced<'s> {
     skeleton: &'s Value,
-    /// By pointer; no place lies inside another.
+    /// docs/spec/sync/pages.yaml, Projected
     splices: BTreeMap<&'s str, Splice>,
     /// The items taken out, by the pointer of their array.
     gone: BTreeMap<&'s str, BTreeSet<usize>>,
@@ -930,13 +939,18 @@ impl<'s> Spliced<'s> {
         match self.splices.get("") {
             Some(Splice::Value(value)) => Some(value),
             Some(Splice::Absent) => None,
-            None => Some(self.skeleton),
+            Some(Splice::Merged(_)) | None => Some(self.skeleton),
         }
     }
 
     /// The root field `name` as the answer writes it.
     pub(super) fn field(&self, name: &str) -> Option<&Value> {
         if let Some(value) = self.ends.get(name) {
+            return Some(value);
+        }
+        if let Some(Splice::Merged(row)) = self.splices.get("")
+            && let Some(value) = row.get(name)
+        {
             return Some(value);
         }
         let value = self.root()?.as_object()?.get(name)?;
@@ -948,7 +962,7 @@ impl<'s> Spliced<'s> {
         match self.splices.get(pointer.as_str()) {
             Some(Splice::Value(value)) => Some(value),
             Some(Splice::Absent) => None,
-            None => Some(value),
+            Some(Splice::Merged(_)) | None => Some(value),
         }
     }
 
@@ -973,9 +987,11 @@ impl<'s> Spliced<'s> {
         }
         let mut pointer = String::from("/page");
         indexed(&mut pointer, at);
-        if let Some(Splice::Value(value)) = self.splices.get(pointer.as_str()) {
-            return Some(Cow::Borrowed(value));
-        }
+        let merged = match self.splices.get(pointer.as_str()) {
+            Some(Splice::Value(value)) => return Some(Cow::Borrowed(value)),
+            Some(Splice::Merged(Value::Object(row))) => Some(row),
+            _ => None,
+        };
         let start = pointer.len();
         let bound: Vec<(&str, &str)> = self
             .bound
@@ -988,10 +1004,15 @@ impl<'s> Spliced<'s> {
             })
             .map(|(at, id)| (at.get(start..).unwrap_or_default(), id.as_str()))
             .collect();
-        if bound.is_empty() {
+        if bound.is_empty() && merged.is_none() {
             return Some(Cow::Borrowed(item));
         }
         let mut item = item.clone();
+        if let (Some(row), Value::Object(fields)) = (merged, &mut item) {
+            for (name, value) in row.iter() {
+                fields.insert(name, value.clone());
+            }
+        }
         for (at, id) in bound {
             if let Some(slot) = item.pointer_mut(at) {
                 *slot = Value::String(id.to_owned());
@@ -1019,12 +1040,19 @@ impl<'s> Spliced<'s> {
 
     /// Writes the place at `pointer`, where the skeleton holds `value`.
     fn place(&self, out: &mut Writer, value: &Value, pointer: &mut String) {
-        if let Some(Splice::Value(spliced)) = self.splices.get(pointer.as_str()) {
-            match spliced {
-                Value::Object(fields) if pointer.is_empty() => self.object(out, fields, None),
-                _ => spliced.write(out),
+        match (self.splices.get(pointer.as_str()), value) {
+            (Some(Splice::Value(spliced)), _) => {
+                match spliced {
+                    Value::Object(fields) if pointer.is_empty() => self.object(out, fields, None),
+                    _ => spliced.write(out),
+                }
+                return;
             }
-            return;
+            (Some(Splice::Merged(Value::Object(row))), Value::Object(fields)) => {
+                self.merged(out, row, fields, pointer);
+                return;
+            }
+            _ => {}
         }
         match value {
             Value::String(_) => match self.bound.get(pointer.as_str()) {
@@ -1090,6 +1118,40 @@ impl<'s> Spliced<'s> {
         for (end, value) in ends {
             out.str(end);
             value.write(out);
+        }
+    }
+
+    /// docs/spec/sync/pages.yaml, Projected
+    fn merged(&self, out: &mut Writer, row: &Object, fields: &Object, pointer: &mut String) {
+        let ends = pointer.is_empty().then_some(&self.ends);
+        let names: BTreeSet<&str> = row
+            .iter()
+            .chain(fields.iter())
+            .map(|(name, _)| name)
+            .chain(ends.into_iter().flat_map(|ends| ends.keys().copied()))
+            .collect();
+        let mut shown = Vec::with_capacity(names.len());
+        for name in names {
+            let end = ends.and_then(|ends| ends.get(name));
+            let held = row.get(name);
+            if end.is_some() || held.is_some() || !self.absent(Some(pointer), name) {
+                shown.push((name, end.or(held)));
+            }
+        }
+        out.byte(Tag::OBJECT);
+        out.count(shown.len());
+        for (name, value) in shown {
+            out.str(name);
+            match (value, fields.get(name)) {
+                (Some(value), _) => value.write(out),
+                (None, Some(field)) => {
+                    let end = pointer.len();
+                    keyed(pointer, name);
+                    self.place(out, field, pointer);
+                    pointer.truncate(end);
+                }
+                (None, None) => {}
+            }
         }
     }
 

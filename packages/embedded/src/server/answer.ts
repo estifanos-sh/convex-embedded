@@ -106,6 +106,8 @@ export const resultPartValidator = () =>
     ),
     /** {@link Lean} */
     resultKeys: v.optional(v.array(v.string())),
+    /** {@link Lean} */
+    resultItems: v.optional(v.number()),
     /** {@link Unreturned} */
     withheld: v.optional(v.literal(true)),
     resultHash: v.string(),
@@ -408,26 +410,30 @@ export class Answer {
   /** {@link Lean}: the run's result part, naming its rows only where they are not its items. */
   static #part(this: void, value: unknown, rows: readonly QueryRow[], part: Part) {
     const { resultRows, ...rest } = part;
-    const listed = Array.isArray(value);
-    const items = listed ? value : record(value)?.page;
-    const path = listed ? "/" : "/page/";
-    const held = (at: number) => {
-      const item = Array.isArray(items) ? record(items[at]) : undefined;
-      return resultRows[at]?.keys ?? (item === undefined ? undefined : Object.keys(item));
-    };
-    const keys = resultRows.some((row) => row.keys !== undefined) ? held(0) : undefined;
-    const derived =
-      resultRows.length === rows.length &&
-      resultRows.every(
-        (row, at) =>
-          row.path === `${path}${at}` &&
-          rows[at]?.table === row.table &&
-          rows[at]?.rowId === row.rowId &&
-          (keys === undefined || held(at)?.join("\u0000") === keys.join("\u0000")),
-      );
+    const path = Array.isArray(value) ? "/" : "/page/";
+    const placed = new Map(resultRows.map((row) => [row.path, row]));
+    const keys = placed.get(`${path}0`)?.keys;
+    const spelled = keys?.join("\u0000");
+    let items = 0;
+    for (; items < rows.length; items += 1) {
+      const row = placed.get(`${path}${items}`);
+      if (
+        row === undefined ||
+        rows[items]?.table !== row.table ||
+        rows[items]?.rowId !== row.rowId ||
+        row.keys?.join("\u0000") !== spelled
+      )
+        break;
+    }
+    const keyed = keys === undefined || items === 0 ? {} : { resultKeys: keys };
+    if (items === rows.length && items === resultRows.length) return { ...rest, ...keyed };
+    const item = new RegExp(`^${path}(\\d+)$`);
+    const listed = resultRows.filter((row) => Number(item.exec(row.path)?.[1] ?? items) >= items);
     return {
       ...rest,
-      ...(derived ? (keys === undefined ? {} : { resultKeys: keys }) : { resultRows }),
+      ...keyed,
+      ...(items === 0 ? {} : { resultItems: items }),
+      resultRows: listed,
     };
   }
 
@@ -563,19 +569,22 @@ function matchResult(
       const candidate = byId.get(fields._id);
       const held = record(candidate?.fields);
       if (candidate !== undefined && held !== undefined) {
-        if (Value.equal(fields, held)) {
-          resultRows.push({ path, table: candidate.table, rowId: fields._id });
-          return null;
-        }
-        if (
-          Object.entries(fields).every(
-            ([key, child]) => Object.hasOwn(held, key) && Value.equal(child, held[key]),
-          )
-        ) {
-          const keys = Object.keys(fields);
-          resultRows.push({ path, table: candidate.table, rowId: fields._id, keys });
-          return null;
-        }
+        const kept = Object.keys(fields).filter(
+          (key) => Object.hasOwn(held, key) && Value.equal(fields[key], held[key]),
+        );
+        resultRows.push({
+          path,
+          table: candidate.table,
+          rowId: fields._id,
+          ...(kept.length === Object.keys(held).length ? {} : { keys: kept }),
+        });
+        if (kept.length === Object.keys(fields).length) return null;
+        const spliced = new Set(kept);
+        return Object.fromEntries(
+          Object.entries(fields)
+            .filter(([key]) => !spliced.has(key))
+            .map(([key, child]) => [key, encode(child, `${path}/${pointerPart(key)}`)]),
+        );
       }
     }
     return Object.fromEntries(

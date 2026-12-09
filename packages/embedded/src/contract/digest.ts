@@ -68,7 +68,7 @@ export const DIGEST_DECLARATION = {
   skeleton: {
     path: "remote/skeleton",
     hash: "sha256",
-    about: "A result page's skeleton and the rows it splices in.",
+    about: "A result page's skeleton and the rows it splices in, whole, projected or beside it.",
   },
   skeletonJoin: {
     path: "remote/skeleton-join",

@@ -657,13 +657,22 @@ impl PullPage {
             Some(skeleton) => {
                 let skeleton =
                     Value::decode(skeleton).map_err(|_| fields.invalid("result", "a value"))?;
+                let keys = keys(fields.present("resultKeys"))?;
                 let rows = match fields.present("resultRows") {
-                    Some(rows) => PullResultRow::decode_all(rows)?,
-                    None => PullResultRow::paged(
-                        &skeleton,
-                        &members,
-                        &keys(fields.present("resultKeys"))?,
-                    ),
+                    Some(rows) => {
+                        let items =
+                            usize::try_from(fields.optional_count("resultItems")?.unwrap_or(0))
+                                .map_err(|_| fields.invalid("resultItems", "a count"))?;
+                        let Some(items) = members.get(..items) else {
+                            return Err(RemoteError::protocol(
+                                "a result names more items than its page's members",
+                            ));
+                        };
+                        let mut paged = PullResultRow::paged(&skeleton, items, &keys);
+                        paged.extend(PullResultRow::decode_all(rows)?);
+                        paged
+                    }
+                    None => PullResultRow::paged(&skeleton, &members, &keys),
                 };
                 PullPart::Whole(PullResult {
                     skeleton,

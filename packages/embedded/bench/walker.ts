@@ -31,6 +31,8 @@
  *   watched queries, as `walker/shells.ts` does;
  * - `known` counts the fingerprint bytes a re-run's pieces take and the rows its answer carries
  *   over a held page of `n` and `10n` rows, as `walker/known.ts` does;
+ * - `joins` counts a join's one-row change bytes, its open against its result, and answers a
+ *   join of about 10 MiB, as `walker/joins.ts` does;
  * - `addressed` counts the `normalizeId` calls a bare-id read and patch make over `n` and `10n`
  *   tables, as `walker/addressed.ts` does;
  * - `bound` counts what one record's lineage lookups touch after `m` and `10m` records named a
@@ -127,6 +129,7 @@ import { CutCost } from "./walker/cuts";
 import { SownParts } from "./walker/parts";
 import { SownCost } from "./walker/sown";
 import { KnownCost } from "./walker/known";
+import { JoinCost } from "./walker/joins";
 import { SplitCost } from "./walker/split";
 import { AddressCost } from "./walker/addressed";
 import { Scale } from "./walker/scale";
@@ -209,6 +212,10 @@ if (command === "scale") {
   if (!flat) process.exitCode = 1;
 } else if (command === "known") {
   const { lines, flat } = await KnownCost.lines();
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
+} else if (command === "joins") {
+  const { lines, flat } = await JoinCost.lines();
   for (const line of lines) process.stdout.write(`${line}\n`);
   if (!flat) process.exitCode = 1;
 } else if (command === "addressed") {
