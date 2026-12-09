@@ -183,6 +183,10 @@ bool cem_value_walk(const uint8_t *value,
                     const struct CemRowSink *sink,
                     struct CemBuffer *error);
 
+#if defined(CONVEX_EMBEDDED_DIAGNOSTICS)
+void cem_tally(uint64_t (*out)[8]);
+#endif
+
 #if defined(__ANDROID__)
 bool cem_android_resolve(struct CemSlice path, struct CemBuffer *out, struct CemBuffer *error);
 #endif
