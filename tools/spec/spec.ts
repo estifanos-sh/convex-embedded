@@ -2,9 +2,10 @@
 // of it in code comments. A spec file is a title and its rules, each named by an identifier: in
 // Markdown each `##` heading is a rule's id and the text under it what the rule holds; in YAML each
 // top-level key is a rule's id, holding its `rule`, the rules and principles it follows `from`
-// (none: an axiom), the product checks that exercise it (`checked`) and the outside techniques it is
-// built on (`source`: each `{ name, what, url }`, the url https), under a leading comment that is the
-// file's title.
+// (none: an axiom), the product checks that exercise it (`checked`), the Lean declarations that model
+// or prove it (`lean`: each a qualified name, `Embedded.Session.frames_unique`) and the outside
+// techniques it is built on (`source`: each `{ name, what, url }`, the url https), under a leading
+// comment that is the file's title.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, extname, relative, resolve } from "node:path";
 import { isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
@@ -45,6 +46,8 @@ export interface Rule {
   /** What a YAML rule follows from; `undefined` for a Markdown rule, which names none. */
   readonly from: readonly Source[] | undefined;
   readonly checked: readonly string[];
+  /** The Lean declarations a YAML rule names, each qualified by its namespaces. */
+  readonly lean: readonly string[];
   readonly source: readonly Credit[];
 }
 
@@ -59,9 +62,10 @@ const CITED = /[A-Z][A-Za-z0-9]*/g;
 const HEADING = /^(#{1,2})[ \t]+(.+?)[ \t]*$/;
 const IDENTIFIER = /^[A-Z][A-Za-z0-9]*$/;
 const SOURCE = /^(?:([a-z]+(?:\/[a-z]+)*)\.)?([A-Z][A-Za-z0-9]*)$/;
-const FIELDS = new Set(["rule", "from", "checked", "source"]);
+const FIELDS = new Set(["rule", "from", "checked", "lean", "source"]);
 const CREDIT = new Set(["name", "what", "url"]);
 const FENCE = /^```/;
+const LEAN = /^[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)+$/;
 
 /** A spec file's rules and the problems met reading them: Markdown (`.md`) or YAML (`.yaml`). */
 export abstract class Spec {
@@ -87,10 +91,11 @@ export abstract class Spec {
       const from = rule.from?.length
         ? `\n\nFrom: ${rule.from.map(({ name }) => name).join(", ")}.`
         : "";
+      const lean = rule.lean.length ? `\n\nLean: ${rule.lean.join(", ")}.` : "";
       const source = rule.source
         .map(({ name, what, url }) => `\n\nSource: [${name}](${url}), ${what}.`)
         .join("");
-      text += `/**\n${(rule.doc + from + source).replaceAll("*/", "*\\/")}\n */\nexport declare const `;
+      text += `/**\n${(rule.doc + from + lean + source).replaceAll("*/", "*\\/")}\n */\nexport declare const `;
       mappings.push(
         rule === this.title
           ? [text.length, rule.id.length, rule.start, 0, 1]
@@ -136,6 +141,7 @@ class Markdown extends Spec {
           doc: open.lines.join("\n").trim(),
           from: undefined,
           checked: [],
+          lean: [],
           source: [],
         });
       }
@@ -196,6 +202,7 @@ class Yaml extends Spec {
       doc: comment.replaceAll(/^ ?/gm, ""),
       from: undefined,
       checked: [],
+      lean: [],
       source: [],
     };
     const root = document.contents;
@@ -228,13 +235,14 @@ class Yaml extends Spec {
       let doc: string | undefined;
       let from: Source[] | undefined;
       const checked: string[] = [];
+      const lean: string[] = [];
       const source: Credit[] = [];
       for (const field of value.items) {
         const name = isScalar(field.key) ? field.key.value : undefined;
         const [at, end] = Yaml.range(field.key);
         if (typeof name !== "string" || !FIELDS.has(name)) {
           this.problem(
-            `A rule holds only 'rule', 'from', 'checked' and 'source'.`,
+            `A rule holds only 'rule', 'from', 'checked', 'lean' and 'source'.`,
             at,
             end - at,
             7,
@@ -261,6 +269,18 @@ class Yaml extends Spec {
             this.problem(`'${name}' is a list of names.`, at, end - at, 8);
           } else if (name === "checked") {
             checked.push(...items.map(({ name }) => name));
+          } else if (name === "lean") {
+            for (const item of items) {
+              if (LEAN.test(item.name)) lean.push(item.name);
+              else {
+                this.problem(
+                  `'${item.name}' names no Lean declaration: a qualified name such as 'Embedded.Session.frames_unique'.`,
+                  item.start,
+                  item.name.length,
+                  13,
+                );
+              }
+            }
           } else {
             from = items;
             for (const source of items) {
@@ -287,7 +307,7 @@ class Yaml extends Spec {
           11,
         );
       }
-      this.rules.push({ id, start, doc: doc ?? "", from: from ?? [], checked, source });
+      this.rules.push({ id, start, doc: doc ?? "", from: from ?? [], checked, lean, source });
     }
   }
 
@@ -369,11 +389,14 @@ export interface Citation {
  */
 export class Citations {
   readonly found: Citation[] = [];
+  /** Each citation's whole text, its path and rules, as `[start, end]`. */
+  readonly spans: Array<[number, number]> = [];
 
   constructor(content: string, relative = false) {
     for (const match of content.matchAll(CITATION)) {
       const [whole, rooted, path = "", rules = ""] = match;
       if (rooted === undefined && !relative) continue;
+      this.spans.push([match.index, match.index + whole.length]);
       const file = `${rooted === undefined ? "spec/" : rooted.slice("docs/".length)}${path}`;
       const after = match.index + whole.length - rules.length;
       const named = [...rules.matchAll(CITED)];

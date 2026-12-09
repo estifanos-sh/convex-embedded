@@ -1,0 +1,11 @@
+id: waiver-cites
+valid:
+  - '#[expect(clippy::too_many_lines, reason = "docs/engineering/size.yaml, Blocks")] fn a() {}'
+  - '#[expect(clippy::cast_precision_loss, reason = "docs/spec/sync/pages.yaml, Held; docs/engineering/size.yaml, Blocks")] fn a() {}'
+  - '#![expect(clippy::print_stderr, reason = "docs/engineering/size.yaml, Errors")]'
+  - '#[deprecated(note = "a note")] fn a() {}'
+invalid:
+  - '#[expect(clippy::too_many_lines, reason = "one encoding per op form")] fn a() {}'
+  - '#![expect(clippy::print_stderr, reason = "a server reports why it stopped")]'
+  - '#[cfg_attr(test, expect(dead_code, reason = "only tests read it"))] fn a() {}'
+  - '#[expect(clippy::too_many_lines, reason = "docs/engineering/size.yaml, Blocks: one arm a form")] fn a() {}'

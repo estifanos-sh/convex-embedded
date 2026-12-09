@@ -6,11 +6,14 @@
 // It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
 // process, every check of every file at once, and nothing that reads the whole workspace but
 // `tools/citations.ts` for a Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
-// commit of `main` under the working copy, so it reports what the lane added, not older debt.
+// commit of `main` under the working copy, so it reports what the lane added, not older debt; in
+// an area of the governed code whose prose `tools/spec/baseline.json` holds at 0, every prose
+// comment of the file is reported.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseSync, Visitor } from "vite-plus";
+import { Source } from "../spec/comments.ts";
 import { type Citation, Citations, Library, Spec } from "../spec/spec.ts";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -26,17 +29,18 @@ const SKILL: Record<string, string> = {
   ".tsx": ".agents/skills/web-frontend/SKILL.md",
 };
 
-// A `//` comment that opens a run of them and narrates: a short imperative a reader can see in
-// the next line ("Get the user"), or change-log words a diff reader wants and the code does not.
-// Measured against the tree it was written for: no comment there opens this way.
+const BASELINE = "tools/spec/baseline.json";
+
+// Outside the governed code (`tools/spec/comments.ts`, `Source.area`): a `//` comment that opens a
+// run of them and narrates: a short imperative a reader can see in the next line ("Get the user"),
+// or change-log words a diff reader wants and the code does not. Measured against the tree it was
+// written for: no comment there opens this way.
 const IMPERATIVE =
   /^(Get|Set|Create|Call|Loop|Iterate|Increment|Decrement|Initiali[sz]e|Assign|Declare|Import|Define|Update|Append|Add|Remove|Delete|Store|Save|Convert|Parse|Build|Handle|Check (?:if|whether)|Return)\b/;
 const CHANGE =
   /^(Now|Changed|Added|Removed|Moved|Renamed|Refactored|Fixed|Previously|No longer|We now|This (?:change|fix|commit))\b|^(New|Old):/;
 const REASON =
   /\b(because|since|so|never|only|must|unless|otherwise|until|before|after|keeps?|avoids?)\b|[:;—(]/;
-
-const COMMENT = "rule: { any: [{ kind: line_comment }, { kind: block_comment }] }";
 
 interface Match {
   rule: string;
@@ -115,9 +119,8 @@ const output = (
 
 const bin = (name: string): string => join(ROOT, "node_modules/.bin", name);
 
-// A double cast (`x as unknown as T`) counts once, and `as const` is not a cast.
 const parsed = (file: string, source: string): Match[] => {
-  const { program, comments } = parseSync(file, source);
+  const { program } = parseSync(file, source);
   const starts = [0];
   for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
     starts.push(at + 1);
@@ -142,7 +145,7 @@ const parsed = (file: string, source: string): Match[] => {
     column: start - (starts[line(start) - 1] ?? 0) + 1,
     end: line(end),
   });
-  const nodes = comments.map((comment) => found("comment", comment.start, comment.end));
+  const nodes: Match[] = [];
   const inner = new Set<unknown>();
   new Visitor({
     TSNonNullExpression(node) {
@@ -161,24 +164,6 @@ const parsed = (file: string, source: string): Match[] => {
   return nodes;
 };
 
-const scan = async (file: string, source?: string): Promise<Match[]> => {
-  if (!file.endsWith(".rs")) {
-    return parsed(file, source ?? readFileSync(join(ROOT, file), "utf8"));
-  }
-  const args = [
-    "scan",
-    "--inline-rules",
-    `id: comment\nlanguage: rust\n${COMMENT}`,
-    "--json=compact",
-  ];
-  const { out } = await output(
-    bin("ast-grep"),
-    source === undefined ? [...args, file] : [...args, "--stdin"],
-    source,
-  );
-  return matches(out);
-};
-
 const base = async (file: string): Promise<string | undefined> => {
   const fileset = `root-file:${JSON.stringify(file)}`;
   const shown = await output("jj", ["file", "show", "--ignore-working-copy", "-r", BASE, fileset]);
@@ -191,40 +176,64 @@ const narrates = (comment: string): boolean => {
   return IMPERATIVE.test(words) && words.split(/\s+/).length <= 10 && !REASON.test(words);
 };
 
+// The lines of prose `tools/spec/baseline.json` holds for an area; 0 for one it does not name.
+const allowed = (area: string): number => {
+  const path = join(ROOT, BASELINE);
+  const prose = field(json(existsSync(path) ? readFileSync(path, "utf8") : ""), "prose");
+  return number(field(prose, area));
+};
+
 const judged = async (file: string): Promise<string[]> => {
-  const [current, before] = await Promise.all([scan(file), base(file)]);
-  const prior = before === undefined ? [] : await scan(file, before);
-  const comments = current.filter((match) => match.rule === "comment");
-  const earlier = prior.filter((match) => match.rule === "comment");
+  const text = readFileSync(join(ROOT, file), "utf8");
+  const before = await base(file);
+  const source = new Source(file, text);
+  const comments = source.comments;
+  const earlier = before === undefined ? [] : new Source(file, before).comments;
   const kept = new Map<string, number>();
-  for (const match of earlier) kept.set(match.text, (kept.get(match.text) ?? 0) + 1);
-  const ends = new Set(comments.map((match) => match.end));
+  for (const comment of earlier) kept.set(comment.text, (kept.get(comment.text) ?? 0) + 1);
+  const added = comments.filter((comment) => {
+    const count = kept.get(comment.text) ?? 0;
+    if (count > 0) kept.set(comment.text, count - 1);
+    return count === 0;
+  });
   const findings: string[] = [];
-  for (const match of comments) {
-    const count = kept.get(match.text) ?? 0;
-    if (count > 0) {
-      kept.set(match.text, count - 1);
-      continue;
-    }
-    if (match.text.startsWith("//") && !ends.has(match.line - 1) && narrates(match.text)) {
+  const area = source.area;
+  if (area !== undefined) {
+    const strict = allowed(area) === 0;
+    for (const comment of strict ? comments : added) {
+      if (comment.marker !== undefined) continue;
       findings.push(
-        `${file}:${match.line} comment: narrates the code or the change; delete it, or say what the code cannot (a constraint, an invariant, a reason).`,
+        `${file}:${comment.line} comment: prose in ${area}; a comment here is only a bare citation of the rule it states (\`docs/spec/<path>.yaml, Rule\`, or \`{@link Rule}\`), \`SAFETY: <citation>\`, or a waiver ending \`-- <citation>\` (tools/spec/comments.ts). Put what it says in the rule, tightening it, and cite the rule, or delete it.`,
+      );
+    }
+  } else {
+    for (const comment of added) {
+      if (comment.text.startsWith("//") && narrates(comment.text.split("\n")[0] ?? "")) {
+        findings.push(
+          `${file}:${comment.line} comment: narrates the code or the change; delete it, or say what the code cannot (a constraint, an invariant, a reason).`,
+        );
+      }
+    }
+    if (before !== undefined && earlier.length === 0 && comments.length > 0) {
+      findings.push(
+        `${file} comment: the file had no comments at the lane's base and has ${comments.length} now; match the file's density, keeping only what the code cannot say.`,
       );
     }
   }
-  if (before !== undefined && earlier.length === 0 && comments.length > 0) {
-    findings.push(
-      `${file} comment: the file had no comments at the lane's base and has ${comments.length} now; match the file's density, keeping only what the code cannot say.`,
-    );
-  }
+  if (!file.endsWith(".rs")) findings.push(...casted(file, text, before));
+  return findings;
+};
+
+// A double cast (`x as unknown as T`) counts once, and `as const` is not a cast.
+const casted = (file: string, text: string, before: string | undefined): string[] => {
+  const current = parsed(file, text);
+  const prior = before === undefined ? [] : parsed(file, before);
   const casts = current.filter((match) => match.rule === "cast");
   const castsBefore = prior.filter((match) => match.rule === "cast").length;
-  if (casts.length > castsBefore) {
-    findings.push(
-      `${file} cast: ${castsBefore} → ${casts.length} \`as\` or \`!\` casts (lines ${casts.map((cast) => cast.line).join(", ")}); a cast papers over a type mismatch: change the types, decode at the boundary, or narrow with a check.`,
-    );
-  }
-  return findings;
+  if (casts.length <= castsBefore) return [];
+  return [
+    `${file} cast: ${castsBefore} → ${casts.length} \`as\` or \`!\` casts (lines ${casts.map((match) => match.line).join(", ")}); a cast papers over a type mismatch: change the types, decode at the boundary, or narrow with a check.`,
+  ];
 };
 
 const shaped = async (files: string[]): Promise<string[]> => {
