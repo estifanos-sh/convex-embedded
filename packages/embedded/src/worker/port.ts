@@ -98,8 +98,12 @@ export interface Watch {
   name: string;
   onError: OnUpdateErrorCallback;
   options: RunOptions;
-  started: boolean;
-  stopped: boolean;
+  /**
+   * Unopened until its `watch.open` is posted, asked until the worker answers it, opened from
+   * then, and stopped once its subscriber lets go: only an opened watch's unsubscriber closes it,
+   * and an asked one is closed by the answer that ends its wait.
+   */
+  state: "unopened" | "asked" | "opened" | "stopped";
 }
 
 export type Frame = WorkerRequest extends infer R
@@ -329,15 +333,15 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       name: functionName(ref),
       onError,
       options,
-      started: false,
-      stopped: false,
+      state: "unopened",
     };
     this.watches.set(watchId, watch);
     if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
     return () => {
-      if (watch.stopped) return;
+      const { state } = watch;
+      if (state === "stopped") return;
       this.drop(watchId, watch);
-      if (this.link && watch.started) this.closeWatch(this.link, watchId);
+      if (this.link && state === "opened") this.closeWatch(this.link, watchId);
     };
   }
 
@@ -371,25 +375,33 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   protected startWatch(link: L, watchId: number, watch: Watch): void {
+    if (watch.state === "stopped") return;
     watch.lastValue = undefined;
-    watch.started = false;
+    watch.state = "unopened";
     void link.ready
       .then(async () => {
-        if (watch.stopped || this.link !== link) return;
-        watch.started = true;
+        if (watch.state === "stopped" || this.link !== link) return;
+        watch.state = "asked";
         await this.request(link, {
           args: watch.args,
           name: watch.name,
           op: "watch.open",
           watchId,
         });
-        if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
+        this.answered(link, watchId, watch);
       })
       .catch((error: unknown) => {
         if (this.link !== link) return;
         this.drop(watchId, watch);
         callSafely(() => watch.onError(error));
       });
+  }
+
+  /** The worker answered the watch's open on `link`: a watch stopped meanwhile is closed now. */
+  private answered(link: L, watchId: number, watch: Watch): void {
+    if (this.link !== link) return;
+    if (watch.state === "stopped") this.closeWatch(link, watchId);
+    else watch.state = "opened";
   }
 
   protected closeWatch(link: L, watchId: number): void {
@@ -472,7 +484,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.error = error;
     this.terminate(error);
     for (const watch of this.watches.values()) {
-      if (!watch.stopped) callSafely(() => watch.onError(error));
+      if (watch.state !== "stopped") callSafely(() => watch.onError(error));
     }
     this.watches.clear();
   }
@@ -821,7 +833,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const heard = new Map<Watch, Error | undefined>();
     for (const answer of answers) {
       const watch = this.watches.get(answer.watchId);
-      if (watch === undefined || watch.stopped) continue;
+      if (watch === undefined || watch.state === "stopped") continue;
       if ("error" in answer) heard.set(watch, deserializeError(answer.error));
       else if ("value" in answer) {
         watch.lastValue = answer.value;
@@ -829,7 +841,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       } else if (this.patch(answer.watchId, watch, answer.patch)) heard.set(watch, undefined);
     }
     for (const [watch, error] of heard) {
-      if (watch.stopped) continue;
+      if (watch.state === "stopped") continue;
       if (error === undefined) callSafely(() => watch.callback(watch.lastValue, info));
       else callSafely(() => watch.onError(error, info));
     }
@@ -837,7 +849,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   protected drop(watchId: number, watch: Watch): void {
-    watch.stopped = true;
+    watch.state = "stopped";
     this.watches.delete(watchId);
   }
 

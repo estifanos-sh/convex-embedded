@@ -578,7 +578,8 @@ export class WorkerRunner extends PortRunner<Link> {
   suspend(): void {
     if (this.state !== "active") return;
     this.state = "suspended";
-    for (const watch of this.watches.values()) watch.started = false;
+    for (const watch of this.watches.values())
+      if (watch.state !== "stopped") watch.state = "unopened";
     // A frozen page's tasks may never run again, so nothing is awaited here: the worker is told to
     // leave rather than terminated, so it fences and closes the store's files before its store
     // lock goes (`depart`).
@@ -627,7 +628,7 @@ export class WorkerRunner extends PortRunner<Link> {
    * lock released by its death), and rejects with the failure either one names.
    */
   private async end(): Promise<void> {
-    for (const watch of this.watches.values()) watch.stopped = true;
+    for (const watch of this.watches.values()) watch.state = "stopped";
     this.watches.clear();
     const link = this.link;
     if (!link) return;
@@ -876,7 +877,8 @@ export class WorkerRunner extends PortRunner<Link> {
     if (link.owner || this.link !== link || this.state !== "active") return link;
     link.departed = true;
     this.deliver(link, { id: this.nextId++, op: "depart" });
-    for (const watch of this.watches.values()) watch.started = false;
+    for (const watch of this.watches.values())
+      if (watch.state !== "stopped") watch.state = "unopened";
     this.moving = true;
     try {
       this.terminate(new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient was promoted."));

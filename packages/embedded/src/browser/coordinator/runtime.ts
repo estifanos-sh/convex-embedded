@@ -32,7 +32,6 @@ import {
   type LockManagerLike,
   type Message,
 } from "./protocol";
-import { Once } from "../../lib/once";
 import type { Failover, Leave, Receipt } from "../../../../../docs/spec/runtime/tabs.yaml";
 
 export interface WorkerGlobalLike {
@@ -51,13 +50,21 @@ export type OpenRuntime = (
   program: Promise<ProgramImage | undefined>,
 ) => Promise<Worker>;
 
+/**
+ * Where the worker is: seeking its scope's leader; attaching to a term, then following it, holding
+ * its requests (`reset`) once that term's leader said a reset ends it; promoted, its store opening
+ * under a new term until `promotion` settles, which for a reset's wipe (`erase`) first awaits the
+ * old leader's close; leading, behind the door it listens on; fenced by a close, which every close
+ * request awaits until `done` settles; or closed, with what the leader's close failed with.
+ */
 type State =
   | { kind: "unled" }
-  | { kind: "asked"; term: Term }
-  | { kind: "follower"; term: Term }
-  | { kind: "promoted" }
-  | { kind: "leader"; leader: Leader }
-  | { kind: "closed" };
+  | { kind: "asked"; term: Term; reset: boolean }
+  | { kind: "follower"; term: Term; reset: boolean }
+  | { kind: "promoted"; promotion: Promise<void>; erase: boolean }
+  | { kind: "leader"; leader: Leader; door: Peer; promotion: Promise<void>; erase: boolean }
+  | { kind: "fenced"; done: Promise<void>; requests: number[] }
+  | { kind: "closed"; error: unknown };
 
 type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
@@ -85,9 +92,8 @@ export class Coordinator {
   private install: Held | undefined;
   /** The page's provider held the replication session when a leader last named its holder. */
   private held = false;
-  /** The term this worker follows ended by a reset: it holds its requests for the next. */
-  private resetting = false;
-  private readonly ready = Promise.withResolvers<void>();
+  /** The page's init until it is answered, either way. */
+  private reply: PromiseWithResolvers<void> | undefined = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
   /** The module the owner page compiled, once its `program` frame arrives. */
   private readonly program = Promise.withResolvers<ProgramImage | undefined>();
@@ -99,21 +105,14 @@ export class Coordinator {
   private stored: Promise<void> | undefined;
   /** The newest fence this worker heard, which a fence it writes rises above. */
   private floor: string | undefined;
-  private answered = false;
   private control: Peer | undefined;
   /** This worker's pair with its leader. */
   private inbox: Peer | undefined;
-  /** The door a leader listens on for `attach`. */
-  private door: Peer | undefined;
-  private promotion: Promise<void> | undefined;
-  private erasing: Promise<void> | undefined;
-  private readonly closing = new Once();
   /** Every lock request this coordinator queues: a request outlives the coordinator unless aborted. */
   private readonly queued = new AbortController();
   /** The newest term whose leader let go of this worker ({@link Leave}). */
   private released: Term | undefined;
   private parting: { term: Term; done: PromiseWithResolvers<void> } | undefined;
-  private closeRequestId: number | undefined;
 
   /**
    * The store's worker entry, which a page starts only once it holds storage ({@link Failover}):
@@ -222,7 +221,7 @@ export class Coordinator {
       sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
-    this.ready.promise.catch(() => undefined);
+    this.reply?.promise.catch(() => undefined);
     for (const held of init.carried ?? []) {
       if (held.request.op === "install") this.install = held;
       this.pending.set(held.request.id, held);
@@ -231,6 +230,7 @@ export class Coordinator {
 
   /** Resolves once the page's init is answered, either way. */
   async start(): Promise<void> {
+    const answered = this.reply?.promise;
     try {
       this.control = this.listen(channelName(this.scope, "control"));
       this.inbox = this.listen(this.pair(this.workerId));
@@ -239,7 +239,7 @@ export class Coordinator {
       await this.leased;
       this.post({ op: "leased" });
       this.seek();
-      await this.ready.promise;
+      await answered;
     } catch (error) {
       this.fail(error);
     }
@@ -249,11 +249,7 @@ export class Coordinator {
     switch (request.op) {
       case "close":
         this.acknowledge(request.acknowledged);
-        // A teardown under way answers it with its own outcome: it reads the id and closes the
-        // worker in one task, so a close handled here is always one it has yet to answer.
-        this.closeRequestId = request.id;
-        void this.shutdown();
-        return;
+        return this.close(request.id);
       case "init":
         return this.refuse(
           request.id,
@@ -267,8 +263,13 @@ export class Coordinator {
       case "keep":
         return this.keep(request.mutationIds, request.client);
     }
-    if (this.closing.started) return this.refuse(request.id, new EmbeddedClosedError());
-    if (request.op === "reset" && (this.erasing !== undefined || this.state.kind === "leader")) {
+    const { state } = this;
+    if (state.kind === "fenced" || state.kind === "closed")
+      return this.refuse(request.id, new EmbeddedClosedError());
+    if (
+      request.op === "reset" &&
+      ((state.kind === "promoted" && state.erase) || state.kind === "leader")
+    ) {
       this.wipes(request.id);
       return;
     }
@@ -291,7 +292,7 @@ export class Coordinator {
     if (this.state.kind === "leader") {
       held.sent = true;
       this.state.leader.handle(this.runner, request);
-    } else if (this.state.kind === "follower" && !this.resetting) this.forward(held);
+    } else if (this.state.kind === "follower" && !this.state.reset) this.forward(held);
   }
 
   private wipes(id: number): void {
@@ -308,29 +309,37 @@ export class Coordinator {
    * one. Closing the leader releases its OPFS handles, the only ones any worker of the scope holds.
    */
   private erase(): Promise<void> {
-    this.erasing ??= this.wipe().finally(() => {
-      this.erasing = undefined;
+    const { state } = this;
+    if ((state.kind === "promoted" || state.kind === "leader") && state.erase)
+      return state.promotion;
+    if (state.kind === "fenced" || state.kind === "closed")
+      return Promise.reject(new EmbeddedClosedError());
+    if (state.kind !== "leader")
+      return Promise.reject(
+        new EmbeddedInvariantError("Only the leader of a storage scope resets its store."),
+      );
+    const { leader } = state;
+    this.control?.send({ op: "resetting", term: leader.term });
+    state.door.close();
+    const promotion = this.wipe(leader).finally(() => {
+      const { state } = this;
+      if (state.kind === "leader" && state.promotion === promotion)
+        this.state = { ...state, erase: false };
     });
-    return this.erasing;
+    this.state = { kind: "promoted", promotion, erase: true };
+    return promotion;
   }
 
-  private async wipe(): Promise<void> {
-    if (this.state.kind !== "leader") {
-      throw new EmbeddedInvariantError("Only the leader of a storage scope resets its store.");
-    }
-    const { leader } = this.state;
-    this.control?.send({ op: "resetting", term: leader.term });
-    this.unlead();
-    this.state = { kind: "promoted" };
-    this.promotion = undefined;
+  /** {@link Leave}: a close that fences the wipe awaits the old leader's close and the deletion. */
+  private async wipe(leader: Leader): Promise<void> {
     try {
       await leader.close().catch((error: unknown) => {
         if (!storeReopen(error)) throw error;
       });
       await this.remove(this.init.storagePath);
-      await this.promote();
+      if (this.state.kind === "promoted") await this.becomeLeader();
     } catch (error) {
-      this.dead(asError(error));
+      if (this.state.kind !== "fenced" && this.state.kind !== "closed") this.dead(asError(error));
       throw error;
     }
   }
@@ -475,7 +484,7 @@ export class Coordinator {
     if (message.op === "ended" && message.workerId === this.workerId) {
       return this.release(message.term);
     }
-    if (this.closing.started) return;
+    if (this.state.kind === "fenced" || this.state.kind === "closed") return;
     switch (message.op) {
       case "seek": {
         if (message.workerId === this.workerId || this.state.kind !== "leader") return;
@@ -515,14 +524,16 @@ export class Coordinator {
         if (message.workerId !== this.workerId)
           this.leading(message.term)?.keep(message.workerId, message.mutationIds, message.client);
         return;
-      case "resetting":
+      case "resetting": {
         this.heard(message.term);
-        if (this.current(message.term)) this.resetting = true;
+        const { state } = this;
+        if ((state.kind === "asked" || state.kind === "follower") && this.current(message.term))
+          this.state = { ...state, reset: true };
         return;
+      }
       case "attached":
         if (this.state.kind !== "asked" || !sameTerm(message.term, this.state.term)) return;
-        this.state = { kind: "follower", term: message.term };
-        this.resetting = false;
+        this.state = { kind: "follower", term: message.term, reset: false };
         for (const held of this.pending.values()) if (!held.sent) this.forward(held);
         this.started(message.localConfigured);
         this.post({ op: "attached" });
@@ -560,16 +571,18 @@ export class Coordinator {
    * late frame of a deposed leader, and is dropped.
    */
   private lead(term: Term): void {
-    if (term.leaderId === this.workerId || this.state.kind === "closed") return;
+    if (term.leaderId === this.workerId) return;
     const stale = this.floor !== undefined && compareFence(term.fence, this.floor) < 0;
     this.heard(term);
-    if (stale || this.state.kind === "leader" || this.state.kind === "promoted") return;
-    if (this.state.kind !== "unled") {
-      if (compareFence(term.fence, this.state.term.fence) <= 0) return;
-      if (term.leaderId !== this.state.term.leaderId) this.resetting = false;
-    } else this.resetting = false;
-    const reset = this.resetting;
-    this.state = { kind: "asked", term };
+    const { state } = this;
+    if (stale || (state.kind !== "unled" && state.kind !== "asked" && state.kind !== "follower"))
+      return;
+    let reset = false;
+    if (state.kind !== "unled") {
+      if (compareFence(term.fence, state.term.fence) <= 0) return;
+      reset = state.reset && term.leaderId === state.term.leaderId;
+    }
+    this.state = { kind: "asked", term, reset };
     // The attach is sent once: a leader holds its state before it opens the door and announces
     // its term, and this worker's pair was open before it heard the term, so the attach reaches
     // the leader and the answer reaches this worker. The term is left only when its leader's
@@ -639,7 +652,7 @@ export class Coordinator {
    * a beacon. A leader of another build hears the same seek and fails the scope closed.
    */
   private seek(): void {
-    if (this.closing.started || this.state.kind !== "unled") return;
+    if (this.state.kind !== "unled") return;
     this.control?.send({ op: "seek", workerId: this.workerId });
   }
 
@@ -657,24 +670,19 @@ export class Coordinator {
     }
   }
 
-  /** Stops hearing the door once this worker no longer leads. */
-  private unlead(): void {
-    this.door?.close();
-    this.door = undefined;
-  }
-
   private promote(): Promise<void> {
-    if (this.promotion) return this.promotion;
-    if (this.closing.started) {
+    const { state } = this;
+    if (state.kind === "promoted" || state.kind === "leader") return state.promotion;
+    if (state.kind === "fenced" || state.kind === "closed")
       return Promise.reject(new EmbeddedClosedError());
-    }
-    this.promotion = this.becomeLeader();
-    return this.promotion;
+    // `becomeLeader` reads the state only after its first await, by which this is the state.
+    const promotion = this.becomeLeader();
+    this.state = { kind: "promoted", promotion, erase: false };
+    return promotion;
   }
 
+  /** Opens the store under a new term and leads it, unless a close fenced the promotion first. */
   private async becomeLeader(): Promise<void> {
-    this.leave();
-    this.state = { kind: "promoted" };
     // The store opens while this worker's own lock is granted; only the announcement below waits
     // for the lock its followers watch.
     const [lease, opened] = await Promise.allSettled([
@@ -719,17 +727,21 @@ export class Coordinator {
         },
       );
       leader = current;
-      if (this.closing.started) {
-        await leader.close();
+      const { state } = this;
+      if (state.kind !== "promoted") {
+        await current.close();
         return;
       }
-      this.state = { kind: "leader", leader: current };
-      this.door = this.listen(channelName(this.scope, "door"));
+      const door = this.listen(channelName(this.scope, "door"));
+      const { promotion, erase } = state;
+      this.state = { kind: "leader", leader: current, door, promotion, erase };
       this.control?.send({ op: "lead", term });
       if (this.init.remote !== undefined) current.ensureRemote(this.init.remote);
-      const reset = this.resetting;
-      this.resetting = false;
-      await current.attach(this.runner, this.carry(), { carries: true, held: this.held, reset });
+      await current.attach(this.runner, this.carry(), {
+        carries: true,
+        held: this.held,
+        reset: false,
+      });
       this.started(runtime.runner.local.configured);
       this.post({ op: "attached" });
       const asked = Array.from(this.pending.values()).find(
@@ -741,16 +753,11 @@ export class Coordinator {
       }
     } catch (error) {
       await (leader?.close() ?? runtime.close()).catch(() => undefined);
-      if (
-        this.state.kind === "promoted" ||
-        (this.state.kind === "leader" && this.state.leader === leader)
-      ) {
-        this.unlead();
+      const { state } = this;
+      if (state.kind === "leader" && state.leader === leader) state.door.close();
+      if (state.kind === "promoted" || (state.kind === "leader" && state.leader === leader))
         this.state = { kind: "unled" };
-      }
       throw error;
-    } finally {
-      if (this.state.kind !== "leader") this.promotion = undefined;
     }
   }
 
@@ -760,61 +767,90 @@ export class Coordinator {
   }
 
   private started(localConfigured: boolean): void {
-    if (this.answered) return;
-    this.answered = true;
-    this.ready.resolve();
+    const { reply } = this;
+    if (reply === undefined) return;
+    this.reply = undefined;
+    reply.resolve();
     this.post({ id: this.init.id, op: "result", result: localConfigured });
   }
 
   private fail(error: unknown): void {
-    if (!this.answered) {
-      this.answered = true;
+    const { reply } = this;
+    if (reply !== undefined) {
+      this.reply = undefined;
       this.post({ error: serializeError(error), id: this.init.id, op: "result" });
-      this.ready.reject(error);
+      reply.reject(error);
     }
     this.settleAll(error);
     void this.shutdown();
   }
 
-  private shutdown(): Promise<void> {
-    return this.closing.run(() => this.teardown());
+  /** The page's close: every one, first or later, is answered with the one close's outcome. */
+  private close(id: number): void {
+    void this.shutdown();
+    const { state } = this;
+    if (state.kind === "fenced") state.requests.push(id);
+    else if (state.kind === "closed") this.result(id, state.error);
   }
 
-  private async teardown(): Promise<void> {
-    const parting = this.part();
-    this.leave();
-    await this.promotion?.catch(() => undefined);
-    const leader = this.state.kind === "leader" ? this.state.leader : undefined;
-    this.state = { kind: "closed" };
+  private shutdown(): Promise<void> {
+    const { state } = this;
+    if (state.kind === "fenced") return state.done;
+    if (state.kind === "closed") return Promise.resolve();
+    const requests: number[] = [];
+    // `teardown` reads the state only after its first await, by which this fence is the state.
+    const done = this.teardown(state, requests);
+    this.state = { kind: "fenced", done, requests };
+    return done;
+  }
+
+  /**
+   * {@link Leave}: a promotion under way, a reset's wipe included, settles first, closing what it
+   * opened and the old leader it replaces, so the worker never ends with the store's files open.
+   */
+  private async teardown(
+    state: Exclude<State, { kind: "fenced" | "closed" }>,
+    requests: number[],
+  ): Promise<void> {
+    const parting = this.part(state);
+    if (state.kind === "promoted" || state.kind === "leader")
+      await state.promotion.catch(() => undefined);
+    if (state.kind === "leader") state.door.close();
     // The leader's close fences the store's deferred sync and runs its shutdown checkpoint; its
     // failure is what the close request answers, after the rest of the worker is torn down.
-    const closed = await leader?.close().then(
-      () => undefined,
-      (error: unknown) => ({ error }),
-    );
+    const error =
+      state.kind === "leader"
+        ? await state.leader.close().then(
+            () => undefined,
+            (error: unknown) => error ?? new EmbeddedClosedError(),
+          )
+        : undefined;
     this.settleAll(new EmbeddedClosedError("ConvexEmbeddedClient has been closed."));
-    this.unlead();
     this.control?.close();
     await parting;
     this.queued.abort();
     this.inbox?.close();
+    this.state = { kind: "closed", error };
     // A page that asked to close ends this worker once it has the answer: the lease it watches
     // for this worker's death must not drop before the answer reaches it.
-    if (this.closeRequestId !== undefined) {
-      this.post(
-        closed === undefined
-          ? { id: this.closeRequestId, op: "result" }
-          : { error: serializeError(closed.error), id: this.closeRequestId, op: "result" },
-      );
+    if (requests.length > 0) {
+      for (const id of requests) this.result(id, error);
       return;
     }
     this.lease.resolve();
     this.global.close?.();
   }
 
+  private result(id: number, error: unknown): void {
+    this.post(
+      error === undefined
+        ? { id, op: "result" }
+        : { error: serializeError(error), id, op: "result" },
+    );
+  }
+
   /** {@link Leave} */
-  private part(): Promise<void> {
-    const { state } = this;
+  private part(state: State): Promise<void> {
     if (state.kind !== "follower" && state.kind !== "asked") return Promise.resolve();
     const { term } = state;
     if (this.released !== undefined && sameTerm(this.released, term)) return Promise.resolve();

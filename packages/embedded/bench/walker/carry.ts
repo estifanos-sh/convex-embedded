@@ -18,6 +18,7 @@ import { BundleIdentity } from "../../src/worker/identity";
 import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { Worker } from "../../src/worker/runtime";
 import type {
+  Leave,
   Receipt,
   Stranded,
   Superseded,
@@ -278,6 +279,10 @@ class Disk {
   fence = 0;
   held = 0;
   budget = Number.POSITIVE_INFINITY;
+  /** What a core's close awaits before its files close. */
+  closes: Promise<void> = Promise.resolve();
+  /** Workers that ended themselves while a core of theirs still held the store's files open. */
+  unclosed = 0;
   readonly cores = new Set<Core>();
 
   flow(budget = Number.POSITIVE_INFINITY): void {
@@ -310,7 +315,10 @@ class Core {
       abandon: () => this.die(),
       drop: () => this.die(),
       supervise: () => undefined,
-      close: async () => this.die(),
+      close: async () => {
+        await disk.closes;
+        this.die();
+      },
       remote: { adopt: () => true, ensure: async () => undefined, frame: undefined },
       store: {
         scope: {
@@ -525,7 +533,11 @@ class Thread {
     this.carries = init.generation === Carrier.GENERATION;
     this.world.threads.set(this.id, this);
     const global = {
-      close: () => this.kill(),
+      close: () => {
+        if (this.core !== undefined && this.world.disk.cores.has(this.core))
+          this.world.disk.unclosed += 1;
+        this.kill();
+      },
       postMessage: (response: WorkerResponse) => {
         if (this.ended && response.op !== "result") return;
         const frame = structuredClone(response);
@@ -884,6 +896,7 @@ class World {
       unsourced: this.disk.unsourced,
       lingering: 0,
       unstamped: this.origin.unstamped,
+      unclosed: this.disk.unclosed,
     };
     for (const tab of this.tabs) {
       for (const write of tab.writes) {
@@ -922,6 +935,8 @@ interface Counted {
   unsourced: number;
   lingering: number;
   unstamped: number;
+  /** {@link Leave}: workers that ended before their store's files closed. */
+  unclosed: number;
 }
 
 const suspend = (tab: Tab): void => tab.fire("pagehide");
@@ -939,6 +954,7 @@ const GATED = [
   "unsourced",
   "lingering",
   "unstamped",
+  "unclosed",
 ] as const;
 
 async function carried(tabs: number, n: number, committed: number, unseen: boolean) {
@@ -1485,6 +1501,22 @@ const SCENARIOS: ReadonlyArray<readonly [string, Scenario]> = [
       page.closed = true;
       await world.tasks.quiet();
       erased.resolve();
+      return world.tally();
+    },
+  ],
+  [
+    "a leader page leaves while its store resets",
+    async () => {
+      const world = new World();
+      const page = await world.tab("a");
+      const closes = Promise.withResolvers<void>();
+      world.disk.closes = closes.promise;
+      void page.reset().catch(() => undefined);
+      await world.tasks.quiet();
+      suspend(page);
+      page.closed = true;
+      await world.tasks.quiet();
+      closes.resolve();
       return world.tally();
     },
   ],

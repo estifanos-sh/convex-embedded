@@ -7,7 +7,6 @@ import {
   storeReopen,
   asError,
 } from "../lib/error";
-import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
 import type { StoreSchema } from "../storage/types";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
@@ -53,15 +52,18 @@ type Install = Extract<WorkerRequest, { op: "install" }>;
 
 /**
  * Where the thread is: waiting for the main thread's `init`; opening its store (the first open, or
- * a reset), with requests held until it serves; serving them through its leader; failed to open,
- * refusing them with that failure; or closed.
+ * a reset), with requests held until it serves, until `opened` settles; serving them through its
+ * leader; failed to open, refusing them with that failure; fenced by the main thread's close,
+ * which every close request awaits until `done` settles; or closed. Only the work an `asked` state
+ * holds moves it on, and only while it is still the state: a close that fenced it first is final.
  */
 type ThreadState =
   | { kind: "parked" }
-  | { kind: "asked"; init: InitRequest }
-  | { kind: "live"; init: InitRequest; leader: Leader }
-  | { kind: "failed"; init: InitRequest; error: Error }
-  | { kind: "closed" };
+  | { kind: "asked"; init: InitRequest; runner: RunnerState; opened: Promise<void> }
+  | { kind: "live"; init: InitRequest; runner: RunnerState; leader: Leader }
+  | { kind: "failed"; init: InitRequest; runner: RunnerState; error: Error }
+  | { kind: "fenced"; done: Promise<void>; requests: number[] }
+  | { kind: "closed"; error: unknown };
 
 /**
  * The worker thread a Node or Bun client runs its store in: the device's whole runtime, its
@@ -74,7 +76,6 @@ type ThreadState =
  */
 export class Thread {
   state: ThreadState = { kind: "parked" };
-  private runner: RunnerState | undefined;
   /** Requests that arrived while the store was opening, answered once it serves. */
   private readonly held: WorkerRequest[] = [];
   private readonly desired = new Map<number, WatchOpen>();
@@ -82,8 +83,6 @@ export class Thread {
   private install: Install | undefined;
   /** The highest fence this thread's store wrote: a reset's term rises above it. */
   private fence: string | undefined;
-  private readonly closing = new Once();
-  private closeRequestId: number | undefined;
   private readonly performers: Primed;
 
   constructor(
@@ -105,13 +104,9 @@ export class Thread {
             request.id,
             new EmbeddedInvariantError("Convex embedded worker is already initialized."),
           );
-        void this.start(request);
-        return;
+        return this.start(request);
       case "close":
-        // A teardown under way answers it with its own outcome.
-        this.closeRequestId = request.id;
-        void this.shutdown();
-        return;
+        return this.close(request.id);
       case "keep":
       case "depart":
       case "program":
@@ -120,15 +115,24 @@ export class Thread {
           new EmbeddedInvariantError(`A Node or Bun worker never handles ${request.op}.`),
         );
     }
-    if (this.runner !== undefined && request.op === "observe") this.runner.observed = request.spans;
+    const { runner } = this;
+    if (runner !== undefined && request.op === "observe") runner.observed = request.spans;
     if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") this.desired.delete(request.watchId);
     if (request.op === "install") this.install = request;
     this.route(request);
   }
 
+  /** The runner the main thread is served as, from its `init` until the close. */
+  private get runner(): RunnerState | undefined {
+    const { state } = this;
+    return state.kind === "asked" || state.kind === "live" || state.kind === "failed"
+      ? state.runner
+      : undefined;
+  }
+
   private route(request: WorkerRequest): void {
-    const { state, runner } = this;
+    const { state } = this;
     switch (state.kind) {
       case "parked":
         if (request.op === "reset") {
@@ -145,23 +149,18 @@ export class Thread {
         this.held.push(request);
         return;
       case "failed":
-        if (request.op === "reset") {
-          void this.reset(request);
-          return;
-        }
+        if (request.op === "reset") return this.reset(request, state);
         return this.refuse(request.id, state.error);
+      case "fenced":
       case "closed":
         return this.refuse(request.id, new EmbeddedClosedError());
       case "live":
-        if (request.op === "reset") {
-          void this.reset(request);
-          return;
-        }
-        if (runner !== undefined) state.leader.handle(runner, request);
+        if (request.op === "reset") return this.reset(request, state);
+        state.leader.handle(state.runner, request);
     }
   }
 
-  private async start(init: InitRequest): Promise<void> {
+  private start(init: InitRequest): void {
     const { remote } = init;
     const dialed =
       remote === undefined || remote.offline === true
@@ -170,7 +169,7 @@ export class Thread {
     if (dialed !== undefined)
       this.performers.dialer.prime(dialed.url, { "Convex-Client": dialed.header });
     const post = (response: WorkerResponse) => this.post(response);
-    this.runner = {
+    const runner: RunnerState = {
       client: init.client,
       generation: init.generation,
       gone: new AbortController(),
@@ -185,26 +184,23 @@ export class Thread {
       sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
-    this.state = { kind: "asked", init };
-    let localConfigured: boolean;
-    try {
-      localConfigured = await this.promote(init);
-    } catch (error) {
-      this.failed(init, asError(error));
-      this.post({ error: serializeError(error), id: init.id, op: "result" });
-      return;
-    }
-    this.post({ id: init.id, op: "result", result: localConfigured });
+    // `promote` reads the state only after its first await, by which this `asked` is the state.
+    const opened = this.promote(init, runner).then(
+      (localConfigured) => this.post({ id: init.id, op: "result", result: localConfigured }),
+      (error: unknown) => {
+        this.failed(init, runner, asError(error));
+        this.post({ error: serializeError(error), id: init.id, op: "result" });
+      },
+    );
+    this.state = { kind: "asked", init, runner, opened };
   }
 
   /**
    * Opens the store and its runtime under a new term and makes its leader the one that serves.
    * Answers whether the application has device-only modules.
    */
-  private async promote(init: InitRequest): Promise<boolean> {
+  private async promote(init: InitRequest, runner: RunnerState): Promise<boolean> {
     const { host } = this;
-    const runner = this.runner;
-    if (runner === undefined) throw new EmbeddedInvariantError("The thread has no runner.");
     const { bundle } = host;
     const presented = new BundleIdentity(bundle.moduleGraphHash, bundle.schemaHash);
     const identity = init.identity ?? presented.runtime(init.storagePath);
@@ -255,11 +251,11 @@ export class Thread {
         },
       );
       leader = current;
-      if (this.closing.started) {
+      if (this.state.kind !== "asked") {
         await current.close();
         throw new EmbeddedClosedError();
       }
-      this.state = { kind: "live", init, leader: current };
+      this.state = { kind: "live", init, runner, leader: current };
       if (init.remote !== undefined) current.ensureRemote(init.remote);
       await current.attach(runner, this.carry(), { carries: false, held: false, reset: false });
       return local.local.configured;
@@ -295,28 +291,30 @@ export class Thread {
    * thread's calls and watches wait for the fresh store. A failed open's store is only deleted;
    * the main thread opens it again.
    */
-  private async reset(request: Extract<WorkerRequest, { op: "reset" }>): Promise<void> {
-    const { state } = this;
-    if (state.kind !== "live" && state.kind !== "failed") return;
-    this.state = { kind: "asked", init: state.init };
-    try {
-      if (state.kind === "live")
-        await state.leader.close().catch((error: unknown) => {
-          if (!storeReopen(error)) throw error;
-        });
-      await this.host.delete(state.init.storagePath);
-      if (state.kind === "failed") {
-        this.failed(state.init, state.error);
-        this.post({ id: request.id, op: "result" });
-        return;
-      }
-      this.fence = undefined;
-      await this.promote(state.init);
-    } catch (error) {
-      this.refuse(request.id, asError(error));
-      return this.dead(asError(error));
-    }
-    this.post({ id: request.id, op: "result" });
+  private reset(
+    request: Extract<WorkerRequest, { op: "reset" }>,
+    state: Extract<ThreadState, { kind: "live" | "failed" }>,
+  ): void {
+    const opened = this.renew(state).then(
+      () => this.post({ id: request.id, op: "result" }),
+      (error: unknown) => {
+        this.refuse(request.id, asError(error));
+        if (this.state.kind === "asked") this.dead(asError(error));
+      },
+    );
+    this.state = { kind: "asked", init: state.init, runner: state.runner, opened };
+  }
+
+  private async renew(state: Extract<ThreadState, { kind: "live" | "failed" }>): Promise<void> {
+    if (state.kind === "live")
+      await state.leader.close().catch((error: unknown) => {
+        if (!storeReopen(error)) throw error;
+      });
+    await this.host.delete(state.init.storagePath);
+    if (this.state.kind !== "asked") throw new EmbeddedClosedError();
+    if (state.kind === "failed") return this.failed(state.init, state.runner, state.error);
+    this.fence = undefined;
+    await this.promote(state.init, state.runner);
   }
 
   /** Deletes the store of a thread that never opened it: a client whose open failed resets it. */
@@ -329,42 +327,67 @@ export class Thread {
     this.post({ id, op: "result" });
   }
 
-  /** The store could not open: the requests held for it are refused with why. */
-  private failed(init: InitRequest, error: Error): void {
-    this.state = { kind: "failed", init, error };
+  /**
+   * The store could not open: the requests held for it are refused with why. A close that fenced
+   * the open first keeps the thread fenced.
+   */
+  private failed(init: InitRequest, runner: RunnerState, error: Error): void {
+    if (this.state.kind !== "asked") return;
+    this.state = { kind: "failed", init, runner, error };
     for (const request of this.held.splice(0)) this.route(request);
   }
 
   private dead(error: Error): void {
     this.post({ error: serializeError(error), op: "terminal" });
-    void this.shutdown();
+    this.shutdown();
   }
 
-  private shutdown(): Promise<void> {
-    return this.closing.run(() => this.teardown());
+  /** The main thread's close: every one, first or later, is answered with the one close's outcome. */
+  private close(id: number): void {
+    this.shutdown();
+    const { state } = this;
+    if (state.kind === "fenced") state.requests.push(id);
+    else if (state.kind === "closed") this.answer(id, state.error);
+  }
+
+  private shutdown(): void {
+    const { state } = this;
+    if (state.kind === "fenced" || state.kind === "closed") return;
+    const requests: number[] = [];
+    // `teardown` reads the state only after its first await, by which this fence is the state.
+    const done = this.teardown(state, requests);
+    this.state = { kind: "fenced", done, requests };
   }
 
   /**
-   * Closes the store, answers every request still held, and answers the main thread's close with
-   * the store close's outcome. Only then does the port close, so the thread's loop empties.
+   * Closes the store, the one an open or reset under way opens included, answers every request
+   * still held, and answers each of the main thread's closes with the store close's outcome. Only
+   * then does the port close, so the thread's loop empties.
    */
-  private async teardown(): Promise<void> {
-    const { state } = this;
-    this.state = { kind: "closed" };
+  private async teardown(
+    state: Exclude<ThreadState, { kind: "fenced" | "closed" }>,
+    requests: number[],
+  ): Promise<void> {
+    // An open under way sees the fence and closes what it opened before it settles.
+    if (state.kind === "asked") await state.opened;
     const leader = state.kind === "live" ? state.leader : undefined;
-    const closed = await leader?.close().then(
+    const error = await leader?.close().then(
       () => undefined,
-      (error: unknown) => ({ error }),
+      (error: unknown) => error ?? new EmbeddedClosedError(),
     );
+    this.state = { kind: "closed", error };
     for (const request of this.held.splice(0)) this.route(request);
     this.desired.clear();
-    if (this.closeRequestId !== undefined)
-      this.post(
-        closed === undefined
-          ? { id: this.closeRequestId, op: "result" }
-          : { error: serializeError(closed.error), id: this.closeRequestId, op: "result" },
-      );
+    for (const id of requests) this.answer(id, error);
     this.port.close();
+  }
+
+  private answer(id: number, error: unknown): void {
+    this.post(
+      error === undefined
+        ? { id, op: "result" }
+        : { error: serializeError(error), id, op: "result" },
+    );
   }
 
   private refuse(id: number, error: Error): void {

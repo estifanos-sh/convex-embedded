@@ -128,7 +128,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    * its store's owner lease lasts until it exits.
    */
   private async end(link = this.link): Promise<void> {
-    for (const watch of this.watches.values()) watch.stopped = true;
+    for (const watch of this.watches.values()) watch.state = "stopped";
     this.watches.clear();
     if (!link) {
       await Promise.all(this.leaving);
