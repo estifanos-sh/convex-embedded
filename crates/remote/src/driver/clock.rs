@@ -74,16 +74,29 @@ impl Close {
     }
 }
 
-/// Where the reconnect clock stands: clear, armed (its instant unset while the network is down,
-/// which only the network coming up ends), or fired and not yet synced past what failed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Where the reconnect clock stands while the network is up: clear, running to its instant, or
+/// fired and not yet synced past what failed.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Phase {
-    #[default]
     Clear,
-    Armed {
-        at: Option<f64>,
-    },
+    Armed { at: f64 },
     Fired,
+}
+
+/// Where it stands while the network is down: a wait on it has no instant, and only the network
+/// coming up ends it (docs/spec/mutations/online.yaml, Offline).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rest {
+    Clear,
+    Owed,
+    Fired,
+}
+
+/// The host's network, and the clock's phase under it: one value, so no instant runs offline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Network {
+    Up(Phase),
+    Down(Rest),
 }
 
 /// Convex's reconnect backoff: the first wait by how the last connection ended, doubled for each
@@ -94,38 +107,39 @@ enum Phase {
 #[derive(Debug)]
 pub(crate) struct Reconnect {
     failures: u32,
-    armed: Phase,
-    online: bool,
+    network: Network,
 }
 
 impl Default for Reconnect {
     fn default() -> Self {
         Self {
             failures: 0,
-            armed: Phase::Clear,
-            online: true,
+            network: Network::Up(Phase::Clear),
         }
     }
 }
 
 impl Reconnect {
     pub(crate) const fn online(&self) -> bool {
-        self.online
+        matches!(self.network, Network::Up(_))
     }
 
     pub(crate) const fn failures(&self) -> u32 {
         self.failures
     }
 
-    pub(crate) fn armed(&self) -> bool {
-        matches!(self.armed, Phase::Armed { .. })
+    pub(crate) const fn armed(&self) -> bool {
+        matches!(
+            self.network,
+            Network::Up(Phase::Armed { .. }) | Network::Down(Rest::Owed)
+        )
     }
 
     /// The instant it fires at, while it runs.
     pub(crate) const fn at(&self) -> Option<f64> {
-        match self.armed {
-            Phase::Armed { at } => at,
-            Phase::Clear | Phase::Fired => None,
+        match self.network {
+            Network::Up(Phase::Armed { at }) => Some(at),
+            Network::Up(Phase::Clear | Phase::Fired) | Network::Down(_) => None,
         }
     }
 
@@ -135,8 +149,8 @@ impl Reconnect {
         if self.armed() {
             return;
         }
-        if !self.online {
-            self.armed = Phase::Armed { at: None };
+        if let Network::Down(_) = self.network {
+            self.network = Network::Down(Rest::Owed);
             return;
         }
         let doubled = close
@@ -149,46 +163,60 @@ impl Reconnect {
         )]
         let wait = doubled.min(Clocks::LONGEST_MS) as f64;
         let jitter = wait * (unit(entropy) - 0.5);
-        self.armed = Phase::Armed {
-            at: Some(now.mono_ms() + wait + jitter),
-        };
+        self.network = Network::Up(Phase::Armed {
+            at: now.mono_ms() + wait + jitter,
+        });
     }
 
     /// Whether its instant has come: if so it fires.
     pub(crate) fn due(&mut self, now: Time) -> bool {
         let due = self.at().is_some_and(|at| at <= now.mono_ms());
         if due {
-            self.armed = Phase::Fired;
+            self.network = Network::Up(Phase::Fired);
         }
         due
     }
 
     /// It fired, or the network came up, which ends the wait at once.
-    pub(crate) fn fired(&mut self) {
-        if self.armed() {
-            self.armed = Phase::Fired;
-        }
+    pub(crate) const fn fired(&mut self) {
+        self.network = match self.network {
+            Network::Up(Phase::Armed { .. }) => Network::Up(Phase::Fired),
+            Network::Down(Rest::Owed) => Network::Down(Rest::Fired),
+            network @ (Network::Up(Phase::Clear | Phase::Fired)
+            | Network::Down(Rest::Clear | Rest::Fired)) => network,
+        };
     }
 
     /// Everything that failed has succeeded since it fired: its failures start over.
-    pub(crate) fn synced(&mut self) {
-        if self.armed == Phase::Fired {
-            self.armed = Phase::Clear;
-            self.failures = 0;
+    pub(crate) const fn synced(&mut self) {
+        match self.network {
+            Network::Up(Phase::Fired) => self.network = Network::Up(Phase::Clear),
+            Network::Down(Rest::Fired) => self.network = Network::Down(Rest::Clear),
+            Network::Up(Phase::Clear | Phase::Armed { .. })
+            | Network::Down(Rest::Clear | Rest::Owed) => return,
         }
+        self.failures = 0;
     }
 
     /// Whether it fired and has not yet seen the session sync past what failed.
-    pub(crate) fn unsynced(&self) -> bool {
-        self.armed == Phase::Fired
+    pub(crate) const fn unsynced(&self) -> bool {
+        matches!(
+            self.network,
+            Network::Up(Phase::Fired) | Network::Down(Rest::Fired)
+        )
     }
 
-    /// The host's network went up or down; down stops the clock until it comes up.
-    pub(crate) fn network(&mut self, online: bool) {
-        self.online = online;
-        if !online && self.armed() {
-            self.armed = Phase::Armed { at: None };
-        }
+    /// The host's network went up or down. Down stops the clock until it comes up; up ends a wait
+    /// on it at once, as Convex's client's `tryReconnectImmediately` does.
+    pub(crate) const fn network(&mut self, online: bool) {
+        self.network = match (online, self.network) {
+            (true, Network::Down(Rest::Clear)) => Network::Up(Phase::Clear),
+            (true, Network::Down(Rest::Owed | Rest::Fired)) => Network::Up(Phase::Fired),
+            (false, Network::Up(Phase::Clear)) => Network::Down(Rest::Clear),
+            (false, Network::Up(Phase::Armed { .. })) => Network::Down(Rest::Owed),
+            (false, Network::Up(Phase::Fired)) => Network::Down(Rest::Fired),
+            (true, network @ Network::Up(_)) | (false, network @ Network::Down(_)) => network,
+        };
     }
 }
 

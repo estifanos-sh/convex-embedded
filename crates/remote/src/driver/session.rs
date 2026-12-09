@@ -198,11 +198,51 @@ pub(crate) enum Link {
     Dialed {
         socket: OpId,
     },
+    /// `answered`: the failed attempts in a row before the deployment first answered on `socket`,
+    /// none until it does.
     Open {
         socket: OpId,
+        answered: Option<u32>,
     },
     /// The driver closed or ended: it never connects again.
     Ended,
+}
+
+/// docs/spec/sync/auth/switch.yaml: what the session authenticates with. Only `Held` has a token
+/// to send, so a refused session sends none, whatever answer comes after its refusal.
+#[derive(Debug)]
+enum Auth {
+    /// No token yet: the next connection asks the provider for one.
+    Unset,
+    /// The token the next connection authenticates with, and the `AuthError`s since the
+    /// deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`] fresh tokens the
+    /// session gives its provider up and runs unauthenticated, as Convex's
+    /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
+    /// token the deployment refuses for as long as the session lives.
+    Held {
+        token: AuthenticationToken,
+        rejections: u32,
+        confirmation: Confirmation,
+    },
+    /// An `AuthError` arrived since the provider last answered: the next token is forced, and one
+    /// identical to `token`, the one just refused, ends the provider as Convex's `isNewAuth` does.
+    Stale {
+        token: Option<AuthenticationToken>,
+        rejections: u32,
+    },
+    /// docs/spec/sync/auth/switch.yaml, Refused: the provider is given up until the application
+    /// authenticates again.
+    Refused,
+}
+
+/// Whether the deployment confirmed the user token the session sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirmation {
+    /// No transition has confirmed it yet: Convex's
+    /// `waitingForServerConfirmationOf{Fresh,Cached}Token`, while which an `AuthError` the token
+    /// update did not cause is not the token's.
+    Unconfirmed,
+    Confirmed,
 }
 
 /// What a frame carried for the driver.
@@ -230,21 +270,7 @@ pub(crate) struct Session {
     /// What the session asks of its host, in order.
     pub effects: Vec<Effect>,
     decoder: TransitionChunkDecoder,
-    /// The token the next connection authenticates with: the provider's last answer.
-    token: Option<AuthenticationToken>,
-    /// `AuthError`s since the deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`]
-    /// fresh tokens the session gives its provider up and runs unauthenticated, as Convex's
-    /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
-    /// token the deployment refuses for as long as the session lives.
-    auth_rejections: u32,
-    /// An `AuthError` arrived since the provider last answered: the next token is forced, and one
-    /// identical to the token just refused ends the provider as Convex's `isNewAuth` does.
-    auth_stale: bool,
-    auth_refused: bool,
-    /// A user token was sent and no transition has confirmed it yet: Convex's
-    /// `waitingForServerConfirmationOf{Fresh,Cached}Token`, while which an `AuthError` the token
-    /// update did not cause is not the token's.
-    confirming: bool,
+    auth: Auth,
     connection_count: u32,
     /// The session every connection resumes, the core's one for its life
     /// (`storage::EmbeddedStore::remote().session()`): the deployment knows a mutation sent again,
@@ -266,8 +292,6 @@ pub(crate) struct Session {
     /// The session's failed attempts in a row, none while a socket the deployment answered stands,
     /// nor a transfer's wait on the shared clock (docs/spec/mutations/online.yaml, Offline).
     drops: u32,
-    /// The socket the deployment answered since it opened, and the failed attempts in a row before.
-    answered: Option<(OpId, u32)>,
     following: Trail,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
@@ -302,11 +326,7 @@ impl Session {
             ops,
             effects: Vec::new(),
             decoder: TransitionChunkDecoder::new(),
-            token: None,
-            auth_rejections: 0,
-            auth_stale: false,
-            auth_refused: false,
-            confirming: false,
+            auth: Auth::Unset,
             connection_count: 0,
             id: SessionId::new(Uuid::from_bytes(id)),
             numbered,
@@ -316,7 +336,6 @@ impl Session {
             last_close_reason: "InitialConnect".to_owned(),
             lost: None,
             drops: 0,
-            answered: None,
             following: Trail::default(),
             results_ts: None,
             epoch,
@@ -376,11 +395,11 @@ impl Session {
     /// docs/spec/sync/auth/switch.yaml, Refused
     /// Whether the session runs signed out after the deployment refused its tokens.
     pub(crate) const fn refused(&self) -> bool {
-        self.auth_refused
+        matches!(self.auth, Auth::Refused)
     }
 
     fn refuse(&mut self) {
-        self.auth_refused = true;
+        self.auth = Auth::Refused;
         self.effects.push(Effect::Refused);
         let lanes = self.ops.lanes().collect::<Vec<_>>();
         self.base.withhold(lanes);
@@ -388,7 +407,7 @@ impl Session {
 
     /// The provider whose token the session asks for: none once the deployment refused it.
     const fn provider(&self) -> Option<u32> {
-        if self.auth_refused {
+        if self.refused() {
             None
         } else {
             self.config.provider
@@ -399,17 +418,24 @@ impl Session {
     /// none, forced fresh after the deployment refused one; a plain reconnect resends the token it
     /// holds without asking the host, as Convex's client does, so no host keeps a token of its own.
     fn begin(&mut self) -> RemoteResult<()> {
+        let force_refresh = match self.auth {
+            Auth::Unset => false,
+            Auth::Stale { .. } => true,
+            Auth::Held { .. } | Auth::Refused => {
+                return self.connect();
+            }
+        };
         match self.provider() {
-            Some(provider) if self.auth_stale || self.token.is_none() => {
+            Some(provider) => {
                 let op = self.ops.issue(Host::Link)?;
                 self.effects.push(Effect::Auth {
                     op,
                     provider,
-                    force_refresh: self.auth_stale,
+                    force_refresh,
                 });
                 self.link = Link::Token { op };
             }
-            _ => self.connect()?,
+            None => self.connect()?,
         }
         Ok(())
     }
@@ -441,14 +467,23 @@ impl Session {
         match token {
             Ok(token) => {
                 let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
-                if self.auth_stale
-                    && (matches!(token, AuthenticationToken::None)
-                        || self.token.as_ref() == Some(&token))
-                {
-                    self.refuse();
+                match &self.auth {
+                    Auth::Stale { token: refused, .. }
+                        if matches!(token, AuthenticationToken::None)
+                            || refused.as_ref() == Some(&token) =>
+                    {
+                        self.refuse();
+                    }
+                    Auth::Refused => {}
+                    Auth::Unset | Auth::Held { .. } | Auth::Stale { .. } => {
+                        let rejections = self.rejections();
+                        self.auth = Auth::Held {
+                            token,
+                            rejections,
+                            confirmation: Confirmation::Confirmed,
+                        };
+                    }
                 }
-                self.auth_stale = false;
-                self.token = Some(token);
                 self.connect()?;
             }
             Err(error) => self.down(
@@ -474,7 +509,10 @@ impl Session {
             self.down(error, close, End::Failed);
             return Some(false);
         }
-        self.link = Link::Open { socket };
+        self.link = Link::Open {
+            socket,
+            answered: None,
+        };
         self.silence.heard(socket, self.clock);
         self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
@@ -489,12 +527,22 @@ impl Session {
             frame: connect.encode(),
         });
         self.connection_count = self.connection_count.saturating_add(1);
-        let token = if self.auth_refused {
-            None
-        } else {
-            self.token.clone()
+        let token = match &mut self.auth {
+            Auth::Held {
+                token,
+                confirmation,
+                ..
+            } => {
+                *confirmation = if matches!(token, AuthenticationToken::User(_)) {
+                    Confirmation::Unconfirmed
+                } else {
+                    Confirmation::Confirmed
+                };
+                Some(token.clone())
+            }
+            Auth::Stale { token, .. } => token.clone(),
+            Auth::Unset | Auth::Refused => None,
         };
-        self.confirming = matches!(token, Some(AuthenticationToken::User(_)));
         self.base.restart(token);
         Some(true)
     }
@@ -502,7 +550,7 @@ impl Session {
     /// The host closed `socket`, or it failed: whether it was the session's.
     pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
         match self.link {
-            Link::Open { socket: held } | Link::Dialed { socket: held } if held == socket => {
+            Link::Open { socket: held, .. } | Link::Dialed { socket: held } if held == socket => {
                 if matches!(self.link, Link::Open { .. }) {
                     self.lost = lost(&reason, code)
                         .and_then(|limit| self.base.running().map(|request| (limit, request)));
@@ -525,10 +573,10 @@ impl Session {
 
     /// The session's socket is gone, as `close` says: it waits for the clock, or for the network.
     fn down(&mut self, reason: String, close: Close, end: End) {
-        let open = match self.link {
-            Link::Open { socket } => {
+        let answered = match self.link {
+            Link::Open { socket, answered } => {
                 self.ops.abandon(socket);
-                Some(socket)
+                answered
             }
             Link::Dialed { socket } => {
                 self.ops.abandon(socket);
@@ -541,11 +589,11 @@ impl Session {
             Link::Down(_) | Link::Ended => None,
         };
         self.last_close_reason = reason;
-        self.drops = match self.answered.take() {
+        self.drops = match answered {
             _ if end == End::Offline => self.drops,
-            Some((socket, _)) if Some(socket) == open && end == End::Closed => self.drops,
-            Some((socket, before)) if Some(socket) == open => before.saturating_add(1),
-            _ => self.drops.saturating_add(1),
+            Some(_) if end == End::Closed => self.drops,
+            Some(before) => before.saturating_add(1),
+            None => self.drops.saturating_add(1),
         };
         self.close = close;
         self.silence.off();
@@ -560,7 +608,7 @@ impl Session {
     /// Ends the socket for `reason` and waits to connect again, as Convex's client's
     /// `closeAndReconnect` does on a protocol failure or a silent server.
     fn restart(&mut self, reason: String, close: Close, end: End) {
-        if let Link::Open { socket } | Link::Dialed { socket } = self.link {
+        if let Link::Open { socket, .. } | Link::Dialed { socket } = self.link {
             self.effects.push(Effect::Close { socket });
         }
         self.down(reason, close, end);
@@ -601,7 +649,7 @@ impl Session {
     /// Closes the session for good: the socket goes, and nothing connects again.
     pub(crate) fn end(&mut self) {
         match self.link {
-            Link::Open { socket } | Link::Dialed { socket } => {
+            Link::Open { socket, .. } | Link::Dialed { socket } => {
                 self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
             }
@@ -629,7 +677,7 @@ impl Session {
     /// Sends what the sync client queued, on the open socket. With none open the messages wait:
     /// the next connection's restart sends the session's state whole.
     pub(crate) fn flush(&mut self) -> RemoteResult<usize> {
-        let Link::Open { socket } = self.link else {
+        let Link::Open { socket, .. } = self.link else {
             return Ok(0);
         };
         self.number()?;
@@ -653,7 +701,15 @@ impl Session {
     /// One frame the host's socket received. A frame of a socket the session no longer holds is
     /// stale; one the protocol refuses restarts the socket.
     pub(crate) fn frame(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
-        if self.link != (Link::Open { socket }) {
+        let Link::Open {
+            socket: held,
+            answered,
+        } = self.link
+        else {
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return Received::Nothing;
+        };
+        if held != socket {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return Received::Nothing;
         }
@@ -680,13 +736,26 @@ impl Session {
                 end_version,
                 ..
             } => {
-                if self.answered.is_none_or(|(answered, _)| answered != socket) {
-                    self.answered = Some((socket, self.drops));
+                if answered.is_none() {
+                    self.link = Link::Open {
+                        socket,
+                        answered: Some(self.drops),
+                    };
                 }
                 self.drops = 0;
                 if end_version.identity > start_version.identity {
-                    self.auth_rejections = 0;
-                    self.confirming = false;
+                    match &mut self.auth {
+                        Auth::Held {
+                            rejections,
+                            confirmation,
+                            ..
+                        } => {
+                            *rejections = 0;
+                            *confirmation = Confirmation::Confirmed;
+                        }
+                        Auth::Stale { rejections, .. } => *rejections = 0,
+                        Auth::Unset | Auth::Refused => {}
+                    }
                 }
             }
             // As convex-js `AuthenticationManager.onAuthError`: an error the token update did not
@@ -697,19 +766,20 @@ impl Session {
                 base_version,
                 auth_update_attempted,
                 ..
-            } if (*auth_update_attempted == Some(false) && self.confirming)
+            } if (*auth_update_attempted == Some(false)
+                && matches!(
+                    self.auth,
+                    Auth::Held {
+                        confirmation: Confirmation::Unconfirmed,
+                        ..
+                    }
+                ))
                 || base_version
                     .is_some_and(|base| base.saturating_add(1) < self.base.identity_version()) =>
             {
                 return Received::Nothing;
             }
-            ServerMessage::AuthError { .. } => {
-                self.auth_rejections += 1;
-                self.auth_stale = true;
-                if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
-                    self.refuse();
-                }
-            }
+            ServerMessage::AuthError { .. } => self.rejected(),
             _ => {}
         }
         let received = self.base.receive_message(message);
@@ -861,11 +931,7 @@ impl Session {
         provider: Option<u32>,
     ) -> RemoteResult<Vec<u64>> {
         self.config.provider = provider;
-        self.auth_rejections = 0;
-        self.auth_stale = false;
-        self.auth_refused = false;
-        self.confirming = false;
-        self.token = None;
+        self.auth = Auth::Unset;
         let mut replaced = Vec::new();
         for (held, query) in self.ops.calls() {
             if let Some(query) = query {
@@ -895,13 +961,58 @@ impl Session {
         Ok(replaced)
     }
 
-    /// The token the identity call asked for: the session authenticates with it, then reads.
+    /// The token the identity call asked for: the session authenticates with it, then reads. A
+    /// session the deployment refused since the call asked sends no token: it reads signed out
+    /// (docs/spec/sync/auth/switch.yaml, Refused), as [`Self::identity`] does once refused.
     pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
         let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
-        self.confirming = matches!(token, AuthenticationToken::User(_));
-        self.token = Some(token.clone());
+        let rejections = self.rejections();
+        match &mut self.auth {
+            Auth::Refused => {
+                self.base.authenticate(AuthenticationToken::None);
+                return self.identity_read(call);
+            }
+            Auth::Stale { token: held, .. } => *held = Some(token.clone()),
+            Auth::Unset | Auth::Held { .. } => {
+                self.auth = Auth::Held {
+                    token: token.clone(),
+                    rejections,
+                    confirmation: if matches!(token, AuthenticationToken::User(_)) {
+                        Confirmation::Unconfirmed
+                    } else {
+                        Confirmation::Confirmed
+                    },
+                };
+            }
+        }
         self.base.authenticate(token);
         self.identity_read(call)
+    }
+
+    /// The deployment refused the session's token: the next is forced, and past
+    /// [`AUTH_CONFIRMATION_ATTEMPTS`] the provider is given up. A session refused already stays
+    /// so, reporting nothing again.
+    fn rejected(&mut self) {
+        let rejections = self.rejections().saturating_add(1);
+        let token = match std::mem::replace(&mut self.auth, Auth::Unset) {
+            Auth::Held { token, .. } => Some(Some(token)),
+            Auth::Stale { token, .. } => Some(token),
+            Auth::Unset => Some(None),
+            Auth::Refused => None,
+        };
+        match token {
+            None => self.auth = Auth::Refused,
+            Some(_) if rejections > AUTH_CONFIRMATION_ATTEMPTS => self.refuse(),
+            Some(token) => self.auth = Auth::Stale { token, rejections },
+        }
+    }
+
+    /// The `AuthError`s since the deployment last confirmed a token.
+    const fn rejections(&self) -> u32 {
+        match self.auth {
+            Auth::Held { rejections, .. } | Auth::Stale { rejections, .. } => rejections,
+            Auth::Unset | Auth::Refused => 0,
+        }
     }
 
     pub(crate) fn identity_read(&mut self, call: u64) -> RemoteResult<()> {

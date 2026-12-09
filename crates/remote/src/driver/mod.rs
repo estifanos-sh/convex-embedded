@@ -370,9 +370,73 @@ pub enum Effect {
     Ended(Result<(), RemoteExit>),
 }
 
+/// The driver's life (docs/spec/sync/driver.yaml, Post; docs/spec/sync/auth/switch.yaml, Ends):
+/// the session's link is `Ended` in every state but `Live`.
+enum Run {
+    Live,
+    /// The host closed the driver: its close calls answer once no POST is unanswered, and each
+    /// answer that comes settles as its upload's receipt.
+    Fenced {
+        calls: Vec<u64>,
+    },
+    /// Closed (`Ok`) or ended by the error every later call answers.
+    Ended(Result<(), RemoteExit>),
+}
+
+/// An answer the identity read holds back until it accepts the session's identity.
+type Parked = (Waiter, FunctionResult, Option<Timestamp>);
+
+/// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/sync/replication.yaml, Waiting
+enum Identity {
+    /// The identity read has not yet accepted the session's identity: push, seed and upload
+    /// answers wait in `held` for it.
+    Paused {
+        held: Vec<Parked>,
+    },
+    /// Its last answer was no accept: no push goes, and none of their answers waits.
+    Unaccepted {
+        held: Vec<Parked>,
+    },
+    Accepted,
+}
+
+/// docs/spec/sync/reset.md, Begin
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reset {
+    /// The identity read's last answer did not say `resetting`.
+    Clear,
+    /// It last answered `resetting`.
+    Answered,
+    /// The deployment refused the `reset` this session sent, which nothing it wrote can answer: it
+    /// is sent again on the read's next answer, whatever it says, or on the next connect, whichever
+    /// comes first. `answered` as `Answered` is.
+    Refused { answered: bool },
+}
+
+/// docs/spec/sync/push.yaml, Serial; docs/spec/sync/pages.yaml, Untaken
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    /// The store's page attempts wait to be resolved, nothing replaying until they are; `fenced`
+    /// while a lost page write fenced replay before.
+    Unchecked {
+        fenced: bool,
+    },
+    /// A page write lost to a crash fenced replay: until the scope is written and every held
+    /// query's page has landed again.
+    Fenced,
+    Open,
+}
+
+impl Replay {
+    const fn fenced(self) -> bool {
+        matches!(self, Self::Unchecked { fenced: true } | Self::Fenced)
+    }
+}
+
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent lifecycle facts of one driver"
+    reason = "independent facts of one driver: a reconcile asked, a landing, settlements \
+        waiting, a scope written"
 )]
 pub struct RemoteDriver {
     session: Session,
@@ -399,34 +463,19 @@ pub struct RemoteDriver {
     attach: Retry,
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemoteWork>,
-    attempts_checked: bool,
+    replay: Replay,
     /// docs/spec/fields/feeds.yaml, Tail
     landed: bool,
-    /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
-    /// and every held query's page has landed again.
-    fenced: bool,
-    /// docs/spec/sync/auth/switch.yaml, Paused
-    authenticating: bool,
-    /// docs/spec/sync/replication.yaml, Waiting: the last identity answer was no accept.
-    unaccepted: bool,
-    held: Vec<(Waiter, FunctionResult, Option<Timestamp>)>,
+    identity: Identity,
     /// The host's call the session's identity reads answer.
     reader: u64,
-    /// The deployment refused the reset this session sent, which nothing it wrote can answer:
-    /// it is sent again on the identity read's next answer or the next connect
-    /// (docs/spec/sync/reset.md, Begin).
-    reset_refused: bool,
-    /// The identity read last answered `resetting` (docs/spec/sync/reset.md, Begin).
-    reset_answered: bool,
+    reset: Reset,
     /// Whether rows applied settlements wrote may still wait to leave the device: set by every
     /// settlement, and from the start, since a store reopened may hold some.
     settled_waiting: bool,
+    /// Whether the host wrote its scope in this driver's life, which a replay fence waits for.
     scope_written: bool,
-    ended: Option<Result<(), RemoteExit>>,
-    /// The host's close calls, answered once no POST is unanswered
-    /// (docs/spec/sync/driver.yaml, Post): the driver has ended, and settles each answer that comes
-    /// as its upload's receipt.
-    closing: Vec<u64>,
+    run: Run,
 }
 
 impl RemoteDriver {
@@ -461,19 +510,14 @@ impl RemoteDriver {
             credit: None,
             attach: Retry::Clear,
             last_observed_pending: None,
-            attempts_checked: false,
+            replay: Replay::Unchecked { fenced: false },
             landed: false,
-            fenced: false,
-            authenticating: true,
-            unaccepted: false,
-            held: Vec::new(),
+            identity: Identity::Paused { held: Vec::new() },
             reader,
-            reset_refused: false,
-            reset_answered: false,
+            reset: Reset::Clear,
             settled_waiting: true,
             scope_written: false,
-            ended: None,
-            closing: Vec::new(),
+            run: Run::Live,
         };
         driver.authenticate(reader, provider)?;
         Ok(driver)
@@ -681,9 +725,9 @@ impl RemoteDriver {
                 "lanes: operations={} scopes={} fenced={} authenticating={} attempts={} letGo={} sown={}",
                 self.session.ops.len(),
                 self.scopes.len(),
-                self.fenced,
-                self.authenticating,
-                self.attempts_checked,
+                self.replay.fenced(),
+                self.authenticating(),
+                !matches!(self.replay, Replay::Unchecked { .. }),
                 store.read(|store| Ok(store.fields().let_go())).unwrap_or(0),
                 store.read(|store| Ok(store.fields().sown())).unwrap_or(0)
             ),
@@ -739,7 +783,7 @@ impl RemoteDriver {
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
             self.session.link,
-            session::Link::Dialed { socket: held } | session::Link::Open { socket: held }
+            session::Link::Dialed { socket: held } | session::Link::Open { socket: held, .. }
                 if held == socket
         )
     }
@@ -794,14 +838,23 @@ impl RemoteDriver {
     /// Whether the driver has ended.
     #[must_use]
     pub const fn ended(&self) -> bool {
-        self.ended.is_some()
+        !self.live()
+    }
+
+    const fn live(&self) -> bool {
+        matches!(self.run, Run::Live)
+    }
+
+    /// docs/spec/sync/auth/switch.yaml, Paused
+    const fn authenticating(&self) -> bool {
+        !matches!(self.identity, Identity::Accepted)
     }
 
     /// The earliest instant one of the driver's clocks comes due at: its reconnect backoff, or the
     /// silence of the socket it waits on.
     #[must_use]
     pub fn wake(&self) -> Option<Wake> {
-        if self.ended.is_some() {
+        if !self.live() {
             return None;
         }
         let reconnect = self.session.ops.reconnect.at().map(|at| Wake {
@@ -817,13 +870,13 @@ impl RemoteDriver {
 
     /// Fires the clocks come due by `now`, each a turn of its own.
     pub fn due(&mut self, now: value::Time) {
-        if self.ended.is_some() {
+        if !self.live() {
             return;
         }
         if self.session.silence.due(now).is_some() {
             self.event(now, Event::Due(Cause::Silence));
         }
-        if self.ended.is_none() && self.session.ops.reconnect.due(now) {
+        if self.live() && self.session.ops.reconnect.due(now) {
             self.event(now, Event::Due(Cause::Reconnect));
         }
     }
@@ -842,16 +895,27 @@ impl RemoteDriver {
 
     fn event(&mut self, now: value::Time, event: Event<'_>) {
         self.session.clock = now;
-        if let Some(ended) = &self.ended {
+        if !self.live() {
             let Event::Input(input) = event else {
                 return;
             };
-            match input {
-                Input::Call {
-                    call,
-                    command: Command::Close,
-                } if !self.closing.is_empty() => self.closing.push(call),
-                Input::Uploaded { op, result } => {
+            match (input, &mut self.run) {
+                (
+                    Input::Call {
+                        call,
+                        command: Command::Close,
+                    },
+                    Run::Fenced { calls },
+                ) => calls.push(call),
+                // docs/spec/storage/close.md, Settled: a second close answers as the first.
+                (
+                    Input::Call {
+                        call,
+                        command: Command::Close,
+                    },
+                    Run::Ended(Ok(())),
+                ) => self.answer(call, Ok(Answered::Done)),
+                (Input::Uploaded { op, result }, _) => {
                     if let Ok(Some(Host::Post(posted))) =
                         self.session.ops.complete(op, Completion::Upload)
                     {
@@ -869,17 +933,17 @@ impl RemoteDriver {
                     }
                     self.closed();
                 }
-                Input::Call { call, .. } => {
-                    let error = match ended {
-                        Ok(()) => RemoteError::Closed,
-                        Err(exit) => RemoteError::Exited(exit.clone()),
+                (Input::Call { call, .. }, run) => {
+                    let error = match run {
+                        Run::Ended(Err(exit)) => RemoteError::Exited(exit.clone()),
+                        Run::Live | Run::Fenced { .. } | Run::Ended(Ok(())) => RemoteError::Closed,
                     };
                     self.session.effects.push(Effect::Answer {
                         call,
                         answer: Err(error),
                     });
                 }
-                Input::Network(up) => self.session.ops.network(up),
+                (Input::Network(up), _) => self.session.ops.network(up),
                 _ => self.session.ops.stale = self.session.ops.stale.saturating_add(1),
             }
             return;
@@ -888,17 +952,17 @@ impl RemoteDriver {
         let linked = self.session.linked();
         let mut tick = RemoteTick::default();
         let turned = self.take(event, &mut tick).and_then(|()| {
-            if self.ended.is_some() {
-                Ok(())
-            } else {
+            if self.live() {
                 self.turn(&mut tick)
+            } else {
+                Ok(())
             }
         });
         if linked && !self.session.linked() {
             self.downloads.abandon(&mut self.session);
         }
         match turned {
-            Ok(()) if self.ended.is_some() => {}
+            Ok(()) if !self.live() => {}
             Ok(()) => {
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
@@ -927,7 +991,7 @@ impl RemoteDriver {
     /// The driver ended by a panic its host caught: what it held is let go, and every call
     /// answers the panic.
     pub fn panicked(&mut self, exit: RemoteExit) {
-        if self.ended.is_none() {
+        if self.live() {
             self.finish(Err(exit));
         }
     }
@@ -982,7 +1046,7 @@ impl RemoteDriver {
                             return Err(refused);
                         }
                         self.ready(tick)?;
-                        if self.ended.is_none() {
+                        if self.live() {
                             self.hosted.transitioned(&mut self.session);
                         }
                     }
@@ -994,10 +1058,7 @@ impl RemoteDriver {
                 // sent apart from and after that answer, as Convex sends a failed mutation's
                 // answer (`crates/sync/src/worker.rs`, its `select_biased!`). The read tells them
                 // apart, and its answer holds or sends the round trips held meanwhile.
-                if self.session.base.resetting()
-                    && self.ended.is_none()
-                    && !self.session.ops.reading()
-                {
+                if self.session.base.resetting() && self.live() && !self.session.ops.reading() {
                     self.session.stamp()?;
                 }
             }
@@ -1042,12 +1103,13 @@ impl RemoteDriver {
                 if let Some(Host::Post(posted)) =
                     self.session.ops.complete(op, Completion::Upload)?
                 {
+                    let accepted = !self.authenticating();
                     tick.merge(self.uploads.uploaded(
                         &mut self.session,
                         op,
                         &posted,
                         result,
-                        !self.authenticating,
+                        accepted,
                     )?);
                 }
             }
@@ -1149,8 +1211,15 @@ impl RemoteDriver {
         if offline {
             self.retry();
         }
-        if std::mem::take(&mut self.reset_refused) && self.session.ops.reading() {
+        if let Reset::Refused { answered } = self.reset
+            && self.session.ops.reading()
+        {
             self.session.reset()?;
+            self.reset = if answered {
+                Reset::Answered
+            } else {
+                Reset::Clear
+            };
         }
         Ok(())
     }
@@ -1169,8 +1238,8 @@ impl RemoteDriver {
                 self.require_attempts_resolved()?;
                 self.session.need()?;
                 if local_progress
-                    && !self.fenced
-                    && !self.authenticating
+                    && !self.replay.fenced()
+                    && !self.authenticating()
                     && !self.session.ops.mismatched
                     && !self.session.refused()
                 {
@@ -1241,7 +1310,7 @@ impl RemoteDriver {
                 self.rows.conclude(&self.session)?;
                 self.rows.clear(&mut self.session);
                 self.session.flush()?;
-                self.closing.push(call);
+                self.run = Run::Fenced { calls: vec![call] };
                 self.finish(Ok(()));
             }
         }
@@ -1260,7 +1329,9 @@ impl RemoteDriver {
 
     /// docs/spec/sync/auth/switch.yaml, Paused
     fn pause(&mut self) {
-        self.authenticating = true;
+        if let Identity::Accepted = self.identity {
+            self.identity = Identity::Paused { held: Vec::new() };
+        }
         self.pushes.rebind();
         let lanes = self.session.ops.lanes().collect::<Vec<_>>();
         self.session.base.withhold(lanes);
@@ -1354,24 +1425,43 @@ impl RemoteDriver {
             self.answer(call, Err(error));
         }
         self.session.end();
-        if ended.is_ok() && !self.closing.is_empty() {
-            self.ended = Some(ended);
-            self.closed();
-        } else {
-            self.session.effects.push(Effect::Ended(ended.clone()));
-            self.ended = Some(ended);
+        match (ended, std::mem::replace(&mut self.run, Run::Live)) {
+            (Ok(()), Run::Fenced { calls }) => {
+                self.run = Run::Fenced { calls };
+                self.closed();
+            }
+            (ended, run) => {
+                if let Run::Fenced { calls } = run {
+                    for call in calls {
+                        let error = match &ended {
+                            Ok(()) => RemoteError::Closed,
+                            Err(exit) => RemoteError::Exited(exit.clone()),
+                        };
+                        self.answer(call, Err(error));
+                    }
+                }
+                self.session.effects.push(Effect::Ended(ended.clone()));
+                self.run = Run::Ended(ended);
+            }
         }
     }
 
     /// Answers the close calls once no POST is unanswered, then reports the driver ended.
     fn closed(&mut self) {
-        if self.closing.is_empty() || self.session.ops.posting() {
+        let Run::Fenced { calls } = &mut self.run else {
+            return;
+        };
+        if self.session.ops.posting() {
             return;
         }
-        for call in std::mem::take(&mut self.closing) {
-            self.answer(call, Ok(Answered::Done));
+        for call in std::mem::take(calls) {
+            self.session.effects.push(Effect::Answer {
+                call,
+                answer: Ok(Answered::Done),
+            });
         }
         self.session.effects.push(Effect::Ended(Ok(())));
+        self.run = Run::Ended(Ok(()));
     }
 
     /// One frame of `socket`, its console output released before the answer it carries is routed.
@@ -1470,15 +1560,21 @@ impl RemoteDriver {
 
     /// docs/spec/sync/replication.yaml, Waiting
     fn identified(&mut self, subscriber: crate::sync::SubscriberId) {
-        self.unaccepted = self
+        let unaccepted = self
             .session
             .base
             .latest_results()
             .get(&subscriber)
             .is_none_or(|result| Session::identity_answer(result).is_err());
-        if self.unaccepted {
-            self.held
-                .retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
+        self.identity = match std::mem::replace(&mut self.identity, Identity::Accepted) {
+            Identity::Paused { mut held } | Identity::Unaccepted { mut held } if unaccepted => {
+                held.retain(|(waiter, ..)| !matches!(waiter, Waiter::Push));
+                Identity::Unaccepted { held }
+            }
+            Identity::Paused { held } | Identity::Unaccepted { held } => Identity::Paused { held },
+            Identity::Accepted => Identity::Accepted,
+        };
+        if unaccepted {
             self.pushes.forget(&mut self.session);
         }
     }
@@ -1499,8 +1595,8 @@ impl RemoteDriver {
 
     /// Takes up each query round trip whose result a transition brought.
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        while self.ended.is_none() {
-            let pages = !self.authenticating && self.rows.reaches(&self.session);
+        while self.live() {
+            let pages = !self.authenticating() && self.rows.reaches(&self.session);
             let results = self.session.base.latest_results();
             let (subscriber, waiter, parked) = match self.session.ops.unparked(results) {
                 Some((subscriber, waiter)) => (subscriber, waiter, true),
@@ -1519,22 +1615,20 @@ impl RemoteDriver {
             let results = self.session.base.latest_results();
             if identity && Session::resetting(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
-                let first = !std::mem::replace(&mut self.reset_answered, true) || !parked;
+                let stalled = Session::stalled(results.get(&subscriber));
                 let waiter = if matches!(waiter, Waiter::Epoch) {
                     Waiter::Stamp
                 } else {
                     waiter
                 };
                 self.session.ops.park(subscriber, waiter, stamp);
-                let refused = std::mem::take(&mut self.reset_refused);
-                if first || refused || Session::stalled(results.get(&subscriber)) {
-                    self.session.reset()?;
-                }
+                self.resetting(parked, stalled)?;
                 continue;
             }
             if identity {
-                self.reset_answered = false;
+                self.unreset()?;
             }
+            let results = self.session.base.latest_results();
             if let Waiter::Identity { call } = waiter {
                 if let Some(cause) = Session::failing(results.get(&subscriber)) {
                     let stamp = results.stamp(&subscriber).unwrap_or_default();
@@ -1609,10 +1703,10 @@ impl RemoteDriver {
         at: Option<Timestamp>,
         tick: &mut RemoteTick,
     ) -> RemoteResult<()> {
-        if self.authenticating
+        if let Identity::Paused { held } | Identity::Unaccepted { held } = &mut self.identity
             && matches!(waiter, Waiter::Push | Waiter::Seed { .. } | Waiter::Upload)
         {
-            self.held.push((waiter, result, at));
+            held.push((waiter, result, at));
             return Ok(());
         }
         match waiter {
@@ -1632,7 +1726,7 @@ impl RemoteDriver {
             }
             Waiter::Resolve => self.pulls.answered_resolve(&self.session, result, tick)?,
             Waiter::Upload => {
-                let next = !self.fenced;
+                let next = !self.replay.fenced();
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);
             }
             Waiter::Action { call } => {
@@ -1647,7 +1741,7 @@ impl RemoteDriver {
             Waiter::Carry => self.carries.answered(&result),
             // While the session authenticates in place, the host's identity read is outstanding
             // and sends the held round trips once it answers which partition they belong to.
-            Waiter::Stamp | Waiter::Epoch if self.authenticating => {}
+            Waiter::Stamp | Waiter::Epoch if self.authenticating() => {}
             Waiter::Stamp | Waiter::Epoch => self.session.resend()?,
             Waiter::Identity { call } => {
                 let answer = Session::identity_answer(&result);
@@ -1673,7 +1767,11 @@ impl RemoteDriver {
                 self.session.ops.mismatched &= answer.is_err();
                 // docs/spec/sync/auth/switch.yaml, Ends
                 if leaving {
-                    self.held.clear();
+                    if let Identity::Paused { held } | Identity::Unaccepted { held } =
+                        &mut self.identity
+                    {
+                        held.clear();
+                    }
                     let ended = answer.as_ref().map(|_| ()).map_err(RemoteExit::from);
                     self.answer(call, answer.map(Answered::Identity));
                     self.finish(ended);
@@ -1687,14 +1785,16 @@ impl RemoteDriver {
                 } else {
                     Retry::Backoff
                 };
-                let authenticated = answer.is_ok() && self.authenticating;
+                let accepted = answer.is_ok();
                 self.answer(call, answer.map(Answered::Identity));
-                if authenticated {
-                    self.authenticating = false;
+                if accepted
+                    && let Identity::Paused { held } | Identity::Unaccepted { held } =
+                        std::mem::replace(&mut self.identity, Identity::Accepted)
+                {
                     if !self.session.refused() {
                         self.session.base.resume();
                     }
-                    for (waiter, result, at) in std::mem::take(&mut self.held) {
+                    for (waiter, result, at) in held {
                         self.continued(waiter, result, at, tick)?;
                     }
                 }
@@ -1703,14 +1803,49 @@ impl RemoteDriver {
         Ok(())
     }
 
+    /// docs/spec/sync/reset.md, Begin: the identity read answered `resetting`. Its first such
+    /// answer, a `stalled` one, or any while a refused `reset` is owed sends one.
+    fn resetting(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
+        let send = match self.reset {
+            Reset::Clear | Reset::Refused { .. } => true,
+            Reset::Answered => !parked,
+        };
+        self.reset = Reset::Answered;
+        if send || stalled {
+            self.session.reset()?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/sync/reset.md, Begin: the identity read answered otherwise; a refused `reset`
+    /// owed goes now, whatever it said.
+    fn unreset(&mut self) -> RemoteResult<()> {
+        if let Reset::Refused { .. } = self.reset {
+            self.session.reset()?;
+        }
+        self.reset = Reset::Clear;
+        Ok(())
+    }
+
     /// docs/spec/sync/reset.md, Begin
     fn reset_answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
-        self.reset_refused = !matches!(result, FunctionResult::Value(_));
-        if self.reset_refused {
-            tick.notice(
-                session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause(),
-            );
+        let answered = match self.reset {
+            Reset::Clear => false,
+            Reset::Answered => true,
+            Reset::Refused { answered } => answered,
+        };
+        if matches!(result, FunctionResult::Value(_)) {
+            if let Reset::Refused { .. } = self.reset {
+                self.reset = if answered {
+                    Reset::Answered
+                } else {
+                    Reset::Clear
+                };
+            }
+            return;
         }
+        self.reset = Reset::Refused { answered };
+        tick.notice(session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause());
     }
 
     /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closing).
@@ -1752,35 +1887,35 @@ impl RemoteDriver {
     /// bring the pages in line, land the page writes they staged, and release what settled.
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.require_attempts_resolved()?;
-        let fenced = self.fenced;
+        let fenced = self.replay.fenced();
         let mismatched = self.session.ops.mismatched;
         if !mismatched {
             self.lanes(tick)?;
         }
         // docs/spec/sync/push.yaml, Serial
-        let lifted = fenced && !self.fenced;
-        if (std::mem::take(&mut self.landed) || lifted) && !self.authenticating && !mismatched {
+        let lifted = fenced && !self.replay.fenced();
+        if (std::mem::take(&mut self.landed) || lifted) && !self.authenticating() && !mismatched {
             self.settle_and_dispatch(tick)?;
         }
         self.unreachable();
-        if !mismatched && self.fields_turn()? && !self.authenticating {
+        if !mismatched && self.fields_turn()? && !self.authenticating() {
             self.settle_and_dispatch(tick)?;
         }
         // docs/spec/fields/merge.yaml, Holds: a row the feeds rendered takes its held answers in
         // the turn of its render.
-        if !mismatched && !self.authenticating && self.pushes.withholding() {
+        if !mismatched && !self.authenticating() && self.pushes.withholding() {
             tick.merge(
                 self.pushes
                     .held_turn(&mut self.session, &mut self.pulls.paged)?,
             );
-            if std::mem::take(&mut self.pushes.keyed) && !self.fenced {
+            if std::mem::take(&mut self.pushes.keyed) && !self.replay.fenced() {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
             if self.fields_turn()? {
                 self.settle_and_dispatch(tick)?;
             }
         }
-        if !mismatched && !self.authenticating {
+        if !mismatched && !self.authenticating() {
             self.directory.turn(&mut self.session)?;
             self.keyrings.turn(&mut self.session)?;
             self.carries.turn(&mut self.session)?;
@@ -1791,7 +1926,7 @@ impl RemoteDriver {
 
     /// docs/spec/fields/log.yaml, Reread
     fn reread(&mut self) -> RemoteResult<()> {
-        if self.authenticating || !self.pulls.feeds.passing() || !self.rows.quiet(&self.session) {
+        if self.authenticating() || !self.pulls.feeds.passing() || !self.rows.quiet(&self.session) {
             return Ok(());
         }
         let unbound = self
@@ -1806,7 +1941,7 @@ impl RemoteDriver {
 
     /// docs/spec/sync/auth/switch.yaml, Paused
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let paused = self.authenticating;
+        let paused = self.authenticating();
         if !paused {
             self.settle_and_dispatch(tick)?;
             if !self.scopes.is_empty() && self.fields_turn()? {
@@ -1827,7 +1962,7 @@ impl RemoteDriver {
                 self.rows
                     .advance(&mut self.session, &mut self.pulls, true)?,
             );
-            if !self.fenced && !self.unaccepted {
+            if !self.replay.fenced() && !matches!(self.identity, Identity::Unaccepted { .. }) {
                 tick.merge(self.pushes.dispatch(&mut self.session)?);
             }
             return Ok(());
@@ -1837,7 +1972,7 @@ impl RemoteDriver {
             self.pushes
                 .held_turn(&mut self.session, &mut self.pulls.paged)?,
         );
-        if std::mem::take(&mut self.pushes.keyed) && !self.fenced {
+        if std::mem::take(&mut self.pushes.keyed) && !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         if let Some(through) = self
@@ -1847,7 +1982,7 @@ impl RemoteDriver {
         {
             self.rows.confirm(&self.session, through)?;
         }
-        if self.uploads.owed() && !self.fenced && !self.session.refused() {
+        if self.uploads.owed() && !self.replay.fenced() && !self.session.refused() {
             tick.merge(self.uploads.drain(&mut self.session)?);
         }
         tick.merge(self.downloads.drain(&mut self.session)?);
@@ -1867,7 +2002,7 @@ impl RemoteDriver {
                     .advance(&mut self.session, &mut self.pulls, false)?,
             );
             self.rows_fence_release();
-            let echo = self.pushes.echo(self.fenced);
+            let echo = self.pushes.echo(self.replay.fenced());
             let Some(written) = self.pulls.write_next(&mut self.session, echo)? else {
                 return Ok(tick);
             };
@@ -1879,11 +2014,14 @@ impl RemoteDriver {
     /// query's page has landed again.
     fn rows_fence_release(&mut self) {
         if self.scope_written
-            && self.fenced
+            && self.replay.fenced()
             && !self.pulls.writes.holds(rows::FENCE)
             && self.rows.pending().0 == 0
         {
-            self.fenced = false;
+            self.replay = match self.replay {
+                Replay::Unchecked { .. } => Replay::Unchecked { fenced: false },
+                Replay::Fenced | Replay::Open => Replay::Open,
+            };
         }
     }
 
@@ -1893,9 +2031,9 @@ impl RemoteDriver {
     }
 
     fn resolve_attempts(&mut self) -> RemoteResult<()> {
-        if self.attempts_checked {
+        let Replay::Unchecked { mut fenced } = self.replay else {
             return Ok(());
-        }
+        };
         self.rows.restore(&self.session, &mut self.pulls)?;
         let resolutions = self.session.store.read(|store| {
             let mut resolutions = Vec::new();
@@ -1919,10 +2057,10 @@ impl RemoteDriver {
                 self.rows
                     .discard(&mut self.session, &mut self.pulls, page_id)?;
                 // Replay waits until every held query's page is written again.
-                self.fenced = true;
+                fenced = true;
             }
         }
-        self.attempts_checked = true;
+        self.replay = if fenced { Replay::Fenced } else { Replay::Open };
         Ok(())
     }
 
@@ -1950,7 +2088,7 @@ impl RemoteDriver {
     fn paused(&self) -> Option<Paused> {
         if matches!(self.session.link, session::Link::Token { .. }) || self.session.ops.asking() {
             Some(Paused::Token)
-        } else if self.authenticating {
+        } else if self.authenticating() {
             Some(Paused::Identity)
         } else {
             None
@@ -1963,7 +2101,7 @@ impl RemoteDriver {
         if tick.settled() {
             self.settled_waiting = true;
         }
-        if !self.authenticating
+        if !self.authenticating()
             && let Some(through) = self.through()
         {
             let retracted = self
@@ -1984,7 +2122,7 @@ impl RemoteDriver {
         if self.should_observe(&tick) {
             self.session.effects.push(Effect::Tick(tick));
         }
-        if let session::Link::Open { socket } = self.session.link
+        if let session::Link::Open { socket, .. } = self.session.link
             && self.credit != Some(socket)
         {
             self.credit = Some(socket);
@@ -2096,7 +2234,7 @@ impl RemoteDriver {
         if self.owed.passed(&mut self.session, self.pushes.waits())? {
             self.pushes.pass();
         }
-        if !self.fenced {
+        if !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
         let (unlogged, placed) = self.unlogged.turn(&mut self.session)?;
@@ -2117,7 +2255,9 @@ impl RemoteDriver {
             }
         };
         if indeterminate {
-            self.attempts_checked = false;
+            self.replay = Replay::Unchecked {
+                fenced: self.replay.fenced(),
+            };
         }
         let units = match written {
             Written::Other(result) => {

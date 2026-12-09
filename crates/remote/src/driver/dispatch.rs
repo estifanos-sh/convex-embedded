@@ -27,17 +27,24 @@ use crate::{
     sync::{FunctionResult, SessionRequestSeqNumber, Timestamp},
 };
 
-/// The one batch call on the wire, the replica it went under, and the answers read from it that
-/// have yet to settle.
+/// Where the call's reply stands (docs/spec/sync/push.yaml, Closed, Untyped, Durable).
+enum Reply {
+    /// On the wire: no reply yet.
+    Wire,
+    /// The deployment's answer to the call, and the commit timestamp it named.
+    Answered(FunctionResult, Option<Timestamp>),
+    /// The answers read from it, which have yet to settle.
+    Read(VecDeque<RecordAnswer>),
+}
+
+/// The one batch call on the wire, the replica it went under, and where its reply stands.
 struct Call {
     request: SessionRequestSeqNumber,
     sent: VecDeque<Arc<PushEnvelope>>,
     carried: usize,
     room: usize,
-    /// The deployment's answer to the call, and the commit timestamp it named, once it came.
-    result: Option<(FunctionResult, Option<Timestamp>)>,
+    reply: Reply,
     sent_at: u64,
-    answers: Option<VecDeque<RecordAnswer>>,
     /// docs/spec/sync/pages.yaml, Echo
     born: Option<Born>,
     /// Whether it carries held records (`arch/writers/wcutover-wire.md`, Push), each answered in
@@ -80,9 +87,8 @@ impl Call {
             carried: sent.len(),
             room: 0,
             sent,
-            result: None,
+            reply: Reply::Wire,
             sent_at,
-            answers: None,
             held: held.is_some() && holds,
             whole: held.is_some_and(|held| held.whole),
             landed: Vec::new(),
@@ -779,8 +785,11 @@ impl PushLane {
                 format!(
                     "sent={} answered={} answers={}",
                     call.sent.len(),
-                    call.result.is_some(),
-                    call.answers.as_ref().map_or_default(VecDeque::len)
+                    matches!(call.reply, Reply::Answered(..)),
+                    match &call.reply {
+                        Reply::Read(answers) => answers.len(),
+                        Reply::Wire | Reply::Answered(..) => 0,
+                    }
                 )
             },
         );
@@ -799,8 +808,10 @@ impl PushLane {
 
     /// The deployment answered the call on the wire, committed at `at`.
     pub(crate) fn answered(&mut self, result: FunctionResult, at: Option<Timestamp>) {
-        if let Some(call) = self.call.as_mut() {
-            call.result = Some((result, at));
+        if let Some(call) = self.call.as_mut()
+            && let Reply::Wire = call.reply
+        {
+            call.reply = Reply::Answered(result, at);
         }
     }
 
@@ -817,9 +828,7 @@ impl PushLane {
         if let Some(born) = self
             .call
             .as_ref()
-            .filter(|call| {
-                call.result.is_none() && call.answers.is_none() && session.base.handed(call.request)
-            })
+            .filter(|call| matches!(call.reply, Reply::Wire) && session.base.handed(call.request))
             .and_then(Call::bearing)
         {
             self.crossed.get_or_insert_with(Born::default).join(born);
@@ -836,8 +845,7 @@ impl PushLane {
                     .1
                     .iter()
                     .any(|effect| effect == Effect::Halve)
-            }) && call.result.is_none()
-                && call.answers.is_none()
+            }) && matches!(call.reply, Reply::Wire)
                 && session.base.handed(call.request)
         }) else {
             return;
@@ -856,19 +864,21 @@ impl PushLane {
     /// halved or its one record's stub sent next, since its replay would cross the limit on every
     /// socket.
     fn lost(&mut self, session: &mut Session, limit: &str, request: SessionRequestSeqNumber) {
-        let Some(call) = self.call.as_mut().filter(|call| {
-            call.request == request && call.result.is_none() && call.answers.is_none()
-        }) else {
+        let Some(call) = self
+            .call
+            .as_mut()
+            .filter(|call| call.request == request && matches!(call.reply, Reply::Wire))
+        else {
             return;
         };
         session.base.forget(request);
         session.ops.answered(request);
-        call.result = Some((
+        call.reply = Reply::Answered(
             FunctionResult::ErrorMessage(format!(
                 "{limit}: the deployment closed the socket as the call crossed a Convex limit"
             )),
             None,
-        ));
+        );
     }
 
     /// docs/spec/sync/replication.yaml, Waiting
@@ -1294,7 +1304,9 @@ impl PushLane {
         let mut first = true;
         let halved = matches!(self.failure.state, Failed::Halved { .. });
         let mut ran = 0;
-        'answers: while let Some(answer) = call.answers.as_mut().and_then(VecDeque::pop_front) {
+        'answers: while let Reply::Read(answers) = &mut call.reply
+            && let Some(answer) = answers.pop_front()
+        {
             let (Some(sent), Some(&entry)) = (call.sent.front(), call.went.front()) else {
                 break;
             };
@@ -1560,11 +1572,13 @@ impl PushLane {
         let Some(call) = self.call.as_mut() else {
             return Ok(false);
         };
-        if call.answers.is_some() {
-            return Ok(true);
-        }
-        let Some((result, committed_at)) = call.result.take() else {
-            return Ok(false);
+        let (result, committed_at) = match std::mem::replace(&mut call.reply, Reply::Wire) {
+            Reply::Wire => return Ok(false),
+            read @ Reply::Read(_) => {
+                call.reply = read;
+                return Ok(true);
+            }
+            Reply::Answered(result, at) => (result, at),
         };
         let value = match result {
             FunctionResult::Value(value) => value,
@@ -1593,7 +1607,7 @@ impl PushLane {
                 .store
                 .read(|store| Ok(store.session().registered(ts)?))?;
         }
-        call.answers = Some(answers.into());
+        call.reply = Reply::Read(answers.into());
         Ok(true)
     }
 

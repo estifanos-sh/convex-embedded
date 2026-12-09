@@ -19,10 +19,49 @@ use crate::{
 
 type Place = (String, String, String);
 
+/// docs/spec/fields/log.yaml, Seeded: where the field's `embedded:push open` stands.
+#[derive(Clone, Copy)]
+enum Seed {
+    /// No open answers the bound the field holds.
+    Unopened,
+    /// The open numbered `open` is on the wire, `current` while the field holds the bound it was
+    /// sent for: its answer ends the wait, and no second open goes while it is out.
+    Wire { open: u32, current: bool },
+    /// An open answered the bound the field holds, or none is owed for it.
+    Opened,
+}
+
+impl Seed {
+    const fn opened(self) -> bool {
+        matches!(self, Self::Opened | Self::Wire { current: true, .. })
+    }
+
+    /// The field needs no open for the bound it holds.
+    const fn settle(&mut self) {
+        *self = match *self {
+            Self::Unopened | Self::Opened => Self::Opened,
+            Self::Wire { open, .. } => Self::Wire {
+                open,
+                current: true,
+            },
+        };
+    }
+
+    /// The field's bound moved: what answered the old one no longer does.
+    const fn stale(&mut self) {
+        *self = match *self {
+            Self::Unopened | Self::Opened => Self::Unopened,
+            Self::Wire { open, .. } => Self::Wire {
+                open,
+                current: false,
+            },
+        };
+    }
+}
+
 struct Held {
     follow: Follow,
-    opened: bool,
-    seeding: bool,
+    seed: Seed,
     /// docs/spec/fields/log.yaml, Reread
     shown: u64,
     passed: Option<(u64, Option<i64>)>,
@@ -32,7 +71,8 @@ struct Held {
 pub(crate) struct Feeds {
     held: BTreeMap<String, Held>,
     restored: bool,
-    /// Each `open` on the wire, by the number it went under, and the field it names.
+    /// Each `open` on the wire, by the number it went under, and the field it names: the index of
+    /// every [`Seed::Wire`], entered and left with it.
     opens: BTreeMap<u32, String>,
     next: u32,
     /// docs/spec/fields/sequencer.yaml, Lag
@@ -67,10 +107,12 @@ impl Feeds {
             }
             self.track(follow);
         }
-        for name in self.opens.values() {
+        for (open, name) in &self.opens {
             if let Some(held) = self.held.get_mut(name) {
-                held.opened = true;
-                held.seeding = true;
+                held.seed = Seed::Wire {
+                    open: *open,
+                    current: true,
+                };
             }
         }
         Ok(())
@@ -135,9 +177,9 @@ impl Feeds {
             moved.push(at);
             if let Some(held) = self.held.get_mut(&name)
                 && bare
-                && !held.opened
+                && !held.seed.opened()
             {
-                held.opened = true;
+                held.seed.settle();
                 capless.push(name);
             }
         }
@@ -275,7 +317,11 @@ impl Feeds {
     fn gone(&mut self, name: &str) -> Option<Follow> {
         self.landing.remove(name);
         self.passed.remove(name);
-        self.held.remove(name).map(|held| held.follow)
+        let held = self.held.remove(name)?;
+        if let Seed::Wire { open, .. } = held.seed {
+            self.opens.remove(&open);
+        }
+        Some(held.follow)
     }
 
     /// docs/spec/fields/feeds.yaml, Tail: whether `follow` changes what a page holding its row
@@ -304,8 +350,7 @@ impl Feeds {
                 name,
                 Held {
                     follow,
-                    opened: false,
-                    seeding: false,
+                    seed: Seed::Unopened,
                     shown: 0,
                     passed: None,
                 },
@@ -316,7 +361,7 @@ impl Feeds {
         let reopened = Self::reopens(&held.follow, &follow);
         held.follow = follow;
         if anew && held.follow.cap.is_some() {
-            held.opened = false;
+            held.seed.stale();
         }
         reopened
     }
@@ -330,7 +375,7 @@ impl Feeds {
             .map(|(name, held)| {
                 format!(
                     "{name} opened={} cap={} upTo={} landed={}",
-                    held.opened,
+                    held.seed.opened(),
                     held.follow.cap.is_some(),
                     held.follow.up_to.unwrap_or(-1),
                     held.follow.landed
@@ -360,10 +405,10 @@ impl Feeds {
             return Ok(());
         }
         let name = storage::reference(&at.0, &at.1, &at.2);
-        let owed = self.held.get_mut(&name).is_some_and(|held| {
-            let owed = !held.seeding && (held.follow.unlanded || !held.opened);
-            held.opened |= owed;
-            owed
+        let owed = self.held.get(&name).is_some_and(|held| match held.seed {
+            Seed::Unopened => true,
+            Seed::Opened => held.follow.unlanded,
+            Seed::Wire { .. } => false,
         });
         if owed {
             self.open(session, &name)?;
@@ -376,7 +421,7 @@ impl Feeds {
     fn open(&mut self, session: &mut Session, name: &str) -> RemoteResult<()> {
         let Some(epoch) = session.epoch()? else {
             if let Some(held) = self.held.get_mut(name) {
-                held.opened = false;
+                held.seed = Seed::Unopened;
             }
             return Ok(());
         };
@@ -403,9 +448,12 @@ impl Feeds {
             .value("epoch", crate::push::epoch(&epoch))
             .value("fields", Value::Array(vec![field.finish()]))
             .request();
-        held.seeding = true;
         let number = self.next;
         self.next = self.next.wrapping_add(1);
+        held.seed = Seed::Wire {
+            open: number,
+            current: true,
+        };
         self.opens.insert(number, name.to_owned());
         session.mutation(
             Waiter::Seed { open: number },
@@ -425,8 +473,15 @@ impl Feeds {
         let Some(name) = self.opens.remove(&number) else {
             return Ok(());
         };
-        if let Some(held) = self.held.get_mut(&name) {
-            held.seeding = false;
+        if let Some(held) = self.held.get_mut(&name)
+            && let Seed::Wire { open, current } = held.seed
+            && open == number
+        {
+            held.seed = if current {
+                Seed::Opened
+            } else {
+                Seed::Unopened
+            };
         }
         let value = match result {
             FunctionResult::Value(value) => value,
@@ -471,7 +526,7 @@ impl Feeds {
         };
         held.follow.cap = None;
         held.follow.up_to = None;
-        held.opened = true;
+        held.seed = Seed::Opened;
         let at = place(&held.follow);
         session
             .store
