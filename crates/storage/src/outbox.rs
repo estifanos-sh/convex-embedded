@@ -2935,6 +2935,9 @@ pub(crate) struct Outbox {
     /// The current file's region and its checksum, which its header names.
     region: (u64, u32),
     packer: lsm::Packer,
+    /// docs/spec/storage/outbox.md, Batch
+    packed: Vec<u8>,
+    piece: Vec<u8>,
 }
 
 /// docs/spec/storage/outbox.md, Left: what the open leaves for the store's to write.
@@ -3231,6 +3234,8 @@ impl Outbox {
             floor,
             region: (0, lsm::Accumulator::new().finish()),
             packer: lsm::Packer::default(),
+            packed: Vec::new(),
+            piece: Vec::new(),
         }
     }
 
@@ -3585,15 +3590,18 @@ impl Outbox {
             Carry::Carried(frames) => (frames, true),
             Carry::Idle | Carry::Laid { .. } | Carry::Failed(_) => (Vec::new(), false),
         };
-        let laid = self.packed(size, encode).and_then(|packed| {
+        let mut packed = std::mem::take(&mut self.packed);
+        let laid = self.pack(&mut packed, size, encode).and_then(|()| {
             let batch = Batched {
                 store: *store,
                 sequence,
                 synced,
-                packed,
+                packed: &packed,
             };
             self.lay_frames(&frames, Some(batch))
         });
+        lsm::keep(&mut packed);
+        self.packed = packed;
         let (failure, answer) = match laid {
             Ok(_) => (None, Ok(())),
             Err(error) => {
@@ -3613,20 +3621,23 @@ impl Outbox {
         answer
     }
 
-    /// The `size` bytes `encode` appends, packed behind themselves in one buffer, their size after
-    /// them (docs/spec/storage/outbox.md, Batch). The size written is the count `encode` appended,
-    /// never the one declared, so the frame names the bytes it packs whatever the two say.
-    fn packed(
+    /// `packed`, emptied, holding the `size` bytes `encode` appends, packed behind themselves,
+    /// their size after them (docs/spec/storage/outbox.md, Batch). The size written is the count
+    /// `encode` appended, never the one declared, so the frame names the bytes it packs whatever
+    /// the two say.
+    fn pack(
         &mut self,
+        packed: &mut Vec<u8>,
         size: usize,
         encode: &mut dyn FnMut(&mut Vec<u8>),
-    ) -> Result<Vec<u8>, StorageError> {
-        let mut packed = Vec::with_capacity(lsm::Packer::room(size) + 4);
-        encode(&mut packed);
+    ) -> Result<(), StorageError> {
+        packed.clear();
+        packed.reserve_exact(lsm::Packer::room(size) + 4);
+        encode(packed);
         let length = u32::try_from(packed.len()).map_err(|_| oversized())?;
-        self.packer.pack_behind(&mut packed).map_err(io)?;
+        self.packer.pack_behind(packed).map_err(io)?;
         packed.extend_from_slice(&length.to_be_bytes());
-        Ok(packed)
+        Ok(())
     }
 
     /// The frames the open transaction's commit carries, written with its batch.
@@ -3732,7 +3743,7 @@ impl Outbox {
     fn lay_frames(
         &mut self,
         frames: &[Frame],
-        batch: Option<Batched>,
+        batch: Option<Batched<'_>>,
     ) -> Result<u64, StorageError> {
         let empty = frames.is_empty() && batch.is_none();
         if empty && self.naming.is_none() {
@@ -3763,7 +3774,7 @@ impl Outbox {
             marks[8..].copy_from_slice(&batch.synced.to_be_bytes());
             staged.begin(BATCH, Taken::Batch(batch.sequence))?;
             staged.piece(Piece::Fixed(marks));
-            staged.piece(Piece::Owned(batch.packed));
+            staged.piece(Piece::Bytes(batch.packed));
         }
         #[cfg(feature = "counters")]
         drop(stage);
@@ -3773,6 +3784,7 @@ impl Outbox {
             self.end,
             self.sealing(Place::Calls(self.epoch)),
         );
+        writer.pieces.buffer = std::mem::take(&mut self.piece);
         let named = match &naming {
             Some(kept) => match writer.written(&Plain::Kept(Cow::Borrowed(kept))) {
                 Ok(spot) => Some(spot),
@@ -3800,6 +3812,8 @@ impl Outbox {
         #[cfg(feature = "counters")]
         let _index = crate::Phase::enter("outbox index");
         let end = writer.end();
+        self.piece = std::mem::take(&mut writer.pieces.buffer);
+        lsm::keep(&mut self.piece);
         self.written = true;
         if let (Some(kept), Some(spot)) = (&naming, named) {
             self.index.take_kept(kept.clone(), spot.weight);
@@ -5228,11 +5242,11 @@ fn subtract(run: Run, restored: &[(u64, u64)], out: &mut Vec<Run>) {
 /// lie, what each takes into the index once written, and the bases it writes, by row.
 /// Where each frame an append laid lies and its length, and what each takes into the index.
 /// A batch the engine hands its journal: its store, sequence, synced mark and operations packed.
-struct Batched {
+struct Batched<'a> {
     store: [u8; 16],
     sequence: u64,
     synced: u64,
-    packed: Vec<u8>,
+    packed: &'a [u8],
 }
 
 /// What a staged record's body takes beside its JSON text.

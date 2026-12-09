@@ -60,6 +60,7 @@ pub mod commit;
 pub mod corrupt;
 pub mod cut;
 pub mod damage;
+pub mod ingest;
 pub mod kept;
 pub mod notes;
 pub mod stamp;

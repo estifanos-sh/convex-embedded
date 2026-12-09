@@ -1361,6 +1361,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
   const all = [
     ["device scale", store, ["scale", "store", stores]],
     ["store cipher", store, ["scale", "cipher", stores]],
+    ["store ingest", store, ["scale", "ingest", stores]],
     ["device fields", driver, ["scale", "fielded", join(stores, "fielded")]],
     ["device field log", driver, ["scale", "fold", join(stores, "fold")]],
     ["device peer fields", driver, ["scale", "peered", join(stores, "peered")]],
