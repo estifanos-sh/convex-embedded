@@ -258,7 +258,10 @@ impl Stream {
         members: &[Member],
         (tables, rule): (Tables, Rule),
     ) -> Self {
-        let order = store.rooms().seat(Room::new(me));
+        let scope = sequence::room::Scope::Audience {
+            audience: name.to_owned(),
+        };
+        let order = store.rooms().seat(Room::new(me, scope));
         let mut stream = Self {
             store,
             order,

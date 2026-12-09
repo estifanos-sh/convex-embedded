@@ -66,8 +66,6 @@ import { Admissions } from "./sequenced/admissions";
 import { Receipts } from "./sequenced/receipts";
 import { Replicas } from "./sequenced/replicas";
 import { type Rendered, Room as Rooms, roomClaimValidator } from "./room";
-import { Reader } from "../lib/reader";
-import { Reference } from "../sequence/room/reference";
 import { Secret } from "./sequenced/secret";
 import { Display } from "./sequenced/display";
 import { Tail, type Tailed, tailValidator } from "./sequenced/tail";
@@ -730,8 +728,7 @@ const loggedAnswerValidator = () =>
 
 type Pushed = Infer<ReturnType<typeof pushedValidator>>;
 
-/** A record's verified room frames, the reference each row it writes takes its marks under, and
- * whether that frame arrives the row ({@link Departed}). */
+/** {@link Ranked}; {@link Departed} */
 interface Framed {
   readonly frames: Awaited<ReturnType<Rooms["admit"]>>;
   readonly at: (table: string, rowId: string) => ArrayBuffer | undefined;
@@ -769,8 +766,10 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
         : undefined
       : frames.find((each) => each.room === named);
   };
-  const at = (table: string, rowId: string): ArrayBuffer | undefined =>
-    framedAt(table, rowId)?.bytes;
+  const at = (table: string, rowId: string): ArrayBuffer | undefined => {
+    const frame = framedAt(table, rowId);
+    return frame === undefined ? undefined : Rooms.framed(frame);
+  };
   const arrives = (table: string, rowId: string): boolean => {
     const frame = framedAt(table, rowId);
     return frame !== undefined && arrived.has(`${frame.room}\u0000${table}\u0000${rowId}`);
@@ -830,10 +829,7 @@ const roomed = async (room: Rooms, record: Pushed, { at, arrives }: Framed): Pro
           counter,
           ...(bytes === undefined
             ? {}
-            : {
-                reference: Reference.decode(new Reader(new Uint8Array(bytes))),
-                arrives: arrives(unit.table, unit.rowId),
-              }),
+            : { frame: Rooms.frame(bytes, arrives(unit.table, unit.rowId)) }),
         },
       ],
       unit.cells,
@@ -1993,9 +1989,7 @@ const settled = async (
             rendered: {
               writer: doc.writer,
               counter: doc.counter - 1,
-              ...(doc.room === undefined
-                ? {}
-                : { reference: Reference.decode(new Reader(new Uint8Array(doc.room))) }),
+              ...(doc.room === undefined ? {} : { frame: Rooms.frame(doc.room, false) }),
             },
           }),
     });

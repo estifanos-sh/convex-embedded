@@ -61,6 +61,12 @@ const fn author(account: u8) -> Author {
     }
 }
 
+fn scope(room: &str) -> sequence::room::Scope {
+    sequence::room::Scope::Audience {
+        audience: room.to_owned(),
+    }
+}
+
 fn write(field: &str) -> Named {
     Named {
         table: TABLE.to_owned(),
@@ -261,7 +267,7 @@ impl World {
     ) -> Result<(), String> {
         let mut marks = sequence::room::Marks::default();
         for frame in taken {
-            marks.take(frame.header.author, frame.header.turn);
+            marks.take(&scope(room), frame.header.author, frame.header.turn);
         }
         let unit = (String::new(), marks, Vec::new(), epoch.map(opened));
         let stream = self.stream(account, room)?;
@@ -868,8 +874,8 @@ fn late() -> Result<String, String> {
     let written = world.frame(2, "sB", &[write("title")])?;
     world.carry(2, 3, "sB", &written)?;
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(1), arrival.header.turn);
-    marks.take(author(2), written.header.turn);
+    marks.take(&scope("sB"), author(1), arrival.header.turn);
+    marks.take(&scope("sB"), author(2), written.header.turn);
     let mut decided = Vec::new();
     for end in [2, 3] {
         let stream = world.stream(end, "sB")?;

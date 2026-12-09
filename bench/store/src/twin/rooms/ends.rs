@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use remote::link::room::{Device, Member, Message, Motion, Named, Out, Principal, Stream};
-use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference};
+use sequence::room::{self as order, Author, Era, Header, Marks, Rank, Reference, Scope};
 use storage::room::{self as rooms, CellKey, Effect, Write};
 use storage::{EmbeddedStore, StoreSchema};
 use value::{Hex, Writer};
@@ -31,6 +31,13 @@ pub(super) const B: u64 = 1 << 62;
 const TABLE: &str = "rooms";
 /// The product end's room.
 const NAME: &str = "s1";
+
+/// The room's scope, its audience row's.
+fn scope() -> Scope {
+    Scope::Audience {
+        audience: NAME.to_owned(),
+    }
+}
 
 pub(super) trait End {
     /// The frame of this end's own write, built and signed in the commit of the write; none where
@@ -620,7 +627,7 @@ impl End for Product {
         let mut marks = Marks::default();
         for (author, mark) in answer.marks() {
             if let Some(turn) = mark.checked_sub(1) {
-                marks.take(Self::author(&self.principals, author), turn);
+                marks.take(&scope(), Self::author(&self.principals, author), turn);
             }
         }
         for (cell, content, _) in &answer.cells {
@@ -798,14 +805,20 @@ impl End for Product {
             let authors: BTreeSet<Author> =
                 self.records.keys().map(|(author, _)| *author).collect();
             let mut asks = Vec::new();
-            for author in authors {
-                for turn in 0..4 {
-                    asks.push(format!(
-                        "[{},{},{turn},{}]",
-                        author.account,
-                        author.device,
-                        marks.decides(author, turn)
-                    ));
+            let elsewhere = Scope::Audience {
+                audience: "s2".to_owned(),
+            };
+            for scope in [scope(), elsewhere] {
+                for author in &authors {
+                    for turn in 0..4 {
+                        asks.push(format!(
+                            "[\"{}\",{},{},{turn},{}]",
+                            super::spelled(&scope),
+                            author.account,
+                            author.device,
+                            marks.decides(&scope, *author, turn)
+                        ));
+                    }
                 }
             }
             out.push(format!(

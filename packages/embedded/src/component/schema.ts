@@ -71,8 +71,7 @@ export default defineSchema({
     verdict: v.optional(v.union(v.literal("rendered"), v.literal("refused"))),
     digest: v.optional(v.string()),
     wake: v.optional(v.string()),
-    /** The reference of its record's room frame, which the fold that renders it takes a mark of
-     * ({@link Ranked}). */
+    /** {@link Ranked} */
     room: v.optional(v.bytes()),
   })
     .index("by_cursor", ["field", "ts", "seq"])
@@ -590,8 +589,9 @@ export default defineSchema({
     .index("by_digest", ["digest"]),
   /**
    * A room row's fold unit ({@link Ranked}): its plain fields (`unit` empty) or one collaborative
-   * field, with its marks, one a room author whose record its render took in, its cells' distinct
-   * sources and each cell's source by index; written only by the transaction that renders the unit.
+   * field, with its marks, one a room author of a scope whose record its render took in, its cells'
+   * distinct sources and each cell's source by index; written only by the transaction that renders
+   * the unit.
    * The plain unit keeps the room its row was last rendered in and the row's epoch there: the
    * reference of the arrival record whose push moved the row in, none where no arrival did.
    */

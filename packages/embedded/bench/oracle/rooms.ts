@@ -1,10 +1,10 @@
 /**
  * `oracle rooms <path>`: the room order's two ports held to one output. `bench-store twin rooms
  * parity <path>` writes, over every seed and probe its rooms world runs under the device's own
- * rule, each header an end took, each landing's marks and each cell's standing reset as the Rust port
- * (`crates/sequence/src/room.rs`) decided them; each line is decided again by the TypeScript port
- * (`src/sequence/room`) and a line the two decide apart is parted (docs/spec/sync/peers.yaml,
- * Ranked, Checked).
+ * rule, each header an end took, each landing's marks by scope and each cell's standing reset as
+ * the Rust port (`crates/sequence/src/room.rs`) decided them; each line is decided again by the
+ * TypeScript port (`src/sequence/room`) and a line the two decide apart is parted
+ * (docs/spec/sync/peers.yaml, Ranked, Checked).
  */
 import { readFileSync } from "node:fs";
 
@@ -16,6 +16,7 @@ import { type Reset, stand } from "../../src/sequence/room/stand";
 import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
 import { Rank } from "../../src/sequence/room/rank";
+import { decodeScope, type Scope } from "../../src/sequence/room/scope";
 
 /** A rank as the parity lines spell it: successions, removals, depth (text), account, device,
  * turn, op. */
@@ -40,6 +41,16 @@ function decodeReset(value: unknown): Reset | undefined {
   const [spelled, absorbed] = value;
   const rank = decodeRank(spelled);
   return rank === undefined || typeof absorbed !== "boolean" ? undefined : { rank, absorbed };
+}
+
+/** A scope as the parity lines spell it: its encoding, in hex. */
+function decodeSpelled(value: unknown): Scope | undefined {
+  const bytes = typeof value === "string" ? Hex.decode(value) : undefined;
+  if (bytes === undefined) return undefined;
+  const input = new Reader(bytes);
+  const scope = decodeScope(input);
+  input.finish();
+  return scope;
 }
 
 function decodeBytes(value: unknown): Uint8Array {
@@ -107,11 +118,17 @@ export class Rooms {
     if (Array.isArray(takes)) {
       const taken = new Marks();
       for (const take of takes) {
-        if (!Array.isArray(take) || take.length !== 3) return false;
-        const [account, device, turn] = take;
-        if (typeof account !== "number" || typeof device !== "number" || typeof turn !== "number")
+        if (!Array.isArray(take) || take.length !== 4) return false;
+        const [spelled, account, device, turn] = take;
+        const scope = decodeSpelled(spelled);
+        if (
+          scope === undefined ||
+          typeof account !== "number" ||
+          typeof device !== "number" ||
+          typeof turn !== "number"
+        )
           return false;
-        taken.take({ account, device }, turn);
+        taken.take(scope, { account, device }, turn);
       }
       const again = new Writer();
       taken.encode(again);
@@ -121,13 +138,15 @@ export class Rooms {
       Hex.encode(out.finish()) === Hex.encode(bytes) &&
       Array.isArray(asks) &&
       asks.every((ask: unknown) => {
-        if (!Array.isArray(ask) || ask.length !== 4) return false;
-        const [account, device, turn, decided] = ask;
+        if (!Array.isArray(ask) || ask.length !== 5) return false;
+        const [spelled, account, device, turn, decided] = ask;
+        const scope = decodeSpelled(spelled);
         return (
+          scope !== undefined &&
           typeof account === "number" &&
           typeof device === "number" &&
           typeof turn === "number" &&
-          marks.decides({ account, device }, turn) === decided
+          marks.decides(scope, { account, device }, turn) === decided
         );
       })
     );

@@ -37,6 +37,7 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
 import { Reference } from "../../src/sequence/room/reference";
+import type { Scope } from "../../src/sequence/room/scope";
 import type { Author, Era } from "../../src/sequence/room/rank";
 import { Clones } from "../../src/server/clones";
 import { Watched } from "../../src/server/watched";
@@ -57,6 +58,8 @@ import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
 
 const ED25519 = { name: "Ed25519" } as const;
 const ROOM = "s1";
+/** The room's scope, its audience row's, which every frame here is made in. */
+const SCOPE: Scope = { kind: "audience", audience: ROOM };
 const ROOT = "aa".repeat(32);
 /** Sender ids filed under the audience a row left and under the one it moved to. */
 const LEFT = "11".repeat(32);
@@ -216,8 +219,7 @@ const act = internalMutation({
             {
               writer: args.writer,
               counter: args.counter,
-              reference: frame.reference,
-              ...(args.arrives === undefined ? {} : { arrives: args.arrives }),
+              frame: { scope: SCOPE, reference: frame.reference, arrives: args.arrives === true },
             },
           ],
           args.cells.map(({ cell }) => cell),
@@ -564,7 +566,11 @@ export class Roomed {
     });
     this.#cost("held fold");
     const marks = await this.#marks(unit.table, unit.rowId, unit.unit);
-    this.#expect("a held fold decides its framed record", marks?.decides(a.author, 11), true);
+    this.#expect(
+      "a held fold decides its framed record",
+      marks?.decides(SCOPE, a.author, 11),
+      true,
+    );
     this.#expect(
       "a held fold's cell names its last record's frame",
       Roomed.#named(await this.#reference(unit.table, unit.rowId, unit.unit, unit.unit)),
@@ -584,7 +590,7 @@ export class Roomed {
     );
     this.#expect(
       "the held unit's mark stays",
-      (await this.#marks(unit.table, unit.rowId, unit.unit))?.decides(a.author, 11),
+      (await this.#marks(unit.table, unit.rowId, unit.unit))?.decides(SCOPE, a.author, 11),
       true,
     );
   }
@@ -623,7 +629,7 @@ export class Roomed {
     );
     this.#expect(
       "a synthesized source moves no mark",
-      (await this.#marks("notes", "n2", ""))?.decides(a.author, 0) ?? false,
+      (await this.#marks("notes", "n2", ""))?.decides(SCOPE, a.author, 0) ?? false,
       false,
     );
   }
@@ -651,8 +657,8 @@ export class Roomed {
     });
     this.#cost("render");
     const plain = await this.#marks(row.table, row.rowId, "");
-    this.#expect("a rendered frame decided at its unit", plain?.decides(a.author, 5), true);
-    this.#expect("the next turn undecided", plain?.decides(a.author, 6), false);
+    this.#expect("a rendered frame decided at its unit", plain?.decides(SCOPE, a.author, 5), true);
+    this.#expect("the next turn undecided", plain?.decides(SCOPE, a.author, 6), false);
     this.#expect(
       "its cell's source names its turn",
       await this.#source(row.table, row.rowId, "", "title"),
@@ -673,7 +679,7 @@ export class Roomed {
     const unfolded = await this.#marks(row.table, row.rowId, "count");
     this.#expect(
       "the deferred +1 undecided before its fold",
-      unfolded?.decides(a.author, 6) ?? false,
+      unfolded?.decides(SCOPE, a.author, 6) ?? false,
       false,
     );
     await this.#act({
@@ -685,10 +691,14 @@ export class Roomed {
       cells: [{ ...row, cell: "count" }],
     });
     const folded = await this.#marks(row.table, row.rowId, "count");
-    this.#expect("the deferred +1 decided by its fold's mark", folded?.decides(a.author, 6), true);
+    this.#expect(
+      "the deferred +1 decided by its fold's mark",
+      folded?.decides(SCOPE, a.author, 6),
+      true,
+    );
     this.#expect(
       "the plain unit's mark unmoved by the fold",
-      (await this.#marks(row.table, row.rowId, ""))?.decides(a.author, 6),
+      (await this.#marks(row.table, row.rowId, ""))?.decides(SCOPE, a.author, 6),
       false,
     );
 

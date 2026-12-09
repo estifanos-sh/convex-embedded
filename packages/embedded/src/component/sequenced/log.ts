@@ -52,7 +52,7 @@ export interface Mark {
   readonly digest?: string;
   readonly ts?: bigint;
   readonly wake?: string | undefined;
-  /** The record's room reference, which the fold that renders the row takes a mark of. */
+  /** {@link Ranked} */
   readonly room?: ArrayBuffer | undefined;
 }
 

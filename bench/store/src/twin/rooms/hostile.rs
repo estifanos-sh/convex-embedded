@@ -7,7 +7,7 @@
 use std::sync::atomic::Ordering;
 
 use remote::link::room::{Motion, Named, Stream};
-use sequence::room::{Author, Era, Header, Marks, Reference};
+use sequence::room::{Author, Era, Header, Marks, Reference, Scope};
 use storage::room::{CellKey, Composed, Effect, Frame, Taken, WORK, Write};
 use value::{Hex, Writer};
 
@@ -514,26 +514,43 @@ pub(super) fn parity() -> Vec<String> {
         header.malformed(),
         ranks.join(",")
     )];
-    let takes = [(author(1, 1), u32::MAX), (author(1, 2), 0)];
+    let audience = |audience: &str| Scope::Audience {
+        audience: audience.to_owned(),
+    };
+    let takes = [
+        (audience("s1"), author(1, 1), u32::MAX),
+        (audience("s1"), author(1, 2), 0),
+        (audience("s2"), author(1, 1), 3),
+        (Scope::Account { root: [5; 32] }, author(1, 2), 1),
+    ];
     let mut marks = Marks::default();
-    for (by, turn) in takes {
-        marks.take(by, turn);
+    for (scope, by, turn) in &takes {
+        marks.take(scope, *by, *turn);
     }
     let mut out = Writer::new();
     marks.encode(&mut out);
     let spelled: Vec<String> = takes
         .iter()
-        .map(|(by, turn)| format!("[{},{},{turn}]", by.account, by.device))
+        .map(|(scope, by, turn)| {
+            format!(
+                "[\"{}\",{},{},{turn}]",
+                super::spelled(scope),
+                by.account,
+                by.device
+            )
+        })
         .collect();
     let asks: Vec<String> = takes
         .iter()
-        .flat_map(|(by, turn)| [turn.saturating_sub(1), *turn].map(|at| (*by, at)))
-        .map(|(by, at)| {
+        .flat_map(|(_, by, turn)| [turn.saturating_sub(1), *turn].map(|at| (*by, at)))
+        .flat_map(|(by, at)| takes.iter().map(move |(scope, ..)| (scope, by, at)))
+        .map(|(scope, by, at)| {
             format!(
-                "[{},{},{at},{}]",
+                "[\"{}\",{},{},{at},{}]",
+                super::spelled(scope),
                 by.account,
                 by.device,
-                marks.decides(by, at)
+                marks.decides(scope, by, at)
             )
         })
         .collect();

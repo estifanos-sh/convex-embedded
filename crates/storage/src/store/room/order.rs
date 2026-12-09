@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
-use sequence::room::{Author, Era, Header, Marks, Rank, Reference};
+use sequence::room::{Author, Era, Header, Marks, Rank, Reference, Scope};
 
 use super::check::Conviction;
 use super::render::{Change, note};
@@ -445,6 +445,8 @@ pub type Sign<'a> = dyn FnMut(&Header) -> ([u8; 32], [u8; 64]) + 'a;
 /// docs/spec/sync/peers.yaml, Room: one room at this end.
 pub struct Room {
     pub(super) me: Author,
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) scope: Scope,
     pub(super) turn: u32,
     pub(super) prev: Option<Reference>,
     /// docs/spec/sync/peers.yaml, Forked: the chain through this end's own last frame, which its
@@ -515,9 +517,10 @@ pub struct Room {
 
 impl Room {
     #[must_use]
-    pub fn new(me: Author) -> Self {
+    pub fn new(me: Author, scope: Scope) -> Self {
         Self {
             me,
+            scope,
             turn: 0,
             prev: None,
             chain: [0; 32],
@@ -551,12 +554,12 @@ impl Room {
     }
 
     /// docs/spec/storage/durability.md, Savepoint: what of the order no room event moves, kept
-    /// when a failed event drops the rest: its author, the audience logs as the keys verified
-    /// them, whether the newest is read through, and the accounts an ordered `Remove` removed. The
-    /// room's records seat the rest again.
+    /// when a failed event drops the rest: its author and scope, the audience logs as the keys
+    /// verified them, whether the newest is read through, and the accounts an ordered `Remove`
+    /// removed. The room's records seat the rest again.
     #[must_use]
     pub fn bare(&self) -> Self {
-        let mut room = Self::new(self.me);
+        let mut room = Self::new(self.me, self.scope.clone());
         room.logs.clone_from(&self.logs);
         room.read = self.read;
         room.removed.clone_from(&self.removed);
@@ -1068,10 +1071,10 @@ impl Room {
         landings: &mut dyn Snapshots,
     ) -> bool {
         match self.units.get(unit) {
-            Some(marks) => marks.decides(author, turn),
+            Some(marks) => marks.decides(&self.scope, author, turn),
             None => landings
                 .marks(unit)
-                .is_some_and(|marks| marks.decides(author, turn)),
+                .is_some_and(|marks| marks.decides(&self.scope, author, turn)),
         }
     }
 
@@ -1389,7 +1392,7 @@ impl Room {
             self.floor(cell, source.map(|(reference, op)| reference.rank(op)));
         }
         let mut decided = Vec::new();
-        for (author, mark) in marks.iter() {
+        for (author, mark) in marks.iter(&self.scope) {
             decided.extend(
                 self.index
                     .range((unit.clone(), author, 0, 0)..(unit.clone(), author, mark, 0))

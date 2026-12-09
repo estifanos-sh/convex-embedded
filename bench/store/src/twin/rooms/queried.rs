@@ -87,6 +87,13 @@ use super::super::shown::{Note, Shape, rich, texted};
 
 const ROOM: [u8; 32] = [7; 32];
 const NAME: &str = "s1";
+
+/// The room's scope, its audience row's.
+fn scope() -> sequence::room::Scope {
+    sequence::room::Scope::Audience {
+        audience: NAME.to_owned(),
+    }
+}
 const NOTES: &str = "notes";
 /// The audience table, whose one row is the room's audience row.
 const SPACES: &str = "spaces";
@@ -897,7 +904,7 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
     });
     land(store, &[(&hosted, "n2")], 9)?;
     let mut marks = Marks::default();
-    marks.take(author, next.saturating_sub(1));
+    marks.take(&scope(), author, next.saturating_sub(1));
     if let Some(end) = room.ends.first_mut() {
         end.land(&[(
             NOTES,
@@ -1252,7 +1259,7 @@ fn hidden(
         .map_or(0, |(_, past)| past.saturating_sub(1));
     withhold(store, &[(y, "y0")], z, 1)?;
     let mut marks = Marks::default();
-    marks.take(mover, departed);
+    marks.take(&scope(), mover, departed);
     if let Some(end) = room.ends.first_mut() {
         end.land(&[(NOTES, z, &[(String::new(), marks, Vec::new(), None)])]);
     }
@@ -1828,7 +1835,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     });
     land(&store, &[(&id, "m2")], 2)?;
     let mut marks = Marks::default();
-    marks.take(author, 0);
+    marks.take(&scope(), author, 0);
     if let Some(end) = room.ends.first_mut() {
         end.land(&[(
             NOTES,
@@ -1888,7 +1895,7 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
     });
     land(&store, &[(&a, "a2")], 2)?;
     let mut marks = Marks::default();
-    marks.take(author, 0);
+    marks.take(&scope(), author, 0);
     if let Some(end) = room.ends.first_mut() {
         end.land(&[(
             NOTES,
@@ -2039,6 +2046,7 @@ fn retained(dir: &Path, n: usize) -> Ran<Retained> {
     let writer = room.author(1);
     let mut marks = Marks::default();
     marks.take(
+        &scope(),
         writer,
         u32::try_from(n).unwrap_or(u32::MAX).saturating_sub(1),
     );

@@ -1,7 +1,7 @@
 //! A room's order (docs/spec/sync/peers.yaml, Ranked, Checked): the room author, the era, the
-//! 60-byte reference, a frame's header and the rank its header alone derives, the marks a fold
-//! unit keeps a room author, and the standing reset of one cell's placed writes over its landed
-//! floor.
+//! 60-byte reference, a frame's header and the rank its header alone derives, the scope an order is
+//! kept in, the marks a fold unit keeps a room author of a scope, and the standing reset of one
+//! cell's placed writes over its landed floor.
 //! `packages/embedded/src/sequence/room.ts` is the same rule in TypeScript.
 
 use value::{Domain, Hasher, Reader, Refusal, Writer};
@@ -252,51 +252,104 @@ impl Header {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a fold unit's marks, one a room author whose record its
-/// render took in, one past the greatest room turn of that author's records it took in, so a
-/// frame of that author is decided at the unit's cells exactly when its turn is below the mark.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Marks {
-    marks: Vec<(Author, u32)>,
+/// docs/spec/sync/peers.yaml, Room
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    Account { root: [u8; 32] },
+    Audience { audience: String },
 }
 
-impl Marks {
-    /// A frame of `author` at `turn` decided by this unit's render; none where it holds no mark of
-    /// `author`.
-    #[must_use]
-    pub fn decides(&self, author: Author, turn: u32) -> bool {
-        self.marks
-            .binary_search_by_key(&author, |(held, _)| *held)
-            .ok()
-            .and_then(|at| self.marks.get(at))
-            .is_some_and(|(_, mark)| turn < *mark)
-    }
-
-    /// The render that writes the unit took in `author`'s record at `turn`, applied or refused.
-    pub fn take(&mut self, author: Author, turn: u32) {
-        let next = turn.saturating_add(1);
-        match self.marks.binary_search_by_key(&author, |(held, _)| *held) {
-            Ok(at) => {
-                if let Some((_, mark)) = self.marks.get_mut(at) {
-                    *mark = (*mark).max(next);
-                }
+impl Scope {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Account { root } => {
+                out.u64(0);
+                out.raw(root);
             }
-            Err(at) => self.marks.insert(at, (author, next)),
+            Self::Audience { audience } => {
+                out.u64(1);
+                out.str(audience);
+            }
         }
     }
 
-    /// Each author and its mark, by author.
-    pub fn iter(&self) -> impl Iterator<Item = (Author, u32)> + '_ {
-        self.marks.iter().copied()
+    pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Account {
+                root: input.array()?,
+            },
+            _ => Self::Audience {
+                audience: input.str()?,
+            },
+        })
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Ranked
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    scopes: Vec<(Scope, Vec<(Author, u32)>)>,
+}
+
+impl Marks {
+    /// docs/spec/sync/peers.yaml, Ranked
+    #[must_use]
+    pub fn decides(&self, scope: &Scope, author: Author, turn: u32) -> bool {
+        self.scoped(scope)
+            .and_then(|marks| {
+                marks
+                    .binary_search_by_key(&author, |(held, _)| *held)
+                    .ok()
+                    .and_then(|at| marks.get(at))
+            })
+            .is_some_and(|(_, mark)| turn < *mark)
     }
 
-    /// Each mark as it travels with the unit's cells: author 8, mark 4.
+    fn scoped(&self, scope: &Scope) -> Option<&[(Author, u32)]> {
+        self.scopes
+            .binary_search_by(|(held, _)| held.cmp(scope))
+            .ok()
+            .and_then(|at| self.scopes.get(at))
+            .map(|(_, marks)| marks.as_slice())
+    }
+
+    /// docs/spec/sync/peers.yaml, Ranked
+    pub fn take(&mut self, scope: &Scope, author: Author, turn: u32) {
+        let next = turn.saturating_add(1);
+        let at = match self.scopes.binary_search_by(|(held, _)| held.cmp(scope)) {
+            Ok(at) => at,
+            Err(at) => {
+                self.scopes.insert(at, (scope.clone(), Vec::new()));
+                at
+            }
+        };
+        let Some((_, marks)) = self.scopes.get_mut(at) else {
+            return;
+        };
+        match marks.binary_search_by_key(&author, |(held, _)| *held) {
+            Ok(at) => {
+                if let Some((_, mark)) = marks.get_mut(at) {
+                    *mark = (*mark).max(next);
+                }
+            }
+            Err(at) => marks.insert(at, (author, next)),
+        }
+    }
+
+    pub fn iter(&self, scope: &Scope) -> impl Iterator<Item = (Author, u32)> + '_ {
+        self.scoped(scope).into_iter().flatten().copied()
+    }
+
     pub fn encode(&self, out: &mut Writer) {
-        out.count(self.marks.len());
-        for (author, mark) in &self.marks {
-            out.raw(&author.account.to_le_bytes());
-            out.raw(&author.device.to_le_bytes());
-            out.raw(&mark.to_le_bytes());
+        out.count(self.scopes.len());
+        for (scope, marks) in &self.scopes {
+            scope.encode(out);
+            out.count(marks.len());
+            for (author, mark) in marks {
+                out.raw(&author.account.to_le_bytes());
+                out.raw(&author.device.to_le_bytes());
+                out.raw(&mark.to_le_bytes());
+            }
         }
     }
 
@@ -304,12 +357,15 @@ impl Marks {
         let word = |input: &mut Reader<'_>| input.array::<4>().map(u32::from_le_bytes);
         let mut marks = Self::default();
         for _ in 0..input.count()? {
-            let author = Author {
-                account: word(input)?,
-                device: word(input)?,
-            };
-            if let Some(turn) = word(input)?.checked_sub(1) {
-                marks.take(author, turn);
+            let scope = Scope::read(input)?;
+            for _ in 0..input.count()? {
+                let author = Author {
+                    account: word(input)?,
+                    device: word(input)?,
+                };
+                if let Some(turn) = word(input)?.checked_sub(1) {
+                    marks.take(&scope, author, turn);
+                }
             }
         }
         Ok(marks)

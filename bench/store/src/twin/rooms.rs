@@ -1954,8 +1954,11 @@ fn growth(writes: usize) -> bool {
     }
     for authors in [1, 10, 100] {
         let mut marks = sequence::room::Marks::default();
+        let scope = sequence::room::Scope::Audience {
+            audience: "s1".to_owned(),
+        };
         for device in 1..=authors {
-            marks.take(sequence::room::Author { account: 1, device }, 7);
+            marks.take(&scope, sequence::room::Author { account: 1, device }, 7);
         }
         let mut out = value::Writer::new();
         marks.encode(&mut out);
@@ -1965,6 +1968,13 @@ fn growth(writes: usize) -> bool {
         );
     }
     true
+}
+
+/// A scope as the parity lines spell it: its encoding, in hex.
+pub(super) fn spelled(scope: &sequence::room::Scope) -> String {
+    let mut out = value::Writer::new();
+    scope.encode(&mut out);
+    value::Hex::encode(&out.finish())
 }
 
 /// `twin rooms [from] [count]`, `twin rooms probes [probe]`,

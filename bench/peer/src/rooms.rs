@@ -197,6 +197,13 @@ use value::Hex;
 const NAME: &str = "k57a1room";
 const RING: [u8; 32] = [7; 32];
 
+/// The room's scope, its audience row's.
+fn scope() -> sequence::room::Scope {
+    sequence::room::Scope::Audience {
+        audience: NAME.to_owned(),
+    }
+}
+
 fn seed(account: u8) -> Option<seal::Seed> {
     seal::Seed::take(vec![account; 32])
 }
@@ -805,7 +812,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
     world.pump();
     for at in 0..2 {
         let mut marks = sequence::room::Marks::default();
-        marks.take(author(1), 1);
+        marks.take(&scope(), author(1), 1);
         if let Some(end) = world.ends.get_mut(at) {
             end.land(&[(
                 "notes",
@@ -1462,7 +1469,7 @@ fn early(dir: &Path) -> Result<String, String> {
     pump(&mut device, &mut peer)?;
     let placed = device.shows("notes", &x, "title");
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(2), 0);
+    marks.take(&scope(), author(2), 0);
     let mut encoded = value::Writer::new();
     marks.encode(&mut encoded);
     let mut units = value::Writer::new();
@@ -2558,7 +2565,7 @@ fn lost(_: &Path) -> Result<String, String> {
     if let Some(end) = world.ends.get_mut(0) {
         end.frame(&[named("n1", "title")], applied, &mut sign(1));
         let mut marks = sequence::room::Marks::default();
-        marks.take(author(1), 1);
+        marks.take(&scope(), author(1), 1);
         end.land(&[(
             "notes",
             "n1",
@@ -2809,7 +2816,11 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
         let taker = world.ends.get_mut(1).ok_or("no end")?;
         framed += work() - before;
         let mut marks = sequence::room::Marks::default();
-        marks.take(author(1), u32::try_from(at + 5).unwrap_or(u32::MAX));
+        marks.take(
+            &scope(),
+            author(1),
+            u32::try_from(at + 5).unwrap_or(u32::MAX),
+        );
         let [_, _, writes] = touched(&mut || {
             if at % 10 == 9 {
                 let before = work();
@@ -2996,7 +3007,7 @@ fn epoch(dir: &Path) -> Result<String, String> {
     };
     carried(&mut writer, &mut taker);
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(1), arrival.header.turn);
+    marks.take(&scope(), author(1), arrival.header.turn);
     taker.land(&[(
         "notes",
         "m",
@@ -3200,7 +3211,11 @@ fn typed_at(dir: &Path, n: u64) -> Result<[u64; 5], String> {
         );
         if counter % 10 == 0 {
             let mut marks = sequence::room::Marks::default();
-            marks.take(author(1), u32::try_from(counter - 1).unwrap_or(u32::MAX));
+            marks.take(
+                &scope(),
+                author(1),
+                u32::try_from(counter - 1).unwrap_or(u32::MAX),
+            );
             let mut encoded = value::Writer::new();
             marks.encode(&mut encoded);
             let mut units = value::Writer::new();
@@ -3339,7 +3354,11 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
             let (usage, kept) = bench_trace::HEAP.measure(|| {
                 for row in at - 9..=at {
                     let mut marks = sequence::room::Marks::default();
-                    marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
+                    marks.take(
+                        &scope(),
+                        author(1),
+                        u32::try_from(row + 5).unwrap_or(u32::MAX),
+                    );
                     taker.land(&[(
                         "notes",
                         &format!("r{row}"),
@@ -3508,7 +3527,11 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                 for row in at - 9..=at {
                     let id = format!("r{row}");
                     let mut marks = sequence::room::Marks::default();
-                    marks.take(author(1), u32::try_from(row + 5).unwrap_or(u32::MAX));
+                    marks.take(
+                        &scope(),
+                        author(1),
+                        u32::try_from(row + 5).unwrap_or(u32::MAX),
+                    );
                     let epoch = epochs.get(row).copied();
                     taker.land(&[(
                         "notes",
@@ -3725,7 +3748,7 @@ fn evicted_at(dir: &Path, removal: bool, rendered: bool) -> Result<(String, bool
             .map_err(failed)?;
     } else {
         let mut marks = sequence::room::Marks::default();
-        marks.take(author(2), 0);
+        marks.take(&scope(), author(2), 0);
         let mut encoded = value::Writer::new();
         marks.encode(&mut encoded);
         let mut units = value::Writer::new();
@@ -3783,7 +3806,7 @@ fn unseated_at(dir: &Path, kept: bool) -> Result<(String, bool), String> {
     let store = tabled(&home)?;
     let x = bench_trace::fixture::minted("notes", 0);
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(2), 0);
+    marks.take(&scope(), author(2), 0);
     let landing = storage::room::UnitLanded {
         ts: Some(1),
         marks,
@@ -4375,7 +4398,7 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         ));
     }
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(2), 0);
+    marks.take(&scope(), author(2), 0);
     let units: [storage::room::Unit; 1] = [(String::new(), marks, Vec::new(), None)];
     let rows: [(&str, &str, &[storage::room::Unit]); 1] = [("notes", &x, &units)];
     let undone = store.rooms().event(|event| {
@@ -4472,7 +4495,7 @@ fn spared_decided(dir: &Path) -> Result<bool, String> {
         .map_err(failed)?;
     device.settled(Principal::replica(&[1; 16], 1), &push.mutation_id, false);
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(1), 0);
+    marks.take(&scope(), author(1), 0);
     let mut encoded = value::Writer::new();
     marks.encode(&mut encoded);
     let mut units = value::Writer::new();
@@ -4625,7 +4648,7 @@ fn claim() -> Result<String, String> {
     world.pump();
     let edited = world.shows(1, "n0", "title");
     let mut marks = sequence::room::Marks::default();
-    marks.take(author(3), claimed.header.turn);
+    marks.take(&scope(), author(3), claimed.header.turn);
     for end in &mut world.ends {
         end.land(&[(
             "notes",

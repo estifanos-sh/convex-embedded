@@ -12,6 +12,7 @@ import { Header } from "../sequence/room/header";
 import { Marks } from "../sequence/room/marks";
 import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
+import { decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
@@ -100,14 +101,18 @@ interface Verified {
   readonly bytes: ArrayBuffer;
 }
 
-/** A record a render took in: its writer and counter where a device's record carries it, its
- * room frame's reference where one made it, and whether that frame arrives the unit's row
- * ({@link Departed}). */
+/** {@link Ranked} */
 export interface Rendered {
   readonly writer?: string;
   readonly counter?: number;
-  readonly reference?: Reference;
-  readonly arrives?: boolean;
+  readonly frame?: RenderedFrame;
+}
+
+/** {@link Ranked}; {@link Departed} */
+export interface RenderedFrame {
+  readonly scope: Scope;
+  readonly reference: Reference;
+  readonly arrives: boolean;
 }
 
 /** A fold unit as the answer carries it with its row's cells. */
@@ -409,9 +414,14 @@ export class Room {
         .collect())
         if (framed === room)
           held.set(`${writer}:${counter}`, Reference.decode(new Reader(new Uint8Array(reference))));
+    const scope: Scope = { kind: "audience", audience: room };
     return taken.map(({ writer, counter }) => {
       const reference = held.get(`${writer}:${counter}`);
-      return { writer, counter, ...(reference === undefined ? {} : { reference }) };
+      return {
+        writer,
+        counter,
+        ...(reference === undefined ? {} : { frame: { scope, reference, arrives: false } }),
+      };
     });
   }
 
@@ -455,13 +465,13 @@ export class Room {
 
   /**
    * {@link Ranked}: the render of `unit` took in `records`, in its order: each room author's mark
-   * moves one past its turn, and each of `cells` names as its source the last record's reference,
-   * or, where no room frame made that record, its synthesized source. One document a unit, which
-   * only the transaction that writes the unit's row writes. A plain unit's render naming the room
-   * its row is in keeps the row's epoch ({@link Departed}): a render naming another room than the
-   * one the unit last rendered in, or the unit's first, states the last record's reference where
-   * its frame arrives the row, and none where it does not (an insert, an edit after a move no
-   * frame made); one in the same room keeps the epoch it held.
+   * in its frame's scope moves one past its turn, and each of `cells` names as its source the last
+   * record's reference, or, where no room frame made that record, its synthesized source. One
+   * document a unit, which only the transaction that writes the unit's row writes. A plain unit's
+   * render naming the room its row is in keeps the row's epoch ({@link Departed}): a render naming
+   * another room than the one the unit last rendered in, or the unit's first, states the last
+   * record's reference where its frame arrives the row, and none where it does not (an insert, an
+   * edit after a move no frame made); one in the same room keeps the epoch it held.
    */
   async render(
     { table, rowId, unit, room }: Pick<RoomUnit, "table" | "rowId" | "unit" | "room">,
@@ -476,12 +486,13 @@ export class Room {
       .unique();
     const marks =
       held === null ? new Marks() : Marks.decode(new Reader(new Uint8Array(held.marks)));
-    for (const { reference } of records)
-      if (reference !== undefined) marks.take(reference.author, reference.turn);
+    for (const { frame } of records)
+      if (frame !== undefined)
+        marks.take(frame.scope, frame.reference.author, frame.reference.turn);
     const sources = held === null ? [] : Room.#sources(held.sources);
     const named = new Map((held?.cells ?? []).map(({ cell, source }) => [cell, sources[source]]));
     const source =
-      last.reference ??
+      last.frame?.reference ??
       Room.#synthesized({ table, rowId, unit }, last, held, sources, named, cells, records);
     const bytes = Writer.encode((out) => source.encode(out), REFERENCE);
     for (const cell of cells) named.set(cell, bytes);
@@ -501,7 +512,7 @@ export class Room {
       })
       .sort((a, b) => compare(a.cell, b.cell));
     const moved = unit === "" && room !== undefined && held?.room !== room;
-    const arrival = last.arrives === true ? last.reference : undefined;
+    const arrival = last.frame?.arrives === true ? last.frame.reference : undefined;
     const epoch = moved
       ? arrival === undefined
         ? undefined
@@ -548,7 +559,7 @@ export class Room {
     let era: Era = { successions: 0, removals: 0 };
     for (const { era: seen } of [
       ...decoded,
-      ...records.flatMap(({ reference }) => (reference === undefined ? [] : [reference])),
+      ...records.flatMap(({ frame }) => (frame === undefined ? [] : [frame.reference])),
     ])
       if (Rank.eras(seen, era) > 0) era = seen;
     let depth = 0n;
@@ -606,6 +617,22 @@ export class Room {
       });
     }
     return out;
+  }
+
+  /** {@link Ranked} */
+  static framed(this: void, { room, bytes }: { room: string; bytes: ArrayBuffer }): ArrayBuffer {
+    return Writer.encode((out) => {
+      encodeScope(out, { kind: "audience", audience: room });
+      out.raw(new Uint8Array(bytes));
+    }).slice().buffer;
+  }
+
+  static frame(this: void, bytes: ArrayBuffer, arrives: boolean): RenderedFrame {
+    const input = new Reader(new Uint8Array(bytes));
+    const scope = decodeScope(input);
+    const reference = Reference.decode(input);
+    input.finish();
+    return { scope, reference, arrives };
   }
 
   /** A cell's key: its table, row and name. */
