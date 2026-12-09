@@ -104,11 +104,15 @@ const entries = {
     join: { kind: "mutation", placement: "replicated", visibility: "public" },
     list: { kind: "query", placement: "replicated", visibility: "public" },
   },
+  telemetry: {
+    record: { kind: "mutation", placement: "remote", visibility: "internal" },
+    summary: { kind: "query", placement: "remote", visibility: "internal" },
+  },
 } as const;
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "54928d7472ba16d5df29c50696e019e73ec2c448a4733edc41fd58dce0e95be6";
+export const moduleGraphHash = "8f6cbb0e2ef0a0a6bb3a665f690b22f55a3276a208a750d5ee49b78dffa15b33";
 
 export const schemaHash = "b38a6b55436b13ea0dabcd3c138c66078f0e6967ab46147bc1dfcc21a67d5648";
 
