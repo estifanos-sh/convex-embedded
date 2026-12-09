@@ -2233,7 +2233,8 @@ impl<'a> System<'a> {
             if let Some(admitted) = admitted {
                 self.commits
                     .committed
-                    .insert((call.writer, *counter), admitted);
+                    .entry((call.writer, *counter))
+                    .or_insert(admitted);
             }
         }
         let (status, heard) = self.statuses(d);

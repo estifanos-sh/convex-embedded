@@ -994,7 +994,7 @@ impl Chars {
 
     /// Every key a writer of this device of tie `tie` minted under its name (`Who::OWN`) names
     /// that writer's index `own` from now on: the view's cells, every record's deletes of them,
-    /// and the rows minted but not sent;
+    /// the rows minted but not sent, and the stored row of every local record anchored on one;
     /// `own` is this field's own index when `tie` is the current writer's.
     fn resolve(&mut self, tie: Tie, own: u32) -> Result<(), StorageError> {
         let named = |element: &El| {
@@ -1023,12 +1023,30 @@ impl Chars {
                 _ => None,
             })
             .collect();
+        let mut renamed: Vec<(Handle, u32)> = Vec::with_capacity(pieces.len());
         for (handle, len, run, off) in pieces {
             let run = rename(&run);
             self.unsaved.changed(inc_of(&run)?);
             self.view.rekey(handle, len as usize, &run, off)?;
+            renamed.push((handle, len));
         }
+        renamed.sort_unstable();
+        let anchored = |handle: Handle| {
+            let at = renamed.partition_point(|(first, _)| *first <= handle);
+            at.checked_sub(1)
+                .and_then(|at| renamed.get(at))
+                .is_some_and(|(first, len)| handle < first + len)
+        };
         for (counter, record) in self.records.iter_mut() {
+            if record.stage.phase() == Phase::Local
+                && record
+                    .inserts()
+                    .iter()
+                    .filter_map(Insert::after)
+                    .any(anchored)
+            {
+                self.unsaved.record(counter);
+            }
             for delete in record.deletes_mut() {
                 if let Target::Key(run, _, _) = &mut delete.target
                     && run.iter().any(named)
