@@ -1581,6 +1581,7 @@ export class Heads {
     let through: number | undefined;
     for (const { holding, last } of logged)
       if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
+    if (folded.marked && rows.length === 0) return landed;
     await this.ctx
       .runMutation(
         this.installation.component.chunks.log,
