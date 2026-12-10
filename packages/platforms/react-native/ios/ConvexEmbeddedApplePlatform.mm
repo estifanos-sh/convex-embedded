@@ -35,6 +35,13 @@ std::string text(NSString *value) {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
+/// Runs the body of a block Swift calls: an exception unwinding into Swift is undefined, so one
+/// that escapes ends the process here.
+template <typename Body>
+void answering(Body body) noexcept {
+  body();
+}
+
 /// A share of the background time the stores hold: the activity holding it ends once no share is
 /// left, so a suspension or a close keeps it until the library answered.
 class Latch {
@@ -178,9 +185,11 @@ class ApplePlatform final : public Platform {
     [swift_ key:ns(store)
           group:group ? ns(*group) : nil
            done:^(NSString *error, NSMutableData *key) {
-             if (key == nil) return done(text(error), {});
-             const auto *bytes = static_cast<const uint8_t *>(key.bytes);
-             done(std::string(), std::vector<uint8_t>(bytes, bytes + key.length));
+             answering([&] {
+               if (key == nil) return done(text(error), {});
+               const auto *bytes = static_cast<const uint8_t *>(key.bytes);
+               done(std::string(), std::vector<uint8_t>(bytes, bytes + key.length));
+             });
            }];
   }
 
@@ -218,7 +227,9 @@ class ApplePlatform final : public Platform {
                   size:size
            contentType:contentType ? ns(*contentType) : nil
                   done:^(NSString *error, NSString *url) {
-                    done(text(error), url == nil ? std::nullopt : std::optional(text(url)));
+                    answering([&] {
+                      done(text(error), url == nil ? std::nullopt : std::optional(text(url)));
+                    });
                   }];
   }
 
@@ -234,7 +245,9 @@ class ApplePlatform final : public Platform {
                   size:size
                     op:op
                  chunk:chunk
-                  done:^(NSString *error) { done(text(error)); }];
+                  done:^(NSString *error) {
+                    answering([&] { done(text(error)); });
+                  }];
   }
 
   void exportBlob(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
@@ -244,13 +257,15 @@ class ApplePlatform final : public Platform {
                     op:op
                   size:size
                   done:^(NSString *error, NSString *blobId, double length) {
-                    Blob blob;
-                    if (blobId != nil) {
-                      blob.present = true;
-                      blob.id = text(blobId);
-                      blob.size = length;
-                    }
-                    done(text(error), blob);
+                    answering([&] {
+                      Blob blob;
+                      if (blobId != nil) {
+                        blob.present = true;
+                        blob.id = text(blobId);
+                        blob.size = length;
+                      }
+                      done(text(error), blob);
+                    });
                   }];
   }
 
@@ -260,7 +275,7 @@ class ApplePlatform final : public Platform {
                  name:ns(name)
                 group:group ? ns(*group) : nil
                  done:^(NSString *error) {
-                   done(text(error));
+                   answering([&] { done(text(error)); });
                  }];
   }
 

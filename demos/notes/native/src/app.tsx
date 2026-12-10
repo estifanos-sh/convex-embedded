@@ -10,7 +10,7 @@ import { QueryBoundary } from "./boundary";
 import { account, client, navigator } from "./client";
 import { CommentsSheet } from "./comments";
 import { createPage, createSpace } from "./commands";
-import { said } from "./failure";
+import { decodeStorage, said } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import {
@@ -229,7 +229,11 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const styles = sheets[useScheme()];
   return (
     <View style={[styles.ground, styles.failed]}>
-      <Banner action="Try again" message={said(error)} onPress={onRetry} />
+      {decodeStorage(error) === undefined ? (
+        <Banner action="Try again" message={said(error)} onPress={onRetry} />
+      ) : (
+        <Banner message={said(error)} />
+      )}
     </View>
   );
 }

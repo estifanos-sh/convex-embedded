@@ -20,7 +20,7 @@ using namespace facebook;
 
 namespace {
 
-constexpr std::string_view PROTO = "__proto__";
+constexpr std::string_view kProto = "__proto__";
 
 class Bytes final : public jsi::MutableBuffer {
  public:
@@ -145,7 +145,7 @@ class Builder {
   size_t name(std::string_view text) {
     names_.push_back(jsi::PropNameID::forUtf8(
         runtime_, reinterpret_cast<const uint8_t *>(text.data()), text.size()));
-    protos_.push_back(text == PROTO);
+    protos_.push_back(text == kProto);
     named_.emplace(text, names_.size() - 1);
     return names_.size() - 1;
   }
@@ -228,7 +228,7 @@ class Builder {
         .getPropertyAsObject(runtime_, "Object")
         .getPropertyAsFunction(runtime_, "defineProperty")
         .call(runtime_, jsi::Value(runtime_, object),
-              jsi::String::createFromAscii(runtime_, PROTO.data(), PROTO.size()),
+              jsi::String::createFromAscii(runtime_, kProto.data(), kProto.size()),
               std::move(descriptor));
   }
 

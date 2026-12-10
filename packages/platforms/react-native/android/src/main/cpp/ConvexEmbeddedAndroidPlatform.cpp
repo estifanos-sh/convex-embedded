@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "ConvexEmbeddedBuffer.hpp"
 #include "ConvexEmbeddedPlatform.h"
 #include "convex_embedded_host.h"
 
@@ -46,13 +47,10 @@ void keyed(void *context, bool ok, CemSlice answer, double) noexcept {
 }
 
 /// Throws the failure a `cem_android_*` call wrote when it answered `false`.
-void check(bool ok, CemBuffer &error) {
+void check(bool ok, const Buffer &error) {
   if (ok) return;
-  std::string reason = error.len > 0
-                           ? std::string(reinterpret_cast<const char *>(error.ptr), error.len)
-                           : std::string("the Android platform failed");
-  cem_buffer_free(error);
-  throw std::runtime_error(reason);
+  throw std::runtime_error(error.empty() ? std::string("the Android platform failed")
+                                         : error.text());
 }
 
 /// Hands `done` to `call` as its callback's context, which that callback frees once it ends the
@@ -60,8 +58,8 @@ void check(bool ok, CemBuffer &error) {
 template <typename Context, typename Call>
 void hand(Context done, Call call) {
   auto context = std::make_unique<Context>(std::move(done));
-  CemBuffer error{nullptr, 0, 0};
-  if (call(context.get(), &error)) {
+  Buffer error;
+  if (call(context.get(), error.out())) {
     context.release();
     return;
   }
@@ -77,18 +75,16 @@ void start(Settled done, Call call) {
 class AndroidPlatform final : public Platform {
  public:
   std::string resolve(const std::string &path) override {
-    CemBuffer out{nullptr, 0, 0};
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_resolve(slice(path), &out, &error), error);
-    std::string resolved(reinterpret_cast<const char *>(out.ptr), out.len);
-    cem_buffer_free(out);
-    return resolved;
+    Buffer out;
+    Buffer error;
+    check(cem_android_resolve(slice(path), out.out(), error.out()), error);
+    return out.text();
   }
 
   Origin origin() override {
     void *assets = nullptr;
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_assets(&assets, &error), error);
+    Buffer error;
+    check(cem_android_assets(&assets, error.out()), error);
     if (assets == nullptr) throw std::runtime_error("the application has no asset manager");
     return Origin{"", assets};
   }
@@ -102,18 +98,18 @@ class AndroidPlatform final : public Platform {
 
   void opened(uint64_t handle, const std::string &store,
               const std::optional<std::string> &) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_opened(handle, slice(store), &error), error);
+    Buffer error;
+    check(cem_android_opened(handle, slice(store), error.out()), error);
   }
 
   void perform(uint64_t handle, const uint8_t *effects, size_t length) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_perform(handle, CemSlice{effects, length}, &error), error);
+    Buffer error;
+    check(cem_android_perform(handle, CemSlice{effects, length}, error.out()), error);
   }
 
   std::shared_ptr<void> closing(uint64_t handle) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_closing(handle, &error), error);
+    Buffer error;
+    check(cem_android_closing(handle, error.out()), error);
     return nullptr;
   }
 
@@ -132,8 +128,8 @@ class AndroidPlatform final : public Platform {
   }
 
   void releaseFile(uint64_t handle, const std::string &url) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_release_file(handle, slice(url), &error), error);
+    Buffer error;
+    check(cem_android_release_file(handle, slice(url), error.out()), error);
   }
 
   void importBlob(uint64_t handle, const std::string &blobId, uint64_t offset, uint64_t size,
@@ -178,8 +174,8 @@ class AndroidPlatform final : public Platform {
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
   Memory memory() override {
     double values[2] = {0, 0};
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_memory(values, &error), error);
+    Buffer error;
+    check(cem_android_memory(values, error.out()), error);
     return Memory{"VmRSS", values[0], values[1]};
   }
 #endif

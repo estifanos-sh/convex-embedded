@@ -30,6 +30,8 @@ export function said(error: unknown): string {
     switch (error.code) {
       case "EMBEDDED_UNHELD":
         return "Waiting for the deployment: connect to finish this.";
+      case "EMBEDDED_STORAGE":
+        return "Notes couldn’t open what it keeps on this device. Close Notes and open it again.";
       default:
         return error.message;
     }
@@ -47,6 +49,14 @@ export function saidOfCode(error: unknown): string {
 /** Whether `error` is a sealed read waiting on a key this device does not hold yet. */
 export function decodeUnheld(error: unknown): EmbeddedError | undefined {
   return error instanceof EmbeddedError && error.code === "EMBEDDED_UNHELD" ? error : undefined;
+}
+
+/**
+ * Whether `error` is the device's own store refusing, such as its key's Keychain slot at the open:
+ * the open does not run again until the app does, so trying the read again answers it again.
+ */
+export function decodeStorage(error: unknown): EmbeddedError | undefined {
+  return error instanceof EmbeddedError && error.code === "EMBEDDED_STORAGE" ? error : undefined;
 }
 
 /** Whether `error` is a sealed value that failed to verify. */
