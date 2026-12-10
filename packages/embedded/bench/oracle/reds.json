@@ -164,14 +164,14 @@
   },
   {
     "side": "deployment",
-    "class": "cost conflict | chunkHeads.by_field[field eq] read at src/component/chunked/store.ts:130 by fold in fold, written by chunks:log in push",
+    "class": "cost conflict | chunkHeads.by_field[field eq] read at src/component/chunked/store.ts:119 by fold in fold, written by chunks:log in push",
     "seed": 8,
     "owner": "wfollow",
     "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
   },
   {
     "side": "deployment",
-    "class": "cost conflict | chunkHeads._id read at src/component/chunked/store.ts:196 by fold in fold, written by chunks:log in push",
+    "class": "cost conflict | chunkHeads._id read at src/component/chunked/store.ts:160 by fold in fold, written by chunks:log in push",
     "seed": 8,
     "owner": "wfollow",
     "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
