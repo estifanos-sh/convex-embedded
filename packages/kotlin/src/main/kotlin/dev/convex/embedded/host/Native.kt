@@ -20,6 +20,13 @@ fun interface Performer {
   fun perform(turn: ByteBuffer)
 }
 
+/** docs/spec/queries/watches.yaml, Taken */
+interface Released {
+  fun hand()
+
+  fun shown()
+}
+
 /** Where an open or close answers: once, on a thread the library owns; `error` is null on success. */
 fun interface Settled {
   fun settled(handle: Long, error: String?)
@@ -103,6 +110,28 @@ internal object Native {
 
   /** Closes the store; `settled` is called once it has released its files. */
   external fun close(handle: Long, settled: Settled)
+
+  /** docs/spec/queries/watches.yaml, Taken */
+  external fun holdOpen(): Long
+
+  external fun holdClose(hold: Long)
+
+  external fun holdMake(hold: Long, landed: LongArray): Boolean
+
+  external fun holdUnmake(hold: Long): Boolean
+
+  external fun holdLand(
+    hold: Long,
+    stood: Boolean,
+    landed: Long,
+    took: Int,
+    subscribers: LongArray,
+    hands: Array<Released>,
+  )
+
+  external fun holdRelease(hold: Long)
+
+  external fun holdClear(hold: Long)
 }
 
 private suspend fun settling(start: (Settled) -> Unit): Long =

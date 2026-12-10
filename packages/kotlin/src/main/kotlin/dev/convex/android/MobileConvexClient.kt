@@ -2,7 +2,7 @@ package dev.convex.android
 
 import dev.convex.embedded.Deployment
 import dev.convex.embedded.Device
-import dev.convex.embedded.Handed
+import dev.convex.embedded.Taken
 import dev.convex.embedded.StoreFailure
 import dev.convex.embedded.TokenSource
 import dev.convex.embedded.Follower
@@ -56,7 +56,7 @@ class MobileConvexClient(
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
     /** The landing this client was last handed, which its mutations name (docs/spec/fields/base.yaml, Device). */
-    private val handed = Handed()
+    private val taken = Taken()
     /**
      * Where the client's device stands, changed under [opening] alone: not opened yet, open, or
      * fenced by the close that `done` ends, which every later close awaits
@@ -108,7 +108,7 @@ class MobileConvexClient(
     private suspend fun open(): Phase.Open {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }
         val opened = try {
-            Device.open(store, deployment, handed, exporter)
+            Device.open(store, deployment, taken, exporter)
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
@@ -303,12 +303,14 @@ class MobileConvexClient(
             done.await()
         } catch (error: StoreFailure) {
             throw internal(error.failure)
+        } finally {
+            taken.close()
         }
     }
 
     /** The result of the call [name], read into the tree the application's decoder reads. */
     internal suspend fun run(kind: CallKind, name: String, args: Map<String, String>): JsonElement {
-        val landed = if (kind == CallKind.Mutation) handed.make() else null
+        val landed = if (kind == CallKind.Mutation) taken.make() else null
         var opened = false
         try {
             return hosted { device ->
@@ -328,7 +330,7 @@ class MobileConvexClient(
                 value(answer)
             }
         } finally {
-            if (kind == CallKind.Mutation && !opened) handed.unmake()
+            if (kind == CallKind.Mutation && !opened) taken.unmake()
         }
     }
 

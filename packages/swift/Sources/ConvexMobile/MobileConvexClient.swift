@@ -11,7 +11,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   private let opening: Opener
   /// The landing this client was last handed, which its mutations name
   /// (docs/spec/fields/base.yaml, Device).
-  private let handed = Handed()
+  private let taken = Taken()
 
   /// A client of the store `store` names, replicating with `deploymentUrl`.
   ///
@@ -25,7 +25,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   ) {
     opening = Opener(
       deployment: deploymentUrl.isEmpty ? nil : Deployment(url: deploymentUrl, clientId: clientId),
-      subscriber: webSocketStateSubscriber, store: store, handed: handed, exporter: exporter)
+      subscriber: webSocketStateSubscriber, store: store, taken: taken, exporter: exporter)
   }
 
   /// Runs the query `name` once, on the device or the deployment where it is placed.
@@ -156,14 +156,14 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   /// The tree of what the call `name` returned, which ``ConvexClient`` decodes as it decodes a
   /// subscription's, with no JSON written or parsed between.
   func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
-    let landed = kind == .mutation ? handed.make() : nil
+    let landed = kind == .mutation ? taken.make() : nil
     let device: Host
     let request: Wire.CallRequest
     do {
       device = try await opening.device()
       request = device.request(kind, name, try Self.encode(args), landed: landed)
     } catch {
-      if kind == .mutation { handed.unmake() }
+      if kind == .mutation { taken.unmake() }
       throw error
     }
     do {
@@ -252,7 +252,7 @@ private actor Opener {
   private let deployment: Deployment?
   private let subscriber: WebSocketStateSubscriber?
   private let store: EmbeddedStore
-  private let handed: Handed
+  private let taken: Taken
   private let exporter: (any SpanExporter)?
   private var phase = Phase.idle
 
@@ -268,12 +268,12 @@ private actor Opener {
 
   init(
     deployment: Deployment?, subscriber: WebSocketStateSubscriber?, store: EmbeddedStore,
-    handed: Handed, exporter: (any SpanExporter)?
+    taken: Taken, exporter: (any SpanExporter)?
   ) {
     self.deployment = deployment
     self.subscriber = subscriber
     self.store = store
-    self.handed = handed
+    self.taken = taken
     self.exporter = exporter
   }
 
@@ -289,11 +289,11 @@ private actor Opener {
     case .idle:
       break
     }
-    let (deployment, subscriber, store, handed, exporter) = (deployment, subscriber, store, handed, exporter)
+    let (deployment, subscriber, store, taken, exporter) = (deployment, subscriber, store, taken, exporter)
     let opening = Task {
       let device: Host
       do {
-        device = try await Host.open(store: store, deployment: deployment, handed: handed, exporter: exporter)
+        device = try await Host.open(store: store, deployment: deployment, taken: taken, exporter: exporter)
       } catch {
         throw MobileConvexClient.failure(error)
       }

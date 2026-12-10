@@ -1,3 +1,4 @@
+mod hold;
 mod performer;
 
 use std::{
@@ -10,6 +11,7 @@ use binding::values::Sink;
 use binding::values::Values;
 use pack::Renamed;
 
+pub use hold::*;
 pub use performer::CemPerformer;
 
 use super::{BridgeError, dial, json_read, open};

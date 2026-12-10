@@ -6,6 +6,7 @@ import dev.convex.embedded.host.closed
 import dev.convex.embedded.host.mapped
 import dev.convex.embedded.host.opened
 import dev.convex.embedded.host.Performer
+import dev.convex.embedded.host.Released
 import dev.convex.embedded.host.Settle
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CallRequest
@@ -110,7 +111,7 @@ internal class Device private constructor(
    * The landing of the last turn whose block the main thread ran, which a mutation names
    * (docs/spec/fields/base.yaml, Device); the client's, shared with it.
    */
-  private val handed: Handed,
+  private val taken: Taken,
   private val context: Context,
   /** docs/spec/sync/status.yaml, Exported */
   private val spans: Spans?,
@@ -310,7 +311,7 @@ internal class Device private constructor(
     val input = build(0L)
     val call = give(input)
     if (state !is State.Open) {
-      if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) handed.unmake()
+      if (input is CoreInput.Call && input.request.kind == CallKind.Mutation) taken.unmake()
       answered.completeExceptionally(refusal)
     } else {
       answers[call] = answered
@@ -367,7 +368,7 @@ internal class Device private constructor(
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition), unless a mutation the client made is still untaken (Taken): [handed] holds it
+   * Transition), unless a mutation the client made is still untaken (Taken): [taken] holds it
    * then. A block still queued once the store stopped taking inputs hands nothing. The landing the turn stood at,
    * [stood] when it moved, is the one its calls name once the block handed it. Its settlements are
    * told once it is queued, so a caller resumed on the main thread runs after it, and a main
@@ -378,7 +379,7 @@ internal class Device private constructor(
     val at = stamp
     main {
       if (state is State.Open) {
-        for (hand in handed.land(at, turn.landing, turn.took)) hand()
+        taken.land(at, turn.landing, turn.took)
       }
     }
   }
@@ -586,7 +587,7 @@ internal class Device private constructor(
       ?: StoreFailure(Failure(code = "EMBEDDED_RUNTIME", message = "embedded store ended: $error"))
     val unknown = StoreFailure(Failure(code = "EMBEDDED_COMMIT_INDETERMINATE", message = ended.failure.message))
     state = State.Ended(handle, ended)
-    handed.clear()
+    taken.clear()
     for ((call, answered) in answers) answered.completeExceptionally(if (call in writes) unknown else ended)
     answers.clear()
     writes.clear()
@@ -662,7 +663,7 @@ internal class Device private constructor(
     }
     val done = CompletableDeferred<Unit>()
     state = State.Fenced(done)
-    handed.clear()
+    taken.clear()
     edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
     edges = null
     transfers.abort()
@@ -763,7 +764,7 @@ internal class Device private constructor(
     suspend fun open(
       store: EmbeddedStore,
       deployment: Deployment?,
-      handed: Handed,
+      taken: Taken,
       exporter: SpanExporter?,
     ): Device = coroutineScope {
       mark("open")
@@ -775,7 +776,7 @@ internal class Device private constructor(
       // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
-      val device = Device(deployment, handed, store.application, exporter?.let(::Spans))
+      val device = Device(deployment, taken, store.application, exporter?.let(::Spans))
       if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
       val slot = Slot(store.path, device.context.noBackupFilesDir)
@@ -830,66 +831,37 @@ private class Turn {
 }
 
 /** docs/spec/queries/watches.yaml, Urls */
-internal class Hand(val subscriber: Long, val hand: () -> Unit, val shown: (() -> Unit)?)
+internal class Hand(val subscriber: Long, private val handed: () -> Unit, private val told: (() -> Unit)?) : Released {
+  override fun hand() = handed()
 
-/**
- * The landing a client was last handed, and the mutations it made that no turn is known to have
- * taken, behind which the main thread holds every turn's answers (docs/spec/queries/watches.yaml,
- * Taken): landed on the main thread, counted where a call is made.
- */
-internal class Handed {
-  private var at: Long? = null
-  private var untaken = 0
-  private var behind = ArrayList<Hand>()
-  private var stood: Long? = null
+  override fun shown() {
+    told?.invoke()
+  }
+}
 
-  /** A mutation is made: the landing it names; its turns' answers are held until one takes it. */
-  @Synchronized
+/** docs/spec/queries/watches.yaml, Taken */
+internal class Taken {
+  private val hold = Native.holdOpen()
+
   fun make(): Long? {
-    untaken += 1
-    return at
+    val landed = LongArray(1)
+    return if (Native.holdMake(hold, landed)) landed[0] else null
   }
 
-  /** A mutation made never reached the core: what it held lands on the main thread. */
   fun unmake() {
-    val held = synchronized(this) {
-      untaken -= 1
-      untaken == 0 && behind.isNotEmpty()
-    }
-    if (held) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { for (hand in release()) hand() })
+    if (Native.holdUnmake(hold)) Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { Native.holdRelease(hold) })
   }
 
-  /**
-   * On the main thread: a turn standing at [landed] that took [took] mutations released [hands].
-   * What to hand now: every answer held and these, each subscriber's last alone, once no mutation
-   * made is untaken; none before.
-   */
-  @Synchronized
-  fun land(landed: Long?, hands: List<Hand>, took: Int): List<() -> Unit> {
-    untaken -= took
-    stood = landed
-    behind.addAll(hands)
-    return released()
+  fun land(landed: Long?, hands: List<Hand>, took: Int) {
+    val subscribers = LongArray(hands.size) { hands[it].subscriber }
+    Native.holdLand(hold, landed != null, landed ?: 0L, took, subscribers, hands.toTypedArray<Released>())
   }
 
-  @Synchronized
-  private fun release(): List<() -> Unit> = released()
-
-  private fun released(): List<() -> Unit> {
-    if (untaken > 0) return emptyList()
-    at = stood
-    val last = HashMap<Long, Int>()
-    behind.forEachIndexed { index, held -> last[held.subscriber] = index }
-    val handing = behind.filterIndexed { index, held -> last[held.subscriber] == index }.map { it.hand }
-    val shown = behind.mapNotNull { it.shown }
-    behind = ArrayList()
-    return handing + shown
-  }
-
-  /** The store closed: nothing it held is handed, and no mutation of it is waited on. */
-  @Synchronized
   fun clear() {
-    untaken = 0
-    behind = ArrayList()
+    Native.holdClear(hold)
+  }
+
+  fun close() {
+    Native.holdClose(hold)
   }
 }

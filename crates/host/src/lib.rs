@@ -33,6 +33,8 @@ mod answer;
 mod clock;
 #[cfg(feature = "endpoint")]
 pub mod endpoint;
+#[cfg(feature = "abi-c")]
+mod hold;
 mod once;
 #[cfg(feature = "endpoint")]
 mod peer;

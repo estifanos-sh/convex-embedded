@@ -256,6 +256,48 @@ private func text(_ slice: CemSlice) -> String {
   String(decoding: UnsafeBufferPointer(start: slice.ptr, count: Int(slice.len)), as: UTF8.self)
 }
 
+/// docs/spec/queries/watches.yaml, Taken
+final class Taken: Sendable {
+  private let hold = cem_hold_open()
+
+  deinit {
+    cem_hold_close(hold)
+  }
+
+  func make() -> Int64? {
+    var landed: Int64 = 0
+    return cem_hold_make(hold, &landed) ? landed : nil
+  }
+
+  func unmake() {
+    guard cem_hold_unmake(hold) else { return }
+    DispatchQueue.main.async { cem_hold_release(self.hold) }
+  }
+
+  func land(_ landed: Int64?, _ hands: [Hand], took: UInt32) {
+    let subscribers = hands.map { UInt64($0.subscriber) }
+    let contexts: [UnsafeMutableRawPointer?] = hands.map { Unmanaged.passRetained($0).toOpaque() }
+    cem_hold_land(
+      hold, landed != nil, landed ?? 0, took, subscribers, contexts, UInt(contexts.count), Self.handed,
+      Self.released)
+  }
+
+  func clear() {
+    cem_hold_clear(hold)
+  }
+
+  private static let handed: CemHand = { context in
+    guard let context else { return }
+    Unmanaged<Hand>.fromOpaque(context).takeUnretainedValue().hand()
+  }
+
+  private static let released: CemReleased = { context, shown in
+    guard let context else { return }
+    let hand = Unmanaged<Hand>.fromOpaque(context).takeRetainedValue()
+    if shown { hand.shown?() }
+  }
+}
+
 /// The bytes the library lent in `slice` for the call, copied out.
 private func copied(_ slice: CemSlice) -> [UInt8] {
   guard let pointer = slice.ptr else { return [] }

@@ -1,6 +1,7 @@
 mod android;
 #[cfg(target_os = "android")]
 mod assets;
+mod hold;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -20,6 +21,7 @@ use zeroize::Zeroize as _;
 pub use android::*;
 #[cfg(target_os = "android")]
 pub(crate) use assets::Assets;
+pub use hold::*;
 
 use super::{BridgeError, dial, json_read, open};
 use crate::{Answer, Host, Once, Performer, Settled, Turn};
