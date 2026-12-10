@@ -35,6 +35,7 @@ use sequence::chunk::items::Ids;
 use sequence::chunk::key::{Author, El, Inc, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
+use sequence::chunk::rank::Rank;
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Seg, Text};
 use sequence::chunk::values::Values;
@@ -70,8 +71,9 @@ pub(super) fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
 
-/// A record as a call carries it: its writer's index, its counter, its rows.
-pub(super) type Record = (u32, i64, Vec<Edited>);
+/// A record as a call carries it: its writer's index, its counter, its rows, and the rank its
+/// rows fold at, none for an unframed record.
+pub(super) type Record = (u32, i64, Vec<Edited>, Option<Rank>);
 
 pub(super) struct Deployment {
     kind: Kind,
@@ -546,7 +548,7 @@ impl Deployment {
         let records: Vec<Record> = writer
             .send(usize::MAX)
             .into_iter()
-            .map(|(counter, edits)| (index, counter, edits))
+            .map(|(counter, edits)| (index, counter, edits, None))
             .collect();
         self.version += 1;
         self.fold(&records, true)
@@ -634,7 +636,7 @@ impl Deployment {
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (refused, handler, seed): Judges<'_>,
+        (refused, handler, seed, stamp): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
         self.taken = None;
@@ -676,6 +678,10 @@ impl Deployment {
                 continue;
             }
             logged = true;
+            // docs/spec/fields/conflicts.yaml, Framed
+            let rank = (1..sequence::SAFE)
+                .contains(&stamp(*counter))
+                .then(|| Rank::new(super::PRINCIPAL, stamp(*counter), super::CHAIN));
             let admitted = self.admitted.entry(index).or_default();
             *admitted = (*admitted).max(*counter);
             let written = self.written.entry(tie).or_default();
@@ -699,7 +705,7 @@ impl Deployment {
                     verdicts.push(Verdict::Retracted);
                 } else {
                     self.version = version;
-                    self.fold(&[(index, *counter, correction)], false)?;
+                    self.fold(&[(index, *counter, correction, rank)], false)?;
                     self.replaced += 1;
                     verdicts.push(Verdict::Replaced);
                 }
@@ -707,7 +713,7 @@ impl Deployment {
             }
             match handler(*counter) {
                 Ran::As => {
-                    folding.push((index, *counter, edits.clone()));
+                    folding.push((index, *counter, edits.clone(), rank));
                     verdicts.push(Verdict::Applied);
                 }
                 Ran::Kept => {
@@ -715,7 +721,7 @@ impl Deployment {
                     verdicts.push(Verdict::Retracted);
                 }
                 Ran::More => {
-                    folding.push((index, *counter, edits.clone()));
+                    folding.push((index, *counter, edits.clone(), rank));
                     self.version = version;
                     self.fold(&folding, true)?;
                     folding.clear();
@@ -728,7 +734,7 @@ impl Deployment {
                         verdicts.push(Verdict::Applied);
                         continue;
                     }
-                    self.fold(&[(index, *counter, correction)], false)?;
+                    self.fold(&[(index, *counter, correction, rank)], false)?;
                     self.replaced += 1;
                     verdicts.push(Verdict::Replaced);
                 }
@@ -756,12 +762,14 @@ impl Deployment {
     fn fold(&mut self, records: &[Record], admit: bool) -> Out<()> {
         let version = self.version;
         for (at, address) in self.addresses.iter().enumerate() {
-            let ops: Vec<(u32, i64, &Edited)> = records
+            let ops: Vec<(u32, i64, &Edited, Option<Rank>)> = records
                 .iter()
-                .flat_map(|(writer, counter, edits)| {
-                    edits.iter().map(move |edited| (*writer, *counter, edited))
+                .flat_map(|(writer, counter, edits, rank)| {
+                    edits
+                        .iter()
+                        .map(move |edited| (*writer, *counter, edited, *rank))
                 })
-                .filter(|(_, _, edited)| edited.address == *address)
+                .filter(|(_, _, edited, _)| edited.address == *address)
                 .collect();
             if ops.is_empty() {
                 continue;
@@ -790,8 +798,13 @@ impl Deployment {
                 Content::Marks => fold.valued(docs.valued.clone()),
                 Content::Text => fold,
             };
-            for (writer, counter, edited) in ops {
-                admitted(&mut fold, &self.ties, (writer, counter, &edited.ops), admit)?;
+            for (writer, counter, edited, rank) in ops {
+                admitted(
+                    &mut fold,
+                    &self.ties,
+                    (writer, counter, &edited.ops, rank),
+                    admit,
+                )?;
                 self.folded += 1;
             }
             let mut folded = fold
@@ -847,20 +860,21 @@ impl Deployment {
     }
 }
 
-/// What a call's records are judged by, by counter: whether a handler threw, what it wrote, and
-/// the record's seed.
+/// What a call's records are judged by, by counter: whether a handler threw, what it wrote, the
+/// record's seed, and the stamp its push states, 0 for none.
 pub(super) type Judges<'a> = (
     &'a BTreeSet<i64>,
     &'a dyn Fn(i64) -> Ran,
     &'a dyn Fn(i64) -> u64,
+    &'a dyn Fn(i64) -> u64,
 );
 
-/// One record's ops folded, admitted first unless the deployment authored them itself (a
-/// correction).
+/// One record's ops folded at its rank (`component/chunked/fold.ts`, `#rank`), admitted first
+/// unless the deployment authored them itself (a correction).
 fn admitted(
     fold: &mut Fold<'_>,
     ties: &BTreeMap<u32, Tie>,
-    (writer, counter, ops): (u32, i64, &[sequence::chunk::op::Op]),
+    (writer, counter, ops, rank): (u32, i64, &[sequence::chunk::op::Op], Option<Rank>),
     admit: bool,
 ) -> Out<()> {
     let refused =
@@ -871,7 +885,7 @@ fn admitted(
     if admit && let Some(why) = unadmitted(fold, ops, writer)? {
         return Err(refused(why));
     }
-    fold.ranked(None);
+    fold.ranked(rank);
     fold.record(ops, &[writer])
         .map(drop)
         .map_err(|e| format!("EMBEDDED_INVARIANT: the fold refused #{writer}.{counter}: {e}"))

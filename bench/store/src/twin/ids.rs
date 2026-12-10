@@ -60,7 +60,7 @@ fn answered(device: &mut Device, deployment: &mut Deployment, call: &Call) -> Ou
     let verdicts = deployment.push(
         (index, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
+        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs, &|_| 0),
         &mut |_, value| hosted(value),
     )?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;

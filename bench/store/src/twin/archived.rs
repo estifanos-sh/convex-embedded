@@ -315,6 +315,7 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
             &std::collections::BTreeSet::new(),
             &|_| Ran::As,
             &i64::unsigned_abs,
+            &|_| 0,
         ),
         &mut |_, expected| expected.clone(),
     )?;

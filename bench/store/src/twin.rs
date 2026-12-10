@@ -918,6 +918,8 @@ struct System<'a> {
     /// The next write's seed, and the seeds of the records the model's row applied.
     seeds: u64,
     applied: BTreeSet<u64>,
+    /// The model row's floors by name (docs/spec/fields/conflicts.yaml, Framed).
+    framed: BTreeMap<String, u64>,
     /// Power cuts so far, the fresh writers the devices opened under, and the fences that set
     /// a marker.
     cuts: u64,
@@ -1136,6 +1138,7 @@ impl<'a> System<'a> {
             frames: [0; 9],
             seeds: 0,
             applied: BTreeSet::new(),
+            framed: BTreeMap::new(),
             cuts: 0,
             rotations: 0,
             marks: 0,
@@ -2120,6 +2123,7 @@ impl<'a> System<'a> {
         let mut cursor = None;
         let mut fence = false;
         let mut entries = Vec::with_capacity(device.queue.len());
+        let mut stamps = BTreeMap::new();
         let sendable = self.sendable(d)?;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         for counter in device.queue.iter().take(sendable) {
@@ -2128,6 +2132,7 @@ impl<'a> System<'a> {
                 .minted(&mut device.fields, NAME, *counter, &mut cursor)
                 .map_err(|error| format!("its mint: {error}"))?;
             fence |= minted.3;
+            stamps.insert(*counter, minted.2);
             entries.push((NAME.to_owned(), *counter));
         }
         let call = device
@@ -2192,6 +2197,7 @@ impl<'a> System<'a> {
             .map(|kept| (kept.counter, kept.seed))
             .collect();
         let seed = |counter: i64| seeds.get(&counter).copied().unwrap_or(u64::MAX);
+        let stamp = |counter: i64| stamps.get(&counter).copied().unwrap_or(0);
         let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
@@ -2218,11 +2224,11 @@ impl<'a> System<'a> {
         let sent = (call.records.as_slice(), call.pairs.as_slice());
         let mut verdicts =
             self.deployment
-                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
+                .push(whom, sent, (&refused, &handler, &seed, &stamp), &mut draw)?;
         if lost {
-            verdicts = self
-                .deployment
-                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
+            verdicts =
+                self.deployment
+                    .push(whom, sent, (&refused, &handler, &seed, &stamp), &mut draw)?;
         }
         if let Some(counter) = self.deployment.taken.take() {
             return Err(format!(
@@ -2235,9 +2241,15 @@ impl<'a> System<'a> {
         }
         self.frames[8] += sealing.len() as u64;
         let (mut said, fates) = judged(
-            (d, device, &mut *self.model, &mut self.applied),
+            (
+                d,
+                device,
+                &mut *self.model,
+                &mut self.applied,
+                &mut self.framed,
+            ),
             &call.records,
-            &verdicts,
+            (&verdicts, &stamp),
             (&more, &self.deployment.unkeyed, whom.0, version),
         )?;
         if !sealing.is_empty() {
@@ -2627,9 +2639,15 @@ fn named(op: &str) -> Option<&str> {
     reason = "the said lines and each record's fate, folded at `version`"
 )]
 fn judged(
-    (d, device, model, applied): (usize, &Device, &mut Model, &mut BTreeSet<u64>),
+    (d, device, model, applied, framed): (
+        usize,
+        &Device,
+        &mut Model,
+        &mut BTreeSet<u64>,
+        &mut BTreeMap<String, u64>,
+    ),
     records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
-    verdicts: &[Verdict],
+    (verdicts, stamp): (&[Verdict], &dyn Fn(i64) -> u64),
     (more, unkeyed, index, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32, u32),
 ) -> Out<(Vec<String>, Vec<(i64, Fate, Option<u32>)>)> {
     let mut said = Vec::with_capacity(verdicts.len());
@@ -2653,7 +2671,29 @@ fn judged(
                 if unkeyed.contains(&(index, *counter)) {
                     said.push("ran at head, its ops dropped".to_owned());
                 } else {
-                    model.apply("main", &owner, &kept.intent.words)?;
+                    // docs/spec/fields/conflicts.yaml, Framed
+                    let stamp = stamp(*counter);
+                    let words = if (1..sequence::SAFE).contains(&stamp) {
+                        let stands: Vec<&str> = kept
+                            .intent
+                            .words
+                            .split(" | ")
+                            .filter(|op| {
+                                named(op)
+                                    .and_then(|name| framed.get(name))
+                                    .is_none_or(|floor| stamp > *floor)
+                            })
+                            .collect();
+                        for name in stands.iter().filter_map(|op| named(op)) {
+                            framed.insert(name.to_owned(), stamp);
+                        }
+                        stands.join(" | ")
+                    } else {
+                        kept.intent.words.clone()
+                    };
+                    if !words.is_empty() {
+                        model.apply("main", &owner, &words)?;
+                    }
                 }
                 if *verdict == Verdict::Replaced
                     && let Some(intent) = more.get(counter)

@@ -229,13 +229,13 @@ fn flown(
         Nest::Blocks => deployment.push(
             author,
             records,
-            (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
+            (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs, &|_| 0),
             &mut |_, value| hosted(value),
         )?,
         Nest::Nodes | Nest::Items => deployment.push(
             author,
             records,
-            (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs),
+            (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs, &|_| 0),
             &mut |_, expected| expected.clone(),
         )?,
     };
