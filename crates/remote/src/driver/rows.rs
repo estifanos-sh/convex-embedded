@@ -199,12 +199,8 @@ pub(crate) struct HeldPage {
     /// Its rows are in the store: restored, or written since. Kept by the page the lane holds,
     /// whatever page `hold` is handed.
     landed: bool,
-    /// docs/spec/sync/pages.yaml, Applied: its watch's latest answer is the one the store holds.
     /// Kept by the page the lane holds, whatever page `hold` is handed.
-    current: bool,
-    /// The deployment time its landed answer was read at. Kept by the page the lane holds,
-    /// whatever page `hold` is handed.
-    read: Option<Timestamp>,
+    currency: Currency,
     seam: Option<Value>,
 }
 
@@ -270,6 +266,58 @@ enum Answer {
     #[default]
     Asked,
     Answered,
+}
+
+/// docs/spec/sync/pages.yaml, Applied: whether a held page's watch's latest answer is the one the
+/// store holds, and the deployment time its landed answer was read at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Currency {
+    /// Not read at a deployment time since it was opened or restored, nor current.
+    Unread,
+    /// Read at a deployment time, and its watch has answered since without the store holding it.
+    Behind(Timestamp),
+    /// Its watch's latest answer is the one the store holds: read at a deployment time, once one
+    /// answered.
+    Current(Option<Timestamp>),
+}
+
+impl Currency {
+    const fn read(self) -> Option<Timestamp> {
+        match self {
+            Self::Unread => None,
+            Self::Behind(at) => Some(at),
+            Self::Current(at) => at,
+        }
+    }
+
+    const fn current(self) -> bool {
+        matches!(self, Self::Current(_))
+    }
+
+    /// Its landed answer was read at `at`.
+    const fn read_at(self, at: Timestamp) -> Self {
+        match self {
+            Self::Unread | Self::Behind(_) => Self::Behind(at),
+            Self::Current(_) => Self::Current(Some(at)),
+        }
+    }
+
+    /// Its watch answered what the store holds.
+    const fn applied(self) -> Self {
+        match self {
+            Self::Unread => Self::Current(None),
+            Self::Behind(at) => Self::Current(Some(at)),
+            Self::Current(at) => Self::Current(at),
+        }
+    }
+
+    /// Its watch is let go of, or its answer is no longer the store's.
+    const fn unapplied(self) -> Self {
+        match self {
+            Self::Unread | Self::Current(None) => Self::Unread,
+            Self::Behind(at) | Self::Current(Some(at)) => Self::Behind(at),
+        }
+    }
 }
 
 /// docs/spec/sync/pages.yaml, Untaken
@@ -427,8 +475,7 @@ impl HeldPage {
             lived: false,
             followed: false,
             landed: false,
-            current: false,
-            read: None,
+            currency: Currency::Unread,
             seam: page.seam,
         }
     }
@@ -480,8 +527,7 @@ impl HeldPage {
             lived: false,
             followed: false,
             landed: false,
-            current: false,
-            read: None,
+            currency: Currency::Unread,
             seam: self.seam.clone(),
         }
     }
@@ -830,7 +876,7 @@ pub(crate) struct RowsLane {
     /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
     entries: BTreeMap<(Key, Box<str>), Arc<str>>,
     restored: bool,
-    /// How many held pages are `landed`.
+    /// How many held pages are `landed`, moved by `tally` alone.
     landed: usize,
     /// Where each scope entry stands, by key: exactly the scope's keys.
     standings: BTreeMap<Key, Stance>,
@@ -901,10 +947,10 @@ pub(crate) struct RowsLane {
     /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers naming a row the device
     /// does not hold.
     desynced: Vec<(Arc<str>, RemoteError)>,
-    /// How many held pages were `read` at a deployment time, and those not `current` ordered by
-    /// it: the earliest is the time every held page has answered at or after. A `current` page
-    /// stands at every transition since, however long ago it last changed, since Convex sends a
-    /// query's result only when it changes.
+    /// How many held pages' `currency` was read at a deployment time, and the `Behind` pages
+    /// ordered by it, both moved by `recount` alone: the earliest is the time every held page has
+    /// answered at or after. A `Current` page stands at every transition since, however long ago
+    /// it last changed, since Convex sends a query's result only when it changes.
     answered: usize,
     answered_order: BTreeSet<(Timestamp, Arc<str>)>,
     /// Whether history that went stale dropped pages the turn must open again.
@@ -1075,14 +1121,12 @@ impl RowsLane {
         page.followed = before.as_ref().is_some_and(|held| held.followed);
         if let Some(held) = &before {
             page.landed = held.landed;
-            page.current = held.current;
-            page.read = held.read;
+            page.currency = held.currency;
             self.unmark(&page_id, held);
             self.unfile(held.result_key());
         } else {
-            page.current = false;
-            page.read = None;
-            self.landed += usize::from(page.landed);
+            page.currency = Currency::Unread;
+            self.tally(false, page.landed);
         }
         *self
             .filed
@@ -1216,12 +1260,9 @@ impl RowsLane {
         self.printed.remove(page_id);
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
         let page_id = &page_id;
-        self.landed -= usize::from(std::mem::take(&mut held.landed));
-        held.current = false;
-        if let Some(at) = held.read.take() {
-            self.answered -= 1;
-            self.answered_order.remove(&(at, Arc::clone(page_id)));
-        }
+        self.tally(std::mem::take(&mut held.landed), false);
+        self.recount(page_id, held.currency, Currency::Unread);
+        held.currency = Currency::Unread;
         self.tails.left(page_id);
         self.unfile(held.result_key());
         self.unwatched.remove(page_id);
@@ -1271,14 +1312,18 @@ impl RowsLane {
 
     /// Marks the page held as `page_id` landed, or not.
     fn land(&mut self, page_id: &str, on: bool) {
-        if let Some(page) = self.pages.get_mut(page_id)
-            && std::mem::replace(&mut page.landed, on) != on
-        {
-            if on {
-                self.landed += 1;
-            } else {
-                self.landed -= 1;
-            }
+        if let Some(page) = self.pages.get_mut(page_id) {
+            let before = std::mem::replace(&mut page.landed, on);
+            self.tally(before, on);
+        }
+    }
+
+    /// A held page's `landed` moved from `before` to `after`.
+    const fn tally(&mut self, before: bool, after: bool) {
+        match (before, after) {
+            (false, true) => self.landed += 1,
+            (true, false) => self.landed -= 1,
+            (false, false) | (true, true) => {}
         }
     }
 
@@ -1974,18 +2019,36 @@ impl RowsLane {
 
     /// `page_id` answered at the deployment time `at`.
     fn answered_at(&mut self, page_id: &str, at: Timestamp) {
-        let id = self.page_key(page_id);
+        self.move_currency(page_id, &|currency| currency.read_at(at));
+    }
+
+    /// Moves `page_id`'s currency by `step`.
+    fn move_currency(&mut self, page_id: &str, step: &dyn Fn(Currency) -> Currency) {
         let Some(page) = self.pages.get_mut(page_id) else {
             return;
         };
-        match page.read.replace(at) {
-            Some(before) => {
-                self.answered_order.remove(&(before, Arc::clone(&id)));
-            }
-            None => self.answered += 1,
+        let before = page.currency;
+        page.currency = step(before);
+        let after = page.currency;
+        let id = self.page_key(page_id);
+        self.recount(&id, before, after);
+    }
+
+    /// A held page's currency moved from `before` to `after`.
+    fn recount(&mut self, page_id: &Arc<str>, before: Currency, after: Currency) {
+        if before == after {
+            return;
         }
-        if !page.current {
-            self.answered_order.insert((at, id));
+        if let Currency::Behind(at) = before {
+            self.answered_order.remove(&(at, Arc::clone(page_id)));
+        }
+        if let Currency::Behind(at) = after {
+            self.answered_order.insert((at, Arc::clone(page_id)));
+        }
+        match (before.read(), after.read()) {
+            (None, Some(_)) => self.answered += 1,
+            (Some(_), None) => self.answered -= 1,
+            (None, None) | (Some(_), Some(_)) => {}
         }
     }
 
@@ -2074,12 +2137,14 @@ impl RowsLane {
         for failing in std::mem::take(&mut self.failing).into_values() {
             session.base.unsubscribe(failing.subscriber);
         }
-        for (page_id, held) in &mut self.pages {
-            if std::mem::take(&mut held.current)
-                && let Some(at) = held.read
-            {
-                self.answered_order.insert((at, Arc::clone(page_id)));
-            }
+        let current = self
+            .pages
+            .iter()
+            .filter(|(_, held)| held.currency.current())
+            .map(|(page_id, _)| Arc::clone(page_id))
+            .collect::<Vec<_>>();
+        for page_id in current {
+            self.move_currency(&page_id, &Currency::unapplied);
         }
         let valid = self.valid.map_or(i64::MIN, i64::from);
         if self.lived > 0 {
@@ -2523,8 +2588,7 @@ impl RowsLane {
             lived: false,
             followed: false,
             landed: false,
-            current: false,
-            read: None,
+            currency: Currency::Unread,
             seam: None,
         };
         let open = Open {
@@ -3545,12 +3609,7 @@ impl RowsLane {
         if self.lives(page_id) {
             self.stalled.insert(Arc::clone(page_id));
         }
-        if let Some(held) = self.pages.get_mut(page_id)
-            && std::mem::take(&mut held.current)
-            && let Some(at) = held.read
-        {
-            self.answered_order.insert((at, Arc::clone(page_id)));
-        }
+        self.move_currency(page_id, &Currency::unapplied);
         Some(watch)
     }
 
@@ -3930,7 +3989,7 @@ impl RowsLane {
             if !watch.spans(held)
                 || self.refusing.contains_key(&*page_id)
                 || self.pushed.is_some_and(|at| ts < at)
-                || held.read.is_some_and(|at| ts <= at)
+                || held.currency.read().is_some_and(|at| ts <= at)
                 || session
                     .base
                     .latest_results()
@@ -4211,12 +4270,7 @@ impl RowsLane {
         if !self.stalled.remove(page_id) && !self.lives(page_id) {
             self.entering.insert(Arc::clone(page_id));
         }
-        if let Some(held) = self.pages.get_mut(page_id)
-            && !std::mem::replace(&mut held.current, true)
-            && let Some(at) = held.read
-        {
-            self.answered_order.remove(&(at, Arc::clone(page_id)));
-        }
+        self.move_currency(page_id, &Currency::applied);
     }
 
     /// The watch of `page_id` took up its answer `latest`: a page whose follows moved while it was
@@ -4264,7 +4318,10 @@ impl RowsLane {
         self.valid = Some(through);
         let mut live = BTreeSet::new();
         for page_id in std::mem::take(&mut self.entering) {
-            let current = self.pages.get(&page_id).is_some_and(|held| held.current)
+            let current = self
+                .pages
+                .get(&page_id)
+                .is_some_and(|held| held.currency.current())
                 && !self.dormant.contains(&page_id);
             let Some(held) = self
                 .pages

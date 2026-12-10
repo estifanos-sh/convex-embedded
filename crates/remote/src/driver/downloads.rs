@@ -24,29 +24,39 @@ use crate::{ChangedRow, RemoteResult, RemoteTick};
 /// (docs/spec/files/hosted.yaml, Missing, Refused).
 #[derive(Default)]
 pub(super) struct Downloads {
-    walk: Option<Walk>,
-    /// A page left a file waiting, a pull asked, or the clock fired: a walk is owed.
-    owed: bool,
+    walk: Walk,
     /// The last walk failed a transfer: the clock owes the next, and the lane fails until a walk
     /// ends without failure.
     retry: Retry,
 }
 
-/// One walk of the download queue: the download it took last, whether a transfer failed, and the
-/// transfer in flight.
+/// Where the lane's walk of the download queue stands.
 #[derive(Default)]
-struct Walk {
-    after: Option<String>,
-    failed: bool,
-    get: Option<Get>,
+enum Walk {
+    /// No walk is under way or owed.
+    #[default]
+    Rest,
+    /// A page left a file waiting, a pull asked, or the clock fired: a walk is owed.
+    Owed,
+    /// A walk under way, waiting on the transfer of the download it took last, which the next
+    /// step reads past: whether an earlier transfer of the walk failed, and whether another walk
+    /// is owed once it ends.
+    Took { get: Get, failed: bool, owed: bool },
 }
 
-/// A file whose bytes the host is appending to `stage`.
+/// A file whose bytes the host is appending to `stage`, read by the transfer `op`.
 struct Get {
     op: OpId,
     download: PendingDownload,
     stage: u64,
-    canceled: bool,
+    transfer: Transfer,
+}
+
+/// Whether the host was asked to drop the transfer, which answers either way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Asked,
+    Canceled,
 }
 
 impl Downloads {
@@ -64,42 +74,44 @@ impl Downloads {
     pub(super) fn retry(&mut self) {
         if self.retry.waiting() {
             self.retry.fired();
-            self.owed = true;
+            self.owe();
         }
     }
 
     /// Asks the host to drop the transfer in flight, once. Its answer still ends the walk's step.
     pub(super) fn abandon(&mut self, session: &mut Session) {
-        if let Some(get) = self.walk.as_mut().and_then(|walk| walk.get.as_mut())
-            && !get.canceled
+        if let Walk::Took { get, .. } = &mut self.walk
+            && get.transfer == Transfer::Asked
         {
-            get.canceled = true;
+            get.transfer = Transfer::Canceled;
             session.effects.push(Effect::Cancel { op: get.op });
         }
     }
 
     /// A page left a file waiting: the lane owes a walk.
     pub(super) fn owe(&mut self) {
-        self.owed = true;
+        if let Walk::Took { owed, .. } = &mut self.walk {
+            *owed = true;
+        } else {
+            self.walk = Walk::Owed;
+        }
     }
 
     /// A pull asks: the lane owes a walk, unless one failed a transfer, whose files wait for the
     /// next connection event (docs/spec/files/hosted.yaml, Downloads).
     pub(super) fn pulled(&mut self) {
         if !self.retry.failing() {
-            self.owed = true;
+            self.owe();
         }
     }
 
     /// Starts the walk the lane owes, unless one is under way.
     pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.walk.is_some() || !self.owed {
-            return Ok(tick);
+        if let Walk::Owed = self.walk {
+            self.walk = Walk::Rest;
+            self.step(session, &mut tick, None, false, false)?;
         }
-        self.owed = false;
-        self.walk = Some(Walk::default());
-        self.step(session, &mut tick)?;
         Ok(tick)
     }
 
@@ -113,41 +125,48 @@ impl Downloads {
         status: &Result<u32, String>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let Some(walk) = self.walk.as_mut() else {
-            return Ok(tick);
+        let (get, failed, owed) = match std::mem::take(&mut self.walk) {
+            Walk::Took { get, failed, owed } if get.op == op => (get, failed, owed),
+            walk => {
+                self.walk = walk;
+                return Ok(tick);
+            }
         };
-        let Some(get) = walk.get.take_if(|get| get.op == op) else {
-            return Ok(tick);
+        let after = get.download.local_storage_id.clone();
+        let failed = match Self::install(session, get, matches!(status, Ok(200..=299)))? {
+            Some(true) => {
+                tick.row(Self::changed(after.clone()));
+                failed
+            }
+            Some(false) => failed,
+            None => true,
         };
-        let local = get.download.local_storage_id.clone();
-        match Self::install(session, get, matches!(status, Ok(200..=299)))? {
-            Some(true) => tick.row(Self::changed(local)),
-            Some(false) => {}
-            None => walk.failed = true,
-        }
-        self.step(session, &mut tick)?;
+        self.step(session, &mut tick, Some(after), failed, owed)?;
         Ok(tick)
     }
 
-    /// Takes the walk's downloads until one needs a transfer, which it starts, or the walk ends. A
-    /// download whose bytes the store already holds installs by reference.
-    fn step(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+    /// Takes the walk's downloads past `after` until one needs a transfer, which it starts, or the
+    /// walk ends. A download whose bytes the store already holds installs by reference.
+    fn step(
+        &mut self,
+        session: &mut Session,
+        tick: &mut RemoteTick,
+        mut after: Option<String>,
+        failed: bool,
+        owed: bool,
+    ) -> RemoteResult<()> {
         loop {
-            let Some(after) = self.walk.as_ref().map(|walk| walk.after.clone()) else {
-                return Ok(());
-            };
+            let from = after.take();
             let next = session
                 .store
-                .read(move |store| Ok(store.download().page(after.as_deref(), 1)?))?
+                .read(move |store| Ok(store.download().page(from.as_deref(), 1)?))?
                 .pop();
             let Some(download) = next else {
-                let failed = self.walk.take().is_some_and(|walk| walk.failed);
                 self.retry = if failed { Retry::Backoff } else { Retry::Clear };
+                self.walk = if owed { Walk::Owed } else { Walk::Rest };
                 return Ok(());
             };
-            if let Some(walk) = self.walk.as_mut() {
-                walk.after = Some(download.local_storage_id.clone());
-            }
+            after = Some(download.local_storage_id.clone());
             let held = download.clone();
             if session
                 .store
@@ -164,14 +183,16 @@ impl Downloads {
                 url: download.file.url.clone(),
                 chunk: u32::try_from(opened.chunk).unwrap_or(u32::MAX),
             });
-            if let Some(walk) = self.walk.as_mut() {
-                walk.get = Some(Get {
+            self.walk = Walk::Took {
+                get: Get {
                     op,
                     download,
                     stage,
-                    canceled: false,
-                });
-            }
+                    transfer: Transfer::Asked,
+                },
+                failed,
+                owed,
+            };
             return Ok(());
         }
     }

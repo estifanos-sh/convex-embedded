@@ -33,8 +33,12 @@ enum Reply {
     Wire,
     /// The deployment's answer to the call, and the commit timestamp it named.
     Answered(FunctionResult, Option<Timestamp>),
-    /// The answers read from it, which have yet to settle.
-    Read(VecDeque<RecordAnswer>),
+    /// The answers read from it, which have yet to settle, and the commit timestamp the answer
+    /// named, which their settlements carry.
+    Read {
+        answers: VecDeque<RecordAnswer>,
+        at: Option<Timestamp>,
+    },
 }
 
 /// The one batch call on the wire, the replica it went under, and where its reply stands.
@@ -619,7 +623,8 @@ pub(crate) struct PushLane {
     /// What a settle that failed had settled, durably, for the host to see before the driver
     /// ends.
     carried: RemoteTick,
-    /// The commit timestamp the call's answer named, kept for its settlements.
+    /// The commit timestamp the writer's last answered call named, which its next held call
+    /// carries (docs/spec/fields/log.yaml, Behind).
     committed_at: Option<Timestamp>,
     /// The replica the lane's counters and acknowledgements are of.
     replica: Option<ReplicaId>,
@@ -781,7 +786,7 @@ impl PushLane {
                     call.sent.len(),
                     matches!(call.reply, Reply::Answered(..)),
                     match &call.reply {
-                        Reply::Read(answers) => answers.len(),
+                        Reply::Read { answers, .. } => answers.len(),
                         Reply::Wire | Reply::Answered(..) => 0,
                     }
                 )
@@ -1289,16 +1294,21 @@ impl PushLane {
         let Some(call) = self.call.as_mut() else {
             return Ok(tick);
         };
+        let Reply::Read {
+            at: committed_at, ..
+        } = call.reply
+        else {
+            return Ok(tick);
+        };
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        let committed_at = self.committed_at;
         let fences = session.store.read(|store| Ok(store.wal().fences()?))?;
         let mut reclaimed = None;
         let mut stopped = false;
         let mut first = true;
         let halved = matches!(self.failure.state, Failed::Halved { .. });
         let mut ran = 0;
-        'answers: while let Reply::Read(answers) = &mut call.reply
+        'answers: while let Reply::Read { answers, .. } = &mut call.reply
             && let Some(answer) = answers.pop_front()
         {
             let (Some(sent), Some(&entry)) = (call.sent.front(), call.went.front()) else {
@@ -1428,18 +1438,20 @@ impl PushLane {
             self.call = None;
             return Ok(tick);
         }
-        match self.ended(session, &mut tick, reclaimed) {
+        match self.ended(session, &mut tick, reclaimed, committed_at) {
             Ok(()) => Ok(tick),
             Err(error) => self.failed(tick, error),
         }
     }
 
-    /// The call's answers are settled, and a reclaimed or acked answer marks the replica.
+    /// The call's answers, committed at `committed_at`, are settled, and a reclaimed or acked
+    /// answer marks the replica.
     fn ended(
         &mut self,
         session: &Session,
         tick: &mut RemoteTick,
         reclaimed: Option<u64>,
+        committed_at: Option<Timestamp>,
     ) -> RemoteResult<()> {
         if let Some(held) = self.held.as_mut() {
             Self::refiled(held, &mut self.watch, session)?;
@@ -1453,9 +1465,7 @@ impl PushLane {
                 .iter()
                 .flat_map(|envelope| envelope.held.iter().map(|_| Verdict::NotRun))
                 .collect();
-            let ts = self
-                .committed_at
-                .map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
+            let ts = committed_at.map_or_default(|at| u64::try_from(at.nanos()).unwrap_or(0));
             let landed = std::mem::take(&mut call.landed);
             let chunks = match self.held.as_ref() {
                 Some(held) => self.watch.landed(held, landed)?,
@@ -1568,7 +1578,7 @@ impl PushLane {
         };
         let (result, committed_at) = match std::mem::replace(&mut call.reply, Reply::Wire) {
             Reply::Wire => return Ok(false),
-            read @ Reply::Read(_) => {
+            read @ Reply::Read { .. } => {
                 call.reply = read;
                 return Ok(true);
             }
@@ -1603,7 +1613,10 @@ impl PushLane {
                 .store
                 .read(|store| Ok(store.session().registered(ts)?))?;
         }
-        call.reply = Reply::Read(answers.into());
+        call.reply = Reply::Read {
+            answers: answers.into(),
+            at: committed_at,
+        };
         Ok(true)
     }
 
