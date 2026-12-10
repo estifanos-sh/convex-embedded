@@ -108,7 +108,9 @@ Deferred:
     transaction holds the row: read it, by a query that handed it or by a `get` the stale snapshot
     did not answer (Snapshot), or wrote it, plainly, by insert or delete, or by a seat
     (mutations/nested.yaml, Seated). A deferred record's receipt is logged with its call's other
-    deferred records, one component call for them all (mutations/replay.yaml, Runs). One naming a
+    deferred records, one component call for them all (mutations/replay.yaml, Runs); so is the
+    receipt of a record that renders where every collaborative field it writes is held, for it
+    renders by folding (below) and nothing its run does waits on its receipt. One naming a
     row inserts its log rows and leaves their rendering to the row's settle (fields/sequencer.yaml,
     Lag), which refuses the record, where it does, in every field of the row (fields/merge.yaml,
     Cut), so whole; one naming none has nothing to render, and every effect it has commits in its

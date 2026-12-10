@@ -151,14 +151,14 @@
   {
     "side": "deployment",
     "class": "calls cost touched | push written receipts",
-    "seed": 5,
+    "seed": 10,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },
   {
     "side": "deployment",
     "class": "calls cost touched | settle steps:pass written fieldFences",
-    "seed": 7,
+    "seed": 17,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },
@@ -221,7 +221,7 @@
   {
     "side": "deployment",
     "class": "calls cost touched | push read receipts",
-    "seed": 102,
+    "seed": 117,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },

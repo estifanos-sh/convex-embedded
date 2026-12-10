@@ -748,7 +748,11 @@ export class Replays {
       };
     };
     await run.owe(false, rendering && (written.length > 0 || starts.length > 0));
-    if (prepared?.defers === true && !rendering) return { deferred, ...(await left()) };
+    const folds = written.length === 0 && starts.length === 0 && unheld.length === 0;
+    if (prepared?.defers === true && (!rendering || folds)) {
+      if (rendering) seats = await this.#folds(ctx, capture, replay);
+      return { deferred, ...(await left()) };
+    }
     const logged =
       log === undefined
         ? (
@@ -764,16 +768,29 @@ export class Replays {
     if (rendering) {
       const writes = await this.#store(capture, verdicts, logged.rendered, digests, merged);
       writes.push(...(await this.#begun(capture, starts, logged.rendered)));
-      await capture.render(
-        await this.mutation.hold(ctx, capture, unheld, undefined, replay.pushed.counter + 1),
-      );
-      capture.leave(replay.heads ?? []);
-      await capture.unseat();
-      seats = capture.seats;
+      seats = await this.#folds(ctx, capture, replay, unheld);
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
     await run.owe(true);
     return Replays.logged({ deferred, ...(await left()) }, logged, digests);
+  }
+
+  /** {@link Deferred} */
+  async #folds(
+    ctx: Ctx,
+    capture: Capture,
+    replay: {
+      readonly pushed: { readonly counter: number };
+      readonly heads?: Parameters<Capture["leave"]>[0];
+    },
+    unheld: readonly Entry[] = [],
+  ): Promise<ReadonlyMap<string, Seat>> {
+    await capture.render(
+      await this.mutation.hold(ctx, capture, unheld, undefined, replay.pushed.counter + 1),
+    );
+    capture.leave(replay.heads ?? []);
+    await capture.unseat();
+    return capture.seats;
   }
 
   /**
