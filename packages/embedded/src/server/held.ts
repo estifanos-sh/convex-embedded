@@ -18,11 +18,9 @@ export class HeldKind {
 
   /** Whether the held store takes every container of `kind`: a list's or a tree's item a plain
    * value or an object whose declared keys are counts, sets, cells and maps of those, which the
-   * item holds as its own entries; a map's fields cells, values or such kinds; and no rich text. */
+   * item holds as its own entries; a map's fields cells, values or such kinds. */
   static #keyed(this: void, kind: Kind): boolean {
     switch (kind.kind) {
-      case "rich":
-        return false;
       case "list":
       case "tree":
         return (

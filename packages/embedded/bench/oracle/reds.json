@@ -53,13 +53,6 @@
   {
     "side": "scale",
     "harness": "core spaced keystroke",
-    "gate": "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)",
-    "owner": "wfollow / P3",
-    "cause": "push against _settle:run on roomUnits._id and roomUnits.by_unit[table,rowId,unit] (a push renders the unit, room.ts:484, which the settle's fold replaces, room.ts:535) and rowControls.by_row[table,rowId] (chunked/store.ts:159, sequenced/controls.ts:51, patched by the fold, fields.ts:1192 and :2007): 2 of 4 pushes at depth 19, 142 of 144 at 1000; none push against push in this world"
-  },
-  {
-    "side": "scale",
-    "harness": "core spaced keystroke",
     "gate": "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)",
     "owner": "wfollow / P3",
     "cause": "a push makes 9 component calls at depth 1 and 17-61 at 1000: one fields:push a record, for a record rendering its held fields logs alone to learn what it rendered (replays.ts), beside one or two chunks:hold, chunks:view, fields:view and fields:walk a push; a settle makes 1-3 (fields:driving twice, fields:fold, fields:hand); each record schedules its own steps:pass job (pass.ts:57)"

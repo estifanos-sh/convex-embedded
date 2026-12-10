@@ -447,7 +447,7 @@ pub(super) fn holds(kind: &Kind) -> bool {
 
 /// Whether the held store takes every container of `kind`: a list's or a tree's item a plain
 /// value or an object whose declared keys are counts, sets, cells and maps of those, which the
-/// item holds as its own entries; a map's fields cells, values or such kinds; and no rich text.
+/// item holds as its own entries; a map's fields cells, values or such kinds.
 fn keyed(kind: &Kind) -> bool {
     match kind {
         Kind::List(item) | Kind::Tree(item) => match &**item {
@@ -456,8 +456,7 @@ fn keyed(kind: &Kind) -> bool {
             _ => false,
         },
         Kind::Map(fields) => fields.iter().all(|(_, inner)| keyed(inner)),
-        Kind::Rich => false,
-        Kind::Text | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
+        Kind::Text | Kind::Rich | Kind::Set | Kind::Count | Kind::Cell | Kind::Value => true,
     }
 }
 
