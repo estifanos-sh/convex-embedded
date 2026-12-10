@@ -7,7 +7,8 @@
 //! a text whose characters each show their `b` mark as their `v` (0 unmarked), one character
 //! marked a write; a paper is an object whose title is rich and whose `items` part is its
 //! `blocks`, each block's `ref` the model's key of its token (`asg`), minted `m<n>` by a device and
-//! hosted `h<n>` by the deployment.
+//! hosted `h<n>` by the deployment; an outline is a tree whose every node holds its token as its
+//! text `t` too, written with the node, and read back as that token only where the two agree.
 
 use std::collections::BTreeMap;
 
@@ -418,6 +419,7 @@ impl Tokens {
                     })
                     .collect(),
             ),
+            Kind::Outline => outlined(self.seed(Kind::Tree, size, named)),
             Kind::Map => {
                 let mut out = Object::with_capacity(size.min(self.keys));
                 for n in 0..size.min(self.keys) {
@@ -442,6 +444,10 @@ impl Tokens {
             Kind::Text => self.text(view, pick, at),
             Kind::List => self.list(view, pick, at),
             Kind::Tree => self.tree(view, pick, at),
+            Kind::Outline => {
+                let (next, intent) = self.tree(view, pick, at);
+                (outlined(next), intent)
+            }
             Kind::Map => self.map(view, pick, at),
             Kind::Rich => self.rich(view, pick, at),
             Kind::Paper => self.paper(view, pick, at, by),
@@ -866,16 +872,13 @@ pub(super) fn observe(kind: Kind, value: &Value) -> String {
             };
             format!("{} . . .", joined(order))
         }
-        Kind::List | Kind::Tree => {
+        Kind::List | Kind::Tree | Kind::Outline => {
             let held = items(value);
             let ids: BTreeMap<&str, &str> = held
                 .iter()
                 .filter_map(|item| Some((text(item, "_id")?, text(item, "k")?)))
                 .collect();
-            let order = held
-                .iter()
-                .map(|item| clean(text(item, "k").unwrap_or("?")))
-                .collect();
+            let order = held.iter().map(|item| spelled(kind, item)).collect();
             let mut v = Vec::new();
             let mut parent = Vec::new();
             for item in &held {
@@ -887,7 +890,7 @@ pub(super) fn observe(kind: Kind, value: &Value) -> String {
                     Some(Value::Int64(n)) => v.push(format!("{}:{n}", clean(token))),
                     _ => {}
                 }
-                if kind == Kind::Tree {
+                if kind != Kind::List {
                     let shown = match item.get("parent") {
                         Some(Value::String(id)) => ids
                             .get(id.as_str())
@@ -921,6 +924,38 @@ pub(super) fn observe(kind: Kind, value: &Value) -> String {
             format!(". . . {}", joined(keys))
         }
     }
+}
+
+/// An item's token as the model reads it: an outline's node whose text `t` is not its token reads
+/// as both, a token the model never minted.
+fn spelled(kind: Kind, item: &Object) -> String {
+    let token = text(item, "k").unwrap_or("?");
+    match text(item, "t") {
+        Some(t) if kind == Kind::Outline && t != token => clean(&format!("{token}!{t}")),
+        _ => clean(token),
+    }
+}
+
+/// `value`'s nodes, each that holds no text `t` given its token as one (an outline's node as its
+/// device or seed writes it).
+fn outlined(value: Value) -> Value {
+    let Value::Array(nodes) = value else {
+        return value;
+    };
+    Value::Array(
+        nodes
+            .into_iter()
+            .map(|node| match node {
+                Value::Object(mut fields) if fields.get("t").is_none() => {
+                    if let Some(token) = text(&fields, "k").map(str::to_owned) {
+                        fields.insert("t", Value::String(token));
+                    }
+                    Value::Object(fields)
+                }
+                node => node,
+            })
+            .collect(),
+    )
 }
 
 /// The standing tree tokens a value shows (an object's `nodes`): what a re-key of a tree insert

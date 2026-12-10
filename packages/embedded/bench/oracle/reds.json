@@ -238,5 +238,19 @@
     "seed": 98,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "device",
+    "class": "unstarted flipped | a record its fold refused, marked | ended Folded",
+    "seed": 1,
+    "owner": "wflipped",
+    "cause": "docs/spec/fields/log.yaml, Flipped: Held::marked holds a marker's refusal for a record not yet answered only where the marker's writer is the driver's current one; after a power cut, or a crash with the store's marker set, the record goes again under the retired writer, so a marker landing before that answer is read as another writer's and revised, and the record answered applied folds (confirmed: holding it for a retired writer too turns seeds 1 and 113 green; seed 33's retired writer is not even listed, for Held::resume retires only writers of records sent before the close)"
+  },
+  {
+    "side": "device",
+    "class": "flipped | a record its fold refused, marked | ended Folded",
+    "seed": 33,
+    "owner": "wflipped",
+    "cause": "docs/spec/fields/log.yaml, Flipped: Held::marked holds a marker's refusal for a record not yet answered only where the marker's writer is the driver's current one; after a power cut, or a crash with the store's marker set, the record goes again under the retired writer, so a marker landing before that answer is read as another writer's and revised, and the record answered applied folds (confirmed: holding it for a retired writer too turns seeds 1 and 113 green; seed 33's retired writer is not even listed, for Held::resume retires only writers of records sent before the close)"
   }
 ]

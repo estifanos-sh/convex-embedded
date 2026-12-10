@@ -5,7 +5,8 @@
 //! has no device store to crash, and its histories are the twin's with those removed. A third
 //! stream of the seed turns half the texts rich and half the objects papers (`Kind::Rich`,
 //! `Kind::Paper`), which the TypeScript oracle does not draw: their histories are the TypeScript's
-//! of a text or an object, half of them unstarted. Half the unstarted histories take a `move` in
+//! of a text or an object, half of them unstarted. A tree of objects (`Kind::Outline`) is replayed,
+//! never drawn: see its kind. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
 //! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
 //! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
@@ -15,7 +16,9 @@
 //! Born), that device writing on before the bare answer lands. A sixth stream draws a power cut
 //! after a device's push or call on the wire, which takes the device back to what its last fence
 //! synced, the deployment having admitted what it sent since, then a write of that device under
-//! the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml, Fresh).
+//! the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml, Fresh). An eighth
+//! turns a write now and then into a `flip`: its record is answered applied while the fold
+//! refuses it, which a marker tells the device (docs/spec/fields/log.yaml, Flipped).
 
 use serde_json::{Value as Json, json};
 
@@ -114,6 +117,13 @@ pub(super) enum Step {
     Fly {
         d: usize,
     },
+    /// A write whose record the deployment answers applied and its fold refuses, marked so
+    /// (docs/spec/fields/log.yaml, Flipped).
+    Flip {
+        d: usize,
+        pick: f64,
+        at: f64,
+    },
 }
 
 impl Step {
@@ -129,7 +139,8 @@ impl Step {
             | Self::Reopen { d }
             | Self::Cut { d }
             | Self::Reconnect { d }
-            | Self::Fly { d } => Some(*d),
+            | Self::Fly { d }
+            | Self::Flip { d, .. } => Some(*d),
             Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
     }
@@ -147,6 +158,7 @@ impl Step {
             Self::Cut { .. } => Self::Cut { d },
             Self::Reconnect { .. } => Self::Reconnect { d },
             Self::Fly { .. } => Self::Fly { d },
+            Self::Flip { pick, at, .. } => Self::Flip { d, pick, at },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
             Self::Move { pick, at } => Self::Move { pick, at },
@@ -188,6 +200,9 @@ impl Step {
             Self::Cut { d } => format!("cut d{}", d + 1),
             Self::Reconnect { d } => format!("reconnect d{}", d + 1),
             Self::Fly { d } => format!("fly d{}", d + 1),
+            Self::Flip { d, pick, at } => {
+                format!("flip d{} pick={} at={}", d + 1, f(*pick), f(*at))
+            }
         }
     }
 
@@ -212,6 +227,7 @@ impl Step {
             Self::Cut { d } => json!({"t": "cut", "d": d}),
             Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
             Self::Fly { d } => json!({"t": "fly", "d": d}),
+            Self::Flip { d, pick, at } => json!({"t": "flip", "d": d, "pick": pick, "at": at}),
         }
     }
 
@@ -245,6 +261,7 @@ impl Step {
             "cut" => Self::Cut { d },
             "reconnect" => Self::Reconnect { d },
             "fly" => Self::Fly { d },
+            "flip" => Self::Flip { d, pick, at },
             _ => return None,
         })
     }
@@ -296,7 +313,7 @@ pub(super) struct History {
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
 const KINDS: [Kind; 5] = [Kind::Text, Kind::List, Kind::Tree, Kind::Map, Kind::Object];
 /// Every kind a replay names: the TypeScript's and the twin's own.
-const NAMED: [Kind; 7] = [
+const NAMED: [Kind; 8] = [
     Kind::Text,
     Kind::List,
     Kind::Tree,
@@ -304,6 +321,7 @@ const NAMED: [Kind; 7] = [
     Kind::Object,
     Kind::Rich,
     Kind::Paper,
+    Kind::Outline,
 ];
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
 /// `history.ts`, `WIDE`: the keys a wide map draws from, past four.
@@ -323,6 +341,8 @@ const CUT: f64 = 0.2;
 const WRONGED: f64 = 0.5;
 /// A write's `run` its handler takes as writing more than its ops (`Handler::More`).
 const REPLACED: f64 = 0.8;
+/// A drawn write turned a `flip` this often.
+const FLIP: f64 = 0.1;
 
 impl History {
     /// `history.ts`, `Histories.draw`, word for word, then the twin's own steps.
@@ -405,6 +425,14 @@ impl History {
             steps = prefix;
         }
         steps = Self::cut(seed, steps);
+        let mut eighth = Random::new(seed ^ 0x666c_6970);
+        for step in &mut steps {
+            if let Step::Write { d, pick, at, .. } = *step
+                && eighth.next() < FLIP
+            {
+                *step = Step::Flip { d, pick, at };
+            }
+        }
         Self {
             seed,
             kind,

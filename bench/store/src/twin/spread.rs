@@ -9,11 +9,9 @@
 use storage::held::Mutation;
 use value::{Object, Value};
 
-use std::collections::BTreeSet;
-
 use remote::held::{Answer, Settled};
 
-use super::deployment::{Deployment, Ran, held};
+use super::deployment::{Deployment, Judge, Ran, held};
 use super::pairs::landed;
 use super::{Device, NAME, Out};
 
@@ -103,7 +101,7 @@ pub(super) fn pushed(
     let verdicts = deployment.push(
         whom,
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
+        (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
         &mut |_, _| wrote(&read),
     )?;
     let said = format!("{verdicts:?}");

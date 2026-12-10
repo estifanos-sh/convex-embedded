@@ -44,7 +44,10 @@
 //! wrote more, the deployment's correction in the chunks the answer carries, the view it showed
 //! kept as a revision: docs/spec/mutations/revisions.yaml, Archive) or retracted (its
 //! handler kept what it read, the record out of the view at once; docs/spec/fields/log.yaml,
-//! Prepared). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
+//! Prepared). A write drawn to flip is answered applied while the stand-in's fold refuses it and
+//! marks it: the marker stands until a call forgets it, lands with every landing and ahead of every
+//! answer, and the record ends refused whichever comes first (docs/spec/fields/log.yaml,
+//! Flipped). A failure is shrunk as the TypeScript shrinker does: devices, the seed's size, each
 //! write's handler drawn plain, then steps by halves.
 
 mod archived;
@@ -74,7 +77,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use remote::held::{
-    Answer, Chunks, Code, Delivery, Fields, Held, Page, Resumed, Settled, Transition, Verdict,
+    Answer, Chunks, Code, Delivery, Fields, Held, Marker, Page, Resumed, Settled, Transition,
+    Verdict,
 };
 use sequence::Writer;
 use serde_json::Value as Json;
@@ -82,7 +86,7 @@ use storage::held::{Field, Mutation, Phase};
 use storage::{EmbeddedStore, FieldAt, StoreSchema};
 use value::Value;
 
-use deployment::{Deployment, Ran as Wrote, held};
+use deployment::{Deployment, Judge, Ran as Wrote, held};
 use history::{Handler, History, SIZES, Step};
 use model::Model;
 use values::{By, Intent, Tokens, hosted, observe, shown};
@@ -121,6 +125,15 @@ pub enum Kind {
     /// the row is filed under, and plain keys; the Lean model's object, its title, `items` and
     /// `top` parts.
     Paper,
+    /// A tree of objects, each node declaring a text `t` beside its plain keys, as the product's
+    /// notes tree does (`bench/merge/src/merge/chunk/kinds.rs`, `Notes`): the Lean model's tree,
+    /// each node's text its own token, so a text held apart from its node reads as a token the
+    /// model never minted. Replayed, not drawn: a device holds a container a node's text
+    /// (docs/spec/fields/kinds.yaml, Composed) that the component's field does not
+    /// (`chunked/field.ts` reads `Fold.addresses`, its declared addresses alone), and each such
+    /// container numbers its first chunk 1, so a started answer the stand-in builds from the
+    /// device's containers names one document under several and lands as no device holds it.
+    Outline,
 }
 
 impl Kind {
@@ -133,6 +146,7 @@ impl Kind {
             Self::Object => "object",
             Self::Rich => "rich",
             Self::Paper => "paper",
+            Self::Outline => "outline",
         }
     }
 
@@ -141,6 +155,7 @@ impl Kind {
         match self {
             Self::Rich => "text",
             Self::Paper => "object",
+            Self::Outline => "tree",
             _ => self.name(),
         }
     }
@@ -169,6 +184,9 @@ impl Kind {
                 ("title".to_owned(), Schema::Rich),
                 ("blocks".to_owned(), Schema::List(item())),
             ]),
+            Self::Outline => {
+                Schema::Tree(Box::new(Schema::Map(vec![("t".to_owned(), Schema::Text)])))
+            }
         }
     }
 }
@@ -200,7 +218,7 @@ impl Failure {
             .message
             .split_once(": ")
             .unwrap_or((self.message.as_str(), ""));
-        let what = erase(what);
+        let what = erase(what.split_once(" (record ").map_or(what, |(what, _)| what));
         format!(
             "{}{} | {place} | {}",
             if unstarted { "unstarted " } else { "" },
@@ -307,7 +325,7 @@ struct Kept {
     /// Drawn fresh at its write, as a record's seed is at its mint: no cut takes it back.
     seed: u64,
     intent: Intent,
-    refuse: bool,
+    judge: Judge,
     handler: Handler,
     /// The deployment's version whose commit folded it.
     folded: Option<u32>,
@@ -722,7 +740,7 @@ impl Device {
                     name: NAME.to_owned(),
                     counter: record.counter,
                     writer: record.writer,
-                    answered: record.stage.phase() == Phase::Sent,
+                    answered: record.stage.answered(),
                     retracted: record.stage.retracted(),
                 });
             }
@@ -793,6 +811,10 @@ struct System<'a> {
     cuts: u64,
     rotations: u32,
     marks: u64,
+    /// docs/spec/fields/log.yaml, Flipped: the markers the deployment holds, each until a call
+    /// forgets it, delivered with every landing and ahead of every answer; the next marker's id.
+    markers: Vec<Marker>,
+    marker: u64,
 }
 
 /// What the devices' seeded re-keys of a text did (`Folds`: `aligned`, `keyed`, `span`,
@@ -1027,6 +1049,8 @@ impl<'a> System<'a> {
             cuts: 0,
             rotations: 0,
             marks: 0,
+            markers: Vec::new(),
+            marker: 0,
         }
     }
 
@@ -1144,13 +1168,14 @@ impl<'a> System<'a> {
     fn take(&mut self, step: &Step) -> Result<(), Failure> {
         match *step {
             Step::Write { d, pick, at, run } => {
-                self.write(d, (pick, at), false, Handler::decode(run))
+                self.write(d, (pick, at), Judge::Runs, Handler::decode(run))
             }
+            Step::Flip { d, pick, at } => self.write(d, (pick, at), Judge::Flipped, Handler::As),
             Step::Refuse { d, pick, at } => {
                 if !self.devices.get(d).is_some_and(|device| device.online) {
                     return Ok(());
                 }
-                self.write(d, (pick, at), true, Handler::As)?;
+                self.write(d, (pick, at), Judge::Refused, Handler::As)?;
                 self.push(d, false)
             }
             Step::Push { d, .. } => self.push(d, false),
@@ -1223,7 +1248,7 @@ impl<'a> System<'a> {
         &mut self,
         d: usize,
         (pick, at): (f64, f64),
-        refuse: bool,
+        judge: Judge,
         handler: Handler,
     ) -> Result<(), Failure> {
         let kind = self.history.kind;
@@ -1258,14 +1283,14 @@ impl<'a> System<'a> {
             counter,
             seed,
             intent: intent.clone(),
-            refuse,
+            judge,
             handler,
             folded: None,
             fate: Fate::Unsent,
             excused: None,
         });
         self.say(format!("d{} #{counter} {}", d + 1, intent.words));
-        if refuse {
+        if judge == Judge::Refused {
             return Ok(());
         }
         self.hold(d, "own view after its write")
@@ -1299,6 +1324,7 @@ impl<'a> System<'a> {
                 .into_iter()
                 .map(|(writer, admission)| (writer, NAME.to_owned(), None, admission))
                 .collect(),
+            markers: self.markers.clone(),
             ..Transition::default()
         };
         let foreign = device.foreign(self.deployment.first())?;
@@ -1607,14 +1633,13 @@ impl<'a> System<'a> {
         // `lean/Embedded/Cut.lean`, `arm`: the first send of an open's stretch follows
         // the fence that keeps the marker, its mint and its writer.
         device.persist()?;
-        if device.arm()? {
+        let armed = device.arm()?;
+        // docs/spec/sync/reclaim.yaml, Sealed: a call naming a writer sealed follows a fence of
+        // the answers that drained it; a call that fences (one forgetting markers whose revisions
+        // it holds, docs/spec/fields/log.yaml, Flipped) follows one too.
+        if armed || call.fence || !sealing.is_empty() {
             device.fence()?;
-            self.marks += 1;
-            self.model.send(&format!("copy at{d} fence{d}"))?;
-        } else if !sealing.is_empty() {
-            // docs/spec/sync/reclaim.yaml, Sealed: a call naming a writer sealed follows a fence
-            // of the answers that drained it.
-            device.fence()?;
+            self.marks += u64::from(armed);
             self.model.send(&format!("copy at{d} fence{d}"))?;
         }
         let device = self.devices.get_mut(d).ok_or("no device")?;
@@ -1625,12 +1650,12 @@ impl<'a> System<'a> {
             .flat_map(|(_, _, edits)| edits)
             .map(|edited| edited.ops.len())
             .sum();
-        let refused: BTreeSet<i64> = device
+        let judges: BTreeMap<i64, Judge> = device
             .records
             .iter()
-            .filter(|kept| kept.refuse)
-            .map(|kept| kept.counter)
+            .map(|kept| (kept.counter, kept.judge))
             .collect();
+        let judge = |counter: i64| judges.get(&counter).copied().unwrap_or(Judge::Runs);
         if std::env::var_os("TWIN_DEBUG").is_some() {
             for (_, counter, edits) in &call.records {
                 if let Some(log) = &mut self.log {
@@ -1680,13 +1705,28 @@ impl<'a> System<'a> {
             (device.index_of(call.writer), tie)
         };
         let sent = (call.records.as_slice(), call.pairs.as_slice());
+        self.markers
+            .retain(|marker| !call.forget.contains(&marker.id));
         let mut verdicts =
             self.deployment
-                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
+                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?;
+        let flipped = std::mem::take(&mut self.deployment.flipped);
+        if !flipped.is_empty() {
+            self.marker += 1;
+            self.markers.push(Marker {
+                id: self.marker,
+                writer: call.writer,
+                field: NAME.to_owned(),
+                flipped: flipped
+                    .iter()
+                    .map(|counter| (*counter, Code::Rejected))
+                    .collect(),
+            });
+        }
         if lost {
             verdicts = self
                 .deployment
-                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
+                .push(whom, sent, (&judge, &handler, &seed), &mut draw)?;
         }
         if let Some(counter) = self.deployment.taken.take() {
             return Err(format!(
@@ -1705,6 +1745,9 @@ impl<'a> System<'a> {
         )?;
         if !sealing.is_empty() {
             said.push(format!("named {} retired writer(s) sealed", sealing.len()));
+        }
+        if !flipped.is_empty() {
+            said.push(format!("its fold refused {flipped:?}, marked"));
         }
         let receipt = self
             .deployment
@@ -1789,6 +1832,20 @@ impl<'a> System<'a> {
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);
         device.held.heard = Some(device.front());
+        // docs/spec/fields/log.yaml, Flipped: a fold's marker can land before its push's answer;
+        // the twin's answer carries the field's chunks, which the marker's commit refuses past, so
+        // every marker standing lands first.
+        let marked = device
+            .held
+            .transition(
+                &mut device.fields,
+                Transition {
+                    ts: u64::from(flight.version),
+                    markers: self.markers.clone(),
+                    ..Transition::default()
+                },
+            )
+            .map_err(|error| format!("its markers: {error}"))?;
         let probe = growth::Probe::now(device.store.as_ref());
         let (usage, settled) = bench_trace::HEAP.measure(|| {
             device.held.answer(
@@ -1828,7 +1885,12 @@ impl<'a> System<'a> {
                 device.queue.len()
             ));
         }
-        let (refused, unpaired) = device.take(settled, kind, &flight.row, foreign);
+        let (refused, unpaired) = device.take(
+            marked.into_iter().chain(settled).collect(),
+            kind,
+            &flight.row,
+            foreign,
+        );
         self.aligned.unpaired += unpaired;
         device.archives(&flight.replaced)?;
         let mut said = flight.said;
@@ -1978,7 +2040,7 @@ impl<'a> System<'a> {
                             self.fail("invariant", format!("{name} refused EMBEDDED_INVARIANT"))
                         );
                     }
-                    Fate::Refused(code) if !kept.refuse && kept.excused.is_none() => {
+                    Fate::Refused(code) if kept.judge == Judge::Runs && kept.excused.is_none() => {
                         return Err(self.fail(
                             "refused",
                             format!("{name} refused {code:?}, which the model applies"),
@@ -1986,6 +2048,12 @@ impl<'a> System<'a> {
                     }
                     Fate::Unsent => {
                         return Err(self.fail("lost", format!("{name}: never sent")));
+                    }
+                    fate if kept.judge == Judge::Flipped && !matches!(fate, Fate::Refused(_)) => {
+                        return Err(self.fail(
+                            "flipped",
+                            format!("a record its fold refused, marked: ended {fate:?} ({name})"),
+                        ));
                     }
                     _ => {}
                 }
@@ -2052,6 +2120,9 @@ fn judged(
         match verdict {
             Verdict::Applied | Verdict::Replaced => {
                 fates.push((*counter, Fate::Sent, Some(version)));
+                if kept.judge == Judge::Flipped {
+                    continue;
+                }
                 // A record a cut took back and sent again was applied at its first answer.
                 if !applied.insert(kept.seed) {
                     continue;

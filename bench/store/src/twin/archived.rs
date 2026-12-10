@@ -27,7 +27,7 @@ use remote::held::{Answer, Code, Settled, Verdict};
 use storage::held::{Doc, Field, Mutation};
 use value::{Object, Value};
 
-use super::deployment::{Deployment, Ran, held};
+use super::deployment::{Deployment, Judge, Ran, held};
 use super::pairs::landed;
 use super::{Device, NAME, Out, at};
 
@@ -311,11 +311,7 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
     let verdicts = deployment.push(
         (copy.index, copy.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (
-            &std::collections::BTreeSet::new(),
-            &|_| Ran::As,
-            &i64::unsigned_abs,
-        ),
+        (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
         &mut |_, expected| expected.clone(),
     )?;
     if verdicts.iter().any(|verdict| *verdict != Verdict::Applied) {

@@ -21,7 +21,7 @@ use remote::held::{Answer, Call, Code, Settled, Transition};
 use storage::held::Mutation;
 use value::Value;
 
-use super::deployment::{Deployment, Ran, held};
+use super::deployment::{Deployment, Judge, Ran, held};
 use super::{Device, Kind, NAME, Out};
 
 /// The most records one call carries (docs/spec/mutations/nested.yaml).
@@ -177,7 +177,7 @@ fn answered(
     let verdicts = deployment.push(
         (index, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs),
+        (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
         &mut |_, expected| expected.clone(),
     )?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;

@@ -18,7 +18,7 @@ use remote::held::{Answer, Call, Chunks, Delivery, Verdict};
 use storage::held::Mutation;
 use value::{Object, Value};
 
-use super::deployment::{Deployment, Ran, held};
+use super::deployment::{Deployment, Judge, Ran, held};
 use super::drain::{broke, landed, mint, none, refusals, scratch, since};
 use super::history::Random;
 use super::ids::{hosted, written};
@@ -233,13 +233,13 @@ fn flown(
         Nest::Blocks => deployment.push(
             author,
             records,
-            (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
+            (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
             &mut |_, value| hosted(value),
         )?,
         Nest::Nodes | Nest::Items => deployment.push(
             author,
             records,
-            (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs),
+            (&|_| Judge::Runs, &|_| Ran::As, &i64::unsigned_abs),
             &mut |_, expected| expected.clone(),
         )?,
     };

@@ -10,13 +10,11 @@
 //! the id the device minted for it, each hold one command; and a settled row the view no longer
 //! holds, written back by the id the device minted for it, is named by its hosted id.
 
-use std::collections::BTreeSet;
-
 use remote::held::{Answer, Call};
 use storage::held::Mutation;
 use value::{Object, Value};
 
-use super::deployment::{Deployment, Ran, held};
+use super::deployment::{Deployment, Judge, Ran, held};
 use super::drain::{broke, landed, mint, none, refusals, scratch, since};
 use super::{Device, NAME, Out};
 
@@ -60,7 +58,7 @@ fn answered(device: &mut Device, deployment: &mut Deployment, call: &Call) -> Ou
     let verdicts = deployment.push(
         (index, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
+        (&|_| Judge::Runs, &|_| Ran::More, &i64::unsigned_abs),
         &mut |_, value| hosted(value),
     )?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;

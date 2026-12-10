@@ -15,7 +15,10 @@
 //! as its record's ops and then the correction to what it wrote, authored by the deployment under
 //! the pusher's index (`chunked/head.ts`, `correct`), and answered replaced; one that kept what it
 //! read logs its ops retracted, folding nothing, and is answered retracted
-//! (docs/spec/fields/log.yaml, Prepared). A top-level text starts as its seed under the bound
+//! (docs/spec/fields/log.yaml, Prepared). A record drawn to flip is logged and answered applied
+//! while its fold refuses it, so it stands in no chunk and the deployment marks it refused, as a
+//! fold that commits before its push's answer lands does (docs/spec/fields/log.yaml, Flipped). A
+//! top-level text starts as its seed under the bound
 //! (`chunked/field.ts`, `Field.first`), every other kind adopts the row's value.
 //!
 //! It stands in for none of the deployment's own reads: no stale snapshot, no settle window, no
@@ -122,6 +125,20 @@ pub(super) struct Deployment {
     pub unkeyed: BTreeSet<(u32, i64)>,
     /// docs/spec/fields/log.yaml, Follow: each version's fold as a follower takes it.
     kept: Vec<(u32, Folded)>,
+    /// docs/spec/fields/log.yaml, Flipped: the counters the last call logged that its fold
+    /// refused, each answered applied.
+    pub flipped: Vec<i64>,
+}
+
+/// How the deployment judges a record (docs/spec/fields/log.yaml, Flipped).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Judge {
+    /// Run as its handler says.
+    Runs,
+    /// Its handler threw: refused in its push's answer.
+    Refused,
+    /// Logged and answered applied, its fold refusing it.
+    Flipped,
 }
 
 /// A version's fold as a follower takes it: kept, or not, for it numbered a document or the
@@ -173,6 +190,7 @@ impl Deployment {
             moved: 0,
             unkeyed: BTreeSet::new(),
             kept: Vec::new(),
+            flipped: Vec::new(),
         }
     }
 
@@ -684,10 +702,11 @@ impl Deployment {
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (refused, handler, seed): Judges<'_>,
+        (judge, handler, seed): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
         self.taken = None;
+        self.flipped.clear();
         let first = if self.started {
             self.first
         } else {
@@ -697,7 +716,7 @@ impl Deployment {
             pair.control.is_none() && pair.seed.is_some_and(|seed| Some(seed) != first)
         });
         let logs = records.iter().any(|(_, counter, _)| {
-            !self.receipts.contains_key(&(tie, *counter)) && !refused.contains(counter)
+            !self.receipts.contains_key(&(tie, *counter)) && judge(*counter) != Judge::Refused
         });
         if !moved || logs {
             self.start()?;
@@ -721,7 +740,7 @@ impl Deployment {
                 verdicts.push(verdict.clone());
                 continue;
             }
-            if refused.contains(counter) {
+            if judge(*counter) == Judge::Refused {
                 verdicts.push(Verdict::Refused(Code::Rejected));
                 continue;
             }
@@ -731,6 +750,11 @@ impl Deployment {
             *admitted = (*admitted).max(*counter);
             let written = self.written.entry(tie).or_default();
             *written = (*written).max(*counter);
+            if judge(*counter) == Judge::Flipped {
+                self.flipped.push(*counter);
+                verdicts.push(Verdict::Applied);
+                continue;
+            }
             if moved {
                 self.unkeyed.insert((index, *counter));
                 self.moved += 1;
@@ -909,10 +933,10 @@ impl Deployment {
     }
 }
 
-/// What a call's records are judged by, by counter: whether a handler threw, what it wrote, the
-/// record's seed.
+/// What a call's records are judged by, by counter: whether a handler threw or its fold refuses
+/// it, what it wrote, the record's seed.
 pub(super) type Judges<'a> = (
-    &'a BTreeSet<i64>,
+    &'a dyn Fn(i64) -> Judge,
     &'a dyn Fn(i64) -> Ran,
     &'a dyn Fn(i64) -> u64,
 );
