@@ -27,6 +27,12 @@
 //! - `peers`: each device's `peers` report names its room by the vault's id and its co-member by
 //!   the user id the verified log roots, taken directly from that co-member's own device, the
 //!   co-member's offline write held (docs/spec/sync/peers.yaml, Observed).
+//! - `unmarked`: Alice's file system refuses her next marker write and she writes twice offline:
+//!   the first write's frame waits behind the refused write, no link ends, and the second write's
+//!   marker counts both frames, which then reach Bob (docs/spec/storage/durability.md, Marker).
+//! - `overlapped`: Alice writes twice offline in back-to-back turns, her host answering each
+//!   marker write a round late: her core asks the second write only once the first is answered, so
+//!   none races and no link ends (docs/spec/storage/durability.md, Marker).
 //! - `moved`: Alice, still offline, moves the tree's second node first (`vaults:move`): the move of
 //!   the audience row crosses the link, and Bob shows the new order (Projected).
 //! - `unwiped`: as both return, every answer either device publishes of the vault row shows the
@@ -63,7 +69,9 @@
 //!   seals its pay again to the second vault (`j`), the deployment swaps it in after its replay,
 //!   and the deployment's copy opens on her device under the second vault's keyring
 //!   (docs/spec/sync/peers.yaml, Departed).
-//! - `traced`: no core traced a failure to its host in all.
+//! - `traced`: no core traced a failure to its host in all, and no core asked a second marker
+//!   write of one slot before its host answered the first, while every host answers each write a
+//!   round late and writes of one slot asked at once race as one shared temporary file makes them.
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -137,6 +145,15 @@ struct Peer {
     markers: BTreeMap<String, u32>,
     /// The device slots the host emptied as their marker counted more room frames than the store.
     rolled: u32,
+    /// The marker writes asked and not yet performed, each `(op, name, count)`: the host performs
+    /// them a round late, as Apple's and Android's do off the core's queue.
+    marks: Vec<(u32, String, u32)>,
+    /// The rounds that found two writes of one slot's marker asked at once.
+    overlaps: u32,
+    /// The marker writes still to fail, as a device's file system refuses one.
+    unmarked: u32,
+    /// The marker writes that failed, each its slot's name.
+    failed: Vec<String>,
     online: bool,
     socket: Option<u32>,
     endpoint: bool,
@@ -168,6 +185,10 @@ impl Peer {
             slots: BTreeMap::new(),
             markers: BTreeMap::new(),
             rolled: 0,
+            marks: Vec::new(),
+            overlaps: 0,
+            unmarked: 0,
+            failed: Vec::new(),
             online: true,
             socket: None,
             endpoint: false,
@@ -252,6 +273,46 @@ impl Peer {
     }
 }
 
+/// Performs the marker writes `peer`'s core asked a round before, each answered onto `inputs`:
+/// whether there were any. Writes of one slot asked at once race as one shared temporary file
+/// makes them (docs/spec/storage/durability.md, Marker): the first asked renames its count into
+/// place, and each later one finds the file gone and is answered first.
+fn perform(peer: &mut Peer, inputs: &mut Vec<CoreInput<'static>>) -> bool {
+    let marks = std::mem::take(&mut peer.marks);
+    let performed = !marks.is_empty();
+    let mut slots: BTreeMap<String, Vec<(u32, u32)>> = BTreeMap::new();
+    for (op, name, count) in marks {
+        slots.entry(name).or_default().push((op, count));
+    }
+    for (name, asked) in slots {
+        if asked.len() > 1 {
+            peer.overlaps += 1;
+        }
+        for (at, (op, count)) in asked.into_iter().enumerate().rev() {
+            let failure = if at > 0 {
+                Some("No such file or directory")
+            } else if peer.unmarked > 0 {
+                peer.unmarked -= 1;
+                Some("Input/output error")
+            } else {
+                peer.markers.insert(name.clone(), count);
+                None
+            };
+            if failure.is_some() {
+                peer.failed.push(name.clone());
+            }
+            inputs.push(CoreInput::Marked {
+                op,
+                failure: failure.map(|message| binding::HostFailure {
+                    kind: binding::HostFailureKind::Refused,
+                    message: message.to_owned(),
+                }),
+            });
+        }
+    }
+    performed
+}
+
 /// The devices, the deployment, and the links between the devices' endpoints.
 struct World {
     socket: Socket,
@@ -264,6 +325,8 @@ struct World {
     dials: u64,
     /// The dials each device asked.
     dialed: BTreeMap<usize, u64>,
+    /// The links a device's core ended.
+    unlinked: u64,
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
@@ -336,8 +399,8 @@ impl World {
         let Some(peer) = self.peers.get_mut(at) else {
             return Ok(false);
         };
-        let mut busy = false;
         let mut inputs = std::mem::take(&mut peer.inbox);
+        let mut busy = perform(peer, &mut inputs);
         let wire = std::mem::take(&mut peer.driven.wire);
         if !wire.is_empty() {
             busy = true;
@@ -458,10 +521,7 @@ impl World {
                     peer.markers.remove(&name);
                     inputs.push(CoreInput::Emptied { op, failure: None });
                 }
-                CoreEffect::Mark { op, name, count } => {
-                    peer.markers.insert(name, count);
-                    inputs.push(CoreInput::Marked { op, failure: None });
-                }
+                CoreEffect::Mark { op, name, count } => peer.marks.push((op, name, count)),
                 _ => {}
             }
         }
@@ -585,6 +645,7 @@ impl World {
                     }
                 }
                 CoreEffect::Unlink { link, refusal } => {
+                    self.unlinked += 1;
                     // A refusal ends the link at both ends under its reason, as the endpoint
                     // reports `Ended::Refused`.
                     let ended = refusal.unwrap_or_else(|| "closed".to_owned());
@@ -619,6 +680,7 @@ impl World {
                 _ => {}
             }
         }
+        busy |= !peer.marks.is_empty();
         if !inputs.is_empty() {
             busy = true;
             peer.driven.drive(inputs)?;
@@ -918,6 +980,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         next: 1,
         dials: 0,
         dialed: BTreeMap::new(),
+        unlinked: 0,
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
@@ -1130,7 +1193,9 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             Err(error) => refused.push(error),
         }
     }
-    let both = |peer: &Peer| peer.shown().is_some_and(|rows| rows == written);
+    let both = |peer: &Peer, written: &BTreeMap<u64, String>| {
+        peer.shown().is_some_and(|rows| rows == *written)
+    };
     let own = |peer: &Peer| {
         peer.shown().is_some_and(|rows| {
             written
@@ -1142,7 +1207,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let crossed = world.transmitted - before;
     judged.check(
         "offline",
-        refused.is_empty() && world.peers.iter().all(own) && world.peers.iter().all(both) && crossed > 0,
+        refused.is_empty() && world.peers.iter().all(own) && world.peers.iter().all(|peer| both(peer, &written)) && crossed > 0,
         format!(
             "written {written:?}, refused {refused:?}; alice shows {}, bob shows {}, {crossed} byte(s) crossed the link, {} key records message(s) of {} byte(s) among them ({} of {} byte(s) online before); their lists last refused {:?}",
             world.peers.first().map_or_else(String::new, shows),
@@ -1169,6 +1234,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             bob.map_or_else(String::new, |bob| seated(bob, id)),
         ),
     );
+    unmarked(&mut world, &vault, &mut written, judged)?;
     let before = world.transmitted;
     let moved = world.call(
         0,
@@ -1248,7 +1314,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let units = world.socket.documents("roomUnits")?;
     let failed: Vec<String> = world.socket.failed[failed_before..].to_vec();
     let deployed = world.deployed(&vault)?;
-    let agree = world.peers.iter().all(both);
+    let agree = world.peers.iter().all(|peer| both(peer, &written));
     let traced: Vec<String> = world
         .peers
         .iter()
@@ -1293,7 +1359,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         .collect();
     judged.check(
         "deployed",
-        touched.is_ok() && traced.is_empty() && world.peers.iter().all(both),
+        touched.is_ok() && traced.is_empty() && world.peers.iter().all(|peer| both(peer, &written)),
         format!(
             "the deployment's own write of the last secret's vault {}: {units_after} unit(s), traced {traced:?}; alice shows {}, bob shows {}",
             touched.as_ref().map_or_else(Clone::clone, |()| "committed".to_owned()),
@@ -1332,7 +1398,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         .collect();
     judged.check(
         "audience",
-        renamed.is_ok() && audienced > 0 && traced.is_empty() && world.peers.iter().all(both),
+        renamed.is_ok() && audienced > 0 && traced.is_empty() && world.peers.iter().all(|peer| both(peer, &written)),
         format!(
             "the deployment's own write of the vault row {}: {units_before} -> {audienced} unit(s) of the audience row, traced {traced:?}; alice shows {}, bob shows {}",
             renamed.as_ref().map_or_else(Clone::clone, |()| "committed".to_owned()),
@@ -1346,7 +1412,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         .and_then(|()| world.watch(1, &vault));
     judged.check(
         "restarted",
-        restarted.is_ok() && world.peers.get(1).is_some_and(both),
+        restarted.is_ok() && world.peers.get(1).is_some_and(|peer| both(peer, &written)),
         format!(
             "bob shows {} after his core ended and reopened offline (keys {}){}",
             world.peers.get(1).map_or_else(String::new, shows),
@@ -1429,13 +1495,119 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
                 .map(move |trace| format!("{} {trace}", peer.user))
         })
         .collect();
+    let overlaps: u32 = world.peers.iter().map(|peer| peer.overlaps).sum();
     judged.check(
         "traced",
-        traced.is_empty(),
-        format!("{} failure(s) traced in all: {traced:?}", traced.len()),
+        traced.is_empty() && overlaps == 0,
+        format!(
+            "{} failure(s) traced in all: {traced:?}; {overlaps} round(s) found two marker writes of one slot asked at once",
+            traced.len()
+        ),
     );
     restored(&mut world, &backup, judged)?;
     world.socket.close();
+    Ok(())
+}
+
+/// `unmarked`: both offline, Alice's file system refuses her next marker write, then she writes
+/// twice: the first write's frame waits behind the refused write and no link ends; her second
+/// write's marker counts both frames, which then cross to Bob, and his list shows both rows
+/// (docs/spec/storage/durability.md, Marker).
+fn unmarked(
+    world: &mut World,
+    vault: &Value,
+    written: &mut BTreeMap<u64, String>,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let (unlinked, dials) = (world.unlinked, world.dials);
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let failed = alice.failed.len();
+    alice.unmarked = 1;
+    let first = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(vault, 7.0, "alice"),
+    );
+    let held = world
+        .peers
+        .get(1)
+        .and_then(Peer::shown)
+        .is_some_and(|rows| !rows.contains_key(&7));
+    let second = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(vault, 8.0, "alice"),
+    );
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let shown = bob
+        .shown()
+        .is_some_and(|rows| rows.contains_key(&7) && rows.contains_key(&8));
+    let bob = shows(bob);
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let refused = alice.failed.len() - failed;
+    judged.check(
+        "unmarked",
+        first.is_ok()
+            && second.is_ok()
+            && refused == 1
+            && held
+            && shown
+            && world.unlinked == unlinked
+            && world.dials == dials,
+        format!(
+            "alice wrote 7 then 8 offline, the first's marker write refused: {}, {}; {refused} marker write(s) refused; bob {} 7 before the second write, shows {bob} after; {} link(s) ended, {} dial(s) since",
+            first.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            second.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            if held { "lacked" } else { "showed" },
+            world.unlinked - unlinked,
+            world.dials - dials,
+        ),
+    );
+    alice
+        .traces
+        .retain(|trace| !trace.ends_with("Input/output error"));
+    let (unlinked, dials, overlaps) = (world.unlinked, world.dials, alice.overlaps);
+    let mut calls = Vec::new();
+    for n in [9.0, 10.0] {
+        let call = alice.driven.next_call();
+        alice.driven.drive(vec![CoreInput::Call {
+            call,
+            request: request(CallKind::Mutation, "vaults:write", &row(vault, n, "alice")),
+        }])?;
+        calls.push(call);
+    }
+    world.settle()?;
+    let alice = world.peers.first_mut().ok_or("no alice")?;
+    let answered = calls.iter().all(|call| {
+        matches!(
+            alice.driven.settled(*call),
+            Some(CoreAnswer::Returned { .. })
+        )
+    });
+    let overlapped = alice.overlaps - overlaps;
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let shown = bob
+        .shown()
+        .is_some_and(|rows| rows.contains_key(&9) && rows.contains_key(&10));
+    judged.check(
+        "overlapped",
+        answered
+            && overlapped == 0
+            && shown
+            && world.unlinked == unlinked
+            && world.dials == dials,
+        format!(
+            "alice wrote 9 and 10 offline in back-to-back turns, her host answering a round late: answered {answered}; {overlapped} round(s) found two of her marker writes asked at once; bob shows {}; {} link(s) ended, {} dial(s) since",
+            shows(bob),
+            world.unlinked - unlinked,
+            world.dials - dials,
+        ),
+    );
+    for n in [7, 8, 9, 10] {
+        written.insert(n, "alice".to_owned());
+    }
     Ok(())
 }
 

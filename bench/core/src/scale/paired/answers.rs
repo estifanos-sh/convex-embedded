@@ -96,6 +96,7 @@ fn measured(pack: &str, program: &str, dir: &Path) -> Result<([[Answered; 2]; 2]
         next: 1,
         dials: 0,
         dialed: BTreeMap::new(),
+        unlinked: 0,
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),

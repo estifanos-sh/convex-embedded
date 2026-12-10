@@ -189,6 +189,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
         next: 1,
         dials: 0,
         dialed: BTreeMap::new(),
+        unlinked: 0,
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
