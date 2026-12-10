@@ -63,5 +63,481 @@
     "gate": "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)",
     "owner": "wfollow / P3",
     "cause": "a push makes 12 component calls at depth 1 and 45-62 at 1000, one fields:push, fields:view, chunks:hold and chunks:lows a record (14.4 records a push) beside chunks:view, chunks:log and fields:walk; a settle makes 1-3 (fields:driving twice, fields:fold, fields:hand); each record schedules its own steps:pass job (pass.ts:57), 2000 jobs for 2000 keystrokes"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost crossed | push crosses the component",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "more than one app-to-component call per operation (owner 11-09)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read admissions",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push written admissions",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read contracts",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push written passes",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:retire read receipts",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass read passes",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost crossed | settle _embedded/transport/_settle:run crosses the component",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "more than one app-to-component call per operation (owner 11-09)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read rowControls",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read fieldRoots",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:retire written receipts",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read minters",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass read fieldFences",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run written rowControls",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "cost crossed | twin push crosses the component",
+    "seed": 1,
+    "owner": "wfollow",
+    "cause": "more than one app-to-component call per operation (owner 11-09)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read contracts",
+    "seed": 2,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read mints",
+    "seed": 3,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read chunkBodies",
+    "seed": 4,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read fieldRoots",
+    "seed": 4,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read fieldRendered",
+    "seed": 4,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push written receipts",
+    "seed": 5,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read chunkHeads",
+    "seed": 7,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass written fieldFences",
+    "seed": 7,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read fieldLog",
+    "seed": 8,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "cost conflict | chunkHeads.by_field[field eq] read at src/component/chunked/store.ts:124 by fold in fold, written by chunks:log in push",
+    "seed": 8,
+    "owner": "wfollow",
+    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
+  },
+  {
+    "side": "deployment",
+    "class": "cost conflict | chunkHeads._id read at src/component/chunked/store.ts:180 by fold in fold, written by chunks:log in push",
+    "seed": 8,
+    "owner": "wfollow",
+    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkHeads",
+    "seed": 15,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkBodies",
+    "seed": 15,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkNames",
+    "seed": 15,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkRows",
+    "seed": 15,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run written chunkNames",
+    "seed": 22,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run written chunkHeads",
+    "seed": 22,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass read fieldLog",
+    "seed": 35,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 37,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:476 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 37,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | rowControls.by_row[table eq, rowId eq] read at src/component/chunked/store.ts:161 by chunks:hold in embedded:push, written by fields:fold in _embedded/transport/_settle:run",
+    "seed": 40,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push written fieldLog",
+    "seed": 51,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass read fieldIds",
+    "seed": 57,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "cost conflict | chunkRows.by_cursor[field eq, ts gte] read at src/component/chunked/reads.ts:210 by fold in fold, written by chunks:log in push",
+    "seed": 58,
+    "owner": "wfollow",
+    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass written fieldLog",
+    "seed": 65,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/settle.ts:302 by _embedded/transport/_settle:fold in _embedded/transport/_settle:run, written by _embedded/transport/notes:embeddedRun in embedded:push",
+    "seed": 77,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run written fieldIds",
+    "seed": 92,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle steps:pass written fieldIds",
+    "seed": 92,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "cost conflict | chunkAdoptions.by_index[field eq] read at src/component/chunked/reads.ts:292 by fold in fold, written by chunks:log in push",
+    "seed": 93,
+    "owner": "wfollow",
+    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read receipts",
+    "seed": 102,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | push read chunkRows",
+    "seed": 107,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_creation_time[] read at src/server/hosted.ts:194 by notes:count in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 117,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/folds.ts:165 by _embedded/transport/_settle:checking in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | chunkHeads.by_row[rowId eq, field gte, field lte] read at src/component/chunked/reads.ts:112 by chunks:view in embedded:push, written by fields:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/bases.ts:350 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:367 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:556 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:367 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:556 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/folds.ts:688 by embedded:push in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/stands.ts:158 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/stands.ts:169 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/folds.ts:643 by embedded:push in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 118,
+    "owner": "wfollow",
+    "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/bases.ts:350 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 119,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 119,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/folds.ts:165 by _embedded/transport/_settle:checking in embedded:push, written by _embedded/transport/notes:edit in embedded:push",
+    "seed": 170,
+    "owner": "wfollow",
+    "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/bases.ts:350 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/notes:edit in embedded:push",
+    "seed": 170,
+    "owner": "wfollow",
+    "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/notes:edit in embedded:push",
+    "seed": 170,
+    "owner": "wfollow",
+    "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost touched | settle _embedded/transport/_settle:run read fieldIds",
+    "seed": 180,
+    "owner": "wfollow",
+    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "deployment",
+    "class": "calls cost conflict | notes._id read at src/server/folds.ts:878 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "seed": 187,
+    "owner": "wfollow",
+    "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
+  },
+  {
+    "side": "deployment",
+    "class": "named read | the row after a settle | key d: m# shown, m# last written",
+    "seed": 255,
+    "owner": "wfollow",
+    "cause": "a value class the fold-beside-push interleaving found (the twin's settle folding first on the snapshot before the push): the row after the settle differs from the model; mechanism not read yet"
   }
 ]

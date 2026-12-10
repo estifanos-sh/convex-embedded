@@ -34,6 +34,8 @@ export default defineConfig({
     outDir: fileURLToPath(new URL("../../node_modules/.cache/oracle-build", import.meta.url)),
     emptyOutDir: true,
     minify: false,
+    // A conflict names the deployment's line that read it (`store.ts`, `Versions.where`).
+    sourcemap: true,
     target: "node24",
     rollupOptions: {
       external: ["virtual:convex-embedded"],

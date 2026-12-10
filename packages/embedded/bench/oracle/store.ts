@@ -45,10 +45,15 @@ const resolved = (value: unknown, ts: bigint): unknown => {
     : Object.fromEntries(entries);
 };
 
+/** Where a read was made: the call stack as it read, formatted only when a conflict names it. */
+export interface Site {
+  readonly stack?: string;
+}
+
 /** What a transaction read, as Convex's read set holds it: a point read by id, or an index range
  * up to where its reader stopped (`until`, the last document it took; none where it read to the
- * range's end). */
-export type Read =
+ * range's end); with the function that read it and where. */
+export type Read = (
   | { readonly table: string; readonly id: string }
   | {
       readonly table: string;
@@ -56,15 +61,27 @@ export type Read =
       readonly bounds: readonly Bound[];
       readonly desc: boolean;
       until?: Doc;
-    };
+    }
+) & { readonly by?: string; readonly site?: Site };
 
 /** A document a transaction wrote: as it stood before (none for an insert) and after (none for a
- * delete). */
+ * delete), and the function that wrote it. */
 export interface Write {
   readonly table: string;
   readonly id: string;
   readonly before: Doc | undefined;
   readonly after: Doc | undefined;
+  readonly by?: string;
+}
+
+/** A transaction's read that a write committed past its snapshot landed in: Convex's OCC refuses
+ * its commit and the mutation runs again (convex-backend `reads.rs`, `writes_overlap_by_index`).
+ * `reader` and `writer` are the operations whose transactions met. */
+export interface Conflict {
+  readonly read: Read;
+  readonly write: Write;
+  readonly reader: string;
+  readonly writer: string;
 }
 
 const rank = (value: unknown): number => {
@@ -137,6 +154,8 @@ class Scan implements AsyncIterable<Doc> {
       index: this.#index,
       bounds: [...this.#bounds],
       desc: this.#desc,
+      by: this.txn.versions.by,
+      site: Versions.site(),
     };
     this.txn.reads.push(read);
     const held = [...this.txn.table(this.table).values()].filter((doc) =>
@@ -403,7 +422,7 @@ class Txn {
       const name = id === undefined ? this.#owner(table) : table;
       const key = id ?? table;
       this.interval(`${name}\0_id\0${key}`);
-      this.reads.push({ table: name, id: key });
+      this.reads.push({ table: name, id: key, by: this.versions.by, site: Versions.site() });
       const held = this.table(name).get(key);
       const found =
         held === undefined ? this.versions.outside(name, this.version, key) : { ...held };
@@ -434,7 +453,7 @@ class Txn {
       this.#wrote(table, doc);
       this.#mutable(table).set(_id, doc);
       this.written.add(doc);
-      this.writes.push({ table, id: _id, before: undefined, after: doc });
+      this.writes.push({ table, id: _id, before: undefined, after: doc, by: this.versions.by });
       return _id;
     },
     patch: async (...args: unknown[]) => {
@@ -458,7 +477,7 @@ class Txn {
       this.#wrote(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
-      this.writes.push({ table, id, before: held, after: doc });
+      this.writes.push({ table, id, before: held, after: doc, by: this.versions.by });
     },
     replace: async (...args: unknown[]) => {
       const [table, id, value] = this.#args(args);
@@ -475,7 +494,7 @@ class Txn {
       this.#wrote(table, doc);
       tableOf.set(id, doc);
       this.written.add(doc);
-      this.writes.push({ table, id, before: held, after: doc });
+      this.writes.push({ table, id, before: held, after: doc, by: this.versions.by });
     },
     delete: async (...args: unknown[]) => {
       const table = args.length >= 2 ? String(args[0]) : this.#owner(String(args[0]));
@@ -483,7 +502,7 @@ class Txn {
       const tableOf = this.#mutable(table);
       const held = tableOf.get(id);
       if (held !== undefined) this.#rewrites(table, id, held);
-      this.writes.push({ table, id, before: held, after: undefined });
+      this.writes.push({ table, id, before: held, after: undefined, by: this.versions.by });
       this.versions.meter("written", 1);
       this.#wrote(table, undefined);
       tableOf.delete(id);
@@ -502,7 +521,7 @@ class Txn {
    * the document as `held` is, then writes nothing, as theirs returns. */
   #rewrites(table: string, id: string, held: Doc): void {
     this.interval(`${table}\0_id\0${id}`);
-    this.reads.push({ table, id });
+    this.reads.push({ table, id, by: this.versions.by, site: Versions.site() });
     this.used.documentsRead += 1;
     this.charge("read", table);
     this.used.bytesRead += DocumentSize.value(held);
@@ -545,6 +564,14 @@ export class Versions implements HostedIds {
   readonly #versions: Tables[] = [new Map()];
   /** What each version's commit wrote, by the version's index. */
   readonly #writes: (readonly Write[])[] = [[]];
+  /** The operation each version's commit ran, by the version's index. */
+  readonly #ops: string[] = [""];
+  /** The operation the next {@link write} runs, which a conflict names. */
+  op = "";
+  /** The functions running, outermost first, which a read and a write name. */
+  readonly calling: string[] = [];
+  /** Every conflict a {@link write} at an older snapshot met, oldest first. */
+  readonly conflicts: Conflict[] = [];
   /** Every transaction's index ranges and point reads, as Convex counts `databaseQueries` and the
    * documents a `get` reads, and the documents they read. */
   readonly counted = { ranges: 0, gets: 0, read: 0 };
@@ -743,22 +770,120 @@ export class Versions implements HostedIds {
     return out;
   }
 
-  /** A mutation at the newest version, committed as the next one unless it throws. */
-  async write<T>(body: (ctx: Ctx) => Promise<T>): Promise<T> {
-    const base = this.#versions[this.now];
-    if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
-    const txn = new Txn(base, this, true, this.now);
-    this.lost = undefined;
-    this.#writing += 1;
-    const out = await body(this.#ctx(txn, this.now)).finally(() => {
-      this.#writing -= 1;
-    });
-    if (this.lost !== undefined) throw new Error(Limit.text("databaseQueries"));
+  /** The function running now, which a read or a write names. */
+  get by(): string {
+    return this.calling[this.calling.length - 1] ?? this.op;
+  }
+
+  /** The stack where a read is made, formatted only where a conflict names it. */
+  static site(this: void): Site {
+    const site = {};
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 32;
+    Error.captureStackTrace(site);
+    Error.stackTraceLimit = limit;
+    return site;
+  }
+
+  /** The deployment's frame `site` read at, as `src/<path>:<line>`: the first frame outside the
+   * oracle, read through the bundle's source map. */
+  static where(this: void, site: Site | undefined): string {
+    for (const line of (site?.stack ?? "").split("\n").slice(1)) {
+      const found = /\(?([^\s()]+):([0-9]+):[0-9]+\)?$/.exec(line.trim());
+      const [, path = "", at = ""] = found ?? [];
+      const inside = /packages\/embedded\/(.*)$/.exec(path)?.[1];
+      if (
+        inside === undefined ||
+        inside.startsWith("bench/oracle/") ||
+        inside.includes("node_modules")
+      )
+        continue;
+      return `${inside}:${at}`;
+    }
+    return "unknown";
+  }
+
+  /**
+   * A mutation, committed as the next version unless it throws: on the newest version, or, where
+   * `at` names an older one, on that snapshot, as Convex runs a mutation that began before the
+   * commits since. Its commit checks its read set against every write committed past its snapshot
+   * (Convex's OCC, {@link overlap}); a read one landed in is a {@link Conflict}, and the mutation
+   * runs again on the newest version, as Convex retries it. Its writes commit onto the newest
+   * version, document by document.
+   */
+  async write<T>(body: (ctx: Ctx) => Promise<T>, at = this.now): Promise<T> {
+    for (let snapshot = Math.min(at, this.now); ; snapshot = this.now) {
+      const base = this.#versions[snapshot];
+      if (base === undefined) throw new EmbeddedInvariantError("oracle store: no version");
+      const txn = new Txn(base, this, true, snapshot);
+      this.lost = undefined;
+      this.#writing += 1;
+      const out = await body(this.#ctx(txn, snapshot)).finally(() => {
+        this.#writing -= 1;
+      });
+      if (this.lost !== undefined) throw new Error(Limit.text("databaseQueries"));
+      const met = this.#met(txn.reads, snapshot);
+      if (met.length > 0) {
+        this.conflicts.push(...met);
+        continue;
+      }
+      this.#commit(txn, snapshot);
+      return out;
+    }
+  }
+
+  /** The conflicts `reads`, made on `snapshot`, meet in the commits past it. */
+  #met(reads: readonly Read[], snapshot: number): Conflict[] {
+    const out: Conflict[] = [];
+    for (let version = snapshot + 1; version <= this.now; version += 1) {
+      const writes = this.#writes[version] ?? [];
+      for (const read of this.overlap(reads, writes)) {
+        const write = writes.find((each) => this.overlap([read], [each]).length > 0);
+        if (write !== undefined)
+          out.push({ read, write, reader: this.op, writer: this.#ops[version] ?? "" });
+      }
+    }
+    for (const read of reads) {
+      if ("index" in read) continue;
+      const was = this.outside(read.table, snapshot, read.id);
+      if (was === undefined) continue;
+      for (let version = snapshot + 1; version <= this.now; version += 1) {
+        const then = this.outside(read.table, version, read.id);
+        if (Value.equal(then ?? null, was)) continue;
+        const writer = this.#ops[version] ?? "";
+        const write = {
+          table: read.table,
+          id: read.id,
+          before: was ?? undefined,
+          after: then ?? undefined,
+          by: writer,
+        };
+        out.push({ read, write, reader: this.op, writer });
+        break;
+      }
+    }
+    return out;
+  }
+
+  #commit(txn: Txn, snapshot: number): void {
     const ts = Versions.ts(this.now + 1);
     for (const doc of txn.written)
       for (const [key, held] of Object.entries(doc)) doc[key] = resolved(held, ts);
-    this.#versions.push(txn.tables);
+    if (snapshot === this.now) this.#versions.push(txn.tables);
+    else {
+      const tables = new Map(this.newest);
+      const copied = new Map<string, Map<string, Doc>>();
+      for (const { table, id, after } of txn.writes) {
+        const held = copied.get(table) ?? new Map(tables.get(table) ?? []);
+        copied.set(table, held);
+        tables.set(table, held);
+        if (after === undefined) held.delete(id);
+        else held.set(id, after);
+      }
+      this.#versions.push(tables);
+    }
     this.#writes.push(txn.writes);
+    this.#ops.push(this.op);
     for (const { table, after } of txn.writes)
       this.written.set(
         table,
@@ -767,13 +892,13 @@ export class Versions implements HostedIds {
     this.footprint = { reads: txn.reads, writes: txn.writes };
     this.spent = txn.used;
     this.tabled = txn.tabled;
-    return out;
   }
 
   /** Every version after `version` undone, as if the mutations that committed them never ran. */
   drop(version: number): void {
     this.#versions.length = Math.max(1, version + 1);
     this.#writes.length = this.#versions.length;
+    this.#ops.length = this.#versions.length;
   }
 
   /** What the commits after `version` wrote, oldest first. */
@@ -798,6 +923,11 @@ export class Versions implements HostedIds {
         );
       }),
     );
+  }
+
+  /** Whether `table` held `id` at `version`. */
+  held(version: number, table: string, id: string): boolean {
+    return this.#versions[version]?.get(table)?.has(id) === true;
   }
 
   /** The documents of `table` at the newest version. */

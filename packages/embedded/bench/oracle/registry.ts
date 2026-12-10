@@ -29,9 +29,19 @@ import * as steps from "../../src/component/steps";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
-import { type Ctx, type Doc, type Used, Versions } from "./store";
+import { type Ctx, type Doc, type Tabled, type Used, Versions } from "./store";
 
 type Handler = (ctx: object, args: unknown) => Promise<unknown>;
+
+/** One root operation as it committed: its name, the component functions its application called,
+ * and the documents it read and wrote by table. */
+export interface Op {
+  readonly name: string;
+  /** A scheduled job's run, a settle's step. */
+  readonly job: boolean;
+  readonly crossed: readonly string[];
+  readonly tabled: Tabled;
+}
 
 const CHILD = "_reference/childComponent/";
 const COMPONENT = `${CHILD}embedded/`;
@@ -86,6 +96,11 @@ export class Registry {
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
   /** What the last {@link mutation} spent. */
   used: Used | undefined;
+  /** Every root operation committed since {@link costs} last took them, its application's calls
+   * of the component counted. */
+  #ops: Op[] = [];
+  /** The component calls the running root operation's application made, by function. */
+  #crossed: string[] = [];
   /** The most bytes one job {@link step} ran wrote in its transaction. */
   jobBytes = 0;
 
@@ -237,9 +252,12 @@ export class Registry {
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
         const ranges = options?.transactionLimits?.databaseQueries;
+        this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
-          return crossed(await run(this.ctx(ctx, called, false, job), given));
+          return await this.#within(called, async () =>
+            crossed(await run(this.ctx(ctx, called, false, job), given)),
+          );
         };
         // A stale query runs in a transaction of its own, which its context's reads apply to
         // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
@@ -276,9 +294,12 @@ export class Registry {
         this.handed.set(called, handed);
         const ranges = options?.transactionLimits?.databaseQueries;
         const restore = ctx.mark();
+        this.#crossing(name, called);
         const nested = async (): Promise<unknown> => {
           this.#start(ctx, called);
-          return crossed(await run(this.ctx(ctx, called, true, job), given));
+          return await this.#within(called, async () =>
+            crossed(await run(this.ctx(ctx, called, true, job), given)),
+          );
         };
         const reading = ctx.used.documentsRead;
         try {
@@ -334,14 +355,51 @@ export class Registry {
    * the context of its module where the build counted the function's own, the push endpoint's, as
    * Convex adds a root function's module reads to its transaction (docs/spec/runtime/limits/transactions.yaml,
    * Replay). */
-  async mutation(name: string, args: unknown): Promise<unknown> {
+  async mutation(name: string, args: unknown, at?: number): Promise<unknown> {
     const { run } = this.#handler(Registry.reference(name));
-    return await this.store.write(async (ctx) => {
+    this.store.op = name;
+    const answered = await this.store.write(async (ctx) => {
+      this.#crossed = [];
       ctx.load(this.contexts[name] ?? 0);
-      const answered = crossed(await run(this.ctx(ctx, name, true), crossed(args)));
+      const answered = await this.#within(name, async () =>
+        crossed(await run(this.ctx(ctx, name, true), crossed(args))),
+      );
       this.used = { ...ctx.used };
       return answered;
+    }, at);
+    this.#took(name, false);
+    return answered;
+  }
+
+  /** A component function `called` from `caller`: a crossing where the application calls it. */
+  #crossing(caller: string, called: string): void {
+    if (this.component(called) && !this.component(caller)) this.#crossed.push(called);
+  }
+
+  async #within<T>(name: string, body: () => Promise<T>): Promise<T> {
+    this.store.calling.push(name);
+    try {
+      return await body();
+    } finally {
+      this.store.calling.pop();
+    }
+  }
+
+  #took(name: string, job: boolean): void {
+    this.#ops.push({
+      name,
+      job,
+      crossed: this.#crossed,
+      tabled: this.store.tabled,
     });
+    this.#crossed = [];
+  }
+
+  /** The root operations committed since the last look, oldest first. */
+  costs(): Op[] {
+    const ops = this.#ops;
+    this.#ops = [];
+    return ops;
   }
 
   /** The query `name` at the newest version. */
@@ -374,21 +432,27 @@ export class Registry {
 
   /** The next pending job run in a mutation of its own, as {@link drain} runs each: what failed
    * of it, if it threw. */
-  async step(): Promise<string | undefined> {
+  async step(at?: number): Promise<string | undefined> {
     const next = this.#next();
     if (next === undefined) return undefined;
+    const snapshot = at !== undefined && this.store.held(at, JOBS, next._id) ? at : undefined;
     const name = String(next.name);
     const { run } = this.#handler(Registry.reference(name));
     this.ran.set(name, (this.ran.get(name) ?? 0) + 1);
     this.last = name;
     this.job = next._id;
     try {
+      this.store.op = name;
       await this.store.write(async (ctx) => {
+        this.#crossed = [];
         await ctx.db.patch(JOBS, next._id, { state: { kind: "inProgress" } });
-        await run(this.ctx(ctx, name, true, next._id), crossed(next.args));
+        await this.#within(name, async () => {
+          await run(this.ctx(ctx, name, true, next._id), crossed(next.args));
+        });
         await ctx.db.patch(JOBS, next._id, { state: { kind: "success" } });
         this.jobBytes = Math.max(this.jobBytes, ctx.used.bytesWritten);
-      });
+      }, snapshot);
+      this.#took(name, true);
       return undefined;
     } catch (error) {
       await this.store.write(async (ctx) => {

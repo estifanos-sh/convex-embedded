@@ -97,6 +97,7 @@ import { Registry } from "./registry";
 import type { Applies } from "./applies";
 import type { Hashed } from "./hashed";
 import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
+import { Costs } from "./costs";
 import type { Failure } from "./system";
 
 const EPOCH = 1_700_000_000_000;
@@ -315,6 +316,8 @@ export interface Replayed {
   readonly outcomes: Readonly<Record<string, number>>;
   /** The records a fold flipped after their answers said applied: each a failure. */
   readonly flipped: number;
+  /** {@link Costs}: each conflict, crossing and touched failure, one a class. */
+  readonly costs: readonly Failure[];
 }
 
 /** What the `behind` shape's push of the device's records spent ({@link Replay.behind}). */
@@ -585,10 +588,26 @@ export class Replay {
    * (docs/spec/sync/reset.md, Pushed). */
   #epoch: string | undefined;
   readonly #log: string[] = [];
+  readonly #costs = new Costs(this.#store);
 
-  constructor(private readonly seed: number) {
+  /** `most`: the calls a run takes at most, fewer than its seed draws where a shrink asks. */
+  constructor(
+    private readonly seed: number,
+    private readonly most = Number.MAX_SAFE_INTEGER,
+  ) {
     this.#random = new Random(seed ^ 0x5eed);
     this.#app.register(this.#registry);
+  }
+
+  /** {@link Costs}: the operations committed since the last look judged, `records` the push's
+   * where the last is one. */
+  #cost(records?: readonly Sent[]): void {
+    for (const op of this.#registry.costs()) {
+      const push = op.name === App.PUSH;
+      for (const line of this.#costs.judge(op, this.#step, push, push ? (records?.length ?? 0) : 0))
+        this.#say(`cost: ${line}`);
+    }
+    for (const line of this.#costs.conflicts(this.#step)) this.#say(`cost: ${line}`);
   }
 
   get lines(): readonly string[] {
@@ -6399,7 +6418,7 @@ export class Replay {
 
   async #run(): Promise<Replayed> {
     try {
-      const calls = 3 + this.#random.below(6);
+      const calls = Math.min(this.most, 3 + this.#random.below(6));
       for (; this.#step < calls; this.#step += 1) {
         if (this.#random.next() < 0.5) await this.#settle();
         await this.#guard(async () => await this.#call());
@@ -6421,6 +6440,7 @@ export class Replay {
       records: this.#records,
       outcomes: this.#outcomes,
       flipped: this.#flipped.size,
+      costs: this.#costs.failures,
     };
   }
 
@@ -6446,6 +6466,7 @@ export class Replay {
         `debug before settle: logged ${JSON.stringify(this.#store.docs("chunkRows").map((row) => [row.rowId, row.seed, row.hosted ?? null]))}; ids ${JSON.stringify([...this.#ids])}; ${["chunkRows", "chunkHeads", "chunkBodies", "_scheduled_functions"].map((table) => `${table} ${this.#store.count(table)}`).join(", ")}; rows ${JSON.stringify(this.#store.docs(App.TABLE).map((doc) => [doc.key, doc.body]))}; jobs ${JSON.stringify([...this.#store.docs("_scheduled_functions")].filter((job) => Reflect.get(Object(job.state), "kind") === "pending").map((job) => job.name))}`,
       );
     const { runs, failed } = await this.#registry.drain(most);
+    this.#cost();
     if (runs > 0) this.#say(`settled in ${runs} job(s)`);
     if (process.env.ORACLE_DEBUG !== undefined)
       this.#say(
@@ -6538,15 +6559,69 @@ export class Replay {
     ];
     if (typing.length > 0 && this.#random.next() < 0.5)
       await this.#outside(this.#random.of(typing));
+    // docs/spec/fields/log.yaml, Root, Spelled: a push meets no fold and no other writer's push. Each
+    // call's first push is interleaved by its index alone, so the seed's draws stay as they were:
+    // beside a settle that began after it, beside a settle job that began before it, or beside
+    // another writer's push of a row the call does not name.
+    const beside = (this.seed + this.#calls) % 4;
+    const other =
+      beside === 3 ? await this.#member(new Set(sent.map(({ key }) => key))) : undefined;
+    const began = this.#store.now;
+    if (beside === 1 && this.#registry.pending) {
+      this.#say("a settle commits beside the call's first push");
+      await this.#settle();
+    }
     this.#calls += 1;
     this.#records += sent.length;
     this.#settled = false;
     let left = sent;
     for (let pushes = 0; left.length > 0; pushes += 1) {
       if (pushes >= 8) this.#fail("threw", `a call's ${left.length} records never answered`);
-      const { answered, unstarted } = await this.#push(left);
+      const { answered, unstarted } = await this.#push(
+        left,
+        REPLICA,
+        pushes === 0 && beside === 1 ? began : undefined,
+      );
       left = await this.#rekey(left.slice(answered), unstarted);
+      if (pushes > 0) continue;
+      if (beside === 2 && this.#registry.pending) {
+        this.#say("a settle job that began before the call's first push commits after it");
+        const failed = await this.#registry.step(began);
+        if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
+        this.#cost();
+      }
+      if (other !== undefined) {
+        this.#say(
+          `${other.key}: another writer's push that began before the call's commits after it`,
+        );
+        await this.#push([other], OTHER, began);
+      }
     }
+  }
+
+  /** Another writer's append to the list of a settled row `names` does not hold, over its own
+   * view, or none where no such row stands. */
+  async #member(names: ReadonlySet<string>): Promise<Sent | undefined> {
+    const key = [...this.#ids.keys()].find((each) => !names.has(each) && this.#model.has(each));
+    if (key === undefined) return undefined;
+    const viewed = await this.#view(key, "items", new Map(), new Map(), OTHER);
+    const k = `m${this.#calls}`;
+    const items = [...Values.items(await viewed.field.render()), { k }];
+    this.#others += 1;
+    const held = [await this.#held(viewed, "items", items, this.#others)];
+    return this.#sent(
+      "edit",
+      { key, field: "items", value: items },
+      this.#others,
+      key,
+      false,
+      held,
+      undefined,
+      (model) => {
+        const row = model.get(key);
+        if (row !== undefined) model.set(key, { ...row, items });
+      },
+    );
   }
 
   /** docs/spec/fields/log.yaml, Hosted: another client types into the text of `key` the call's
@@ -6613,6 +6688,7 @@ export class Replay {
   async #push(
     records: readonly Sent[],
     replica = REPLICA,
+    at?: number,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
     const held = records.some(
       (record) => record.held.length > 0 || this.#read(record).b !== undefined,
@@ -6659,7 +6735,8 @@ export class Replay {
         };
       }),
     };
-    const answer = await this.#registry.mutation(App.PUSH, { request });
+    const answer = await this.#registry.mutation(App.PUSH, { request }, at);
+    this.#cost(records);
     const answers = Values.items(Values.get(Registry.value(answer), "answers"));
     if (answers.length === 0) this.#fail("threw", "a push answered no record");
     for (const [at, each] of answers.entries()) {
@@ -6792,6 +6869,7 @@ export class Replay {
         this.#fail("threw", `held record #${record.counter}'s row passed no bound in ${JOBS} jobs`);
       const before = this.#registry.job;
       const failed = await this.#registry.step();
+      this.#cost();
       if (failed !== undefined) this.#fail("threw", `a scheduled job failed: ${failed}`);
       if (this.#registry.job === before)
         this.#fail("threw", `held record #${record.counter}'s row waits on no job`);

@@ -77,6 +77,10 @@ export class Deployment {
   stale = false;
   /** Every function call a context made, the push check's own component reads among them. */
   calls = 0;
+  /** The component functions the application called, by name, in order: a call from inside a
+   * component function is no crossing. */
+  readonly crossed: string[] = [];
+  #inside = 0;
   /** The index ranges and point reads each function spent, by name, its nested calls' among them. */
   readonly spent = new Map<string, { ranges: number; gets: number }>();
 
@@ -125,8 +129,12 @@ export class Deployment {
     const name = named(reference);
     const found = this.#handlers.get(name);
     if (found === undefined) throw new EmbeddedInvariantError(`oracle: no function ${name}`);
+    const component = name.startsWith("chunks:");
     return async (ctx, args) => {
       const before = { ...this.store.counted };
+      if (component && this.#inside === 0) this.crossed.push(name);
+      if (component) this.#inside += 1;
+      this.store.calling.push(name);
       try {
         this.store.bounded(`${name}'s arguments`, args);
         this.store.meter("calls", 1);
@@ -141,6 +149,8 @@ export class Deployment {
         this.store.meter("wire", DocumentSize.value(value));
         return value;
       } finally {
+        if (component) this.#inside -= 1;
+        this.store.calling.pop();
         const held = this.spent.get(name) ?? { ranges: 0, gets: 0 };
         held.ranges += this.store.counted.ranges - before.ranges;
         held.gets += this.store.counted.gets - before.gets;

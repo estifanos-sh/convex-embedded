@@ -1632,7 +1632,7 @@ const main = async (): Promise<void> => {
     if (side !== "device") {
       const code = await workspace.run(
         "node",
-        ["--no-warnings", oracle, String(n), String(seed), "all"],
+        ["--no-warnings", "--enable-source-maps", oracle, String(n), String(seed), "all"],
         { cwd: workspace.package },
       );
       if (code !== 0) process.exitCode = code;

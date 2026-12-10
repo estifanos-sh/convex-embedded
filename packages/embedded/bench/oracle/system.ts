@@ -57,6 +57,7 @@ import { Stamp } from "../../src/component/stamp";
 import { Hex } from "../../src/lib/digest";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Writer } from "../../src/sequence/id";
+import { Costs } from "./costs";
 import { Deployment } from "./deployment";
 import { Registry } from "./registry";
 import type { Handler, History, Step } from "./history";
@@ -165,7 +166,15 @@ interface Device {
 export interface Failure {
   /** The step it failed at, the end's steps past the history's. */
   readonly step: number;
-  readonly check: "read" | "lost" | "invariant" | "threw" | "refused";
+  readonly check:
+    | "read"
+    | "lost"
+    | "invariant"
+    | "threw"
+    | "refused"
+    | "conflict"
+    | "crossed"
+    | "touched";
   readonly message: string;
 }
 
@@ -190,6 +199,9 @@ export interface Metered {
 
 export interface Ran {
   readonly failure?: Failure;
+  /** {@link Costs}: each conflict and crossing the history met, one a class, judged beside its
+   * values so neither hides the other. */
+  readonly costs: readonly Failure[];
   readonly steps: number;
   readonly commits: number;
   readonly documents: number;
@@ -216,6 +228,10 @@ class Stop {
 
 export class System {
   readonly #store = new Versions((table, version) => this.#outside(table, version));
+  readonly #costs = new Costs(this.#store);
+  /** The version a push that logged began on, while the step after it has not run: a settle
+   * next folds first on that snapshot, as a fold that began beside the push. */
+  #beside: number | undefined;
   readonly #tokens: Tokens;
   readonly #rows: Row[] = [];
   readonly #models: Model[] = [];
@@ -353,11 +369,15 @@ export class System {
         this.#say(Histories.line(step));
         this.#carried = 0;
         this.meter?.begin(at, this.#store.metered);
+        if (step.t !== "settle") this.#beside = undefined;
         await this.#guard(() => this.#take(step));
+        for (const line of this.#costs.conflicts(at)) this.#say(`cost: ${line}`);
         this.meter?.end(at, this.#store.metered, this.#row.value, this.#carried);
       }
       this.#step = this.history.steps.length;
+      this.#beside = undefined;
       await this.#guard(() => this.#end());
+      for (const line of this.#costs.conflicts(this.#step)) this.#say(`cost: ${line}`);
       const past = this.#store.past;
       if (past.size > 0)
         this.#fail(
@@ -374,6 +394,7 @@ export class System {
   #ran(failure?: Failure): Ran {
     return {
       ...(failure === undefined ? {} : { failure }),
+      costs: this.#costs.failures,
       steps: this.history.steps.length,
       commits: this.#store.now,
       documents: ["chunkBodies", "chunkHeads", "chunkRows"].reduce(
@@ -395,6 +416,7 @@ export class System {
   }
 
   async #start(): Promise<void> {
+    this.#store.op = "start";
     const seed = this.#tokens.seed(this.history.kind, this.history.size, this.history.named);
     const shown = await this.#store.read(0, async (ctx) => {
       const opened = await this.#open(ctx, seed);
@@ -460,7 +482,8 @@ export class System {
   /** {@link Settled}: the settle's fold of the field over `row`; a record it would flip rolls it
    * back, and the field folds again a key at a time through the record's, flipping it there, as the
    * row's settle narrows to it and flips it at its one place. */
-  async #fold(row: Row): Promise<Answer> {
+  async #fold(row: Row, snapshot?: number): Promise<Answer> {
+    this.#store.op = "fold";
     const run = async (at: Row, cut?: Past, refused?: string): Promise<Answer> =>
       await this.#store.write(
         async (ctx) =>
@@ -477,6 +500,7 @@ export class System {
             undefined,
             Folder.flip(refused),
           ),
+        cut === undefined && refused === undefined ? snapshot : undefined,
       );
     try {
       return await run(row);
@@ -824,6 +848,8 @@ export class System {
     let outcomes: readonly Outcome[] = [];
     let view = checked;
     const now = this.#store.now;
+    const crossed = this.#deployment.crossed.length;
+    this.#store.op = "push";
     for (;;)
       try {
         outcomes = await this.#store.write(
@@ -836,6 +862,13 @@ export class System {
         this.#say(`d${d + 1}'s call read unread: sent again whole`);
         whole = true;
       }
+    const calls = this.#deployment.crossed.slice(crossed);
+    if (calls.length > 1)
+      this.#costs.add(
+        this.#step,
+        "crossed",
+        `twin push crosses the component: ${calls.length} calls (${calls.join(", ")}), one allowed`,
+      );
     let logged = false;
     const ahead = outcomes.some((outcome) => !("code" in outcome)) ? this.#stood(view) : [];
     for (const outcome of outcomes) {
@@ -861,6 +894,7 @@ export class System {
       this.#change((model) => model.ahead(effect, ahead), record);
     }
     device.answered = this.#store.now;
+    if (logged) this.#beside = now;
     // A moved record's correction is keyed on the head its call seeded from the row at `now`,
     // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Unlanded).
     if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
@@ -1149,6 +1183,7 @@ export class System {
     const view = viewed.value;
     const { next, intent } = this.#tokens.write(this.history.kind, view, pick, at);
     const version = Math.max(this.#born, this.#store.now - stale);
+    this.#store.op = "hosted";
     const logged = await this.#store.write(
       async (ctx) =>
         await this.#deployment.hosted(ctx, version, {
@@ -1203,6 +1238,7 @@ export class System {
     );
     if (!unstarted && !Tokens.identified(this.history.kind, before.value)) return;
     const { next, intent } = this.#tokens.write(this.history.kind, before.value, pick, at);
+    this.#store.op = "plain";
     await this.#store.write(async () => undefined);
     const version = this.#store.now;
     if (unstarted) {
@@ -1246,7 +1282,11 @@ export class System {
       const log = console.log;
       // A fold names a hosted row it flips only in the deployment's log (`fold.ts`, `#mark`).
       console.log = (...args: unknown[]) => void said.push(args);
-      const answer = await this.#fold(before).finally(() => {
+      const beside = this.#beside;
+      this.#beside = undefined;
+      if (beside !== undefined)
+        this.#say(`fold on v${beside}, beside the push that committed after it`);
+      const answer = await this.#fold(before, beside).finally(() => {
         console.log = log;
       });
       for (const args of said)
@@ -1258,7 +1298,7 @@ export class System {
           ? `fold: ${answer.records} record(s), shown ${answer.shown}, more ${answer.more}`
           : `fold: ${answer.kind}`,
       );
-      const done = answer.kind === "idle" || !answer.more || folds >= 64;
+      const done = beside === undefined && (answer.kind === "idle" || !answer.more || folds >= 64);
       const row =
         answer.kind === "folded" && answer.shown
           ? { value: answer.value, entry: answer.version }

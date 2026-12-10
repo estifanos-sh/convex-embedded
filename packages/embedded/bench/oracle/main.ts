@@ -57,7 +57,9 @@
  * TypeScript port against the lines the Rust port wrote ({@link Rooms}); `admitted` a device's
  * directory row through its account's `Remove`, `Add` and `Reset` ({@link Admission}); `roomed` the
  * deployment's half of a room ({@link Roomed}); `succeeded` the deployment's admission of a
- * successor root ({@link Successors}), `reskip` among it.
+ * successor root ({@link Successors}), `reskip` among it. Every history's cost is judged as its
+ * values are (`costs.ts`): its conflicts, crossings and touched documents are classes too, a
+ * listed one (`reds.json`, side `deployment`) reported and not failed.
  */
 import { performance } from "node:perf_hooks";
 
@@ -73,7 +75,8 @@ import { Hashed } from "./hashed";
 import { App } from "./app";
 import { Replay, type Settled, type Torn } from "./replay";
 import { Rooms } from "./rooms";
-import { type Failure, System } from "./system";
+import reds from "./reds.json";
+import { type Failure, type Ran, System } from "./system";
 import { errorMessage } from "../../src/lib/error";
 import { Limit } from "../../src/lib/limit";
 import { LIMITS } from "../../src/lib/limits";
@@ -94,6 +97,30 @@ const shape = (failure: Failure): string => {
 };
 const classed = (history: History, failure: Failure): string =>
   `${history.unstarted ? "unstarted " : ""}${history.named === true ? "named " : ""}${shape(failure)}`;
+/** A cost failure's class (`costs.ts`): its check and what it names, the counts aside. */
+const costed = (failure: Failure): string =>
+  `cost ${failure.check} | ${failure.message.split(": ")[0] ?? ""}`;
+/** The deployment's failure classes `reds.json` lists (a row of side `deployment` naming a
+ * `class`), each with its owner: a listed class is reported, not failed; an unlisted one fails, and
+ * so does a listed one whose seed ran without it. Only the integrator adds a row; a fix deletes it. */
+const LISTED: ReadonlyMap<string, { readonly owner: string; readonly seed: number }> = new Map(
+  reds.flatMap((row): [string, { owner: string; seed: number }][] =>
+    row.side === "deployment" &&
+    "class" in row &&
+    typeof row.class === "string" &&
+    "seed" in row &&
+    typeof row.seed === "number"
+      ? [[row.class, { owner: row.owner, seed: row.seed }]]
+      : [],
+  ),
+);
+
+/** Every class a run of `history` failed: its values' and each of its costs'. */
+const classes = (history: History, ran: Ran): Set<string> =>
+  new Set([
+    ...(ran.failure === undefined ? [] : [classed(history, ran.failure)]),
+    ...ran.costs.map(costed),
+  ]);
 
 class Shrink {
   runs = 0;
@@ -102,8 +129,7 @@ class Shrink {
 
   async #fails(history: History): Promise<boolean> {
     this.runs += 1;
-    const ran = await new System(history).run();
-    return ran.failure !== undefined && classed(history, ran.failure) === this.target;
+    return classes(history, await new System(history).run()).has(this.target);
   }
 
   async run(start: History): Promise<History> {
@@ -151,11 +177,33 @@ class Shrink {
 
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)} s`;
 
-const report = async (history: History, began: number): Promise<void> => {
+/** A cost class of a seed's application calls, shrunk to the fewest calls that still meet it,
+ * printed with that run's log. */
+const replayed = async (seed: number, target: string): Promise<void> => {
+  for (let most = 1; ; most += 1) {
+    const replay = new Replay(seed, most);
+    const ran = await replay.run();
+    const found = ran.costs.find((cost) => `calls ${costed(cost)}` === target);
+    if (found === undefined && most < ran.calls) continue;
+    process.stdout.write(
+      [
+        `shrunk calls seed ${seed} to ${most} call(s): ${target}`,
+        ...(found === undefined ? [] : [`  at call ${found.step}: ${found.message}`]),
+        ...replay.lines,
+        "",
+      ].join("\n"),
+    );
+    return;
+  }
+};
+
+const report = async (history: History, began: number, target?: string): Promise<void> => {
   const first = await new System(history).run();
-  if (first.failure === undefined) return;
+  if (first.failure === undefined && target === undefined) return;
   const shrinking = performance.now();
-  const shrink = new Shrink(classed(history, first.failure));
+  const shrink = new Shrink(
+    target ?? (first.failure === undefined ? "" : classed(history, first.failure)),
+  );
   const shrunk = await shrink.run(history);
   const logged = new System(shrunk, true);
   const ran = await logged.run();
@@ -165,6 +213,11 @@ const report = async (history: History, began: number): Promise<void> => {
       `shrunk seed ${history.seed}: ${history.steps.length} steps, ${history.devices} devices, size ${history.size} -> ${shrunk.steps.length} steps, ${shrunk.devices} devices, size ${shrunk.size} (${shrink.runs} runs, ${seconds(now - shrinking)}; command to counterexample ${seconds(now - began)})`,
       `  replay: ${JSON.stringify(shrunk)}`,
       `  kind ${shrunk.kind}; fails ${ran.failure?.check ?? "none"} at step ${ran.failure?.step ?? "-"}: ${ran.failure?.message ?? "passed when replayed"}`,
+      ...(target === undefined
+        ? []
+        : ran.costs
+            .filter((cost) => costed(cost) === target)
+            .map((cost) => `  ${target} at step ${cost.step}: ${cost.message}`)),
       ...logged.lines,
       "",
     ].join("\n"),
@@ -1378,10 +1431,35 @@ const main = async (args: readonly string[]): Promise<number> => {
         if (!all) break;
       } else seen.push(seed);
     }
+    for (const cost of calls.costs) {
+      const key = `calls ${costed(cost)}`;
+      const seen = failures.get(key);
+      if (seen !== undefined) {
+        if (!seen.includes(seed)) seen.push(seed);
+        continue;
+      }
+      failures.set(key, [seed]);
+      if (LISTED.has(key)) continue;
+      firstAt ??= performance.now() - began;
+      await replayed(seed, key);
+    }
     const history = drawn(seed);
     const ran = await new System(history).run();
     runs += 1;
     commits += ran.commits;
+    for (const cost of ran.costs) {
+      const key = costed(cost);
+      const seen = failures.get(key);
+      if (seen !== undefined) {
+        if (!seen.includes(seed)) seen.push(seed);
+        continue;
+      }
+      failures.set(key, [seed]);
+      if (LISTED.has(key)) continue;
+      firstAt ??= performance.now() - began;
+      process.stdout.write(`seed ${seed}: ${cost.check}: ${cost.message}\n`);
+      await report(history, began, key);
+    }
     if (ran.failure === undefined) continue;
     const key = classed(history, ran.failure);
     const seen = failures.get(key);
@@ -1390,6 +1468,7 @@ const main = async (args: readonly string[]): Promise<number> => {
       continue;
     }
     failures.set(key, [seed]);
+    if (LISTED.has(key)) continue;
     firstAt ??= performance.now() - began;
     process.stdout.write(
       `seed ${seed} (${history.kind}, size ${history.size}): ${ran.failure.check} at step ${ran.failure.step}/${history.steps.length}: ${ran.failure.message} [${seconds(performance.now() - began)} from start, history ${runs}]\n`,
@@ -1401,10 +1480,19 @@ const main = async (args: readonly string[]): Promise<number> => {
   const used = process.cpuUsage(cpu);
   for (const [key, seeds] of failures)
     process.stdout.write(
-      `class ${key}: ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}\n`,
+      `class ${LISTED.has(key) ? `RED (listed, owner ${LISTED.get(key)?.owner ?? ""}) ` : ""}${key}: ${seeds.length} seed(s): ${seeds.slice(0, 12).join(" ")}\n`,
     );
+  const gone = [...LISTED].filter(
+    ([key, { seed }]) =>
+      seed >= from && seed < from + count && failures.get(key)?.includes(seed) !== true,
+  );
+  for (const [key, { owner, seed }] of gone)
+    process.stdout.write(
+      `class RED ${key} (seed ${seed}, owner ${owner}) is no longer red: delete its row in bench/oracle/reds.json\n`,
+    );
+  const unlisted = [...failures.keys()].filter((key) => !LISTED.has(key)).length;
   process.stdout.write(
-    `oracle: ${runs} histories, ${commits} commits, ${failures.size} failure class(es); wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
+    `oracle: ${runs} histories, ${commits} commits, ${unlisted} failure class(es), ${failures.size - unlisted} listed; wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
   );
   process.stdout.write(
     `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,
@@ -1456,7 +1544,8 @@ const main = async (args: readonly string[]): Promise<number> => {
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
-  return failures.size === 0 &&
+  return unlisted === 0 &&
+    gone.length === 0 &&
     !tears.red &&
     !cuts.red &&
     !pairs.red &&
