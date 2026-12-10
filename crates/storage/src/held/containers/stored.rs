@@ -12,7 +12,6 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
 use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::keyed::Slots;
-use sequence::chunk::rank::PRINCIPAL;
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
 use std::collections::BTreeSet;
@@ -498,14 +497,10 @@ impl Containers {
 
     /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
     /// pending, none on the wire. It folds the view on its first read.
-    pub fn open(
-        kind: Kind,
-        stored: &Stored,
-        principal: [u8; PRINCIPAL],
-    ) -> Result<Self, StorageError> {
+    pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
         let writing = Tip::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
-        (field.own, field.frames.principal) = (writing.own, Some(principal));
+        field.own = writing.own;
         field.writes(&writing.owners, writing.members);
         (field.counter, field.offs) = (writing.counter, writing.offs);
         field.sequence = writing.sequence;
@@ -584,16 +579,7 @@ impl Containers {
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
-            if !record.hidden {
-                field.ranks.insert(field.rank(&record), record.dot());
-                if record.author.is_some() {
-                    let resets = field.resets_of(&record)?;
-                    field
-                        .frames
-                        .resets
-                        .file(record.dot(), record.sequence, resets);
-                }
-            }
+            field.ranks.insert(field.rank(&record), record.dot());
             match record.author {
                 Some(_) => drop(field.foreign.insert(record.dot(), record)),
                 None => drop(field.records.insert(record.counter, record)),

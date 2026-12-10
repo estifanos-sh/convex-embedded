@@ -50,8 +50,7 @@ impl Containers {
         mutation: Mutation,
     ) -> Result<i64, StorageError> {
         self.counter += 1;
-        let stamp = self.frames.stamp;
-        if let Some(refused) = self.lay(self.counter, mutation, client, stamp, edits)? {
+        if let Some(refused) = self.lay(self.counter, mutation, client, edits)? {
             self.counter -= 1;
             return Err(refused);
         }
@@ -65,12 +64,10 @@ impl Containers {
         counter: i64,
         mutation: Mutation,
         client: u32,
-        stamp: u64,
         edits: Vec<Edited>,
     ) -> Result<Option<StorageError>, StorageError> {
         self.sequence += 1;
-        let mut record = Draft::new(counter, mutation, client, self.sequence, edits);
-        record.stamp = stamp;
+        let record = Draft::new(counter, mutation, client, self.sequence, edits);
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
@@ -266,7 +263,7 @@ impl Containers {
         if self.own.is_none()
             && let Some(own) = own
         {
-            self.owned(own)?;
+            self.owned(own);
         }
         let records = unsent
             .iter()
@@ -330,7 +327,6 @@ impl Containers {
                     record.counter,
                     record.mutation.clone(),
                     record.client,
-                    record.stamp,
                     edits,
                 )?,
             };
@@ -348,7 +344,6 @@ impl Containers {
         let mut before = Self::empty(self.kind.clone())?;
         before.head = seed;
         before.own = self.own;
-        before.session = self.session;
         before.tie = self.tie;
         before.owners = self.owners.clone();
         before.unkeyed(&taken.iter().collect::<Vec<&Draft>>(), refused)
@@ -801,11 +796,10 @@ impl Containers {
         if self.own.is_none()
             && let Some(own) = own
         {
-            self.owned(own)?;
+            self.owned(own);
         }
         self.sequence += 1;
         self.unkeep();
-        self.frames.absorb(&heads);
         let mut landing = Landed::default();
         for (address, head) in heads {
             let at = self

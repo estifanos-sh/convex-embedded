@@ -1,12 +1,10 @@
-//! A session's writers in a held field (docs/spec/sync/peers.yaml, Placed, Indexed): a member's
+//! A room's writers in a held field (docs/spec/sync/peers.yaml, Ranked, Indexed): a member's
 //! writer the field's dictionary has not indexed is held under an index of its own past every
-//! index the dictionary gives, `MEMBER + slot`, its slot the order the field first held it in. A
-//! writer is its author's place in the session and its tie: a fresh writer at its author's open is
-//! another writer of the same place, held apart (docs/spec/sync/reclaim.yaml, Fresh). Which index
-//! a member holds a writer under changes no order, for a place at a position breaks a tie between
-//! two writers by their ties (`sequence::chunk::key::Tie`). A frame spells them as names
-//! (docs/spec/fields/ids.yaml, Named): name 0 the writer its record pushes under, and each name
-//! past it a writer by its place and tie, which the frame's row states, so a member reads each
+//! index the dictionary gives, `MEMBER + slot`, its slot the order the field first held it in.
+//! Which index a member holds a writer under changes no order, for a place at a position breaks a
+//! tie between two writers by their ties (`sequence::chunk::key::Tie`). A room frame spells them
+//! as names (docs/spec/fields/ids.yaml, Named): name 0 the writer its record pushes under, and
+//! each name past it a writer by its tie, which the frame's row states, so a member reads each
 //! name as the writer it is whatever slot it holds that writer under.
 
 use std::collections::BTreeMap;
@@ -44,31 +42,26 @@ const fn slot(who: Who) -> Option<u32> {
     }
 }
 
-/// A session writer: its author's place and its tie.
+/// A room writer: [`ROOMED`] and its tie.
 pub type Member = (u32, Tie);
 
-/// The place a room's writer is held under, which no session seats (docs/spec/sync/peers.yaml,
-/// Ranked): a room writer is its tie alone, the same at every member whatever room author or
-/// room names it, so each member's frames spell it, and read it back, alike. A room frame spells
-/// every writer past name 0 so, a session member's too, whose place no co-member's session seats,
-/// and a member reads its own writers back from that spelling by their ties.
+/// The place a room's writer is held under (docs/spec/sync/peers.yaml, Ranked): a room writer is
+/// its tie alone, the same at every member whatever room author or room names it, so each
+/// member's frames spell it, and read it back, alike, its own writers among them.
 pub const ROOMED: u32 = u32::MAX;
 
 /// The highest slot: its index is the highest a retired writer of this device's own takes
 /// ([`super::owners::RETIRED`]), the two sharing one space.
 pub(super) const TOP: u32 = super::owners::RETIRED - MEMBER;
 
-/// The session writers a field holds items of, each under its slot; its store keeps them with
-/// the field's head, for the view's documents name each by its slot's index. A place's first
-/// writer takes the place's own slot, as every member's does, and each later writer of it the
-/// highest slot no writer holds, from the top of the member indexes down, which no place reaches;
-/// a slot whose index a retired writer of this device's own holds is held.
+/// The room writers a field holds items of, each under its slot; its store keeps them with the
+/// field's head, for the view's documents name each by its slot's index. Each writer takes the
+/// highest slot no writer holds, from the top of the member indexes down; a slot whose index a
+/// retired writer of this device's own holds is held.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Members {
     slots: BTreeMap<u32, Member>,
     held: BTreeMap<Member, u32>,
-    /// Each slot by its writer's tie, then its place.
-    by_tie: BTreeMap<(Tie, u32), u32>,
 }
 
 impl Members {
@@ -83,18 +76,13 @@ impl Members {
             return Ok(at);
         }
         let taken = &mut owners.taken;
-        let slot = if member.0 <= TOP && !taken.holds(index(member.0)) {
-            member.0
-        } else {
-            taken
-                .highest(super::owners::RETIRED, MEMBER)
-                .map(|free| free - MEMBER)
-                .ok_or_else(exhausted)?
-        };
+        let slot = taken
+            .highest(super::owners::RETIRED, MEMBER)
+            .map(|free| free - MEMBER)
+            .ok_or_else(exhausted)?;
         taken.hold(index(slot));
         self.slots.insert(slot, member);
         self.held.insert(member, slot);
-        self.by_tie.insert((member.1, member.0), slot);
         Ok(slot)
     }
 
@@ -102,14 +90,6 @@ impl Members {
     #[must_use]
     pub fn find(&self, member: Member) -> Option<u32> {
         self.held.get(&member).copied()
-    }
-
-    /// The slots session writers of tie `tie` are held under, a room's writer of it apart: one a
-    /// place of the session that wrote the field (docs/spec/sync/peers.yaml, Ranked).
-    pub(super) fn tied(&self, tie: Tie) -> impl Iterator<Item = u32> + '_ {
-        self.by_tie
-            .range((tie, 0)..(tie, ROOMED))
-            .map(|(_, slot)| *slot)
     }
 
     /// The writer slot `slot` holds.
@@ -147,19 +127,17 @@ impl Members {
             let (slot, member) = (reader.u32()?, (reader.u32()?, reader.u64()?));
             members.slots.insert(slot, member);
             members.held.insert(member, slot);
-            members.by_tie.insert((member.1, member.0), slot);
         }
         Ok(members)
     }
 }
 
 /// How a row names its writers: as its store keeps it, by index and its own writer by name 0; or as a
-/// frame carries it, name 0 the record's writer, `own`, and every other writer by a name its
-/// row's table states as a place and a tie, each own writer of this member's under its place `me`.
+/// room frame carries it, name 0 the record's writer, `own`, and every other writer by a name its
+/// row's table states as [`ROOMED`] and a tie.
 pub(super) enum Dialect<'a> {
     Stored,
     Framed {
-        me: u32,
         own: u32,
         members: &'a Members,
         /// The index each of this member's own writers is held under, and its tie.
@@ -178,7 +156,6 @@ fn spelled(ops: &[Op], spelling: &Dialect<'_>) -> (Vec<Op>, u32, Vec<Member>) {
             let who = match spelling {
                 Dialect::Stored => who,
                 Dialect::Framed {
-                    me,
                     own,
                     members,
                     writers,
@@ -190,12 +167,11 @@ fn spelled(ops: &[Op], spelling: &Dialect<'_>) -> (Vec<Op>, u32, Vec<Member>) {
                         return Who::OWN;
                     }
                     let named = match slot(who).and_then(|at| members.of(at)) {
-                        Some((_, tie)) if *me == ROOMED => Some((ROOMED, tie)),
-                        Some(member) => Some(member),
+                        Some((_, tie)) => Some((ROOMED, tie)),
                         None => writers
                             .iter()
                             .find(|(held, _)| *held == index)
-                            .map(|(_, tie)| (*me, *tie)),
+                            .map(|(_, tie)| (ROOMED, *tie)),
                     };
                     let Some(member) = named else {
                         return who;

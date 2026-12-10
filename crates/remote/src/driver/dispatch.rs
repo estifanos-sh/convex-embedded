@@ -308,20 +308,19 @@ impl Mints {
                 entry.row_id = hosted;
             }
             let mut at = self.cursors.get(&entry.held).copied();
-            let (ops, pair, stamp, fence, (writer, emptied)) =
-                fields.minted(&entry.held, |holds| {
-                    let (ops, pair, stamp, fence) = held
-                        .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
-                        .map_err(storage::StorageError::from)?;
-                    let field = holds.fields.get(&entry.held);
-                    let writer = field
-                        .and_then(|field| field.writer_of(entry.counter))
-                        .unwrap_or(held.writer);
-                    let emptied = field
-                        .and_then(|field| field.record(entry.counter))
-                        .is_some_and(|record| record.emptied);
-                    Ok((ops, pair, stamp, fence, (writer, emptied)))
-                })?;
+            let (ops, pair, fence, (writer, emptied)) = fields.minted(&entry.held, |holds| {
+                let (ops, pair, fence) = held
+                    .minted(&mut holds.fields, &entry.held, entry.counter, &mut at)
+                    .map_err(storage::StorageError::from)?;
+                let field = holds.fields.get(&entry.held);
+                let writer = field
+                    .and_then(|field| field.writer_of(entry.counter))
+                    .unwrap_or(held.writer);
+                let emptied = field
+                    .and_then(|field| field.record(entry.counter))
+                    .is_some_and(|record| record.emptied);
+                Ok((ops, pair, fence, (writer, emptied)))
+            })?;
             self.fence |= fence;
             if let Some(at) = at {
                 self.cursors.insert(entry.held.clone(), at);
@@ -335,7 +334,6 @@ impl Mints {
                 rows.push((edited.address, row));
             }
             entry.minted = Some((rows, pair));
-            entry.stamp = stamp;
             entry.emptied = emptied;
             entries.push((entry.held.clone(), entry.counter));
         }
@@ -1064,13 +1062,10 @@ impl PushLane {
                             field
                                 .placed()
                                 .into_iter()
-                                .map(|(author, dot, writer, frame, push)| storage::PlacedHeld {
+                                .map(|(dot, writer)| storage::PlacedHeld {
                                     field: name.clone(),
-                                    author,
                                     dot,
                                     writer,
-                                    record: push,
-                                    frame,
                                 })
                         })
                         .collect::<Vec<_>>())
@@ -2371,10 +2366,7 @@ fn carried(call: &crate::held::Call) -> HeldCall {
         value::Hex::encode(&call.writer.0),
         Vec::new(),
         call.whole,
-        call.members
-            .iter()
-            .map(|member| value::Hex::encode(&member.0))
-            .collect(),
+        Vec::new(),
     )
 }
 

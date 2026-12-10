@@ -90,7 +90,7 @@ pub(super) fn pushed(
             .held
             .minted(&mut device.fields, NAME, *counter, &mut cursor)
             .map_err(|error| format!("its mint: {error}"))?;
-        fence |= minted.3;
+        fence |= minted.2;
         entries.push((NAME.to_owned(), *counter));
     }
     let call = device
@@ -103,7 +103,7 @@ pub(super) fn pushed(
     let verdicts = deployment.push(
         whom,
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs, &|_| 0),
+        (&BTreeSet::new(), &|_| Ran::More, &i64::unsigned_abs),
         &mut |_, _| wrote(&read),
     )?;
     let said = format!("{verdicts:?}");

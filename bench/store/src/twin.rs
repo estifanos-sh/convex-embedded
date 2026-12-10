@@ -89,9 +89,8 @@ use values::{By, Intent, Tokens, hosted, observe, shown};
 
 type Out<T> = Result<T, String>;
 
-/// The status each writer of a placed record answers, and the writers read, by their authors'
-/// places.
-type Statuses = (Vec<(Writer, remote::held::Admission)>, Vec<(u32, Writer)>);
+/// The status each retired writer answers.
+type Statuses = Vec<(Writer, remote::held::Admission)>;
 
 const NAME: &str = "body";
 
@@ -307,68 +306,7 @@ struct Kept {
     fate: Fate,
     /// A refusal the model does not apply it past, none where it applies.
     excused: Option<Excused>,
-    /// The stamp its frame took at its first send, 0 while none went
-    /// (docs/spec/sync/peers.yaml, Stamp), and its device's place in the session it was written
-    /// in.
-    stamp: u64,
-    place: Option<u32>,
 }
-
-/// Another member's record a frame placed on a device (docs/spec/sync/peers.yaml, Placed): its
-/// author's device and place, its counter, writer, stamp and words as its frame carried them,
-/// and whether a status of its author let it into the view (Released).
-#[derive(Clone)]
-struct Placed {
-    author: usize,
-    place: u32,
-    counter: i64,
-    writer: Writer,
-    stamp: u64,
-    words: String,
-    shown: bool,
-    /// A status at the version the view stood on showed it committed: it left pending.
-    released: bool,
-}
-
-/// A frame on the wire: its author's device, place and writer, its record's counter, stamp,
-/// seed, rows and words, and the deployment's version when it went.
-struct Wired {
-    author: usize,
-    place: u32,
-    writer: Writer,
-    counter: i64,
-    stamp: u64,
-    seed: u64,
-    sent: u32,
-    rows: Vec<u8>,
-    words: String,
-}
-
-/// What a status of a writer reads (docs/spec/sync/peers.yaml, Released;
-/// docs/spec/sync/reclaim.yaml, Sealed): the version each writer's record was committed at, by
-/// the writer and its counter, and the version each retired writer was sealed at.
-#[derive(Default)]
-struct Commits {
-    committed: BTreeMap<(Writer, i64), u32>,
-    sealed: BTreeMap<Writer, u32>,
-}
-
-impl Commits {
-    /// The version a status read first shows `writer`'s record `counter` decided at: its own
-    /// admission, or, where none ran, its writer's seal, after which nothing of it is admitted.
-    fn decided(&self, writer: Writer, counter: i64) -> Option<u32> {
-        self.committed
-            .get(&(writer, counter))
-            .or_else(|| self.sealed.get(&writer))
-            .copied()
-    }
-}
-
-/// The principal every member of the twin's session is, and the chain its frames go out at.
-const PRINCIPAL: [u8; sequence::chunk::rank::PRINCIPAL] = [7; sequence::chunk::rank::PRINCIPAL];
-const CHAIN: [u8; sequence::chunk::rank::CHAIN] = [0; sequence::chunk::rank::CHAIN];
-/// The place a device's own records rank under outside a session (`Containers::rank`).
-const ALONE: u32 = u32::MAX;
 
 /// A record's refusal the model does not apply (docs/spec/fields/log.yaml, Unlanded).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -405,22 +343,6 @@ struct Device {
     at: u32,
     /// Its call the deployment committed whose answer has not landed.
     flight: Option<Flight>,
-    /// Its place in a peer session, none outside one.
-    session: Option<u32>,
-    /// The records other members' frames placed here, and the writers, by their authors'
-    /// places, whose status it read since its store opened: each writer of an author is decided
-    /// through its own status (docs/spec/sync/peers.yaml, Indexed, Released).
-    placed: Vec<Placed>,
-    statused: BTreeSet<(u32, Writer)>,
-    /// The frames of the wire, by index, it took: a power cut takes back those its fence did not
-    /// keep.
-    delivered: BTreeSet<usize>,
-    /// docs/spec/fields/conflicts.yaml, Front: the version of the push answer that registered
-    /// the store, the first that settled a record, and whether a landing at or past it took up
-    /// the field's chunks since, which opens the gate a frame of a held field of any kind but a
-    /// text waits on; both kept in the store, so a reopen keeps them.
-    registered: Option<u32>,
-    gate: bool,
     /// What its last fence synced of what the twin keeps beside the store, which a power cut
     /// takes it back to.
     fenced: Option<Fenced>,
@@ -431,10 +353,6 @@ struct Fenced {
     records: Vec<Kept>,
     archived: BTreeSet<i64>,
     at: u32,
-    placed: Vec<Placed>,
-    delivered: BTreeSet<usize>,
-    registered: Option<u32>,
-    gate: bool,
     writer: Writer,
     index: u32,
     replica: [u8; 16],
@@ -461,8 +379,6 @@ struct Flight {
     ops: usize,
     /// The call held the field bare (docs/spec/fields/log.yaml, Born).
     bare: bool,
-    /// The places of the authors whose status its chunks answered.
-    heard: Vec<(u32, Writer)>,
 }
 
 /// The counters of `records` answered replaced.
@@ -550,35 +466,10 @@ impl Device {
             archived: BTreeSet::new(),
             at: 0,
             flight: None,
-            session: None,
-            placed: Vec::new(),
-            statused: BTreeSet::new(),
-            delivered: BTreeSet::new(),
-            registered: None,
-            gate: false,
             fenced: None,
         };
         device.persist()?;
         Ok(device)
-    }
-
-    /// It read the status of the writers at `places` at `version`: their placed records enter
-    /// the view, and those committed by then leave pending (docs/spec/sync/peers.yaml,
-    /// Released).
-    fn heard(&mut self, places: &[(u32, Writer)], version: u32, commits: &Commits) {
-        for placed in &mut self.placed {
-            if !places.contains(&(placed.place, placed.writer)) {
-                continue;
-            }
-            placed.shown = true;
-            if commits
-                .decided(placed.writer, placed.counter)
-                .is_some_and(|at| at <= version)
-            {
-                placed.released = true;
-            }
-        }
-        self.statused.extend(places.iter().copied());
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait: its writer and the first of its records it holds no
@@ -745,10 +636,6 @@ impl Device {
             records: self.records.clone(),
             archived: self.archived.clone(),
             at: self.at,
-            placed: self.placed.clone(),
-            delivered: self.delivered.clone(),
-            registered: self.registered,
-            gate: self.gate,
             writer: self.writer,
             index: self.index,
             replica: self.replica,
@@ -775,10 +662,6 @@ impl Device {
         self.records = fenced.records;
         self.archived = fenced.archived;
         self.at = fenced.at;
-        self.placed = fenced.placed;
-        self.delivered = fenced.delivered;
-        self.registered = fenced.registered;
-        self.gate = fenced.gate;
         self.writer = fenced.writer;
         self.index = fenced.index;
         self.replica = fenced.replica;
@@ -818,8 +701,7 @@ impl Device {
             .read(at())
             .map_err(held)?
             .ok_or("no held field stored")?;
-        let mut field = Field::open(kind, &stored, PRINCIPAL).map_err(held)?;
-        field.name(self.session).map_err(held)?;
+        let mut field = Field::open(kind, &stored).map_err(held)?;
         field.write_as(self.writer).map_err(held)?;
         let mut resumed = Vec::new();
         let mut queue = Vec::new();
@@ -858,17 +740,13 @@ impl Device {
             field
                 .placed()
                 .into_iter()
-                .map(|(author, dot, writer, frame, push)| storage::PlacedHeld {
+                .map(|(dot, writer)| storage::PlacedHeld {
                     field: NAME.to_owned(),
-                    author,
                     dot,
                     writer,
-                    record: push,
-                    frame,
                 })
                 .collect(),
         );
-        self.statused.clear();
         self.held = driver;
         self.queue = queue;
         self.fields.insert(NAME.to_owned(), field);
@@ -896,21 +774,12 @@ struct System<'a> {
     carried: u64,
     /// Device 1's first call is to insert the row, holding the field bare: until any write.
     born: bool,
-    /// The session's Lamport clock, the frames sent, and the version each device's record was
-    /// committed at, which a member's status of its author reads.
-    clock: u64,
-    wire: Vec<Wired>,
-    commits: Commits,
-    /// Frames delivered, placed, delivered again and placed nothing, pushes held on a placed
-    /// record, sends a shut gate held, frames at a place and counter another writer's frame
-    /// holds, placed records of a retired writer and those still pending at the end, and the
-    /// retired writers a call named sealed.
-    frames: [u64; 9],
+    /// The version each retired writer a call named sealed was sealed at
+    /// (docs/spec/sync/reclaim.yaml, Sealed).
+    sealed: BTreeMap<Writer, u32>,
     /// The next write's seed, and the seeds of the records the model's row applied.
     seeds: u64,
     applied: BTreeSet<u64>,
-    /// The model row's floors by name (docs/spec/fields/conflicts.yaml, Framed).
-    framed: BTreeMap<String, u64>,
     /// Power cuts so far, the fresh writers the devices opened under, and the fences that set
     /// a marker.
     cuts: u64,
@@ -1117,9 +986,6 @@ struct Ran {
     retracted: u64,
     moved: u64,
     renamed: u64,
-    /// As `System::frames`.
-    frames: [u64; 9],
-    peered: bool,
     /// Power cuts drawn, the fresh writers opened, and the marker's fences.
     cuts: u64,
     rotations: u32,
@@ -1147,13 +1013,9 @@ impl<'a> System<'a> {
             growth: None,
             carried: 0,
             born: history.born,
-            clock: 0,
-            wire: Vec::new(),
-            commits: Commits::default(),
-            frames: [0; 9],
+            sealed: BTreeMap::new(),
             seeds: 0,
             applied: BTreeSet::new(),
-            framed: BTreeMap::new(),
             cuts: 0,
             rotations: 0,
             marks: 0,
@@ -1188,8 +1050,6 @@ impl<'a> System<'a> {
             retracted: self.deployment.retracted,
             moved: self.deployment.moved,
             renamed: self.renamed,
-            frames: self.frames,
-            peered: self.history.peered,
             cuts: self.cuts,
             rotations: self.rotations,
             marks: self.marks,
@@ -1264,17 +1124,6 @@ impl<'a> System<'a> {
             let index = first.saturating_add(u32::try_from(d + past).unwrap_or(u32::MAX));
             let mut device = Device::new(&self.kind, &row, index, &self.dir)?;
             device.at = self.deployment.version;
-            if d == 0 {
-                device.session = self.history.session;
-                device.field()?.name(self.history.session).map_err(held)?;
-            }
-            if self.history.peered {
-                let place = u32::try_from(d).ok();
-                device.session = place;
-                device.field()?.name(place).map_err(held)?;
-                let writer = device.writer;
-                device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
-            }
             self.deployment.name(index, device.writer.tie());
             device.fence()?;
             self.devices.push(device);
@@ -1312,16 +1161,6 @@ impl<'a> System<'a> {
             Step::Reopen { d } => self.reopen(d, true),
             Step::Cut { d } => self.cut(d),
             Step::Fly { d } => self.launch(d),
-            Step::Frame { from, to, pick } => self.frame(from, to, pick),
-            Step::Session { d, place } => {
-                let device = self.device(d)?;
-                device.session = place;
-                let named = device
-                    .field()
-                    .and_then(|field| field.name(place).map_err(held));
-                self.guard(named)?;
-                self.hold(d, "view after its session moved")
-            }
         }
     }
 
@@ -1334,36 +1173,6 @@ impl<'a> System<'a> {
         })
     }
 
-    /// The floor each name holds in the view landed at `at`: the rank of the last framed reset
-    /// of the same principal applied there (docs/spec/fields/conflicts.yaml, Framed), every
-    /// member being one principal. A framed put or remove stands only past it. A record framed
-    /// only after its commit, by a device a cut left unaware of it, committed unframed: its push
-    /// stated no stamp, so it leaves no floor.
-    fn floors(&self, at: u32) -> BTreeMap<String, (u64, u32, u64, i64)> {
-        let mut floors: BTreeMap<String, (u64, u32, u64, i64)> = BTreeMap::new();
-        for wired in &self.wire {
-            let landed = self
-                .commits
-                .committed
-                .get(&(wired.writer, wired.counter))
-                .is_some_and(|committed| *committed <= at && *committed > wired.sent);
-            let unkeyed = self.devices.get(wired.author).is_some_and(|author| {
-                self.deployment
-                    .unkeyed
-                    .contains(&(author.index_of(wired.writer), wired.counter))
-            });
-            if wired.stamp == 0 || !landed || !self.applied.contains(&wired.seed) || unkeyed {
-                continue;
-            }
-            let floor = (wired.stamp, wired.place, wired.writer.tie(), wired.counter);
-            for name in wired.words.split(" | ").filter_map(named) {
-                let held = floors.entry(name.to_owned()).or_insert(floor);
-                *held = (*held).max(floor);
-            }
-        }
-        floors
-    }
-
     /// The device's view against the model at its last landing with its unsettled writes
     /// applied.
     fn hold(&mut self, d: usize, place: &str) -> Result<(), Failure> {
@@ -1371,16 +1180,7 @@ impl<'a> System<'a> {
         let device = self.device(d)?;
         let at = device.at;
         let shown = device.read();
-        let own = device.session.unwrap_or(ALONE);
-        let rank = |stamp: u64, place: u32, tie: u64, counter: i64| {
-            (
-                if stamp == 0 { u64::MAX } else { stamp },
-                place,
-                tie,
-                counter,
-            )
-        };
-        let mut ranked: Vec<((u64, u32, u64, i64), String)> = device
+        let pending: Vec<String> = device
             .records
             .iter()
             .filter(|kept| {
@@ -1390,55 +1190,7 @@ impl<'a> System<'a> {
                 matches!(kept.fate, Fate::Unsent | Fate::Sent | Fate::Folded)
                     && kept.folded.is_none_or(|folded| folded > at)
             })
-            .map(|kept| {
-                (
-                    rank(kept.stamp, own, 0, kept.counter),
-                    kept.intent.words.clone(),
-                )
-            })
-            .collect();
-        // docs/spec/sync/peers.yaml, Placed, Released: a placed record a status of its author
-        // let in folds over the view at its stamp until a status at the version the view stands
-        // on shows it committed.
-        let placed: Vec<(Writer, u32, i64, u64, String)> = device
-            .placed
-            .iter()
-            .filter(|placed| placed.shown)
-            .map(|placed| {
-                (
-                    placed.writer,
-                    placed.place,
-                    placed.counter,
-                    placed.stamp,
-                    placed.words.clone(),
-                )
-            })
-            .collect();
-        for (writer, place, counter, stamp, words) in placed {
-            if self
-                .commits
-                .decided(writer, counter)
-                .is_some_and(|committed| committed <= at)
-            {
-                continue;
-            }
-            ranked.push((rank(stamp, place, writer.tie(), counter), words));
-        }
-        let floors = self.floors(at);
-        ranked.sort_by_key(|(rank, _)| *rank);
-        let pending: Vec<String> = ranked
-            .into_iter()
-            .filter_map(|(rank, words)| {
-                let stands: Vec<&str> = words
-                    .split(" | ")
-                    .filter(|op| {
-                        named(op)
-                            .and_then(|name| floors.get(name))
-                            .is_none_or(|floor| rank > *floor)
-                    })
-                    .collect();
-                (!stands.is_empty()).then(|| stands.join(" | "))
-            })
+            .map(|kept| kept.intent.words.clone())
             .collect();
         let shown = self.guard(shown)?;
         let checked: Out<Option<String>> = (|| {
@@ -1503,8 +1255,6 @@ impl<'a> System<'a> {
             folded: None,
             fate: Fate::Unsent,
             excused: None,
-            stamp: 0,
-            place: device.session,
         });
         self.say(format!("d{} #{counter} {}", d + 1, intent.words));
         if refuse {
@@ -1530,7 +1280,7 @@ impl<'a> System<'a> {
         } else {
             Vec::new()
         };
-        let (status, read) = self.statuses(d);
+        let status = self.statuses(d);
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let transition = Transition {
             ts: u64::from(version),
@@ -1543,9 +1293,6 @@ impl<'a> System<'a> {
                 .collect(),
             ..Transition::default()
         };
-        device.gate |= device
-            .registered
-            .is_some_and(|registered| version >= registered);
         let foreign = device.foreign(self.deployment.first())?;
         let was = device.rekeyed();
         let answer = transition
@@ -1590,8 +1337,6 @@ impl<'a> System<'a> {
             self.say(format!("d{} holds its chunk answer back", d + 1));
             return Ok(());
         }
-        // docs/spec/sync/peers.yaml, Released: a status read lands with the chunks it pairs with.
-        device.heard(&read, version, &self.commits);
         let page = self.deployment.page();
         self.took(d, version, &page, "main")
     }
@@ -1660,7 +1405,7 @@ impl<'a> System<'a> {
             .filter(|writer| {
                 *writer != device.writer
                     && !queued.contains(writer)
-                    && !self.commits.sealed.contains_key(writer)
+                    && !self.sealed.contains_key(writer)
             })
             .collect();
         Ok(named)
@@ -1752,9 +1497,8 @@ impl<'a> System<'a> {
             sendable = self.sendable(d);
         }
         if self.guard(sendable)? == 0 {
-            self.frames[3] += 1;
             self.say(format!(
-                "d{} holds its push: its first record stands on a placed record not yet pushed",
+                "d{} holds its push: its first record waits on a retired writer's index",
                 d + 1
             ));
             return Ok(false);
@@ -1764,10 +1508,8 @@ impl<'a> System<'a> {
 
     /// How many of the device's unsent records go: those of the writer the queue's front is,
     /// each only once no other retired writer's items wait on an index, whose status it then
-    /// reads (docs/spec/sync/reclaim.yaml, Owners), before the first that stands on a placed record its
-    /// author's push has not carried (docs/spec/sync/peers.yaml, Waited).
+    /// reads (docs/spec/sync/reclaim.yaml, Owners).
     fn sendable(&mut self, d: usize) -> Out<usize> {
-        let commits = &self.commits;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         let queue = device.queue.clone();
         let mut batch = None;
@@ -1781,57 +1523,17 @@ impl<'a> System<'a> {
                 return Ok(at);
             }
             batch = Some(writer);
-            let Some((place, _, _, on)) = device.field()?.resting(*counter).map_err(held)? else {
-                continue;
-            };
-            let on = i64::try_from(on).unwrap_or(i64::MAX);
-            let mut on = device
-                .placed
-                .iter()
-                .filter(|placed| placed.place == place && placed.counter == on)
-                .peekable();
-            if on.peek().is_none()
-                || on.any(|placed| commits.decided(placed.writer, placed.counter).is_none())
-            {
-                return Ok(at);
-            }
         }
         Ok(queue.len())
     }
 
-    /// The status each author of a record placed on device `d` and still pending answers at
-    /// the deployment's version: every pushed row folded, decided through its last admitted
-    /// push, under its dictionary index (docs/spec/sync/peers.yaml, Indexed, Released).
+    /// The status of each writer device `d`'s store retired, at the deployment's version
+    /// (docs/spec/sync/reclaim.yaml, Owners).
     fn statuses(&self, d: usize) -> Statuses {
         let Some(device) = self.devices.get(d) else {
-            return (Vec::new(), Vec::new());
+            return Vec::new();
         };
-        let mut authors: BTreeMap<(u32, Writer), usize> = BTreeMap::new();
-        for placed in device.placed.iter().filter(|placed| !placed.released) {
-            authors.insert((placed.place, placed.writer), placed.author);
-        }
-        let mut status = Vec::with_capacity(authors.len());
-        let mut places = Vec::with_capacity(authors.len());
-        for ((place, writer), author) in authors {
-            let Some(author) = self.devices.get(author) else {
-                continue;
-            };
-            // The dictionary gives a writer its index at its first admitted push.
-            let index = author.index_of(writer);
-            let ready = self.deployment.ready(index);
-            status.push((
-                writer,
-                remote::held::Admission {
-                    ready,
-                    index: ready.map(|_| index),
-                    next: None,
-                    sealed: self.commits.sealed.contains_key(&writer),
-                },
-            ));
-            if !places.contains(&(place, writer)) {
-                places.push((place, writer));
-            }
-        }
+        let mut status = Vec::new();
         if let Some(field) = device.fields.get(NAME) {
             for retired in &field.owners().retired {
                 let index = device.index_of(retired.writer);
@@ -1842,287 +1544,12 @@ impl<'a> System<'a> {
                         ready,
                         index: ready.map(|_| index),
                         next: None,
-                        sealed: self.commits.sealed.contains_key(&retired.writer),
+                        sealed: self.sealed.contains_key(&retired.writer),
                     },
                 ));
             }
         }
-        (status, places)
-    }
-
-    /// `frame`: device `from` sends its unsent records' frames in counter order, each stamped at
-    /// its first send past every stamp the session gave, stopping at the first a frame cannot
-    /// carry (one refused, one whose handler writes more or keeps what it read, one written
-    /// at another place), and none while its gate is shut: a held field's records go keyed on
-    /// the log only once a landing past the store's registration took up its chunks
-    /// (docs/spec/fields/conflicts.yaml, Front); then one frame of it reaches device `to`, out of
-    /// order or again (docs/spec/sync/peers.yaml, Stamp, Placed). A frame placed again places
-    /// nothing and moves no view, and the store holding it opens to the view it shows.
-    fn frame(&mut self, from: usize, to: usize, pick: f64) -> Result<(), Failure> {
-        let (Some(author), Some(member)) = (
-            self.devices.get(from).and_then(|device| device.session),
-            self.devices.get(to).and_then(|device| device.session),
-        ) else {
-            return Ok(());
-        };
-        if author == member {
-            return Ok(());
-        }
-        let sent = self.send(from, author);
-        if self.guard(sent)? > 0 {
-            self.hold(from, "own view after its frames went")?;
-        }
-        let (mut again, mut fresh) = (Vec::new(), Vec::new());
-        let delivered = self.device(to)?.delivered.clone();
-        for (at, wired) in self.wire.iter().enumerate() {
-            if wired.author != from || wired.place != author {
-                continue;
-            }
-            if delivered.contains(&at) {
-                again.push(at);
-            } else {
-                fresh.push(at);
-            }
-        }
-        let duplicate = pick < history::DUPLICATE;
-        let pool = if (duplicate && !again.is_empty()) || fresh.is_empty() {
-            &again
-        } else {
-            &fresh
-        };
-        if pool.is_empty() {
-            self.say(format!("d{} has no frame for d{}", from + 1, to + 1));
-            return Ok(());
-        }
-        let scaled = if duplicate {
-            pick / history::DUPLICATE
-        } else {
-            (pick - history::DUPLICATE) / (1.0 - history::DUPLICATE)
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "a draw over a handful of frames"
-        )]
-        let chosen = pool
-            .get(((scaled * pool.len() as f64).floor() as usize).min(pool.len() - 1))
-            .copied();
-        let Some(chosen) = chosen else {
-            return Ok(());
-        };
-        let placed = self.deliver(chosen, to);
-        self.guard(placed)?;
-        self.hold(to, "view after a frame placed")
-    }
-
-    /// Device `from`'s unsent records not yet framed go out, in counter order, at `place`.
-    fn send(&mut self, from: usize, place: u32) -> Out<usize> {
-        let gated = !matches!(self.kind, sequence::Kind::Text);
-        let device = self.devices.get_mut(from).ok_or("no device")?;
-        if gated && !device.gate && !device.queue.is_empty() {
-            self.frames[4] += 1;
-            self.say(format!(
-                "d{} frames nothing: its gate waits on its registration and a landing past it",
-                from + 1
-            ));
-            return Ok(0);
-        }
-        let mut went = 0;
-        let mut batch = None;
-        let queued: Vec<i64> = device.queue.clone();
-        for counter in queued {
-            let Some(kept) = device.records.iter().find(|kept| kept.counter == counter) else {
-                break;
-            };
-            if kept.stamp > 0 {
-                continue;
-            }
-            let writer = device.field()?.writer_of(counter).unwrap_or(device.writer);
-            if batch.is_some_and(|batch| batch != writer) {
-                break;
-            }
-            if batch.is_none() {
-                batch = Some(writer);
-                device.field()?.frame_as(PRINCIPAL, Some(writer), 0);
-            }
-            let Some(kept) = device.records.iter().find(|kept| kept.counter == counter) else {
-                break;
-            };
-            if kept.refuse || kept.handler != Handler::As || kept.place != Some(place) {
-                break;
-            }
-            let (words, seed) = (kept.intent.words.clone(), kept.seed);
-            let Some(rows) = device.field()?.framed(counter, place).map_err(held)? else {
-                break;
-            };
-            self.clock += 1;
-            let stamp = self.clock;
-            device.field()?.restamp(&[counter], stamp).map_err(held)?;
-            if let Some(kept) = device
-                .records
-                .iter_mut()
-                .find(|kept| kept.counter == counter)
-            {
-                kept.stamp = stamp;
-            }
-            self.wire.push(Wired {
-                author: from,
-                place,
-                writer,
-                counter,
-                stamp,
-                seed,
-                sent: self.deployment.version,
-                rows,
-                words,
-            });
-            went += 1;
-        }
-        if went > 0 {
-            device.persist()?;
-            // A frame is a send (`lean/Embedded/Cut.lean`, `arm`).
-            if device.arm()? {
-                device.fence()?;
-                self.marks += 1;
-                self.model.send(&format!("copy at{from} fence{from}"))?;
-            }
-            self.say(format!("d{} sent {went} frame(s)", from + 1));
-        }
-        Ok(went)
-    }
-
-    /// Frame `at` of the wire reaches device `to`.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "a placement and the laws it is held to, each counted"
-    )]
-    fn deliver(&mut self, index: usize, to: usize) -> Out<()> {
-        let kind = self.kind.clone();
-        let wired = self.wire.get(index).ok_or("no frame")?;
-        let (author, place, writer, counter, stamp) = (
-            wired.author,
-            wired.place,
-            wired.writer,
-            wired.counter,
-            wired.stamp,
-        );
-        let (rows, words) = (wired.rows.clone(), wired.words.clone());
-        let again = self
-            .devices
-            .get(to)
-            .is_some_and(|device| device.delivered.contains(&index));
-        let committed = self.commits.decided(writer, counter);
-        let device = self.devices.get_mut(to).ok_or("no device")?;
-        let before = device.read()?;
-        let mine =
-            |held: &Placed| held.place == place && held.writer == writer && held.counter == counter;
-        let shared = device
-            .placed
-            .iter()
-            .any(|held| held.place == place && held.counter == counter && held.writer != writer);
-        let own = device.writer;
-        device.field()?.frame_as(PRINCIPAL, Some(own), 0);
-        let frame = u64::try_from(counter).unwrap_or_default() + 1;
-        let dot = device
-            .field()?
-            .place(
-                (place, writer),
-                counter,
-                (stamp, frame, frame - 1, CHAIN),
-                &rows,
-                PRINCIPAL,
-            )
-            .map_err(|error| format!("its placement: {error}"))?;
-        let placed = dot.is_some();
-        self.frames[0] += 1;
-        let line = format!(
-            "d{} placed d{}#{counter} at stamp {stamp}{}: {}",
-            to + 1,
-            author + 1,
-            if again { " again" } else { "" },
-            if placed { "placed" } else { "placed nothing" }
-        );
-        // docs/spec/sync/peers.yaml, Placed: a frame is skipped only where the member holds it,
-        // so one released before a reopen, which keeps no status, is placed again, held out; so
-        // is one a status had decided, placing nothing, and a landing had folded.
-        let released = device.placed.iter().any(|held| mine(held) && held.released)
-            || committed.is_some_and(|committed| committed <= device.at);
-        if again && placed && released {
-            device.placed.retain(|held| !mine(held));
-        }
-        if again && !(placed && released) {
-            self.frames[2] += 1;
-            if placed {
-                return Err(format!("d{}: a frame placed twice", to + 1));
-            }
-            if device.read()? != before {
-                return Err(format!("d{}: a frame placed again moved the view", to + 1));
-            }
-        } else if placed {
-            self.frames[1] += 1;
-            if shared {
-                self.frames[5] += 1;
-            }
-            let shown = device.statused.contains(&(place, writer));
-            // docs/spec/sync/peers.yaml, Placed: a placed record is its writer and counter.
-            device.placed.retain(|held| !mine(held));
-            device.placed.push(Placed {
-                author,
-                place,
-                counter,
-                writer,
-                stamp,
-                words,
-                shown,
-                released: false,
-            });
-            device.held.placed(vec![storage::PlacedHeld {
-                field: NAME.to_owned(),
-                author: place,
-                dot: dot.ok_or("a placed record with no dot")?,
-                writer,
-                record: frame - 1,
-                frame,
-            }]);
-        } else {
-            let decided = device.statused.contains(&(place, writer))
-                && committed.is_some_and(|committed| committed <= device.at);
-            if !decided {
-                return Err(format!(
-                    "d{}: d{}#{counter}'s first frame placed nothing, its author's push undecided here{}",
-                    to + 1,
-                    author + 1,
-                    if shared {
-                        " (another writer's frame holds its counter)"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-        }
-        let device = self.devices.get_mut(to).ok_or("no device")?;
-        device.delivered.insert(index);
-        device.persist()?;
-        let shows = device.read()?;
-        let store = device.store.as_ref().ok_or("no store")?;
-        let stored = store
-            .held()
-            .read(at())
-            .map_err(held)?
-            .ok_or("no held field stored")?;
-        let mut shadow = Field::open(&kind, &stored, PRINCIPAL).map_err(held)?;
-        shadow.write_as(device.writer).map_err(held)?;
-        shadow.name(device.session).map_err(held)?;
-        let opened = shadow.read().map_err(held)?;
-        if opened != shows {
-            return Err(format!(
-                "d{}: the store holding a placed frame opens to another view than it shows",
-                to + 1
-            ));
-        }
-        self.say(line);
-        Ok(())
+        status
     }
 
     fn call(&mut self, d: usize, lost: bool) -> Out<String> {
@@ -2149,7 +1576,6 @@ impl<'a> System<'a> {
         let mut cursor = None;
         let mut fence = false;
         let mut entries = Vec::with_capacity(device.queue.len());
-        let mut stamps = BTreeMap::new();
         let sendable = self.sendable(d)?;
         let device = self.devices.get_mut(d).ok_or("no device")?;
         for counter in device.queue.iter().take(sendable) {
@@ -2157,8 +1583,7 @@ impl<'a> System<'a> {
                 .held
                 .minted(&mut device.fields, NAME, *counter, &mut cursor)
                 .map_err(|error| format!("its mint: {error}"))?;
-            fence |= minted.3;
-            stamps.insert(*counter, minted.2);
+            fence |= minted.2;
             entries.push((NAME.to_owned(), *counter));
         }
         let call = device
@@ -2223,7 +1648,6 @@ impl<'a> System<'a> {
             .map(|kept| (kept.counter, kept.seed))
             .collect();
         let seed = |counter: i64| seeds.get(&counter).copied().unwrap_or(u64::MAX);
-        let stamp = |counter: i64| stamps.get(&counter).copied().unwrap_or(0);
         let (tokens, count) = (&mut self.tokens, &mut self.renamed);
         let mut more: BTreeMap<i64, Intent> = BTreeMap::new();
         let mut draw = |counter: i64, expected: &Value| {
@@ -2233,7 +1657,7 @@ impl<'a> System<'a> {
             }
             next
         };
-        if self.commits.sealed.contains_key(&call.writer) {
+        if self.sealed.contains_key(&call.writer) {
             return Err(format!(
                 "a push of sealed writer {}",
                 value::Hex::encode(&call.writer.0)
@@ -2250,11 +1674,11 @@ impl<'a> System<'a> {
         let sent = (call.records.as_slice(), call.pairs.as_slice());
         let mut verdicts =
             self.deployment
-                .push(whom, sent, (&refused, &handler, &seed, &stamp), &mut draw)?;
+                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
         if lost {
-            verdicts =
-                self.deployment
-                    .push(whom, sent, (&refused, &handler, &seed, &stamp), &mut draw)?;
+            verdicts = self
+                .deployment
+                .push(whom, sent, (&refused, &handler, &seed), &mut draw)?;
         }
         if let Some(counter) = self.deployment.taken.take() {
             return Err(format!(
@@ -2263,19 +1687,12 @@ impl<'a> System<'a> {
         }
         let version = self.deployment.version;
         for writer in &sealing {
-            self.commits.sealed.insert(*writer, version);
+            self.sealed.insert(*writer, version);
         }
-        self.frames[8] += sealing.len() as u64;
         let (mut said, fates) = judged(
-            (
-                d,
-                device,
-                &mut *self.model,
-                &mut self.applied,
-                &mut self.framed,
-            ),
+            (d, device, &mut *self.model, &mut self.applied),
             &call.records,
-            (&verdicts, &stamp),
+            &verdicts,
             (&more, &self.deployment.unkeyed, whom.0, version),
         )?;
         if !sealing.is_empty() {
@@ -2310,20 +1727,7 @@ impl<'a> System<'a> {
         if let Chunks::Started { admitted, .. } = &mut chunks {
             *admitted = None;
         }
-        for (counter, fate, folded) in &fates {
-            let admitted = match (fate, folded) {
-                (Fate::Sent, Some(folded)) => Some(*folded),
-                (Fate::Unsent | Fate::Sent, None) => None,
-                _ => Some(version),
-            };
-            if let Some(admitted) = admitted {
-                self.commits
-                    .committed
-                    .entry((call.writer, *counter))
-                    .or_insert(admitted);
-            }
-        }
-        let (status, heard) = self.statuses(d);
+        let status = self.statuses(d);
         if let Chunks::Started { members, .. } = &mut chunks {
             members.extend(
                 status
@@ -2351,7 +1755,6 @@ impl<'a> System<'a> {
             said,
             ops,
             bare,
-            heard,
         })
     }
 
@@ -2369,14 +1772,6 @@ impl<'a> System<'a> {
                 kept.fate = *fate;
                 kept.folded = *folded;
             }
-        }
-        if device.registered.is_none()
-            && flight
-                .verdicts
-                .iter()
-                .any(|verdict| !matches!(verdict, Verdict::NotRun))
-        {
-            device.registered = Some(flight.version);
         }
         let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
@@ -2440,7 +1835,6 @@ impl<'a> System<'a> {
             said.push("holds its chunks back".to_owned());
             return Ok(said.join(", "));
         }
-        device.heard(&flight.heard, flight.version, &self.commits);
         self.took(d, flight.version, &flight.page, &format!("fl{d}"))?;
         Ok(said.join(", "))
     }
@@ -2551,44 +1945,21 @@ impl<'a> System<'a> {
 
     fn end(&mut self) -> Result<(), Failure> {
         self.say("end: every device online, pushed, settled, landed".to_owned());
-        // A push held on a placed record goes once its author's has (docs/spec/sync/peers.yaml,
-        // Waited): one round a link of the longest chain.
-        for _ in 0..self.devices.len() {
-            for d in 0..self.devices.len() {
-                self.device(d)?.online = true;
-                // A call carries one writer's records (docs/spec/sync/reclaim.yaml, Owners).
-                loop {
-                    let queued = self.device(d)?.queue.len();
-                    self.push(d, false)?;
-                    let left = self.device(d)?.queue.len();
-                    if left == 0 || left == queued {
-                        break;
-                    }
+        for d in 0..self.devices.len() {
+            self.device(d)?.online = true;
+            // A call carries one writer's records (docs/spec/sync/reclaim.yaml, Owners).
+            loop {
+                let queued = self.device(d)?.queue.len();
+                self.push(d, false)?;
+                let left = self.device(d)?.queue.len();
+                if left == 0 || left == queued {
+                    break;
                 }
             }
         }
         self.settle("the row after the last settle")?;
         for d in 0..self.devices.len() {
             self.sync(d)?;
-        }
-        for device in &self.devices {
-            for placed in &device.placed {
-                if self
-                    .devices
-                    .get(placed.author)
-                    .is_some_and(|author| author.writer != placed.writer)
-                {
-                    self.frames[6] += 1;
-                }
-                if !placed.released
-                    && self
-                        .commits
-                        .decided(placed.writer, placed.counter)
-                        .is_none_or(|at| at > device.at)
-                {
-                    self.frames[7] += 1;
-                }
-            }
         }
         for (d, device) in self.devices.iter().enumerate() {
             for kept in &device.records {
@@ -2646,17 +2017,6 @@ fn handled(
     (next, intent)
 }
 
-/// The name a model op resets, `asg <key>` or `set <token>` under its part, where it is a put,
-/// remove or set; an insert or a delete keeps no floor.
-fn named(op: &str) -> Option<&str> {
-    let (name, _) = op.rsplit_once(' ')?;
-    let verb = name
-        .strip_prefix("part ")
-        .and_then(|rest| rest.split_once(' '))
-        .map_or(name, |(_, rest)| rest);
-    (verb.starts_with("asg ") || verb.starts_with("set ")).then_some(name)
-}
-
 /// Each record's verdict as device `d` takes it once its answer lands, and the model with it at
 /// the commit: applied or replaced, its intent committed, unless it ran at head (`unkeyed` under
 /// the pusher's `index`: its ops dropped), and a replaced one's handler write after it;
@@ -2666,15 +2026,9 @@ fn named(op: &str) -> Option<&str> {
     reason = "the said lines and each record's fate, folded at `version`"
 )]
 fn judged(
-    (d, device, model, applied, framed): (
-        usize,
-        &Device,
-        &mut Model,
-        &mut BTreeSet<u64>,
-        &mut BTreeMap<String, u64>,
-    ),
+    (d, device, model, applied): (usize, &Device, &mut Model, &mut BTreeSet<u64>),
     records: &[(String, i64, Vec<sequence::chunk::fold::Edited>)],
-    (verdicts, stamp): (&[Verdict], &dyn Fn(i64) -> u64),
+    verdicts: &[Verdict],
     (more, unkeyed, index, version): (&BTreeMap<i64, Intent>, &BTreeSet<(u32, i64)>, u32, u32),
 ) -> Out<(Vec<String>, Vec<(i64, Fate, Option<u32>)>)> {
     let mut said = Vec::with_capacity(verdicts.len());
@@ -2698,28 +2052,9 @@ fn judged(
                 if unkeyed.contains(&(index, *counter)) {
                     said.push("ran at head, its ops dropped".to_owned());
                 } else {
-                    // docs/spec/fields/conflicts.yaml, Framed
-                    let stamp = stamp(*counter);
-                    let words = if (1..sequence::SAFE).contains(&stamp) {
-                        let stands: Vec<&str> = kept
-                            .intent
-                            .words
-                            .split(" | ")
-                            .filter(|op| {
-                                named(op)
-                                    .and_then(|name| framed.get(name))
-                                    .is_none_or(|floor| stamp > *floor)
-                            })
-                            .collect();
-                        for name in stands.iter().filter_map(|op| named(op)) {
-                            framed.insert(name.to_owned(), stamp);
-                        }
-                        stands.join(" | ")
-                    } else {
-                        kept.intent.words.clone()
-                    };
+                    let words = &kept.intent.words;
                     if !words.is_empty() {
-                        model.apply("main", &owner, &words)?;
+                        model.apply("main", &owner, words)?;
                     }
                 }
                 if *verdict == Verdict::Replaced
@@ -3140,7 +2475,6 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
-    let mut frames = [0u64; 13];
     let mut rekeyed = inserts::Rekeyed::default();
     let Some(listed) = Classes::decode(growth::REDS, false) else {
         println!("twin: RED bench/oracle/reds.json does not decode");
@@ -3159,15 +2493,6 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[1] += ran.retracted;
         answered[2] += ran.moved;
         answered[3] += ran.renamed;
-        frames[0] += u64::from(ran.peered);
-        for (held, count) in frames.iter_mut().skip(1).zip(ran.frames) {
-            *held += count;
-        }
-        if ran.peered {
-            frames[10] += ran.cuts;
-            frames[11] += u64::from(ran.rotations);
-            frames[12] += ran.marks;
-        }
         answered[4] += ran.cuts;
         answered[5] += u64::from(ran.rotations);
         answered[6] += ran.marks;
@@ -3260,22 +2585,6 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("twin: {}", rekeyed.line());
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
-    println!(
-        "twin: {} peered histories ({} power cuts, {} fresh writers, {} marker fences), {} frames delivered, {} placed, {} delivered again, {} pushes held on a placed record, {} sends held by a shut gate, {} placed at a counter another writer's frame holds, {} placed records of a retired writer, {} still pending at the end, {} retired writers named sealed (Peered, Sealed)",
-        frames[0],
-        frames[10],
-        frames[11],
-        frames[12],
-        frames[1],
-        frames[2],
-        frames[3],
-        frames[4],
-        frames[5],
-        frames[6],
-        frames[7],
-        frames[8],
-        frames[9]
-    );
     let grown = growth::sweep(&mut model, None, None);
     let named = declared::declared();
     let refiled = settled::settled();

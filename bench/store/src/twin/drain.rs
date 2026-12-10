@@ -152,7 +152,7 @@ pub(super) fn mint(device: &mut Device, deployment: &Deployment, fly: bool) -> O
             .held
             .minted(&mut device.fields, NAME, *counter, &mut cursor)
             .map_err(|error| broke(index, "mint", &error))?;
-        fence |= minted.3;
+        fence |= minted.2;
         entries.push((NAME.to_owned(), *counter));
     }
     if !fly {
@@ -177,7 +177,7 @@ fn answered(
     let verdicts = deployment.push(
         (index, device.writer.tie()),
         (call.records.as_slice(), call.pairs.as_slice()),
-        (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs, &|_| 0),
+        (&BTreeSet::new(), &|_| Ran::As, &i64::unsigned_abs),
         &mut |_, expected| expected.clone(),
     )?;
     let chunks = deployment.chunks(device.writer, index, since(device))?;

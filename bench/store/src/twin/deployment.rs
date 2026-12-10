@@ -303,15 +303,6 @@ impl Deployment {
         self.ties.insert(index, tie);
     }
 
-    /// The page a device reads of the row: its version entry and digest.
-    /// The push through which writer `index`'s pushes are decided: its last admitted, none
-    /// before one (docs/spec/sync/peers.yaml, Released).
-    pub(super) fn ready(&self, index: u32) -> Option<u64> {
-        self.admitted
-            .get(&index)
-            .and_then(|counter| u64::try_from(*counter).ok())
-    }
-
     /// The push through which the writer of tie `tie` is decided, whichever index logged it.
     pub(super) fn written(&self, tie: Tie) -> Option<u64> {
         self.written
@@ -319,6 +310,7 @@ impl Deployment {
             .and_then(|counter| u64::try_from(*counter).ok())
     }
 
+    /// The page a device reads of the row: its version entry and digest.
     pub(super) fn page(&self) -> Page {
         if !self.started {
             return Page {
@@ -671,7 +663,7 @@ impl Deployment {
         &mut self,
         (index, tie): (u32, Tie),
         (records, pairs): (&[Pushed], &[(String, Pair)]),
-        (refused, handler, seed, stamp): Judges<'_>,
+        (refused, handler, seed): Judges<'_>,
         more: &mut dyn FnMut(i64, &Value) -> Value,
     ) -> Out<Vec<Verdict>> {
         self.taken = None;
@@ -713,10 +705,7 @@ impl Deployment {
                 continue;
             }
             logged = true;
-            // docs/spec/fields/conflicts.yaml, Framed
-            let rank = (1..sequence::SAFE)
-                .contains(&stamp(*counter))
-                .then(|| Rank::new(super::PRINCIPAL, stamp(*counter), super::CHAIN));
+            let rank = None;
             let admitted = self.admitted.entry(index).or_default();
             *admitted = (*admitted).max(*counter);
             let written = self.written.entry(tie).or_default();
@@ -902,11 +891,10 @@ impl Deployment {
 }
 
 /// What a call's records are judged by, by counter: whether a handler threw, what it wrote, the
-/// record's seed, and the stamp its push states, 0 for none.
+/// record's seed.
 pub(super) type Judges<'a> = (
     &'a BTreeSet<i64>,
     &'a dyn Fn(i64) -> Ran,
-    &'a dyn Fn(i64) -> u64,
     &'a dyn Fn(i64) -> u64,
 );
 

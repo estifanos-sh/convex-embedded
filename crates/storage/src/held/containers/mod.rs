@@ -31,17 +31,17 @@ use sequence::chunk::list;
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::op::Op;
 use sequence::chunk::pages::Page;
-use sequence::chunk::rank::{CHAIN, PRINCIPAL, Rank as Framed};
+use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
 use sequence::chunk::router::{Entry, Router};
 use sequence::chunk::text::{Span, Text, count};
 use sequence::chunk::values::{Valued, Values};
-use sequence::{Kind, SAFE, Writer};
+use sequence::{Kind, Writer};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::held::fine::{Fine, Numbered};
+use crate::held::fine::Fine;
 use crate::held::flush::Doc;
 use crate::held::paged::Paged;
-use crate::held::readers::{FIRST_DOT, Readers};
+use crate::held::readers::Readers;
 use crate::held::record::{Dot, Emptied, Mutation, Pair, Phase, Place, Stage, Version};
 
 use super::BOUND;
@@ -358,40 +358,23 @@ pub struct Draft {
     pub stage: Stage,
     pub writer: Option<Writer>,
     pub pair: Pair,
-    /// The session member whose frame placed it, none for this device's own.
+    /// The room author whose frame placed it ([`session::ROOMED`]), none for this device's own.
     pub author: Option<u32>,
     /// The slot the field holds a placed record's writer under, which its dot names it by
     /// (docs/spec/sync/peers.yaml, Indexed); 0 for this device's own.
     pub slot: u32,
-    /// The stamp its frame went or came with, 0 before it went (docs/spec/sync/peers.yaml, Stamp).
-    pub stamp: u64,
-    /// A placed record's frame counter, its place among its author's frames, and the push its
-    /// frame named its author's record in (docs/spec/sync/peers.yaml, Stamp).
-    pub frame: u64,
-    pub push: u64,
-    /// Its author's session chain through its frame, which breaks a stamp tie in its rank: an
-    /// own record's from its frame's first send, which folds it again at it
-    /// ([`Containers::chained`]); zero before it, or for a placed frame whose chain this member
-    /// cannot know (docs/spec/sync/peers.yaml, Chain).
-    pub chain: [u8; CHAIN],
-    /// A placed record held out of the view until its author's status answers it, for the field's
-    /// landed copy may already hold it (docs/spec/sync/peers.yaml, Released).
-    pub hidden: bool,
-    /// A room record's room principal and its frame's room rank, which rank it in place of a
-    /// stamp and chain (docs/spec/sync/peers.yaml, Ranked), an own one's from its room frame's
-    /// commit; none for a session's, or an own one writing no room row.
+    /// A room record's room principal and its frame's room rank (docs/spec/sync/peers.yaml,
+    /// Ranked), an own one's from its room frame's commit; none for an own one writing no room
+    /// row.
     pub room: Option<Roomed>,
     /// Whether its call emptied the field, by a write of the kind's empty value or a removal
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: Emptied,
 }
 
-/// A pending record's place in the fold: by stamp, then author, then its writer's tie, then
-/// counter, an unsent own record past every stamp (docs/spec/sync/peers.yaml, Placed). A cut
-/// takes its author's clock back, so a frame it took back and its fresh writer's first can carry
-/// one stamp at one counter, which the tie tells apart on every member alike
-/// (`lean/Embedded/Cut.lean`, `stamps_tie`, `ranks_distinct`). An own record ranks at tie 0:
-/// its counters are its store's, none two alike.
+/// A pending record's place in the fold: a room record's by its room rank ([`room_rank`]), and an
+/// own record writing no room row past every room record, by its counter, its store's, none two
+/// alike.
 pub(super) type Rank = (u64, u32, u64, i64);
 
 /// A room record's principal and room rank ([`Draft::room`]).
@@ -426,7 +409,7 @@ enum Moved {
     Put(Option<Value>, i64),
 }
 
-/// The author an own record ranks as while no session names its place.
+/// The author an own record writing no room row ranks as.
 const ALONE: u32 = u32::MAX;
 
 /// A head's landing, kept while a live client can still name a version before it: each keyed
@@ -750,125 +733,6 @@ struct Itemwise {
     tighten: BTreeSet<Dot>,
 }
 
-/// The placed records in the view that reset a keyed name (docs/spec/sync/peers.yaml, Waited):
-/// by container, whether the reset covers the names under it, a strip's, and name, in the order
-/// they were placed; and each record's resets, which it leaves with.
-#[derive(Default)]
-struct Resets {
-    /// Each reset name by container and whether the reset covers the names under it.
-    names: Numbered,
-    /// The placed records that reset each name, by the sequence each was placed at: one ordered
-    /// set of `(name, sequence, record)`, so a name's resets are one range of it and a reset
-    /// costs one entry, not a set of its own.
-    placed: BTreeSet<(u64, u64, Dot)>,
-    records: FxHashMap<Dot, (u64, Vec<Reset>)>,
-}
-
-/// A name a placed record's keyed op resets: its container, whether the reset covers the names
-/// under it, and the name.
-type Reset = (usize, bool, Arc<[u8]>);
-
-impl Resets {
-    fn file(&mut self, dot: Dot, sequence: u64, resets: Vec<Reset>) {
-        if resets.is_empty() {
-            return;
-        }
-        for (at, under, name) in &resets {
-            let number = self.names.number((*at, *under), name);
-            if self.placed.insert((number, sequence, dot)) {
-                self.names.filed((*at, *under), name);
-            }
-        }
-        self.records.insert(dot, (sequence, resets));
-    }
-
-    fn unfile(&mut self, dot: Dot) {
-        let Some((sequence, resets)) = self.records.remove(&dot) else {
-            return;
-        };
-        for (at, under, name) in resets {
-            if let Some(number) = self.names.find((at, under), &name)
-                && self.placed.remove(&(number, sequence, dot))
-            {
-                self.names.unfiled((at, under), &name);
-            }
-        }
-    }
-
-    /// The first placed record below sequence `seen` that resets `name` of container `at`, or
-    /// strips a prefix of it, and the names looked at for it.
-    fn first(&self, at: usize, name: &[u8], seen: u64) -> (Option<(u64, Dot)>, u64) {
-        let exact = self.names.find((at, false), name);
-        let under = (0..=name.len()).filter_map(|end| {
-            name.get(..end)
-                .and_then(|prefix| self.names.find((at, true), prefix))
-        });
-        let mut looked = 0;
-        let first = exact
-            .into_iter()
-            .chain(under)
-            .inspect(|_| looked += 1)
-            .filter_map(|number| {
-                self.placed
-                    .range((number, 0, FIRST_DOT)..)
-                    .next()
-                    .filter(|(held, _, _)| *held == number)
-                    .map(|&(_, sequence, dot)| (sequence, dot))
-            })
-            .filter(|(sequence, _)| *sequence < seen)
-            .min();
-        (first, looked)
-    }
-}
-
-/// What ranks the frames a member placed (docs/spec/fields/conflicts.yaml, Framed): the
-/// principal of its session, and the greatest stamp of each principal's floors the chunks landed
-/// since the store last took them, and of every principal's marks (docs/spec/fields/conflicts.yaml,
-/// Front), which its clock absorbs (docs/spec/sync/peers.yaml, Stamp). Boxed, so a field never
-/// placed in carries one pointer of it.
-#[derive(Default)]
-struct Frames {
-    principal: Option<[u8; PRINCIPAL]>,
-    absorbed: FxHashMap<[u8; PRINCIPAL], u64>,
-    marked: u64,
-    /// This device's writer, which its own framed records rank under, and the stamp the commit
-    /// writing records now gives each: 0 while no session frames them.
-    own: Option<Writer>,
-    stamp: u64,
-    resets: Resets,
-}
-
-impl Frames {
-    /// The floors of the keyed entries and the items `heads` carry, each raising its principal's
-    /// greatest stamp, and the keyed chunks' marks.
-    fn absorb(&mut self, heads: &[(Vec<String>, Head)]) {
-        self.marked = heads
-            .iter()
-            .flat_map(|(_, head)| head.slots.iter())
-            .map(sequence::chunk::keyed::Slots::collected)
-            .fold(self.marked, u64::max);
-        let keyed = heads
-            .iter()
-            .flat_map(|(_, head)| head.slots.iter())
-            .flat_map(|slots| slots.entries.iter())
-            .filter_map(|slot| slot.floor.as_ref());
-        let items = heads
-            .iter()
-            .flat_map(|(_, head)| head.ids.iter())
-            .flat_map(|ids| {
-                let kept = ids.kept.iter().filter_map(|kept| kept.rank.as_ref());
-                ids.entries
-                    .iter()
-                    .filter_map(|placed| placed.floor.as_deref())
-                    .chain(kept)
-            });
-        for floor in keyed.chain(items) {
-            let stamp = self.absorbed.entry(floor.principal).or_default();
-            *stamp = (*stamp).max(floor.stamp);
-        }
-    }
-}
-
 /// docs/spec/fields/log.yaml, Unlanded: whose state the head is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seed {
@@ -964,23 +828,16 @@ pub struct Containers {
     /// The writer's key counter: the next key or id a diff mints.
     pub offs: i64,
     pub records: BTreeMap<i64, Draft>,
-    /// Each other session member's record placed over the view, by its dot. Hashed, not ordered:
-    /// a placement's insert reuses the room a landing's removals left, where an ordered map's
-    /// nodes of whole records split and merge again; what reads them in order sorts their dots.
+    /// Each room record placed over the view, by its dot. Hashed, not ordered: a placement's
+    /// insert reuses the room a landing's removals left, where an ordered map's nodes of whole
+    /// records split and merge again; what reads them in order sorts their dots.
     pub foreign: FxHashMap<Dot, Draft>,
-    /// This member's place while a session is open, whose index its unindexed writer folds as.
-    pub session: Option<u32>,
-    /// The session writers the field holds items of, each under its slot
+    /// The room writers the field holds items of, each under its slot
     /// (docs/spec/sync/peers.yaml, Indexed).
     pub members: session::Members,
-    /// The index of the field's dictionary each session writer holds, by its slot, once a
-    /// status answer named it (docs/spec/sync/peers.yaml, Indexed).
+    /// The index of the field's dictionary each room writer holds, by its slot, once a status
+    /// answer named it (docs/spec/sync/peers.yaml, Indexed).
     indexes: BTreeMap<u32, u32>,
-    /// The frame through which each session writer's pushes are decided, by its slot, as the
-    /// latest status answered here, none where it answered none decided
-    /// (docs/spec/sync/peers.yaml, Released).
-    decided: BTreeMap<u32, Option<u64>>,
-    frames: Box<Frames>,
     /// Whether a fold wrote the view, or put a document of it back to the head's, since the
     /// field's row last showed it, which [`Containers::moved`] answers and clears: a store
     /// decides from it, not from a render, whether the row shows a new view, and only a write
@@ -1152,11 +1009,8 @@ impl Containers {
             offs: 1,
             records: BTreeMap::new(),
             foreign: FxHashMap::default(),
-            session: None,
             members: session::Members::default(),
             indexes: BTreeMap::new(),
-            decided: BTreeMap::new(),
-            frames: Box::default(),
             shifted: std::cell::Cell::new(false),
             unsent: 0,
             windowed: std::cell::Cell::new(0),
@@ -1201,20 +1055,7 @@ impl Containers {
     }
 
     pub(super) fn own_index(&self) -> u32 {
-        self.own.unwrap_or_else(|| {
-            self.session
-                .and_then(|me| self.members.find((me, self.tie)))
-                .map_or(UNINDEXED, session::index)
-        })
-    }
-
-    /// The slot this device's current writer holds while a session is open, taken where the
-    /// field holds none (docs/spec/sync/peers.yaml, Indexed).
-    pub(super) fn own_slot(&mut self) -> Result<Option<u32>, StorageError> {
-        let Some(me) = self.session else {
-            return Ok(None);
-        };
-        self.slot_of((me, self.tie)).map(Some)
+        self.own.unwrap_or(UNINDEXED)
     }
 
     /// The slot session writer `member` is held under, taken where the field holds none, past
@@ -1231,7 +1072,7 @@ impl Containers {
     /// index or its slot's own. A room frame names this device's own writers by their ties
     /// ([`session::ROOMED`]).
     pub(super) fn member_index(&mut self, member: (u32, Tie)) -> Result<u32, StorageError> {
-        if self.session == Some(member.0) || member.0 == session::ROOMED {
+        if member.0 == session::ROOMED {
             if member.1 == self.tie {
                 return Ok(self.own_index());
             }
@@ -1294,11 +1135,6 @@ impl Containers {
         }
     }
 
-    /// The sequence of the record another member's frame placed that `dot` names.
-    pub(super) fn placed_at(&self, dot: Dot) -> Option<u64> {
-        self.foreign.get(&dot).map(|record| record.sequence)
-    }
-
     /// The rank of pending record `dot`, the least where none is.
     pub(super) fn rank_of(&self, dot: Dot) -> Rank {
         self.pending(dot).map_or_default(|record| self.rank(record))
@@ -1308,35 +1144,15 @@ impl Containers {
         if let Some((_, rank)) = &record.room {
             return room_rank(rank);
         }
-        match record.author {
-            Some(author) => (
-                record.stamp,
-                author,
-                record.writer.map_or_default(|writer| writer.tie()),
-                record.counter,
-            ),
-            None if record.stamp == 0 => {
-                (u64::MAX, self.session.unwrap_or(ALONE), 0, record.counter)
-            }
-            None => (
-                record.stamp,
-                self.session.unwrap_or(ALONE),
-                0,
-                record.counter,
-            ),
-        }
+        (u64::MAX, ALONE, 0, record.counter)
     }
 
-    /// docs/spec/fields/conflicts.yaml, Framed: the rank a record's framed ops fold at, own or
-    /// placed, as its push will state it: its stamp and its frame's chain. None for a record no
-    /// session stamped, nor while this member does not know its principal.
+    /// docs/spec/fields/conflicts.yaml, Framed: the rank a room record's ops fold at, own or
+    /// placed (docs/spec/sync/peers.yaml, Ranked); none for an own record writing no room row.
     pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
-        if let Some((principal, rank)) = record.room {
-            return Some(Framed::room(principal, rank));
-        }
-        let principal = self.frames.principal?;
-        (record.stamp > 0 && record.stamp < SAFE)
-            .then(|| Framed::new(principal, record.stamp, record.chain))
+        record
+            .room
+            .map(|(principal, rank)| Framed::room(principal, rank))
     }
 
     /// Every pending record, own and placed, in rank order.
@@ -1685,11 +1501,6 @@ impl Draft {
             },
             author: None,
             slot: 0,
-            stamp: 0,
-            frame: 0,
-            push: 0,
-            chain: [0; CHAIN],
-            hidden: false,
             room: None,
             emptied: Emptied::No,
         }
@@ -1718,7 +1529,7 @@ impl Draft {
     }
 
     /// Its bytes in its store: `zig(counter) lp(mutation id) u64(time bits) u8(emptied, retracted) opt(u32 author)
-    /// [u32(slot) opt(writer) bool(hidden) u64(push) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(stamp) u64(frame) u64(sequence) raw(chain 8) edits opt(opt(writer) pair)`, its edits as its author's frame spells
+    /// [u32(slot) opt(writer) where placed] opt(raw(principal 8) u32 u32 u64 u32 u32 u32) u64(sequence) edits opt(opt(writer) pair)`, its edits as its author's frame spells
     /// them ([`session::written`]), the last present once minted, a `pair` being `opt(u64 u64)`
     /// for its control's version, then for its row's, then `opt(raw 16)` for its seed's digest.
     pub fn encode(&self) -> Result<Vec<u8>, StorageError> {
@@ -1731,8 +1542,6 @@ impl Draft {
         if self.author.is_some() {
             out.u32(self.slot);
             out.option(self.writer.as_ref(), &mut |out, writer| out.raw(&writer.0));
-            out.bool(self.hidden);
-            out.u64(self.push);
         }
         out.option(self.room.as_ref(), &mut |out, (principal, rank)| {
             out.raw(principal);
@@ -1743,10 +1552,7 @@ impl Draft {
             out.u32(rank.author.device);
             out.u32(rank.turn);
         });
-        out.u64(self.stamp);
-        out.u64(self.frame);
         out.u64(self.sequence);
-        out.raw(&self.chain);
         out.raw(&session::written(
             &self.edits,
             &session::Dialect::Stored,
@@ -1785,8 +1591,6 @@ impl Draft {
             Some(_) => Some((
                 reader.u32()?,
                 reader.option(&mut |reader| reader.array().map(Writer))?,
-                reader.bool()?,
-                reader.u64()?,
             )),
             None => None,
         };
@@ -1808,10 +1612,7 @@ impl Draft {
                 },
             ))
         })?;
-        let stamp = reader.u64()?;
-        let frame = reader.u64()?;
         let sequence = reader.u64()?;
-        let chain = reader.array::<CHAIN>()?;
         let mut edits = session::read_from(&mut reader, &mut codec::Names::named(0, None))?;
         for edited in &mut edits {
             session::unspell(&mut edited.ops);
@@ -1819,15 +1620,10 @@ impl Draft {
         let mut record = Self::new(counter, mutation, 0, sequence, edits);
         record.emptied = emptied;
         record.author = author;
-        record.stamp = stamp;
-        record.frame = frame;
-        record.chain = chain;
         record.room = room;
-        if let Some((slot, writer, hidden, push)) = placed {
+        if let Some((slot, writer)) = placed {
             record.slot = slot;
             record.writer = writer;
-            record.hidden = hidden;
-            record.push = push;
         }
         let row = reader.bool()?;
         record.stage = Stage::kept(retracted, row)

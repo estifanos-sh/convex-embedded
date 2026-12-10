@@ -229,7 +229,7 @@ fn refused(device: &mut Device, counters: &[i64], ts: u64) -> Out<Vec<(i64, Valu
             .held
             .minted(&mut device.fields, NAME, *counter, &mut cursor)
             .map_err(|error| format!("its mint: {error}"))?;
-        fence |= minted.3;
+        fence |= minted.2;
         entries.push((NAME.to_owned(), *counter));
     }
     device
@@ -306,7 +306,7 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
         .map_err(|error| format!("its mint: {error}"))?;
     let call = copy
         .held
-        .fly(&mut copy.fields, &[(NAME.to_owned(), counter)], minted.3)
+        .fly(&mut copy.fields, &[(NAME.to_owned(), counter)], minted.2)
         .map_err(|error| format!("its call: {error}"))?;
     let verdicts = deployment.push(
         (copy.index, copy.writer.tie()),
@@ -315,7 +315,6 @@ fn pushed(copy: &mut Device, deployment: &mut Deployment, next: fn(&Value) -> Va
             &std::collections::BTreeSet::new(),
             &|_| Ran::As,
             &i64::unsigned_abs,
-            &|_| 0,
         ),
         &mut |_, expected| expected.clone(),
     )?;

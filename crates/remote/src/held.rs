@@ -26,7 +26,7 @@ use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
 use storage::held::{
-    Chars, Containers, Dot, Field, Head, Mutation, Phase, Place, ROW_BOUND, State, Unkeyed,
+    Chars, Containers, Dot, Field, Head, Mutation, Phase, ROW_BOUND, State, Unkeyed,
 };
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
@@ -279,9 +279,6 @@ pub struct Call {
     pub fence: bool,
     /// The check reads every chunk: the call's last attempt was answered `unread`.
     pub whole: bool,
-    /// The writers of the placed records this device holds unfolded, whose status and index the
-    /// call's chunks name (docs/spec/sync/peers.yaml, Indexed, Released).
-    pub members: Vec<Writer>,
 }
 
 /// How the deployment answered a record of a call that ran.
@@ -377,24 +374,12 @@ impl Default for Lines {
 
 #[derive(Clone, Copy, Debug)]
 struct Tracked {
-    /// Another member's placed record's author, by its place; 0 for an own record.
-    author: u32,
     writer: Writer,
-    /// The writer its frame named, which a move re-keys `writer` from but never this: what this
-    /// member holds the placed record's items under (docs/spec/sync/peers.yaml, Indexed).
-    framed: Writer,
-    /// The commit an own record's push answered at; none for another member's placed record,
-    /// which no answer of this device's names.
-    ts: Option<u64>,
+    /// The commit its push answered at.
+    ts: u64,
     /// The transition whose status showed it folded.
     folded: Option<u64>,
-    /// A placed record's push, by its author's record counter, which its status read names.
-    record: u64,
-    /// The frames its author's earlier writers took, its own rotations among them: its frame is
-    /// `record + moved + 1` (docs/spec/sync/peers.yaml, Stamp, Moved).
-    moved: u64,
-    /// An own record answered retracted, which leaves the view at [`Held::retract`], never at a
-    /// fold.
+    /// Answered retracted, it leaves the view at [`Held::retract`], never at a fold.
     retracted: bool,
 }
 
@@ -402,24 +387,16 @@ impl Tracked {
     /// An own record pushed under `writer`, its push answered at `ts`.
     const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
         Self {
-            author: 0,
             writer,
-            framed: writer,
-            ts: Some(ts),
+            ts,
             folded,
-            record: 0,
-            moved: 0,
             retracted: false,
         }
     }
 
-    /// Whether a read at `ts` judges it: an own record's at or after its push's commit, a placed
-    /// one's whenever its status says the push was decided.
-    fn judged(&self, ts: u64) -> bool {
-        match self.ts {
-            Some(at) => at <= ts,
-            None => false,
-        }
+    /// Whether a read at `ts` judges it: at or after its push's commit.
+    const fn judged(&self, ts: u64) -> bool {
+        self.ts <= ts
     }
 }
 
@@ -658,93 +635,7 @@ enum Admits {
     Wait,
 }
 
-/// What the status of a placed record's author shows: folded where the writer's first unfolded
-/// row of the field is past it, or where it holds none and its push was decided
-/// (docs/spec/sync/peers.yaml, Released).
-fn placed_folds(status: Option<&Status>, decided: bool, counter: i64) -> bool {
-    match status {
-        Some(status) => folds(Some(status), counter),
-        None => decided,
-    }
-}
-
 impl Hold {
-    /// A status of `writer` answered `admission`: the writer, of each member whose placed records
-    /// it pushes as their frames named it, holds its index (docs/spec/sync/peers.yaml, Indexed)
-    /// and is decided through its push (docs/spec/sync/peers.yaml, Released), apart from any
-    /// other writer of the same member, counted as its frames count it: a
-    /// record a rotation moved by `moved` is its frame's push less `moved`, and a writer a
-    /// successor took over from `from` decides none of its pushes from there (Moved). A sealed
-    /// writer admits nothing past its decided push, so each placed record of it past that push
-    /// never runs: it leaves pending in this transition, and no later frame of it is placed
-    /// (`lean/Embedded/Cut.lean`, `Peers.read`).
-    fn placed(&mut self, held: &mut Field, writer: Writer, admission: Admission) -> Out<()> {
-        let places: BTreeMap<(u32, Writer), u64> = self
-            .pending
-            .iter()
-            .filter(|(_, pending)| pending.writer == writer)
-            .filter(|(dot, _)| matches!(dot.place, Place::Member(_)))
-            .map(|(_, pending)| ((pending.author, pending.framed), pending.moved))
-            .collect();
-        let ready = match admission.next {
-            Some(next) => admission
-                .ready
-                .zip(next.from.checked_sub(1))
-                .map(|(ready, last)| ready.min(last)),
-            None => admission.ready,
-        };
-        let through = if admission.sealed {
-            Some(u64::MAX)
-        } else {
-            ready
-        };
-        for ((place, framed), moved) in places {
-            if let Some(index) = admission.index {
-                held.index(place, framed, index)?;
-            }
-            held.decide(
-                place,
-                framed,
-                through.map(|through| through.saturating_add(moved)),
-            )?;
-        }
-        if admission.sealed {
-            let unrun: Vec<Dot> = self
-                .pending
-                .iter()
-                .filter(|(dot, pending)| {
-                    dot.owned().is_none()
-                        && pending.writer == writer
-                        && pending.folded.is_none()
-                        && ready.is_none_or(|ready| pending.record > ready)
-                })
-                .map(|(dot, _)| *dot)
-                .collect();
-            for dot in unrun {
-                self.pending.remove(&dot);
-                held.forget(dot)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// docs/spec/sync/peers.yaml, Moved: `writer`'s answer names `next`, the writer its push 0
-    /// took over `writer`'s push `next.from` for, so each placed record pending at or past it
-    /// waits on `next` from then, at its push there.
-    fn succeed(&mut self, writer: Writer, next: Next) {
-        for (dot, pending) in &mut self.pending {
-            if dot.owned().is_none()
-                && pending.writer == writer
-                && pending.folded.is_none()
-                && pending.record >= next.from
-            {
-                pending.writer = next.writer;
-                pending.record -= next.from;
-                pending.moved += next.from;
-            }
-        }
-    }
-
     /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the control
     /// version its head stands at, the row version the last applied chunk answer read and, while
     /// the head stands at no control, the digest of the value it was seeded from, which the push
@@ -1254,30 +1145,14 @@ impl Held {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the records placement filed, each pending until its
-    /// author's push is decided, under the writer its frame named.
+    /// docs/spec/sync/peers.yaml, Ranked: the room records placement filed, each held until its
+    /// room decides it.
     pub fn placed(&mut self, held: Vec<storage::PlacedHeld>) {
         for placed in held {
             self.hold(&placed.field);
             mark(&mut self.dirty, &placed.field);
-            let moved = placed.frame.saturating_sub(placed.record.saturating_add(1));
-            if placed.author == storage::held::ROOMED {
-                if let Some(holding) = self.fields.get_mut(&placed.field) {
-                    holding.rooms.place(placed.dot, placed.writer);
-                }
-                continue;
-            }
             if let Some(holding) = self.fields.get_mut(&placed.field) {
-                holding.pending.entry(placed.dot).or_insert(Tracked {
-                    author: placed.author,
-                    writer: placed.writer,
-                    framed: placed.writer,
-                    ts: None,
-                    folded: None,
-                    record: placed.record,
-                    moved,
-                    retracted: false,
-                });
+                holding.rooms.place(placed.dot, placed.writer);
             }
         }
     }
@@ -1476,7 +1351,7 @@ impl Held {
         name: &str,
         counter: i64,
         cursor: &mut Option<(i64, usize)>,
-    ) -> Out<(Vec<Edited>, Pair, u64, bool)> {
+    ) -> Out<(Vec<Edited>, Pair, bool)> {
         self.hold(name);
         let held = field(fields, name)?;
         let limit = if let Some((_, limit)) = cursor.filter(|(last, _)| *last < counter) {
@@ -1496,14 +1371,14 @@ impl Held {
         let writer = held.writer_of(counter).unwrap_or(self.writer);
         let pair = self.holding(name)?.pair(held);
         let minted = held.mint(limit, writer, pair)?;
-        let (pair, stamp) = held
+        let pair = held
             .record(counter)
-            .map(|record| (record.pair, record.stamp))
+            .map(|record| record.pair)
             .ok_or_else(|| broken("a held record a push names"))?;
         let rows = held
             .rows(counter)
             .ok_or_else(|| broken("a held record a push names"))?;
-        Ok((rows, pair, stamp, !minted.is_empty()))
+        Ok((rows, pair, !minted.is_empty()))
     }
 
     /// The push lane's call goes on the wire carrying `entries`, the held records its records
@@ -1681,14 +1556,6 @@ impl Held {
         self.counts.fenced += u64::from(fence);
         self.counts.records += records.len() as u64;
         let whole = std::mem::take(&mut self.whole);
-        let mut members = BTreeSet::new();
-        for holding in self.fields.values() {
-            for (dot, pending) in &holding.pending {
-                if matches!(dot.place, Place::Member(_)) && pending.folded.is_none() {
-                    members.insert(pending.writer);
-                }
-            }
-        }
         self.flight = Some(Flight {
             records: chosen,
             verdicted: 0,
@@ -1702,7 +1569,6 @@ impl Held {
             forget,
             fence,
             whole,
-            members: members.into_iter().collect(),
         };
         call.runs = self.runs(&call);
         self.counts.runs += call.runs.len() as u64;
@@ -2323,13 +2189,9 @@ impl Held {
         let chunks = (behind || first || waits || holding.ask || self.gated.contains(name))
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
-        for (dot, pending) in &holding.pending {
-            if pending.writer == self.writer {
-                continue;
-            }
-            let record = status.entry(pending.writer).or_default();
-            if dot.owned().is_none() && pending.folded.is_none() {
-                *record = Some(record.map_or(pending.record, |at| at.min(pending.record)));
+        for pending in holding.pending.values() {
+            if pending.writer != self.writer {
+                status.entry(pending.writer).or_default();
             }
         }
         for writer in holding.naming.iter().chain(&holding.rooms.unnamed) {
@@ -2798,8 +2660,8 @@ fn statused(holding: &mut Hold, held: &mut Field, (at, ts): (u64, u64)) -> Out<(
     Ok(())
 }
 
-/// A status of `writer` answered `admission`: its placed records enter the view under its index,
-/// and those it shows folded are marked folded at `at`.
+/// A status of `writer` answered `admission`: a retired writer of this device's takes its index,
+/// and the records it shows folded are marked folded at `at`.
 fn placed_status(
     holding: &mut Hold,
     held: &mut Field,
@@ -2807,7 +2669,6 @@ fn placed_status(
     (at, ts): (u64, u64),
 ) -> Out<()> {
     if let Some(next) = admission.next {
-        holding.succeed(writer, next);
         placed_status(
             holding,
             held,
@@ -2833,18 +2694,11 @@ fn placed_status(
     {
         held.named_as(writer, index)?;
     }
-    holding.placed(held, writer, admission)?;
     for (dot, pending) in &mut holding.pending {
         if pending.writer != writer || pending.folded.is_some() {
             continue;
         }
-        let folded = if pending.ts.is_none() {
-            let decided = admission.ready.is_some_and(|ready| ready >= pending.record);
-            placed_folds(status, decided, dot.counter)
-        } else {
-            pending.judged(ts) && folds(status, dot.counter)
-        };
-        if folded {
+        if pending.judged(ts) && folds(status, dot.counter) {
             pending.folded = Some(at);
         }
     }

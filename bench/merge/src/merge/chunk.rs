@@ -83,8 +83,6 @@ mod held;
 #[cfg(not(target_arch = "wasm32"))]
 mod heldkinds;
 mod heldruns;
-mod heldsession;
-mod heldtrace;
 mod hostile;
 mod keyed;
 mod keystrokes;

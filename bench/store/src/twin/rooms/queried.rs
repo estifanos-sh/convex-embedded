@@ -2861,7 +2861,7 @@ fn held_schema() -> StoreSchema {
 }
 
 /// A co-member's held field of the note: seeded from the landed empty value, written as its
-/// device's writer, no session naming it.
+/// device's writer.
 struct Authored {
     field: storage::held::Field,
     writer: sequence::Writer,
@@ -2877,7 +2877,6 @@ impl Authored {
         let kind = held_kind(name);
         let mut field = storage::held::Field::seed(&kind, Some(seed), reference).map_err(held)?;
         let writer = sequence::Writer::replica(&format!("{:032x}", end + 1));
-        field.name(None).map_err(held)?;
         field.write_as(writer).map_err(held)?;
         Ok(Self {
             field,
@@ -2901,7 +2900,7 @@ impl Authored {
             .ok_or("the write authored no record")?;
         let rows = self
             .field
-            .framed(counter, storage::held::ROOMED)
+            .framed(counter)
             .map_err(held)?
             .ok_or("a record the field frames no rows of")?;
         Ok((counter, rows))
@@ -3234,10 +3233,9 @@ fn tallied(value: Option<&Value>) -> Option<f64> {
 
 /// `owned`: a room row's every write places from room frames alone, ranked by its room order
 /// (docs/spec/sync/peers.yaml, Ranked, Placed). A sibling device of the reading end's own account
-/// writes a count, framed in the room: the reading end shows it. Its session frame and its room
-/// frame reach a reading field in either order: the field holds it once. A record's room frame
-/// names a session member's writer by its tie, and the reading end's own by its tie: a co-member
-/// resolves both, so a move of a node a sibling or the reading end inserted shows there.
+/// writes a count, framed in the room: the reading end shows it. A record's room frame names a
+/// sibling's writer by its tie, and the reading end's own by its tie: a co-member resolves both,
+/// so a move of a node a sibling or the reading end inserted shows there.
 #[expect(clippy::too_many_lines, reason = "one history, its checks in order")]
 fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     let mut failed = Vec::new();
@@ -3265,78 +3263,16 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     );
 
     let principal = sequence::chunk::rank::Rank::roomed(NAME);
-    let session = [9; sequence::chunk::rank::PRINCIPAL];
-    let mut orders = Vec::new();
-    for room_first in [false, true] {
-        let mut sibling = Authored::new("tally", 1)?;
-        let (counter, roomed) = sibling.write(&Value::Float64(3.0))?;
-        let sessioned = sibling
-            .field
-            .framed(counter, 2)
-            .map_err(held)?
-            .ok_or("the sibling's record frames no rows")?;
-        let mut reading = Authored::new("tally", 0)?;
-        reading.field.name(Some(1)).map_err(held)?;
-        reading
-            .field
-            .decide(2, sibling.writer, None)
-            .map_err(held)?;
-        let push = u64::try_from(counter).unwrap_or(0);
-        let rank = (principal, ranked(1, 2, 1, 0));
-        for room in [room_first, !room_first] {
-            if room {
-                reading
-                    .field
-                    .place_room(sibling.writer, counter, rank, (&roomed, None))
-                    .map_err(held)?;
-            } else {
-                reading
-                    .field
-                    .place(
-                        (2, sibling.writer),
-                        counter,
-                        (1, 1, push, [0; sequence::chunk::rank::CHAIN]),
-                        &sessioned,
-                        session,
-                    )
-                    .map_err(held)?;
-            }
-        }
-        orders.push(tallied(Some(&reading.read()?)));
-    }
-    expect_true(
-        &mut failed,
-        "held sibling once",
-        orders.iter().all(|read| *read == Some(3.0)),
-        &format!("read {orders:?} (session frame first, then room first), want 3 in both"),
-    );
-
     let mut sibling = Authored::new("pages", 1)?;
     let (insert, inserted) = sibling.write(&Value::Array(vec![node(1), node(2)]))?;
-    let sessioned = sibling
-        .field
-        .framed(insert, 2)
-        .map_err(held)?
-        .ok_or("the sibling's insert frames no rows")?;
     let mut writing = Authored::new("pages", 0)?;
-    writing.field.name(Some(1)).map_err(held)?;
     writing
         .field
-        .decide(2, sibling.writer, None)
-        .map_err(held)?;
-    writing
-        .field
-        .place(
-            (2, sibling.writer),
+        .place_room(
+            sibling.writer,
             insert,
-            (
-                1,
-                1,
-                u64::try_from(insert).unwrap_or(0),
-                [0; sequence::chunk::rank::CHAIN],
-            ),
-            &sessioned,
-            session,
+            (principal, ranked(1, 2, 1, 0)),
+            (&inserted, None),
         )
         .map_err(held)?;
     let at = writing.read()?;
@@ -3363,7 +3299,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     let read = parents(Some(&reading.read()?));
     expect_true(
         &mut failed,
-        "held session writer named",
+        "held sibling writer named",
         read == vec![(1, None), (2, Some(1))],
         &format!("read {read:?}, want 2 under 1: the move names the sibling's node by its tie"),
     );

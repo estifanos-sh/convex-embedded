@@ -28,7 +28,6 @@ pub struct Recorded<'a> {
     pub stage: Stage,
     pub writer: Option<Writer>,
     pub pair: Pair,
-    pub stamp: u64,
     /// Whether its call wrote the kind's empty value, a removal among them
     /// (docs/spec/fields/log.yaml, Removed).
     pub emptied: bool,
@@ -130,16 +129,11 @@ impl Field {
     }
 
     /// The field of `kind` its store's entries hold.
-    pub fn open(
-        kind: &Kind,
-        stored: &Stored,
-        principal: [u8; sequence::chunk::rank::PRINCIPAL],
-    ) -> Result<Self, StorageError> {
+    pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
         if Tip::decode(&stored.head)?.containers {
             return Ok(Self::Kinds(Box::new(Containers::open(
                 kind.clone(),
                 stored,
-                principal,
             )?)));
         }
         Ok(Self::Text(Box::new(Chars::open(&Saved::decode(stored)?)?)))
@@ -669,7 +663,6 @@ impl Field {
                 stage: record.stage,
                 writer: record.writer(),
                 pair: record.pair(),
-                stamp: 0,
                 emptied: record.emptied != Emptied::No,
             })),
             Self::Kinds(containers) => {
@@ -679,7 +672,6 @@ impl Field {
                     stage: record.stage,
                     writer: record.writer,
                     pair: record.pair,
-                    stamp: record.stamp,
                     emptied: record.emptied != Emptied::No,
                 }))
             }
@@ -695,7 +687,6 @@ impl Field {
                 stage: record.stage,
                 writer: record.writer(),
                 pair: record.pair(),
-                stamp: 0,
                 emptied: record.emptied != Emptied::No,
             }),
             Self::Kinds(containers) => containers.records.get(&counter).map(|record| Recorded {
@@ -704,7 +695,6 @@ impl Field {
                 stage: record.stage,
                 writer: record.writer,
                 pair: record.pair,
-                stamp: record.stamp,
                 emptied: record.emptied != Emptied::No,
             }),
         }
@@ -1047,66 +1037,13 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Stamp: the greatest stamp of `principal`'s floors the chunks
-    /// landed since the last take.
-    pub fn absorbed(&mut self, principal: [u8; sequence::chunk::rank::PRINCIPAL]) -> u64 {
-        match self {
-            Self::Text(_) => 0,
-            Self::Kinds(containers) => containers.absorbed(principal),
-        }
-    }
-
-    /// This member's place while a session is open (docs/spec/sync/peers.yaml, Placed).
-    pub fn name(&mut self, session: Option<u32>) -> Result<(), StorageError> {
-        match self {
-            Self::Kinds(containers) => containers.name(session),
-            Self::Text(_) => Ok(()),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Stamp: what this device's own framed records rank under
-    /// ([`Containers::frame_as`]).
-    pub fn frame_as(
-        &mut self,
-        principal: [u8; sequence::chunk::rank::PRINCIPAL],
-        own: Option<Writer>,
-        stamp: u64,
-    ) {
-        if let Self::Kinds(containers) = self {
-            containers.frame_as(principal, own, stamp);
-        }
-    }
-
-    /// The own record `counter`'s rows as a frame of member `me` carries them; none for a text's,
-    /// which no frame carries (docs/spec/sync/peers.yaml, Placed).
-    pub fn framed(&mut self, counter: i64, me: u32) -> Result<Option<Vec<u8>>, StorageError> {
+    /// The own record `counter`'s rows as a room frame carries them; none for a text's, which no
+    /// frame carries (docs/spec/sync/peers.yaml, Ranked).
+    pub fn framed(&mut self, counter: i64) -> Result<Option<Vec<u8>>, StorageError> {
         match self {
             Self::Text(_) => Ok(None),
-            Self::Kinds(containers) => containers.framed(counter, me),
+            Self::Kinds(containers) => containers.framed(counter),
         }
-    }
-
-    /// docs/spec/sync/peers.yaml, Placed: member `author`'s record `counter`, sent with `stamp` in
-    /// its frame `frame` of its writer's push `push`, chained `chain`, its `rows` as that frame
-    /// carries them; the dot it placed, none where it was placed before.
-    pub fn place(
-        &mut self,
-        author: (u32, Writer),
-        counter: i64,
-        (stamp, frame, push, chain): (u64, u64, u64, [u8; sequence::chunk::rank::CHAIN]),
-        rows: &[u8],
-        principal: [u8; sequence::chunk::rank::PRINCIPAL],
-    ) -> Result<Option<Dot>, StorageError> {
-        let Self::Kinds(containers) = self else {
-            return Ok(None);
-        };
-        containers.place(
-            author,
-            counter,
-            (stamp, frame, push, chain),
-            rows,
-            principal,
-        )
     }
 
     /// docs/spec/sync/peers.yaml, Ranked: a room record placed ([`Containers::place_room`]);
@@ -1166,61 +1103,6 @@ impl Field {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Chain: own records `counters`' frame went out chained `chain`
-    /// ([`Containers::chained`]).
-    pub fn chained(
-        &mut self,
-        counters: &[i64],
-        chain: [u8; sequence::chunk::rank::CHAIN],
-    ) -> Result<(), StorageError> {
-        match self {
-            Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.chained(counters, chain),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Stamp: own records `counters`' frame took `stamp` at its first
-    /// send ([`Containers::restamp`]).
-    pub fn restamp(&mut self, counters: &[i64], stamp: u64) -> Result<(), StorageError> {
-        match self {
-            Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.restamp(counters, stamp),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Waited: whether own record `counter` stands on a placed record
-    /// it saw, one the deployment has not admitted.
-    pub fn rests(&mut self, counter: i64) -> Result<bool, StorageError> {
-        Ok(self.resting(counter)?.is_some())
-    }
-
-    /// The placed record own record `counter` rests on (Waited): its author, writer and frame, and
-    /// its counter here.
-    pub fn resting(
-        &mut self,
-        counter: i64,
-    ) -> Result<Option<(u32, Writer, u64, u64)>, StorageError> {
-        match self {
-            Self::Text(_) => Ok(None),
-            Self::Kinds(containers) => containers.resting(counter),
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Released: member `place`'s writer `writer` is decided through
-    /// frame `through`, none where none is, and each record of it held out past that enters the
-    /// view.
-    pub fn decide(
-        &mut self,
-        place: u32,
-        writer: Writer,
-        through: Option<u64>,
-    ) -> Result<(), StorageError> {
-        match self {
-            Self::Text(_) => Ok(()),
-            Self::Kinds(containers) => containers.decide(place, writer.tie(), through),
-        }
-    }
-
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer `writer` holds `index`.
     pub fn index(&mut self, place: u32, writer: Writer, index: u32) -> Result<(), StorageError> {
         match self {
@@ -1239,27 +1121,18 @@ impl Field {
         }
     }
 
-    /// Each record another member's frame placed, by its author, its dot, the writer it pushes
-    /// under, its frame and the push its frame named.
+    /// Each record a room frame placed: its dot and the writer it pushes under.
     #[must_use]
-    pub fn placed(&self) -> Vec<(u32, Dot, Writer, u64, u64)> {
+    pub fn placed(&self) -> Vec<(Dot, Writer)> {
         match self {
             Self::Text(_) => Vec::new(),
             Self::Kinds(containers) => {
                 let mut placed: Vec<_> = containers
                     .foreign
                     .iter()
-                    .filter_map(|(dot, record)| {
-                        Some((
-                            record.author?,
-                            *dot,
-                            record.writer?,
-                            record.frame,
-                            record.push,
-                        ))
-                    })
+                    .filter_map(|(dot, record)| Some((*dot, record.writer?)))
                     .collect();
-                placed.sort_unstable_by_key(|(author, dot, ..)| (*author, *dot));
+                placed.sort_unstable_by_key(|(dot, _)| *dot);
                 placed
             }
         }

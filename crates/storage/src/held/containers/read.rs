@@ -38,7 +38,6 @@ impl Containers {
                 .filter(|(_, _, doc)| Lookup::decode(doc).is_some())
                 .count();
             let rank = self.rank_of(dot);
-            let placed = self.placed_at(dot);
             let reads = run.len() - readings;
             let readings = if self.pending(dot).is_some() {
                 readings
@@ -53,7 +52,7 @@ impl Containers {
             for &(_, at, doc) in run {
                 match Lookup::decode(&doc) {
                     Some(reading) => self.note_reading(dot, at, reading),
-                    None => self.readers.note(rank, dot, (at, doc), placed),
+                    None => self.readers.note(rank, dot, (at, doc)),
                 }
             }
         }
@@ -71,14 +70,10 @@ impl Containers {
         }
     }
 
-    /// `name` of container `at` as the fine index or the resets keep it, shared with every record
-    /// that touched or reset it before, kept once.
+    /// `name` of container `at` as the fine index keeps it, shared with every record that touched
+    /// it before, kept once.
     pub(super) fn shared(&self, at: usize, name: &Arc<[u8]>) -> Arc<[u8]> {
-        let held = self
-            .fine
-            .held(at, name)
-            .or_else(|| self.frames.resets.names.held((at, false), name));
-        Arc::clone(held.unwrap_or(name))
+        Arc::clone(self.fine.held(at, name).unwrap_or(name))
     }
 
     /// `traced`, noted, emptied and kept for the next fold: its buffers keep their capacity, so a
@@ -311,11 +306,7 @@ impl Containers {
         let landings = || self.retained.range(version + 1..);
         let landed =
             || landings().flat_map(|(_, landing)| landing.folded.iter().map(|record| &**record));
-        let pending = || {
-            self.records
-                .values()
-                .chain(self.foreign.values().filter(|record| !record.hidden))
-        };
+        let pending = || self.records.values().chain(self.foreign.values());
         for (_, landing) in landings() {
             let changed = landing.replaced.iter().map(|(at, _)| *at);
             for at in changed.chain(landing.undo.iter().map(|each| each.at)) {
@@ -490,7 +481,7 @@ impl Containers {
         let placed = self
             .foreign
             .values()
-            .filter(|record| !record.hidden && record.sequence > version)
+            .filter(|record| record.sequence > version)
             .count();
         self.retained.range(version + 1..).count() + committed + placed
     }

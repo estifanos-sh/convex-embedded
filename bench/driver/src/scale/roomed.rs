@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use remote::held::{Fields, Held, Transition};
 use sequence::{Kind, Writer};
-use storage::held::{Dot, Field, ROOMED};
+use storage::held::{Dot, Field};
 use storage::{LeftHeld, PlacedHeld};
 
 const NAME: &str = "roomed";
@@ -31,11 +31,8 @@ fn turns(n: u32) -> Result<(u64, u128), String> {
         (0..n)
             .map(|at| PlacedHeld {
                 field: NAME.to_owned(),
-                author: ROOMED,
                 dot: Dot::member(at % 4, i64::from(at)),
                 writer: writers[usize::try_from(at % 4).unwrap_or_default()],
-                record: u64::from(at),
-                frame: u64::from(at) + 1,
             })
             .collect(),
     );

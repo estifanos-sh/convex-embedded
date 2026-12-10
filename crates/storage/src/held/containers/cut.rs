@@ -452,11 +452,9 @@ impl Containers {
         }
         for (dot, number, stands) in reads {
             let rank = self.rank_of(dot);
-            let placed = self.placed_at(dot);
             self.readers.replace(
                 rank,
                 dot,
-                placed,
                 (at, Read::Slots(number)),
                 stands.into_iter().map(|each| (at, Read::Slots(each))),
             );
@@ -843,11 +841,9 @@ impl Containers {
                 reach(&head.maps, inc, incs, &mut spans, own, &mut reached)?;
             }
             let rank = self.rank_of(dot);
-            let placed = self.placed_at(dot);
             self.readers.replace(
                 rank,
                 dot,
-                placed,
                 doc,
                 reached.iter().map(|part| (at, Read::Chunk(*part))),
             );

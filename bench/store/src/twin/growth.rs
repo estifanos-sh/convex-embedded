@@ -311,8 +311,6 @@ fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static st
         unstarted: false,
         named: false,
         born: false,
-        session: None,
-        peered: false,
         keys: if matches!(kind, Kind::Map) {
             items
         } else {

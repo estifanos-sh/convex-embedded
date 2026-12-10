@@ -21,15 +21,8 @@ use super::{Containers, UNINDEXED};
 impl Containers {
     /// docs/spec/sync/peers.yaml, Indexed: member `place`'s writer of tie `tie` holds `index` in
     /// the field's dictionary, so every record naming it by its slot's index names it by `index`
-    /// instead, as the deployment's chunks do, and the view is renamed where it stands. Another
-    /// writer of the same place keeps its own slot.
+    /// instead, as the deployment's chunks do, and the view is renamed where it stands.
     pub fn index(&mut self, place: u32, tie: Tie, index: u32) -> Result<(), StorageError> {
-        if self.session == Some(place) && tie == self.tie {
-            if self.own.is_none() {
-                self.owned(index)?;
-            }
-            return Ok(());
-        }
         let slot = self.slot_of((place, tie))?;
         self.slotted(slot, index);
         Ok(())
@@ -46,21 +39,12 @@ impl Containers {
     }
 
     /// This writer holds `own` in the field's dictionary, given by its first landing: the index
-    /// the view held its keys and ids under, its slot's in a session or `UNINDEXED` with none, is
-    /// renamed where the view holds it (Indexed).
-    pub(super) fn owned(&mut self, own: u32) -> Result<(), StorageError> {
+    /// the view held its keys and ids under, `UNINDEXED`, is renamed where the view holds it
+    /// (Indexed).
+    pub(super) fn owned(&mut self, own: u32) {
         let ready = self.ready();
         self.own = Some(own);
-        let from = match self.own_slot()? {
-            Some(slot) => {
-                self.indexes.insert(slot, own);
-                self.reindex(slot, own);
-                session::index(slot)
-            }
-            None => UNINDEXED,
-        };
-        self.rename(ready, from, own);
-        Ok(())
+        self.rename(ready, UNINDEXED, own);
     }
 
     /// Every record naming slot `slot` by its index names it by `index`.
@@ -252,7 +236,7 @@ impl Containers {
             }
         }
         self.tie = writer.tie();
-        self.own_slot().map(drop)
+        Ok(())
     }
 
     /// The records pending now were folded over another log than the one landing: one born from
@@ -272,7 +256,7 @@ impl Containers {
     pub fn named_as(&mut self, writer: Writer, index: u32) -> Result<(), StorageError> {
         if self.owners.writer == Some(writer) {
             if self.own.is_none() {
-                self.owned(index)?;
+                self.owned(index);
             }
             return Ok(());
         }

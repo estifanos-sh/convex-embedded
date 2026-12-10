@@ -25,17 +25,14 @@ use crate::types::{
     OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
 };
 
-/// A held record a room's render placed: its field's reference, its author, its dot in the field
-/// (its writer's slot and its counter), the writer and record its author pushes it in, and its
-/// frame's counter under that writer (docs/spec/sync/peers.yaml, Ranked).
+/// A held record a room's render placed: its field's reference, its dot in the field (its
+/// writer's slot and its counter) and the writer its author pushes it under
+/// (docs/spec/sync/peers.yaml, Ranked).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedHeld {
     pub field: String,
-    pub author: u32,
     pub dot: crate::held::Dot,
     pub writer: sequence::Writer,
-    pub record: u64,
-    pub frame: u64,
 }
 
 /// docs/spec/sync/peers.yaml, Ranked: a room record its room decided at its held field's cell:
@@ -656,7 +653,6 @@ impl Txn<'_> {
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
-        let principal = principal(&self.identity_key.read());
         let replica = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
@@ -690,8 +686,6 @@ impl Txn<'_> {
                 holds.unwrite(&written)?;
                 return Err(super::fields::pending(&table, &document_id, &field));
             }
-            held.name(None)?;
-            held.frame_as(principal, None, 0);
             if let Some(replica) = replica {
                 held.write_as(replica)?;
             }
@@ -1362,11 +1356,7 @@ impl Txn<'_> {
         let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
             return Ok(None);
         };
-        let mut field = Field::open(
-            &self.fields_kind(&place.table, &place.name)?,
-            &stored,
-            principal(identity),
-        )?;
+        let mut field = Field::open(&self.fields_kind(&place.table, &place.name)?, &stored)?;
         let sent: Vec<(i64, String)> = field
             .recorded()
             .filter(|record| record.stage.phase() != Phase::Local)
@@ -1391,7 +1381,6 @@ impl Txn<'_> {
             }
         }
         let own = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
-        field.frame_as(principal(identity), own, 0);
         if let Some(own) = own {
             // docs/spec/sync/reclaim.yaml, Rotate: a field still writing under a writer a
             // rotation retired is taken over by `held_retake`, never succeeded here.
@@ -1499,13 +1488,9 @@ impl Txn<'_> {
         Ok(queued)
     }
 
-    /// Each of `rows`, the held records a frame of member `me` names, as the frame carries it:
-    /// none of a text's, which no frame carries (docs/spec/sync/peers.yaml, Placed).
-    pub(super) fn held_framed(
-        &self,
-        rows: &[HeldRow],
-        me: u32,
-    ) -> Result<Vec<Vec<u8>>, StorageError> {
+    /// Each of `rows`, the held records a room frame names, as the frame carries it: none of a
+    /// text's, which no frame carries (docs/spec/sync/peers.yaml, Ranked).
+    pub(super) fn held_framed(&self, rows: &[HeldRow]) -> Result<Vec<Vec<u8>>, StorageError> {
         let mut holds = self.holds()?;
         for row in rows {
             holds.touch(&row.field);
@@ -1516,7 +1501,7 @@ impl Txn<'_> {
                 Ok(holds
                     .fields
                     .get_mut(&row.field)
-                    .map(|field| field.framed(row.counter, me))
+                    .map(|field| field.framed(row.counter))
                     .transpose()?
                     .flatten()
                     .unwrap_or_default())
@@ -1562,7 +1547,7 @@ impl Txn<'_> {
         held: &[HeldRow],
     ) -> Result<Vec<crate::room::Framed>, StorageError> {
         let writer = own_writer(&self.replica_id()?);
-        let framed = self.held_framed(held, crate::held::ROOMED)?;
+        let framed = self.held_framed(held)?;
         let holds = self.holds()?;
         Ok(held
             .iter()
@@ -1662,11 +1647,8 @@ impl Txn<'_> {
                 if let Some(dot) = held.room_dot(record.writer, record.counter) {
                     handed.push(PlacedHeld {
                         field: name.clone(),
-                        author: crate::held::ROOMED,
                         dot,
                         writer: record.writer,
-                        record: 0,
-                        frame: 0,
                     });
                 }
             }
@@ -1791,16 +1773,6 @@ type Left = (sequence::Writer, i64);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))
-}
-
-/// The rank bytes of the principal whose partition key is `identity`: its digest's hex after
-/// `ik_` (docs/spec/fields/conflicts.yaml, Framed).
-fn principal(identity: &str) -> [u8; sequence::chunk::rank::PRINCIPAL] {
-    let digest = identity
-        .strip_prefix("ik_")
-        .and_then(value::Hex::decode)
-        .unwrap_or_default();
-    sequence::chunk::rank::Rank::principal(&digest)
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate: `field` takes `own` over from the writers `sealed`

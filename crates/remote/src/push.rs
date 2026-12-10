@@ -150,7 +150,6 @@ impl PushEnvelope {
                 counter: entry.counter,
                 argument: entry.argument,
                 minted: None,
-                stamp: 0,
                 emptied: false,
             })
             .collect::<Vec<_>>();
@@ -588,8 +587,7 @@ impl FieldRow {
 /// One held field a record wrote (`arch/writers/wcutover-wire.md`, Push): its table, row and
 /// name, the field's name in the store's held fields, its record counter there, the declared
 /// argument the write took as its whole value, the capability the device holds of it, and,
-/// once the call that carries it mints it, its row, the pair the row keyed against and the stamp
-/// its frame went with, 0 for a record no session framed (docs/spec/sync/peers.yaml, Stamp).
+/// once the call that carries it mints it, its row and the pair the row keyed against.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
     pub table: String,
@@ -599,7 +597,6 @@ pub struct HeldEntry {
     pub counter: i64,
     pub argument: Option<String>,
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
-    pub stamp: u64,
     /// Whether the record wrote the kind's empty value, a removal among them, which its replay's
     /// removal or write of that value applies as authored (docs/spec/fields/log.yaml, Removed).
     pub emptied: bool,
@@ -664,16 +661,6 @@ impl HeldEntry {
                     .collect(),
             ),
         ));
-        // docs/spec/sync/peers.yaml, Stamp: a record whose frame never took its stamp, its
-        // session closed while it waited, goes unframed.
-        if (1..sequence::SAFE).contains(&self.stamp) {
-            entry.push((
-                "stamp",
-                Json::Owned(Value::Float64(Number::encode(
-                    i64::try_from(self.stamp).unwrap_or(i64::MAX),
-                ))),
-            ));
-        }
         entry.push(("table", Json::Text(&self.table)));
         Json::Object(entry)
     }

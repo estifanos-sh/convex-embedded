@@ -2,7 +2,7 @@
 //! the device's own writer's items to another index (docs/spec/sync/peers.yaml, Indexed), hand
 //! built where the drawn histories cannot reach it: they write over a read taken just before the
 //! write, never one a rename landed between. A tree of objects holds `n` items one own record
-//! wrote, outside a session and as member 0 of one, and a write of the read with a child put
+//! wrote, and a write of the read with a child put
 //! under its first node by that node's `_id` follows each rename:
 //!
 //! - `named after a reopen`: the store reopens with a fresh writer, which retires the writer of
@@ -88,18 +88,12 @@ fn write(field: &mut Field, value: &Value) -> Result<(Option<i64>, heap::Usage),
 }
 
 /// The field after `n` own items and the rename, the read taken before it, and the one after.
-fn renamed(
-    dir: &std::path::Path,
-    rename: Rename,
-    session: Option<u32>,
-    n: usize,
-) -> Out<(Field, Value, Value)> {
+fn renamed(dir: &std::path::Path, rename: Rename, n: usize) -> Out<(Field, Value, Value)> {
     let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
-    let label = format!("{}-{session:?}-{n}", rename.name().replace(' ', "-"));
+    let label = format!("{}-{n}", rename.name().replace(' ', "-"));
     let mut device = Device::new(&kind, &Value::Array(Vec::new()), 7, &dir.join(label))?;
     let (first, fresh) = (device.writer, Writer::replica("followed fresh"));
     let field = device.field()?;
-    field.name(session).map_err(held)?;
     let written = Value::Array((0..n).map(|at| item(&format!("t{at}"), None)).collect());
     write(field, &written)?;
     let mut field = match rename {
@@ -111,7 +105,7 @@ fn renamed(
                 .read(at())
                 .map_err(held)?
                 .ok_or("none stored")?;
-            let mut field = Field::open(&kind, &stored, super::PRINCIPAL).map_err(held)?;
+            let mut field = Field::open(&kind, &stored).map_err(held)?;
             field.write_as(fresh).map_err(held)?;
             field
         }
@@ -123,10 +117,7 @@ fn renamed(
     let before = field.read().map_err(held)?;
     match rename {
         Rename::Reopened | Rename::Owned => field.named_as(first, 5).map_err(held)?,
-        Rename::Retired => {
-            field.name(session).map_err(held)?;
-            field.write_as(fresh).map_err(held)?;
-        }
+        Rename::Retired => field.write_as(fresh).map_err(held)?,
     }
     let after = field.read().map_err(held)?;
     if after == before {
@@ -140,9 +131,9 @@ fn renamed(
 
 /// One case at `n` items: the write over the stale read and over the fresh one, their commands
 /// and allocations, or why they differ.
-fn case(dir: &std::path::Path, rename: Rename, session: Option<u32>, n: usize) -> Out<[u64; 4]> {
-    let (mut stale, before, _) = renamed(dir, rename, session, n)?;
-    let (mut fresh, _, after) = renamed(dir, rename, session, n)?;
+fn case(dir: &std::path::Path, rename: Rename, n: usize) -> Out<[u64; 4]> {
+    let (mut stale, before, _) = renamed(dir, rename, n)?;
+    let (mut fresh, _, after) = renamed(dir, rename, n)?;
     let (Some(counter), stale_usage) = write(&mut stale, &child(&before))? else {
         return Err("the write over the stale read authored nothing".to_owned());
     };
@@ -196,29 +187,21 @@ pub(super) fn followed() -> bool {
     std::fs::remove_dir_all(&dir).ok();
     let mut held = true;
     for rename in [Rename::Reopened, Rename::Retired, Rename::Owned] {
-        for session in [None, Some(0)] {
-            let opened = session.map_or("no session", |_| "member 0");
-            let mut counted = Vec::with_capacity(SIZES.len());
-            for n in SIZES {
-                match case(&dir, rename, session, n) {
-                    Ok(usage) => counted.push((n, usage)),
-                    Err(error) => {
-                        held = false;
-                        println!(
-                            "followed: {}, {}, {n} items: {error}",
-                            rename.name(),
-                            opened
-                        );
-                    }
+        let mut counted = Vec::with_capacity(SIZES.len());
+        for n in SIZES {
+            match case(&dir, rename, n) {
+                Ok(usage) => counted.push((n, usage)),
+                Err(error) => {
+                    held = false;
+                    println!("followed: {}, {n} items: {error}", rename.name());
                 }
             }
-            for (n, [stale, fresh, stale_bytes, fresh_bytes]) in counted {
-                println!(
-                    "followed: {}, {}, {n} items: {stale} allocations ({stale_bytes} B) over the stale read, {fresh} ({fresh_bytes} B) over the fresh",
-                    rename.name(),
-                    opened
-                );
-            }
+        }
+        for (n, [stale, fresh, stale_bytes, fresh_bytes]) in counted {
+            println!(
+                "followed: {}, {n} items: {stale} allocations ({stale_bytes} B) over the stale read, {fresh} ({fresh_bytes} B) over the fresh",
+                rename.name()
+            );
         }
     }
     std::fs::remove_dir_all(&dir).ok();

@@ -946,114 +946,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
                 Err(format!("chunk held runs: {}", red.join("; ")))
             };
         }
-        [command, rest @ ..] if command == "session" && rest.len() <= 4 => {
-            let mut red = Vec::new();
-            let number = |at: usize| -> Out<Option<usize>> {
-                rest.get(at)
-                    .map(|n| {
-                        n.parse()
-                            .map_err(|_| "chunk held session [<kind> [<members> [<records> [<seed>]]]]".to_owned())
-                    })
-                    .transpose()
-            };
-            super::heldsession::run(
-                &mut red,
-                rest.first().map(String::as_str).filter(|kind| *kind != "all"),
-                number(1)?,
-                number(2)?,
-                number(3)?,
-            );
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held session: {}", red.join("; ")))
-            };
-        }
-        [command, path, rest @ ..]
-            if command == "trace" && rest.iter().all(|each| each == "plain") && rest.len() <= 1 =>
-        {
-            return super::heldtrace::run(path, !rest.is_empty());
-        }
-        [command] if command == "late" => {
-            let mut red = Vec::new();
-            super::heldsession::late(&mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held late: {}", red.join("; ")))
-            };
-        }
-        [command] if command == "collide" => {
-            let mut red = Vec::new();
-            super::heldsession::collide(&mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held collide: {}", red.join("; ")))
-            };
-        }
-        [command] if command == "hot" => {
-            let mut red = Vec::new();
-            super::heldsession::hotted(&mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held hot: {}", red.join("; ")))
-            };
-        }
-        [command, kind, records] if command == "sends" => {
-            let records = records
-                .parse()
-                .map_err(|_| "chunk held sends [<kind> [<records>]]")?;
-            let line = super::heldsession::sends(kind, records)?;
-            println!("{line}");
-            return if line["diverged"] == serde_json::json!(false)
-                && line["entriesApart"] == serde_json::json!(0)
-            {
-                Ok(())
-            } else {
-                Err(format!("chunk held sends {kind} {records}: the view is apart from a fold of every record again"))
-            };
-        }
-        [command, rest @ ..] if command == "sends" && rest.len() < 2 => {
-            let mut red = Vec::new();
-            super::heldsession::sent(rest.first().map(String::as_str), &mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held sends: {}", red.join("; ")))
-            };
-        }
-        [command] if command == "frozen" => {
-            let mut red = Vec::new();
-            super::heldsession::froze(&mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held frozen: {}", red.join("; ")))
-            };
-        }
-        [command, records, seed] if command == "frozen" => {
-            let number = |n: &String| -> Out<usize> {
-                n.parse()
-                    .map_err(|_| "chunk held frozen <records> <seed chars>".to_owned())
-            };
-            println!(
-                "{}",
-                super::heldsession::frozen(number(records)?, number(seed)?)?
-            );
-            return Ok(());
-        }
         [command] if command == "follow" => return follow(),
-        [command] if command == "release" => {
-            let mut red = Vec::new();
-            super::heldsession::released(&mut red)?;
-            return if red.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("chunk held release: {}", red.join("; ")))
-            };
-        }
         [command, seeds, rest @ ..] if command == "contract" => {
             let seeds = seeds
                 .parse()
@@ -1062,7 +955,7 @@ pub(super) fn run(arguments: &[String]) -> Out<()> {
         }
         _ => {
             return Err(
-                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | session [<kind> [<members> [<records> [<seed>]]]] | sends [<kind> [<records>]] | frozen [<records> <seed chars>] | follow | release | late | collide | hot | trace <file> [plain]]"
+                "usage: bench-merge merge chunk held [contract <seeds> [ghost|visible|adopt|root|skip] | base [writer|unacked] | kinds [<kind>] | runs | crowded | raw | follow]"
                     .to_owned(),
             )
         }
