@@ -174,7 +174,7 @@ impl Watches {
         whole
     }
 
-    /// docs/spec/queries/watches.yaml, Pending: whether `watch` waits on a write of this device,
+    /// docs/spec/queries/watches.yaml, Unsettled: whether `watch` waits on a write of this device,
     /// its last answer not a value, kept over a run that loaded, or its run answering over a
     /// refusal.
     pub(in super::super) fn waits(&self, watch: Watch) -> bool {

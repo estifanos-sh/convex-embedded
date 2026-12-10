@@ -24,7 +24,7 @@ import type { Marks, Origins } from "../../../../../docs/spec/fields/conflicts.y
 import type {
   Dependents,
   Filter,
-  Pending,
+  Unsettled,
   Purged,
   Replaced,
   Rigid,
@@ -401,7 +401,7 @@ export class Text {
     this.#ranges.set(dotted(dot), { nodes: new Set(), covered: new Runs() });
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   #close(dot: Cover): Range | undefined {
     const key = dotted(dot);
     const range = this.#ranges.get(key);
@@ -834,7 +834,7 @@ export class Text {
     work.walked += mark.nodes.runs.length;
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   settled(dot: Cover): void {
     this.#close(dot);
   }

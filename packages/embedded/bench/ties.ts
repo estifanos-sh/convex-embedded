@@ -7,7 +7,7 @@ import { makeFunctionReference } from "convex/server";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict } from "./verdict";
-import type { Order } from "../../../docs/spec/search/ranking.yaml";
+import type { Order } from "../../../docs/spec/search/rank.yaml";
 
 const insert = makeFunctionReference<"mutation">("ties:insert");
 const touch = makeFunctionReference<"mutation">("ties:touch");

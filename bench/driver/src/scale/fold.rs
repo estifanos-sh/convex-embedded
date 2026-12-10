@@ -1,5 +1,5 @@
 //! `fold [dir]`: the device's field log against a deployment played in process
-//! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Pending, Ready, Answered). A
+//! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Unsettled, Ready, Answered). A
 //! text, and a tree of plain maps, is held (`storage::held`), and its rows count on the held path
 //! in `bench-merge merge chunk held`.
 

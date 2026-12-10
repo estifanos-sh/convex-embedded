@@ -3631,7 +3631,7 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    /// docs/spec/fields/merge.yaml, Pending: the log answers a row the device holds. Settled, it
+    /// docs/spec/fields/merge.yaml, Unsettled: the log answers a row the device holds. Settled, it
     /// is the log's row at the log's stamp; refused, it leaves the fold, and a write the device
     /// was told merged keeps a `rejected` revision under the refusal (docs/spec/fields/log.yaml,
     /// Flipped).

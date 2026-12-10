@@ -737,7 +737,7 @@ impl RemoteDoc<'_> {
     }
 
     /// Whether the device changed the row since the deployment last answered it, or holds it
-    /// though no page projected it (docs/spec/queries/watches.yaml, Pending). A row it holds
+    /// though no page projected it (docs/spec/queries/watches.yaml, Unsettled). A row it holds
     /// neither way, one a release took or none ever disclosed, is no write of its own.
     pub fn changed(&self, table: &str, local_document_id: &str) -> Result<bool, StorageError> {
         self.store.read(|txn| {

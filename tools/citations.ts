@@ -17,6 +17,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { extname, posix } from "node:path";
 import { type Declared, Declarations } from "./spec/bound.ts";
+import { Machine } from "./spec/machine.ts";
 import { Source } from "./spec/comments.ts";
 import { Citations, Library, Sources } from "./spec/spec.ts";
 
@@ -211,6 +212,15 @@ const checks = new Set(
     .flatMap(([, list = ""]) => [...list.matchAll(/"([^"]+)"/g)])
     .map(([, name = ""]) => name),
 );
+// docs/engineering/lexicon.yaml, Nouns: a spec file, a rule, and a Lean type or constructor are
+// named for what holds, never by an "-ing" word.
+const gerund = (file: string, name: string, what: string): void => {
+  if (Machine.GERUND.test(name.charAt(0).toUpperCase() + name.slice(1))) {
+    found.push(
+      `${file}: the ${what} \`${name}\` is an "-ing" word (docs/engineering/lexicon.yaml, Nouns)`,
+    );
+  }
+};
 // Every declaration a Lean file under `lean/` makes, qualified by its namespaces, and each
 // constructor of an inductive under it.
 const declared = new Set<string>();
@@ -247,8 +257,14 @@ for (const file of all.filter((path) => path.startsWith("lean/") && path.endsWit
       declared.add(name);
       inductive =
         declaration[1] === "inductive" || declaration[1] === "structure" ? name : undefined;
+      if (/^(?:inductive|structure|class)$/.test(declaration[1] ?? "")) {
+        gerund(file, name.split(".").at(-1) ?? "", "type");
+      }
     } else if (constructor !== null && inductive !== undefined) {
       declared.add(`${inductive}.${constructor[1]}`);
+      for (const [, name = ""] of line.matchAll(/\|\s*([A-Za-z_][A-Za-z0-9_']*)/g)) {
+        gerund(file, name, "constructor");
+      }
     } else if (/^\S/.test(line)) inductive = undefined;
   }
 }
@@ -266,8 +282,10 @@ for (const file of tracked.filter(
     path !== `${SPEC}principles.yaml`,
 )) {
   const key = file.slice("docs/".length);
+  gerund(file, Citations.title(file), "spec file");
   for (const rule of library.spec(key)?.rules ?? []) {
     if (file.endsWith(".md") && rule.id === Citations.title(file)) continue;
+    gerund(file, rule.id, "rule");
     const id = `${key}#${rule.id}`;
     const edges = [...(graph.get(id) ?? [])];
     for (const citation of new Citations(rule.doc, true).found) {

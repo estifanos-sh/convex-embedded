@@ -10,7 +10,7 @@ Leader:
 
 Channels:
   rule: >-
-    A frame reaches only the coordinators that hear its kind: a term's `lead` and `resetting` and
+    A frame reaches only the coordinators that hear its kind: a term's `lead` and `erase` and
     each coordinator's one `seek` every coordinator, an `attach` the leader, and everything else one
     follower's own pair, so a frame is cloned once a hop whatever the number of tabs. A follower's
     page reaches its coordinator over a message channel of its own, as an owner's page reaches its

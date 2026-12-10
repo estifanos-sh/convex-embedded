@@ -123,7 +123,7 @@ pub(super) fn linkable(ctx: *mut JSContext) -> Result<(), Fault> {
 }
 
 /// The refusal of a module graph whose `JS_ResolveModule` failed, a pack lacking a module it
-/// names (docs/spec/runtime/pack/manifest.yaml, Missing), kept for every later evaluation
+/// names (docs/spec/runtime/pack/manifest.yaml, Absent), kept for every later evaluation
 /// ([`linkable`]).
 pub(super) fn unlinked(ctx: *mut JSContext) -> Fault {
     // SAFETY: the context holds the resolution's exception, taken here and freed once read.

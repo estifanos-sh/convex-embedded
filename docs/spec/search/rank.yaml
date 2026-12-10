@@ -1,4 +1,4 @@
-# Ranking: the device keeps every `searchIndex` of a replicated or local table and answers
+# Rank: the device keeps every `searchIndex` of a replicated or local table and answers
 # `withSearchIndex` with Convex's algorithm over the rows it holds, read from convex-backend
 # `306d92ae` and get-convex/tantivy `2bb95afa`.
 

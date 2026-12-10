@@ -95,7 +95,7 @@ impl Fold {
         self.author(frontier, dot, mint, &edits)
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     pub fn settle(&mut self, writer: &Writer, counter: u64, stamp: u64) -> Result<(), Error> {
         if !self.viewed() && self.rows.sunk(stamp) {
             return Err(Self::beneath_floor());
@@ -133,7 +133,7 @@ impl Fold {
         self.rejoin(&mut jobs)
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     #[must_use]
     pub fn pending(&self, writer: &Writer, counter: u64) -> bool {
         self.rows

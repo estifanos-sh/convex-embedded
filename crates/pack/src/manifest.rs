@@ -24,7 +24,7 @@
 //!
 //! The signature binds a pack to the application: a device built with a key installs a pack only
 //! when [`Manifest::verify`] accepts it under the public key its build wrote into the application's
-//! own code, never one read from a pack (docs/spec/runtime/pack/signing.yaml, Trusted).
+//! own code, never one read from a pack (docs/spec/runtime/pack/signature.yaml, Trusted).
 
 use std::rc::Rc;
 

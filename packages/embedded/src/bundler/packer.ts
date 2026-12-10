@@ -22,7 +22,7 @@ import { DEVICE_ENTRY, Device } from "./device";
 import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 import type { Owned } from "../../../../docs/spec/runtime/handlers.yaml";
-import type { Signed } from "../../../../docs/spec/runtime/pack/signing.yaml";
+import type { Signed } from "../../../../docs/spec/runtime/pack/signature.yaml";
 import type { Signed as SignedSealed } from "../../../../docs/spec/fields/sealed.yaml";
 
 const run = promisify(execFile);

@@ -487,4 +487,4 @@ it places it ([pack](/architecture/crates/pack); `docs/spec/runtime/pack/manifes
 Verified). A build given a signing key signs the manifest with Ed25519, and the core verifies it
 under the public key the build wrote into the application's code at every open, before any byte of
 the pack runs; a schema with a sealed field requires a signed pack
-(`docs/spec/runtime/pack/signing.yaml`, Signed, Verify).
+(`docs/spec/runtime/pack/signature.yaml`, Signed, Verify).

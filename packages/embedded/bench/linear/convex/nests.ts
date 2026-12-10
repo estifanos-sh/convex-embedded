@@ -4,7 +4,7 @@ import { ConvexError, type GenericId, v } from "convex/values";
 import { replicated, revisions } from "./_embedded/nests";
 import type { Barrier } from "../../../../../docs/spec/mutations/online.yaml";
 import type {
-  Dangling,
+  Unhandled,
   Seated,
   Random,
   Rollback,
@@ -506,7 +506,7 @@ export const poisoned = replicated.mutation({
   },
 });
 
-/** A throwing nested call left unhandled past a checkpoint ({@link Dangling}). */
+/** A throwing nested call left unhandled past a checkpoint ({@link Unhandled}). */
 export const dangling = replicated.mutation({
   args: { run: v.string(), n: v.number(), mode: v.string() },
   handler: async (ctx, { run, n, mode }) => {

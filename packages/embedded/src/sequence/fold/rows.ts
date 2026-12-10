@@ -8,7 +8,7 @@ import { Frontier } from "./row";
 import type { Work } from "./work";
 import type {
   Filter,
-  Pending,
+  Unsettled,
   Purged,
   Seed,
   Withheld,
@@ -18,7 +18,7 @@ export const NONE = 0xffff_ffff;
 
 export const FLOOR = 0;
 
-/** {@link Pending} */
+/** {@link Unsettled} */
 export const PENDING = Number.MAX_SAFE_INTEGER;
 
 interface Meta {

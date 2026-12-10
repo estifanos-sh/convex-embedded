@@ -497,7 +497,7 @@ theorem inter_closed (log : List α) (w c : α → Nat) (S T : α → Bool) (hs 
     exact ht p hp q hq hin.2 this hw
 
 /-- A closed set with every record of one writer added stays closed: a device's landed set with
-its own records on top, each whole (`docs/spec/fields/merge.yaml, Pending`). -/
+its own records on top, each whole (`docs/spec/fields/merge.yaml, Unsettled`). -/
 theorem own_closed (log : List α) (w c : α → Nat) (S : α → Bool) (own : Nat)
     (h : Closed log w c S) : Closed log w c (fun r => S r || decide (w r = own)) := by
   intro p hp q hq hin hout hw

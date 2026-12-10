@@ -17,9 +17,9 @@ Engine:
 
 Verified:
   rule: A file is verified once, as it is placed under its digest; reads never hash.
-  from: [principles.Cost, runtime/pack/signing.Verify]
+  from: [principles.Cost, runtime/pack/signature.Verify]
 
-Missing:
+Absent:
   rule: >-
     A section, module or chunk a pack lacks is a packaging bug, `EMBEDDED_INVARIANT`, ending the run
     past every catch, never rerun; a module graph that failed to link fails every later evaluation

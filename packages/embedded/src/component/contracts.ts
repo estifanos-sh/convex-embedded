@@ -23,7 +23,7 @@ export const read = query({
   get returns() {
     return v.union(
       v.literal("current"),
-      v.literal("resetting"),
+      v.literal("reset"),
       v.literal("stalled"),
       v.literal("stale"),
       v.literal("unsealed"),
@@ -33,7 +33,7 @@ export const read = query({
     const standing = await new Stamp(ctx.db).read();
     if (standing === "current")
       return (await Secret.find(ctx.db)) === undefined ? "unsealed" : standing;
-    return standing === "resetting" && (await Stamp.stalled(ctx.db)) ? "stalled" : standing;
+    return standing === "reset" && (await Stamp.stalled(ctx.db)) ? "stalled" : standing;
   },
 });
 

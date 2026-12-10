@@ -115,7 +115,7 @@ Call:
     (OwnWrites); a result a released watch kept is that copy
     again only once the page held anew lands, and a row the device no longer holds is no write of
     its own.
-  from: [Online, Pending, principles.OnePath]
+  from: [Online, Unsettled, principles.OnePath]
   checked: [signin, stale]
 
 Replaced:
@@ -144,7 +144,7 @@ Holds:
     (mutations/settlement.yaml, Answered), as a Convex mutation resolves with the transition its
     queries show it in; the session ends that wait by the answer, a refusal, or a move off
     `online`, which runs the watch again from the store. A run that met a file whose bytes are
-    pending, which a standing session may never read (files/hosted.yaml, Missing), and a run of an
+    pending, which a standing session may never read (files/hosted.yaml, Absent), and a run of an
     identity awaiting admission (sync/auth/admit.yaml, First) wait for no answer of the deployment's: they load (files/reads.yaml,
     Uninstalled) and hold no write. A watch is one query under one set of arguments, as Convex's query
     token is, so one opened under other arguments has answered nothing.
@@ -155,7 +155,7 @@ Holds:
       Transition,
       mutations/settlement.Answered,
       files/reads.Uninstalled,
-      files/hosted.Missing,
+      files/hosted.Absent,
       principles.Convex,
       principles.Deterministic,
       principles.Events,
@@ -289,7 +289,7 @@ Taken:
   from: [OwnWrites, Landed, fields/base.Device, principles.NoLoss]
   checked: [taken]
 
-Pending:
+Unsettled:
   rule: >-
     A row counts as changed while a write of this device to it is pending, whatever value it left, as
     Convex invalidates a read on any write to the document it read, and changes again when that
@@ -313,7 +313,7 @@ Overlay:
     list, or under no object of the run's, is one the run does not name, as is any place of a run
     that threw: the copy cannot be read whole, and the watch waits as for one a field holds back
     (Holds), offline the run answering.
-  from: [Pending, OwnWrites, Holds]
+  from: [Unsettled, OwnWrites, Holds]
   checked: [reads, landed]
 
 Settled:

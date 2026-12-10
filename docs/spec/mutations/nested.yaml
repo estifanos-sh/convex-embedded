@@ -153,7 +153,7 @@ Rollback:
     (runtime/limits/transactions.yaml, Carried).
   from: [principles.Convex]
 
-Dangling:
+Unhandled:
   rule: >-
     A nested call's rejection that nothing handled by the next microtask checkpoint fails its run
     with that rejection, before or after the handler returned, and the run keeps none of its

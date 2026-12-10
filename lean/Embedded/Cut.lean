@@ -475,7 +475,7 @@ Two ways a member keys an author's frames are weighed:
 
 namespace Peers
 
-inductive Keying
+inductive Keyed
   | place
   | writer
 deriving DecidableEq, Repr
@@ -488,7 +488,7 @@ structure Frame where
 deriving DecidableEq, Repr
 
 /-- The key a member holds a frame at. -/
-def Frame.key (k : Keying) (f : Frame) : Nat × Nat :=
+def Frame.key (k : Keyed) (f : Frame) : Nat × Nat :=
   match k with
   | .place => (0, f.number)
   | .writer => (f.record.writer, f.record.counter)
@@ -577,7 +577,7 @@ def cut (s : S) : S :=
 /-- The member hears every frame sent since, in order: one at a key it holds of the same record
 places nothing, one of another record there is an equivocation, and a writer it holds no items of
 takes a held index; under `place` every writer of the author shares the author's one. -/
-def hear (k : Keying) (s : S) : S :=
+def hear (k : Keyed) (s : S) : S :=
   let m := (s.air.drop s.member.heard).foldl
     (fun (m : Member) f =>
       match m.placed.find? (·.key k == f.key k) with
@@ -600,7 +600,7 @@ def settled (s : S) (m : Member) : Member :=
 
 def read (s : S) : S := { s with member := settled s s.member }
 
-def step (k : Keying) (s : S) : Event → S
+def step (k : Keyed) (s : S) : Event → S
   | .insert | .write => write s
   | .push => push s
   | .land => s
@@ -612,9 +612,9 @@ def step (k : Keying) (s : S) : Event → S
   | .hear => hear k s
   | .read => read s
 
-def run (k : Keying) (es : List Event) : S := es.foldl (step k) {}
+def run (k : Keyed) (es : List Event) : S := es.foldl (step k) {}
 
-def equivocal (k : Keying) (s : S) : Bool :=
+def equivocal (k : Keyed) (s : S) : Bool :=
   s.air.any fun f => s.air.any fun g => f.key k == g.key k && f.record.seed != g.record.seed
 
 def session : List Event := [.write, .push, .fence, .cut, .hear, .read]

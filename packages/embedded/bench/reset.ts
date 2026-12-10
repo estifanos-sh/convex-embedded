@@ -25,7 +25,7 @@ import type {
   Hosted,
   Identity,
   Ids,
-  Loading,
+  Unanswered,
   Restamped,
   Slices,
   Unreached,
@@ -231,7 +231,7 @@ class Reads {
  *    round trips reaches it only after the identity answer that the reset ended (`Tamper.late`),
  *    an order Convex may send them in: the device reads its identity once more for them, and
  *    none is left held. A device opened while the reset runs pages through a list three pages
- *    long: its page, refused meanwhile, loads with no error and is read no further ({@link Loading}),
+ *    long: its page, refused meanwhile, loads with no error and is read no further ({@link Unanswered}),
  *    and the deployment's run of its standing read at the reset's end answers it, in at most one
  *    re-run holding that one page ({@link Owed}). Another opens a searched page of 12 runs, one a call: its re-runs after the
  *    reset each leave a pending tail it watches ({@link Watch}), and it loads with no error and
@@ -1091,7 +1091,7 @@ export class ResetCheck {
   static resetting(this: void, live: ConvexClient): Promise<void> {
     return new Promise((resolve) => {
       const stop = live.onUpdate(standing, {}, (answer) => {
-        if (answer !== "resetting" && answer !== "stalled") return;
+        if (answer !== "reset" && answer !== "stalled") return;
         stop();
         resolve();
       });

@@ -138,7 +138,7 @@ function's argument validator runs, the deployment maps each minted argument id 
 inserted for it, an earlier batch-mate's included, and each other one to an id of its table naming
 no row, so a write built on a refused insert reads it missing.
 
-## Missing
+## Absent
 
 An argument naming a hosted id the device holds no row of reads as missing; online, a refusal that
 follows is the deployment's.

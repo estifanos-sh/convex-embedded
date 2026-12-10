@@ -13,61 +13,31 @@ import {
 import type { EmbeddedSchema, DeviceDataModel } from "../schema/define";
 import type { FunctionVisibility } from "../client/functions";
 import type { LocalBuilder } from "./types";
+import type {
+  Action,
+  Device,
+  Internal,
+  Mutation,
+  Query,
+  Stamped,
+  Typed,
+} from "../../../../docs/spec/runtime/local.yaml";
 
-/**
- * The builders for functions that execute only in the device runtime. Each takes a Convex-style
- * definition and returns the registration the generated device manifest carries. The generated
- * `convex/_embedded/local.ts` exports one as `local`; its functions live in the directories
- * the bundler's `local` option names, outside `convex/`, are never deployed, and run online or
- * offline. Each is a Convex `FunctionReference`, imported from its module, so Convex's hooks and
- * client take it as they take `api.module.name`: `useQuery(pinned)`,
- * `client.mutation(toggle, args)`. See `/guide/functions`.
- *
- * @typeParam DataModel The device data model of the application schema.
- */
+/** {@link Device} */
 export class Local<DataModel extends GenericDataModel = GenericDataModel> {
-  /** A query over local and replicated tables, answered from the store. */
+  /** {@link Query} */
   readonly query: LocalBuilder<"query", DataModel, "public"> = (definition) =>
     registration("query", "public", definition);
-  /**
-   * A mutation that writes local tables and reads replicated ones, resolving once committed to the
-   * store. Bound by no Convex transaction limit. Its `ctx.scheduler` schedules local functions only,
-   * with the mutation's commit; any other is `EMBEDDED_INVALID_ARGUMENT`.
-   */
+  /** {@link Mutation} */
   readonly mutation: LocalBuilder<"mutation", DataModel, "public"> = (definition) =>
     registration("mutation", "public", definition);
-  /** {@link Local.mutation}, reached only by other local functions and the scheduler. */
+  /** {@link Internal} */
   readonly internalMutation: LocalBuilder<"mutation", DataModel, "internal"> = (definition) =>
     registration("mutation", "internal", definition);
-  /**
-   * An action with Convex's action context on the device, online or offline: for `fetch` from the
-   * device, its own secrets, its network. Each `runQuery` and `runMutation` is its own
-   * transaction, and a replicated mutation it runs replicates as a client's does. `ctx.storage`
-   * works offline; `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`. Its scheduled jobs take
-   * effect at once, whatever its outcome.
-   *
-   * @example
-   * ```ts
-   * export const attach = local.action({
-   *   args: {
-   *     bytes: v.bytes(),
-   *     contentType: v.string(),
-   *     documentId: v.id("documents"),
-   *     name: v.string(),
-   *     token: v.string(),
-   *   },
-   *   returns: v.string(),
-   *   handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
-   *     const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
-   *     // ...
-   *     return token;
-   *   },
-   * });
-   * ```
-   */
+  /** {@link Action} */
   readonly action: LocalBuilder<"action", DataModel, "public"> = (definition) =>
     registration("action", "public", definition);
-  /** {@link Local.action}, reached only through the scheduler. */
+  /** {@link Internal} */
   readonly internalAction: LocalBuilder<"action", DataModel, "internal"> = (definition) =>
     registration("action", "internal", definition);
 }
@@ -78,10 +48,7 @@ interface Definition {
   handler: (ctx: never, ...args: never) => unknown;
 }
 
-/**
- * The registration a builder returns, typed as the `FunctionReference` its builder declares: as
- * Convex's own references, its `_args` and `_returnType` exist only in the type.
- */
+/** {@link Device} */
 function registration<Fn>(
   kind: LocalRegistration["kind"],
   visibility: FunctionVisibility,
@@ -102,7 +69,7 @@ function registration(
     handler,
     __embeddedHandler: handler,
     __embeddedPlacement: "local",
-    // A getter, so the name follows whichever stamp binds it: in place, or on a facade's copy.
+    /** {@link Stamped} */
     get [Reference.NAME]() {
       return this[EMBEDDED_LOCAL_REFERENCE];
     },
@@ -110,15 +77,12 @@ function registration(
   return local;
 }
 
-/**
- * The `local` receiver whose builders define the device-only functions over `Schema`, a type
- * alone: the schema's value never enters the device's worker.
- */
+/** {@link Typed} */
 export function defineLocal<Schema extends EmbeddedSchema>(): Local<DeviceDataModel<Schema>> {
   return new Local();
 }
 
-/** Names each local export `moduleId:name`; with a `graphHash`, binds it to that application artifact. */
+/** {@link Stamped} */
 export function stampLocal(
   moduleId: string,
   exports: Record<string, unknown>,
@@ -152,7 +116,7 @@ export function stampLocal(
   }
 }
 
-/** A module's exports with every local registration bound, immutably, to `graphHash`. */
+/** {@link Stamped} */
 export function localFacade<T extends Record<string, unknown>>(
   moduleId: string,
   graphHash: string,

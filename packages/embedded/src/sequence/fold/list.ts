@@ -19,7 +19,12 @@ import {
 } from "./rows";
 import { look, type Move, type Overlay, type Place, Stance } from "./stance";
 import type { Work } from "./work";
-import type { Pending, Positioned, Purged, Seed } from "../../../../../docs/spec/fields/merge.yaml";
+import type {
+  Unsettled,
+  Positioned,
+  Purged,
+  Seed,
+} from "../../../../../docs/spec/fields/merge.yaml";
 import type {
   Origins,
   Placements,
@@ -788,7 +793,7 @@ export class List {
     return [block, dirty];
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   restamp(row: number, [block, dirty]: readonly [Move[], Id[]], scope: Scope): void {
     const { rows, work } = scope;
     if (!this.tree) {

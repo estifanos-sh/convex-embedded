@@ -80,7 +80,7 @@ Rotate:
       sync/push.Batch,
       sync/push.Serial,
       fields/log.Stated,
-      fields/merge.Pending,
+      fields/merge.Unsettled,
       fields/merge.Ready,
     ]
 

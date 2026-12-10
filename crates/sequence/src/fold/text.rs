@@ -612,7 +612,7 @@ impl Text {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     fn close(&mut self, dot: Cover) -> Option<Range> {
         let range = self.ranges.remove(&dot)?;
         self.uncover(dot, &range);
@@ -1177,7 +1177,7 @@ impl Text {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     pub(super) fn settled(&mut self, dot: Cover) {
         self.close(dot);
     }

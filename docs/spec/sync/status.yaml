@@ -129,7 +129,7 @@ Scope:
     again naming them, or, that watch unanswered on the wire, until its answer is taken up: from
     then the page owes only what that answer leaves it, a re-run reading `queued` as any does, never
     the answered watch, whether or not the page has since come to hold the rows it names; a page a
-    reset refused before it answered (sync/reset.md, Loading) reads `queued` until its watch answers
+    reset refused before it answered (sync/reset.md, Unanswered) reads `queued` until its watch answers
     once the reset ends.
   from: [Idle, sync/pages.Watch, sync/pages.CatchUp]
   checked: [reread, idle]

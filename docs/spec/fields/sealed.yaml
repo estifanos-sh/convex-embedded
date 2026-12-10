@@ -269,5 +269,5 @@ Signed:
   rule: >-
     A schema with any sealed field is built with `pack: { signingKey }`, or the bundler refuses it
     `EMBEDDED_DEFINITION`, since a device's `local` functions read its plaintext; its devices hold
-    the trusted key and refuse an unsigned or foreign pack (runtime/pack/signing.yaml, Refused).
+    the trusted key and refuse an unsigned or foreign pack (runtime/pack/signature.yaml, Refused).
   from: [principles.Authorization]

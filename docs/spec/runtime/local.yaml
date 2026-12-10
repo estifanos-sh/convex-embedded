@@ -1,0 +1,59 @@
+# Local: the functions an application writes for the device alone (`local.*`), defined beside its
+# Convex functions and run by the device's runtime online and offline.
+
+Device:
+  rule: >-
+    `local.query`, `local.mutation` and `local.action` define functions in the directories the
+    bundler's `local` option names, outside `convex/`, never deployed, and run by the device online
+    or offline; the generated `convex/_embedded/local.ts` exports their `local` receiver. Each is a
+    Convex `FunctionReference` imported from its module, so Convex's hooks and client take it as
+    they take `api.module.name`.
+  from: [principles.Convex]
+
+Internal:
+  rule: >-
+    `local.internalMutation` and `local.internalAction` are reached only by other local functions
+    and the scheduler, as Convex's internal functions are only by other functions.
+  from: [Device, principles.Convex]
+
+Query:
+  rule: >-
+    A local query reads local and replicated tables and is answered from the store; its context
+    holds no `ctx.storage`.
+  from: [Device]
+
+Mutation:
+  rule: >-
+    A local mutation writes local tables and reads replicated ones, resolving once committed to the
+    store. Its `ctx.scheduler` schedules local functions only, with its commit; its `ctx.storage` is
+    Convex's mutation storage, a file it stores uploading as any file the device stores.
+  from: [Device, mutations/scheduler.Placement, runtime/limits/local.Unbound]
+
+Action:
+  rule: >-
+    A local action holds Convex's action context on the device, for `fetch`, the device's own
+    secrets and its network. Each `runQuery` and `runMutation` is its own transaction, and a
+    replicated mutation it runs replicates as a client's does; `ctx.storage` works offline,
+    `ctx.runAction` is refused `EMBEDDED_UNSUPPORTED`, and its scheduled jobs take effect at once,
+    whatever its outcome.
+  from: [Device, principles.Convex]
+
+Typed:
+  rule: >-
+    `defineLocal` takes the application schema as a type alone: the schema's value never enters
+    the device's worker.
+  from: [Device, principles.Cost]
+
+Stamped:
+  rule: >-
+    A local export is named `moduleId:name`, its Convex function name, by whichever stamp binds it:
+    in place, or on a frozen copy that binds it to one application artifact's graph hash. A
+    registration already frozen under another name or artifact, or frozen with no artifact, is
+    refused `EMBEDDED_DEFINITION`.
+  from: [Device, errors/codes.Definition]
+
+Placed:
+  rule: >-
+    A module export is a local registration when both its placement fields say `local`; the
+    runtime reads the rest as the local builders wrote it.
+  from: [Device]

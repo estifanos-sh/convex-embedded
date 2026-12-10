@@ -4254,7 +4254,7 @@ impl RowsLane {
         *refused == prints && part.as_ref().is_none_or(|part| hash == Some(part))
     }
 
-    /// docs/spec/sync/reset.md, Loading
+    /// docs/spec/sync/reset.md, Unanswered
     fn resetting(&mut self, page_id: &str, mut held: HeldPage) {
         let key = self.page_key(page_id);
         let owing = self.resetting.contains(&key)

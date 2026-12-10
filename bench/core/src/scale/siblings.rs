@@ -214,7 +214,7 @@ fn args(pairs: &[(&str, Value)]) -> Value {
     Value::Object(args)
 }
 
-/// docs/spec/mutations/nested.yaml, Dangling; offline (docs/spec/mutations/online.yaml, Deployment).
+/// docs/spec/mutations/nested.yaml, Unhandled; offline (docs/spec/mutations/online.yaml, Deployment).
 fn dangling(pack: &str, dir: &Path, runs: u32) -> Result<[u64; 2], String> {
     let mut driven = Driven::open(pack, &dir.join(format!("dangling-{runs}")))?;
     driven.drive(vec![CoreInput::Network { online: false }])?;

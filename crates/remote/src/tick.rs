@@ -202,7 +202,7 @@ pub enum TickEvent {
     Row(ChangedRow),
     /// A row a release kept unchanged: its applied write holds it no longer, so a run that holds
     /// it withheld runs again, as does a refused run reading its table by a range
-    /// (docs/spec/queries/watches.yaml, `OwnWrites`, Pending).
+    /// (docs/spec/queries/watches.yaml, `OwnWrites`, Unsettled).
     Kept(storage::RowKey),
     /// A retained result's cache key whose entry the turn durably rewrote. These watches are
     /// table-invisible by construction (a scalar, aggregate or transformed result changed
@@ -312,7 +312,7 @@ impl RemoteTick {
 
     /// A row a settled record wrote, by the id the store files it under now: its pending write
     /// ended, a change whatever value the settlement left it, so a watch waiting on that write
-    /// runs again though no commit moved it (docs/spec/queries/watches.yaml, Pending).
+    /// runs again though no commit moved it (docs/spec/queries/watches.yaml, Unsettled).
     pub(crate) fn ended(&mut self, table: &str, id: String) {
         self.events.push(TickEvent::Row(ChangedRow {
             table: table.to_owned(),

@@ -188,7 +188,7 @@ impl Fold {
         }
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     #[cfg(feature = "counters")]
     pub fn remove(&mut self, writer: &Writer, counter: u64) -> Result<(), Error> {
         let Some(slot) = self.rows.known(writer) else {

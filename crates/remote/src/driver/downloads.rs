@@ -21,7 +21,7 @@ use crate::{ChangedRow, RemoteResult, RemoteTick};
 /// pull owes none.
 /// A transfer that answers anything but the file's bytes, a 404 and a whole body that is not the
 /// file's included, ends nothing: the file stays pending, read again with the rest
-/// (docs/spec/files/hosted.yaml, Missing, Refused).
+/// (docs/spec/files/hosted.yaml, Absent, Refused).
 #[derive(Default)]
 pub(super) struct Downloads {
     walk: Walk,

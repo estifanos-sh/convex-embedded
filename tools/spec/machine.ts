@@ -54,8 +54,11 @@ const TYPE = /^(?:id|time|u32|bool|opaque|(?:[a-z]+(?:\/[a-z]+)*\.)?[A-Z][A-Za-z
 const BASIC = new Set(["id", "time", "u32", "bool", "opaque"]);
 const SECTIONS = new Set(["states", "inputs", "transitions", "include"]);
 export class Machine {
-  /** The words the no-`-ing` rule allows, read from `.ast-grep/rules/no-ing-name.yml`. */
-  private static readonly ALLOWED = new RegExp(Machine.allowed());
+  /**
+   * A PascalCase name that is an "-ing" word (docs/engineering/lexicon.yaml, Nouns), past the
+   * nouns `.ast-grep/rules/no-ing-name.yml` allows.
+   */
+  static readonly GERUND = new RegExp(`^(?!.*${Machine.allowed()})[A-Z][A-Za-z0-9]*ing$`);
 
   readonly states: readonly Place[];
   readonly inputs: readonly Place[];
@@ -263,7 +266,7 @@ export class Machine {
       );
     }
     const word = named.name.charAt(0).toUpperCase() + named.name.slice(1);
-    if (word.endsWith("ing") && !Machine.ALLOWED.test(word)) {
+    if (Machine.GERUND.test(word)) {
       report(
         `'${named.name}' is an "-ing" word: a state, input or field is named for what holds (docs/engineering/lexicon.yaml, Nouns).`,
         named.start,

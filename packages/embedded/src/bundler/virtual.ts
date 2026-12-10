@@ -3,7 +3,7 @@ import { RuntimeSchema } from "../schema/runtime";
 import type { Bundle, EmbeddedFunctionManifest } from "./bundle";
 import type { Packed } from "./packer";
 import { VirtualId } from "./id";
-import type { Trusted } from "../../../../docs/spec/runtime/pack/signing.yaml";
+import type { Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";

@@ -303,7 +303,7 @@ export class Coordinator {
 
   /**
    * Deletes the store and opens it again under a new term. Followers hold their requests from
-   * the `resetting` frame until they attach to that term, and a reset asked meanwhile joins this
+   * the `erase` frame until they attach to that term, and a reset asked meanwhile joins this
    * one. Closing the leader releases its OPFS handles, the only ones any worker of the scope holds.
    */
   private erase(): Promise<void> {
@@ -317,7 +317,7 @@ export class Coordinator {
         new EmbeddedInvariantError("Only the leader of a storage scope resets its store."),
       );
     const { leader } = state;
-    this.control?.send({ op: "resetting", term: leader.term });
+    this.control?.send({ op: "erase", term: leader.term });
     state.door.close();
     const promotion = this.wipe(leader).finally(() => {
       const { state } = this;
@@ -478,7 +478,7 @@ export class Coordinator {
   }
 
   private readonly message = (message: Message): void => {
-    if (message.op === "resetting") this.release(message.term);
+    if (message.op === "erase") this.release(message.term);
     if (message.op === "ended" && message.workerId === this.workerId) {
       return this.release(message.term);
     }
@@ -522,7 +522,7 @@ export class Coordinator {
         if (message.workerId !== this.workerId)
           this.leading(message.term)?.keep(message.workerId, message.mutationIds, message.client);
         return;
-      case "resetting": {
+      case "erase": {
         this.heard(message.term);
         const { state } = this;
         if ((state.kind === "asked" || state.kind === "follower") && this.current(message.term))

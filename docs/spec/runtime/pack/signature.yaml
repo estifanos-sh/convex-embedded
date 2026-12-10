@@ -1,4 +1,4 @@
-# Signing: a pack's manifest may carry the developer's Ed25519 signature, verified under the public
+# Signature: a pack's manifest may carry the developer's Ed25519 signature, verified under the public
 # half the application's own code carries.
 
 Signed:

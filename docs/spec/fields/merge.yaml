@@ -215,7 +215,7 @@ Filter:
     and a frontier naming every row held filters nothing.
   from: [Fold]
 
-Pending:
+Unsettled:
   rule: >-
     A device holds its own unpushed rows at the pending stamp 2^53 - 1, after every pushed row, and
     holds every row it authored until its feed answers it: one path, for a deferred row a push
@@ -235,7 +235,7 @@ Dependents:
     it node by node: a node entering a range takes what that range owes a node its frontier names,
     its row's own earlier ops and other rows' deletes deciding a mark, and a node struck or restored
     has the marks over it read again. A held row that only knows it depends on nothing of it.
-  from: [Pending, Filter, fields/conflicts.Seat]
+  from: [Unsettled, Filter, fields/conflicts.Seat]
 
 Replaced:
   rule: >-
@@ -280,7 +280,7 @@ Answered:
     hold without that writer's earlier record in another (Cut; `lean/Embedded/Snapshot.lean`,
     `pending_cut`, `carried_prefix`). A record whose run wrote at head a field it carried no row of
     reaches that field by the feed alone (fields/log.yaml, Written).
-  from: [Pending, Head, Cut, fields/ids.Mismatch]
+  from: [Unsettled, Head, Cut, fields/ids.Mismatch]
   checked: [pending, blocks]
 
 Unheld:
@@ -292,7 +292,7 @@ Unheld:
     of that refusal, never applied later, and its record refused so in one field of its row is
     refused in every field of the row it wrote (Cut), and a row settled applied that a device cannot hold or
     fold is refused `EMBEDDED_INVARIANT`.
-  from: [Refused, Ready, Pending]
+  from: [Refused, Ready, Unsettled]
 
 Positioned:
   rule: >-

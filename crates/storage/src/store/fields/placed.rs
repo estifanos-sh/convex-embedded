@@ -135,7 +135,7 @@ pub(in crate::store) type Roomed<'a> = (&'a str, &'a [Vec<u8>], &'a [Vec<u8>]);
 
 impl Txn<'_> {
     /// One frame's row of `place`: it files as its writer's pending row, as an own pending row
-    /// is (docs/spec/fields/merge.yaml, Pending), once every entry of its frontier is known, its
+    /// is (docs/spec/fields/merge.yaml, Unsettled), once every entry of its frontier is known, its
     /// own writer's among them (Ready); else it waits on the first it lacks, or, where that is a
     /// row the log never holds (docs/spec/fields/log.yaml, Spent), on its own row, which only the
     /// feed brings. A field the member
@@ -181,7 +181,7 @@ impl Txn<'_> {
     }
 
     /// Files `row` in `place` as its writer's pending row over `meta`, which a judge found it may
-    /// file over (docs/spec/fields/merge.yaml, Pending, Ready).
+    /// file over (docs/spec/fields/merge.yaml, Unsettled, Ready).
     fn fields_hold(
         &self,
         place: &FieldPlace,

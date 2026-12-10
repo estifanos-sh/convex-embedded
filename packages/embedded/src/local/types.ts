@@ -17,44 +17,24 @@ import type {
   MutationCtx as RuntimeMutationCtx,
   QueryCtx as RuntimeQueryCtx,
 } from "../client/functions";
+import type { Action, Device, Mutation, Query } from "../../../../docs/spec/runtime/local.yaml";
 
-/** Local-query context without host storage. @typeParam DataModel Application data model. */
+/** {@link Query} */
 export type LocalQueryCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeQueryCtx<DataModel>,
   "storage"
 >;
 
-/**
- * Local-mutation context; its scheduler schedules device-only functions with the mutation's
- * commit, and its storage is Convex's mutation storage, a file it stores uploading as any file the
- * device stores.
- *
- * @typeParam DataModel Application data model.
- */
+/** {@link Mutation} */
 export type LocalMutationCtx<DataModel extends GenericDataModel> = Omit<
   RuntimeMutationCtx<DataModel>,
   "scheduler" | "storage"
 > & { scheduler: ActionScheduler; storage: StorageWriter };
 
-/**
- * Local-action context: Convex's action context on the device. Each `runQuery` and `runMutation`
- * is its own transaction, and the scheduler schedules device-only functions.
- *
- * @typeParam DataModel Application data model.
- */
+/** {@link Action} */
 export type LocalActionCtx<DataModel extends GenericDataModel> = RuntimeActionCtx<DataModel>;
 
-/**
- * A function that executes only in the device runtime: a Convex `FunctionReference`, so Convex's
- * `useQuery`, `useMutation`, `useAction`, `usePaginatedQuery` and the client's `query`,
- * `mutation` and `action` take it, and `FunctionArgs` and `FunctionReturnType` read it.
- *
- * @typeParam Kind Function category.
- * @typeParam Visibility Public or internal visibility.
- * @typeParam Args Validated argument object.
- * @typeParam Returns Handler result.
- * @remarks Local functions are registered in the generated device manifest, never deployed as Convex functions.
- */
+/** {@link Device} */
 export type LocalFunction<
   Kind extends LocalKind,
   Visibility extends FunctionVisibility,
@@ -66,21 +46,21 @@ export type LocalFunction<
   readonly visibility: Visibility;
 };
 
-/** Local-only query declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Query result. */
+/** {@link Query} */
 export type LocalQuery<
   Visibility extends FunctionVisibility,
   Args extends DefaultFunctionArgs,
   Returns,
 > = LocalFunction<"query", Visibility, Args, Returns>;
 
-/** Local-only mutation declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Mutation result. */
+/** {@link Mutation} */
 export type LocalMutation<
   Visibility extends FunctionVisibility,
   Args extends DefaultFunctionArgs,
   Returns,
 > = LocalFunction<"mutation", Visibility, Args, Returns>;
 
-/** Local-only action declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Action result. */
+/** {@link Action} */
 export type LocalAction<
   Visibility extends FunctionVisibility,
   Args extends DefaultFunctionArgs,
@@ -95,14 +75,7 @@ type LocalCtx<Kind extends LocalKind, DataModel extends GenericDataModel> = Kind
     ? LocalMutationCtx<DataModel>
     : LocalActionCtx<DataModel>;
 
-/**
- * Registers a local function of one kind with Convex-style validators and a device-only handler.
- *
- * @typeParam Kind Query, mutation, or action.
- * @typeParam DataModel Application data model.
- * @typeParam Visibility Public or internal visibility.
- * @returns A typed local declaration for the generated device manifest.
- */
+/** {@link Device} */
 export type LocalBuilder<
   Kind extends LocalKind,
   DataModel extends GenericDataModel,

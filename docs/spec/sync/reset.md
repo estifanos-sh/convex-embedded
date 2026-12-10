@@ -277,7 +277,7 @@ the connection's, sync/contracts.yaml, Said): an open, a re-run or a page's rows
 under, before its runs (or alone after a throw before that); a feed reads it in its feed call. A device needs the reset done:
 what it holds names state the reset clears. No hosted call is refused (Hosted).
 
-## Loading
+## Unanswered
 
 A held query so refused, the refusal expecting the device's own contract, is no answer: it stays
 subscribed, its subscribers keep what they held or load, and its next answer is the reset's end.
@@ -382,7 +382,7 @@ answers `EMBEDDED_STORE_ENDED`. The ending instance closes in one unit, so no ca
 meets it closing. A host's close ends them as it ends every other call, and a reopen that fails ends
 them as the instance's end does, `EMBEDDED_STORE_ENDED`, as it refuses every call after.
 
-## Pending
+## Left
 
 An epoch met while the instance already ends, or while the host closes the store, leaves it, since
 an ending store cannot keep: the reopened instance's or the next open's identity read, which names

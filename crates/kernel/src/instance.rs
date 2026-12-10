@@ -74,7 +74,7 @@ impl Core {
         }
     }
 
-    /// docs/spec/sync/reset.md, Epoch, Pending; docs/spec/storage/outbox.md, Kept
+    /// docs/spec/sync/reset.md, Epoch, Left; docs/spec/storage/outbox.md, Kept
     pub(crate) fn reset_under(&mut self) -> Result<(), Failure> {
         if self.phase != Phase::Open {
             return Ok(());

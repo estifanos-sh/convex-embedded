@@ -62,13 +62,13 @@ def skips (tail : List Op) (s : List Nat) (c n : Nat) : Bool :=
   (List.range' (c + 1) (n - c - 1)).any (owes tail s)
 
 inductive Rule where
-  | skipping
+  | skipped
   | fixed
 deriving DecidableEq, Repr
 
 /-- Whether the successor admits a re-append of the tail's entry at place `n`. -/
 def admits : Rule → List Op → State → Nat → Bool
-  | .skipping, tail, st, n => st.cursor < n && n ≤ tail.length
+  | .skipped, tail, st, n => st.cursor < n && n ≤ tail.length
   | .fixed, tail, st, n => st.cursor < n && n ≤ tail.length && !skips tail st.members st.cursor n
 
 /-- A step: a re-append of the tail's entry at a place, or the successor's own `Add` or `Remove`. -/
@@ -101,9 +101,9 @@ def start : State := { members := [0, 1], cursor := 0, lost := false }
 /-- A cursor that may skip: re-appending the `Add` at place 2 first passes the `Remove` at place 1,
 whose re-append is then refused; member 1 stays a member. -/
 theorem skipping_loses :
-    (run .skipping b44 start [.reappend 2]).lost = true ∧
-    admits .skipping b44 (run .skipping b44 start [.reappend 2]) 1 = false ∧
-    named (run .skipping b44 start [.reappend 2, .reappend 1]).members 1 = true := by
+    (run .skipped b44 start [.reappend 2]).lost = true ∧
+    admits .skipped b44 (run .skipped b44 start [.reappend 2]) 1 = false ∧
+    named (run .skipped b44 start [.reappend 2, .reappend 1]).members 1 = true := by
   decide
 
 /-- The rule refuses the skip, and admits the `Remove` and then the `Add`, in order. -/

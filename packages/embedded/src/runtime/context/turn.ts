@@ -1,7 +1,7 @@
 import type { Port } from "./port";
-import type { Dangling, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Unhandled, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 
-/** The port as one `ctx` at frame `depth` reaches it ({@link Serial}, {@link Dangling}). */
+/** The port as one `ctx` at frame `depth` reaches it ({@link Serial}, {@link Unhandled}). */
 export class Turn implements Port {
   private last: Promise<unknown> = Promise.resolve();
   private queued = 0;

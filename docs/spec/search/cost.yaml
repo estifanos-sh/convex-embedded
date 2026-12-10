@@ -4,7 +4,7 @@ Search:
   rule: >-
     A search reads its scored terms' statistics and postings and the rows it returns, never the
     table; a mutation's also re-tokenizes the rows it staged over.
-  from: [principles.Cost, search/ranking.Chosen]
+  from: [principles.Cost, search/rank.Chosen]
 
 Write:
   rule: >-

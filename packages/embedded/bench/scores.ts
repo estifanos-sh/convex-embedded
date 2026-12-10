@@ -1,5 +1,5 @@
 import { Terms } from "../src/server/terms";
-import type { Bm25, Query as QueryRule } from "../../../docs/spec/search/ranking.yaml";
+import type { Bm25, Query as QueryRule } from "../../../docs/spec/search/rank.yaml";
 
 /** The most terms Convex scores for one query (`TokenMatchAggregator`). */
 const TERMS = 64;

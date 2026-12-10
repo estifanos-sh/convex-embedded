@@ -5,7 +5,7 @@ Subset:
   rule: >-
     A device holding part of a table (its sync scope) ranks by that part's `N`, `avg` and `df`; the
     match set is the same.
-  from: [principles.Deterministic, search/ranking.Bm25]
+  from: [principles.Deterministic, search/rank.Bm25]
 
 Dead:
   rule: >-

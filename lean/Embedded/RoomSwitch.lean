@@ -550,7 +550,7 @@ theorem superseded_agrees (a : Rec) (r : Run) (s : St) (h : refused a r s = true
 
 /-- An own record on its author's device: pending, then answered. -/
 inductive Verdict where
-  | pending
+  | unanswered
   | applied
   | rejected (reason : String)
 deriving DecidableEq

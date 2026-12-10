@@ -2067,7 +2067,7 @@ impl History {
         closed
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     fn reordered(&self, at: usize, frontier: &Frontier) -> bool {
         let writer = self.devices[at].writer;
         let Some(first) = self.devices[at]

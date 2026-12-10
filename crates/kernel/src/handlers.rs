@@ -387,7 +387,7 @@ pub(crate) struct Handlers {
 /// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
 /// place of a copy beside the manifest (the package's own, on Node and Bun); and the public key
 /// the application's build wrote into its code, which every pack it installs is signed with, none
-/// for an application built without one (docs/spec/runtime/pack/signing.yaml, Unsigned).
+/// for an application built without one (docs/spec/runtime/pack/signature.yaml, Unsigned).
 #[derive(Clone)]
 pub(crate) struct Root {
     pub(crate) manifest: String,

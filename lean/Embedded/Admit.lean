@@ -169,15 +169,15 @@ inductive State where
   /-- Not prepared, or a refusal dropped. -/
   | arrived
   /-- Its held fields are being prepared. -/
-  | preparing
+  | begun
   /-- Prepared: its handler is to run. -/
   | prepared
   /-- Prepared ahead, it did not run: `S` holds its ops. -/
   | ahead
   /-- Its handler ran; `vs` its fields judged so far. -/
-  | judging (vs : List Verdict)
+  | executed (vs : List Verdict)
   /-- A correction is minted for its next field. -/
-  | correcting (vs : List Verdict)
+  | minted (vs : List Verdict)
   /-- Answered, its verdicts `vs` (final). -/
   | judged (vs : List Verdict)
   /-- Refused `c` by `k`, until the call answers or drops it. -/
@@ -214,56 +214,56 @@ deriving DecidableEq, Repr
 def trim (vs : List Verdict) : List Verdict :=
   (vs.reverse.dropWhile (· == .applied)).reverse
 
-def refusing (c : Code) (k : Cause) : State × List Effect := (.refused c k, [.refuse c k])
+def barred (c : Code) (k : Cause) : State × List Effect := (.refused c k, [.refuse c k])
 
 /-- One held field as preparing finds it. -/
 def fielded : Fielded → State × List Effect
-  | .unheld => refusing .invariant .unheld
-  | .restored => refusing .rejected .restored
-  | .moved => (.preparing, [.unkeyed])
+  | .unheld => barred .invariant .unheld
+  | .restored => barred .rejected .restored
+  | .moved => (.begun, [.unkeyed])
   | .checked c v =>
     match c.refusal with
-    | some code => refusing code (.admit c v)
-    | none => (.preparing, [.pend])
+    | some code => barred code (.admit c v)
+    | none => (.begun, [.pend])
 
 def step : State → Event → State × List Effect
-  | .arrived, .prepare .fresh | .ahead, .prepare .fresh => (.preparing, [.behind])
+  | .arrived, .prepare .fresh | .ahead, .prepare .fresh => (.begun, [.behind])
   | .arrived, .prepare .over | .ahead, .prepare .over =>
     (.refused .inadmissible .commands, [.behind, .refuse .inadmissible .commands])
   | .ahead, .prepare .again => (.prepared, [.reuse])
-  | .preparing, .field f => fielded f
-  | .preparing, .ready => (.prepared, [.ready])
-  | .prepared, .ran => (.judging [], [])
+  | .begun, .field f => fielded f
+  | .begun, .ready => (.prepared, [.ready])
+  | .prepared, .ran => (.executed [], [])
   | .prepared, .unrun => (.ahead, [])
-  | .judging vs, .wrote .none => (.judging (vs ++ [.applied]), [.log .applied])
-  | .judging vs, .wrote .kept => (.judging (vs ++ [.retracted]), [.log .retracted])
-  | .judging vs, .wrote .respelled => (.judging (vs ++ [.applied]), [.correct, .log .applied])
-  | .judging vs, .wrote .other => (.correcting vs, [.correct])
-  | .judging vs, .again c => (.judging (vs ++ [.refused c]), [.log (.refused c)])
-  | .correcting vs, .corrected => (.judging (vs ++ [.replaced]), [.log .replaced])
-  | .judging vs, .answer => (.judged vs, [.answer (trim vs)])
+  | .executed vs, .wrote .none => (.executed (vs ++ [.applied]), [.log .applied])
+  | .executed vs, .wrote .kept => (.executed (vs ++ [.retracted]), [.log .retracted])
+  | .executed vs, .wrote .respelled => (.executed (vs ++ [.applied]), [.correct, .log .applied])
+  | .executed vs, .wrote .other => (.minted vs, [.correct])
+  | .executed vs, .again c => (.executed (vs ++ [.refused c]), [.log (.refused c)])
+  | .minted vs, .corrected => (.executed (vs ++ [.replaced]), [.log .replaced])
+  | .executed vs, .answer => (.judged vs, [.answer (trim vs)])
   | .refused c k, .reject => (.rejected c k, [.reject c k])
   | .refused _ _, .drop => (.arrived, [])
   | s, _ => (s, [])
 
 /-! ## Laws -/
 
-theorem raw_rejected (v : View) : fielded (.checked .raw v) = refusing .rejected (.admit .raw v) :=
+theorem raw_rejected (v : View) : fielded (.checked .raw v) = barred .rejected (.admit .raw v) :=
   rfl
 
 /-- docs/spec/fields/log.yaml, Raw; Head.admit: authorship, ties and held keys are invariants. -/
 theorem foreign_invariant (c : Check) (v : View)
     (h : c = .span ∨ c = .item ∨ c = .untied ∨ c = .crowded ∨ c = .unnamed ∨ c = .held) :
-    fielded (.checked c v) = refusing .invariant (.admit c v) := by
+    fielded (.checked c v) = barred .invariant (.admit c v) := by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl <;> rfl
 
 theorem fielded_refused (f : Fielded) (c : Code) (k : Cause) (h : (fielded f).1 = .refused c k) :
     Effect.refuse c k ∈ (fielded f).2 := by
   cases f with
   | checked ch v =>
-    cases ch <;> (try rename_i x; cases x) <;> simp [fielded, Check.refusal, refusing] at h ⊢ <;>
+    cases ch <;> (try rename_i x; cases x) <;> simp [fielded, Check.refusal, barred] at h ⊢ <;>
       rcases h with ⟨rfl, rfl⟩ <;> simp
-  | _ => simp_all [fielded, refusing]
+  | _ => simp_all [fielded, barred]
 
 /-- A record is refused only through a `refuse` effect naming its code and cause. -/
 theorem refused_by_refuse (s : State) (e : Event) (c : Code) (k : Cause)
@@ -273,7 +273,7 @@ theorem refused_by_refuse (s : State) (e : Event) (c : Code) (k : Cause)
     first
     | (simp_all [step]; done)
     | exact fielded_refused _ c k h'
-    | simp_all [step, fielded, refusing]
+    | simp_all [step, fielded, barred]
 
 /-- docs/spec/fields/log.yaml, Unlanded: no record is refused for a moved seed alone. -/
 theorem moved_unrefused (s : State) (c : Code) (k : Cause) (h : ∀ c' k', s ≠ .refused c' k') :
@@ -283,7 +283,7 @@ theorem moved_unrefused (s : State) (c : Code) (k : Cause) (h : ∀ c' k', s ≠
 /-- A field whose ops were dropped is never logged applied: a handler that left it is retracted,
 one that wrote it is corrected. -/
 theorem unkeyed_unapplied (vs : List Verdict) (w : Wrote) :
-    Effect.log .applied ∉ (step (.judging vs) (.wrote w.unkeyed)).2 := by
+    Effect.log .applied ∉ (step (.executed vs) (.wrote w.unkeyed)).2 := by
   cases w <;> simp [step, Wrote.unkeyed]
 
 /-- A refusal is answered by its receipt or dropped to be prepared again; nothing else moves it. -/
@@ -329,27 +329,27 @@ theorem trim_last (vs : List Verdict) (v : Verdict) (h : (trim vs).getLast? = so
 
 /-- Every field a record is judged on is logged: a judge's step logs, corrects, or rolls back. -/
 theorem judged_logged (vs : List Verdict) (w : Wrote) :
-    (∃ v, Effect.log v ∈ (step (.judging vs) (.wrote w)).2) ∨
-      (step (.judging vs) (.wrote w)).2 = [.correct] := by
+    (∃ v, Effect.log v ∈ (step (.executed vs) (.wrote w)).2) ∨
+      (step (.executed vs) (.wrote w)).2 = [.correct] := by
   cases w <;> simp [step]
 
 /-- docs/spec/fields/log.yaml, Prepared: a field its handler kept is logged retracted, uncorrected. -/
 theorem kept_retracted (vs : List Verdict) :
-    step (.judging vs) (.wrote .kept) = (.judging (vs ++ [.retracted]), [.log .retracted]) :=
+    step (.executed vs) (.wrote .kept) = (.executed (vs ++ [.retracted]), [.log .retracted]) :=
   rfl
 
 /-- docs/spec/fields/lineage.yaml, Respelled: a field its handler wrote as authored, naming the rows
 the call found by their hosted ids, is corrected and logged applied. -/
 theorem respelled_applied (vs : List Verdict) :
-    step (.judging vs) (.wrote .respelled) =
-      (.judging (vs ++ [.applied]), [.correct, .log .applied]) :=
+    step (.executed vs) (.wrote .respelled) =
+      (.executed (vs ++ [.applied]), [.correct, .log .applied]) :=
   rfl
 
 /-- docs/spec/fields/lineage.yaml, Respelled: a field whose ops `S` refuses when they are admitted
 again at its judge is logged and answered refused with that code, as preparing refuses it: never
 applied, and never retracted as if its handler kept what it read. -/
 theorem again_refused (vs : List Verdict) (c : Code) :
-    step (.judging vs) (.again c) = (.judging (vs ++ [.refused c]), [.log (.refused c)]) :=
+    step (.executed vs) (.again c) = (.executed (vs ++ [.refused c]), [.log (.refused c)]) :=
   rfl
 
 /-- A final record takes no event. -/

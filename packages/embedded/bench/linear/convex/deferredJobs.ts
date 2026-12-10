@@ -1,10 +1,10 @@
 import { internalMutationGeneric } from "convex/server";
 import { v } from "convex/values";
-import type { Pending } from "../../../../../docs/spec/mutations/scheduler.yaml";
+import type { Unleased } from "../../../../../docs/spec/mutations/scheduler.yaml";
 
 /**
  * The hosted mutation `deferred:defer` schedules: the device names it and never runs it
- * ({@link Pending}).
+ * ({@link Unleased}).
  */
 export const ping = internalMutationGeneric({
   args: { run: v.string() },

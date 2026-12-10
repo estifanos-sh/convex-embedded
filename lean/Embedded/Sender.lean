@@ -59,7 +59,7 @@ structure State where
 deriving DecidableEq, Repr
 
 inductive Outcome where
-  | opened | forged | loading | pending
+  | opened | forged | awaited | unheld
 deriving DecidableEq, Repr
 
 def opener (r : Rec) : Bool := r.decodes && r.admitted && r.signed && r.opens
@@ -68,9 +68,9 @@ def opener (r : Rec) : Bool := r.decodes && r.admitted && r.signed && r.opens
 def outcome (s : State) (online : Bool) : Outcome :=
   if !s.framed then .forged
   else if s.covered && s.held.any opener then .opened
-  else if !s.covered && s.held.any Rec.decodes && online then .loading
-  else if s.exhausted || !online then .pending
-  else .loading
+  else if !s.covered && s.held.any Rec.decodes && online then .awaited
+  else if s.exhausted || !online then .unheld
+  else .awaited
 
 /-- The open marks the handle waiting unless it opened. -/
 def meet (s : State) (online : Bool) : State :=
@@ -223,7 +223,7 @@ theorem collided_waits (s : State) (online : Bool) (f : s.framed = true) :
 
 /-- Online, a met value loads until the read answers without its record, then is pending. -/
 theorem answered_pending (s : State) (h : ∀ r ∈ s.held, r.decodes = false) (f : s.framed = true) :
-    outcome (answer (meet s true) []) true = .pending := by
+    outcome (answer (meet s true) []) true = .unheld := by
   have hd : s.held.any Rec.decodes = false := by
     rw [List.any_eq_false]; intro r m; simp [h r m]
   have ho : s.held.any opener = false := by
@@ -295,7 +295,7 @@ writer's record (it was on the writer alone), then a link carrying it and the wr
 example :
     let writer : Rec := ⟨true, true, true, true⟩
     let s := run start [.meet true, .answer []]
-    outcome s true = .pending ∧ outcome (land (answer s [writer])) true = .opened := by
+    outcome s true = .unheld ∧ outcome (land (answer s [writer])) true = .opened := by
   decide
 
 /-- A value whose record arrived before its signer's log: loading online, never forged, opened
@@ -303,7 +303,7 @@ once the log lands. -/
 example :
     let writer : Rec := ⟨true, true, true, true⟩
     let s := run start [.meet true, .answer [writer]]
-    outcome s true = .loading ∧ outcome (land s) true = .opened := by
+    outcome s true = .awaited ∧ outcome (land s) true = .opened := by
   decide
 
 /-- The run lane wsealpeer4 left open: a member's record under the writer's handle, verifying and
@@ -313,7 +313,7 @@ example :
     let collider : Rec := ⟨true, true, true, false⟩
     let writer : Rec := ⟨true, true, true, true⟩
     let s := run start [.land, .answer [collider], .meet true]
-    outcome s true = .loading ∧ outcome (answer s []) true = .pending ∧
+    outcome s true = .awaited ∧ outcome (answer s []) true = .unheld ∧
       outcome (answer (answer s []) [writer]) true = .opened := by
   decide
 
@@ -322,9 +322,9 @@ refuses, wait as a value no record names does: a record that opens it could stil
 the log covers the generation, a decoded record's signer is a wait on the log. An envelope naming
 no generation of the log is forged. -/
 example :
-    outcome ⟨[⟨true, true, true, false⟩], true, true, true, true⟩ true = .pending ∧
-    outcome ⟨[⟨true, false, true, true⟩], true, false, true, true⟩ true = .loading ∧
-    outcome ⟨[⟨true, false, true, true⟩], true, false, false, true⟩ true = .loading ∧
+    outcome ⟨[⟨true, true, true, false⟩], true, true, true, true⟩ true = .unheld ∧
+    outcome ⟨[⟨true, false, true, true⟩], true, false, true, true⟩ true = .awaited ∧
+    outcome ⟨[⟨true, false, true, true⟩], true, false, false, true⟩ true = .awaited ∧
     outcome ⟨[], true, false, true, false⟩ true = .forged := by
   decide
 

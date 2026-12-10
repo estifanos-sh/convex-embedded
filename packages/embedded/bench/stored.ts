@@ -21,7 +21,7 @@ import type { States } from "../../../docs/spec/sync/status.yaml";
 import type { Uninstalled } from "../../../docs/spec/files/reads.yaml";
 import type { Stored as StoredRule } from "../../../docs/spec/files/storage.yaml";
 import type { Bind, One } from "../../../docs/spec/files/upload.yaml";
-import type { Downloads, Missing, Refused } from "../../../docs/spec/files/hosted.yaml";
+import type { Downloads, Absent, Refused } from "../../../docs/spec/files/hosted.yaml";
 import type { Holds } from "../../../docs/spec/queries/watches.yaml";
 import type { Resolved } from "../../../docs/spec/sync/hosted.yaml";
 
@@ -140,7 +140,7 @@ type Folder = {
  * `_storage` document and catching its refusal never answers a stand-in online ({@link Uninstalled}).
  * In step 8 a device whose uploads are garbled in flight stores a file: its binding is rejected,
  * the record settles `rejected` `EMBEDDED_REJECTED` after one POST, and neither side keeps the row
- * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Missing}), and one
+ * ({@link Bind}). In steps 9 and 10 a device whose downloads answer 404 ({@link Absent}), and one
  * whose downloads answer other bytes ({@link Refused}), each answer no watch online and are refused
  * `EMBEDDED_UNHELD` offline, `PULLS` local commits read none of their files again past one
  * walk ({@link Downloads}), and once the network returns and its downloads read, answer every URL.

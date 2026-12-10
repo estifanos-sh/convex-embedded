@@ -1425,7 +1425,7 @@ export class System {
   /** Device `d`'s view over the field at `version`, as its held state lands it: its own logged
    * records applied first, then each unsent one. A record keyed on the log keeps its ops, whose
    * keys stand on any later head, a cell the head deleted anchoring its neighbours
-   * (docs/spec/fields/merge.yaml, Pending; docs/spec/fields/conflicts.yaml, Tombstone), stamped
+   * (docs/spec/fields/merge.yaml, Unsettled; docs/spec/fields/conflicts.yaml, Tombstone), stamped
    * with the landed head's pair as the device stamps a record at send. Only one keyed on a seed is
    * keyed again from its intent, a seed's keys being its value's positions
    * (docs/spec/fields/log.yaml, Unlanded): an intent anchors an insert by the characters beside

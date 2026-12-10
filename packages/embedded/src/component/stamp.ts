@@ -76,7 +76,7 @@ export const CLEARED = [
  * ({@link StampLaw}): written under it (or none held at all), being reset to it, or
  * written under another (or before any contract was stamped) with no reset begun.
  */
-export type Stance = "current" | "resetting" | "stale";
+export type Stance = "current" | "reset" | "stale";
 
 /**
  * The wire contract the component's state was written under (`contracts`, one row): a release
@@ -96,7 +96,7 @@ export class Stamp {
   /** The standing; a component holding no state is current under any stamp, or none. */
   async read(): Promise<Stance> {
     const row = await Stamp.row(this.db);
-    if (row?.status.kind === "reset") return "resetting";
+    if (row?.status.kind === "reset") return "reset";
     if (Stamp.#current(row)) return "current";
     return (await Stamp.empty(this.db)) ? "current" : "stale";
   }
@@ -124,7 +124,7 @@ export class Stamp {
   static #version(this: void, row: Doc<"contracts"> | null): string {
     return [
       row?.wire ?? "",
-      row?.status.kind === "reset" ? "resetting" : "",
+      row?.status.kind === "reset" ? "reset" : "",
       Stamp.#epoch(row) ?? "",
     ].join("\u0000");
   }
@@ -205,7 +205,7 @@ export class Stamp {
   static async begin(this: void, ctx: MutationCtx, handles?: Handles): Promise<void> {
     const standing = await new Stamp(ctx.db).read();
     if (standing !== "current") await Stamp.#hand(ctx, handles);
-    if (standing === "resetting") return;
+    if (standing === "reset") return;
     await Stamp.#stamp(ctx, standing === "stale");
     if (standing === "stale") await Stamp.start(ctx);
   }

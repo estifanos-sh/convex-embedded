@@ -23,7 +23,7 @@ private key, a build signs the pack's manifest and writes the public half into t
 own code; a device then verifies every pack it installs under that key before any of it runs, and
 refuses one with no signature, another key's or a changed byte `EMBEDDED_DEFINITION`. A build
 without a key installs its pack unverified, trusting the platform's delivery: the page's origin,
-the app's code signature, a signed APK or bundle (`docs/spec/runtime/pack/signing.yaml`, Signed,
+the app's code signature, a signed APK or bundle (`docs/spec/runtime/pack/signature.yaml`, Signed,
 Verify, Refused, Unsigned).
 
 | Build                          | The key                                                                         |

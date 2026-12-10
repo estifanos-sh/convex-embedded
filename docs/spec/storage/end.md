@@ -68,7 +68,7 @@ instance closes first; any other, a row write or a commit that queued no push, a
 whether a commit landed, releases every held settlement, and every call waiting on a replay, with
 `EMBEDDED_COMMIT_INDETERMINATE`; a call the deployment answered answers as it did.
 
-## Stopping
+## Stopped
 
 A call arriving while the instance stops answers `EMBEDDED_STORE_ENDED`; a failed reopen ends the core
 with the `ended` effect.

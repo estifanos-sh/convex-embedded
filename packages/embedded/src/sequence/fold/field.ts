@@ -32,7 +32,7 @@ import type {
   Filter,
   Fold as FoldLaw,
   Frontier as FrontierLaw,
-  Pending,
+  Unsettled,
   Positioned,
   Purged,
   Ready,
@@ -791,7 +791,7 @@ export class Fold {
     return this.author(frontier, dot, mint, edits);
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   settle(writer: Writer, counter: number, stamp: number): void {
     if (!this.#viewed && this.#rows.sunk(stamp)) mismatch(BENEATH);
     const known = this.#rows.known(writer);
@@ -820,7 +820,7 @@ export class Fold {
     this.#rejoin(jobs);
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   pending(writer: Writer, counter: number): boolean {
     const slot = this.#rows.known(writer);
     return slot !== undefined && this.#held.has(dot(slot, counter));
@@ -1397,7 +1397,7 @@ export class Fold {
       }
   }
 
-  /** {@link Pending} */
+  /** {@link Unsettled} */
   remove(writer: Writer, counter: number): void {
     const slotted = this.#rows.known(writer);
     if (slotted === undefined) return;

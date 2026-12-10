@@ -182,7 +182,7 @@ pub(crate) struct Segment {
     calls: u64,
     /// The interrupt counter when this call began, from which the polls in it are counted.
     start: c_int,
-    /// docs/spec/mutations/nested.yaml, Dangling
+    /// docs/spec/mutations/nested.yaml, Unhandled
     ended: Option<Failed>,
     /// Whether a module's top level is on the stack: Convex's import phase, where an action's
     /// async operations are refused (`require_executing`).
@@ -1214,7 +1214,7 @@ impl Engine {
         }
     }
 
-    /// docs/spec/mutations/nested.yaml, Dangling
+    /// docs/spec/mutations/nested.yaml, Unhandled
     fn checkpoint(&mut self) {
         let ctx = self.ctx();
         let held = state(ctx);

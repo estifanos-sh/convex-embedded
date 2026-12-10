@@ -14,7 +14,7 @@ import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
  * The channels of one storage scope. Each frame reaches every other open channel of its name, so
  * a name more than two workers hold carries only what every one of them must hear:
  *
- * - `control`: every worker listens; it carries each term's `lead` and `resetting` once, and each
+ * - `control`: every worker listens; it carries each term's `lead` and `erase` once, and each
  *   worker's `seek`, which a leader of another build hears and fails on.
  * - `door`: the leader alone listens; a worker opens it, posts its `attach`, and closes it in the
  *   same task, so the frame reaches the leader and no one else.
@@ -24,7 +24,7 @@ import type { Leave } from "../../../../../docs/spec/runtime/tabs.yaml";
 export type Channel = "control" | "door" | `worker:${string}`;
 
 /**
- * What the workers of one storage scope say to each other. `seek`, `lead` and `resetting` cross
+ * What the workers of one storage scope say to each other. `seek`, `lead` and `erase` cross
  * the control channel, `attach` the door, and the rest a follower's pair under the term, its last
  * `ended` ({@link Leave}).
  */
@@ -32,7 +32,7 @@ export type Message =
   | { op: "seek"; workerId: string }
   | { op: "lead"; term: Term }
   /** The term's leader is deleting the store: followers hold their requests for the next term. */
-  | { op: "resetting"; term: Term }
+  | { op: "erase"; term: Term }
   /**
    * A worker of `client` attaches to the term, carrying every request its page has not settled:
    * `held` when its page's provider held the replication session, `hidden` when its page is

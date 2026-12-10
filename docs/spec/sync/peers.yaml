@@ -53,7 +53,7 @@ Placed:
     under the author's `_creationTime`, and field rows go into the held field by key; so placement
     is order-independent and idempotent, and a late frame changes only the fields it wins. A
     field-log row, the bytes the record's push carries, is filed as its writer's pending row, as an
-    own pending row is (fields/merge.yaml, Pending), once the member knows every row its frontier
+    own pending row is (fields/merge.yaml, Unsettled), once the member knows every row its frontier
     names, its writer's last row in the field among them (fields/merge.yaml, Ready); until then it
     waits on the first it lacks, and that row's arrival, by a frame or the feed, wakes it alone, so
     frames in any order cost what they file; where the first it lacks is a row the log never holds
@@ -115,7 +115,7 @@ Placed:
       Effects,
       Stamp,
       fields/ids.Named,
-      fields/merge.Pending,
+      fields/merge.Unsettled,
       fields/merge.Ready,
       fields/disclosure.Absent,
       fields/log.Unrendered,

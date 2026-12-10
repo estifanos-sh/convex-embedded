@@ -120,7 +120,7 @@ Rules:
   `docs/spec/storage/ids.md`, `docs/spec/fields/lineage.yaml`. `store/file.rs`, `store/upload.rs`, `store/content.rs`,
   `crates/storage/src/arena.rs`, `chunks.rs`: `docs/spec/files/storage.yaml`. `store/records.rs`, `keyspace/`:
   `docs/spec/storage/layout.md`. `crates/storage/src/outbox.rs`: `docs/spec/storage/outbox.md`. `store/core.rs` (`job`): `docs/spec/storage/end.md` (Panic).
-- `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/ranking.yaml`.
+- `crates/storage/src/query/`: `docs/engineering/shape.yaml` (Filter), `docs/spec/search/rank.yaml`.
 - `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs` and `crates/remote/src/push.rs`: `docs/spec/sync/push.yaml`,
   `docs/spec/mutations/admission.yaml`, `docs/spec/sync/reclaim.yaml`. `rows.rs`, `scope.rs`, `subscription.rs` and `crates/remote/src/page.rs`:
   `docs/spec/sync/pages.yaml`. `feeds.rs`: `docs/spec/fields/log.yaml`,
@@ -130,7 +130,7 @@ Rules:
 - `crates/lsm/`: `docs/spec/storage/maintenance.md`, `segments.md`, `arenas.md`, `durability.md`.
 - `crates/kernel/src/handlers.rs`, `dispatch.rs` and `handlers/`: `docs/spec/runtime/handlers.yaml`. In
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
-  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/ranking.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
+  `docs/spec/queries/watches.yaml`, `docs/spec/fields/disclosure.yaml`, `docs/spec/search/rank.yaml`, `docs/spec/storage/reads.md`; `meter.rs`, `nest.rs`:
   `docs/spec/runtime/limits/`, `docs/spec/runtime/meta.yaml`; `ids.rs`: `docs/spec/storage/ids.md`. `crates/kernel/src/calls.rs`, `schedule.rs`,
   `watches.rs`: `docs/spec/sync/auth/partitions.yaml` (the partition fence), `docs/spec/mutations/online.yaml`, `docs/spec/mutations/scheduler.yaml`. `watches/` (`hosted.rs`,
   `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read

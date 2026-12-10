@@ -558,7 +558,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {},
-        "current" | "resetting" | "stalled" | "stale" | "unsealed",
+        "current" | "reset" | "stalled" | "stale" | "unsealed",
         Name
       >;
       reminted: FunctionReference<

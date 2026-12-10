@@ -13,7 +13,7 @@ pub(super) const NONE: u32 = u32::MAX;
 
 pub(super) const FLOOR: u32 = 0;
 
-/// docs/spec/fields/merge.yaml, Pending
+/// docs/spec/fields/merge.yaml, Unsettled
 pub const PENDING: u64 = SAFE;
 
 #[derive(Clone, Copy)]

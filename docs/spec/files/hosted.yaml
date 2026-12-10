@@ -33,7 +33,7 @@ Downloads:
   from: [principles.Events, sync/driver.Backoff]
   checked: [stored]
 
-Missing:
+Absent:
   rule: >-
     A file whose URL answers 404 ends nothing by itself: a proxy, a stale host or a captive portal
     answers it as readily as a deleted file's host does. Its download stays pending

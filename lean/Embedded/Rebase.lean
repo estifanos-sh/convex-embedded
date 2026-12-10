@@ -137,7 +137,7 @@ theorem fold_alike {q : Nat → Bool} (xs ys : List Rec) (dx : ∀ x ∈ xs, Apa
 /-- Where a record stands for a call at `V`: pending and seen by the call, pending but committed
 or placed past `V` by another (`unseen`), or folded by a landing past `V` (`landed`). -/
 inductive Seen where
-  | pending
+  | seen
   | unseen
   | landed
 deriving DecidableEq, Repr
@@ -188,7 +188,7 @@ landed record reads only `p`. -/
 theorem rebase_window (p : Nat → Bool) (g h : State) (rs : List (Rec × Seen))
     (ground : Agree (fun ℓ => !p ℓ) g h)
     (apart : ∀ e ∈ rs, Apart p e.1)
-    (window : ∀ e ∈ rs, e.2 = .pending ∨ e.1.reads.all p = true) :
+    (window : ∀ e ∈ rs, e.2 = .seen ∨ e.1.reads.all p = true) :
     rebased p g h rs = base g rs := by
   funext ℓ
   unfold rebased
@@ -217,7 +217,7 @@ theorem rebase_window (p : Nat → Bool) (g h : State) (rs : List (Rec × Seen))
       cases ht : touches (fun ℓ => !p ℓ) e.1 with
       | false => simp
       | true =>
-        have pend : e.2 = .pending := by
+        have pend : e.2 = .seen := by
           rcases window e he with w | w
           · exact w
           · exfalso
@@ -231,7 +231,7 @@ theorem rebase_window (p : Nat → Bool) (g h : State) (rs : List (Rec × Seen))
 
 /-- A call with no window, no landing past `V` and no record it did not see, is diffed against
 the view as it stands. -/
-theorem rebase_empty (h : State) (rs : List (Rec × Seen)) (none : ∀ e ∈ rs, e.2 = .pending) :
+theorem rebase_empty (h : State) (rs : List (Rec × Seen)) (none : ∀ e ∈ rs, e.2 = .seen) :
     base h rs = view h rs := by
   unfold base view
   congr 2
@@ -255,8 +255,8 @@ def add (loc : Nat) (k : Int) : Rec where
     simp [a ℓ h]
 
 def sample : List (Rec × Seen) :=
-  [(add 0 1, .landed), (add 1 5, .pending), (add 0 2, .pending), (add 0 4, .unseen),
-    (add 1 7, .pending)]
+  [(add 0 1, .landed), (add 1 5, .seen), (add 0 2, .seen), (add 0 4, .unseen),
+    (add 1 7, .seen)]
 
 def head : State := fun ℓ => if ℓ = 0 then 3 else 0
 def ground : State := fun _ => 0

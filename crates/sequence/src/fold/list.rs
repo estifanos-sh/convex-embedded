@@ -1097,7 +1097,7 @@ impl List {
         (block, dirty)
     }
 
-    /// docs/spec/fields/merge.yaml, Pending
+    /// docs/spec/fields/merge.yaml, Unsettled
     pub(super) fn restamp(
         &mut self,
         row: u32,
