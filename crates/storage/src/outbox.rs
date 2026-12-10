@@ -176,16 +176,11 @@ impl<'a> Laid<'a> {
     }
 }
 
-/// The names of the files beside the store at `path`, as every host opens them: the two files of
-/// calls, then the two kept files.
+/// The names of the files beside the store at `path`, as every host opens them
+/// ([`crate::files::Files::OUTBOX`]): the two files of calls, then the two kept files.
 #[must_use]
 pub(crate) fn names(path: &str) -> [String; 4] {
-    [
-        format!("{path}-outbox-0"),
-        format!("{path}-outbox-1"),
-        format!("{path}-outbox-kept-0"),
-        format!("{path}-outbox-kept-1"),
-    ]
+    crate::files::Files::OUTBOX.map(|suffix| format!("{path}-{suffix}"))
 }
 
 /// The checksum the format names: the low 32 bits of XXH64, seed 0. It is the engine's today,

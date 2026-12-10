@@ -169,11 +169,6 @@ impl Life {
 const BACKLOG: u64 = 4 * 1024 * 1024;
 const CACHE: usize = 8 * 1024 * 1024;
 
-/// Files a store's pool holds, on every host: the browser worker opens as many OPFS sync access
-/// handles, enough for a store of ten levels, where `WebKit` refuses one past about 250.
-#[cfg(not(target_arch = "wasm32"))]
-const SLOTS: usize = 48;
-
 /// The name of the store's engine in its pool, which names no path: a store's pool copied to
 /// another path, as a crash image is, opens as the same store.
 const STORE: &str = "store";
@@ -481,7 +476,7 @@ impl Driver {
         }
     }
 
-    /// The file pool at `path`, as the browser's: the path itself and `SLOTS - 1` files beside
+    /// The file pool at `path`, as the browser's: the path itself and `Files::POOL - 1` files beside
     /// it, each named `{path}-{n}`, made once and reused, so a fold or merge creates and unlinks
     /// no file. A slot another format wrote, a SQL database among them, refuses the open.
     #[cfg(not(target_arch = "wasm32"))]
@@ -509,7 +504,7 @@ impl Driver {
     /// The paths of the pool's files: the browser worker registers the same names.
     #[cfg(not(target_arch = "wasm32"))]
     fn slots(path: &str) -> impl Iterator<Item = String> + '_ {
-        (0..SLOTS).map(move |slot| {
+        (0..crate::files::Files::POOL).map(move |slot| {
             if slot == 0 {
                 path.to_owned()
             } else {

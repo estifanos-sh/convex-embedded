@@ -1,5 +1,5 @@
-// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `SEAL_`, `LIMITS_`, `CLOCKS_` and
-// `DIGEST_DECLARATION`) as one JSON value. The surface's `validators` are not declared: each is the digest of what an
+// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `SEAL_`, `LIMITS_`, `CLOCKS_`,
+// `FILES_` and `DIGEST_DECLARATION`) as one JSON value. The surface's `validators` are not declared: each is the digest of what an
 // endpoint defined from the package's source exports as its argument or return validator.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -75,6 +75,7 @@ export class Declaration {
         seal: await load("SEAL_DECLARATION", "./seal.ts"),
         limits: await load("LIMITS_DECLARATION", "./limits.ts"),
         clocks: await load("CLOCKS_DECLARATION", "./limits.ts"),
+        files: await load("FILES_DECLARATION", "./files.ts"),
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),
         codes: await load("EMBEDDED_ERROR_CODES", "./codes.ts"),
         refusals: await load("ADMISSION_CODES", "../lib/refusal.ts"),
@@ -105,6 +106,11 @@ export class Declaration {
         Object.values(data.clocks.closes)
           .concat([data.clocks.clientMs, data.clocks.firstMs])
           .every((first) => Number(first) <= Number(data.clocks.longestMs)) &&
+        bound(data.files.pool) &&
+        Array.isArray(data.files.outbox) &&
+        data.files.outbox.length > 0 &&
+        data.files.outbox.every((suffix: unknown) => /^[a-z][a-z0-9-]*$/.test(String(suffix))) &&
+        new Set(data.files.outbox).size === data.files.outbox.length &&
         Object.keys(data.codes).length > 0 &&
         Object.keys(data.codes).every((code) => /^EMBEDDED(_[A-Z]+)+$/.test(code)) &&
         Array.isArray(data.refusals) &&

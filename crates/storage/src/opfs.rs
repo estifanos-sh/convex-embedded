@@ -1,7 +1,7 @@
 //! The engine's files in the browser: a pool over the OPFS files the worker opened for the store
-//! before instantiating the module. The worker opens every name its file list holds
-//! (`packages/embedded/src/browser/opfs.ts`), `path` then `path-1`, `path-2`, …, and the pool takes
-//! each one the worker registered. The imports below are the worker's whole file surface.
+//! before instantiating the module. The worker opens every name the store's declared file set
+//! holds ([`crate::files::Files`]), `path` then `path-1`, `path-2`, …, and the pool takes each one.
+//! The imports below are the worker's whole file surface.
 
 use std::sync::Arc;
 
@@ -90,27 +90,20 @@ impl lsm::File for Handle {
     }
 }
 
-/// The pool over every file the worker registered for the store at `path`.
+/// The name of the pool's file `slot` for the store at `path`.
+fn slot(path: &str, slot: usize) -> String {
+    if slot == 0 {
+        path.to_owned()
+    } else {
+        format!("{path}-{slot}")
+    }
+}
+
+/// The pool over every file of the store at `path`, each one the worker registered.
 pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
-    let mut slots: Vec<Arc<dyn lsm::File>> = Vec::new();
-    loop {
-        let name = if slots.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{path}-{}", slots.len())
-        };
-        // SAFETY: the name is valid for its length for this call; the import copies it.
-        let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
-        if handle < 0 {
-            break;
-        }
-        slots.push(Arc::new(Handle(handle)));
-    }
-    if slots.is_empty() {
-        return Err(StorageError::Invariant(format!(
-            "the worker registered no OPFS file for {path}"
-        )));
-    }
+    let slots = (0..crate::files::Files::POOL)
+        .map(|at| file(&slot(path, at)))
+        .collect::<Result<Vec<_>, _>>()?;
     let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
         lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
         other => StorageError::Engine(other),
@@ -118,7 +111,7 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     Ok(Arc::new(pool))
 }
 
-/// The file the worker registered under `name` beside the store's pool: an outbox file.
+/// The file the worker registered under `name`: one of the store's declared files.
 pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
     // SAFETY: the name is valid for its length for this call; the import copies it.
     let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
@@ -133,21 +126,10 @@ pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
 /// Truncates every file of the store's pool at `path` to nothing, so it opens empty whatever
 /// format its bytes were in.
 pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
-    let mut slot = 0;
-    loop {
-        let name = if slot == 0 {
-            path.to_owned()
-        } else {
-            format!("{path}-{slot}")
-        };
-        // SAFETY: the name is valid for its length for this call; the import copies it.
-        let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
-        if handle < 0 {
-            return Ok(());
-        }
-        lsm::File::truncate(&Handle(handle), 0).map_err(StorageError::Engine)?;
-        slot += 1;
+    for at in 0..crate::files::Files::POOL {
+        lsm::File::truncate(file(&slot(path, at))?.as_ref(), 0).map_err(StorageError::Engine)?;
     }
+    Ok(())
 }
 
 /// The files the worker placed and registered by name, which an installed pack's root and sections

@@ -18,6 +18,7 @@ mod data;
 mod driver;
 mod error;
 mod fields;
+mod files;
 mod guarded;
 pub mod held;
 pub mod json;
