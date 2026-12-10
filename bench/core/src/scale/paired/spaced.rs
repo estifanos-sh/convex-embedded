@@ -19,9 +19,9 @@
 //! Hosted), wall time in process, reported and never gated. Gated, each by the rule it holds:
 //! documents within 1.6 times a plain Convex patch of the rows a keystroke touches plus the
 //! documents the spec names (principles.Cost); no write conflict of any kind
-//! (fields/log.yaml, Root, Spelled; owner rulings 11-03 and 11-14); exactly one component call a
-//! push and a settle (mutations/replay.yaml, Admitted; owner ruling 11-09); and every keystroke
-//! landed.
+//! (fields/log.yaml, Root, Spelled; owner rulings 11-03 and 11-14); exactly one application call of
+//! the component a push and a settle, a component function's own nested calls reported beside it
+//! (mutations/replay.yaml, Admitted; owner ruling 11-09); and every keystroke landed.
 //!
 //! F1, in a fresh world at text lengths 200 and 2,000: Alice types into her block online, one
 //! keystroke landed before the next, while Bob, who typed into it once, follows it; the bytes the
@@ -88,9 +88,13 @@ struct Spaced {
     settled: (u64, u64),
     tables: BTreeMap<String, (u64, u64)>,
     settle_tables: BTreeMap<String, (u64, u64)>,
-    /// Component calls by name, a push's and a settle's, and the most one made.
+    /// Component calls by name, a push's and a settle's, its own nested calls included.
     components: BTreeMap<String, u64>,
     settle_components: BTreeMap<String, u64>,
+    /// The application's calls of the component by name, a push's and a settle's, and the most
+    /// and fewest one made: the crossings the owner's one call an operation counts (11-09).
+    crossed: BTreeMap<String, u64>,
+    settle_crossed: BTreeMap<String, u64>,
     most: (u64, u64),
     fewest: (u64, u64),
     /// The documents each function called read, those it called included, a push's and a
@@ -347,7 +351,8 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
             out.written += count(&push["written"]);
             tables(&mut out.tables, &push["tabled"]);
             components(&mut out.reads, &push["reads"]);
-            let called = components(&mut out.components, &push["components"]);
+            components(&mut out.components, &push["components"]);
+            let called = components(&mut out.crossed, &push["crossed"]);
             out.most.0 = out.most.0.max(called);
             out.fewest.0 = out.fewest.0.min(called);
             let mut met = false;
@@ -375,7 +380,8 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
             out.settled.0 += count(&settle["read"]);
             out.settled.1 += count(&settle["written"]);
             tables(&mut out.settle_tables, &settle["tabled"]);
-            let called = components(&mut out.settle_components, &settle["components"]);
+            components(&mut out.settle_components, &settle["components"]);
+            let called = components(&mut out.settle_crossed, &settle["crossed"]);
             out.most.1 = out.most.1.max(called);
             out.fewest.1 = out.fewest.1.min(called);
         }
@@ -581,9 +587,9 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         documents &= read <= bar.0 && written <= bar.1;
         conflicts &= spaced.conflicted == 0;
         calls &= spaced.pushes > 0
-            && spaced.most == (1, 1)
+            && spaced.most.0 == 1
             && spaced.fewest.0 == 1
-            && (spaced.settles == 0 || spaced.fewest.1 == 1);
+            && (spaced.settles == 0 || (spaced.most.1 == 1 && spaced.fewest.1 == 1));
         landed &= spaced.failures.is_empty();
         println!(
             "spaced {}",
@@ -598,14 +604,14 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
                 "written a push": per(spaced.written, spaced.pushes),
                 "bar a keystroke": { "read": bar.0, "written": bar.1, "plain": PLAIN, "spec read": SPEC_READ, "spec written": SPEC_WRITTEN },
                 "push tables a keystroke": split(&spaced.tables, keystrokes),
-                "component calls a push": { "most": spaced.most.0, "fewest": spaced.fewest.0, "by name": spaced.components },
+                "component calls a push": { "most": spaced.most.0, "fewest": spaced.fewest.0, "by name": spaced.crossed, "nested included": spaced.components },
                 "settles": spaced.settles,
                 "settle read, written a keystroke": [per(spaced.settled.0, keystrokes), per(spaced.settled.1, keystrokes)],
                 "settle tables a keystroke": split(&spaced.settle_tables, keystrokes),
                 "push reads by call a keystroke": top(&spaced.reads, keystrokes),
                 "settle reads by call a keystroke": top(&spaced.settle_reads, keystrokes),
                 "jobs": spaced.jobs,
-                "component calls a settle": { "most": spaced.most.1, "fewest": if spaced.settles == 0 { 0 } else { spaced.fewest.1 }, "by name": spaced.settle_components },
+                "component calls a settle": { "most": spaced.most.1, "fewest": if spaced.settles == 0 { 0 } else { spaced.fewest.1 }, "by name": spaced.settle_crossed, "nested included": spaced.settle_components },
                 "conflicted pushes": spaced.conflicted,
                 "conflicts": spaced.conflicts,
                 "push segments ms (wall, in process)": spaced.segments.iter().map(|(name, ms)| (name.clone(), (ms * 10.0).round() / 10.0)).collect::<BTreeMap<_, _>>(),

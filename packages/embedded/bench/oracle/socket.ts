@@ -248,6 +248,8 @@ type Counted = {
   calls: number;
   /** The component's functions among {@link calls}, by name. */
   components: Record<string, number>;
+  /** The application's calls of the component among {@link components}, by name. */
+  crossed: Record<string, number>;
   /** The documents each function called read, those it called included, by name. */
   reads: Record<string, number>;
   read: number;
@@ -527,6 +529,7 @@ class Socket {
         );
       const calls = this.#registry.calls;
       const called = new Map(this.#registry.called);
+      const crossing = new Map(this.#registry.entered);
       const reading = new Map(this.#registry.read);
       const value = await this.#registry.mutation(
         name,
@@ -543,6 +546,7 @@ class Socket {
         this.#push({
           calls: this.#registry.calls - calls,
           components: this.#components(called),
+          crossed: this.#crossed(crossing),
           reads: this.#reads(reading),
           read: spent?.documentsRead ?? 0,
           written: spent?.documentsWritten ?? 0,
@@ -606,6 +610,15 @@ class Socket {
         .filter(
           ([name, calls]) => this.#registry.component(name) && calls > (before.get(name) ?? 0),
         )
+        .map(([name, calls]) => [name, calls - (before.get(name) ?? 0)]),
+    );
+  }
+
+  /** The application's calls of the component since its crossings stood at `before`, by name. */
+  #crossed(before: ReadonlyMap<string, number>): Record<string, number> {
+    return Object.fromEntries(
+      [...this.#registry.entered]
+        .filter(([name, calls]) => calls > (before.get(name) ?? 0))
         .map(([name, calls]) => [name, calls - (before.get(name) ?? 0)]),
     );
   }
@@ -677,6 +690,7 @@ class Socket {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
       const called = new Map(this.#registry.called);
+      const crossing = new Map(this.#registry.entered);
       const reading = new Map(this.#registry.read);
       const calls = this.#registry.calls;
       const failed = await this.#registry.step();
@@ -694,6 +708,7 @@ class Socket {
         name: named,
         calls: this.#registry.calls - calls,
         components: this.#components(called),
+        crossed: this.#crossed(crossing),
         reads: this.#reads(reading),
         read,
         written,

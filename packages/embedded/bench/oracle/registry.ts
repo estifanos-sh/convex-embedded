@@ -88,6 +88,9 @@ export class Registry {
   calls = 0;
   /** {@link calls} by the function called. */
   readonly called = new Map<string, number>();
+  /** The application's calls of the component, by the function called: the crossings the owner's
+   * one call an operation counts (11-09), never a component function's own nested calls. */
+  readonly entered = new Map<string, number>();
   /** The documents each function's calls read, by the function called, those of the calls it
    * made included. */
   readonly read = new Map<string, number>();
@@ -373,7 +376,9 @@ export class Registry {
 
   /** A component function `called` from `caller`: a crossing where the application calls it. */
   #crossing(caller: string, called: string): void {
-    if (this.component(called) && !this.component(caller)) this.#crossed.push(called);
+    if (!this.component(called) || this.component(caller)) return;
+    this.#crossed.push(called);
+    this.entered.set(called, (this.entered.get(called) ?? 0) + 1);
   }
 
   async #within<T>(name: string, body: () => Promise<T>): Promise<T> {
