@@ -239,7 +239,7 @@ impl Containers {
             .ok_or_else(|| lost("record"))?;
         self.unsaved_records.push(Dot::own(counter));
         self.unnote(Dot::own(counter));
-        self.ranks.remove(&self.rank(&record));
+        self.ranks.remove(&record.rank());
         let landing = self.headed(&record, None)?;
         self.sequence += 1;
         self.unkeep();
@@ -579,7 +579,7 @@ impl Containers {
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
-            field.ranks.insert(field.rank(&record), record.dot());
+            field.ranks.insert(record.rank(), record.dot());
             match record.author {
                 Some(_) => drop(field.foreign.insert(record.dot(), record)),
                 None => drop(field.records.insert(record.counter, record)),

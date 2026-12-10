@@ -53,7 +53,7 @@ impl Containers {
         let Some(record) = self.pending(dot) else {
             return Ok(true);
         };
-        let (Some(was), Some(now)) = (was, self.framing(record)) else {
+        let (Some(was), Some(now)) = (was, record.framing()) else {
             return Ok(false);
         };
         if !now.admits(Some(&was)) || self.touched(record)?.is_none() {
@@ -119,10 +119,10 @@ impl Containers {
     /// and every record ranked below it that touched that name is framed, so the floor it met
     /// there in rank order was the head's or one above it.
     fn stuck(&self, record: &Draft) -> Result<bool, StorageError> {
-        let Some(framed) = self.framing(record) else {
+        let Some(framed) = record.framing() else {
             return Ok(false);
         };
-        let rank = self.rank(record);
+        let rank = record.rank();
         for edited in &record.edits {
             let Some(at) = self
                 .addresses
@@ -160,9 +160,9 @@ impl Containers {
                     .fine
                     .touchers(at, &name)
                     .filter_map(|dot| self.pending(dot))
-                    .filter(|other| self.rank(other) < rank);
+                    .filter(|other| other.rank() < rank);
                 for other in below {
-                    if self.framing(other).is_none() {
+                    if other.framing().is_none() {
                         return Ok(false);
                     }
                 }
@@ -220,7 +220,7 @@ impl Containers {
             .iter()
             .filter_map(|dot| self.pending(*dot))
             .collect();
-        order.sort_by_key(|record| (self.rank(record), record.dot()));
+        order.sort_by_key(|record| (record.rank(), record.dot()));
         let count = order.len() as u64;
         let folded = self.fold_into(&[], &[], &mut view, &order, &mut traced);
         drop(order);

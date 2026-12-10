@@ -84,7 +84,7 @@ impl Containers {
     }
 
     pub(super) fn note_reading(&mut self, dot: Dot, at: usize, reading: Lookup) {
-        if let Some(rank) = self.pending(dot).map(|record| self.rank(record))
+        if let Some(rank) = self.pending(dot).map(Draft::rank)
             && let Some((rank, (at, reading))) = self.readers.note_reading(rank, dot, at, reading)
         {
             self.fine.file(rank, dot, *at, reading);
@@ -241,7 +241,7 @@ impl Containers {
             if seen && !self.edits_in(record, &window) {
                 continue;
             }
-            let rank = self.rank(record);
+            let rank = record.rank();
             if self.spread(record, &mut window) || (seen && last.is_some_and(|last| rank <= last)) {
                 return Ok(false);
             }
@@ -369,9 +369,9 @@ impl Containers {
             .chain(pending())
             .filter(|record| seen(record) && self.edits_in(record, &base.window))
             .collect();
-        records.sort_by_key(|record| self.rank(record));
+        records.sort_by_key(|record| record.rank());
         base.folded = records.len() as u64;
-        let last = records.last().map(|record| self.rank(record));
+        let last = records.last().map(|record| record.rank());
         records.insert(0, &undone);
         self.fold_into(
             &base.before,

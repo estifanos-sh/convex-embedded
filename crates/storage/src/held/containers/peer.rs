@@ -46,7 +46,7 @@ impl Containers {
         self.unsaved_records.push(dot);
         self.unkeep();
         self.unnote(dot);
-        self.ranks.remove(&self.rank(&record));
+        self.ranks.remove(&record.rank());
         self.refold.mark(record.sequence <= self.unfolded);
         let named = self.departed(&record).unwrap_or_else(|_| {
             self.refold.mark(true);
@@ -92,14 +92,14 @@ impl Containers {
             if record.room == Some(room) {
                 continue;
             }
-            let (was, framed, dot) = (self.rank(record), self.framing(record), record.dot());
+            let (was, framed, dot) = (record.rank(), record.framing(), record.dot());
             if let Some(record) = self.records.get_mut(&counter) {
                 record.room = Some(room);
             }
             let Some(record) = self.records.get(&counter) else {
                 continue;
             };
-            let rank = self.rank(record);
+            let rank = record.rank();
             if self.ranks.remove(&was).is_some() {
                 self.ranks.insert(rank, dot);
             }
@@ -228,7 +228,7 @@ impl Containers {
         folded?;
         #[cfg(feature = "counters")]
         let ranking = crate::Phase::enter("enter: ranks");
-        self.ranks.insert(self.rank(&record), dot);
+        self.ranks.insert(record.rank(), dot);
         #[cfg(feature = "counters")]
         drop(ranking);
         #[cfg(feature = "counters")]
@@ -294,7 +294,7 @@ impl Containers {
                 }
             }
         }
-        let rank = self.rank(record);
+        let rank = record.rank();
         for edited in &record.edits {
             let Some((at, kind)) = self.keyed_at(&edited.address)? else {
                 return Ok(false);
@@ -304,7 +304,7 @@ impl Containers {
                 .strippers_above(at, rank)
                 .filter(|other| *other != dot)
                 .filter_map(|other| self.pending(other))
-                .any(|other| self.framing(other).is_none())
+                .any(|other| other.framing().is_none())
             {
                 return Ok(true);
             }
@@ -317,7 +317,7 @@ impl Containers {
                         .touchers(at, name)
                         .filter(|other| *other != dot)
                         .filter_map(|other| self.pending(other))
-                        .any(|other| self.rank(other) > rank && self.framing(other).is_none())
+                        .any(|other| other.rank() > rank && other.framing().is_none())
                 };
                 if keyed::touches(kind, path, edit, spelling, crossing)
                     .map_err(crate::fields::engine)?

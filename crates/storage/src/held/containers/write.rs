@@ -85,7 +85,7 @@ impl Containers {
             );
             return Ok(Some(refused));
         }
-        self.ranks.insert(self.rank(&record), record.dot());
+        self.ranks.insert(record.rank(), record.dot());
         self.folds.records += 1;
         self.unsaved_records.push(record.dot());
         self.records.insert(record.counter, record);
@@ -306,7 +306,7 @@ impl Containers {
             let record = self.records.remove(counter).ok_or_else(|| lost("record"))?;
             let dot = record.dot();
             self.unnote(dot);
-            self.ranks.remove(&self.rank(&record));
+            self.ranks.remove(&record.rank());
             self.unsaved_records.push(dot);
             taken.push(record);
         }

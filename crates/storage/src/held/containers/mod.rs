@@ -1137,22 +1137,7 @@ impl Containers {
 
     /// The rank of pending record `dot`, the least where none is.
     pub(super) fn rank_of(&self, dot: Dot) -> Rank {
-        self.pending(dot).map_or_default(|record| self.rank(record))
-    }
-
-    pub(super) fn rank(&self, record: &Draft) -> Rank {
-        if let Some((_, rank)) = &record.room {
-            return room_rank(rank);
-        }
-        (u64::MAX, ALONE, 0, record.counter)
-    }
-
-    /// docs/spec/fields/conflicts.yaml, Framed: the rank a room record's ops fold at, own or
-    /// placed (docs/spec/sync/peers.yaml, Ranked); none for an own record writing no room row.
-    pub(super) fn framing(&self, record: &Draft) -> Option<Framed> {
-        record
-            .room
-            .map(|(principal, rank)| Framed::room(principal, rank))
+        self.pending(dot).map_or_default(Draft::rank)
     }
 
     /// Every pending record, own and placed, in rank order.
@@ -1478,6 +1463,20 @@ fn ordinal(at: usize) -> Result<u32, StorageError> {
 }
 
 impl Draft {
+    pub(super) fn rank(&self) -> Rank {
+        if let Some((_, rank)) = &self.room {
+            return room_rank(rank);
+        }
+        (u64::MAX, ALONE, 0, self.counter)
+    }
+
+    /// docs/spec/fields/conflicts.yaml, Framed: the rank a room record's ops fold at, own or
+    /// placed (docs/spec/sync/peers.yaml, Ranked); none for an own record writing no room row.
+    pub(super) fn framing(&self) -> Option<Framed> {
+        self.room
+            .map(|(principal, rank)| Framed::room(principal, rank))
+    }
+
     #[must_use]
     pub const fn new(
         counter: i64,

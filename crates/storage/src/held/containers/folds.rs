@@ -127,7 +127,7 @@ impl Containers {
                 Content::Text => fold,
             };
             for (record, ops) in edits() {
-                fold.ranked(self.framing(record));
+                fold.ranked(record.framing());
                 #[cfg(feature = "counters")]
                 let recording = crate::Phase::enter("fold: record");
                 let refused = fold.record(ops, &[self.names_of(record)]).map_err(engine)?;
@@ -271,7 +271,7 @@ impl Containers {
             let mut view = std::mem::take(&mut self.view);
             let mut records: Vec<&Draft> =
                 again.iter().filter_map(|dot| self.pending(*dot)).collect();
-            records.sort_by_key(|record| (self.rank(record), record.dot()));
+            records.sort_by_key(|record| (record.rank(), record.dot()));
             let count = records.len() as u64;
             traced.empty();
             let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced);
@@ -284,7 +284,7 @@ impl Containers {
             for (dot, at, doc) in &traced.docs {
                 let doc = (*at, *doc);
                 if let Read::Item(id) = doc.1
-                    && let Some(rank) = self.pending(*dot).map(|record| self.rank(record))
+                    && let Some(rank) = self.pending(*dot).map(Draft::rank)
                 {
                     joins.wrote(*at, id, rank, seeds);
                 }
@@ -470,7 +470,7 @@ impl Containers {
             .map(|before| before.clone().unwrap_or_default())
             .collect();
         let mut records: Vec<&Draft> = landed.iter().map(|record| &**record).collect();
-        records.sort_by_key(|record| self.rank(record));
+        records.sort_by_key(|record| record.rank());
         let mut traced = Traces::default();
         if !records.is_empty() {
             let absent = absent(&added, self.head.len());
@@ -483,7 +483,7 @@ impl Containers {
         self.folds.changed += changed.len() as u64;
         let ranks: FxHashMap<Dot, Rank> = landed
             .iter()
-            .map(|record| (record.dot(), self.rank(record)))
+            .map(|record| (record.dot(), record.rank()))
             .collect();
         let mut last: FxHashMap<(usize, Read), Rank> = FxHashMap::default();
         let mut named: FxHashSet<usize> = FxHashSet::default();

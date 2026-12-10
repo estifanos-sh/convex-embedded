@@ -277,10 +277,6 @@ impl Handler {
 }
 
 #[derive(Clone, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "a replay's drawn flags, each a field of its JSON"
-)]
 pub(super) struct History {
     pub seed: u32,
     pub kind: Kind,

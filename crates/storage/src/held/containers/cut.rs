@@ -355,7 +355,7 @@ impl Containers {
         else {
             return false;
         };
-        let Some(rank) = self.framing(record) else {
+        let Some(rank) = record.framing() else {
             return true;
         };
         let (Some(head), Some(kind), Some(address)) = (
