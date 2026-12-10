@@ -352,6 +352,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{ counter: number; value?: any }>,
         Name
       >;
+      kept: FunctionReference<
+        "query",
+        "internal",
+        { field: string; version: { counter: number; nonce: string } },
+        null | Array<ArrayBuffer>,
+        Name
+      >;
       log: FunctionReference<
         "mutation",
         "internal",

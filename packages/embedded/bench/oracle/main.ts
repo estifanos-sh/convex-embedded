@@ -38,9 +38,7 @@
  * deleting another device's concurrent writes, held to plain Convex's values, drawn once a run;
  * `whole [seed]` the `whole` shape ({@link Replay.whole}), a
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
- * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Hold); `wait` the
- * `wait` shape ({@link Replay.wait}), a record held on its row's backlog and sent again, run once a
- * run; `raw` the `raw` shape ({@link Replay.raw}), an operator's plain write of a held list past
+ * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Hold); `raw` the `raw` shape ({@link Replay.raw}), an operator's plain write of a held list past
  * half a document, then a device's append, each settled, the device's settle carrying the list
  * into the row's fold and out of it once, drawn once a run (docs/spec/fields/log.yaml, Unmoved);
  * `seeks` what a
@@ -798,20 +796,16 @@ const reskip = async (): Promise<boolean> => {
 };
 
 /** `removed`: the live `removed` check's last stage through the whole push path, the device's
- * write settled and not before a hosted run removes the field ({@link Replay.removed}). */
+ * write pushed before a hosted run removes the field ({@link Replay.removed}). */
 const removed = async (): Promise<boolean> => {
-  let held = true;
-  for (const stand of ["settled", "unsettled"] as const) {
-    const replay = new Replay(1);
-    const left = await replay.removed(stand);
-    held &&= left.failure === undefined;
-    process.stdout.write(
-      `removed ${stand}: the row's key ${left.key}, the field renders ${left.render}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
-    );
-    if (left.failure !== undefined)
-      for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  }
-  return held;
+  const replay = new Replay(1);
+  const left = await replay.removed();
+  process.stdout.write(
+    `removed: the row's key ${left.key}, the field renders ${left.render}: ${left.failure === undefined ? "held" : `${left.failure.check}: ${left.failure.message}`}\n`,
+  );
+  if (left.failure !== undefined)
+    for (const line of replay.lines) process.stdout.write(`${line}\n`);
+  return left.failure === undefined;
 };
 
 /** `split`: an editor's Enter, a block inserted and appended to another's held order by the id its
@@ -889,7 +883,6 @@ const reminted = async (): Promise<boolean> => {
     ["reset revived", (replay: Replay) => replay.revived()],
     ["reset imported", (replay: Replay) => replay.imported()],
     ["reset begun", (replay: Replay) => replay.begun()],
-    ["reset parked", (replay: Replay) => replay.parked()],
     ["reset clocks", (replay: Replay) => replay.clocked()],
     ["reset refused", (replay: Replay) => replay.refused()],
   ] as const) {
@@ -903,19 +896,6 @@ const reminted = async (): Promise<boolean> => {
     held &&= ran.failure === undefined;
   }
   return held;
-};
-
-/** `wedge`: a reset waiting on a settle whose write of the row the schema refuses, on a wedged
- * field, and on a rich text's settle the schema refuses: the reset ends, and the flipped write, the
- * wedged field's and the rich text's are each denied to their device ({@link Replay.wedge}). */
-const wedge = async (): Promise<boolean> => {
-  const replay = new Replay(1);
-  const ran = await replay.wedge();
-  process.stdout.write(
-    `wedge: the identity answer denies ${JSON.stringify(ran.denied)}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
-  );
-  for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  return ran.failure === undefined;
 };
 
 /** `unwritten`: a record holding its row's text that reads until its metrics leave no index range,
@@ -962,53 +942,6 @@ const asFound = async (): Promise<boolean> => {
   const ran = await replay.skipped();
   process.stdout.write(
     `found: answered ${ran.answer}, the hosted write wrote ${ran.wrote.join(", ")}, the push read ${ran.met.length === 0 ? "none of it" : ran.met.join(", ")}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
-  );
-  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  return ran.failure === undefined;
-};
-
-/** `faulted`: a settle's write of a row showing a held field throwing a stale snapshot three times,
- * then an invariant, then a bug in its render before the write, none refusing the row's data
- * ({@link Replay.faulted}). */
-const faulted = async (): Promise<boolean> => {
-  let held = true;
-  for (const fault of ["stale", "invariant", "bug"] as const) {
-    const replay = new Replay(1);
-    const ran = await replay.faulted(fault);
-    held &&= ran.failure === undefined;
-    process.stdout.write(
-      `faulted ${fault}: thrown ${ran.thrown} time(s), ${ran.flipped} record(s) flipped, the row ${ran.wedged === undefined ? "not wedged" : `wedged ${ran.wedged}`}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
-    );
-    if (ran.failure !== undefined)
-      for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  }
-  return held;
-};
-
-/** `lagged`: a record leaving a held field it does not name as its row holds it, while a hosted
- * write of that field is logged and not folded, and past its snapshot ({@link Replay.lagged}). */
-const lagged = async (): Promise<boolean> => {
-  const replay = new Replay(1);
-  const ran = await replay.lagged();
-  process.stdout.write(
-    `lagged: ${ran.logged} hosted row(s) unfolded, answered ${ran.answer}, the push read ${ran.met.length === 0 ? "none of a logged-only write" : ran.met.join(", ")}: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
-  );
-  if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
-  return ran.failure === undefined;
-};
-
-/** `wait`: a record whose row's backlog no push folds, answered `held`, waiting on its row's owed
- * key, then applied, refused for a backlog that did not shrink, or meeting its row gone
- * ({@link Replay.wait}). */
-const wait = async (): Promise<boolean> => {
-  const replay = new Replay(1);
-  const ran = await replay.wait();
-  for (const { name, answers, passes, spent } of ran.cases)
-    process.stdout.write(
-      `wait ${name}: answered ${answers.join(", then ")}; its row's key ${passes.join(", ") || "unanswered"}; ${spent}\n`,
-    );
-  process.stdout.write(
-    `wait: ${ran.failure === undefined ? "held" : `${ran.failure.check}: ${ran.failure.message}`}\n`,
   );
   if (ran.failure !== undefined) for (const line of replay.lines) process.stdout.write(`${line}\n`);
   return ran.failure === undefined;
@@ -1184,13 +1117,9 @@ const main = async (args: readonly string[]): Promise<number> => {
     for (const line of raws.lines) process.stdout.write(`${line}\n`);
     return raws.red ? 1 : 0;
   }
-  if (args[0] === "wedge") return (await wedge()) ? 0 : 1;
   if (args[0] === "unwritten") return (await unwritten()) ? 0 : 1;
   if (args[0] === "child") return (await child()) ? 0 : 1;
   if (args[0] === "found") return (await asFound()) ? 0 : 1;
-  if (args[0] === "lagged") return (await lagged()) ? 0 : 1;
-  if (args[0] === "wait") return (await wait()) ? 0 : 1;
-  if (args[0] === "faulted") return (await faulted()) ? 0 : 1;
   if (args[0] === "planted")
     return (await planted(
       args.includes("device") ? "device" : "hosted",
@@ -1515,13 +1444,9 @@ const main = async (args: readonly string[]): Promise<number> => {
     (await planted("device", "blocks"));
   const splits = await split();
   const rotated = await reset();
-  const wedged = await wedge();
   const unwrote = await unwritten();
   const skip = await asFound();
   const children = await child();
-  const lags = await lagged();
-  const waits = await wait();
-  const faults = await faulted();
   const grown = await Growth.sweep(undefined, undefined, (line) =>
     process.stdout.write(`${line}\n`),
   );
@@ -1555,13 +1480,9 @@ const main = async (args: readonly string[]): Promise<number> => {
     plant &&
     splits &&
     rotated &&
-    wedged &&
     unwrote &&
     skip &&
     children &&
-    lags &&
-    waits &&
-    faults &&
     grown
     ? 0
     : 1;

@@ -227,10 +227,16 @@ Patch:
     marked row of other ops than that edit, a modified client's, or whose frontier a floor passed,
     which no view answers, is a Head of what the run wrote (fields/merge.yaml, Head), so no op its
     handler did not write merges (principles.yaml, Authorization). The push asks every marked
-    row's frontier view of the record in one view of the component. A marked held field is judged as
-    `render(S + ops)`, the record's ops applying as authored on `S` as the call's records left it,
-    past an earlier record's correction in its run too, and never corrected to what the restore
-    wrote (fields/log.yaml, Prepared). The row holds what the restore wrote until the push's hold
+    row's frontier view of the record in one view of the component. A marked held field's frontier
+    is rebuilt from `S` as the call's records left it and the folds the floor keeps past the
+    device's control version (fields/merge.yaml, Floor; fields/log.yaml, Follow): each place
+    another writer made in them is dropped, and a removal stays removed. Its ops applied there
+    rendering what the run wrote, the field is judged as `render(S + ops)`, the record's ops
+    applying as authored on `S`, past an earlier record's correction in its run too, and never
+    corrected to what the restore wrote (fields/log.yaml, Prepared); rendering otherwise, a forged
+    op or a character another writer removed that the restore kept among them, or where no kept
+    fold reaches that version, or another writer's op since is one no drop undoes (a mark, a move,
+    a keyed write), it is a Head of what the run wrote, its verdict `replaced`. The row holds what the restore wrote until the push's hold
     folds the field in its own transaction, writing `render(S + ops)` there (fields/log.yaml,
     Hold), or, where the hold leaves it to the log, until the field's settle; a field of a row
     the call inserted holds it whole (fields/log.yaml, Born). A restore behind a record its call

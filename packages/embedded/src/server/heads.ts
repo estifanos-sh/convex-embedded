@@ -24,13 +24,14 @@ import {
 import type { Kept } from "../component/chunked/applied";
 import type { Further } from "../component/chunked/further";
 import type { Doc } from "../component/server";
+import { Folds as Chunked } from "../component/chunked/folds";
 import { Head } from "../component/chunked/head";
 import { Judged } from "../component/sequenced/judged";
 import { Log, type Entry } from "../component/chunked/log";
 import { Meter } from "../component/meter";
 import { type Logged, Records, writerTie } from "../component/chunked/records";
 import { type Snap, Snapshot } from "../component/chunked/snapshot";
-import { type Pair, type Version, digest } from "../component/chunked/version";
+import { FIRST, type Pair, type Version, digest } from "../component/chunked/version";
 import type { Edited } from "../sequence/chunk/fold";
 import { Row } from "../sequence/chunk/op";
 import { Values } from "../sequence/values";
@@ -56,6 +57,7 @@ import type {
   Applied,
   Behind,
   Born,
+  Faithful,
   Hold,
   Hosted as HostedLaw,
   Inserted,
@@ -646,37 +648,68 @@ export class Heads {
    * `kept`: a record that did not run left its ops in `S`. A base the call kept stands for every
    * record logged before it, so a rebuild applies only the records since. */
   async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
+    const head = await this.#reopened(holding);
+    for (const { ops } of kept) await Heads.#applied(head, ops);
+    holding.head = head;
+    holding.shown = undefined;
+    holding.pending.splice(0, holding.pending.length, ...kept);
+    holding.stage = { kind: "applied" as const, ahead: 0 };
+    this.#move(holding);
+  }
+
+  /** {@link Patch}, {@link Faithful} */
+  async #faithful(
+    holding: Held,
+    ops: readonly Edited[],
+    written: Value,
+    spelling: Names,
+  ): Promise<boolean> {
+    const parts = await Folds.kept(
+      this.ctx,
+      this.installation,
+      holding.place.field,
+      holding.pair?.control ?? FIRST,
+    );
+    const undone = parts === undefined ? undefined : Chunked.undone(parts, this.call.writer);
+    if (undone === undefined) return false;
+    const head = await this.#reopened(holding);
+    if ((await Heads.#applied(head, ops)) !== undefined) return false;
+    for (const { index, edits } of undone)
+      if ((await Heads.#applied(head, edits, index)) !== undefined) return false;
+    return Values.equal(spelling.written(await head.render()), written);
+  }
+
+  async #reopened(holding: Held): Promise<Head> {
     const { checked, place, kind, base } = holding;
-    const asked = {
-      field: place.field,
-      kind,
-      writer: this.call.writer,
-      digest: Heads.#digest(holding, checked.value),
-      ops: [],
-      ...(this.#born(place) ? { born: true } : {}),
-    };
     const head = await Head.open(
       checked.snap,
-      asked,
+      {
+        field: place.field,
+        kind,
+        writer: this.call.writer,
+        digest: Heads.#digest(holding, checked.value),
+        ops: [],
+        ...(this.#born(place) ? { born: true } : {}),
+      },
       kind,
       checked.value,
       this.#further,
       base?.kept,
     );
     head.carry(holding.head.counter);
-    const again = [
-      ...holding.logged.slice(base?.logged ?? 0).map((logged) => Records.folded(logged)),
-      ...kept.map((pending) => pending.ops),
-    ];
-    for (const ops of again) {
-      await head.field.need(ops, head.own);
-      await head.field.apply(ops, head.own, await head.field.judge(ops, head.own));
-    }
-    holding.head = head;
-    holding.shown = undefined;
-    holding.pending.splice(0, holding.pending.length, ...kept);
-    holding.stage = { kind: "applied" as const, ahead: 0 };
-    this.#move(holding);
+    for (const logged of holding.logged.slice(base?.logged ?? 0))
+      await Heads.#applied(head, Records.folded(logged));
+    return head;
+  }
+
+  static async #applied(
+    this: void,
+    head: Head,
+    ops: readonly Edited[],
+    own = head.own,
+  ): Promise<Error | undefined> {
+    await head.field.need(ops, own);
+    return await head.field.apply(ops, own, await head.field.judge(ops, own));
   }
 
   /** `S` with the ops of every record {@link Held.stage} unapplied left pending, where the call reads it
@@ -1252,8 +1285,8 @@ export class Heads {
    * kept what it read ({@link Unlanded}). A record past an earlier record's correction in its run
    * whose ops `S` refuses again is refused with that check's code, as preparing refuses it, and the
    * records after it in its run stand past it as they ran past it ({@link Respelled}). A field a
-   * restore wrote last applies as authored, past an earlier record's correction too, and is never
-   * corrected to what the restore wrote ({@link Patch}). A correction whose chunks no snapshot at
+   * restore wrote last faithfully applies as authored, past an earlier record's correction too, and
+   * is never corrected to what the restore wrote; one not faithful is a Head ({@link Patch}). A correction whose chunks no snapshot at
    * `S`'s control version answered rolls the call back whole, for the device to send it again
    * reading every chunk. Answers the
    * verdicts up to the last one not applied ({@link Verdicts}), which the call's log keeps on the
@@ -1309,13 +1342,16 @@ export class Heads {
               stamp: held.stamp,
               ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
             };
-      const restored = left?.restored === true;
+      const restored =
+        left?.restored === true &&
+        left.written !== undefined &&
+        (await this.#faithful(holding, prepared.ops, left.written, spelling));
       const spelled =
         !restored &&
         (rewritten !== undefined ||
           (left?.written !== undefined &&
             Values.equal(spelling.written(prepared.expected), left.written)));
-      const each = Heads.#left(left, spelled);
+      const each = Heads.#left(left, spelled, restored);
       const found: Taken = {
         wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,
         next: restored ? undefined : (left?.written ?? rewritten),
@@ -1461,9 +1497,9 @@ export class Heads {
   }
 
   /** {@link Carried}: what the handler left of a field, as its judge takes it. */
-  static #left(this: void, left: Wrote | undefined, respelled: boolean): Left {
+  static #left(this: void, left: Wrote | undefined, respelled: boolean, restored: boolean): Left {
     if (left?.kept === true) return "kept";
-    if (left?.restored === true) return "none";
+    if (restored) return "none";
     if (left?.written === undefined && left?.respelled === undefined) return "none";
     return respelled ? "respelled" : "other";
   }

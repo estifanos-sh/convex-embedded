@@ -2,10 +2,12 @@
 import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { DocumentSize } from "../../lib/size";
 import type { Edited } from "../../sequence/chunk/fold";
-import type { Rank } from "../../sequence/chunk/rank";
+import type { Op } from "../../sequence/chunk/op";
+import { Rank } from "../../sequence/chunk/rank";
 import type { Front } from "../../sequence/chunk/slots";
 import type { Doc } from "../server";
 import { Addressed } from "./addressed";
@@ -14,6 +16,7 @@ import { type Store, stored } from "./store";
 import { type Version, sameVersion } from "./version";
 import type { Follow } from "../../../../../docs/spec/fields/log.yaml";
 import type { Floor } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 
 export interface Landed {
   readonly writer: string;
@@ -21,6 +24,12 @@ export interface Landed {
   readonly counter: number;
   readonly ops: readonly Edited[];
   readonly rank?: Rank;
+}
+
+/** {@link Patch} */
+export interface Undone {
+  readonly index: number;
+  readonly edits: readonly Edited[];
 }
 
 export interface Folded {
@@ -122,6 +131,52 @@ export class Folds {
       records: new Uint8Array(doc.records),
       ...(doc.fronts === undefined ? {} : { fronts: new Uint8Array(doc.fronts) }),
     }));
+  }
+
+  /** {@link Follow} */
+  static decode(this: void, records: Uint8Array): Landed[] {
+    const reader = new Reader(records);
+    const landed: Landed[] = [];
+    for (let left = reader.count(); left > 0; left -= 1) {
+      const writer = Hex.encode(reader.bytes());
+      const index = reader.count();
+      const counter = reader.i64();
+      const ops = Addressed.decode(reader.bytes(), writerTie(writer));
+      const rank = reader.bool() ? Rank.read(reader) : undefined;
+      landed.push({ writer, index, counter, ops, ...(rank === undefined ? {} : { rank }) });
+    }
+    reader.finish();
+    return landed;
+  }
+
+  /** {@link Patch} */
+  static undone(this: void, parts: readonly Uint8Array[], writer: string): Undone[] | undefined {
+    const undone: Undone[] = [];
+    for (const record of parts.flatMap((part) => Folds.decode(part))) {
+      if (record.writer === writer) continue;
+      const edits: Edited[] = [];
+      for (const { address, ops } of record.ops) {
+        const back: Op[] = [];
+        for (const op of ops)
+          switch (op.kind) {
+            case "insert":
+              back.push({ kind: "delete", spans: op.spans });
+              break;
+            case "put":
+            case "nest":
+              for (const item of op.items) back.push({ kind: "drop", id: item.id, spans: [] });
+              break;
+            case "delete":
+            case "drop":
+              break;
+            default:
+              return undefined;
+          }
+        if (back.length > 0) edits.push({ address, ops: back });
+      }
+      if (edits.length > 0) undone.push({ index: record.index, edits });
+    }
+    return undone;
   }
 
   static #size(this: void, doc: Doc<"chunkFolds">): number {

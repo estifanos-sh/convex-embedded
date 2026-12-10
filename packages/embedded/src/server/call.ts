@@ -1029,18 +1029,7 @@ export class Call {
   #judging(pushed: Entry): boolean {
     if (this.#heads === undefined) return false;
     if (this.#touched.has(pushed.counter)) return true;
-    const held = this.#unborn(pushed);
-    if (held.length === 0) return false;
-    if (
-      this.#unjudged.has(pushed.counter) ||
-      Inserts.decode(pushed.inserts).length > 0 ||
-      held.some((place) => this.#tried.has(Call.#at(place)))
-    )
-      return true;
-    return (
-      new Set([...pushed.fields, ...held].map(({ table, rowId }) => Call.#at({ table, rowId })))
-        .size > 1
-    );
+    return this.#unborn(pushed).length > 0;
   }
 
   /** {@link Hold}: the trials `pushed`'s run alone makes: of the rows it tries that no run of
@@ -1185,10 +1174,15 @@ export class Call {
   async #finish(): Promise<BatchAnswer> {
     const { request } = this;
     const logging = this.#marks.now();
+    const folded = new Set(
+      [...this.#written.values(), ...this.#tried.values(), ...this.#deferred.values()].map((row) =>
+        Call.#at(this.#hosted(row)),
+      ),
+    );
     const landed = [
       ...this.#bare.values(),
       ...((await this.#heads?.log(
-        (place) => this.#written.has(Call.#at(this.#hosted(place))),
+        (place) => folded.has(Call.#at(this.#hosted(place))),
         this.#identity,
         this.#born.size > 0 ? this.#births : {},
       )) ?? []),

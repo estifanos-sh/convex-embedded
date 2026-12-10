@@ -44,6 +44,7 @@ import type { EmbeddedComponent } from "./define";
 import type { Installation } from "./installation";
 import { entryOf, Settles, valueOf } from "./settles";
 import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import { Transport } from "./transport";
 import { Paged, pagedValidator } from "./paged";
 import type { Born, Hold, Slice, Snapshot } from "../../../../docs/spec/fields/log.yaml";
@@ -779,6 +780,18 @@ export class Folds {
   }
 
   /** {@link Hold}: the trial `args` made, and what it found ({@link Folds.tried}). */
+  /** {@link Patch} */
+  static async kept(
+    this: void,
+    ctx: Mutation,
+    installation: Pick<Installation, "component">,
+    field: string,
+    version: Version,
+  ): Promise<Uint8Array[] | undefined> {
+    const parts = await ctx.runQuery(installation.component.chunks.kept, { field, version });
+    return parts?.map((part) => new Uint8Array(part));
+  }
+
   static async try(
     ctx: Mutation,
     installation: Pick<Installation, "component">,

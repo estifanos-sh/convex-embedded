@@ -35,7 +35,8 @@ import { ConvexReads } from "./chunked/reads";
 import { ConvexStore, stored } from "./chunked/store";
 import { Records } from "./chunked/records";
 import { ensureKind, kindValidator } from "./chunked/kind";
-import { pairValidator, versionValidator } from "./chunked/version";
+import { Folds } from "./chunked/folds";
+import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
 import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
 import { Patched } from "./chunked/patched";
@@ -64,6 +65,7 @@ import type {
 } from "../../../../docs/spec/fields/log.yaml";
 import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
+import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import { Room } from "./room";
 import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.yaml";
@@ -835,6 +837,23 @@ export const unfolded = query({
   handler: async (ctx, { fields }): Promise<boolean[]> => {
     const reads = new ConvexReads(ctx);
     return await Promise.all(fields.map(async (field) => await Host.unfolded(reads, field)));
+  },
+});
+
+/** {@link Patch} */
+export const kept = query({
+  get args() {
+    return { field: v.string(), version: versionValidator() };
+  },
+  get returns() {
+    return v.union(v.null(), v.array(v.bytes()));
+  },
+  handler: async (ctx, { field, version }) => {
+    const reads = new ConvexReads(ctx);
+    const head = await reads.head(field);
+    if (head === null || sameVersion(head.version, version)) return [];
+    const folds = Folds.reached(await reads.folds(field, version.counter), version, head.version);
+    return folds?.map(({ records }) => stored(records)) ?? null;
   },
 });
 
