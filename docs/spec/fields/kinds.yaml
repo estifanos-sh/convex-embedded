@@ -72,7 +72,16 @@ Composed:
   rule: >-
     Every kind stands alone as a field, and nests as a key of an `e.object`, a list item or a tree
     node, which declare their nested kinds in their validators, every other value plain; an `e.*`
-    anywhere else in a row is `EMBEDDED_DEFINITION`.
+    anywhere else in a row is `EMBEDDED_DEFINITION`. A field's containers are its root and each
+    text, rich text, list and tree its declared maps hold, each addressed by the declared keys to
+    it; an object item's declared texts and rich texts are containers of their own, addressed by
+    its list's or tree's address, then `$` and the item's `_id` (no declared key spells it, for
+    Convex refuses a field name opening `$`), then the item's keys to it. An item's container is
+    made by its item's put, one empty chunk numbered from its own first incarnation, so every
+    side that folds the put derives it from the address alone and never from a fold's count; a
+    write of a new item diffs its containers from that empty one, of a held item from its view;
+    the item renders each as its value, its kind's empty value included; and a dropped item takes
+    its containers with it.
   from: []
 
 Unwritten:

@@ -12,7 +12,7 @@
     "crates/remote": 3842,
     "crates/runtime": 1190,
     "crates/seal": 661,
-    "crates/sequence": 2164,
+    "crates/sequence": 2162,
     "crates/storage": 8176,
     "crates/value": 535,
     "packages/embedded/src": 75,

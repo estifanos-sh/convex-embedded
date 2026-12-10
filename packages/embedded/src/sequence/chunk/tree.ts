@@ -622,6 +622,7 @@ class Placer {
     /** The new nodes' `_id`s a first state keeps, by name ({@link Matched}). */
     readonly kept: ReadonlySet<string>,
     readonly declared: Kind,
+    readonly news: [ItemId, Value][],
   ) {}
 
   /** The id of the node a slot's array hangs under, none for the roots. */
@@ -710,6 +711,7 @@ class Placer {
         throw new EmbeddedInvariantError("sequence: a written node past the write");
       items.push({ id, value: stored(node, this.declared) });
       nodes.push([id, node]);
+      this.news.push([id, node]);
     }
     if (items.length > 0) {
       this.ops.push({ kind: "nest", parent, spans, items });
@@ -774,8 +776,19 @@ export class Tree {
     counter: Counter,
     born = false,
     declared: Kind = PLAIN,
+    news: [ItemId, Value][] = [],
   ): Op[] {
-    return Tree.#diff(new Viewed(view), written, author, tie, counter, view.router, born, declared);
+    return Tree.#diff(
+      new Viewed(view),
+      written,
+      author,
+      tie,
+      counter,
+      view.router,
+      born,
+      declared,
+      news,
+    );
   }
 
   /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
@@ -803,6 +816,7 @@ export class Tree {
     router: Router,
     born: boolean,
     declared: Kind,
+    news: [ItemId, Value][] = [],
   ): Op[] {
     const order = Order.decode(written) ?? new Order(written, Flat.decode(written));
     const keeps = born ? author : undefined;
@@ -812,7 +826,17 @@ export class Tree {
     } catch (error) {
       throw Tree.#refused(written, view, keeps, declared) ?? error;
     }
-    const placing = new Placer(view, order, author, tie, counter, router, matched.kept, declared);
+    const placing = new Placer(
+      view,
+      order,
+      author,
+      tie,
+      counter,
+      router,
+      matched.kept,
+      declared,
+      news,
+    );
     const arrays = Tree.#arrays(order, view, matched.dirty);
     for (let from = 0; from < arrays.length;) {
       const slot = arrays[from]?.[0];

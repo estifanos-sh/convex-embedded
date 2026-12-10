@@ -65,7 +65,7 @@ fn diffed(
         author,
         counter,
         router,
-        false,
+        (false, &mut Vec::new()),
     )
 }
 

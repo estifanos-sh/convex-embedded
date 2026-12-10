@@ -300,6 +300,7 @@ export class List {
     router: Router,
     born = false,
     declared: Kind = PLAIN,
+    news: [ItemId, Value][] = [],
   ): Op[] {
     const whole = List.keyed(chunks);
     let prefix = 0;
@@ -404,9 +405,11 @@ export class List {
           value,
         }));
         ops.push({ kind: "put", spans, items });
-        items.forEach((item, index) =>
-          List.nested(item.id, undefined, declared, values[index]?.[2] ?? null, ops),
-        );
+        items.forEach((item, index) => {
+          const each = values[index]?.[2] ?? null;
+          List.nested(item.id, undefined, declared, each, ops);
+          news.push([item.id, each]);
+        });
       }
       at = end;
     }

@@ -133,6 +133,49 @@ pub fn addresses(kind: &Kind) -> Vec<Vec<String>> {
     out
 }
 
+/// docs/spec/fields/kinds.yaml, Composed
+#[must_use]
+pub fn contained(declared: &Kind) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    nested(declared, &mut Vec::new(), &mut out);
+    out
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+#[must_use]
+pub fn segment(id: ItemId) -> String {
+    format!("${}", id.text())
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
+pub const FIRST: Inc = 1;
+
+/// docs/spec/fields/kinds.yaml, Composed
+pub struct Empty {
+    router: Router,
+    chunk: Chunk,
+}
+
+impl Empty {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            router: Router::new(vec![super::router::Entry {
+                inc: FIRST,
+                version: 0,
+                chars: 0,
+            }]),
+            chunk: Chunk::new(FIRST, Text::default()),
+        }
+    }
+}
+
+impl Default for Empty {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn nested(kind: &Kind, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     let Kind::Map(fields) = kind else {
         return;
@@ -1154,10 +1197,10 @@ fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {
 /// renders its value while its entry stands or its value is not its kind's empty one, and is
 /// absent otherwise (docs/spec/fields/kinds.yaml, Unwritten and Omitted).
 pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
-    let mut root = value_of(kind, &views.view(&[])?)?;
+    let mut root = value_of(kind, &[], views)?;
     for address in addresses(kind).iter().skip(1) {
         let inner = kind_at(kind, address)?;
-        let value = value_of(inner, &views.view(address)?)?;
+        let value = value_of(inner, address, views)?;
         let shown = inner.empty().as_ref() != Some(&value);
         lodge(&mut root, address, value, shown)?;
     }
@@ -1210,7 +1253,8 @@ fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
 /// items and a tree's nodes in pre-order, each object item with its `_id`
 /// (docs/spec/fields/kinds.yaml, Opaque) and each node but a root with its `parent`'s, and a keyed
 /// container's value.
-fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
+fn value_of(kind: &Kind, address: &[String], views: &dyn Views) -> Result<Value, Error> {
+    let view = &views.view(address)?;
     match kind {
         Kind::Text => Ok(Value::String(joined(view).render())),
         Kind::Rich => {
@@ -1225,20 +1269,22 @@ fn value_of(kind: &Kind, view: &View<'_>) -> Result<Value, Error> {
         }
         Kind::List(declared) => {
             let identity = identity(declared)?;
+            let inner = Inner::new(declared, address);
             list::render(view.chunks)
                 .into_iter()
                 .map(|item| match identity {
                     Identity::Value => Ok(item.value.clone()),
-                    Identity::Id => shown(item, None, declared),
+                    Identity::Id => inner.shown(item, None, views),
                 })
                 .collect::<Result<Vec<_>, Error>>()
                 .map(Value::Array)
         }
         Kind::Tree(declared) => {
             identity(declared)?;
+            let inner = Inner::new(declared, address);
             tree::render(view.chunks, view.ids)?
                 .iter()
-                .map(|node| shown(node.item, node.parent, declared))
+                .map(|node| inner.shown(node.item, node.parent, views))
                 .collect::<Result<Vec<_>, Error>>()
                 .map(Value::Array)
         }
@@ -1263,34 +1309,134 @@ fn joined(view: &View<'_>) -> Text {
 fn identity(item: &Kind) -> Result<Identity, Error> {
     match item {
         Kind::Value => Ok(Identity::Value),
-        Kind::Map(fields) if fields.iter().all(|(_, inner)| inner.entries()) => Ok(Identity::Id),
+        Kind::Map(fields)
+            if fields
+                .iter()
+                .all(|(_, inner)| inner.entries() || matches!(inner, Kind::Text | Kind::Rich)) =>
+        {
+            Ok(Identity::Id)
+        }
         _ => Err(Error::mismatch(
-            "a sequence kind nested in a list item or tree node: the chunk core keys none",
+            "a list or tree nested in a list item or tree node: the chunk core keys none",
         )),
     }
 }
 
-/// An object item as it renders: its plain keys, its declared keys as its entries render them
-/// under `declared`, its `_id`, and a node's `parent`.
-fn shown(item: &Item, parent: Option<ItemId>, declared: &Kind) -> Result<Value, Error> {
-    let Value::Object(fields) = &item.value else {
-        return Err(Error::mismatch(
-            "an object list's item that is not an object",
-        ));
-    };
-    let mut out = fields.clone();
-    if let Some(keyed) = &item.keyed
-        && let Value::Object(nested) = super::keyed::render(declared, &[&**keyed])?
-    {
-        for (key, value) in nested.iter() {
-            out.insert(key, value.clone());
+/// docs/spec/fields/kinds.yaml, Composed
+struct Inner<'a> {
+    declared: &'a Kind,
+    address: &'a [String],
+    contained: Vec<Vec<String>>,
+}
+
+impl<'a> Inner<'a> {
+    fn new(declared: &'a Kind, address: &'a [String]) -> Self {
+        Self {
+            declared,
+            address,
+            contained: contained(declared),
         }
     }
-    out.insert("_id", Value::String(item.id.text()));
-    if let Some(parent) = parent {
-        out.insert("parent", Value::String(parent.text()));
+
+    fn at(&self, id: ItemId, path: &[String]) -> Vec<String> {
+        let mut out = Vec::with_capacity(self.address.len() + 1 + path.len());
+        out.extend_from_slice(self.address);
+        out.push(segment(id));
+        out.extend_from_slice(path);
+        out
     }
-    Ok(Value::Object(out))
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn shown(
+        &self,
+        item: &Item,
+        parent: Option<ItemId>,
+        views: &dyn Views,
+    ) -> Result<Value, Error> {
+        let Value::Object(fields) = &item.value else {
+            return Err(Error::mismatch(
+                "an object list's item that is not an object",
+            ));
+        };
+        let mut out = Value::Object(fields.clone());
+        if let Some(keyed) = &item.keyed
+            && let Value::Object(nested) = super::keyed::render(self.declared, &[&**keyed])?
+            && let Value::Object(fields) = &mut out
+        {
+            for (key, value) in nested.iter() {
+                fields.insert(key, value.clone());
+            }
+        }
+        for path in &self.contained {
+            let inner = kind_at(self.declared, path)?;
+            let value = value_of(inner, &self.at(item.id, path), views)?;
+            let shown = inner.empty().as_ref() != Some(&value);
+            lodge(&mut out, path, value, shown)?;
+        }
+        let Value::Object(fields) = &mut out else {
+            return Err(Error::mismatch("an object item rendered as no object"));
+        };
+        fields.insert("_id", Value::String(item.id.text()));
+        if let Some(parent) = parent {
+            fields.insert("parent", Value::String(parent.text()));
+        }
+        Ok(out)
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    fn diff<'w>(
+        &self,
+        written: &'w [Value],
+        news: &[(ItemId, &'w Value)],
+        views: &dyn Views,
+        (author, counter): ((super::key::Author, super::key::Tie), &mut i64),
+        out: &mut Vec<Edited>,
+    ) -> Result<(), Error> {
+        if self.contained.is_empty() {
+            return Ok(());
+        }
+        let empty = Empty::new();
+        let maps = Maps::default();
+        let chunks = [&empty.chunk];
+        for each in written {
+            let fresh = news
+                .iter()
+                .find_map(|(id, value)| std::ptr::eq(*value, each).then_some(*id));
+            let id = match fresh {
+                Some(id) => id,
+                None => listed(each, &|_| true)?
+                    .ok_or_else(|| Error::mismatch("a held item written without its _id"))?,
+            };
+            for path in &self.contained {
+                let inner = kind_at(self.declared, path)?;
+                let blank;
+                let now = if let Some(now) = reached(each, path) {
+                    now
+                } else {
+                    blank = inner.empty().unwrap_or(Value::Null);
+                    &blank
+                };
+                let address = self.at(id, path);
+                let view = if fresh.is_some() {
+                    View {
+                        router: &empty.router,
+                        maps: &maps,
+                        chunks: &chunks,
+                        ids: &[],
+                        slots: &[],
+                        values: &[],
+                    }
+                } else {
+                    views.view(&address)?
+                };
+                let ops = ops_of(inner, &view, now, (author, counter, false), &mut Vec::new())?;
+                if !ops.is_empty() {
+                    out.push(Edited { address, ops });
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The first index the writer dictionary never gives: a device holds its session's members at it
@@ -1357,9 +1503,19 @@ pub fn diff(
             &empty
         };
         let view = views.view(&address)?;
-        let ops = ops_of(inner, &view, now, author, counter, born)?;
+        let mut news = Vec::new();
+        let ops = ops_of(inner, &view, now, (author, counter, born), &mut news)?;
         if !ops.is_empty() {
-            out.push(Edited { address, ops });
+            out.push(Edited {
+                address: address.clone(),
+                ops,
+            });
+        }
+        if let Kind::List(item) | Kind::Tree(item) = inner
+            && let Value::Array(written) = now
+        {
+            let inner = Inner::new(item, &address);
+            inner.diff(written, &news, views, (author, counter), &mut out)?;
         }
     }
     Ok(out)
@@ -1368,13 +1524,12 @@ pub fn diff(
 /// One container's ops (docs/spec/fields/kinds.yaml, Diff): a text's window deleted and
 /// inserted, a rich text's then its marks, a list's and a tree's by `_id` or value, a keyed
 /// container's by key.
-fn ops_of(
+fn ops_of<'w>(
     kind: &Kind,
     view: &View<'_>,
-    written: &Value,
-    author: (super::key::Author, super::key::Tie),
-    counter: &mut i64,
-    born: bool,
+    written: &'w Value,
+    (author, counter, born): ((super::key::Author, super::key::Tie), &mut i64, bool),
+    news: &mut Vec<(ItemId, &'w Value)>,
 ) -> Result<Vec<Op>, Error> {
     match kind {
         Kind::Text => {
@@ -1405,13 +1560,13 @@ fn ops_of(
                 author,
                 counter,
                 view.router,
-                born,
+                (born, news),
             )
         }
         Kind::Tree(item) => {
             identity(item)?;
             let written = items(written, "a tree's value is an array")?;
-            tree::diff(view, (written, item), author, counter, born)
+            tree::diff(view, (written, item), author, counter, born, news)
         }
         Kind::Map(_) | Kind::Set | Kind::Count | Kind::Cell => {
             super::keyed::diff(kind, view.slots, written)

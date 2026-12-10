@@ -427,14 +427,14 @@ pub(super) fn keeps(id: ItemId, author: Author) -> bool {
     clippy::too_many_lines,
     reason = "one walk of the middle's stretches, each read where it stands"
 )]
-pub fn diff(
+pub fn diff<'w>(
     chunks: &[&Chunk],
-    written: &[Value],
+    written: &'w [Value],
     (identity, declared): (Identity, &Kind),
     (author, tie): (Author, Tie),
     counter: &mut i64,
     router: &Router,
-    born: bool,
+    (born, news): (bool, &mut Vec<(ItemId, &'w Value)>),
 ) -> Result<Vec<Op>, Error> {
     let ends = ends(chunks, written, identity);
     let middle = written
@@ -528,7 +528,7 @@ pub fn diff(
             values,
             (&fresh, declared),
             (author, counter),
-            &mut ops,
+            (&mut ops, &mut *news),
         )?;
         at = end;
     }
@@ -546,12 +546,12 @@ pub fn diff(
 /// The put of a stretch's new items, `values` at `spans`, minted under `author`'s `counter`, then
 /// the keyed ops of each one's declared keys as `written` gives them
 /// (docs/spec/fields/merge.yaml, Holds).
-fn put(
+fn put<'w>(
     spans: Vec<Span>,
     values: Vec<(Value, Option<ItemId>)>,
-    (written, declared): (&[&Value], &Kind),
+    (written, declared): (&[&'w Value], &Kind),
     (author, counter): (Author, &mut i64),
-    ops: &mut Vec<Op>,
+    (ops, news): (&mut Vec<Op>, &mut Vec<(ItemId, &'w Value)>),
 ) -> Result<(), Error> {
     if values.is_empty() {
         return Ok(());
@@ -560,6 +560,7 @@ fn put(
     let mut keyed = Vec::new();
     for (item, each) in items.iter().zip(written) {
         nested(item.id, None, declared, each, &mut keyed)?;
+        news.push((item.id, *each));
     }
     ops.push(Op::Put { spans, items });
     ops.append(&mut keyed);

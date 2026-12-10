@@ -144,12 +144,13 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Vertex<'a>>,
 /// walked as written; one in any other order is put in pre-order first ([`crate::flat::preorder`]).
 /// `born`, a first state's adoption (docs/spec/fields/merge.yaml, Born): a new node naming an
 /// `_id` [`keeps`] keeps is put under it.
-pub fn diff(
+pub fn diff<'w>(
     view: &View<'_>,
-    (written, declared): (&[Value], &Kind),
+    (written, declared): (&'w [Value], &Kind),
     (author, tie): (Author, Tie),
     counter: &mut i64,
     born: bool,
+    news: &mut Vec<(ItemId, &'w Value)>,
 ) -> Result<Vec<Op>, Error> {
     let router = view.router;
     let mut view = Viewed::new(view)?;
@@ -177,6 +178,7 @@ pub fn diff(
         declared,
         ops: Vec::new(),
         fresh: FxHashMap::default(),
+        news,
         kept,
         stretch: Vec::new(),
         lis: Lis::default(),
@@ -887,9 +889,9 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
 
 /// What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
 /// far and the ids it minted, by their place in the write.
-struct Placer<'v, 'o, 'a> {
+struct Placer<'v, 'o, 'a, 'w> {
     view: &'v Viewed<'a>,
-    order: &'o Order<'a>,
+    order: &'o Order<'w>,
     author: Author,
     tie: Tie,
     counter: &'v mut i64,
@@ -898,6 +900,7 @@ struct Placer<'v, 'o, 'a> {
     declared: &'v Kind,
     ops: Vec<Op>,
     fresh: FxHashMap<usize, ItemId>,
+    news: &'o mut Vec<(ItemId, &'w Value)>,
     /// The new nodes' `_id`s a first state keeps ([`Matched`]).
     kept: ChosenSet<ItemId>,
     /// Each array's scratch, kept from one array to the next so the arrays allocate once.
@@ -957,7 +960,7 @@ impl Ends {
     }
 }
 
-impl Placer<'_, '_, '_> {
+impl Placer<'_, '_, '_, '_> {
     /// The id of the node a slot's array hangs under, none for the roots.
     fn under(&self, slot: usize) -> Result<Option<ItemId>, Error> {
         let Some(at) = slot.checked_sub(1) else {
@@ -1090,6 +1093,7 @@ impl Placer<'_, '_, '_> {
                 .ok_or_else(|| Error::mismatch("a written node past the write"))?;
             items.push(Item::new(id, stored(node, self.declared)?));
             nodes.push((id, node));
+            self.news.push((id, node));
         }
         if !items.is_empty() {
             self.ops.push(Op::Nest {

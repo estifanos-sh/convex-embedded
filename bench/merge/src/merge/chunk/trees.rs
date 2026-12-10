@@ -279,6 +279,7 @@ impl Tree {
             author,
             counter,
             false,
+            &mut Vec::new(),
         )
     }
 
