@@ -48,7 +48,7 @@
     "harness": "core spaced keystroke",
     "gate": "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)",
     "owner": "wfollow / P3",
-    "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 36.1/11.7 at 19, 47.0/11.0 at 1000 (652.8 read a push): chunks:hold reads 31.0 a keystroke at 1000, roomRecords 16.9 (room.ts:410 references and :437 ranks, by_record over the writer's held range, once a field a record, from chunks.ts:576 and chunked/fold.ts:533), roomUnits 8.2 (room.ts:484 render), chunkHeads 4.2 and chunkBodies 3.2 (chunked/reads.ts:110-169)"
+    "cause": "bar 9.4 read, 5.6 written a keystroke (blocks:type plain 4 and 1, plus three field log bases, three rows and a receipt); measured 28.5/24.5 at depth 1, 20.8/11.7 at 19, 16.3/10.6 at 1000 (815.2 read a push of 50.3 records): roomUnits 4.2 a keystroke at 1000 (room.ts render), fieldLog 2.0 (the rich body's log row and its base), roomRecords 1.0; a rich text's record logs and settles on the field log"
   },
   {
     "side": "scale",
@@ -62,7 +62,7 @@
     "harness": "core spaced keystroke",
     "gate": "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)",
     "owner": "wfollow / P3",
-    "cause": "a push makes 12 component calls at depth 1 and 45-62 at 1000, one fields:push, fields:view, chunks:hold and chunks:lows a record (14.4 records a push) beside chunks:view, chunks:log and fields:walk; a settle makes 1-3 (fields:driving twice, fields:fold, fields:hand); each record schedules its own steps:pass job (pass.ts:57), 2000 jobs for 2000 keystrokes"
+    "cause": "a push makes 9 component calls at depth 1 and 17-61 at 1000: one fields:push a record, for a record rendering its held fields logs alone to learn what it rendered (replays.ts), beside one or two chunks:hold, chunks:view, fields:view and fields:walk a push; a settle makes 1-3 (fields:driving twice, fields:fold, fields:hand); each record schedules its own steps:pass job (pass.ts:57)"
   },
   {
     "side": "deployment",

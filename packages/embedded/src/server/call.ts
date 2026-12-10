@@ -105,6 +105,7 @@ interface Held {
   refs: ReadonlySet<string>;
   names: ReadonlySet<string>;
   bytes: number;
+  judging: boolean;
 }
 
 /** What a record's held fields add to its log and hold ({@link Meter.chunks}). */
@@ -648,6 +649,8 @@ export class Call {
     const held: Held[] = [];
     const counters = new Set<number>();
     const behind = new Set<string>();
+    /** {@link Hold}: the rows the run's trial tries, which a later record of it writing one shares. */
+    const tries = new Set<string>();
     let unheld: Entry | undefined;
     for (let next = at; next < Math.min(this.#bound, at + this.#reach); next += 1) {
       const record = request.records[next];
@@ -668,6 +671,9 @@ export class Call {
       const { args: given, reads: _reads, unfolded: _unfolded, ...other } = record;
       const rows = next === at ? first.rows : this.#rows(record);
       const heads = preparing?.held;
+      const judging =
+        this.#judging(record) || this.#unborn(record).some((place) => tries.has(Call.#at(place)));
+      if (judging) for (const place of this.#unborn(record)) tries.add(Call.#at(place));
       const entry: RunRequest["records"][number] = {
         functionName: record.functionName,
         args: next === at ? first.authored : await lineages.bind(recordOf(given) ?? {}, behind),
@@ -684,7 +690,7 @@ export class Call {
         seen: [...seen],
         ...this.#shown(record),
         ...(heads === undefined ? {} : { heads: heads.map((head) => Call.#left(head, counters)) }),
-        ...(this.#judging(record) || this.#fresh(record) ? { judged: true as const } : {}),
+        ...(judging || this.#fresh(record) ? { judged: true as const } : {}),
         ...(stood === undefined || stood.length === 0 ? {} : { stood }),
       };
       records.push(entry);
@@ -702,6 +708,7 @@ export class Call {
           ),
         ]),
         bytes: DocumentSize.value(entry),
+        judging,
       });
     }
     if (unheld !== undefined) {
@@ -712,9 +719,7 @@ export class Call {
     }
     this.#bound = Number.POSITIVE_INFINITY;
     const trying = new Map(
-      held.flatMap(({ pushed: record }) =>
-        this.#judging(record) ? [...this.#trying(record)] : [],
-      ),
+      held.flatMap(({ pushed: record, judging }) => (judging ? [...this.#trying(record)] : [])),
     );
     const trial =
       trying.size === 0
@@ -920,13 +925,9 @@ export class Call {
       this.#unjudged.add(record.counter);
       if (unjudged.rows.length > 0) this.#touched.set(record.counter, unjudged.rows);
       this.#plan.prepared.clear();
-      // A record naming no held field, which never renders unjudged, heads the next run, whose
-      // trial holds the rows it wrote once its records ran, so the records after it writing them
-      // share that trial rather than each a run of its own.
-      this.#bound =
-        unjudged.at === 0 && unjudged.rows.length > 0 && (record.held ?? []).length === 0
-          ? Number.POSITIVE_INFINITY
-          : at + unjudged.at;
+      // A run's first record heads the next run, which tries the holds it rendered unjudged, so
+      // the records after it writing those rows share that trial rather than each a run of its own.
+      this.#bound = unjudged.at === 0 ? Number.POSITIVE_INFINITY : at + unjudged.at;
       return -1;
     }
     const untried = Untried.decode(error);
