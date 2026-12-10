@@ -2,9 +2,10 @@ package dev.convex.embedded
 
 import dev.convex.android.SpanExporter
 import dev.convex.embedded.host.Native
-import dev.convex.embedded.host.closed
-import dev.convex.embedded.host.mapped
-import dev.convex.embedded.host.opened
+import dev.convex.embedded.host.Settled
+import dev.convex.embedded.platform.Owner
+import dev.convex.embedded.platform.Platform
+import dev.convex.embedded.platform.Slot
 import dev.convex.embedded.host.Performer
 import dev.convex.embedded.host.Released
 import dev.convex.embedded.host.Settle
@@ -15,15 +16,11 @@ import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreEffect
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.Failure
-import dev.convex.embedded.wire.HostFailure
-import dev.convex.embedded.wire.HostFailureKind
-import dev.convex.embedded.wire.Reply
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
 import dev.convex.embedded.wire.Writer
-import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -37,7 +34,6 @@ import dev.convex.android.Publication
 import dev.convex.android.SessionState
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
-import java.security.SecureRandom
 import java.util.concurrent.Executors
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -115,14 +111,14 @@ internal class Device private constructor(
   private val context: Context,
   /** docs/spec/sync/status.yaml, Exported */
   private val spans: Spans?,
-) : Transport {
+) : Transport, Owner {
   private var key: String? = null
   private var cache: String? = null
-  private var slot: Slot? = null
+  private var platform: Platform? = null
 
-  private val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-host") }
-  val host = executor.asCoroutineDispatcher()
-  val scope = CoroutineScope(SupervisorJob() + host)
+  override val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-host") }
+  override val host = executor.asCoroutineDispatcher()
+  override val scope = CoroutineScope(SupervisorJob() + host)
 
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val writes = HashSet<Long>()
@@ -155,7 +151,7 @@ internal class Device private constructor(
   }
 
   /** The native host's number while it holds a store, else 0, which the native side refuses. */
-  val handle: Long
+  override val handle: Long
     get() = when (val now = state) {
       is State.Open -> now.handle
       is State.Ended -> now.handle ?: 0L
@@ -166,8 +162,6 @@ internal class Device private constructor(
   private val refusal: StoreFailure
     get() = (state as? State.Ended)?.error ?: StoreFailure(ENDED)
 
-  val sockets = Sockets(this)
-  val transfers = Transfers(this)
   val identity = Identity(this)
   /** Where replication stands, as the core last reported it. */
   private var status: Status? = null
@@ -180,24 +174,6 @@ internal class Device private constructor(
   val rooms = MutableStateFlow<List<PeerRoom>?>(null)
   /** How many readers observe the rooms. */
   private var observers = 0
-  /** The local network's DNS-SD while the loop's endpoint is open (docs/spec/sync/peers.yaml, Advertised). */
-  private var nearby: Nearby? = null
-  private val reports = object : Reports {
-    override val executor = this@Device.executor
-
-    override fun post(work: () -> Unit) {
-      scope.launch { work() }
-    }
-
-    override fun found(key: ByteArray, addresses: ByteArray) {
-      give(CoreInput.Found(key, addresses))
-    }
-
-    override fun browsed() {
-      give(CoreInput.Browsed)
-    }
-  }
-
   /**
    * Where replication stands, each time the core reports it moved; one set on the core's thread
    * hears the last report first, so none made before it is lost.
@@ -249,7 +225,7 @@ internal class Device private constructor(
    * On the host's thread: queues `input` for the core's next turn; the number the core gave a call
    * or watch it opens, 0 once the store stopped taking inputs.
    */
-  fun give(input: CoreInput): Long {
+  override fun give(input: CoreInput): Long {
     val open = state as? State.Open ?: return 0L
     val out = Writer()
     writeInput(out, input)
@@ -279,7 +255,7 @@ internal class Device private constructor(
       try {
         val turn = Turn()
         val stood = stamp
-        val effects = effects(reply)
+        val effects = Platform.effects(reply)
         if (effects.any { it is CoreEffect.Fill }) reply.fill(0)
         for (effect in effects) perform(effect, turn)
         land(turn, stamp.takeIf { it != stood })
@@ -354,17 +330,6 @@ internal class Device private constructor(
       landed = if (kind == CallKind.Mutation) landed else null,
     )
 
-  /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
-  private fun effects(reply: ByteArray): List<CoreEffect> {
-    return Reply.read(reply) { input ->
-      input.bool()
-      if (input.bool()) input.f64()
-      val out = ArrayList<CoreEffect>()
-      while (!input.done) out.add(readEffect(input))
-      out
-    }
-  }
-
   /**
    * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
    * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
@@ -411,7 +376,7 @@ internal class Device private constructor(
       }
       is CoreEffect.Connect, is CoreEffect.Send, is CoreEffect.Cancel, is CoreEffect.Close, is CoreEffect.Auth,
       is CoreEffect.Upload, is CoreEffect.Download, is CoreEffect.Fetch, is CoreEffect.Slot, is CoreEffect.Fill,
-      is CoreEffect.Empty, is CoreEffect.Mark, is CoreEffect.Browse, is CoreEffect.Advertise ->
+      is CoreEffect.Empty, is CoreEffect.Mark, is CoreEffect.Browse, is CoreEffect.Advertise, is CoreEffect.Unlisten ->
         if (state is State.Open) platform(effect) else if (effect is CoreEffect.Fill) effect.secret.fill(0)
       is CoreEffect.Taken -> Unit
       is CoreEffect.Identity -> Unit
@@ -447,10 +412,6 @@ internal class Device private constructor(
       is CoreEffect.Keyed -> Unit
       is CoreEffect.Share -> share(effect.link)
       is CoreEffect.Listen -> Unit
-      is CoreEffect.Unlisten -> {
-        nearby?.close()
-        nearby = null
-      }
       is CoreEffect.Dial -> Unit
       is CoreEffect.Transmit -> Unit
       is CoreEffect.Channel -> Unit
@@ -465,29 +426,7 @@ internal class Device private constructor(
 
   /** Performs an effect that reaches the platform, which only an open store asks for. */
   private fun platform(effect: CoreEffect) {
-    when (effect) {
-      is CoreEffect.Connect -> {
-        mark("connect")
-        sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
-      }
-      is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
-      is CoreEffect.Cancel -> transfers.cancel(effect.op)
-      is CoreEffect.Close -> sockets.close(effect.socket)
-      is CoreEffect.Auth -> identity.token(effect.op, effect.forceRefreshToken)
-      is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)
-      is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
-      is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
-      is CoreEffect.Slot -> slotted(effect.op, effect.name, effect.synced, effect.count)
-      is CoreEffect.Fill -> filled(effect.op, effect.name, effect.secret, effect.synced, effect.count)
-      is CoreEffect.Empty -> emptied(effect.op, effect.name, effect.synced)
-      is CoreEffect.Mark -> marked(effect.op, effect.name, effect.count)
-      is CoreEffect.Browse -> nearby?.browse(effect.add, effect.drop)
-      is CoreEffect.Advertise -> {
-        nearby?.close()
-        nearby = Nearby(reports, context, effect.key, effect.port.toInt())
-      }
-      else -> Unit
-    }
+    if (effect is CoreEffect.Auth) identity.token(effect.op, effect.forceRefreshToken) else platform?.perform(effect)
   }
 
   /**
@@ -501,75 +440,6 @@ internal class Device private constructor(
       context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (error: RuntimeException) {
       Log.e("ConvexEmbedded", "keys.share: ${error.javaClass.simpleName}")
-    }
-  }
-
-  /** Reads the secret slot [name] off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
-  private fun slotted(op: Long, name: String, synced: Boolean, count: Long?) {
-    val slot = slot ?: return
-    val held = if (synced) Synced(context, slot) else null
-    scope.launch(Dispatchers.IO) {
-      val input = try {
-        val secret = when {
-          held != null -> held.read(name)
-          count != null -> slot.device(name, count)
-          else -> slot.read(name)
-        }
-        CoreInput.Slotted(op, secret = secret)
-      } catch (error: Exception) {
-        CoreInput.Slotted(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
-      }
-      try {
-        withContext(host) { give(input) }
-      } finally {
-        input.secret?.fill(0)
-      }
-    }
-  }
-
-  /** Writes [secret] to the empty slot [name] off the core's thread, answered `filled`. */
-  private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean, count: Long?) {
-    val slot = slot ?: return
-    val held = if (synced) Synced(context, slot) else null
-    scope.launch(Dispatchers.IO) {
-      val input = try {
-        if (held != null) held.fill(name, secret) else slot.fill(name, secret, count)
-        CoreInput.Filled(op)
-      } catch (error: Exception) {
-        CoreInput.Filled(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
-      } finally {
-        secret.fill(0)
-      }
-      withContext(host) { give(input) }
-    }
-  }
-
-  /** Removes the slot [name] off the core's thread, answered `emptied`. */
-  private fun emptied(op: Long, name: String, synced: Boolean) {
-    val slot = slot ?: return
-    val held = if (synced) Synced(context, slot) else null
-    scope.launch(Dispatchers.IO) {
-      val input = try {
-        if (held != null) held.empty(name) else slot.empty(name)
-        CoreInput.Emptied(op)
-      } catch (error: Exception) {
-        CoreInput.Emptied(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
-      }
-      withContext(host) { give(input) }
-    }
-  }
-
-  /** docs/spec/storage/durability.md, Marker */
-  private fun marked(op: Long, name: String, count: Long) {
-    val slot = slot ?: return
-    scope.launch(Dispatchers.IO) {
-      val input = try {
-        slot.mark(name, count)
-        CoreInput.Marked(op)
-      } catch (error: Exception) {
-        CoreInput.Marked(op, failure = HostFailure(HostFailureKind.Refused, error.message ?: error.javaClass.simpleName))
-      }
-      withContext(host) { give(input) }
     }
   }
 
@@ -666,10 +536,7 @@ internal class Device private constructor(
     taken.clear()
     edges?.let { (context, callbacks) -> context.unregisterComponentCallbacks(callbacks) }
     edges = null
-    transfers.abort()
-    sockets.closeAll()
-    nearby?.close()
-    nearby = null
+    platform?.close()
     scope.launch {
       val outcome = runCatching { if (handle != null) Native.closed(handle) else Unit }
       for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
@@ -735,29 +602,6 @@ internal class Device private constructor(
 
   companion object {
     /**
-     * The key of the store at `path`, read from its slot before the open reads any byte
-     * (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
-     * before the store opens, and one that cannot be read refuses the open, writing nothing.
-     */
-    private fun key(slot: Slot, path: String): ByteArray {
-      val name = Native.storeSlot(path)
-      val held = try {
-        slot.read(name)
-      } catch (error: Slot.Refused) {
-        throw StoreFailure(Failure(message = error.message ?: error.code, code = error.code))
-      }
-      held?.let { return it }
-      val drawn = ByteArray(32).also { SecureRandom().nextBytes(it) }
-      try {
-        slot.fill(name, drawn)
-      } catch (error: Exception) {
-        drawn.fill(0)
-        throw StoreFailure(Failure(message = "the store's slot could not be filled: ${error.message}", code = Slot.STORAGE))
-      }
-      return drawn
-    }
-
-    /**
      * Opens the store `store` names and installs the application's functions in its core, its pack
      * read while the store opens.
      */
@@ -777,12 +621,19 @@ internal class Device private constructor(
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
       val device = Device(deployment, taken, store.application, exporter?.let(::Spans))
-      if (dialed != null) device.scope.launch { device.sockets.prime(dialed[0], dialed[1]) }
       device.cache = store.cache
       val slot = Slot(store.path, device.context.noBackupFilesDir)
-      device.slot = slot
+      val platform = Platform(device, device.context, slot)
+      device.platform = platform
+      if (dialed != null) device.scope.launch { platform.sockets.prime(dialed[0], dialed[1]) }
       try {
-        val key = withContext(Dispatchers.IO) { key(slot, store.path) }
+        val key = withContext(Dispatchers.IO) {
+          try {
+            Platform.key(slot, store.path)
+          } catch (error: Slot.Refused) {
+            throw StoreFailure(Failure(message = error.message ?: error.code, code = error.code))
+          }
+        }
         try {
           val handle = Native.opened(store.path, store.path, UNAUTHENTICATED, key, device.performer)
           withContext(device.host) { device.opened(handle) }
@@ -792,7 +643,7 @@ internal class Device private constructor(
         mark("opened")
       } catch (error: Exception) {
         placing.cancel()
-        withContext(NonCancellable + device.host) { device.sockets.closeAll() }
+        withContext(NonCancellable + device.host) { platform.close() }
         device.release()
         throw error
       }
@@ -813,9 +664,7 @@ internal class Device private constructor(
       device
     }
 
-    internal fun mark(name: String) {
-      if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "launch $name")
-    }
+    internal fun mark(name: String) = Platform.mark(name)
 
     private const val TAG = "ConvexEmbedded"
     private const val UNAUTHENTICATED = "unauthenticated"
@@ -864,4 +713,47 @@ internal class Taken {
   fun close() {
     Native.holdClose(hold)
   }
+}
+
+private suspend fun settling(start: (Settled) -> Unit): Long =
+  suspendCancellableCoroutine { continuation ->
+    try {
+      start(
+        Settled { handle, error ->
+          if (error == null) continuation.resume(handle) else continuation.resumeWithException(StoreFailure.bridge(error))
+        },
+      )
+    } catch (error: IllegalStateException) {
+      continuation.resumeWithException(StoreFailure(error.message ?: "the store failed"))
+    }
+  }
+
+/** The handle of the store opened at `path` under `key`, whose effects reach `performer`. */
+private suspend fun Native.opened(
+  path: String,
+  selectorKey: String,
+  defaultIdentityKey: String,
+  key: ByteArray,
+  performer: Performer,
+): Long = settling { open(path, selectorKey, defaultIdentityKey, key, performer, it) }
+
+/** The application whose manifest is `root`, inside the app's package, which the core installs. */
+private suspend fun Native.mapped(root: String): EmbeddedApp =
+  suspendCancellableCoroutine { continuation ->
+    try {
+      map(root) { graph, schema, store, error ->
+        if (error != null || graph == null || schema == null || store == null) {
+          continuation.resumeWithException(StoreFailure.bridge(error ?: "the pack was not read"))
+        } else {
+          continuation.resume(EmbeddedApp(root, schema, graph, store))
+        }
+      }
+    } catch (error: IllegalStateException) {
+      continuation.resumeWithException(StoreFailure(error.message ?: "the pack was not read"))
+    }
+  }
+
+/** Returns once the store at `handle` has released its files. */
+private suspend fun Native.closed(handle: Long) {
+  settling { close(handle, it) }
 }

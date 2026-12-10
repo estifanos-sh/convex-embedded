@@ -18,8 +18,8 @@ abi-c = ["dep:cbindgen", "dep:thiserror", "endpoint"]
 # JNI, which the Android library and React Native Android's platform call, over the C ABI.
 abi-jni = ["abi-c", "dep:jni"]
 # What `packages/embedded/bench/native/diagnose.ts` reads out of a diagnostics build: the process's
-# memory and a hold on every socket's frames (React Native Android), and the crossings every host
-# makes into its cores (`src/tally.rs`). Never in a shipped library.
+# memory, a gate on every socket's frames, and the crossings every host makes into its cores
+# (`src/tally.rs`). Never in a shipped library.
 diagnostics = ["abi-c", "dep:rustix"]
 # The iroh-compatible endpoint (`crates/endpoint`, its relay over the loop's byte stream) and the
 # loop's UDP and relay sockets (`src/endpoint`). Both ABIs and the Node addon enable it.

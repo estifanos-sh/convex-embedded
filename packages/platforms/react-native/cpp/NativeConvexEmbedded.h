@@ -17,7 +17,8 @@ struct Listeners;
 /// The pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the host library's C ABI. The
 /// core and QuickJS run on the library's serial thread; each method here posts to it or to the
 /// platform and settles its promise through the JavaScript call invoker. Each store's performer
-/// hands its IO to the platform on that thread and its application's effects to JavaScript.
+/// hands its IO to the platform's native library on that thread and its application's effects to
+/// JavaScript.
 class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbedded> {
  public:
   NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker,
@@ -46,9 +47,6 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   jsi::Value exportFile(jsi::Runtime &rt, double handle, std::string key, double op, double size,
                         std::optional<std::string> contentType);
   void releaseFile(jsi::Runtime &rt, double handle, std::string url);
-  void advertise(jsi::Runtime &rt, double handle, jsi::Object key, double port);
-  void browse(jsi::Runtime &rt, double handle, jsi::Object add, jsi::Object drop);
-  void unadvertise(jsi::Runtime &rt, double handle);
   jsi::Value importBlob(jsi::Runtime &rt, double handle, std::string blobId, double offset,
                         double size, double op, double chunk);
   jsi::Value exportBlob(jsi::Runtime &rt, double handle, std::string key, double op, double size);

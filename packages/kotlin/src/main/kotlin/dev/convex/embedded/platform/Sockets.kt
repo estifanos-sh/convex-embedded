@@ -1,4 +1,4 @@
-package dev.convex.embedded
+package dev.convex.embedded.platform
 
 import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CoreInput
@@ -20,7 +20,7 @@ import okhttp3.WebSocketListener
  * stay in the TCP connection, and nothing queues here. The core keeps every clock of a socket, its
  * reconnect backoff and its silence close, and closes the socket through `close` when one fires.
  */
-internal class Sockets(private val device: Device) {
+internal class Sockets(private val owner: Owner) {
   // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
   private val client = OkHttpClient.Builder()
     .connectTimeout(0, TimeUnit.MILLISECONDS)
@@ -76,7 +76,7 @@ internal class Sockets(private val device: Device) {
     val web: WebSocket = client.newWebSocket(request(url, header), this)
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
-      device.scope.launch {
+      owner.scope.launch {
         if ((state as? State.Primed)?.line === this@Line) link.compareAndSet(Link.Primed, Link.Accepted) else if (live) open(this@Line)
       }
     }
@@ -84,15 +84,15 @@ internal class Sockets(private val device: Device) {
     override fun onMessage(webSocket: WebSocket, text: String) {
       ready.await()
       val socket = when (val now = link.get()) {
-        is Link.Open -> if (link.compareAndSet(now, Link.Framed(now.socket))) now.socket.also { Device.mark("frame") } else return
+        is Link.Open -> if (link.compareAndSet(now, Link.Framed(now.socket))) now.socket.also { Platform.mark("frame") } else return
         is Link.Framed -> now.socket
         Link.Primed, Link.Accepted, is Link.Dialed, Link.Dropped -> return
       }
-      val unread = Native.frame(device.handle, socket, text) ?: return
-      device.scope.launch {
+      val unread = Native.frame(owner.handle, socket, text) ?: return
+      owner.scope.launch {
         if (!live) return@launch
         drop(this@Line, 1000, unread)
-        device.give(CoreInput.Closed(socket, unread))
+        owner.give(CoreInput.Closed(socket, unread))
       }
     }
 
@@ -112,15 +112,15 @@ internal class Sockets(private val device: Device) {
     private fun gone(reason: String, code: Long? = null) {
       val was = link.getAndSet(Link.Dropped)
       ready.countDown()
-      device.scope.launch {
+      owner.scope.launch {
         if ((state as? State.Primed)?.line === this@Line) state = State.Idle
         if (!live) return@launch
         state = State.Down
         when (was) {
-          is Link.Open -> device.give(CoreInput.Closed(was.socket, reason, code))
-          is Link.Framed -> device.give(CoreInput.Closed(was.socket, reason, code))
+          is Link.Open -> owner.give(CoreInput.Closed(was.socket, reason, code))
+          is Link.Framed -> owner.give(CoreInput.Closed(was.socket, reason, code))
           is Link.Dialed ->
-            device.give(CoreInput.Connected(was.socket, failure = HostFailure(HostFailureKind.Network, reason)))
+            owner.give(CoreInput.Connected(was.socket, failure = HostFailure(HostFailureKind.Network, reason)))
           Link.Primed, Link.Accepted, Link.Dropped -> Unit
         }
       }
@@ -165,8 +165,8 @@ internal class Sockets(private val device: Device) {
   private fun open(held: Line) {
     val was = held.link.get() as? Link.Dialed ?: return
     if (!held.link.compareAndSet(was, Link.Open(was.socket))) return
-    Device.mark("connected")
-    device.give(CoreInput.Connected(was.socket))
+    Platform.mark("connected")
+    owner.give(CoreInput.Connected(was.socket))
     held.ready.countDown()
   }
 
@@ -182,12 +182,12 @@ internal class Sockets(private val device: Device) {
         if (now.socket != socket) return
         if (held.web.send(message)) return
         drop(held, null, null)
-        device.give(CoreInput.Closed(socket, reason))
+        owner.give(CoreInput.Closed(socket, reason))
       }
       is Link.Dialed -> {
         if (now.socket != socket) return
         drop(held, null, null)
-        device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
+        owner.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
       }
       Link.Primed, Link.Accepted, Link.Dropped -> Unit
     }

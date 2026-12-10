@@ -1,6 +1,5 @@
 import Combine
 import Foundation
-import Network
 import Security
 import UIKit
 import os
@@ -28,7 +27,7 @@ typealias TokenSource = (_ refresh: Bool) async throws -> String?
 /// class each turn's effects, and the one serial queue of this class's host code, which performs
 /// them and takes every event that reaches it (sockets, transfers, the application's calls). No
 /// state of the class is touched off that queue.
-final class Host: CorePerformer, @unchecked Sendable {
+final class Host: CorePerformer, Owner, @unchecked Sendable {
   /// The host's label of this device, which its account seals (docs/spec/sync/keys.yaml,
   /// Labeled): the family its model identifier names ("iPhone", "iPad"), a simulator's the one it
   /// simulates, and "Mac" where the identifier names none. Read through `uname`, which no actor
@@ -65,7 +64,6 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   static let log = Logger(subsystem: "dev.convex.embedded", category: "store")
-  private static let launch = Logger(subsystem: "dev.convex.embedded", category: "launch")
   private static let ended = Wire.Failure(code: "EMBEDDED_CLOSED", message: "method called after shutdown began")
   private static let unauthenticated = "unauthenticated"
 
@@ -90,13 +88,11 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// The public key the build signed the pack with, nil for an unsigned build.
   private var key: String?
   private var cache: String?
-  private var group: String?
-  private var store: String?
   /// The provider the core numbered for this client, which its calls and watches are made as.
   private(set) var provider: UInt32 = 0
-  private lazy var sockets = Sockets(device: self)
-  private lazy var transfers = Transfers(device: self)
-  private let reachability = NWPathMonitor()
+  private let group: String?
+  private let store: String
+  private lazy var platform = Platform(owner: self, group: group, store: store)
   /// Where replication stands, as the core last reported it.
   private var status: Wire.Status?
   /// Where replication stands, each time the core reports it moved; one set hears the last report
@@ -116,8 +112,10 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// docs/spec/sync/status.yaml, Exported
   private let spans: Spans?
 
-  private init(deployment: Deployment?, taken: Taken, spans: Spans?) {
+  private init(deployment: Deployment?, taken: Taken, spans: Spans?, group: String?, store: String) {
     self.deployment = deployment
+    self.group = group
+    self.store = store
     self.taken = taken
     self.spans = spans
   }
@@ -127,17 +125,17 @@ final class Host: CorePerformer, @unchecked Sendable {
   static func open(
     store: EmbeddedStore, deployment: Deployment?, taken: Taken, exporter: (any SpanExporter)?
   ) async throws -> Host {
-    Self.mark("open")
+    Platform.mark("open")
     try Core.admit()
     try store.prepare()
     async let placing = Self.map(store)
-    let device = Host(deployment: deployment, taken: taken, spans: exporter.map(Spans.init))
+    let device = Host(
+      deployment: deployment, taken: taken, spans: exporter.map(Spans.init),
+      group: store.keychainAccessGroup, store: store.path)
     if let deployment, let dial = Core.dial(deployment: deployment.url, client: deployment.clientId) {
-      device.run { device.sockets.prime(url: dial.url, client: dial.client) }
+      device.run { device.platform.sockets.prime(url: dial.url, client: dial.client) }
     }
     device.cache = store.cache
-    device.group = store.keychainAccessGroup
-    device.store = store.path
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
@@ -145,7 +143,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     defer { Slot.wipe(key) }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
       Core.open(path: store.path, identity: unauthenticated, key: key, performer: device) { result in
-        Self.mark("opened")
+        Platform.mark("opened")
         device.queue.async {
           switch result {
           case .success(let core):
@@ -160,7 +158,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     do {
       try opening.get()
     } catch {
-      device.run { device.sockets.closeAll() }
+      device.run { device.platform.close() }
       _ = try? await placing
       throw error
     }
@@ -279,14 +277,10 @@ final class Host: CorePerformer, @unchecked Sendable {
     }
   }
 
-  static func mark(_ name: String) {
-    launch.debug("launch \(name, privacy: .public)")
-  }
-
   private static func map(_ store: EmbeddedStore) async throws -> Placed {
     try await withCheckedThrowingContinuation { continuation in
       Core.map(root: store.root) {
-        Self.mark("mapped")
+        Platform.mark("mapped")
         continuation.resume(with: $0)
       }
     }
@@ -309,7 +303,7 @@ final class Host: CorePerformer, @unchecked Sendable {
         }
         if self.spans != nil { self.give(.observe(peers: false, keys: false, spans: true)) }
         self.open({ .install(call: $0, root: placed.root, files: [], key: self.key, cache: self.cache) }, answered: {
-          Self.mark("installed")
+          Platform.mark("installed")
           settle(0)($0)
         })
         self.open({ .arrive(call: $0, hosted: hosted) }, answered: settle(1))
@@ -334,19 +328,11 @@ final class Host: CorePerformer, @unchecked Sendable {
     }
     try await on { self.provider = provider }
     if deployment != nil {
-      reachability.pathUpdateHandler = { [weak self] path in
-        self?.queue.async { self?.network(online: path.status == .satisfied) }
-      }
-      reachability.start(queue: queue)
+      platform.watch()
       if results.count > 2, case .failure(let error) = results[2] {
         Self.log.error("\(String(describing: error), privacy: .public)")
       }
     }
-  }
-
-  /// Runs `work` on the queue.
-  func run(_ work: @escaping () -> Void) {
-    queue.async(execute: work)
   }
 
   /// Runs `work` on the queue and answers what it returned.
@@ -382,10 +368,6 @@ final class Host: CorePerformer, @unchecked Sendable {
       fail(error)
       return nil
     }
-  }
-
-  private func network(online: Bool) {
-    core?.network(online: online)
   }
 
   /// The core while the store takes inputs; read on the queue.
@@ -562,9 +544,7 @@ final class Host: CorePerformer, @unchecked Sendable {
     taken.clear()
     for edge in edges { NotificationCenter.default.removeObserver(edge) }
     edges = []
-    reachability.cancel()
-    transfers.abort()
-    sockets.closeAll()
+    platform.close()
     let done = Task {
       let failure: Error? = await withCheckedContinuation { continuation in
         guard let core else { return continuation.resume(returning: nil) }
@@ -594,7 +574,7 @@ final class Host: CorePerformer, @unchecked Sendable {
       do {
         var turn = Turn()
         let stood = self.stamp
-        let effects = try Self.effects(reply)
+        let effects = try Platform.effects(reply)
         if effects.contains(where: { if case .fill = $0 { true } else { false } }) {
           Slot.wipe(reply)
         }
@@ -622,18 +602,6 @@ final class Host: CorePerformer, @unchecked Sendable {
     let at = stamp
     DispatchQueue.main.async {
       if !shut.closed { taken.land(at, turn.landing, took: turn.took) }
-    }
-  }
-
-  /// The effects a turn released, behind the byte that says whether more is owed and the instant
-  /// the core next wakes at.
-  private static func effects(_ reply: [UInt8]) throws -> [Wire.CoreEffect] {
-    try Wire.Reply.read(reply) { input in
-      _ = try input.bool()
-      if try input.bool() { _ = try input.f64() }
-      var effects: [Wire.CoreEffect] = []
-      while !input.done { effects.append(try Wire.readEffect(input)) }
-      return effects
     }
   }
 
@@ -689,92 +657,8 @@ final class Host: CorePerformer, @unchecked Sendable {
   }
 
   private func platform(_ effect: Wire.CoreEffect) {
-    switch effect {
-    case .connect(let socket, let url, let client):
-      Self.mark("connect")
-      sockets.connect(socket: socket, url: url, client: client)
-    case .send(let socket, let message): sockets.send(socket: socket, message: message)
-    case .close(let socket): sockets.close(socket: socket)
-    case .auth(let op, _, let refresh): token(op: op, refresh: refresh)
-    case .upload(let op, let upload): transfers.upload(op: op, upload: upload)
-    case .download(let op, let url, let chunk): transfers.download(op: op, url: url, chunk: chunk)
-    case .cancel(let op): transfers.cancel(op: op)
-    case .fetch(let op, let request): transfers.fetch(op: op, request: request)
-    case .slot(let op, let name, let synced, let count): slot(op: op, name: name, synced: synced, count: count)
-    case .fill(let op, let name, let secret, let synced, let count):
-      fill(op: op, name: name, secret: secret, synced: synced, count: count)
-    case .empty(let op, let name, let synced): empty(op: op, name: name, synced: synced)
-    case .mark(let op, let name, let count): mark(op: op, name: name, count: count)
-    default: return
-    }
-  }
-
-  /// Reads the secret slot `name` off the core's thread, answered `slotted` (docs/spec/sync/keys.yaml,
-  /// Slot); the seed read is wiped once the core was given it, and a device gone meanwhile holds
-  /// nothing of it.
-  private func slot(op: UInt32, name: String, synced: Bool, count: UInt32?) {
-    let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let input: Wire.CoreInput
-      do {
-        let slot = Slot(group: group, synced: synced, store: store)
-        input = .slotted(op: op, secret: try count.map { try slot.device(name, count: $0) } ?? slot.read(name))
-      } catch {
-        input = .slotted(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
-      }
-      guard let self else { return Self.wipe(input) }
-      self.run {
-        self.give(input)
-        Self.wipe(input)
-      }
-    }
-  }
-
-  /// Writes `secret` to the empty slot `name` off the core's thread, answered `filled`; the seed is
-  /// wiped once written.
-  private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool, count: UInt32?) {
-    let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let input: Wire.CoreInput
-      do {
-        try Slot(group: group, synced: synced, store: store).fill(name, secret, count: count)
-        input = .filled(op: op)
-      } catch {
-        input = .filled(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
-      }
-      Slot.wipe(secret)
-      self?.run { self?.give(input) }
-    }
-  }
-
-  /// Removes the slot `name` off the core's thread, answered `emptied`.
-  private func empty(op: UInt32, name: String, synced: Bool) {
-    let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let input: Wire.CoreInput
-      do {
-        try Slot(group: group, synced: synced, store: store).empty(name)
-        input = .emptied(op: op)
-      } catch {
-        input = .emptied(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
-      }
-      self?.run { self?.give(input) }
-    }
-  }
-
-  /// docs/spec/storage/durability.md, Marker
-  private func mark(op: UInt32, name: String, count: UInt32) {
-    let store = store
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let input: Wire.CoreInput
-      do {
-        try Slot(store: store).mark(name, count)
-        input = .marked(op: op)
-      } catch {
-        input = .marked(op: op, failure: Wire.HostFailure(kind: .refused, message: "\(error)"))
-      }
-      self?.run { self?.give(input) }
-    }
+    if case .auth(let op, _, let refresh) = effect { return token(op: op, refresh: refresh) }
+    platform.perform(effect)
   }
 
   /// The key of the store at `path`, read from its slot before the open reads any byte
@@ -783,27 +667,8 @@ final class Host: CorePerformer, @unchecked Sendable {
   /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing; an access group the
   /// entitlements do not grant refuses it `EMBEDDED_INVALID_ARGUMENT`, which no retry clears.
   private static func key(_ path: String, group: String?) throws -> [UInt8] {
-    let name = Core.storeSlot(path)
     do {
-      if let held = try Slot(group: group).read(name) {
-        // `cem_open_path` reads 32 bytes from the key, and a Keychain item no fill wrote whole
-        // cannot be filled again: its add is a duplicate.
-        guard held.count == 32 else {
-          Slot.wipe(held)
-          throw Slot.Refused(status: errSecDecode)
-        }
-        return held
-      }
-      var drawn = [UInt8](repeating: 0, count: 32)
-      let status = SecRandomCopyBytes(kSecRandomDefault, drawn.count, &drawn)
-      guard status == errSecSuccess else { throw Slot.Refused(status: status) }
-      do {
-        try Slot(group: group).fill(name, drawn)
-      } catch {
-        Slot.wipe(drawn)
-        throw error
-      }
-      return drawn
+      return try Platform.key(path, group: group)
     } catch let refused as Slot.Refused where refused.status == errSecMissingEntitlement {
       throw ClientError.EmbeddedError(msg: "\(refused)", code: .invalidArgument, refusal: nil)
     } catch {
@@ -836,11 +701,6 @@ final class Host: CorePerformer, @unchecked Sendable {
     }
   }
 
-  /// Zeroes the seed `input` carries, if any, where it lies.
-  private static func wipe(_ input: Wire.CoreInput) {
-    if case .slotted(_, let secret?, _) = input { Slot.wipe(secret) }
-  }
-
   private func token(op: UInt32, refresh: Bool) {
     let source = source
     Task {
@@ -861,19 +721,6 @@ private struct Turn {
   var landing: [Hand] = []
   var settled: [() -> Void] = []
   var took: UInt32 = 0
-}
-
-/// docs/spec/queries/watches.yaml, Urls
-final class Hand {
-  let subscriber: UInt32
-  let hand: () -> Void
-  let shown: (() -> Void)?
-
-  init(subscriber: UInt32, hand: @escaping () -> Void, shown: (() -> Void)?) {
-    self.subscriber = subscriber
-    self.hand = hand
-    self.shown = shown
-  }
 }
 
 /// Whether a device's state left `open`, failed or closing: set on its queue with that move, read

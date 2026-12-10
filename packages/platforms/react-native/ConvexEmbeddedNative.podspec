@@ -24,6 +24,8 @@ Pod::Spec.new do |s|
 
   s.frameworks = "CoreFoundation", "Network", "Security", "UIKit"
   s.libraries = "iconv"
+  # `ios/ConvexMobile` links the Swift library's sources (`packages/swift/Sources/ConvexMobile`),
+  # whose `Platform` performs each store's effects as it does the library's own stores'.
   s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,hpp,cpp}"
   # C++ and Objective-C++ headers, kept out of the module Swift imports.
   s.private_header_files = "cpp/**/*.{h,hpp}", "ios/**/*.h"
@@ -40,8 +42,7 @@ Pod::Spec.new do |s|
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
   # `packages/embedded/bench/native/diagnose.ts` installs the pods with
-  # CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the memory read and the reconnect check's socket
-  # hold; every other build leaves them out.
+  # CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in the memory read; every other build leaves it out.
   if ENV["CONVEX_EMBEDDED_DIAGNOSTICS"] == "1"
     pod_settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = "$(inherited) CONVEX_EMBEDDED_DIAGNOSTICS"
     pod_settings["GCC_PREPROCESSOR_DEFINITIONS"] = "$(inherited) CONVEX_EMBEDDED_DIAGNOSTICS=1"

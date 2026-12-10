@@ -135,8 +135,8 @@ struct Leases : std::enable_shared_from_this<Leases> {
   }
 };
 
-/// The platform of iOS: URLSession's sockets and transfers, written in Swift
-/// (`ConvexEmbeddedApple.swift`), which this wraps for the C++ module.
+/// The platform of iOS, written in Swift (`ConvexEmbeddedApple.swift`) over the Swift library's
+/// `Platform`, which this wraps for the C++ module.
 class ApplePlatform final : public Platform {
  public:
   explicit ApplePlatform(NSObject *(^blobs)(void))
@@ -173,47 +173,40 @@ class ApplePlatform final : public Platform {
     return Origin{text(located), nullptr};
   }
 
-  void opened(uint64_t handle) override {
+  void key(const std::string &store, const std::optional<std::string> &group,
+           Answer<std::vector<uint8_t>> done) override {
+    [swift_ key:ns(store)
+          group:group ? ns(*group) : nil
+           done:^(NSString *error, NSMutableData *key) {
+             if (key == nil) return done(text(error), {});
+             const auto *bytes = static_cast<const uint8_t *>(key.bytes);
+             done(std::string(), std::vector<uint8_t>(bytes, bytes + key.length));
+           }];
+  }
+
+  void opened(uint64_t handle, const std::string &store,
+              const std::optional<std::string> &group) override {
     NSError *error = nil;
-    if (![swift_ opened:handle error:&error]) {
+    if (![swift_ opened:handle store:ns(store) group:group ? ns(*group) : nil error:&error]) {
       throw std::runtime_error(text(error.localizedDescription));
     }
     leases_->opened(handle);
+  }
+
+  void perform(uint64_t handle, const uint8_t *effects, size_t length) override {
+    NSData *lent = [NSData dataWithBytesNoCopy:const_cast<uint8_t *>(effects)
+                                        length:length
+                                  freeWhenDone:NO];
+    NSError *error = nil;
+    if (![swift_ perform:handle effects:lent error:&error]) {
+      throw std::runtime_error(text(error.localizedDescription));
+    }
   }
 
   std::shared_ptr<void> closing(uint64_t handle) override {
     std::shared_ptr<Latch> held = leases_->forget(handle);
     [swift_ closing:handle];
     return held;
-  }
-
-  void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
-                  Done opened) override {
-    NSMutableDictionary<NSString *, NSString *> *fields = [NSMutableDictionary dictionary];
-    for (const auto &[name, value] : headers) fields[ns(name)] = ns(value);
-    [swift_ socketOpen:handle
-                    id:id
-                   url:ns(url)
-               headers:fields
-                opened:^(NSString *error) { opened(text(error)); }];
-  }
-
-  void socketGone(uint64_t handle, uint32_t id, Gone gone) override {
-    [swift_ socketGone:handle
-                    id:id
-                  gone:^(NSNumber *code, NSString *reason) {
-                    gone(code == nil ? std::nullopt
-                                     : std::optional<uint32_t>(code.unsignedIntValue),
-                         text(reason));
-                  }];
-  }
-
-  void socketSend(uint64_t handle, uint32_t id, const std::string &message) override {
-    [swift_ socketSend:handle id:id message:ns(message)];
-  }
-
-  void socketClose(uint64_t handle, uint32_t id, int code, const std::string &reason) override {
-    [swift_ socketClose:handle id:id code:code reason:ns(reason)];
   }
 
   void exportFile(uint64_t handle, const std::string &key, uint32_t op, uint64_t size,
@@ -232,12 +225,6 @@ class ApplePlatform final : public Platform {
   void releaseFile(uint64_t handle, const std::string &url) override {
     [swift_ releaseFile:handle url:ns(url)];
   }
-
-  void advertise(uint64_t, const std::vector<uint8_t> &, uint32_t) override {}
-
-  void browse(uint64_t, const std::vector<uint8_t> &, const std::vector<uint8_t> &) override {}
-
-  void unadvertise(uint64_t) override {}
 
   void importBlob(uint64_t handle, const std::string &blobId, uint64_t offset, uint64_t size,
                   uint32_t op, uint32_t chunk, Done done) override {
@@ -267,118 +254,14 @@ class ApplePlatform final : public Platform {
                   }];
   }
 
-  void upload(uint64_t handle, const std::string &url, std::optional<std::string> contentType,
-              uint32_t op, uint64_t size, Answer<Upload> done) override {
-    [swift_ upload:handle
-               url:ns(url)
-       contentType:contentType ? ns(*contentType) : nil
-                op:op
-              size:size
-              done:^(NSString *error, NSInteger status, NSString *body) {
-                done(text(error), Upload{static_cast<int>(status), text(body)});
-              }];
-  }
-
-  void download(uint64_t handle, const std::string &url, uint32_t op, uint32_t chunk,
-                Answer<int> done) override {
-    [swift_ download:handle
-                 url:ns(url)
-                  op:op
-               chunk:chunk
-                done:^(NSString *error, NSInteger status) {
-                  done(text(error), static_cast<int>(status));
-                }];
-  }
-
-  void cancelDownload(uint64_t handle, uint32_t op) override {
-    [swift_ cancelDownload:handle op:op];
-  }
-
-  void slotRead(const std::string &store, const std::string &name, bool synced,
-                const std::optional<std::string> &group, std::optional<uint32_t> count,
-                Answer<std::optional<std::vector<uint8_t>>> done) override {
-    [swift_ slotRead:ns(store)
-                name:ns(name)
-              synced:synced
-               group:group ? ns(*group) : nil
-               count:count ? @(*count) : nil
-                done:^(NSString *error, NSMutableData *secret) {
-                  if (secret == nil) return done(text(error), std::nullopt);
-                  const auto *bytes = static_cast<const uint8_t *>(secret.bytes);
-                  done(text(error), std::vector<uint8_t>(bytes, bytes + secret.length));
-                }];
-  }
-
-  void slotFill(const std::string &store, const std::string &name, bool synced,
-                const std::optional<std::string> &group, const std::vector<uint8_t> &secret,
-                std::optional<uint32_t> count, Done done) override {
-    NSMutableData *lent = [NSMutableData dataWithBytes:secret.data() length:secret.size()];
-    [swift_ slotFill:ns(store)
-                name:ns(name)
-              synced:synced
-               group:group ? ns(*group) : nil
-              secret:lent
-               count:count ? @(*count) : nil
-                done:^(NSString *error) {
-                  done(text(error));
-                }];
-  }
-
-  void slotEmpty(const std::string &store, const std::string &name, bool synced,
+  void slotClear(const std::string &store, const std::string &name,
                  const std::optional<std::string> &group, Done done) override {
-    [swift_ slotEmpty:ns(store)
+    [swift_ slotClear:ns(store)
                  name:ns(name)
-               synced:synced
                 group:group ? ns(*group) : nil
                  done:^(NSString *error) {
                    done(text(error));
                  }];
-  }
-
-  void slotMark(const std::string &store, const std::string &name, uint32_t count,
-                Done done) override {
-    [swift_ slotMark:ns(store)
-                name:ns(name)
-               count:count
-                done:^(NSString *error) {
-                  done(text(error));
-                }];
-  }
-
-  void slotClear(const std::string &store, const std::string &name,
-                 const std::optional<std::string> &group, Done done) override {
-    slotEmpty(store, name, false, group, std::move(done));
-  }
-
-  void fetch(const std::string &method, const std::string &url, const Headers &headers,
-             std::optional<std::string> body, Answer<Fetched> done) override {
-    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:headers.size()];
-    NSMutableArray<NSString *> *values = [NSMutableArray arrayWithCapacity:headers.size()];
-    for (const auto &[name, value] : headers) {
-      [names addObject:ns(name)];
-      [values addObject:ns(value)];
-    }
-    NSData *payload = body ? [NSData dataWithBytes:body->data() length:body->size()] : nil;
-    [swift_ fetch:ns(method)
-              url:ns(url)
-            names:names
-           values:values
-             body:payload
-             done:^(NSString *error, NSInteger status, NSArray<NSString *> *keys,
-                    NSArray<NSString *> *entries, NSData *data, NSString *answered) {
-               Fetched fetched;
-               if (error == nil) {
-                 fetched.status = static_cast<int>(status);
-                 for (NSUInteger at = 0; at < keys.count && at < entries.count; at++) {
-                   fetched.headers.emplace_back(text(keys[at]), text(entries[at]));
-                 }
-                 if (data.length > 0) {
-                   fetched.body.assign(static_cast<const char *>(data.bytes), data.length);
-                 }
-                 fetched.url = text(answered);
-               }
-               done(text(error), std::move(fetched));
-             }];
   }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
@@ -387,8 +270,6 @@ class ApplePlatform final : public Platform {
     if (read.count != 2) throw std::runtime_error("task_info(TASK_VM_INFO) failed");
     return Memory{"phys_footprint", read[0].doubleValue, read[1].doubleValue};
   }
-
-  void hold(bool closed) override { [swift_ hold:closed]; }
 #endif
 
  private:

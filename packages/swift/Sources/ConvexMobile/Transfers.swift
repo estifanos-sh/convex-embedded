@@ -4,18 +4,18 @@ import Foundation
 /// reads its bytes a chunk at a time as URLSession takes the body, and a download appends its body
 /// in the pieces it receives, so no file's bytes pass through memory larger than a chunk. A
 /// download ends by its answer or the core's cancel; an upload ends by its answer alone. Every
-/// method runs on the device's queue; each completion reaches the core as its input.
+/// method runs on the owner's queue; each completion reaches the core as its input.
 final class Transfers {
-  private unowned let device: Host
+  private unowned let owner: any Owner
   private var downloads: [UInt32: URLSessionTask] = [:]
 
-  init(device: Host) {
-    self.device = device
+  init(owner: any Owner) {
+    self.owner = owner
   }
 
   func upload(op: UInt32, upload: Wire.Upload) {
-    guard let url = URL(string: upload.uploadUrl), let core = device.core else {
-      return device.give(.uploaded(op: op, failure: Self.failed("The upload URL is invalid.")))
+    guard let url = URL(string: upload.uploadUrl), let core = owner.core else {
+      return owner.give(.uploaded(op: op, failure: Self.failed("The upload URL is invalid.")))
     }
     var request = URLRequest(url: url)
     request.timeoutInterval = unbounded
@@ -23,16 +23,16 @@ final class Transfers {
     request.setValue(String(upload.size), forHTTPHeaderField: "Content-Length")
     if let type = upload.contentType { request.setValue(type, forHTTPHeaderField: "Content-Type") }
     let transfer = Transfer(body: { index in try core.chunk(op: op, index: index) }) {
-      [device] result in
-      device.run {
+      [owner] result in
+      owner.run {
         switch result {
         case .success(let (status, body)):
-          device.give(
+          owner.give(
             .uploaded(
               op: op,
               reply: Wire.UploadReply(status: UInt32(clamping: status), body: String(decoding: body, as: UTF8.self))))
         case .failure(let error):
-          device.give(.uploaded(op: op, failure: Self.failed(error.localizedDescription)))
+          owner.give(.uploaded(op: op, failure: Self.failed(error.localizedDescription)))
         }
       }
     }
@@ -40,20 +40,20 @@ final class Transfers {
   }
 
   func download(op: UInt32, url: String, chunk: UInt32) {
-    guard let target = URL(string: url), let core = device.core else {
-      return device.give(.downloaded(op: op, failure: Self.failed("The download URL is invalid.")))
+    guard let target = URL(string: url), let core = owner.core else {
+      return owner.give(.downloaded(op: op, failure: Self.failed("The download URL is invalid.")))
     }
     var request = URLRequest(url: target)
     request.timeoutInterval = unbounded
     let transfer = Transfer(sink: { piece in try core.append(op: op, piece: piece) }) {
-      [device, weak self] result in
-      device.run {
+      [owner, weak self] result in
+      owner.run {
         self?.downloads[op] = nil
         switch result {
         case .success(let (status, _)):
-          device.give(.downloaded(op: op, status: UInt32(clamping: status)))
+          owner.give(.downloaded(op: op, status: UInt32(clamping: status)))
         case .failure(let error):
-          device.give(.downloaded(op: op, failure: Self.failed(error.localizedDescription)))
+          owner.give(.downloaded(op: op, failure: Self.failed(error.localizedDescription)))
         }
       }
     }
@@ -65,7 +65,7 @@ final class Transfers {
     downloads[op]?.cancel()
   }
 
-  /// Cancels every download: the device closes, so the core no longer asks.
+  /// Cancels every download: the owner closes, so the core no longer asks.
   func abort() {
     for task in downloads.values { task.cancel() }
     downloads = [:]
@@ -75,14 +75,14 @@ final class Transfers {
   /// runtime does.
   func fetch(op: UInt32, request: Wire.FetchRequest) {
     guard let target = URL(string: request.url) else {
-      return device.give(.fetched(op: op, failure: Self.failed("The fetch URL is invalid.")))
+      return owner.give(.fetched(op: op, failure: Self.failed("The fetch URL is invalid.")))
     }
     var built = URLRequest(url: target)
     built.timeoutInterval = unbounded
     built.httpMethod = request.method
     for header in request.headers { built.addValue(header.value, forHTTPHeaderField: header.name) }
     built.httpBody = request.body.map { Data($0) }
-    Self.fetching.dataTask(with: built) { [device] data, response, error in
+    Self.fetching.dataTask(with: built) { [owner] data, response, error in
       let input: Wire.CoreInput
       if let response = response as? HTTPURLResponse {
         let headers = response.allHeaderFields.map { name, value in
@@ -99,7 +99,7 @@ final class Transfers {
         input = .fetched(
           op: op, failure: Self.failed(error?.localizedDescription ?? "The fetch answered no response."))
       }
-      device.run { device.give(input) }
+      owner.run { owner.give(input) }
     }.resume()
   }
 

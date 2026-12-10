@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "ConvexEmbeddedBuffer.hpp"
-#include "ConvexEmbeddedPerformed.hpp"
+#include "ConvexEmbeddedCodec.hpp"
 #include "ConvexEmbeddedRows.h"
 #include "ConvexEmbeddedViewed.hpp"
 #include "convex_embedded_host.h"
@@ -182,8 +182,6 @@ void answered(void *context, CemBuffer buffer) noexcept {
   settle->resolve([reply](jsi::Runtime &rt) -> jsi::Value { return jsi::ArrayBuffer(rt, reply); });
 }
 
-namespace performed = convex_embedded::performed;
-
 class Failed final : public jsi::MutableBuffer {
  public:
   explicit Failed(std::vector<uint8_t> bytes) : bytes_(std::move(bytes)) {}
@@ -218,17 +216,6 @@ void refuse(jsi::Runtime &rt, Listener &listener, const char *prefix, const char
   }
 }
 
-performed::HostFailure failure(const std::string &error) {
-  return {performed::HostFailureKind::Network, error};
-}
-
-performed::HostFailure refused(const std::string &error) {
-  return {performed::HostFailureKind::Refused, error};
-}
-
-/// The bytes of a store's key.
-constexpr size_t kKey = 32;
-
 /// `message` as the typed failure record (`{"code", "message"}`) a store's open rejects with, which
 /// JavaScript decodes as an `EMBEDDED_STORAGE` error (docs/spec/storage/cipher.md, Key).
 std::string storageFailure(const std::string &message) {
@@ -258,158 +245,16 @@ void wipe(std::vector<uint8_t> &bytes) noexcept {
 }
 
 /// One store's performer, the context of its `CemPerformer`, whose functions the library calls on
-/// the store's thread: the platform performs the store's IO, each completion handed back through
-/// `cem_give` from whichever thread finished, and JavaScript its application's effects. A
-/// completion that outlives the store finds its handle closed.
-class StorePerformer final : public performed::Performer,
-                             public std::enable_shared_from_this<StorePerformer> {
- public:
+/// the store's thread: the platform's native library performs the store's IO, each completion
+/// handed back through the library, and JavaScript its application's effects.
+struct StorePerformer {
   std::shared_ptr<CallInvoker> invoker;
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Listeners> listeners;
   /// Reset by `release`, the library's last call, on the store's thread like every other.
   std::shared_ptr<Listener> listener;
-  std::atomic<uint64_t> handle{0};
-  /// The store's resolved path, beside which its secret slots lie.
-  std::string store;
-  /// The Keychain access group its slots are read and filled in, on iOS; none for the default.
-  std::optional<std::string> group;
-
-  void connect(uint32_t socket, std::string url, std::string convexClientHeader) override {
-    {
-      std::lock_guard<std::mutex> guard(mutex_);
-      sockets_.insert(socket);
-    }
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->socketOpen(handle, socket, url, {{"Convex-Client", std::move(convexClientHeader)}},
-                           [self, socket](std::string error) { self->opened(socket, error); });
-    } catch (const std::exception &error) {
-      forget(socket);
-      give(performed::connected(socket, failure(error.what())));
-    }
-  }
-
-  void send(uint32_t socket, std::string message) override {
-    try {
-      platform->socketSend(handle, socket, message);
-    } catch (const std::exception &error) {
-      if (forget(socket))
-        give(performed::closed(socket, std::string("FailedToSendMessage: ") + error.what(),
-                               std::nullopt));
-    }
-  }
-
-  void close(uint32_t socket) override {
-    forget(socket);
-    try {
-      platform->socketClose(handle, socket, 1000, std::string());
-    } catch (const std::exception &) {
-    }
-  }
-
-  void upload(uint32_t op, performed::Upload upload) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->upload(handle, upload.uploadUrl, std::move(upload.contentType), op,
-                       static_cast<uint64_t>(upload.size),
-                       [self, op](std::string error, convex_embedded::Upload answer) {
-                         if (!error.empty()) {
-                           self->give(performed::uploaded(op, std::nullopt, failure(error)));
-                           return;
-                         }
-                         performed::UploadReply reply{static_cast<uint32_t>(answer.status),
-                                                      std::move(answer.body)};
-                         self->give(performed::uploaded(op, reply, std::nullopt));
-                       });
-    } catch (const std::exception &error) {
-      give(performed::uploaded(op, std::nullopt, failure(error.what())));
-    }
-  }
-
-  void download(uint32_t op, std::string url, uint32_t chunk) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->download(handle, url, op, chunk, [self, op](std::string error, int status) {
-        if (!error.empty()) {
-          self->give(performed::downloaded(op, std::nullopt, failure(error)));
-          return;
-        }
-        self->give(performed::downloaded(op, static_cast<uint32_t>(status), std::nullopt));
-      });
-    } catch (const std::exception &error) {
-      give(performed::downloaded(op, std::nullopt, failure(error.what())));
-    }
-  }
-
-  /// The core abandoned a download: the platform stops it, and still answers it.
-  void cancel(uint32_t op) override {
-    try {
-      platform->cancelDownload(handle, op);
-    } catch (const std::exception &) {
-    }
-  }
-
-  /// Reads the secret slot `name` on the platform's keystore, answered `slotted`; the seed is wiped
-  /// once given (docs/spec/sync/keys.yaml, Slot); a `synced` slot where the platform syncs it.
-  void slot(uint32_t op, std::string name, bool synced, std::optional<uint32_t> count) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->slotRead(store, name, synced, group, count,
-                         [self, op](std::string error, std::optional<std::vector<uint8_t>> secret) {
-                           std::vector<uint8_t> input =
-                               error.empty() ? performed::slotted(op, secret, std::nullopt)
-                                             : performed::slotted(op, std::nullopt, refused(error));
-                           if (secret) wipe(*secret);
-                           self->give(input);
-                           wipe(input);
-                         });
-    } catch (const std::exception &error) {
-      give(performed::slotted(op, std::nullopt, refused(error.what())));
-    }
-  }
-
-  /// Writes the seed `secret` to the empty slot `name`, answered `filled`; the platform copies it
-  /// for the write and it is wiped here once handed over.
-  void fill(uint32_t op, std::string name, std::vector<uint8_t> secret, bool synced,
-            std::optional<uint32_t> count) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->slotFill(store, name, synced, group, secret, count, [self, op](std::string error) {
-        self->give(performed::filled(
-            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
-      });
-    } catch (const std::exception &error) {
-      give(performed::filled(op, refused(error.what())));
-    }
-    wipe(secret);
-  }
-
-  /// docs/spec/storage/durability.md, Marker
-  void mark(uint32_t op, std::string name, uint32_t count) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->slotMark(store, name, count, [self, op](std::string error) {
-        self->give(performed::marked(
-            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
-      });
-    } catch (const std::exception &error) {
-      give(performed::marked(op, refused(error.what())));
-    }
-  }
-
-  /// Removes the slot `name`, answered `emptied`.
-  void empty(uint32_t op, std::string name, bool synced) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->slotEmpty(store, name, synced, group, [self, op](std::string error) {
-        self->give(performed::emptied(
-            op, error.empty() ? std::nullopt : std::optional<performed::HostFailure>(refused(error))));
-      });
-    } catch (const std::exception &error) {
-      give(performed::emptied(op, refused(error.what())));
-    }
-  }
+  /// Set by the open's answer, which the library calls on the store's thread before any turn.
+  uint64_t handle = 0;
 
   /// Tells the listener `prefix` and `cause`; when `cause` cannot be copied, `prefix` alone.
   void fail(const char *prefix, const char *cause) noexcept {
@@ -426,70 +271,6 @@ class StorePerformer final : public performed::Performer,
       }
     }
   }
-
-  void fetch(uint32_t op, performed::FetchRequest request) override {
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      convex_embedded::Headers headers;
-      headers.reserve(request.headers.size());
-      for (auto &header : request.headers)
-        headers.emplace_back(std::move(header.name), std::move(header.value));
-      std::optional<std::string> body;
-      if (request.body) body.emplace(request.body->begin(), request.body->end());
-      platform->fetch(request.method, request.url, headers, std::move(body),
-                      [self, op](std::string error, convex_embedded::Fetched fetched) {
-                        if (!error.empty()) {
-                          self->give(performed::fetched(op, std::nullopt, failure(error)));
-                          return;
-                        }
-                        performed::FetchReply reply{static_cast<uint32_t>(fetched.status),
-                                                    std::move(fetched.statusText),
-                                                    {},
-                                                    {fetched.body.begin(), fetched.body.end()},
-                                                    std::move(fetched.url)};
-                        reply.headers.reserve(fetched.headers.size());
-                        for (auto &[name, value] : fetched.headers)
-                          reply.headers.push_back({std::move(name), std::move(value)});
-                        self->give(performed::fetched(op, reply, std::nullopt));
-                      });
-    } catch (const std::exception &error) {
-      give(performed::fetched(op, std::nullopt, failure(error.what())));
-    }
-  }
-
- private:
-  void give(const std::vector<uint8_t> &input) {
-    cem_give(handle, input.data(), input.size(), nullptr);
-  }
-
-  /// Whether `socket` was still the core's, which it no longer is.
-  bool forget(uint32_t socket) {
-    std::lock_guard<std::mutex> guard(mutex_);
-    return sockets_.erase(socket) > 0;
-  }
-
-  void opened(uint32_t socket, const std::string &error) {
-    if (!error.empty()) {
-      forget(socket);
-      give(performed::connected(socket, failure(error)));
-      return;
-    }
-    give(performed::connected(socket, std::nullopt));
-    std::shared_ptr<StorePerformer> self = shared_from_this();
-    try {
-      platform->socketGone(handle, socket,
-                           [self, socket](std::optional<uint32_t> code, std::string reason) {
-                             if (self->forget(socket))
-                               self->give(performed::closed(socket, reason, code));
-                           });
-    } catch (const std::exception &error) {
-      if (forget(socket)) give(performed::closed(socket, error.what(), std::nullopt));
-    }
-  }
-
-  std::mutex mutex_;
-  /// The sockets the core has not closed: the end of one it closed is not reported.
-  std::set<uint32_t> sockets_;
 };
 
 /// The performer a `CemPerformer`'s context holds, kept alive by every completion in flight.
@@ -497,12 +278,12 @@ std::shared_ptr<StorePerformer> performing(void *context) {
   return *static_cast<std::shared_ptr<StorePerformer> *>(context);
 }
 
-/// Starts each effect of the turn the platform performs, in order. A reply that does not read as
-/// one starts nothing past where it stopped reading, and ends the store.
+/// Hands the native library the turn's effects the platform performs, which starts each in
+/// order. A reply that does not read as one ends the store.
 void perform(void *context, CemSlice effects) noexcept {
   std::shared_ptr<StorePerformer> self = performing(context);
   try {
-    performed::perform(effects.ptr, effects.len, *self);
+    self->platform->perform(self->handle, effects.ptr, effects.len);
   } catch (const std::exception &error) {
     self->fail("a turn's effects could not be performed: ", error.what());
   }
@@ -542,6 +323,8 @@ struct Opener {
   std::shared_ptr<Platform> platform;
   std::shared_ptr<Stores> stores;
   std::shared_ptr<StorePerformer> performing;
+  std::string store;
+  std::optional<std::string> group;
 };
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
@@ -582,7 +365,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   std::string failure = kept ? std::string() : "The module ended before the database opened.";
   if (kept) {
     try {
-      opening->platform->opened(handle);
+      opening->platform->opened(handle, opening->store, opening->group);
     } catch (const std::exception &error) {
       failure = error.what();
       std::lock_guard<std::mutex> guard(opening->stores->mutex);
@@ -730,59 +513,31 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     performing->platform = platform_;
     performing->listeners = listeners_;
     performing->listener = listener;
-    performing->store = resolved;
-    performing->group = keychainAccessGroup;
     CemPerformer table{
         .context = std::make_unique<std::shared_ptr<StorePerformer>>(performing).release(),
         .perform = perform,
         .app = deliver,
         .release = release,
     };
-    // The store's key is read from its slot, or drawn and filled there, before the library reads
-    // any byte of the store (docs/spec/storage/cipher.md, Key).
-    auto opening = std::make_shared<Opener>(Opener{settle, platform_, stores_, performing});
-    auto start = [resolved, selectorKey, defaultIdentityKey, table,
-                  opening](std::vector<uint8_t> key) {
-      cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), key.data(),
-                    &table, handOver(*opening), opened);
-      wipe(key);
-    };
+    auto opening = std::make_shared<Opener>(
+        Opener{settle, platform_, stores_, performing, resolved, keychainAccessGroup});
     // `record` is a typed failure record: the platform's refused read is one already.
     auto refuse = [settle, context = table.context](const std::string &record) {
       release(context);
       settle.reject(record);
     };
-    CemBuffer slot = cem_store_slot(resolved.c_str());
-    std::string name = consume(slot, "");
-    if (name.empty()) return refuse(storageFailure("the store's path names no slot"));
+    // The store's key is read from its slot, or drawn and filled there, before the library reads
+    // any byte of the store (docs/spec/storage/cipher.md, Key).
     try {
-      platform_->slotRead(
-          resolved, name, false, keychainAccessGroup, std::nullopt,
-          [start, refuse, resolved, name, group = keychainAccessGroup, platform = platform_](
-              std::string error, std::optional<std::vector<uint8_t>> held) {
-            if (!error.empty()) return refuse(error);
-            // A Keychain item no fill wrote whole cannot be filled again: its add is a duplicate.
-            if (held && held->size() != kKey) {
-              wipe(*held);
-              return refuse(storageFailure("the store's slot holds no whole key"));
-            }
-            if (held) return start(std::move(*held));
-            std::vector<uint8_t> drawn(kKey);
-            arc4random_buf(drawn.data(), drawn.size());
-            try {
-              platform->slotFill(resolved, name, false, group, drawn, std::nullopt,
-                                 [start, refuse, drawn](std::string error) mutable {
-                                   if (error.empty()) return start(std::move(drawn));
-                                   wipe(drawn);
-                                   refuse(storageFailure(
-                                       "the store's slot could not be filled: " + error));
-                                 });
-            } catch (const std::exception &failure) {
-              refuse(storageFailure(std::string("the store's slot could not be filled: ") +
-                                    failure.what()));
-            }
-            wipe(drawn);
-          });
+      platform_->key(resolved, keychainAccessGroup,
+                     [resolved, selectorKey, defaultIdentityKey, table, opening, refuse](
+                         std::string error, std::vector<uint8_t> key) {
+                       if (!error.empty()) return refuse(error);
+                       cem_open_path(resolved.c_str(), selectorKey.c_str(),
+                                     defaultIdentityKey.c_str(), key.data(), &table,
+                                     handOver(*opening), opened);
+                       wipe(key);
+                     });
     } catch (const std::exception &error) {
       refuse(storageFailure(std::string("the store's slot could not be read: ") + error.what()));
     }
@@ -878,27 +633,6 @@ void NativeConvexEmbedded::releaseFile(jsi::Runtime &, double handle, std::strin
   platform_->releaseFile(stores_->find(handle), url);
 }
 
-namespace {
-std::vector<uint8_t> copied(jsi::Runtime &rt, jsi::Object &object) {
-  auto [bytes, length] = convex_embedded::viewed(rt, object);
-  return std::vector<uint8_t>(bytes, bytes + length);
-}
-}  // namespace
-
-void NativeConvexEmbedded::advertise(jsi::Runtime &rt, double handle, jsi::Object key,
-                                     double port) {
-  platform_->advertise(stores_->find(handle), copied(rt, key), small(port));
-}
-
-void NativeConvexEmbedded::browse(jsi::Runtime &rt, double handle, jsi::Object add,
-                                  jsi::Object drop) {
-  platform_->browse(stores_->find(handle), copied(rt, add), copied(rt, drop));
-}
-
-void NativeConvexEmbedded::unadvertise(jsi::Runtime &, double handle) {
-  platform_->unadvertise(stores_->find(handle));
-}
-
 jsi::Value NativeConvexEmbedded::importBlob(jsi::Runtime &rt, double handle, std::string blobId,
                                             double offset, double size, double op, double chunk) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
@@ -946,8 +680,6 @@ jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
 }
 
 #ifdef CONVEX_EMBEDDED_DIAGNOSTICS
-extern "C" void cem_tally(uint64_t *out);
-
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   convex_embedded::Memory memory = platform_->memory();
   jsi::Object answer(rt);
@@ -955,16 +687,16 @@ jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {
   answer.setProperty(rt, "current", memory.current);
   answer.setProperty(rt, "peak", memory.peak);
   uint64_t counts[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-  cem_tally(counts);
+  cem_tally(&counts);
   jsi::Array tally(rt, 8);
   for (size_t at = 0; at < 8; at++) tally.setValueAtIndex(rt, at, static_cast<double>(counts[at]));
   answer.setProperty(rt, "tally", tally);
   return answer;
 }
 
-void NativeConvexEmbedded::hold(jsi::Runtime &) { platform_->hold(true); }
+void NativeConvexEmbedded::hold(jsi::Runtime &) { cem_gate(true); }
 
-void NativeConvexEmbedded::resume(jsi::Runtime &) { platform_->hold(false); }
+void NativeConvexEmbedded::resume(jsi::Runtime &) { cem_gate(false); }
 #else
 // The spec declares the diagnostics' three calls, which codegen binds in every build.
 jsi::Object NativeConvexEmbedded::memory(jsi::Runtime &rt) {

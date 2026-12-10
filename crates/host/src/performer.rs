@@ -119,6 +119,21 @@ impl Turn {
     /// Hands the platform `effect` after every effect the turn released, one the loop tells
     /// rather than the core.
     pub(crate) fn pass(&mut self, effect: &CoreEffect) {
+        self.append(effect);
+        self.passed = true;
+    }
+
+    /// Hands the platform `effect` after every effect the turn released, among the effects it
+    /// performs itself: what the station's DNS-SD leaves to a platform that runs its own
+    /// (docs/spec/sync/peers.yaml, Advertised).
+    #[cfg(feature = "endpoint")]
+    pub(crate) fn perform(&mut self, effect: &CoreEffect) {
+        let start = self.reply.len();
+        self.append(effect);
+        self.platform.push(start..self.reply.len());
+    }
+
+    fn append(&mut self, effect: &CoreEffect) {
         let mut out = binding::Writer::new();
         effect.encode(&mut out);
         let passed = out.finish();
@@ -129,7 +144,6 @@ impl Turn {
             self.reply = grown;
         }
         self.reply.extend_from_slice(&passed);
-        self.passed = true;
     }
 
     /// Whether the reply holds a seed, which the performer wipes from every buffer it hands on

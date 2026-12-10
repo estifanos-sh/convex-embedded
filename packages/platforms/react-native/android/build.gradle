@@ -2,10 +2,19 @@ buildscript {
   ext.safeExtGet = { prop, fallback ->
     rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
   }
+  repositories {
+    mavenCentral()
+  }
+  dependencies {
+    // The Android library's wire types are `@Serializable`, compiled here by the Kotlin the
+    // application builds with.
+    classpath "org.jetbrains.kotlin:kotlin-serialization:${safeExtGet("kotlinVersion", "2.1.20")}"
+  }
 }
 
 apply plugin: "com.android.library"
 apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "org.jetbrains.kotlin.plugin.serialization"
 apply plugin: "com.facebook.react"
 
 group = "dev.convex"
@@ -18,7 +27,7 @@ android {
   defaultConfig {
     minSdk safeExtGet("minSdkVersion", 24)
     // `packages/embedded/bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1,
-    // compiling in the reconnect check's socket hold; every other build leaves it out.
+    // compiling in the memory read; every other build leaves it out.
     buildConfigField "boolean", "DIAGNOSTICS", (System.getenv("CONVEX_EMBEDDED_DIAGNOSTICS") == "1").toString()
     consumerProguardFiles "consumer-rules.pro"
   }
@@ -30,6 +39,9 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs = ["../native/android"]
+      // `src/main/library` links the Android library's sources (`packages/kotlin`), whose
+      // `Platform` performs each store's effects as it does the library's own stores'.
+      java.srcDirs += ["src/main/library"]
       // `node tools/build.ts icu` writes the ICU data, which the core places from the APK's
       // assets, compressed or not, into the app's files once.
       assets.srcDirs = ["../icu"]
@@ -52,10 +64,11 @@ react {
   codegenJavaPackageName = "dev.convex.embedded.rn"
 }
 
-// React Native's own OkHttp client carries the transfers; react-android exposes OkHttp as an API
-// dependency, so nothing new is linked. Block Store holds a synced recovery slot, as the Kotlin
-// library's does, at the version that library names.
+// The Android library's dependencies at the versions it names (`packages/kotlin/build.gradle.kts`),
+// but OkHttp, which react-android exposes as an API dependency at React Native's version.
 dependencies {
   implementation "com.facebook.react:react-android"
   implementation "com.google.android.gms:play-services-auth-blockstore:16.4.0"
+  implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0"
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0"
 }

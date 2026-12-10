@@ -7,6 +7,7 @@ import dev.convex.embedded.StoreFailure
 import dev.convex.embedded.TokenSource
 import dev.convex.embedded.Follower
 import dev.convex.embedded.host.Native
+import dev.convex.embedded.platform.NetworkMonitor
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput

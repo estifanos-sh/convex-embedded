@@ -3,20 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization") version "2.4.21"
 }
 
-val libraryVersion = "0.0.0"
-
 android {
     namespace = "dev.convex.android"
     compileSdk = 37
 
     defaultConfig {
         minSdk = 26
-        buildConfigField("String", "LIBRARY_VERSION", "\"$libraryVersion\"")
         consumerProguardFiles("consumer-rules.pro")
-    }
-
-    buildFeatures {
-        buildConfig = true
     }
 
     compileOptions {

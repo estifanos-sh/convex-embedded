@@ -21,9 +21,9 @@ func unboundedConfiguration() -> URLSessionConfiguration {
 /// time: the next `receive` is made only once the core took the frame before it, so a slow core
 /// leaves frames in the TCP connection rather than queued here. The core keeps every clock of a
 /// socket, its reconnect backoff and its silence close, and closes the socket through `close`
-/// when one fires. Every method runs on the device's queue.
+/// when one fires. Every method runs on the owner's queue.
 final class Sockets {
-  /// The line the host holds, changed on the device's queue alone: none yet, one primed before the
+  /// The line the host holds, changed on the owner's queue alone: none yet, one primed before the
   /// core dialed (docs/spec/sync/driver.yaml, Early), the one the core dialed, or none since the
   /// core dialed, until it dials again.
   private enum State {
@@ -33,11 +33,11 @@ final class Sockets {
     case down
   }
 
-  private unowned let device: Host
+  private unowned let owner: any Owner
   private var state = State.idle
 
-  init(device: Host) {
-    self.device = device
+  init(owner: any Owner) {
+    self.owner = owner
   }
 
   /// docs/spec/sync/driver.yaml, Early
@@ -75,7 +75,7 @@ final class Sockets {
       break
     }
     guard let request = Self.request(url, client) else {
-      return device.give(
+      return owner.give(
         .connected(socket: socket, failure: Wire.HostFailure(kind: .network, message: "The websocket URL is invalid.")))
     }
     let made = Line(link: .dialed(socket), request: request, sockets: self)
@@ -127,7 +127,7 @@ final class Sockets {
   }
 
   fileprivate func opened(_ line: Line) {
-    device.run {
+    owner.run {
       switch self.state {
       case .primed(let primed) where primed === line:
         if case .primed = line.link { line.link = .accepted }
@@ -141,23 +141,23 @@ final class Sockets {
 
   /// Tells the core `held` is connected and starts reading it into the core that holds it now.
   private func open(_ held: Line) {
-    guard let core = device.core, case .dialed(let socket) = held.link else { return }
-    Host.mark("connected")
+    guard let core = owner.core, case .dialed(let socket) = held.link else { return }
+    Platform.mark("connected")
     held.link = .open(socket)
-    device.give(.connected(socket: socket))
+    owner.give(.connected(socket: socket))
     held.receive(into: core, socket: socket, first: true)
   }
 
   /// Hands `core` one frame of `socket`, waiting until it took it; whether the line reads on.
-  /// Called on the line's own delegate queue, never the device's.
+  /// Called on the line's own delegate queue, never the owner's.
   fileprivate func frame(_ held: Line, _ text: String, into core: Core, socket: UInt32, first: Bool) -> Bool {
-    if first { Host.mark("frame") }
+    if first { Platform.mark("frame") }
     do {
       guard let unread = try core.frame(socket: socket, text: text) else { return true }
-      device.run {
+      owner.run {
         guard self.held(socket) === held else { return }
         self.drop(held, code: .normalClosure, reason: unread)
-        self.device.give(.closed(socket: socket, reason: unread))
+        self.owner.give(.closed(socket: socket, reason: unread))
       }
       return false
     } catch {
@@ -167,7 +167,7 @@ final class Sockets {
   }
 
   fileprivate func end(_ held: Line, _ reason: String, code: UInt32? = nil) {
-    device.run { self.ended(held, reason, code) }
+    owner.run { self.ended(held, reason, code) }
   }
 
   /// `line` ended by its own event: its end is reported once, if the host still holds it.
@@ -190,9 +190,9 @@ final class Sockets {
   private func gone(_ held: Line, _ reason: String, code: UInt32? = nil) {
     switch held.link {
     case .open(let socket):
-      device.give(.closed(socket: socket, reason: reason, code: code))
+      owner.give(.closed(socket: socket, reason: reason, code: code))
     case .dialed(let socket):
-      device.give(.connected(socket: socket, failure: Wire.HostFailure(kind: .network, message: reason)))
+      owner.give(.connected(socket: socket, failure: Wire.HostFailure(kind: .network, message: reason)))
     case .primed, .accepted, .dropped:
       break
     }
@@ -221,7 +221,7 @@ final class Sockets {
 /// One socket's session and its delegate, on a delegate queue of its own: its receive handler
 /// waits until the core takes each frame.
 private final class Line: NSObject, URLSessionWebSocketDelegate {
-  /// Where the socket stands, on the device's queue alone: dialed before the core asked for it
+  /// Where the socket stands, on the owner's queue alone: dialed before the core asked for it
   /// (docs/spec/sync/driver.yaml, Early), and opened so; dialed as the core's numbered socket;
   /// told to the core as connected; or let go of.
   enum Link {
@@ -279,7 +279,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
   }
 
   /// Reads the next message into `core` as the frame of `socket`, both fixed when the core was
-  /// told the socket connected, so this queue reads nothing the device's queue writes; `first`
+  /// told the socket connected, so this queue reads nothing the owner's queue writes; `first`
   /// until a frame was read.
   func receive(into core: Core, socket: UInt32, first: Bool) {
     task.receive { [weak self] result in

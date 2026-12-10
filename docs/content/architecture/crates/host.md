@@ -83,17 +83,16 @@ mismatch `EMBEDDED_RUNTIME`, the one code every host answers it with (`docs/spec
 - **Kotlin.** The core hands Kotlin the whole turn's reply as one buffer; Kotlin decodes the
   effects (generated `Wire.kt`) and answers with encoded inputs. Sockets are OkHttp. The public API
   copies the Convex Android SDK's.
-- **React Native.** A C++ TurboModule over the C ABI decodes the effects `perform` hands it
-  (generated `ConvexEmbeddedPerformed.hpp`), performs sockets and transfers through a platform
-  object (`URLSession` on iOS, OkHttp on Android), and hands `app`'s reply to JavaScript, which
-  answers auth and delivers publications.
+- **React Native.** A C++ TurboModule over the C ABI hands the effects `perform` hands it to the
+  native library's own performer (the Swift and Kotlin libraries' `Platform`, compiled into the
+  module), which performs them as it does the library's stores', and hands `app`'s reply to
+  JavaScript, which answers auth and delivers publications.
 
 Every host reads and writes the one encoding the core does: there is no per-effect C struct. A
 call or watch is given with number 0 and `cem_give` (JNI's `Native.give`) answers the number the
 core assigned it, so no host keeps a counter. `cem_frame` answers the core's reason when a frame
-will never be read. `packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp` and the C header (from
-cbindgen, which the build script writes only with `abi-c`) are written by `node tools/generate.ts`
-from the binding declaration's `performer` section; `--check` refuses drift. The `host` contract identity digests this crate's surface, its ABIs included, so changing
+will never be read. The C header (from cbindgen, which the build script writes only with `abi-c`)
+is written by `node tools/generate.ts`; `--check` refuses drift. The `host` contract identity digests this crate's surface, its ABIs included, so changing
 a signature rotates it (`docs/spec/sync/contracts.yaml`, Derived).
 
 ## The loop

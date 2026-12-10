@@ -6,7 +6,7 @@ import { Writer } from "../lib/writer";
 import { writeInput, type CoreInput, type Transport } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Peer } from "../storage/peer";
-import { Performer, type Nearby } from "../storage/performer";
+import { Performer } from "../storage/performer";
 import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
 import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
@@ -19,7 +19,7 @@ export type BlobAnswer = { blobId: string; size: number } | { refused: string } 
  * `client` the effects each turn leaves the application, in order. The store fences each time the
  * application moves to the background ({@link Edges}).
  */
-export class StoreHandle implements Transport, Nearby {
+export class StoreHandle implements Transport {
   readonly client: Performer;
   private readonly background: NativeEventSubscription;
 
@@ -28,7 +28,7 @@ export class StoreHandle implements Transport, Nearby {
     host: Host,
     private id = 0,
   ) {
-    this.client = new Performer(this, host, new Peer(undefined, undefined, this, host), this);
+    this.client = new Performer(this, host, new Peer(undefined, undefined, this, host));
     this.background = AppState.addEventListener("change", (state) => {
       if (state !== "background") return;
       this.client.ask({ kind: "flush" }).catch(() => undefined);
@@ -89,18 +89,6 @@ export class StoreHandle implements Transport, Nearby {
     contentType: string | null,
   ): Promise<string | null> {
     return this.native.exportFile(this.id, key, op, size, contentType);
-  }
-
-  advertise(key: Uint8Array, port: number): void {
-    this.native.advertise(this.id, key, port);
-  }
-
-  browse(add: Uint8Array, drop: Uint8Array): void {
-    this.native.browse(this.id, add, drop);
-  }
-
-  unadvertise(): void {
-    this.native.unadvertise(this.id);
   }
 
   /** Removes a file `exportFile` wrote. */

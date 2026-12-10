@@ -42,8 +42,7 @@ refuse each other rather than misread each other.
   transmit, unlink, slot, fill and empty for peers and slots)
   and `CoreAnswer` (how a call settles, among them committed, returned, threw, failed).
 - **`performer`**: the effects a native platform performs itself and the completions it posts
-  back, generated into `packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp`; the host splits each
-  turn's reply by it.
+  back; the host splits each turn's reply by it.
 - **`operations`**: the calls answered at once rather than through a turn: identity, reads, id
   lookups, the address book's entry for a peer, and file transfer chunks and appends. Operation
   numbers follow declaration order.

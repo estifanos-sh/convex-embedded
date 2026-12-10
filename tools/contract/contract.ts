@@ -13,7 +13,6 @@ import { ConvexError } from "convex/values";
 import { Declaration, RECORDS, VIEWED, WRITTEN } from "./declaration.ts";
 import { canonical, constant, mask } from "./digests.ts";
 import { Kotlin } from "./kotlin.ts";
-import { Performer } from "./performer.ts";
 import { Rust } from "./rust.ts";
 import { CRATES, bin, type Surfaces } from "./surfaces.ts";
 import { Swift } from "./swift.ts";
@@ -28,7 +27,6 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 /** Every file the contract writes beside the declaration's records, by what it holds. */
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
-  "Performed.hpp": "packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "sealed.ts": "packages/embedded/src/lib/sealed.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
@@ -54,23 +52,6 @@ export const FILES = {
   "Contract.swift": "packages/swift/Sources/ConvexMobile/Wire/Contract.swift",
   "ErrorCode.swift": "packages/swift/Sources/ConvexMobile/ErrorCode.swift",
   "ErrorCode.kt": "packages/kotlin/src/main/kotlin/dev/convex/android/EmbeddedErrorCode.kt",
-  "Slot.kt": "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Slot.kt",
-  "Nearby.kt":
-    "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Nearby.kt",
-  "Synced.kt":
-    "packages/platforms/react-native/android/src/main/java/dev/convex/embedded/rn/Synced.kt",
-  "Slot.swift": "packages/platforms/react-native/ios/Slot.swift",
-} as const;
-
-/**
- * The libraries' secret slots and the Android library's local-network browse, which React Native's
- * module performs as its own copy of each.
- */
-const SLOTS = {
-  "Slot.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Slot.kt",
-  "Nearby.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Nearby.kt",
-  "Synced.kt": "packages/kotlin/src/main/kotlin/dev/convex/embedded/Synced.kt",
-  "Slot.swift": "packages/swift/Sources/ConvexMobile/Slot.swift",
 } as const;
 
 type Ids = Record<(typeof NAMES)[number], string>;
@@ -187,28 +168,7 @@ const render = (
   });
   outputs[join(root, FILES["ErrorCode.kt"])] = Kotlin.codes(data.codes);
   outputs[join(root, FILES["ErrorCode.swift"])] = Swift.codes(HEADER, data.codes);
-  outputs[join(root, FILES["Performed.hpp"])] = new Performer(declaration.binding, HEADER).source();
   outputs[join(root, FILES["Wire.swift"])] = new Swift(declaration.binding, HEADER).source();
-  outputs[join(root, FILES["Slot.kt"])] =
-    HEADER +
-    readFileSync(join(root, SLOTS["Slot.kt"]), "utf8").replace(
-      /^package dev\.convex\.embedded$/m,
-      "package dev.convex.embedded.rn",
-    );
-  outputs[join(root, FILES["Nearby.kt"])] =
-    HEADER +
-    readFileSync(join(root, SLOTS["Nearby.kt"]), "utf8").replace(
-      /^package dev\.convex\.embedded$/m,
-      "package dev.convex.embedded.rn",
-    );
-  outputs[join(root, FILES["Synced.kt"])] =
-    HEADER +
-    readFileSync(join(root, SLOTS["Synced.kt"]), "utf8").replace(
-      /^package dev\.convex\.embedded$/m,
-      "package dev.convex.embedded.rn",
-    );
-  outputs[join(root, FILES["Slot.swift"])] =
-    HEADER + readFileSync(join(root, SLOTS["Slot.swift"]), "utf8");
   outputs[join(root, FILES["Limits.swift"])] = Swift.limits(HEADER, data.limits);
   outputs[join(root, FILES["Contract.swift"])] = Swift.contract(HEADER, { wire, storage, host });
   outputs[join(root, FILES["wire.ts"])] =

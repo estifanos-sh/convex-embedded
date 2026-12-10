@@ -398,7 +398,7 @@ impl Runner {
         }
         #[cfg(feature = "endpoint")]
         for effect in &platform {
-            turn.pass(effect);
+            turn.perform(effect);
         }
         #[cfg(feature = "endpoint")]
         self.peer.turn(self.wait.poll.registry(), &mut self.inputs);

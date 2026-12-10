@@ -284,6 +284,8 @@ impl Host {
     /// credit: `None` once taken, else the core's reason it reads no more, which the platform
     /// closes the socket with. Only the socket's reader calls it, never the core's thread.
     pub fn frame(self, socket: u32, text: String) -> Result<Option<&'static str>, Failure> {
+        #[cfg(feature = "diagnostics")]
+        crate::tally::admit();
         let (sent, taken) = mpsc::sync_channel(1);
         self.send(Event::Frame {
             socket,

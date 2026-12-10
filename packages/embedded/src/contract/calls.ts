@@ -26,9 +26,8 @@ import type { Holder } from "../../../../docs/spec/sync/auth/claims.yaml";
  * `performer` names the effects a native platform performs itself and the inputs that complete
  * them, and `loop` the effects the native host loop performs on its own poll, never handed to a
  * platform: the endpoint's (`crates/host/src/endpoint`). Every host reads effects and writes inputs in this one encoding; the host library's C ABI
- * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), and React
- * Native's module reads them and writes their completions through the reader and writers generated
- * for it (`packages/platforms/react-native/cpp/ConvexEmbeddedPerformed.hpp`).
+ * hands a platform these effects apart from the rest of a turn (`crates/host/src/abi/c`), which the
+ * Swift and Kotlin libraries' `Platform` performs, React Native's module included.
  *
  * A watch answers as {@link Online} states, and the scope's workers are judged as {@link Judge} states.
  * The replication session takes its tokens from the provider {@link Holder} names.

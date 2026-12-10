@@ -1793,25 +1793,23 @@ const C_SYMBOLS = [
   "cem_buffer_free",
 ];
 const JNI_SYMBOLS = [
-  "admit",
-  "open",
-  "storeSlot",
-  "map",
-  "post",
-  "give",
-  "frame",
-  "network",
-  "exportFile",
-  "transferChunk",
-  "transferAppend",
-  "fileImport",
-  "fileFill",
-  "jsonRead",
-  "close",
-  "attach",
-  "settle",
-  "fetched",
-].map((name) => `Java_dev_convex_embedded_host_Native_${name}`);
+  ...[
+    "admit",
+    "open",
+    "storeSlot",
+    "map",
+    "post",
+    "give",
+    "frame",
+    "transferChunk",
+    "transferAppend",
+    "jsonRead",
+    "close",
+  ].map((name) => `Java_dev_convex_embedded_host_Native_${name}`),
+  ...["attach", "settle", "slotted", "exportFile", "fileImport", "fileFill"].map(
+    (name) => `Java_dev_convex_embedded_rn_Native_${name}`,
+  ),
+];
 // The C the Android module (`android/CMakeLists.txt`) links against: its row and value builders,
 // its placing of a device pack, and its platform (`crates/host/src/abi/jni/android.rs`).
 const MODULE_SYMBOLS = [
@@ -1821,27 +1819,19 @@ const MODULE_SYMBOLS = [
   ...[
     "resolve",
     "assets",
+    "key",
     "opened",
+    "perform",
     "closing",
-    "socket_open",
-    "socket_gone",
-    "socket_send",
-    "socket_close",
     "export_file",
     "release_file",
     "import_blob",
     "export_blob",
-    "upload",
-    "download",
-    "cancel_download",
-    "fetch",
-    "advertise",
-    "browse",
-    "unadvertise",
+    "slot_clear",
   ].map((name) => `cem_android_${name}`),
 ];
 // What a diagnostics build adds (`CONVEX_EMBEDDED_DIAGNOSTICS=1`) and a shipped one must lack.
-const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_android_hold", "cem_tally"];
+const DIAGNOSTIC_SYMBOLS = ["cem_android_memory", "cem_gate", "cem_tally"];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(REACT_NATIVE, "native");

@@ -25,7 +25,7 @@ struct Placed {
 final class Core: Wire.Transport, Sendable {
   let handle: UInt64
 
-  private init(handle: UInt64) {
+  init(handle: UInt64) {
     self.handle = handle
   }
 
@@ -295,6 +295,19 @@ final class Taken: Sendable {
     guard let context else { return }
     let hand = Unmanaged<Hand>.fromOpaque(context).takeRetainedValue()
     if shown { hand.shown?() }
+  }
+}
+
+/// docs/spec/queries/watches.yaml, Urls
+final class Hand {
+  let subscriber: UInt32
+  let hand: () -> Void
+  let shown: (() -> Void)?
+
+  init(subscriber: UInt32, hand: @escaping () -> Void, shown: (() -> Void)?) {
+    self.subscriber = subscriber
+    self.hand = hand
+    self.shown = shown
   }
 }
 

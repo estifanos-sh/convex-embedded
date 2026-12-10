@@ -20,7 +20,7 @@ set_target_properties(convex_embedded_module PROPERTIES
 target_compile_options(convex_embedded_module PRIVATE -fexceptions -frtti)
 
 # `packages/embedded/bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling
-# in the memory read and the reconnect check's socket hold; every other build leaves them out.
+# in the memory read; every other build leaves it out.
 if("$ENV{CONVEX_EMBEDDED_DIAGNOSTICS}" STREQUAL "1")
   target_compile_definitions(convex_embedded_module PRIVATE CONVEX_EMBEDDED_DIAGNOSTICS=1)
 endif()

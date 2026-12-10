@@ -1,4 +1,4 @@
-package dev.convex.embedded
+package dev.convex.embedded.platform
 
 import android.content.Context
 import com.google.android.gms.auth.blockstore.Blockstore

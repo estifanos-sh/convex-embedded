@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use rustix::time::{ClockId, clock_gettime};
 
@@ -10,8 +11,25 @@ static IN: AtomicU64 = AtomicU64::new(0);
 static OUT: AtomicU64 = AtomicU64::new(0);
 static CORE: AtomicU64 = AtomicU64::new(0);
 
+/// Whether every socket's reader is held before it hands the core a frame, as behind a slow
+/// client: the reconnect check's hold (`packages/embedded/bench/native/reconnect.ts`).
+static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
 thread_local! {
     static SPENT: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(crate) fn gate(closed: bool) {
+    *GATE.0.lock().unwrap_or_else(PoisonError::into_inner) = closed;
+    GATE.1.notify_all();
+}
+
+/// Returns once the gate is open: its wait ends on the `gate(false)` that opens it.
+pub(crate) fn admit() {
+    let mut closed = GATE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    while *closed {
+        closed = GATE.1.wait(closed).unwrap_or_else(PoisonError::into_inner);
+    }
 }
 
 pub(crate) fn call(bytes: usize) {

@@ -26,6 +26,9 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.contextual
 import kotlinx.serialization.serializer
 
+/** The version this package reports in its `Convex-Client` header. */
+private const val LIBRARY_VERSION = "0.0.0"
+
 @PublishedApi
 internal val jsonApi = Json {
     ignoreUnknownKeys = true
@@ -133,7 +136,7 @@ open class ConvexClient(
     internal val ffiClient =
         ffiClientFactory(
             deploymentUrl,
-            "kotlin-${BuildConfig.LIBRARY_VERSION}",
+            "kotlin-$LIBRARY_VERSION",
             webSocketStateSubscriber
         )
 

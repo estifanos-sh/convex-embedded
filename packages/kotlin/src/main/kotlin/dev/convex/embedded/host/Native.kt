@@ -1,11 +1,6 @@
 package dev.convex.embedded.host
 
-import dev.convex.embedded.EmbeddedApp
-import dev.convex.embedded.StoreFailure
 import java.nio.ByteBuffer
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** Where the core's thread answers a posted call: once, on that thread, with the reply in a direct buffer. */
 fun interface Settle {
@@ -132,47 +127,4 @@ internal object Native {
   external fun holdRelease(hold: Long)
 
   external fun holdClear(hold: Long)
-}
-
-private suspend fun settling(start: (Settled) -> Unit): Long =
-  suspendCancellableCoroutine { continuation ->
-    try {
-      start(
-        Settled { handle, error ->
-          if (error == null) continuation.resume(handle) else continuation.resumeWithException(StoreFailure.bridge(error))
-        },
-      )
-    } catch (error: IllegalStateException) {
-      continuation.resumeWithException(StoreFailure(error.message ?: "the store failed"))
-    }
-  }
-
-/** The handle of the store opened at `path` under `key`, whose effects reach `performer`. */
-internal suspend fun Native.opened(
-  path: String,
-  selectorKey: String,
-  defaultIdentityKey: String,
-  key: ByteArray,
-  performer: Performer,
-): Long = settling { open(path, selectorKey, defaultIdentityKey, key, performer, it) }
-
-/** The application whose manifest is `root`, inside the app's package, which the core installs. */
-internal suspend fun Native.mapped(root: String): EmbeddedApp =
-  suspendCancellableCoroutine { continuation ->
-    try {
-      map(root) { graph, schema, store, error ->
-        if (error != null || graph == null || schema == null || store == null) {
-          continuation.resumeWithException(StoreFailure.bridge(error ?: "the pack was not read"))
-        } else {
-          continuation.resume(EmbeddedApp(root, schema, graph, store))
-        }
-      }
-    } catch (error: IllegalStateException) {
-      continuation.resumeWithException(StoreFailure(error.message ?: "the pack was not read"))
-    }
-  }
-
-/** Returns once the store at `handle` has released its files. */
-internal suspend fun Native.closed(handle: Long) {
-  settling { close(handle, it) }
 }

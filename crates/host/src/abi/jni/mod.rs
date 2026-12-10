@@ -9,13 +9,13 @@ use jni::{
     Env, EnvUnowned, Outcome,
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteArray, JByteBuffer, JClass, JObject, JObjectArray, JString, JValue},
+    objects::{JByteArray, JByteBuffer, JClass, JObject, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
     sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
 };
 
-use binding::{CoreInput, Failure, Reply};
+use binding::{Failure, Reply};
 use zeroize::Zeroize as _;
 
 pub use android::*;
@@ -415,75 +415,9 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     })
 }
 
-/// Hands the replication client the device's reachability. A store already closed ignores it, as
-/// the platform's network callback may outlive it by one call.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_network<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    online: jboolean,
-) {
-    bridge(&mut env, "network", &mut |_| {
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a closed store ignores reachability, and a panic is the store's own to report"
-        )]
-        Host::find(store(handle))
-            .give(vec![CoreInput::Network { online }])
-            .ok();
-        Ok(())
-    });
-}
-
-/// Hands the core the addresses the local network's browse found for `key`. A store already
-/// closed ignores it, as the browse may outlive it by one report.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_found<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    key: JByteArray<'local>,
-    addresses: JByteArray<'local>,
-) {
-    bridge(&mut env, "found", &mut |env| {
-        let key = android::java_bytes(env, &key)
-            .map_err(|error| host_error(error.to_string()).marker())?;
-        let addresses = android::java_bytes(env, &addresses)
-            .map_err(|error| host_error(error.to_string()).marker())?;
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a closed store ignores the browse, and a panic is the store's own to report"
-        )]
-        Host::find(store(handle))
-            .give(vec![CoreInput::Found { key, addresses }])
-            .ok();
-        Ok(())
-    });
-}
-
-/// Tells the core the local network's browse started again. A store already closed ignores it.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_browsed<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-) {
-    bridge(&mut env, "browsed", &mut |_| {
-        #[expect(
-            clippy::unused_result_ok,
-            reason = "a closed store ignores the browse, and a panic is the store's own to report"
-        )]
-        Host::find(store(handle))
-            .give(vec![CoreInput::Browsed])
-            .ok();
-        Ok(())
-    });
-}
-
 /// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_exportFile<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_exportFile<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -509,7 +443,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_exportFile<'local>(
 /// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
 /// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_fileImport<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileImport<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -558,7 +492,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_fileImport<'local>(
 /// chunk at a time; whether they were all there, a file deleted between two chunks reading as
 /// absent.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_fileFill<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileFill<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
@@ -820,7 +754,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
 /// Native creates its packages) and the application's assets, which every `cem_android_*` call
 /// reaches from here.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_attach<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     platform: JObject<'local>,
@@ -841,7 +775,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_attach<'local>(
 
 /// Ends the operation `token` names, once: `ok` with `text` and `number`, or its failure in `text`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_settle<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,
@@ -857,11 +791,10 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_settle<'local>(
     });
 }
 
-/// Ends the slot read `token` names, once: `error` null with what the slot holds, a null `secret`
-/// for an empty slot, else its failure. The copy of the seed made here is wiped once settled
-/// (docs/spec/sync/keys.yaml, Slot).
+/// Ends the key read `token` names, once: `error` null with the key, else its failure. The copy
+/// of the key made here is wiped once settled (docs/spec/sync/keys.yaml, Slot).
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_slotted<'local>(
+pub extern "system" fn Java_dev_convex_embedded_rn_Native_slotted<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     token: jlong,
@@ -896,57 +829,6 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_slotted<'local>(
                 android::slotted(token, Err(&text));
             }
         }
-        Ok(())
-    });
-}
-
-/// Ends the fetch `token` names, once: `error` null with the response, else its failure.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_host_Native_fetched<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    token: jlong,
-    error: JString<'local>,
-    status: jint,
-    status_text: JString<'local>,
-    names: JObjectArray<'local, JString<'local>>,
-    values: JObjectArray<'local, JString<'local>>,
-    body: JByteArray<'local>,
-    url: JString<'local>,
-) {
-    bridge(&mut env, "fetched", &mut |env| {
-        let read = |env: &mut Env<'local>| -> jni::errors::Result<_> {
-            let failure = android::java_text(env, &error)?;
-            let names = android::java_texts(env, &names)?;
-            let values = android::java_texts(env, &values)?;
-            let headers: Vec<(String, String)> = names.into_iter().zip(values).collect();
-            Ok((
-                failure,
-                android::java_text(env, &status_text)?.unwrap_or_default(),
-                headers,
-                android::java_bytes(env, &body)?,
-                android::java_text(env, &url)?.unwrap_or_default(),
-            ))
-        };
-        let (failure, status_text, headers, body, url) = match read(env) {
-            Ok(read) => read,
-            Err(error) => {
-                let text = format!("the response is invalid: {error}");
-                android::fetched(token, Err(&text));
-                return Ok(());
-            }
-        };
-        let answer = match failure.as_deref() {
-            Some(failure) => Err(failure),
-            None => Ok(android::Response {
-                status: u32::try_from(status).unwrap_or_default(),
-                status_text: &status_text,
-                headers: &headers,
-                body: &body,
-                url: &url,
-            }),
-        };
-        android::fetched(token, answer);
         Ok(())
     });
 }

@@ -1,4 +1,4 @@
-package dev.convex.embedded
+package dev.convex.embedded.platform
 
 import dev.convex.embedded.host.Native
 import dev.convex.embedded.wire.CoreInput
@@ -28,7 +28,7 @@ import okio.BufferedSink
  * receives, each by the operation, so no file's bytes pass through a heap allocation larger than a
  * chunk. A download ends by its answer or the core's cancel; an upload ends by its answer alone.
  */
-internal class Transfers(private val device: Device) {
+internal class Transfers(private val owner: Owner) {
   // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
   private val client = OkHttpClient.Builder()
     .connectTimeout(0, TimeUnit.MILLISECONDS)
@@ -39,14 +39,14 @@ internal class Transfers(private val device: Device) {
   private val downloads = HashMap<Long, Call>()
 
   fun upload(op: Long, upload: Upload) {
-    device.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(Dispatchers.IO) {
       val input = try {
         val reply = post(op, upload)
         CoreInput.Uploaded(op, reply = reply)
       } catch (error: Exception) {
         CoreInput.Uploaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
-      withContext(device.host) { device.give(input) }
+      withContext(owner.host) { owner.give(input) }
     }
   }
 
@@ -62,7 +62,7 @@ internal class Transfers(private val device: Device) {
         var index = 0
         var buffer: ByteBuffer? = null
         while (true) {
-          val chunk = Native.transferChunk(device.handle, op.toInt(), index, buffer) ?: return
+          val chunk = Native.transferChunk(owner.handle, op.toInt(), index, buffer) ?: return
           sink.write(chunk)
           buffer = chunk
           index += 1
@@ -78,15 +78,15 @@ internal class Transfers(private val device: Device) {
   fun download(op: Long, url: String, chunk: Long) {
     val call = client.newCall(Request.Builder().url(url).build())
     downloads[op] = call
-    device.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(Dispatchers.IO) {
       val input = try {
         CoreInput.Downloaded(op, status = fetch(op, call, chunk.toInt()).toLong())
       } catch (error: Exception) {
         CoreInput.Downloaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
-      withContext(device.host) {
+      withContext(owner.host) {
         downloads.remove(op)
-        device.give(input)
+        owner.give(input)
       }
     }
   }
@@ -99,7 +99,7 @@ internal class Transfers(private val device: Device) {
         while (true) {
           piece.clear()
           if (source.read(piece) == -1) break
-          Native.transferAppend(device.handle, op.toInt(), piece, piece.position())
+          Native.transferAppend(owner.handle, op.toInt(), piece, piece.position())
         }
       }
       response.code
@@ -110,7 +110,7 @@ internal class Transfers(private val device: Device) {
     downloads[op]?.cancel()
   }
 
-  /** Cancels every download: the device closes, so the core no longer asks. */
+  /** Cancels every download: the owner closes, so the core no longer asks. */
   fun abort() {
     for (call in downloads.values) call.cancel()
     downloads.clear()
@@ -118,13 +118,13 @@ internal class Transfers(private val device: Device) {
 
   /** An action's `fetch`, performed here: redirects are not followed, as the action follows them itself. */
   fun fetch(op: Long, request: FetchRequest) {
-    device.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(Dispatchers.IO) {
       val input = try {
         CoreInput.Fetched(op, reply = perform(request))
       } catch (error: Exception) {
         CoreInput.Fetched(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
-      withContext(device.host) { device.give(input) }
+      withContext(owner.host) { owner.give(input) }
     }
   }
 

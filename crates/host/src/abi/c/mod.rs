@@ -1058,3 +1058,10 @@ pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> Result<&'a [
 pub extern "C" fn cem_tally(out: &mut [u64; 8]) {
     *out = crate::tally::read();
 }
+
+/// While `closed`, no socket's reader hands its store a frame.
+#[cfg(feature = "diagnostics")]
+#[unsafe(no_mangle)]
+pub extern "C" fn cem_gate(closed: bool) {
+    crate::tally::gate(closed);
+}

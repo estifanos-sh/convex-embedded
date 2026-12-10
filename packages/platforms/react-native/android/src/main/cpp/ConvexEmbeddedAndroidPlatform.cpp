@@ -35,37 +35,14 @@ void settled(void *context, bool ok, CemSlice answer, double number) noexcept {
   (*done)(ok, text(answer), number);
 }
 
-using Slotted = Answer<std::optional<std::vector<uint8_t>>>;
+using Keyed = Answer<std::vector<uint8_t>>;
 
-/// Ends a slot read: its seed, none for an empty slot, or its failure's text. The library wipes the
-/// seed it lent once this returns (docs/spec/sync/keys.yaml, Slot).
-void slotted(void *context, bool ok, CemSlice answer, double) noexcept {
-  std::unique_ptr<Slotted> done(static_cast<Slotted *>(context));
-  if (!ok) {
-    (*done)(text(answer).value_or("the slot failed"), std::nullopt);
-  } else if (answer.ptr == nullptr) {
-    (*done)(std::string(), std::nullopt);
-  } else {
-    (*done)(std::string(), std::vector<uint8_t>(answer.ptr, answer.ptr + answer.len));
-  }
-}
-
-void fetched(void *context, CemSlice error, const CemFetchReply *reply) noexcept {
-  std::unique_ptr<Answer<Fetched>> done(static_cast<Answer<Fetched> *>(context));
-  if (reply == nullptr) {
-    (*done)(text(error).value_or("the fetch failed"), Fetched{});
-    return;
-  }
-  Fetched answer;
-  answer.status = static_cast<int>(reply->status);
-  answer.statusText = text(reply->status_text).value_or("");
-  for (size_t at = 0; at < reply->headers_len; at++) {
-    answer.headers.emplace_back(text(reply->headers[at].name).value_or(""),
-                                text(reply->headers[at].value).value_or(""));
-  }
-  answer.body = text(reply->body).value_or("");
-  answer.url = text(reply->url).value_or("");
-  (*done)(std::string(), std::move(answer));
+/// Ends a key read: the key, or its failure's text, the typed failure record the open rejects with.
+/// The library wipes the key it lent once this returns (docs/spec/storage/cipher.md, Key).
+void keyed(void *context, bool ok, CemSlice answer, double) noexcept {
+  std::unique_ptr<Keyed> done(static_cast<Keyed *>(context));
+  if (!ok || answer.ptr == nullptr) return (*done)(text(answer).value_or("the slot failed"), {});
+  (*done)(std::string(), std::vector<uint8_t>(answer.ptr, answer.ptr + answer.len));
 }
 
 /// Throws the failure a `cem_android_*` call wrote when it answered `false`.
@@ -97,13 +74,6 @@ void start(Settled done, Call call) {
   hand<Settled>(std::move(done), call);
 }
 
-std::vector<CemHeader> headers(const Headers &values) {
-  std::vector<CemHeader> out;
-  out.reserve(values.size());
-  for (const auto &[name, value] : values) out.push_back({slice(name), slice(value)});
-  return out;
-}
-
 class AndroidPlatform final : public Platform {
  public:
   std::string resolve(const std::string &path) override {
@@ -123,48 +93,28 @@ class AndroidPlatform final : public Platform {
     return Origin{"", assets};
   }
 
-  void opened(uint64_t handle) override {
+  /// Android keeps no Keychain access group: `group` is iOS's alone.
+  void key(const std::string &store, const std::optional<std::string> &, Keyed done) override {
+    hand<Keyed>(std::move(done), [&](void *context, CemBuffer *error) {
+      return cem_android_key(slice(store), context, keyed, error);
+    });
+  }
+
+  void opened(uint64_t handle, const std::string &store,
+              const std::optional<std::string> &) override {
     CemBuffer error{nullptr, 0, 0};
-    check(cem_android_opened(handle, &error), error);
+    check(cem_android_opened(handle, slice(store), &error), error);
+  }
+
+  void perform(uint64_t handle, const uint8_t *effects, size_t length) override {
+    CemBuffer error{nullptr, 0, 0};
+    check(cem_android_perform(handle, CemSlice{effects, length}, &error), error);
   }
 
   std::shared_ptr<void> closing(uint64_t handle) override {
     CemBuffer error{nullptr, 0, 0};
     check(cem_android_closing(handle, &error), error);
     return nullptr;
-  }
-
-  void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &values,
-                  Done opened) override {
-    std::vector<CemHeader> named = headers(values);
-    start([opened](bool ok, std::optional<std::string> error,
-                   double) { opened(ok ? std::string() : error.value_or("")); },
-          [&](void *context, CemBuffer *error) {
-            return cem_android_socket_open(handle, id, slice(url), named.data(), named.size(),
-                                           context, settled, error);
-          });
-  }
-
-  /// The platform settles `ok` for the deployment's close frame, `number` its code.
-  void socketGone(uint64_t handle, uint32_t id, Gone gone) override {
-    start([gone](bool framed, std::optional<std::string> reason, double code) {
-            bool coded = framed && code >= 0 && code <= 0xFFFF;
-            gone(coded ? std::optional<uint32_t>(static_cast<uint32_t>(code)) : std::nullopt,
-                 reason.value_or(""));
-          },
-          [&](void *context, CemBuffer *error) {
-            return cem_android_socket_gone(handle, id, context, settled, error);
-          });
-  }
-
-  void socketSend(uint64_t handle, uint32_t id, const std::string &message) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_socket_send(handle, id, slice(message), &error), error);
-  }
-
-  void socketClose(uint64_t handle, uint32_t id, int code, const std::string &reason) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_socket_close(handle, id, code, slice(reason), &error), error);
   }
 
   void exportFile(uint64_t handle, const std::string &, uint32_t op, uint64_t size,
@@ -216,105 +166,6 @@ class AndroidPlatform final : public Platform {
         });
   }
 
-  void upload(uint64_t handle, const std::string &url, std::optional<std::string> contentType,
-              uint32_t op, uint64_t size, Answer<Upload> done) override {
-    start(
-        [done](bool ok, std::optional<std::string> body, double status) {
-          if (!ok) return done(body.value_or(""), Upload{});
-          done(std::string(), Upload{static_cast<int>(status), body.value_or("")});
-        },
-        [&](void *context, CemBuffer *error) {
-          return cem_android_upload(handle, slice(url), slice(contentType), op, size, context,
-                                    settled, error);
-        });
-  }
-
-  void download(uint64_t handle, const std::string &url, uint32_t op, uint32_t chunk,
-                Answer<int> done) override {
-    start(
-        [done](bool ok, std::optional<std::string> error, double status) {
-          if (!ok) return done(error.value_or(""), 0);
-          done(std::string(), static_cast<int>(status));
-        },
-        [&](void *context, CemBuffer *error) {
-          return cem_android_download(handle, slice(url), op, chunk, context, settled, error);
-        });
-  }
-
-  void cancelDownload(uint64_t handle, uint32_t op) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_cancel_download(handle, op, &error), error);
-  }
-
-  void advertise(uint64_t handle, const std::vector<uint8_t> &key, uint32_t port) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_advertise(handle, CemSlice{key.data(), key.size()}, port, &error), error);
-  }
-
-  void browse(uint64_t handle, const std::vector<uint8_t> &add,
-              const std::vector<uint8_t> &drop) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_browse(handle, CemSlice{add.data(), add.size()},
-                             CemSlice{drop.data(), drop.size()}, &error),
-          error);
-  }
-
-  void unadvertise(uint64_t handle) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_unadvertise(handle, &error), error);
-  }
-
-  void fetch(const std::string &method, const std::string &url, const Headers &values,
-             std::optional<std::string> body, Answer<Fetched> done) override {
-    std::vector<CemHeader> named = headers(values);
-    CemFetchRequest request{slice(url), slice(method), named.data(), named.size(), slice(body)};
-    hand<Answer<Fetched>>(std::move(done), [&](void *context, CemBuffer *error) {
-      return cem_android_fetch(&request, context, fetched, error);
-    });
-  }
-
-  /// Android keeps no Keychain access group: `group` is iOS's alone.
-  void slotRead(const std::string &store, const std::string &name, bool synced,
-                const std::optional<std::string> &, std::optional<uint32_t> count,
-                Slotted done) override {
-    hand<Slotted>(std::move(done), [&](void *context, CemBuffer *error) {
-      return cem_android_slot_read(slice(store), slice(name), synced, count ? &*count : nullptr,
-                                   context, slotted, error);
-    });
-  }
-
-  void slotFill(const std::string &store, const std::string &name, bool synced,
-                const std::optional<std::string> &, const std::vector<uint8_t> &secret,
-                std::optional<uint32_t> count, Done done) override {
-    start([done](bool ok, std::optional<std::string> error,
-                 double) { done(ok ? std::string() : error.value_or("")); },
-          [&](void *context, CemBuffer *error) {
-            return cem_android_slot_fill(slice(store), slice(name), synced,
-                                         CemSlice{secret.data(), secret.size()},
-                                         count ? &*count : nullptr, context, settled, error);
-          });
-  }
-
-  void slotMark(const std::string &store, const std::string &name, uint32_t count,
-                Done done) override {
-    start([done](bool ok, std::optional<std::string> error,
-                 double) { done(ok ? std::string() : error.value_or("")); },
-          [&](void *context, CemBuffer *error) {
-            return cem_android_slot_mark(slice(store), slice(name), count, context, settled,
-                                         error);
-          });
-  }
-
-  void slotEmpty(const std::string &store, const std::string &name, bool synced,
-                 const std::optional<std::string> &, Done done) override {
-    start([done](bool ok, std::optional<std::string> error,
-                 double) { done(ok ? std::string() : error.value_or("")); },
-          [&](void *context, CemBuffer *error) {
-            return cem_android_slot_empty(slice(store), slice(name), synced, context, settled,
-                                          error);
-          });
-  }
-
   void slotClear(const std::string &store, const std::string &,
                  const std::optional<std::string> &, Done done) override {
     start([done](bool ok, std::optional<std::string> error,
@@ -330,11 +181,6 @@ class AndroidPlatform final : public Platform {
     CemBuffer error{nullptr, 0, 0};
     check(cem_android_memory(values, &error), error);
     return Memory{"VmRSS", values[0], values[1]};
-  }
-
-  void hold(bool closed) override {
-    CemBuffer error{nullptr, 0, 0};
-    check(cem_android_hold(closed, &error), error);
   }
 #endif
 };
