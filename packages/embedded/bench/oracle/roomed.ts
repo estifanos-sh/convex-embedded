@@ -455,7 +455,7 @@ export class Roomed {
   }
 
   async #marks(table: string, rowId: string, unit: string): Promise<Marks | undefined> {
-    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
     if (!Array.isArray(rows)) return undefined;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -471,7 +471,7 @@ export class Roomed {
 
   /** The turn of the arrival the row's plain unit states as its epoch, -1 for none. */
   async #epoch(table: string, rowId: string): Promise<number> {
-    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
     if (!Array.isArray(rows)) return -1;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -486,7 +486,7 @@ export class Roomed {
   }
 
   async #source(table: string, rowId: string, unit: string, cell: string): Promise<number> {
-    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
     if (!Array.isArray(rows)) return -1;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
@@ -515,7 +515,7 @@ export class Roomed {
     unit: string,
     cell: string,
   ): Promise<Reference | undefined> {
-    const rows: unknown = await this.#registry.query("rooms:units", { rows: [{ table, rowId }] });
+    const rows: unknown = await this.#registry.query("rows:units", { rows: [{ table, rowId }] });
     if (!Array.isArray(rows)) return undefined;
     for (const row of rows) {
       const units: unknown = Reflect.get(Object(row), "units");
