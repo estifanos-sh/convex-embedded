@@ -28,7 +28,7 @@ impl Number {
 }
 
 /// A Convex object built a field at a time, as a request's arguments carry it.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Object(::value::Object);
 
 impl Object {

@@ -2635,7 +2635,8 @@ Follow:
     each fold's records over the chunks it holds by the fold the deployment's chunks are, then
     finishes them at the fold's counter, so either answer lands the chunks at the version it read
     (`lean/Embedded/Held.lean`, `follow_same`), a remote write landing at the size of its record.
-    A row's held fields are asked in one query set and answered in one transition, which Convex
-    computes on one snapshot, and land together (fields/merge.yaml, Holds; `follow_row`). The
-    follow is asked only for rows a held query returned (fields/disclosure.yaml, Capability).
+    A device follows a row, never a field: one query asks for every held field of the row, each at
+    the version the device holds, and answers them on its one snapshot, so they land together
+    (fields/merge.yaml, Holds; `follow_row`; sync/driver.yaml, Follow). The follow is asked only
+    for rows a held query returned (fields/disclosure.yaml, Capability).
   from: [fields/merge.Holds, fields/merge.Floor, sync/driver.Follow, principles.OnePath]

@@ -6,7 +6,7 @@ inductive State where
   | Unasked
   | Asked (query : Nat)
   | Current (query : Nat)
-  | Refused
+  | Refused (query : Nat)
   deriving DecidableEq, Repr
 
 inductive Input where
@@ -25,8 +25,8 @@ inductive Step : State → Input → State → Prop where
       Step (.Asked s_query) (.Answered i_query) (.Current t_query)
   | Asked_Answered_Asked {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
       Step (.Asked s_query) (.Answered i_query) (.Asked t_query)
-  | Asked_Refusal_Refused {s_query : Nat} {i_query : Nat} (h : s_query = i_query) :
-      Step (.Asked s_query) (.Refusal i_query) .Refused
+  | Asked_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Asked s_query) (.Refusal i_query) (.Refused t_query)
   | Asked_Returned_Asked {s_query : Nat} {t_query : Nat} :
       Step (.Asked s_query) .Returned (.Asked t_query)
   | Asked_Left_Unasked {s_query : Nat} :
@@ -35,16 +35,22 @@ inductive Step : State → Input → State → Prop where
       Step (.Current s_query) (.Answered i_query) (.Current t_query)
   | Current_Answered_Asked {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
       Step (.Current s_query) (.Answered i_query) (.Asked t_query)
-  | Current_Refusal_Refused {s_query : Nat} {i_query : Nat} (h : s_query = i_query) :
-      Step (.Current s_query) (.Refusal i_query) .Refused
+  | Current_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Current s_query) (.Refusal i_query) (.Refused t_query)
   | Current_Returned_Current {s_query : Nat} {t_query : Nat} :
       Step (.Current s_query) .Returned (.Current t_query)
   | Current_Left_Unasked {s_query : Nat} :
       Step (.Current s_query) .Left .Unasked
-  | Refused_Returned_Asked {t_query : Nat} :
-      Step .Refused .Returned (.Asked t_query)
-  | Refused_Left_Unasked :
-      Step .Refused .Left .Unasked
+  | Refused_Answered_Current {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Refused s_query) (.Answered i_query) (.Current t_query)
+  | Refused_Answered_Asked {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Refused s_query) (.Answered i_query) (.Asked t_query)
+  | Refused_Refusal_Refused {s_query : Nat} {i_query : Nat} {t_query : Nat} (h : s_query = i_query) :
+      Step (.Refused s_query) (.Refusal i_query) (.Refused t_query)
+  | Refused_Returned_Asked {s_query : Nat} {t_query : Nat} :
+      Step (.Refused s_query) .Returned (.Asked t_query)
+  | Refused_Left_Unasked {s_query : Nat} :
+      Step (.Refused s_query) .Left .Unasked
   | Asked_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Asked s_query) (.Answered i_query) (.Asked s_query)
   | Asked_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
@@ -53,5 +59,9 @@ inductive Step : State → Input → State → Prop where
       Step (.Current s_query) (.Answered i_query) (.Current s_query)
   | Current_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
       Step (.Current s_query) (.Refusal i_query) (.Current s_query)
+  | Refused_Answered_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Refused s_query) (.Answered i_query) (.Refused s_query)
+  | Refused_Refusal_stale {s_query : Nat} {i_query : Nat} (h : s_query ≠ i_query) :
+      Step (.Refused s_query) (.Refusal i_query) (.Refused s_query)
 
 end Spec.sync.driver.Follow

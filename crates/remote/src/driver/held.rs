@@ -161,6 +161,20 @@ enum Want {
     Markers([u8; sequence::WRITER]),
 }
 
+/// A held row: its table and hosted row id.
+type Row = (String, String);
+
+/// The control version the device holds of each held field of a row it follows, by held name.
+type Versions = BTreeMap<String, Option<Version>>;
+
+// docs/spec/sync/driver.yaml, Follow
+enum Follow {
+    Unasked,
+    Asked { query: QueryId, versions: Versions },
+    Current { query: QueryId, versions: Versions },
+    Refused { query: QueryId, versions: Versions },
+}
+
 struct Open {
     subscriber: SubscriberId,
     /// The capability a chunks read carried (docs/spec/fields/feeds.yaml, Reasked).
@@ -182,8 +196,9 @@ pub(crate) struct Watch {
     /// The fields with a read that could not be named yet, for want of a place or a wire
     /// reference.
     deferred: BTreeSet<String>,
-    /// The held fields whose latest chunk read the deployment refused.
-    refused: BTreeSet<String>,
+    /// Each held field's row, and each row's follow.
+    rows: BTreeMap<String, Row>,
+    follows: BTreeMap<Row, Follow>,
     /// The newest result stamp taken up, and the queries opened with a result already held.
     seen: u64,
     unread: BTreeSet<QueryId>,
@@ -218,6 +233,41 @@ impl Watch {
         ids.iter()
             .filter_map(|id| self.named.get(id).cloned())
             .collect()
+    }
+
+    fn follow(&self, name: &str) -> &Follow {
+        self.rows
+            .get(name)
+            .and_then(|row| self.follows.get(row))
+            .unwrap_or(&Follow::Unasked)
+    }
+
+    fn refused(&self, name: &str) -> bool {
+        matches!(self.follow(name), Follow::Refused { .. })
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow
+    fn answered<'v>(&mut self, name: &str, value: &'v [u8]) -> RemoteResult<&'v [u8]> {
+        let follow = self
+            .rows
+            .get(name)
+            .and_then(|row| self.follows.get_mut(row))
+            .ok_or_else(|| RemoteError::protocol("a follow answer of a row not asked"))?;
+        let (query, versions) = match std::mem::replace(follow, Follow::Unasked) {
+            Follow::Asked { query, versions }
+            | Follow::Current { query, versions }
+            | Follow::Refused { query, versions } => (query, versions),
+            Follow::Unasked => {
+                return Err(RemoteError::protocol("a follow answer of a row not asked"));
+            }
+        };
+        let at = versions.keys().position(|held| held == name);
+        *follow = Follow::Current { query, versions };
+        let at = at.ok_or_else(|| undecoded("follow"))?;
+        let wire = Spans::exact(value, "follow answer", &["follow"])?;
+        wire.array("follow")?
+            .nth(at)
+            .ok_or_else(|| undecoded("follow"))
     }
 
     /// docs/spec/storage/ids.md, Settled: each held field the store refiled, `(minted, hosted)`,
@@ -468,22 +518,33 @@ impl Watch {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, ..)) => {
                     moved = true;
-                    self.refused.insert(name.clone());
+                    if let Some(follow) = self
+                        .rows
+                        .get(name)
+                        .and_then(|row| self.follows.get_mut(row))
+                    {
+                        *follow = match std::mem::replace(follow, Follow::Unasked) {
+                            Follow::Asked { query, versions }
+                            | Follow::Current { query, versions }
+                            | Follow::Refused { query, versions } => {
+                                Follow::Refused { query, versions }
+                            }
+                            Follow::Unasked => Follow::Unasked,
+                        };
+                    }
                     transition.refused.push(name.clone());
                     continue;
                 }
                 _ => continue,
             };
-            if let Want::Chunks(name, ..) = want {
-                self.refused.remove(name);
-            }
             let value = value.bytes();
             match want {
                 Want::Chunks(name, _, writer) => {
                     moved = true;
+                    let answer = self.answered(name, value)?;
                     transition
                         .chunks
-                        .push((name.clone(), chunks(value, Writer(*writer), admission)?));
+                        .push((name.clone(), chunks(answer, Writer(*writer), admission)?));
                 }
                 Want::Status(writer, name, record) => {
                     moved = true;
@@ -570,7 +631,7 @@ impl Watch {
         let answered = |refused: bool| {
             self.open.iter().filter_map(move |(want, open)| match want {
                 Want::Chunks(name, ..)
-                    if self.refused.contains(name) == refused
+                    if self.refused(name) == refused
                         && !self.withheld.contains(name)
                         && results.stamp(&open.subscriber).is_some() =>
                 {
@@ -589,6 +650,7 @@ impl Watch {
 
     /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask
     /// for; every field after the held state was replaced or rotated.
+    #[expect(clippy::too_many_lines, reason = "docs/spec/fields/log.yaml, Follow")]
     fn hold(
         &mut self,
         session: &mut Session,
@@ -608,6 +670,7 @@ impl Watch {
                 _ => None,
             }));
         }
+        let mut refollow = BTreeSet::new();
         for name in names {
             let next = held.wants(&name);
             let (asker, last) = self
@@ -618,6 +681,9 @@ impl Watch {
             for want in Self::reads(&name, &last, asker) {
                 if !asks.contains(&want) {
                     self.close(session, &want);
+                    if let (Want::Chunks(..), Some(row)) = (&want, self.rows.get(&name)) {
+                        refollow.insert(row.clone());
+                    }
                 }
             }
             for writer in last
@@ -648,28 +714,40 @@ impl Watch {
                     }
                     self.close(session, &want);
                 }
-                let (args, grant) = match &want {
-                    Want::Chunks(..) => match next.chunks {
-                        Some(version) => self
-                            .chunks_args(session, paged, &name, held.writer, version)?
-                            .map_or((None, None), |(args, grant)| (Some(args), grant)),
-                        None => (None, None),
-                    },
-                    Want::Status(writer, _, record) => {
-                        (self.status_args(&name, writer, *record), None)
+                let args = match &want {
+                    Want::Chunks(..) => {
+                        match Self::placed(session, &name)? {
+                            Some((place, row, ..)) => {
+                                let row = (place.table, row);
+                                self.rows.insert(name.clone(), row.clone());
+                                refollow.insert(row);
+                            }
+                            None => {
+                                self.deferred.insert(name.clone());
+                            }
+                        }
+                        continue;
                     }
-                    Want::Markers(_) => (None, None),
+                    Want::Status(writer, _, record) => self.status_args(&name, writer, *record),
+                    Want::Markers(_) => None,
                 };
                 match args {
-                    Some(args) => self.subscribe(session, want, args, grant)?,
+                    Some(args) => {
+                        self.subscribe(session, want, args, None)?;
+                    }
                     None => {
                         self.deferred.insert(name.clone());
                     }
                 }
             }
-            if next != Wants::default() {
+            if next == Wants::default() {
+                self.rows.remove(&name);
+            } else {
                 self.asked.insert(name, (held.writer, next));
             }
+        }
+        for row in refollow {
+            self.refollow(session, paged, held.writer, row)?;
         }
         for writer in writers {
             let want = Want::Markers(writer.0);
@@ -695,7 +773,7 @@ impl Watch {
         let Some(open) = self.open.get(want) else {
             return Ok(false);
         };
-        if !matches!(want, Want::Chunks(..)) || !self.refused.contains(name) {
+        if !matches!(want, Want::Chunks(..)) || !self.refused(name) {
             return Ok(false);
         }
         Ok(Self::placed(session, name)?.and_then(|placed| placed.2) != open.grant)
@@ -766,7 +844,7 @@ impl Watch {
         want: Want,
         args: Object,
         grant: Option<Grant>,
-    ) -> RemoteResult<()> {
+    ) -> RemoteResult<QueryId> {
         let subscriber = session.pull(args.request())?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
@@ -774,7 +852,7 @@ impl Watch {
         }
         self.queries.entry(query).or_default().insert(want.clone());
         self.open.insert(want, Open { subscriber, grant });
-        Ok(())
+        Ok(query)
     }
 
     /// The held field `name`'s place, hosted row, the capability the store holds for it, and
@@ -801,46 +879,108 @@ impl Watch {
         })
     }
 
-    /// A `chunks` read of the held field `name`: its table, hosted row, name and wire reference,
-    /// the writer asking, the device's control version, and the capability it holds, beside that
-    /// capability. The row is placed for the page answers that carry it.
-    fn chunks_args(
+    /// docs/spec/sync/driver.yaml, Follow: `row` asked again as `writer` from the versions its
+    /// fields hold, in one `follow` read every chunks read of the row shares, where they moved
+    /// or a read of it closed; none while no field of the row asks for its chunks. Each field is
+    /// placed for the page answers that carry its row.
+    fn refollow(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         paged: &mut Paged,
-        name: &str,
         writer: Writer,
-        version: Option<Version>,
-    ) -> RemoteResult<Option<(Object, Option<Grant>)>> {
-        let Some((place, row, grant, unwritten, origin)) = Self::placed(session, name)? else {
-            return Ok(None);
+        row: Row,
+    ) -> RemoteResult<()> {
+        let versions: Versions = self
+            .rows
+            .iter()
+            .filter(|(_, held)| **held == row)
+            .filter_map(|(name, _)| {
+                let (_, wants) = self.asked.get(name)?;
+                Some((name.clone(), wants.chunks?))
+            })
+            .collect();
+        let wants: Vec<Want> = versions
+            .iter()
+            .map(|(name, version)| {
+                Want::Chunks(
+                    name.clone(),
+                    version.map(|v| (v.counter, v.nonce)),
+                    writer.0,
+                )
+            })
+            .collect();
+        let asked = match self.follows.get(&row) {
+            Some(
+                Follow::Asked { versions: held, .. }
+                | Follow::Current { versions: held, .. }
+                | Follow::Refused { versions: held, .. },
+            ) => *held == versions,
+            Some(Follow::Unasked) | None => false,
         };
-        paged.place(
-            &place.table,
-            &row,
-            Placed {
-                field: place.name.clone(),
-                name: name.to_owned(),
-                unwritten: digest(&unwritten.as_ref().unwrap_or(&Value::Null).encode()),
-                origin,
-            },
-        );
-        let field = storage::reference(&place.table, &row, &place.name);
-        self.wired.insert(name.to_owned(), field.clone());
-        let mut args = Object::default()
-            .text("kind", "chunks")
-            .text("table", &place.table)
-            .text("rowId", &row)
-            .text("name", &place.name)
-            .text("field", &field)
-            .text("writer", &Hex::encode(&writer.0));
-        if let Some(version) = version {
-            args = args.value("version", crate::push::version(version));
+        if asked && wants.iter().all(|want| self.open.contains_key(want)) {
+            return Ok(());
         }
-        if let Some((cap, up_to)) = &grant {
-            args = args.text("cap", cap).value("upTo", Value::Int64(*up_to));
+        let stale: Vec<Want> = self
+            .open
+            .keys()
+            .filter(
+                |want| matches!(want, Want::Chunks(name, ..) if self.rows.get(name) == Some(&row)),
+            )
+            .cloned()
+            .collect();
+        for want in &stale {
+            self.close(session, want);
         }
-        Ok(Some((args, grant)))
+        if versions.is_empty() {
+            self.follows.remove(&row);
+            return Ok(());
+        }
+        let mut fields = Vec::with_capacity(versions.len());
+        let mut grants = Vec::with_capacity(versions.len());
+        for (name, version) in &versions {
+            let Some((place, hosted, grant, unwritten, origin)) = Self::placed(session, name)?
+            else {
+                self.deferred.insert(name.clone());
+                return Ok(());
+            };
+            paged.place(
+                &place.table,
+                &hosted,
+                Placed {
+                    field: place.name.clone(),
+                    name: name.clone(),
+                    unwritten: digest(&unwritten.as_ref().unwrap_or(&Value::Null).encode()),
+                    origin,
+                },
+            );
+            let field = storage::reference(&place.table, &hosted, &place.name);
+            self.wired.insert(name.clone(), field.clone());
+            let mut asked = Object::default()
+                .text("name", &place.name)
+                .text("field", &field);
+            if let Some(version) = version {
+                asked = asked.value("version", crate::push::version(*version));
+            }
+            if let Some((cap, up_to)) = &grant {
+                asked = asked.text("cap", cap).value("upTo", Value::Int64(*up_to));
+            }
+            fields.push(asked.finish());
+            grants.push(grant);
+        }
+        let args = Object::default()
+            .text("kind", "follow")
+            .text("table", &row.0)
+            .text("rowId", &row.1)
+            .text("writer", &Hex::encode(&writer.0))
+            .value("fields", Value::Array(fields));
+        let mut query = None;
+        for (want, grant) in wants.into_iter().zip(grants) {
+            query = Some(self.subscribe(session, want, args.clone(), grant)?);
+        }
+        if let Some(query) = query {
+            self.follows.insert(row, Follow::Asked { query, versions });
+        }
+        Ok(())
     }
 }
 

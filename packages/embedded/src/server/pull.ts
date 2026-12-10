@@ -16,6 +16,7 @@ import { ReplicaWriter } from "../component/replicawriter";
 import { digest, versionValidator } from "../component/chunked/version";
 import { Lineage } from "../component/sequenced/lineage";
 import { homeValidator, listedValidator } from "../component/listed";
+import type { Follow } from "../../../../docs/spec/fields/log.yaml";
 import { statusAnswerValidator } from "../component/status";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
@@ -25,7 +26,6 @@ import {
   startedValidator,
   unstartedValidator,
 } from "./batch";
-import { placeArgs } from "./folds";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import type { Installation } from "./installation";
@@ -97,12 +97,19 @@ const pullRequestValidator = () =>
     openValidator(),
     rerunValidator(),
     v.object({
-      kind: v.literal("chunks"),
-      ...placeArgs(),
+      kind: v.literal("follow"),
+      table: v.string(),
+      rowId: v.string(),
       writer: v.string(),
-      version: v.optional(versionValidator()),
-      cap: v.optional(v.string()),
-      upTo: v.optional(v.int64()),
+      fields: v.array(
+        v.object({
+          name: v.string(),
+          field: v.string(),
+          version: v.optional(versionValidator()),
+          cap: v.optional(v.string()),
+          upTo: v.optional(v.int64()),
+        }),
+      ),
     }),
     v.object({
       kind: v.literal("status"),
@@ -183,9 +190,9 @@ const pullReturnsValidator = () =>
     v.object({ unlogged: v.array(v.number()) }),
     rowsAnsweredValidator(),
     readValidator(),
-    unstartedValidator(),
-    startedValidator(),
-    followedValidator(),
+    v.object({
+      follow: v.array(v.union(unstartedValidator(), startedValidator(), followedValidator())),
+    }),
     statusAnswerValidator(),
     v.object({
       markers: v.array(
@@ -328,7 +335,7 @@ export class Pull {
         }),
       };
     }
-    if (args.kind === "chunks") return await this.chunks(ctx, args);
+    if (args.kind === "follow") return await this.follow(ctx, args);
     if (args.kind === "status") {
       if (ReplicaWriter.decode(args.writer) === undefined)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a status read names no replica's writer");
@@ -350,61 +357,70 @@ export class Pull {
     return { named: await ctx.runQuery(component.fields.named, { rows: args.rows }) };
   }
 
-  /** A held field's chunks, refused by capability first, with the row's version pair. */
-  private async chunks(
+  /** {@link Follow} */
+  private async follow(
     ctx: GenericQueryCtx<GenericDataModel>,
-    args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "chunks" }>,
+    args: Extract<Infer<ReturnType<typeof pullRequestValidator>>, { kind: "follow" }>,
   ): Promise<Infer<ReturnType<typeof pullReturnsValidator>>> {
-    const { table, rowId, name, field } = args;
-    const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
-    if (kind === undefined)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
-    if (Lineage.ref(table, rowId, name) !== field)
-      throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
+    const { table, rowId } = args;
     const identity = (await Principal.open(ctx))?.key;
     const id = ctx.db.normalizeId(table, rowId);
     const row = id === null ? null : await ctx.db.get(table, id);
-    const value = valueOf(row, name, kind);
-    const entry = entryOf(row, name);
-    const answer = await ctx.runQuery(this.installation.component.chunks.chunks, {
-      field,
-      ...(identity === undefined ? {} : { identity }),
-      ...(args.upTo === undefined ? {} : { upTo: args.upTo }),
-      ...(args.cap === undefined ? {} : { cap: args.cap }),
-      kind,
-      value,
-      ...(entry === undefined ? {} : { entry }),
-      ...(args.version === undefined ? {} : { version: args.version }),
-      writer: args.writer,
-    });
-    const version = {
-      ...(entry === undefined ? {} : { version: entry }),
-      digest: digest(value),
-    };
-    if (answer.kind === "unstarted") return { kind: "unstarted", row: version };
-    if (answer.kind === "followed")
+    const fields = args.fields.map(({ name, field, version, cap, upTo }) => {
+      const kind = HeldKind.decode(this.installation.kinds.get(table)?.get(name));
+      if (kind === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${table}.${name} is not held as chunks`);
+      if (Lineage.ref(table, rowId, name) !== field)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field ${field} is not ${table}.${name}`);
+      const entry = entryOf(row, name);
       return {
-        kind: "followed",
-        control: answer.control,
-        seed: answer.seed,
-        row: answer.row,
-        ...(answer.own === undefined ? {} : { own: answer.own }),
-        status: answer.status,
-        folds: answer.folds,
+        field,
+        ...(upTo === undefined ? {} : { upTo }),
+        ...(cap === undefined ? {} : { cap }),
+        kind,
+        value: valueOf(row, name, kind),
+        ...(entry === undefined ? {} : { entry }),
+        ...(version === undefined ? {} : { version }),
       };
+    });
+    const answers = await ctx.runQuery(this.installation.component.chunks.follow, {
+      ...(identity === undefined ? {} : { identity }),
+      writer: args.writer,
+      fields,
+    });
     return {
-      kind: "started",
-      control: answer.control,
-      seed: answer.seed,
-      row: answer.row,
-      router: answer.router,
-      ...(answer.directory === undefined ? {} : { directory: answer.directory }),
-      nested: answer.nested,
-      chunks: answer.chunks,
-      maps: answer.maps,
-      ...(answer.own === undefined ? {} : { own: answer.own }),
-      status: answer.status,
-      ...(answer.raw === undefined ? {} : { raw: answer.raw }),
+      follow: answers.map((answer, at) => {
+        const asked = fields[at];
+        const version = {
+          ...(asked?.entry === undefined ? {} : { version: asked.entry }),
+          digest: digest(asked?.value),
+        };
+        if (answer.kind === "unstarted") return { kind: "unstarted" as const, row: version };
+        if (answer.kind === "followed")
+          return {
+            kind: "followed" as const,
+            control: answer.control,
+            seed: answer.seed,
+            row: answer.row,
+            ...(answer.own === undefined ? {} : { own: answer.own }),
+            status: answer.status,
+            folds: answer.folds,
+          };
+        return {
+          kind: "started" as const,
+          control: answer.control,
+          seed: answer.seed,
+          row: answer.row,
+          router: answer.router,
+          ...(answer.directory === undefined ? {} : { directory: answer.directory }),
+          nested: answer.nested,
+          chunks: answer.chunks,
+          maps: answer.maps,
+          ...(answer.own === undefined ? {} : { own: answer.own }),
+          status: answer.status,
+          ...(answer.raw === undefined ? {} : { raw: answer.raw }),
+        };
+      }),
     };
   }
 

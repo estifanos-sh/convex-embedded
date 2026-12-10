@@ -862,55 +862,77 @@ export const tabled = query({
     new Tabled(new ConvexReads(ctx)).fields(args.table, args.after, args.limit),
 });
 
-/** The chunk subscription (build5.md §2.4), refused by capability first. It reads no admission: the
- * push through which the asking writer's admission is decided is its `markers` read's, one a
- * writer, so a push re-runs the chunk answers of the fields it moved alone ({@link Wait}). */
-export const chunks = query({
+/** A chunk answer as the wire carries it. */
+const answered = () =>
+  v.union(
+    v.object({ kind: v.literal("unstarted") }),
+    shippedValidator().extend({ adopted: v.boolean() }),
+    followedValidator(),
+  );
+
+const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
+  if (answer.kind === "unstarted") return answer;
+  if (answer.kind === "followed")
+    return {
+      ...answer,
+      members: answer.members === undefined ? undefined : [...answer.members],
+      status: answer.status ?? null,
+      folds: answer.folds.map((fold) => ({
+        counter: fold.counter,
+        nonce: fold.nonce,
+        next: fold.next,
+        records: stored(fold.records),
+        ...(fold.fronts === undefined ? {} : { fronts: stored(fold.fronts) }),
+      })),
+    };
+  return { ...shipped(answer), adopted: answer.adopted };
+};
+
+/** The chunk subscription (build5.md §2.4) of a row's held fields on one snapshot ({@link Follow}),
+ * each refused by capability first. It reads no admission: the push through which the asking
+ * writer's admission is decided is its `markers` read's, one a writer, so a push re-runs the
+ * answers of the rows it moved alone ({@link Wait}). */
+export const follow = query({
   get args() {
     return {
-      field: v.string(),
       identity: v.optional(v.string()),
-      upTo: v.optional(v.int64()),
-      cap: v.optional(v.string()),
-      kind: kindValidator(),
-      value: v.any(),
-      entry: v.optional(versionValidator()),
-      version: v.optional(versionValidator()),
       writer: v.optional(v.string()),
+      fields: v.array(
+        v.object({
+          field: v.string(),
+          upTo: v.optional(v.int64()),
+          cap: v.optional(v.string()),
+          kind: kindValidator(),
+          value: v.any(),
+          entry: v.optional(versionValidator()),
+          version: v.optional(versionValidator()),
+        }),
+      ),
     };
   },
   get returns() {
-    return v.union(
-      v.object({ kind: v.literal("unstarted") }),
-      shippedValidator().extend({ adopted: v.boolean() }),
-      followedValidator(),
-    );
+    return v.array(answered());
   },
   handler: async (ctx, args) => {
-    (await Capabilities.open(ctx.db)).check(args.identity, args.field, args.upTo, args.cap);
-    const answer = await new Answers(new ConvexReads(ctx)).chunks(
-      args.field,
-      ensureKind(args.kind),
-      args.value,
-      args.entry,
-      args.version,
-      args.writer,
-    );
-    if (answer.kind === "unstarted") return answer;
-    if (answer.kind === "followed")
-      return {
-        ...answer,
-        members: answer.members === undefined ? undefined : [...answer.members],
-        status: answer.status ?? null,
-        folds: answer.folds.map((fold) => ({
-          counter: fold.counter,
-          nonce: fold.nonce,
-          next: fold.next,
-          records: stored(fold.records),
-          ...(fold.fronts === undefined ? {} : { fronts: stored(fold.fronts) }),
-        })),
-      };
-    return { ...shipped(answer), adopted: answer.adopted };
+    const capabilities = await Capabilities.open(ctx.db);
+    const answers = new Answers(new ConvexReads(ctx));
+    const out = [];
+    for (const asked of args.fields) {
+      capabilities.check(args.identity, asked.field, asked.upTo, asked.cap);
+      out.push(
+        wired(
+          await answers.chunks(
+            asked.field,
+            ensureKind(asked.kind),
+            asked.value,
+            asked.entry,
+            asked.version,
+            args.writer,
+          ),
+        ),
+      );
+    }
+    return out;
   },
 });
 

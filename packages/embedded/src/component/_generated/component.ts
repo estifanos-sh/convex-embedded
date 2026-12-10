@@ -77,91 +77,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      chunks: FunctionReference<
-        "query",
-        "internal",
-        {
-          cap?: string;
-          entry?: { counter: number; nonce: string };
-          field: string;
-          identity?: string;
-          kind: any;
-          upTo?: bigint;
-          value: any;
-          version?: { counter: number; nonce: string };
-          writer?: string;
-        },
-        | { kind: "unstarted" }
-        | {
-            adopted: boolean;
-            chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
-            control: { counter: number; nonce: string };
-            directory?: ArrayBuffer;
-            kind: "started";
-            maps: Array<ArrayBuffer>;
-            members?: Array<{
-              index?: number;
-              next?: {
-                from: number;
-                index?: number;
-                ready?: number;
-                status: null | { counter: number; through?: number };
-                writer: string;
-              };
-              ready?: number;
-              sealed?: true;
-              status: null | { counter: number; through?: number };
-              writer: string;
-            }>;
-            nested: Array<{
-              address: Array<string>;
-              directory?: ArrayBuffer;
-              router: ArrayBuffer;
-            }>;
-            own?: number;
-            raw?: any;
-            router: ArrayBuffer;
-            row: {
-              digest: string;
-              version?: { counter: number; nonce: string };
-            };
-            seed: string;
-            status: null | { counter: number; through?: number };
-          }
-        | {
-            control: { counter: number; nonce: string };
-            folds: Array<{
-              counter: number;
-              fronts?: ArrayBuffer;
-              next: number;
-              nonce: string;
-              records: ArrayBuffer;
-            }>;
-            kind: "followed";
-            members?: Array<{
-              index?: number;
-              next?: {
-                from: number;
-                index?: number;
-                ready?: number;
-                status: null | { counter: number; through?: number };
-                writer: string;
-              };
-              ready?: number;
-              sealed?: true;
-              status: null | { counter: number; through?: number };
-              writer: string;
-            }>;
-            own?: number;
-            row: {
-              digest: string;
-              version?: { counter: number; nonce: string };
-            };
-            seed: string;
-            status: null | { counter: number; through?: number };
-          },
-        Name
-      >;
       fold: FunctionReference<
         "mutation",
         "internal",
@@ -195,6 +110,95 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             version: { counter: number; nonce: string };
           }
         | { flipped: number; kind: "collected"; more: boolean },
+        Name
+      >;
+      follow: FunctionReference<
+        "query",
+        "internal",
+        {
+          fields: Array<{
+            cap?: string;
+            entry?: { counter: number; nonce: string };
+            field: string;
+            kind: any;
+            upTo?: bigint;
+            value: any;
+            version?: { counter: number; nonce: string };
+          }>;
+          identity?: string;
+          writer?: string;
+        },
+        Array<
+          | { kind: "unstarted" }
+          | {
+              adopted: boolean;
+              chunks: Array<{ chunk: ArrayBuffer; inc: number }>;
+              control: { counter: number; nonce: string };
+              directory?: ArrayBuffer;
+              kind: "started";
+              maps: Array<ArrayBuffer>;
+              members?: Array<{
+                index?: number;
+                next?: {
+                  from: number;
+                  index?: number;
+                  ready?: number;
+                  status: null | { counter: number; through?: number };
+                  writer: string;
+                };
+                ready?: number;
+                sealed?: true;
+                status: null | { counter: number; through?: number };
+                writer: string;
+              }>;
+              nested: Array<{
+                address: Array<string>;
+                directory?: ArrayBuffer;
+                router: ArrayBuffer;
+              }>;
+              own?: number;
+              raw?: any;
+              router: ArrayBuffer;
+              row: {
+                digest: string;
+                version?: { counter: number; nonce: string };
+              };
+              seed: string;
+              status: null | { counter: number; through?: number };
+            }
+          | {
+              control: { counter: number; nonce: string };
+              folds: Array<{
+                counter: number;
+                fronts?: ArrayBuffer;
+                next: number;
+                nonce: string;
+                records: ArrayBuffer;
+              }>;
+              kind: "followed";
+              members?: Array<{
+                index?: number;
+                next?: {
+                  from: number;
+                  index?: number;
+                  ready?: number;
+                  status: null | { counter: number; through?: number };
+                  writer: string;
+                };
+                ready?: number;
+                sealed?: true;
+                status: null | { counter: number; through?: number };
+                writer: string;
+              }>;
+              own?: number;
+              row: {
+                digest: string;
+                version?: { counter: number; nonce: string };
+              };
+              seed: string;
+              status: null | { counter: number; through?: number };
+            }
+        >,
         Name
       >;
       hold: FunctionReference<
