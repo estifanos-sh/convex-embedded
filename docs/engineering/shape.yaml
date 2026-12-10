@@ -73,9 +73,10 @@ Lifecycle:
 State:
   rule: >-
     No module-level state or side table: what belongs to a value is its field. Every module Convex
-    registers functions from (a replicated transport, `_settle`, `_embedded/keyrings.ts`, each
-    component function module) exports exactly `export const experimental_reuseContext = true;`,
-    so Convex keeps its evaluated context across calls. On Playground a nested call into the
+    registers functions from (the endpoints' `convex/embedded.ts`, a replicated transport,
+    `_settle`, `_embedded/keyrings.ts`, each component function module) exports exactly
+    `export const experimental_reuseContext = true;`, so Convex keeps its evaluated context
+    across calls. On Playground a nested call into the
     0.66 MB transport module goes from 5.08 to 0.53 ms, a top-level call saves 3.9 ms, and a
     component call into `fields` goes from 14.75 to 11.58 ms. Reuse
     makes a module-level value outlive its request, so a module holds constants and nothing

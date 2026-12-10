@@ -5,6 +5,8 @@ import { Calls } from "./calls";
 import { embeddedManifest } from "./_embedded/contract";
 import schema from "./schema";
 
+export const experimental_reuseContext = true;
+
 const embedded = defineEmbedded({
   component: components.embedded,
   manifest: embeddedManifest,
