@@ -225,6 +225,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               left?: string;
               level?: number;
               logged: number;
+              moved?: true;
               name: string;
               named?: {
                 index: number;
@@ -245,6 +246,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               table: string;
               unstarted?: true;
               value?: any;
+              viewed?: number;
             }>
           >;
           keep: { bytes: number; documents: number };
