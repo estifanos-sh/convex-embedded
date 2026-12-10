@@ -26,6 +26,7 @@ import { hashValue } from "../lib/hash";
 import { validateJson } from "../client/validate";
 import { fieldValue } from "../schema/field";
 import { Writer } from "../sequence/id";
+import { decodeNamed } from "../sequence/room/scope";
 import { Value as Values } from "../client/value";
 import {
   Envelopes,
@@ -89,7 +90,11 @@ import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Assigned } from "../../../../docs/spec/fields/merge.yaml";
 import type { Added, Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
-import type { Ranked, Superseded as SupersededLaw } from "../../../../docs/spec/sync/peers.yaml";
+import type {
+  Ranked,
+  Scope,
+  Superseded as SupersededLaw,
+} from "../../../../docs/spec/sync/peers.yaml";
 import type { Forward as ForwardLaw } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Admitted,
@@ -773,7 +778,7 @@ export class Replays {
 
   /**
    * {@link Ranked}, {@link SupersededLaw}, {@link Audience}: what a record's push carries for its
-   * rooms: its frames and claims, each room row it wrote with the plain fields its writes named
+   * rooms: its frames and claims, each scope's row it wrote ({@link Scope}) with the plain fields named
    * (none where it wrote only collaborative fields of it) and the room its audience field leaves it
    * in, so every unit its push renders takes its marks and its cells' sources, a synthesized one
    * where no frame made it; the cells its run read; whether every write it made is a plain field
@@ -789,6 +794,7 @@ export class Replays {
     { plain }: { plain: boolean },
   ): { room?: RoomPush } {
     const { frames, claims } = pushed;
+    const accounted = (frames ?? []).some(({ room }) => decodeNamed(room).kind === "account");
     const written = new Map(capture.cells);
     for (const { table, rowId } of verdicts)
       if (!written.has(`${table}\u0000${rowId}`)) written.set(`${table}\u0000${rowId}`, new Set());
@@ -796,7 +802,7 @@ export class Replays {
     const sealed = [];
     for (const [key, cells] of written) {
       const [table = "", rowId = ""] = key.split("\u0000");
-      if (!installation.roomed(table)) continue;
+      if (!installation.roomed(table) && !accounted) continue;
       const left = capture.left(table, rowId);
       const room = installation.room(table, rowId, left);
       units.push({

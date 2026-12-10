@@ -28,7 +28,7 @@ import { WithheldRow } from "./withheld";
 import { WithheldSum } from "./withholds";
 import type { Minted, QueryRow } from "./query";
 import type { Tail } from "../../../../docs/spec/fields/feeds.yaml";
-import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
+import type { Ranked, Scope } from "../../../../docs/spec/sync/peers.yaml";
 import type {
   Fingerprint,
   Known,
@@ -328,10 +328,10 @@ export class Answer {
   }
 
   /**
-   * {@link Ranked}: every answer returning a room's rows, a row of a table with an audience,
-   * sealed or keyless, carries each such row's fold units, whether or not its part moved, so a
-   * moved mark always reaches the device, one component read for them all. An answer of no room
-   * row carries none and costs nothing more.
+   * {@link Ranked}, {@link Scope}: every answer returning a scope's rows, a row of a table with an
+   * audience, sealed or keyless, or a plain row its account scope's frames rendered, carries each
+   * such row's fold units, whether or not its part moved, so a moved mark always reaches the
+   * device, one component read for them all.
    */
   static async #roomed(
     this: void,
@@ -340,11 +340,11 @@ export class Answer {
     rows: readonly QueryRow[],
     sized: Sized,
   ): Promise<void> {
-    const roomed = rows.filter(({ table }) => installation.roomed(table));
-    if (roomed.length === 0) return;
+    if (rows.length === 0) return;
     const units = await ctx.runQuery(installation.component.rooms.units, {
-      rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
+      rows: rows.map(({ table, rowId }) => ({ table, rowId })),
     });
+    if (units.length === 0 && !rows.some(({ table }) => installation.roomed(table))) return;
     // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
     await sized.set("rooms", Answer.rooms(units).slice().buffer);
   }

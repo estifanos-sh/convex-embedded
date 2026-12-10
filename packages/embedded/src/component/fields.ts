@@ -5,6 +5,7 @@ import { EmbeddedInvariantError, hostedError } from "../lib/error";
 import { hashValue } from "../lib/hash";
 import { Row } from "../sequence/fold/row";
 import { Writer } from "../sequence/id";
+import { decodeNamed } from "../sequence/room/scope";
 import { Values } from "../sequence/values";
 import type { Kind } from "../sequence/schema";
 import {
@@ -738,8 +739,8 @@ interface Framed {
 /**
  * {@link Ranked}, {@link SupersededLaw}, {@link Audience}: a record's room frames verified and kept,
  * its late sealed write refused where its row moved, and, where every write it makes is a standing
- * claimed cell, the record refused `superseded`. A row's frame is the one of its row's room, or the
- * record's one frame.
+ * claimed cell, the record refused `superseded`. A row's frame is the one of its row's room, else
+ * the record's account scope's, or its one frame.
  */
 const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
   const pushed = record.room;
@@ -758,12 +759,11 @@ const framing = async (room: Rooms, record: Pushed): Promise<Framed> => {
       (arrivals ?? []).map(({ table, rowId }) => `${framed}\u0000${table}\u0000${rowId}`),
     ),
   );
+  const accounted = frames.find(({ room: framed }) => decodeNamed(framed).kind === "account");
   const framedAt = (table: string, rowId: string) => {
     const named = rooms.get(`${table}\u0000${rowId}`);
     return named === undefined
-      ? frames.length === 1
-        ? frames[0]
-        : undefined
+      ? (accounted ?? (frames.length === 1 ? frames[0] : undefined))
       : frames.find((each) => each.room === named);
   };
   const at = (table: string, rowId: string): ArrayBuffer | undefined => {

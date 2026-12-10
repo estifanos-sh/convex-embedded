@@ -1666,14 +1666,20 @@ fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         })
         .count();
     let landed = named(world)?;
+    let shown = world
+        .peers
+        .get(2)
+        .and_then(|peer| peer.driven.shown(SHEET))
+        .and_then(|bytes| Value::decode(bytes).ok())
+        .and_then(|held| held.get("sheet")?.get("name")?.as_str().map(str::to_owned));
     world.network(0, true)?;
     let reconnected = named(world)?;
     let want = Some(typed.clone());
     judged.check(
         "accounted",
-        wrote.is_ok() && carries > 0 && landed == want && reconnected == want,
+        wrote.is_ok() && carries > 0 && landed == want && shown == want && reconnected == want,
         format!(
-            "her second device renamed a plain sheet 3 times, answered late, then alice renamed it {typed:?} offline: {}; {carries} carried push(es); the deployment's name {landed:?} after the carry, {reconnected:?} after her reconnect ({want:?} is the law)",
+            "her second device renamed a plain sheet 3 times, answered late, then alice renamed it {typed:?} offline: {}; {carries} carried push(es); the deployment's name {landed:?} after the carry, the carrier's {shown:?}, {reconnected:?} after her reconnect ({want:?} is the law)",
             wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
         ),
     );
