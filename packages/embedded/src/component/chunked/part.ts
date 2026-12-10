@@ -10,7 +10,7 @@
  * whose names its chunk holds; a tree's nodes are placed again only where a chunk an op reached
  * lost, gained or moved them.
  */
-import { ConvexError, type Value } from "convex/values";
+import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import { Chunk } from "../../sequence/chunk/codec";
@@ -24,7 +24,7 @@ import { Marks, type Stretches } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
 import type { Router } from "../../sequence/chunk/router";
-import { type Front, type Slot, Slots } from "../../sequence/chunk/slots";
+import { type Slot, Slots } from "../../sequence/chunk/slots";
 import { Scalars, type Span } from "../../sequence/chunk/text";
 import type { Applied } from "../../sequence/chunk/valued";
 import { Values } from "../../sequence/values";
@@ -90,19 +90,10 @@ export class Part {
   record(ops: readonly Op[], own: number, rank?: Rank): Error | undefined {
     this.#fold.ranked(rank);
     try {
-      const refused = this.#fold.record(ops, [own]);
-      if (refused !== undefined || !this.#fold.marked) return refused;
-      this.#fold.revert();
-      return new ConvexError({ code: "EMBEDDED_REJECTED" });
+      return this.#fold.record(ops, [own]);
     } finally {
       this.#fold.ranked(undefined);
     }
-  }
-
-  /** The keyed chunks this container's finish writes drop each principal's floors at or below its
-   * front. */
-  collect(fronts: readonly Front[]): void {
-    this.#fold.collect(fronts);
   }
 
   /** The last record put back, as its fold's journal holds it. */

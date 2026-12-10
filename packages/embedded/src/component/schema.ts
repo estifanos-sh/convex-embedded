@@ -12,7 +12,6 @@ import {
   revisionOriginValidator,
   revisionStatusValidator,
 } from "../contract/revision";
-import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Carried } from "../../../../docs/spec/fields/lineage.yaml";
 import type {
   Bound,
@@ -56,7 +55,7 @@ import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Front}, {@link Sealed}, {@link Validated} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -234,21 +233,16 @@ export default defineSchema({
     writer: v.bytes(),
     hex: v.string(),
     prior: v.optional(v.bytes()),
-    /** {@link Front}: the partition key the writer registered under, absent signed out; the low
-     * its first push stated; and the commit that registered it. */
+    /** The partition key the writer registered under, absent signed out. */
     identity: v.optional(v.string()),
-    base: v.optional(v.number()),
-    ts: v.optional(v.commitTs()),
     /** {@link Moved}: the push of `prior` its push 0 took over, where its rotation moved any. */
     from: v.optional(v.number()),
   })
     .index("by_root", ["root"])
     .index("by_hex", ["hex"])
-    .index("by_identity", ["identity", "ts"])
     .index("by_prior", ["prior"]),
   /**
-   * Each writer's admission: its cursor, its clock, the counter its device last acknowledged,
-   * and its session chain at its cursor. A replica's writer is its device's; a field's hosted
+   * Each writer's admission: its cursor, its clock, and the counter its device last acknowledged. A replica's writer is its device's; a field's hosted
    * writer has one too. Indexed by its cursor within its writer, so an identity read reads it only
    * below the counter it names, which no push admitted past that moves
    * (docs/spec/sync/drift.yaml, Diverged).
@@ -261,11 +255,6 @@ export default defineSchema({
      * writer, which no root owns. */
     root: v.optional(v.string()),
     readyThrough: v.number(),
-    /**
-     * The author's session chain through its frame at `readyThrough`, as that record's push
-     * stated it: absent where the push stated none.
-     */
-    chain: v.optional(v.bytes()),
     /** The least clock the replica's next record may mint from: its ids are never reused. */
     clock: v.number(),
     /** The newest counter its device acknowledged: its receipts through it are retired. */
@@ -275,9 +264,6 @@ export default defineSchema({
     /** The newest counter a call of the writer logged on a chunked field: a check whose stale
      * snapshot holds another predates the writer's last call (`chunked/`). */
     logged: v.optional(v.number()),
-    /** The greatest low its pushes stated: every frame of the writer still to come is stamped past
-     * it ({@link Front}). */
-    low: v.optional(v.number()),
     /** A later writer of its root named it retired: nothing more of it is admitted ({@link Sealed}). */
     sealed: v.optional(v.literal(true)),
   }).index("by_writer", ["writer", "readyThrough"]),
@@ -478,7 +464,6 @@ export default defineSchema({
     from: versionValidator(),
     next: v.number(),
     records: v.bytes(),
-    fronts: v.optional(v.bytes()),
   }).index("by_counter", ["field", "counter", "part"]),
   /** A document of a field's containers by its number, its first part without `part` and the
    * rest in order after it (docs/spec/fields/log.yaml, Parted). */

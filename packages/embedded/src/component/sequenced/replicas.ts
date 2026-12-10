@@ -41,10 +41,9 @@ import type {
 } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Admitted, Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type { Pushed as PushedLaw } from "../../../../../docs/spec/sync/reset.md";
-import type { Moved, Signed } from "../../../../../docs/spec/sync/peers.yaml";
+import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Answered as AnsweredPush } from "../../../../../docs/spec/sync/push.yaml";
 import type { Sealed, Taken } from "../../../../../docs/spec/sync/reclaim.yaml";
-import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
 export interface Claimed {
@@ -56,11 +55,6 @@ export interface Claimed {
   readonly envelope: Envelope;
   readonly clock: number;
   readonly minted: number;
-  /** {@link Signed} */
-  readonly chain?: ArrayBuffer | undefined;
-  /** {@link Front}: the least stamp the record's frames went with, and the low its push stated. */
-  readonly stamp?: number | undefined;
-  readonly low?: number | undefined;
   /** {@link Moved}: the retired writer's counter this writer's push 0 took over. */
   readonly from?: number | undefined;
   readonly rows: readonly ArrayBuffer[];
@@ -250,7 +244,7 @@ export class Replicas {
 
   /** {@link Held}: the fields of `row` a settle reads and writes. */
   static #held(this: void, row: Doc<"admissions">): NonNullable<Admission> {
-    const { _id, writer, identity, root, readyThrough, chain, clock, acked, low, sealed } = row;
+    const { _id, writer, identity, root, readyThrough, clock, acked, sealed } = row;
     return {
       _id,
       writer,
@@ -258,9 +252,7 @@ export class Replicas {
       clock,
       ...(identity === undefined ? {} : { identity }),
       ...(root === undefined ? {} : { root }),
-      ...(chain === undefined ? {} : { chain }),
       ...(acked === undefined ? {} : { acked }),
-      ...(low === undefined ? {} : { low }),
       ...(sealed === undefined ? {} : { sealed }),
     };
   }
@@ -270,10 +262,9 @@ export class Replicas {
     return { outcome: Outcome.told({ kind: "unbound" }), readyThrough: -1 };
   }
 
-  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Front}, {@link Taken},
-   * {@link Sealed}: what admits `counter` against `readyThrough`, `held` saying whether its receipt
+  /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Taken}, {@link Sealed}: what admits `counter` against `readyThrough`, `held` saying whether its receipt
    * holds the record's claim, only its seed, or another record's seed; `behind` and `stale` say how
-   * a record at the next counter stands against its replica's clock and low; a sealed writer's
+   * a record at the next counter stands against its replica's clock; a sealed writer's
    * record past `readyThrough` is answered `reclaimed`, as a second copy's. */
   static #admit(
     this: void,
@@ -378,15 +369,14 @@ export class Replicas {
     await Stamp.admit(ctx, row);
   }
 
-  /** {@link Resend}, {@link Counter}, {@link Clock}, {@link Front}: the answer {@link Outcome}
-   * gives the record before it runs, none when it runs. A counter its device acknowledged is never
-   * sent again by a device that keeps its word; a record minting below its replica's clock would
-   * reuse an id an earlier record minted; one store's stamps rise past every low it stated, so a
-   * frame at or below its row's is a second live copy's. */
+  /** {@link Resend}, {@link Counter}, {@link Clock}: the answer {@link Outcome} gives the record
+   * before it runs, none when it runs. A counter its device acknowledged is never sent again by a
+   * device that keeps its word; a record minting below its replica's clock would reuse an id an
+   * earlier record minted. */
   answer(): Answered | undefined {
     if (this.unbound) return Replicas.unbound();
     const readyThrough = this.row?.readyThrough ?? -1;
-    const { envelope, clock, rows, stamp } = this.claimed;
+    const { envelope, clock, rows } = this.claimed;
     const held = this.row?.clock ?? 0;
     const admit = Replicas.#admit(
       envelope.mutationId,
@@ -400,7 +390,6 @@ export class Replicas {
             : "taken",
       {
         behind: clock < held,
-        stale: stamp !== undefined && stamp <= (this.row?.low ?? 0),
         sealed: this.row?.sealed === true,
       },
     );
@@ -438,8 +427,7 @@ export class Replicas {
     fields: readonly Committed[] = [],
     verdicts?: HeldVerdicts,
   ): Promise<Answered> {
-    const { envelope, rows, clock, minted, chain, acked, identity, root } = this.claimed;
-    const low = Math.max(this.row?.low ?? 0, this.claimed.low ?? 0);
+    const { envelope, rows, clock, minted, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
@@ -458,8 +446,6 @@ export class Replicas {
     const held = {
       readyThrough: counter,
       clock: clock + minted,
-      chain,
-      ...(low > 0 ? { low } : {}),
       ...(retires ? { acked } : {}),
     };
     if (this.row === null) {
@@ -469,8 +455,6 @@ export class Replicas {
         root,
         readyThrough: held.readyThrough,
         clock: held.clock,
-        ...(chain === undefined ? {} : { chain }),
-        ...(low > 0 ? { low } : {}),
         ...(retires ? { acked } : {}),
       };
       this.#settled = { _id: await this.db.insert("admissions", inserted), ...inserted };

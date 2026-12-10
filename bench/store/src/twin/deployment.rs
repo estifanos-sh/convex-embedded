@@ -816,7 +816,6 @@ impl Deployment {
             let written = docs.fold(
                 (*content, kind),
                 (&BOUND, &mut self.next, version),
-                Vec::new(),
                 &mut |fold| {
                     for (writer, counter, edited, rank) in &ops {
                         if let Err(why) =
@@ -880,7 +879,6 @@ impl Deployment {
                                 rank: *rank,
                             })
                             .collect(),
-                        fronts: Vec::new(),
                     },
                 }),
             )),

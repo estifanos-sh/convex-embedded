@@ -1333,15 +1333,6 @@ export class Heads {
           prepared.prepared.digest;
       else if (left?.seated === true && prepared.prepared.read !== undefined)
         holding.row = digest(prepared.prepared.read);
-      if (held.stamp !== undefined && !(Number.isSafeInteger(held.stamp) && held.stamp > 0))
-        throw inadmissible("limitExceeded", "a frame stamped past 2^53 - 1");
-      const stamped =
-        held.stamp === undefined
-          ? {}
-          : {
-              stamp: held.stamp,
-              ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
-            };
       const restored =
         left?.restored === true &&
         left.written !== undefined &&
@@ -1384,7 +1375,6 @@ export class Heads {
                 counter: held.counter,
                 ops: [],
                 retracted: true,
-                ...stamped,
               });
               kept = Heads.#ran(holding.pending, ran);
               holding.pending.splice(0);
@@ -1399,7 +1389,6 @@ export class Heads {
                   counter: held.counter,
                   ops,
                   ...(minted === undefined ? {} : { correction: minted }),
-                  ...stamped,
                 });
                 answers.push({ verdict: "applied" });
                 break;
@@ -1409,7 +1398,6 @@ export class Heads {
                   counter: held.counter,
                   ops,
                   retracted: true,
-                  ...stamped,
                 });
                 if (holding.stage.kind === "applied") await this.#rebuild(holding);
                 else {
@@ -1429,7 +1417,6 @@ export class Heads {
                   counter: held.counter,
                   ops,
                   correction: minted,
-                  ...stamped,
                 });
                 answers.push({
                   verdict: "replaced",
@@ -1729,22 +1716,8 @@ export class Heads {
       const own = holding.pending.flatMap(({ record: pushed, counter, ops }) => {
         const ran = run.get(pushed);
         if (ran === undefined) return [];
-        const { record } = ran;
         for (let k = ran.at; k < kept.length; k += 1) kept[k] = (kept[k] ?? 0) + 1;
-        const stamp = record.held?.find(({ field }) => field === place.field)?.stamp;
-        return [
-          {
-            record: pushed,
-            counter,
-            ops,
-            ...(stamp === undefined
-              ? {}
-              : {
-                  stamp,
-                  ...(record.chain === undefined ? {} : { chain: new Uint8Array(record.chain) }),
-                }),
-          },
-        ];
+        return [{ record: pushed, counter, ops }];
       });
       const logged = [...holding.logged, ...own];
       if (logged.length === 0) continue;

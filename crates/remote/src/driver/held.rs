@@ -1082,20 +1082,13 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
 fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
     let mut folds: Vec<Kept> = Vec::new();
     for fold in wire.array("folds")? {
-        let fold = Spans::exact(
-            fold,
-            "fold",
-            &["counter", "nonce", "next", "records", "fronts"],
-        )?;
+        let fold = Spans::exact(fold, "fold", &["counter", "nonce", "next", "records"])?;
         let counter = u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?;
         let records = fold.bytes("records")?;
-        let fronts = fold.present("fronts").map(shelves).transpose()?;
-        let followed = Followed::decode(&[records.as_slice()], fronts.as_deref())
-            .map_err(|_| undecoded("records"))?;
+        let followed = Followed::decode(&[records.as_slice()]).map_err(|_| undecoded("records"))?;
         match folds.last_mut() {
             Some(last) if last.counter == counter => {
                 last.followed.records.extend(followed.records);
-                last.followed.fronts.extend(followed.fronts);
             }
             _ => folds.push(Kept {
                 counter,

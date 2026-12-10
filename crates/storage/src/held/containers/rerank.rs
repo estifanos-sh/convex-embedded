@@ -4,11 +4,10 @@ use crate::error::StorageError;
 use crate::held::record::Dot;
 use crate::held::view::lost;
 use rustc_hash::FxHashSet;
-use sequence::SAFE;
 use sequence::chunk::fold::Content;
 use sequence::chunk::keyed::{self, Slot};
 use sequence::chunk::op::Op;
-use sequence::chunk::rank::{PRINCIPAL, Rank as Framed};
+use sequence::chunk::rank::Rank as Framed;
 use std::sync::Arc;
 
 use super::{Containers, Draft, rejoin};
@@ -73,7 +72,7 @@ impl Containers {
         };
         let mut records: FxHashSet<Dot> = FxHashSet::default();
         records.insert(dot);
-        let count = self.refold(queue, records, Some(now.principal))?;
+        let count = self.refold(queue, records)?;
         if let Some(count) = count {
             self.folds.reranked += count;
         }
@@ -111,7 +110,7 @@ impl Containers {
                 return Ok(false);
             }
         }
-        Ok(self.refold(queue, FxHashSet::default(), None)?.is_some())
+        Ok(self.refold(queue, FxHashSet::default())?.is_some())
     }
 
     /// `lean/Embedded/Rerank.lean`, `fold_stuck`: whether `record` folded nothing over the view,
@@ -174,25 +173,19 @@ impl Containers {
 
     /// The names `queue` holds put back to the head's, with every name a record touching one of
     /// them touches, and `records` with every record touching one of those folded again over the
-    /// view in rank order (`lean/Embedded/Rerank.lean`, `refold_names`); at a name every one of
-    /// them only reset under `principal`, only the top reset joins (`top_decides`). Answers how
-    /// many folded again, or none, having moved nothing, where a container scans.
+    /// view in rank order (`lean/Embedded/Rerank.lean`, `refold_names`). Answers how many folded
+    /// again, or none, having moved nothing, where a container scans.
     fn refold(
         &mut self,
         mut queue: Vec<Named>,
         mut records: FxHashSet<Dot>,
-        principal: Option<[u8; PRINCIPAL]>,
     ) -> Result<Option<u64>, StorageError> {
         let mut names: FxHashSet<Named> = queue.iter().cloned().collect();
         while let Some((at, name)) = queue.pop() {
             if !self.fine.whole(at) {
                 return Ok(None);
             }
-            let touching: Vec<Dot> =
-                match principal.and_then(|principal| self.top(at, &name, principal)) {
-                    Some(top) => top,
-                    None => self.fine.touchers(at, &name).collect(),
-                };
+            let touching: Vec<Dot> = self.fine.touchers(at, &name).collect();
             for other in touching {
                 if !records.insert(other) {
                     continue;
@@ -314,32 +307,6 @@ impl Containers {
             }
         }
         Ok(true)
-    }
-
-    /// `lean/Embedded/Rerank.lean`, `top_decides`: where every pending record that touched
-    /// `name` in container `at` reset it, each framed by `principal`, whose floor, or none,
-    /// stands there in the head, the records that reset it at the stamp of the floor the view
-    /// holds there: the top reset among them, which leaves the name as every reset below it
-    /// together with it would. None where a record added to it, read it or reset it unframed, or
-    /// the view holds no floor of `principal` there.
-    fn top(&self, at: usize, name: &[u8], principal: [u8; PRINCIPAL]) -> Option<Vec<Dot>> {
-        let (first, last) = self.fine.reset_stamps(at, name)?;
-        if first == 0 || last >= SAFE {
-            return None;
-        }
-        let head = self.head.get(at)?;
-        let landed = head
-            .directory
-            .find(name)
-            .ok()
-            .and_then(|number| head.slots.get(&number))
-            .and_then(|slots| slots.slot(name))
-            .and_then(|slot| slot.floor);
-        if landed.is_some_and(|floor| floor.principal != principal) {
-            return None;
-        }
-        let floor = self.slot_at(at, name)?.floor?;
-        (floor.principal == principal).then(|| self.fine.reset_at(at, name, floor.stamp).collect())
     }
 
     /// Name `name`'s slot in container `at` as the head holds it.

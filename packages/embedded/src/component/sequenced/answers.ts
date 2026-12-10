@@ -164,10 +164,8 @@ export const admissionRowValidator = () =>
     identity: v.optional(v.string()),
     root: v.optional(v.string()),
     readyThrough: v.number(),
-    chain: v.optional(v.bytes()),
     clock: v.number(),
     acked: v.optional(v.number()),
-    low: v.optional(v.number()),
     sealed: v.optional(v.literal(true)),
   });
 export type Admission = Infer<ReturnType<typeof admissionValidator>>;

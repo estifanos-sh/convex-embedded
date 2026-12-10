@@ -572,7 +572,6 @@ impl Containers {
         let mut cutting = Slots {
             number: 0,
             entries: Pages::joined(taken.iter().map(|slots| &slots.entries)),
-            marks: Vec::new(),
         };
         let applied = moves.into_iter().all(|(name, value, difference)| {
             let value = match (value, cutting.get(&name)) {
@@ -1022,7 +1021,6 @@ fn parted_at(rest: Pages<Slot>, plan: &[(Inc, usize)], base: usize, cut: &mut Ve
         [(number, _)] => cut.push(Slots {
             number: *number,
             entries: rest,
-            marks: Vec::new(),
         }),
         _ => {
             let (head, tail) = plan.split_at(plan.len() / 2);

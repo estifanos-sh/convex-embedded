@@ -59,7 +59,6 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Room } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Stands } from "./stands";
 
@@ -107,8 +106,6 @@ export const heldFieldValidator = () =>
     argument: v.optional(v.string()),
     edit: v.optional(v.bytes()),
     pair: pairValidator(),
-    /** The stamp its frame went with, none for a record no session framed. */
-    stamp: v.optional(v.number()),
     /** Its call wrote the kind's empty value, a removal among them (fields/log.yaml, Removed). */
     emptied: v.optional(v.literal(true)),
   });
@@ -260,8 +257,6 @@ export const pushedValidator = () =>
     ),
     revisionCheckpoints: v.array(checkpointValidator()),
     oversize: v.optional(v.number()),
-    /** The author's session chain through the record's frame. */
-    chain: v.optional(v.bytes()),
     /** The eight-byte digest of each row it wrote as its device holds it. */
     rows: v.optional(v.bytes()),
     /** {@link Reads}: the rows of tables holding held fields its device's run read. */
@@ -293,7 +288,7 @@ export type Pushed = Infer<ReturnType<typeof pushedValidator>>;
  * and `h` its held fields, each {@link Paged}, a held field's rows too, `d` its id paths, `e` and `u` how many functions it scheduled and upload URLs it made,
  * `f` its files, `q` the rows its run read ({@link Reads}) as one {@link Packed} string, `b` the
  * held fields of those rows that hold a record of its device no fold folded, {@link Paged}, `r` its
- * revision checkpoints, `g` its author's chain, `o` and `x` a
+ * revision checkpoints, `o` and `x` a
  * stub's size and failure, `y` its room frames, `z` its claims of foreign room records and `j` its
  * sealed fields sealed again to a moved row's audience ({@link Departed}). A list it holds nothing in is absent.
  */
@@ -323,7 +318,6 @@ export const sentValidator = () => {
     u: v.optional(v.number()),
     f: v.optional(pushed.files),
     r: v.optional(pushed.revisionCheckpoints),
-    g: pushed.chain,
     q: v.optional(v.string()),
     b: v.optional(pagedValidator(unfoldedValidator())),
     o: pushed.oversize,
@@ -369,7 +363,6 @@ export function decodeSent(sent: SentRecord): Pushed {
     uploads: ordinals(sent.u),
     files: sent.f ?? [],
     revisionCheckpoints: sent.r ?? [],
-    ...(sent.g === undefined ? {} : { chain: sent.g }),
     ...(sent.q === undefined ? {} : { reads: decodeReads(sent.q) }),
     ...(sent.b === undefined ? {} : { unfolded: Paged.decode(sent.b) }),
     ...(sent.o === undefined ? {} : { oversize: sent.o }),
@@ -404,9 +397,6 @@ const batchValidator = () =>
     replicaId: v.string(),
     replicaRoot: v.string(),
     acked: v.number(),
-    /** {@link Front}: one less than the least stamp among the device's frames not yet admitted,
-     * its clock when none is; absent for a store with no session, or a carried batch. */
-    low: v.optional(v.number()),
     /** {@link Moved}: the retired writer's counter this replica's push 0 took over, stated by the
      * batch carrying push 0 of a writer its rotation moved records to. */
     from: v.optional(v.number()),
@@ -613,7 +603,6 @@ export const followedValidator = () =>
           nonce: v.string(),
           next: v.number(),
           records: v.bytes(),
-          fronts: v.optional(v.bytes()),
         }),
       ),
     });
@@ -664,7 +653,6 @@ export const replayValidator = () =>
     contractId: v.string(),
     epoch: epochValidator(),
     acked: v.number(),
-    low: v.optional(v.number()),
     from: v.optional(v.number()),
     seq: v.number(),
     pushed: pushedValidator().omit("args"),
@@ -938,14 +926,6 @@ export const mutationTransportValidator = () =>
 
 /** {@link Claim} */
 export class Envelopes {
-  /** {@link Front}: the least stamp the record's held fields went with, none unframed. */
-  static stamped(this: void, held: readonly HeldField[]): { stamp?: number } {
-    let stamp = Number.MAX_SAFE_INTEGER;
-    for (const field of held)
-      if (field.stamp !== undefined && field.stamp > 0) stamp = Math.min(stamp, field.stamp);
-    return stamp < Number.MAX_SAFE_INTEGER ? { stamp } : {};
-  }
-
   static of(this: void, replicaId: string, contractId: string, pushed: Pushed): Envelope {
     return {
       replicaId,

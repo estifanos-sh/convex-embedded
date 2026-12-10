@@ -8,7 +8,6 @@ import { DocumentSize } from "../../lib/size";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import { Rank } from "../../sequence/chunk/rank";
-import type { Front } from "../../sequence/chunk/slots";
 import type { Doc } from "../server";
 import { Addressed } from "./addressed";
 import { writerTie } from "./records";
@@ -37,7 +36,6 @@ export interface Folded {
   readonly nonce: string;
   readonly next: number;
   readonly records: Uint8Array;
-  readonly fronts?: Uint8Array;
 }
 
 export class Folds {
@@ -48,10 +46,8 @@ export class Folds {
     field: string,
     { from, version, next }: { from: Version; version: Version; next: number },
     landed: readonly Landed[],
-    fronts: readonly Front[],
     { kept, bytes }: { kept: number; bytes: number },
   ): Promise<number> {
-    const front = fronts.length === 0 ? undefined : Folds.#fronts(fronts);
     const shell = {
       field,
       counter: version.counter,
@@ -61,12 +57,11 @@ export class Folds {
       next,
       records: stored(new Uint8Array(0)),
     };
-    const room =
-      LIMITS.documentBytes - DocumentSize.measure(shell, LIMITS.longestId) - (front?.length ?? 0);
+    const room = LIMITS.documentBytes - DocumentSize.measure(shell, LIMITS.longestId);
     const encoded = landed.map(Folds.#record);
-    const weight = encoded.reduce((sum, record) => sum + record.length, front?.length ?? 0);
+    const weight = encoded.reduce((sum, record) => sum + record.length, 0);
     if (weight > bytes) return kept;
-    let wrote = front?.length ?? 0;
+    let wrote = 0;
     let part = 0;
     let at = 0;
     do {
@@ -87,7 +82,6 @@ export class Folds {
         ...shell,
         part,
         records: stored(records),
-        ...(part > 0 || front === undefined ? {} : { fronts: stored(front) }),
       });
       part += 1;
       at = end;
@@ -131,7 +125,6 @@ export class Folds {
       nonce: doc.nonce,
       next: doc.next,
       records: new Uint8Array(doc.records),
-      ...(doc.fronts === undefined ? {} : { fronts: new Uint8Array(doc.fronts) }),
     }));
   }
 
@@ -182,7 +175,7 @@ export class Folds {
   }
 
   static #size(this: void, doc: Doc<"chunkFolds">): number {
-    return doc.records.byteLength + (doc.fronts?.byteLength ?? 0);
+    return doc.records.byteLength;
   }
 
   static #record(this: void, landed: Landed): Uint8Array {
@@ -196,16 +189,6 @@ export class Folds {
     out.bytes(Addressed.encode(landed.ops, writerTie(landed.writer)));
     out.bool(landed.rank !== undefined);
     landed.rank?.write(out);
-    return out.finish();
-  }
-
-  static #fronts(this: void, fronts: readonly Front[]): Uint8Array {
-    const out = new Bytes();
-    out.count(fronts.length);
-    for (const front of fronts) {
-      out.raw(front.principal);
-      out.u64(BigInt(front.stamp));
-    }
     return out.finish();
   }
 }

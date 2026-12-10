@@ -30,7 +30,7 @@ use super::marks::{self, Frame, Marks, Shown, Stretch};
 use super::mint::{Minted, mint};
 use super::op::Op;
 use super::pages::Pages;
-use super::rank::{PRINCIPAL, Rank};
+use super::rank::Rank;
 use super::router::Router;
 use super::text::{Chars, Seg, Span, Text, count};
 use super::tree;
@@ -556,9 +556,6 @@ pub struct Fold<'a> {
     /// among its ops (docs/spec/fields/conflicts.yaml, Framed).
     rank: Option<Rank>,
     op: u32,
-    /// Each principal whose floors the chunks this fold writes drop at or below its front, and
-    /// that front (docs/spec/fields/conflicts.yaml, Front).
-    pub(super) fronts: Vec<([u8; PRINCIPAL], u64)>,
     /// One op's documents, a translation's maps and pieces, a put's items and the ids it seats,
     /// and what the finish writes: each kept from one use to the next.
     docs: Touched,
@@ -616,7 +613,6 @@ impl<'a> Fold<'a> {
             met: 0,
             rank: None,
             op: 0,
-            fronts: Vec::new(),
             docs: Touched::default(),
             read: ChosenSet::default(),
             batch: Vec::new(),
@@ -683,12 +679,6 @@ impl<'a> Fold<'a> {
     /// stand in session order among the same principal's (docs/spec/fields/conflicts.yaml, Framed).
     pub const fn ranked(&mut self, rank: Option<Rank>) {
         self.rank = rank;
-    }
-
-    /// The keyed chunks this fold writes drop each principal's floors stamped at or below its
-    /// front in `fronts` (docs/spec/fields/conflicts.yaml, Front).
-    pub fn collect(&mut self, fronts: Vec<([u8; PRINCIPAL], u64)>) {
-        self.fronts = fronts;
     }
 
     /// The fold of a keyed container of `kind`, finding its entries through `directory`.

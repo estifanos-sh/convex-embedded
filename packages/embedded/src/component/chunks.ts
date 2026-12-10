@@ -63,7 +63,6 @@ import type {
   Slice,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
@@ -211,7 +210,6 @@ const followedValidator = () =>
           nonce: v.string(),
           next: v.number(),
           records: v.bytes(),
-          fronts: v.optional(v.bytes()),
         }),
       ),
     });
@@ -785,27 +783,6 @@ export const started = internalMutation({
   },
 });
 
-/** {@link Front}: the greatest low each writer stated, 0 for none, which a fold reads stale. */
-export const lows = internalQuery({
-  get args() {
-    return { writers: v.array(v.string()) };
-  },
-  get returns() {
-    return v.array(v.number());
-  },
-  handler: async (ctx, args): Promise<number[]> => {
-    const lows: number[] = [];
-    for (const writer of args.writers) {
-      const admission = await ctx.db
-        .query("admissions")
-        .withIndex("by_writer", (q) => q.eq("writer", writer))
-        .unique();
-      lows.push(admission?.low ?? 0);
-    }
-    return lows;
-  },
-});
-
 /** What a hosted run's handler reads of each field it reads ({@link Viewed}), on the stale
  * snapshot the run asks with. */
 export const hostedView = query({
@@ -901,7 +878,6 @@ const wired = (answer: Chunks): Infer<ReturnType<typeof answered>> => {
         nonce: fold.nonce,
         next: fold.next,
         records: stored(fold.records),
-        ...(fold.fronts === undefined ? {} : { fronts: stored(fold.fronts) }),
       })),
     };
   return { ...shipped(answer), adopted: answer.adopted };

@@ -100,7 +100,7 @@ pub enum Delivery {
 }
 
 /// A fold the deployment kept: its version's counter, the incarnation counter it numbered new
-/// chunks from, and the records it applied in order with its fronts.
+/// chunks from, and the records it applied in order.
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub counter: u32,
@@ -2571,8 +2571,7 @@ fn follow(
             Vec::new()
         }
         Field::Kinds(containers) => {
-            let heads =
-                containers.replay(records, &kept.followed.fronts, (&mut next, kept.counter))?;
+            let heads = containers.replay(records, (&mut next, kept.counter))?;
             if next != kept.next {
                 return Err(broken("a followed fold that numbered a document"));
             }

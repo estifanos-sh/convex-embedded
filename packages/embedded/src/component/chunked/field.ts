@@ -38,7 +38,6 @@ import { KeyMap, KeyMaps } from "../../sequence/chunk/map";
 import { Marks, type Shown } from "../../sequence/chunk/marks";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
-import type { Front } from "../../sequence/chunk/slots";
 import { Router } from "../../sequence/chunk/router";
 import { Seg, type Span, Text } from "../../sequence/chunk/text";
 import type { Tie } from "../../sequence/chunk/tie";
@@ -1057,15 +1056,13 @@ export class Field {
   }
 
   /** Writes back every document the fold touched in each container, re-keying and splitting past
-   * the chunk bound, at `version`, the keyed chunks dropping each principal's floors at or below
-   * its front in `fronts`: a rich text's value chunks its finish reaches read first. */
-  async finish(version: number, fronts: readonly Front[] = []): Promise<Written[]> {
+   * the chunk bound, at `version`: a rich text's value chunks its finish reaches read first. */
+  async finish(version: number): Promise<Written[]> {
     for (const part of this.#parts.values())
       await part.container.load(new Map(part.fold.reached.map((number) => [number, "slots"])));
     const next = { inc: this.next };
     const written: Written[] = [];
     for (const part of this.#parts.values()) {
-      part.collect(fronts);
       written.push({
         address: part.address,
         ...part.finish(next, version),

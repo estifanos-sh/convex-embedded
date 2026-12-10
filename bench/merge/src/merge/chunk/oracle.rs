@@ -12,8 +12,9 @@
 //! extends is a declared map, whose own value is its key [`OWN`]; one a sum reaches a count; any
 //! other a plain key. A put assigns `[value, record]`, so the record that wrote it reads back; a
 //! take unsets the name's own value, a strip the whole map, a sum counts. A framed record ranks
-//! `(principal, stamp, chain, op)`, unframed at the stamp cap; its writer and frame, and the ones
-//! a rotation gave its push, rank nothing. A name's
+//! `(principal, stamp, chain, op)`, unframed at the stamp cap, the stamp the room rank's depth and
+//! the chain its author; its writer and frame, and the ones a rotation gave its push, rank
+//! nothing. A name's
 //! floor is the greatest of its entry's and of every strip's above it, which is the one the core
 //! compares a framed op against.
 
@@ -26,7 +27,7 @@ use sequence::chunk::map::Maps;
 use sequence::chunk::op::Op;
 use sequence::chunk::rank::{PRINCIPAL, Rank};
 use sequence::chunk::router::Router;
-use sequence::{Kind, SAFE};
+use sequence::{Kind, SAFE, room};
 use serde_json::{Map, Value as Json, json};
 use value::Value;
 
@@ -198,10 +199,18 @@ impl Sequence {
             let stamp = int(record, "L")?;
             let chain = int(record, "chain")?;
             let rank = match record.get("principal").and_then(Json::as_str) {
-                Some(principal) if !plain && stamp < SAFE => Some(Rank::new(
+                Some(principal) if !plain && stamp < SAFE => Some(Rank::room(
                     padded::<PRINCIPAL>(principal),
-                    stamp,
-                    chain.to_be_bytes(),
+                    room::Rank {
+                        era: room::Era::default(),
+                        depth: stamp,
+                        author: room::Author {
+                            account: u32::try_from(chain >> 32).unwrap_or(u32::MAX),
+                            device: u32::try_from(chain & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+                        },
+                        turn: 0,
+                        op: 0,
+                    },
                 )),
                 _ => None,
             };
@@ -320,7 +329,12 @@ impl Sequence {
             let floor = floor.map_or(Json::Null, |rank| {
                 json!({
                     "principal": unpadded(&rank.principal),
-                    "rank": [rank.stamp, u64::from_be_bytes(rank.chain), rank.op],
+                    "rank": [
+                        rank.room.depth,
+                        (u64::from(rank.room.author.account) << 32)
+                            | u64::from(rank.room.author.device),
+                        rank.op,
+                    ],
                 })
             });
             let mut key = Vec::new();
@@ -437,7 +451,7 @@ impl Container {
         floors.extend(self.slot(path)?.and_then(|slot| slot.floor));
         Ok(floors
             .into_iter()
-            .max_by_key(|rank| (rank.principal, rank.stamp, rank.chain, rank.op)))
+            .max_by_key(|rank| (rank.principal, rank.room, rank.op)))
     }
 }
 

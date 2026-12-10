@@ -16,7 +16,6 @@ import {
   hosted,
   hostedState,
   log,
-  lows,
   started,
   status,
   view,
@@ -119,7 +118,6 @@ export class Deployment {
     ] as const)
       this.#handlers.set(named(reference), registered(registration));
     this.#handlers.set("chunks:hostedState", registered(hostedState));
-    this.#handlers.set("chunks:lows", registered(lows));
     this.#handlers.set("chunks:started", registered(started));
     const pull: unknown = Reflect.construct(Pull, [this.installation]);
     this.#handlers.set("embedded:pull", registered(Reflect.get(Object(pull), "query")));

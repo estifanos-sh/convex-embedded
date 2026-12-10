@@ -2,13 +2,9 @@
  * A log row's records: one document a call a field, its records in counter order.
  *
  * ```text
- * records = uv(n) (zig(counter) lp(ops) effect opt(u64(stamp) raw(chain 8)))*
+ * records = uv(n) (zig(counter) lp(ops) effect)*
  * effect  = 0 | 1 lp(correction) | 2   -- applied as sent, corrected, retracted
  * ```
- *
- * `stamp` is the Lamport stamp of the frame a session sent the record in, none for a record no
- * session framed ({@link Framed}), and `chain` its author's session chain through that frame as
- * its push stated it ({@link Chain}), zero for none, which breaks a stamp tie in its rank.
  *
  * `ops` and `correction` are each a record's ops by container ({@link Addressed}). A replaced record is
  * logged as two entries under its own counter, its ops as sent and then the deployment's
@@ -24,10 +20,7 @@ import { Addressed } from "./addressed";
 import { Hex } from "../../lib/digest";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Tie } from "../../sequence/chunk/tie";
-import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Prepared } from "../../../../../docs/spec/fields/log.yaml";
-import type { Chain } from "../../../../../docs/spec/sync/peers.yaml";
-import { CHAIN } from "../../sequence/chunk/rank";
 
 /** The tie of the writer `writer` (hex) names, which its rows' own places carry. */
 export const writerTie = (writer: string): Tie => {
@@ -47,8 +40,6 @@ export interface Logged {
   readonly correction?: readonly Edited[];
   /** Its handler kept what it read: the fold takes none of its ops ({@link Prepared}). */
   readonly retracted?: true;
-  readonly stamp?: number;
-  readonly chain?: Uint8Array;
 }
 
 export class Records {
@@ -81,11 +72,6 @@ export class Records {
         out.u32(CORRECTED);
         out.bytes(Addressed.encode(record.correction, own));
       }
-      out.bool(record.stamp !== undefined);
-      if (record.stamp !== undefined) {
-        out.count(record.stamp);
-        out.raw(record.chain ?? new Uint8Array(CHAIN));
-      }
     }
     return out.finish();
   }
@@ -104,23 +90,14 @@ export class Records {
       const ops = Addressed.decode(reader.bytes(), own);
       const effect = reader.tag(3);
       const correction = effect === CORRECTED ? Addressed.decode(reader.bytes(), own) : undefined;
-      const stamp = reader.bool() ? Records.#stamp(reader) : undefined;
-      const chain = stamp === undefined ? undefined : reader.take(CHAIN).slice();
       records.push({
         counter,
         ops,
         ...(correction === undefined ? {} : { correction }),
         ...(effect === RETRACTED ? { retracted: true as const } : {}),
-        ...(stamp === undefined || chain === undefined ? {} : { stamp, chain }),
       });
     }
     reader.finish();
     return new Records(records);
-  }
-
-  static #stamp(this: void, reader: Reader): number {
-    const stamp = reader.u64();
-    if (stamp > BigInt(Number.MAX_SAFE_INTEGER)) reader.refuse("a stamp within 2^53 - 1");
-    return Number(stamp);
   }
 }

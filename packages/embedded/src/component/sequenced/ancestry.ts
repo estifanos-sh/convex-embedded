@@ -3,7 +3,6 @@ import { Hex } from "../../lib/digest";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Bound } from "../../../../../docs/spec/mutations/admission.yaml";
-import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Moved } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Diverged } from "../../../../../docs/spec/sync/drift.yaml";
 
@@ -24,8 +23,8 @@ export class Ancestry {
   /**
    * File `writer` under `root` on its first admitted push, the one that inserts its admission
    * row, beside the writer the root last pushed as, which it succeeds; registered under
-   * `identity` at its commit, from `low`, the low that push stated ({@link Front}), and with the
-   * retired writer's push its push 0 took over where its push stated one ({@link Moved}). The writer is
+   * `identity`, and with the retired writer's push its push 0 took over where its push stated one
+   * ({@link Moved}). The writer is
    * its store's partition's and {@link Bound} admits it under that identity alone, so keyed on the
    * writer a store registers once per principal; only a reset removes the row, with the
    * admission row.
@@ -34,7 +33,7 @@ export class Ancestry {
     root: string,
     writer: Writer,
     identity: string | undefined,
-    { low: base, from }: { readonly low?: number | undefined; readonly from?: number | undefined },
+    { from }: { readonly from?: number | undefined },
   ): Promise<void> {
     const last = await this.db
       .query("ancestry")
@@ -46,8 +45,7 @@ export class Ancestry {
       writer: Bytes.buffer(writer.bytes),
       hex: writer.hex,
       ...(last === null ? {} : { prior: last.writer }),
-      ...(identity === undefined ? {} : { identity, ts: this.db.vars.commitTs }),
-      ...(base === undefined ? {} : { base }),
+      ...(identity === undefined ? {} : { identity }),
       ...(from === undefined || last === null ? {} : { from }),
     });
   }

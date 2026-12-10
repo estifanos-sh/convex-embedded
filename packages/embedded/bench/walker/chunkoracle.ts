@@ -24,7 +24,8 @@ import type { Inc } from "../../src/sequence/chunk/key";
 import { Keyeds } from "../../src/sequence/chunk/keyed";
 import { KeyMaps } from "../../src/sequence/chunk/map";
 import type { Op } from "../../src/sequence/chunk/op";
-import { CHAIN, PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
+import { PRINCIPAL, Rank } from "../../src/sequence/chunk/rank";
+import { Rank as Order } from "../../src/sequence/room/rank";
 import { Router } from "../../src/sequence/chunk/router";
 import { Directory } from "../../src/sequence/chunk/shelves";
 import { type Slot, Slots } from "../../src/sequence/chunk/slots";
@@ -85,22 +86,19 @@ const unpadded = (bytes: Uint8Array): string => {
   return new TextDecoder().decode(end < 0 ? bytes : bytes.subarray(0, end));
 };
 
-/** A trace's chain number as the eight bytes a rank holds, big-endian. */
-const chained = (chain: number): Uint8Array => {
-  const bytes = new Uint8Array(CHAIN);
-  new DataView(bytes.buffer).setBigUint64(0, BigInt(chain));
-  return bytes;
-};
-
-const unchained = (bytes: Uint8Array): number =>
-  Number(new DataView(bytes.buffer, bytes.byteOffset, CHAIN).getBigUint64(0));
+/** A trace's `(L, chain)` as a room rank: `L` its depth, the chain its author, high word its
+ * account, so the room order compares them as `(L, chain)`. */
+const ordered = (stamp: number, chain: number): Order =>
+  new Order(
+    { successions: 0, removals: 0 },
+    BigInt(stamp),
+    { account: Math.floor(chain / 2 ** 32), device: chain % 2 ** 32 },
+    0,
+    0,
+  );
 
 const greater = (a: Rank, b: Rank): boolean => {
-  const order =
-    Slots.order(a.principal, b.principal) ||
-    a.stamp - b.stamp ||
-    Slots.order(a.chain, b.chain) ||
-    a.op - b.op;
+  const order = Slots.order(a.principal, b.principal) || a.room.compare(b.room) || a.op - b.op;
   return order > 0;
 };
 
@@ -255,7 +253,7 @@ class Sequence {
       const principal = field(record, "principal");
       const rank =
         typeof principal === "string" && !plain && stamp < SAFE
-          ? new Rank(padded(principal, PRINCIPAL), stamp, chained(chain))
+          ? Rank.room(padded(principal, PRINCIPAL), ordered(stamp, chain))
           : undefined;
       const ops = list(field(record, "ops")).map((op): readonly [string, Op] => {
         const [kind, at, argument] = list(op);
@@ -332,7 +330,11 @@ class Sequence {
               ? null
               : {
                   principal: unpadded(floor.principal),
-                  rank: [floor.stamp, unchained(floor.chain), floor.op],
+                  rank: [
+                    Number(floor.room.depth),
+                    floor.room.author.account * 2 ** 32 + floor.room.author.device,
+                    floor.op,
+                  ],
                 },
           value: shown,
         },

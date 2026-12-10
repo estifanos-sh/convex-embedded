@@ -7,7 +7,6 @@ use sequence::chunk::items::Ids;
 use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::op::Landed;
-use sequence::chunk::rank::PRINCIPAL;
 use sequence::chunk::values::Values;
 
 use super::{Containers, Docs, Head};
@@ -62,7 +61,6 @@ impl Docs {
         &self,
         (content, kind): (Content, &Kind),
         (bound, next, version): (&Bound, &mut Inc, u32),
-        fronts: Vec<([u8; PRINCIPAL], u64)>,
         each: &mut dyn FnMut(&mut Fold<'_>) -> Result<(), StorageError>,
     ) -> Result<Written, StorageError> {
         let mut reader = Held(self);
@@ -73,7 +71,6 @@ impl Docs {
             Content::Marks => fold.valued(self.valued.clone()),
             Content::Text => fold,
         };
-        fold.collect(fronts);
         each(&mut fold)?;
         let mut folded = fold.finish(bound, next, version).map_err(engine)?;
         let mut values: Vec<Values> = std::mem::take(&mut folded.values);
@@ -112,7 +109,6 @@ impl Containers {
     pub fn replay(
         &self,
         records: &[Landed],
-        fronts: &[([u8; PRINCIPAL], u64)],
         (next, version): (&mut Inc, u32),
     ) -> Result<Vec<(Vec<String>, Head)>, StorageError> {
         let mut heads = Vec::new();
@@ -133,7 +129,6 @@ impl Containers {
             let written = docs.fold(
                 (*content, kind),
                 (&BOUND, &mut *next, version),
-                fronts.to_vec(),
                 &mut |fold| {
                     for record in records {
                         fold.ranked(record.rank);

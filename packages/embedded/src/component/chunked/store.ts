@@ -7,12 +7,10 @@
 import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
-import { internal } from "../_generated/api";
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
-import type { Front } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
@@ -91,13 +89,6 @@ export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
   /** {@link Floor} */
   kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
-  /** {@link Front}: the writers registered under partition key `identity` at or below the
-   * snapshot. Their rows are inserted once and never changed, and a later one commits past the
-   * snapshot, outside the range read, so the read meets no concurrent push. */
-  members(identity: string): Promise<Doc<"ancestry">[]>;
-  /** {@link Front}: the greatest low each of `writers` stated, 0 for none, read on a stale
-   * snapshot outside the read set: a stale low is never above the one its row holds now. */
-  lows(writers: readonly string[]): Promise<number[]>;
   /** The first dictionary index a writer may take: past the one the latest reset minted the rows'
    * items again under (docs/spec/sync/reset.md, Ids), 0 before any. */
   floor(): Promise<number>;
@@ -109,8 +100,6 @@ export interface Store extends Reads, Writes {
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
 export class ConvexStore extends ConvexReads implements Store {
   readonly #narrowed = new Map<string, boolean>();
-  readonly #members = new Map<string, Doc<"ancestry">[]>();
-  readonly #lows = new Map<string, number>();
 
   constructor(
     private readonly writer: MutationCtx,
@@ -132,31 +121,6 @@ export class ConvexStore extends ConvexReads implements Store {
 
   get commit(): CommitTsPlaceholder {
     return this.writer.db.vars.commitTs;
-  }
-
-  async members(identity: string): Promise<Doc<"ancestry">[]> {
-    const known = this.#members.get(identity);
-    if (known !== undefined) return known;
-    const members = await this.writer.db
-      .query("ancestry")
-      .withIndex("by_identity", (q) => q.eq("identity", identity).lte("ts", this.snapshot))
-      .collect();
-    this.#members.set(identity, members);
-    return members;
-  }
-
-  /** {@link Front} */
-  async lows(writers: readonly string[]): Promise<number[]> {
-    const unread = [...new Set(writers.filter((writer) => !this.#lows.has(writer)))];
-    if (unread.length > 0) {
-      const read = await this.writer.runQuery(
-        internal.chunks.lows,
-        { writers: unread },
-        { useStaleSnapshot: true },
-      );
-      for (const [at, writer] of unread.entries()) this.#lows.set(writer, read[at] ?? 0);
-    }
-    return writers.map((writer) => this.#lows.get(writer) ?? 0);
   }
 
   async floor(): Promise<number> {

@@ -20,9 +20,8 @@ import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
-import { CHAIN, PRINCIPAL, Rank } from "../../sequence/chunk/rank";
+import type { Rank } from "../../sequence/chunk/rank";
 import type { Kind } from "../../sequence/schema";
-import { Hex } from "../../lib/digest";
 import type { Doc } from "../server";
 import { Lines } from "../sequenced/lines";
 import { Log, type Past } from "../sequenced/log";
@@ -45,10 +44,8 @@ import type {
   Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
 import type { Born, Last, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
-import type { Framed, Front as FrontRule } from "../../../../../docs/spec/fields/conflicts.yaml";
 import type { Ranked } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Lag } from "../../../../../docs/spec/fields/sequencer.yaml";
-import type { Front } from "../../sequence/chunk/slots";
 
 /** Why a fold flips a record, and the code its marker carries (build4.md §4, build5.md §4.3). */
 export const FLIPS = {
@@ -56,9 +53,6 @@ export const FLIPS = {
   held: "EMBEDDED_INVARIANT",
   /** Keyed against a first state the field did not start from (build4.md §8, Unlanded). */
   seed: "EMBEDDED_REJECTED",
-  /** A framed op of it met a keyed chunk its principal's mark there at or past its stamp
-   * ({@link FrontRule}). */
-  collected: "EMBEDDED_REJECTED",
   /** The value, or the row's document, would pass 1 MiB. */
   bound: "EMBEDDED_INADMISSIBLE",
   /** Its fold refused it: a tree past its depth (Depth). */
@@ -80,9 +74,6 @@ const END = 2n ** 63n - 2n;
 /** {@link Collected}: below every control counter, so a collection deletes every map the field
  * kept. */
 const ALL = -1;
-
-/** A principal's partition key: this prefix, then the hex of its digest (`server/principal.ts`). */
-const PREFIX = "ik_";
 
 export interface Asked {
   readonly field: string;
@@ -439,10 +430,9 @@ export class Folder {
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
           else {
-            const rank = rooms?.get(record.counter) ?? Folder.#rank(row, record);
+            const rank = rooms?.get(record.counter);
             const refused = await field.apply(ops, own, judged, rank);
-            if (refused !== undefined)
-              flip = refused instanceof ConvexError ? "collected" : "limit";
+            if (refused !== undefined) flip = "limit";
             else
               this.#landed.push({
                 writer: row.writer,
@@ -486,9 +476,7 @@ export class Folder {
       return { kind: "idle" };
     }
     const value = await field.value(from);
-    const drained = !more && !ordered;
-    const fronts = drained ? await this.#fronts([...rows, ...own]) : [];
-    const folded = await field.finish(counter, fronts);
+    const folded = await field.finish(counter);
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
     const digested = field.digest(value);
@@ -504,7 +492,6 @@ export class Folder {
           asked.field,
           { from: control.version, version, next: control.next },
           this.#landed,
-          fronts,
           { kept: control.kept ?? 0, bytes: field.bytes },
         )
       : control.kept;
@@ -556,12 +543,9 @@ export class Folder {
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      const rank = rooms?.get(record.counter) ?? Folder.#rank(row, record);
+      const rank = rooms?.get(record.counter);
       const refused = await field.apply(ops, own, judged, rank);
-      if (refused !== undefined)
-        throw new ConvexError({
-          code: refused instanceof ConvexError ? FLIPS.collected : FLIPS.limit,
-        });
+      if (refused !== undefined) throw new ConvexError({ code: FLIPS.limit });
       this.#landed.push({
         writer: row.writer,
         index: own,
@@ -572,36 +556,8 @@ export class Folder {
     }
   }
 
-  /** {@link FrontRule}: in a slice that folded every row through its snapshot, the front of each
-   * principal whose rows it folded: the least, over the roots registered under it at or below the
-   * snapshot, of the greater of the root's base and its writers' lows, read stale. */
-  async #fronts(rows: readonly Pick<Owned, "principal">[]): Promise<Front[]> {
-    const fronts: Front[] = [];
-    const seen = new Set<string>();
-    for (const row of rows) {
-      const identity = row.principal;
-      if (identity === undefined || seen.has(identity)) continue;
-      seen.add(identity);
-      const principal = Hex.decode(identity.slice(PREFIX.length));
-      if (principal === undefined || !identity.startsWith(PREFIX)) continue;
-      const members = await this.store.members(identity);
-      const lows = await this.store.lows(members.map((member) => member.hex));
-      const roots = new Map<string, number>();
-      for (const [at, member] of members.entries()) {
-        const low = Math.max(member.base ?? 0, lows[at] ?? 0);
-        if (member.base !== undefined || low > 0)
-          roots.set(member.root, Math.max(roots.get(member.root) ?? 0, low));
-      }
-      let stamp = Number.MAX_SAFE_INTEGER;
-      for (const low of roots.values()) stamp = Math.min(stamp, low);
-      if (roots.size > 0 && stamp > 0)
-        fronts.push({ principal: principal.subarray(0, PRINCIPAL), stamp });
-    }
-    return fronts;
-  }
-
   /** {@link Ranked}: on a room row, the rank each of `records` of `writer`'s a room frame made
-   * folds at; a record none made folds at its session's ({@link Framed}). */
+   * folds at; a record none made folds unranked. */
   async #rooms(
     writer: string,
     records: readonly Logged[],
@@ -611,24 +567,6 @@ export class Folder {
       writer,
       records.map(({ counter }) => counter),
       this.rooms.room,
-    );
-  }
-
-  /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;
-   * none for any other. */
-  static #rank(this: void, row: Pick<Owned, "principal">, record: Logged): Rank | undefined {
-    if (
-      record.stamp === undefined ||
-      record.stamp >= Number.MAX_SAFE_INTEGER ||
-      row.principal === undefined
-    )
-      return undefined;
-    const principal = Hex.decode(row.principal.slice(PREFIX.length));
-    if (principal === undefined || !row.principal.startsWith(PREFIX)) return undefined;
-    return new Rank(
-      principal.subarray(0, PRINCIPAL),
-      record.stamp,
-      record.chain ?? new Uint8Array(CHAIN),
     );
   }
 
@@ -689,15 +627,7 @@ export class Folder {
    * code no flip carries is a settle that handed one it never threw, an invariant. */
   static flip(this: void, code: string | undefined): Flip | undefined {
     if (code === undefined) return undefined;
-    const flips: readonly Flip[] = [
-      "held",
-      "seed",
-      "collected",
-      "bound",
-      "limit",
-      "raw",
-      "invariant",
-    ];
+    const flips: readonly Flip[] = ["held", "seed", "bound", "limit", "raw", "invariant"];
     const flip = flips.find((each) => FLIPS[each] === code);
     if (flip === undefined) throw new EmbeddedInvariantError(`chunked: a settle flips by ${code}`);
     return flip;
