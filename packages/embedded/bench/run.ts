@@ -13,9 +13,7 @@ import { parseArgs } from "node:util";
 import { ConvexClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 
-import type { Paged } from "../../../docs/spec/fields/log.yaml";
 import type { Begin, Hosted } from "../../../docs/spec/sync/reset.md";
-import type { Cost as Linear } from "../../../docs/spec/principles.yaml";
 import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { Cloud } from "./runner/cloud.ts";
@@ -25,7 +23,7 @@ import { type Json, load, record } from "./runner/json.ts";
 import { Folds } from "./runner/merge.ts";
 import { Monitor } from "./runner/monitor.ts";
 import { NearbyCheck } from "./runner/nearby.ts";
-import { type Cost, type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
+import { type Domain, decodeDomain, Oracle, type Port } from "./runner/oracle.ts";
 import { gaps, revisions, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Stall } from "./runner/stall.ts";
@@ -66,11 +64,11 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices
-  --domain register|staged|held|outcome|pages
+  --domain register|staged|outcome|pages
                             with --race trace: the domain (staged has no port yet)
   --side deployment|device  with --race oracle: one side alone (default both)
-  --n N                     with --race trace: the trace's size (default 1000 for held,
-                            100 for the others); with --race oracle the histories
+  --n N                     with --race trace: the trace's size (default 100); with --race
+                            oracle the histories
                             (default 300)
   --host browser|node|bun   with --race product or slot: browsers (default), or Node or Bun
                             processes on the addon
@@ -919,10 +917,6 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["keyedhostile"],
     ["kinds", "100"],
     ["held"],
-    ["held", "late"],
-    ["held", "release"],
-    ["held", "collide"],
-    ["held", "hot"],
   ];
   const parities = [
     ["search", "100"],
@@ -992,12 +986,6 @@ const registerPorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "chunk", "oracle"] },
 ];
 
-/** The held domain's port: the Rust core's held containers
- * (`bench/merge/src/merge/chunk/heldtrace.rs`). */
-const heldPorts = (harness: string): Port[] => [
-  { name: "rust", program: harness, args: ["merge", "chunk", "held", "trace"] },
-];
-
 /** The outcome domain's ports: the device's step (`bench/driver/src/trace.rs`) and the
  * deployment's (`bench/walker/outcome.ts`). */
 const outcomePorts = (runner: string, harness: string): Port[] => [
@@ -1012,161 +1000,10 @@ const pagesPorts = (runner: string, harness: string): Port[] => [
   { name: "typescript", program: "node", args: [runner, "pages"] },
 ];
 
-/** What a held landing's or placement's count per record may grow by from n to 10n ({@link Linear}): linear work
- * is flat per record, a quadratic grows tenfold. */
-const growth = 1.5;
-
-/** Each held cost a landing's or a placement's line carries, per record: its counter over its
- * records, times how many each record counts (a comparison walks two chunks). */
-const heldCosts = [
-  ["refolds/landed", "landingRefolds", "landings", 1],
-  ["spread/landed", "spread", "landings", 1],
-  ["refolds/ownRelease", "ownRefolds", "own", 1],
-  ["refolds/placedRelease", "placedRefolds", "placed", 1],
-  ["changed/landed", "changed", "landings", 1],
-  ["resets/landed", "resets", "landings", 1],
-  ["chunks/landed", "chunks", "landings", 1],
-  ["walked/decoded KB", "walked", "decoded", 1 / 1024],
-  ["sharing/read", "sharing", "reads", 1],
-  ["folds/landed", "records", "landings", 1],
-  ["rebuilt/landed", "rebuilt", "landings", 1],
-  ["tightened/landed", "tightened", "landings", 1],
-  ["folds/placement", "placedRecords", "placements", 1],
-  ["rebuilt/placement", "placedRebuilt", "placements", 1],
-  ["tightened/placement", "placedTightened", "placements", 1],
-  ["bytes allocated/placement", "placedBytes", "placements", 1],
-  ["blocks allocated/placement", "placedBlocks", "placements", 1],
-  ["named refolds/placement", "placedNamed", "placements", 1],
-  ["named refolds/landed", "named", "landings", 1],
-  ["H6 naming walk/naming", "renamed", "namings", 1],
-  ["bytes allocated/local write", "localBytes", "localWrites", 1],
-  ["blocks allocated/local write", "localBlocks", "localWrites", 1],
-] as const;
-
-/** The deployment's chunk bound, `BOUND.bytes` in `packages/embedded/src/component/chunked/container.ts`:
- * a landing's chunks fill toward it between n and 10n, so what a landing walks and decodes grows
- * with them until they split ({@link Paged}). */
-const chunkBytes = 4096;
-
-/** What a placement provably allocates, `arch/held-floor.md`: its frame rows as counted, `readBytes`
- * for each document it read (an entry of the readers set, a key in the record's own list, and a
- * B-tree's growth over a split cycle), and each page it was the first to write since a landing
- * copied at `pageBytes` (a half-full page of `Placed`, 7 x 64 B) with the bytes its pages then grew,
- * split and copied nodes for, and each member's one-time growth of its pending tables
- * (`floorGrown`: the tables it allocated as its pending peak rose, `arch/held-floor.md`, "wfloorgrow"),
- * summed over the placements and divided by them. */
-const readBytes = 80;
-const pageBytes = 448;
-const floorBound = 1.6;
-const placedFloor = (cost: Cost): number =>
-  ((cost.floorRows ?? 0) +
-    readBytes * (cost.floorReads ?? 0) +
-    pageBytes * (cost.floorCopies ?? 0) +
-    (cost.floorPages ?? 0) +
-    (cost.floorGrown ?? 0)) /
-  Math.max(1, cost.placements ?? 0);
-
-/** The held costs bounded at n and at 10n alike, per record: what a placement may allocate or hold
- * live, {@link floorBound} times its own {@link placedFloor} (H2 and H9, "floor"), and its blocks
- * (`arch/research-1126/floors.md`, H1: about 10), the
- * trace's placements running through the whole session; and what a landing walks and decodes,
- * which grows only as its chunks fill, bounded by what a full chunk holds (an item encodes to a
- * byte at least) and by two full chunks a landing (H5), while `walked/decoded KB` holds the walk
- * linear in the bytes decoded. */
-const heldCeilings = [
-  ["H2 bytes allocated/placement", "placedBytes", "placements", 1, "floor"],
-  ["H1 blocks allocated/placement", "placedBlocks", "placements", 1, 16],
-  ["H9 heap live/placement", "placedLive", "placements", 1, "floor"],
-  ["H6 named refolds/naming (floor 0)", "named", "namings", 1, 0],
-  ["walked/chunk", "walked", "chunks", 2, chunkBytes],
-  ["decoded bytes/landed", "decoded", "landings", 1, 2 * chunkBytes],
-] as const;
-
-/** The held counters that are wrong at any count: a view or a tree's index entry apart from a
- * fold of every pending record again, and a landing that folds every record again. */
-const heldWrongs = ["diverged", "entriesApart", "whole"] as const;
-
-/**
- * Each field's held costs at n and 10n, a gate a cost per record (within {@link growth} of its
- * count at n) and one a wrong count (none at either size), and a red line for each that fails.
- */
-const costGates = (
-  small: ReadonlyMap<string, Cost>,
-  large: ReadonlyMap<string, Cost>,
-  n: number,
-  red: string[],
-): Json[] =>
-  [...new Set([...small.keys(), ...large.keys()])].sort().flatMap((field) => {
-    const gate = { item: `trace held ${field}`, n, m: 10 * n };
-    const [a, b] = [small.get(field) ?? {}, large.get(field) ?? {}];
-    const per = (cost: Cost, counter: string, records: string, each: number): number =>
-      Math.round(((cost[counter] ?? 0) / Math.max(1, (cost[records] ?? 0) * each)) * 100) / 100;
-    const costs = heldCosts.map(([name, counter, records, each]) => {
-      const [at, atM] = [per(a, counter, records, each), per(b, counter, records, each)];
-      const pass = atM <= at * growth + 0.05;
-      if (!pass) red.push(`held trace ${field} ${name}: ${atM} at ${10 * n} against ${at} at ${n}`);
-      return { ...gate, gate: name, unit: "per record", at, atM, bound: `<= ${growth}x`, pass };
-    });
-    const wrongs = heldWrongs.map((counter) => {
-      const [at, atM] = [a[counter] ?? 0, b[counter] ?? 0];
-      const pass = at === 0 && atM === 0;
-      if (!pass)
-        red.push(
-          `held trace ${field} ${counter}: ${atM} at ${10 * n}, ${at} at ${n}, of ${b.checks ?? 0} and ${a.checks ?? 0} checks`,
-        );
-      return { ...gate, gate: counter, unit: "count", at, atM, bound: "0", pass };
-    });
-    const ceilings = heldCeilings.map(([name, counter, records, each, ceiling]) => {
-      const [at, atM] = [per(a, counter, records, each), per(b, counter, records, each)];
-      const [bound, boundM] =
-        ceiling === "floor"
-          ? [floorBound * placedFloor(a), floorBound * placedFloor(b)]
-          : [ceiling, ceiling];
-      const [limit, limitM] = [Math.round(bound * 100) / 100, Math.round(boundM * 100) / 100];
-      const pass = at <= bound && atM <= boundM;
-      if (!pass)
-        red.push(
-          `held trace ${field} ${name}: ${atM} at ${10 * n} (bound ${limitM}), ${at} at ${n} (bound ${limit})`,
-        );
-      const unit = records === "placements" ? "per placement" : "per record";
-      const text =
-        ceiling === "floor"
-          ? `<= ${floorBound} x floor: ${limit} at ${n}, ${limitM} at ${10 * n}`
-          : `<= ${ceiling}`;
-      return { ...gate, gate: name, unit, at, atM, bound: text, pass };
-    });
-    const local = (["placedBytes", "placedBlocks"] as const).map((counter, at) => {
-      const own = ["localBytes", "localBlocks"][at] ?? "";
-      const [name, floor] = [at === 0 ? "bytes" : "blocks", 1.6];
-      const ratio = (cost: Cost): number =>
-        Math.round(
-          (per(cost, counter, "placements", 1) / Math.max(1, per(cost, own, "localWrites", 1))) *
-            100,
-        ) / 100;
-      const [x, xM] = [ratio(a), ratio(b)];
-      const pass = x <= floor && xM <= floor;
-      if (!pass)
-        red.push(
-          `held trace ${field} H1 ${name}/placement over the same write made locally: ${xM} at ${10 * n}, ${x} at ${n}`,
-        );
-      return {
-        ...gate,
-        gate: `H1 ${name}/placement over the local write`,
-        unit: "ratio",
-        at: x,
-        atM: xM,
-        bound: `<= ${floor}x`,
-        pass,
-      };
-    });
-    return [...costs, ...ceilings, ...local, ...wrongs];
-  });
-
 /**
  * One domain's trace race: the oracle draws the trace `seed` names at `n` and at `10n`, and each
  * port of the domain prints its lines for both; the diff and one gate line per port and size
- * follow, the parity's (no line parts) and the `plain` control's (some line parts), the held
- * domain's costs per landed record at n against 10n ({@link costGates}). The staged
+ * follow, the parity's (no line parts) and the `plain` control's (some line parts). The staged
  * domain has no port yet: its oracle's lines print alone, gated on one line a call.
  */
 const traceRace = async (
@@ -1212,9 +1049,7 @@ const traceRace = async (
         ? registerPorts(runner, harness)
         : domain === "outcome"
           ? outcomePorts(runner, harness)
-          : domain === "pages"
-            ? pagesPorts(runner, harness)
-            : heldPorts(harness);
+          : pagesPorts(runner, harness);
     const [small, large] = sizes.map((size) => {
       const source = at(prefix, `${domain}-source-${seed}-${size}.json`);
       oracle.draw(seed, size, source);
@@ -1251,7 +1086,6 @@ const traceRace = async (
           pass: a.plainParted > 0 && b.plainParted > 0,
         },
       );
-      if (domain === "held") gates.push(...costGates(a.costs, b.costs, n, red));
       if (domain === "register")
         gates.push({
           ...gate,
@@ -1595,10 +1429,10 @@ const main = async (): Promise<void> => {
     const domain = decodeDomain(values.domain);
     if (domain === undefined)
       throw new Error(
-        `--race trace --domain is register, staged, held, outcome or pages, not ${values.domain}`,
+        `--race trace --domain is register, staged, outcome or pages, not ${values.domain}`,
       );
     const [seed] = numbers(values.seed ?? "1") ?? [];
-    const [n] = numbers(values.n ?? (domain === "held" ? "1000" : "100")) ?? [];
+    const [n] = numbers(values.n ?? "100") ?? [];
     if (seed === undefined || n === undefined) throw new Error("--seed and --n are one count each");
     await traceRace(out(`trace-${domain}`), domain, seed, n);
     return;

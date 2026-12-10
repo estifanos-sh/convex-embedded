@@ -25,7 +25,7 @@ rank order `(stamp, author, counter)`; its view is kept step by step:
   leave the pending list.
 
 `view_sound` proves the view after every step equals a fold of the pending records in rank order
-over the head, for every kind, the comparison `chunk held session` counts as `diverged`. Which
+over the head, for every kind. Which
 own records a landing takes is `Waited`: an own record goes only once no placed record it saw and
 still holds `rests` with it (Register's `rests` over a tree's entries, each record's read and
 written over the state the records it ranks above leave, a list item's change writing its entry,

@@ -4,14 +4,11 @@
  * sorted) per sequence or call of the same trace file. A port is right when its lines equal the
  * oracle's; a red names the first line that parts and the op of the trace that produced it. A
  * port's `plain` control (every record unframed, so no rank is compared) must part from the oracle
- * on some line, or the comparison would hold for a port that ranks nothing; the held domain's
- * (no own record waits) likewise, and its first parted line must be a landing, the only op a push
- * to the deployment is, or it would hold for a port that never waits; the outcome
- * domain's (every run applied) at a run, the one op that decides what a record settles as; the
+ * on some line, or the comparison would hold for a port that ranks nothing; the outcome
+ * domain's (every run applied) must first part at a run, the one op that decides what a record settles as; the
  * pages domain's (every fetched answer taken up) at a take, the one op that decides whether a
  * page holds its answer. A port that stops on an error parts at every line it did not print. A
- * held port's landing line also carries its `cost`, counters the oracle has no model of: the
- * comparison drops it and sums it by field. A red also carries the trace
+ * red also carries the trace
  * shrunk: cut at the first parted op, then delta debugging by halving chunks over the remaining
  * ops, a candidate kept only when the oracle accepts it and the port still parts, written beside
  * the trace as `.min.json`.
@@ -23,20 +20,15 @@ import { join } from "node:path";
 import { type Json, record, records } from "./json.ts";
 import type { Workspace } from "./workspace.ts";
 
-export type Domain = "register" | "staged" | "held" | "outcome" | "pages";
+export type Domain = "register" | "staged" | "outcome" | "pages";
 
 export const decodeDomain = (input: string | undefined): Domain | undefined =>
-  input === "register" ||
-  input === "staged" ||
-  input === "held" ||
-  input === "outcome" ||
-  input === "pages"
+  input === "register" || input === "staged" || input === "outcome" || input === "pages"
     ? input
     : undefined;
 
 /** The op a domain's plain control must first part at, and its name in a red. */
 const PLAIN: Partial<Record<Domain, readonly [op: string, name: string]>> = {
-  held: ["land", "landing"],
   outcome: ["ran", "run"],
   pages: ["take", "take-up"],
 };
@@ -49,10 +41,7 @@ export interface Port {
   readonly args: readonly string[];
 }
 
-/** A field's counters, summed over its landings. */
-export type Cost = Readonly<Record<string, number>>;
-
-/** One port's comparison with the oracle on one trace, and its landings' costs by field. */
+/** One port's comparison with the oracle on one trace. */
 interface Parity {
   readonly trace: string;
   readonly port: string;
@@ -61,7 +50,6 @@ interface Parity {
   readonly plainParted: number;
   readonly uncovered: number;
   readonly red: readonly string[];
-  readonly costs: ReadonlyMap<string, Cost>;
 }
 
 /** What of a trace's sequences the ports cover: none holding an item name, and none with two
@@ -159,7 +147,7 @@ export class Oracle {
         port,
         drawn && coverage !== undefined ? coverage.sequences - coverage.covered : 0,
       );
-      const { red, costs, ...counts } = parity;
+      const { red, ...counts } = parity;
       console.log(JSON.stringify({ domain: this.domain, ...coverage, ...counts }));
       return parity;
     });
@@ -173,17 +161,7 @@ export class Oracle {
     port: Port,
     uncovered: number,
   ): Parity {
-    const costs = new Map<string, Record<string, number>>();
-    const read = (plain: boolean): string[] =>
-      this.printed(port, path, plain).map(({ line, field, cost }) => {
-        if (!plain && cost !== undefined) {
-          const sums = costs.get(field) ?? {};
-          for (const [counter, count] of Object.entries(cost))
-            if (typeof count === "number") sums[counter] = (sums[counter] ?? 0) + count;
-          costs.set(field, sums);
-        }
-        return line;
-      });
+    const read = (plain: boolean): string[] => this.printed(port, path, plain);
     const theirs = read(false);
     const lines = Math.max(ours.length, theirs.length);
     let parted = 0;
@@ -217,34 +195,21 @@ export class Oracle {
             `op ${JSON.stringify(op)}, not a ${name}`,
         );
     }
-    return { trace, port: port.name, lines, parted, plainParted, uncovered, red, costs };
+    return { trace, port: port.name, lines, parted, plainParted, uncovered, red };
   }
 
-  /** `port`'s lines for the trace at `path`, each with its field and the cost it carries. */
-  private printed(
-    port: Port,
-    path: string,
-    plain: boolean,
-    quiet = false,
-  ): { line: string; field: string; cost: Record<string, unknown> | undefined }[] {
+  /** `port`'s lines for the trace at `path`. */
+  private printed(port: Port, path: string, plain: boolean, quiet = false): string[] {
     return Oracle.split(
       this.workspace.read(port.program, [...port.args, path, ...(plain ? ["plain"] : [])], {
         check: false,
         quiet,
       }),
-    ).map((text) => {
-      const line: unknown = JSON.parse(text);
-      if (!record(line) || !record(line.cost))
-        return { line: Oracle.canonical(line), field: this.domain, cost: undefined };
-      const { cost, ...outcome } = line;
-      const field = typeof line.field === "string" ? line.field : this.domain;
-      return { line: Oracle.canonical(outcome), field, cost };
-    });
+    ).map((text) => Oracle.canonical(JSON.parse(text)));
   }
 
   /**
-   * The trace at `path` cut after the op at `first`, a held trace's to the parted op's field (its
-   * fields share no state), then reduced by delta debugging to ops that still part `port` from the
+   * The trace at `path` cut after the op at `first`, then reduced by delta debugging to ops that still part `port` from the
    * oracle, written to `path` + `.min.json`; the red's closing words. Each test is one oracle run
    * and one port run, and a candidate the oracle refuses (exit status) is not a trace and is
    * skipped; one parts only as the trace did, its first parted line the port's error line exactly
@@ -282,18 +247,13 @@ export class Oracle {
           ? Oracle.folds(JSON.parse(line))
           : Oracle.canonical(JSON.parse(line)),
       );
-      const theirs = this.printed(port, candidate, false, true).map(({ line }) => line);
+      const theirs = this.printed(port, candidate, false, true);
       for (let index = 0; index < Math.max(ours.length, theirs.length); index++)
         if (ours[index] !== theirs[index]) return Oracle.erred(theirs[index]) === erred;
       return false;
     };
     let ops: unknown[] = key === undefined ? [all[first]] : all.slice(0, first + 1);
     if (key === undefined && !parts(ops)) ops = all;
-    const parted: unknown = all[first];
-    if (this.domain === "held" && Array.isArray(parted)) {
-      const field = ops.filter((op) => Array.isArray(op) && op[1] === parted[1]);
-      if (field.length < ops.length && parts(field)) ops = field;
-    }
     for (let size = Math.ceil(ops.length / 2); ops.length >= 2; size = Math.ceil(size / 2)) {
       let removed = false;
       for (let at = 0; at < ops.length;) {

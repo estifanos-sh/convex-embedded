@@ -80,36 +80,12 @@ fold every sequence of `lean/fixtures` and of a trace the oracle draws (`oracle 
 100`, its `nested` sequences first) the ports cover, line for line; each port's `plain` control,
 every record unframed, must part from the oracle on some line (docs/spec/fields/conflicts.yaml,
 Framed; `bench/runner/oracle.ts`).
-`run.ts --race trace --domain <register|staged|held|outcome|pages> [--seed s] [--n n]` is one domain's trace race:
-the oracle draws the trace `s` names (default 1) at `n` (default 1000 for held, whose cost gates
-need steady state, else 100) and at `10n`, each port of the
+`run.ts --race trace --domain <register|staged|outcome|pages> [--seed s] [--n n]` is one domain's trace race:
+the oracle draws the trace `s` names (default 1) at `n` (default 100) and at `10n`, each port of the
 domain prints its lines for both, and the race prints the first line each port parts at (with the
 trace's op that produced it) and one gate line per port and size, the parity's (no line parts) and
 the control's (some line parts). The staged domain (`lean/Oracle/Staged.lean`, the keyrings'
-staging) has no port yet: its oracle's lines print alone, gated on one line a call. The held
-domain (`lean/Oracle/Held.lean` over `lean/Embedded/Held.lean`, whose `view_sound` proves a member's
-view after every step the fold of its pending records in rank order over its head, for every kind)
-draws `n` writes by four members to a list, a tree, a set, a count and a map, and to a list and a
-tree in each of `chunk held session`'s former mixes (`moves`, `blind`, `undo`, `capped`), each member
-placing the others' frames in a causal order the seed draws, landing rounds every eighth write of a
-field with a member now and then left out, and at the end member 1's records no other member saw
-refused; its line per op is the views the op changed: a list's, set's or tree's standing items as
-`[item, parent]`, a count's sum, a map's keys. Its port, `bench-merge merge chunk held trace`
-(`bench/merge/src/merge/chunk/heldtrace.rs`), drives the real held containers through
-`chunk held session`'s members and landing; its `plain` control pushes every own record without
-asking whether it waits, and parts where an item hung under a placed one lands before it
-(docs/spec/sync/peers.yaml, Placed, Released and Waited). Each landing's line also carries its
-`cost`, which the comparison drops and the race sums by field: the records the landing, the own
-release and the placed release folded again, the fold counters a landing moves, and the checks of
-each view and tree index entry against a fold of every pending record again. A field's cost per
-landed record at `10n` is gated within 1.5 times its cost at `n` (refolds per landed, own and
-placed release, spread, changed, resets and chunks per landed, items walked a chunk, placed records
-looked at a read; records folded, folded again from the head and asked about to tighten a
-closure, per landed and per placed record: each placement's line carries those three), and its
-diverged views, index entries apart and whole refolds at none
-(docs/spec/principles.yaml, Cost). `chunk held session` keeps the plain rows at eight members, the
-trace drawing four: their counts at N and 10N, the reopen, the work-left and the refold checks;
-what a view shows is the trace's.
+staging) has no port yet: its oracle's lines print alone, gated on one line a call.
 The outbox, peer and admit models (`lean/Embedded/Outbox.lean`, `Peer.lean`, `Admit.lean`) keep their
 theorems and proofs and have no trace race: each is one engine, held by `--race oracle`.
 The deployment side of `--race oracle` also draws, each seed, a history of application calls

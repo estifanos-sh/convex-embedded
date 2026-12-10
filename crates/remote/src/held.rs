@@ -759,9 +759,6 @@ pub struct Held {
     /// lagging, each holding an own answered record no fold reached in a row the store holds.
     moved: Option<BTreeSet<String>>,
     lagged: BTreeSet<String>,
-    /// docs/spec/fields/conflicts.yaml, Front: the fields an own frame's gate waits on, whose
-    /// chunks stay asked for until they land.
-    gated: BTreeSet<String>,
     /// Whether a record waited on its field's chunk answer since [`Held::waited`] last answered.
     waiting: bool,
     /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
@@ -802,7 +799,6 @@ impl Held {
             dirty: None,
             moved: None,
             lagged: BTreeSet::new(),
-            gated: BTreeSet::new(),
             waiting: false,
             behind: None,
             heard: None,
@@ -876,23 +872,6 @@ impl Held {
                 fresh: 0,
             },
         );
-    }
-
-    /// docs/spec/fields/conflicts.yaml, Front: the fields `names` the gate of the store's first
-    /// waiting frame waits on, each held and its chunks asked for until they land; a field no
-    /// longer named goes back to its own wants.
-    pub fn gate(&mut self, names: Vec<String>) {
-        let names: BTreeSet<String> = names.into_iter().collect();
-        if names == self.gated {
-            return;
-        }
-        for name in self.gated.symmetric_difference(&names) {
-            mark(&mut self.dirty, name);
-        }
-        for name in &names {
-            self.hold(name);
-        }
-        self.gated = names;
     }
 
     /// Whether the driver holds the field.
@@ -1032,9 +1011,6 @@ impl Held {
                 if *name == from {
                     to.clone_into(name);
                 }
-            }
-            if self.gated.remove(&from) {
-                self.gated.insert(to);
             }
         }
     }
@@ -2186,7 +2162,7 @@ impl Held {
             .values()
             .any(|pending| pending.folded.is_some() || pending.writer == self.writer)
             || holding.rooms.telling();
-        let chunks = (behind || first || waits || holding.ask || self.gated.contains(name))
+        let chunks = (behind || first || waits || holding.ask)
             .then(|| holding.answered.and_then(|(control, _)| control));
         let mut status: BTreeMap<Writer, Option<u64>> = BTreeMap::new();
         for pending in holding.pending.values() {
