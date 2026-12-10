@@ -63,9 +63,14 @@ burst that carries a room frame, none in one that carries none. The count is the
 the commit of each own room frame's write, every partition's together, and no clear takes it back.
 Every link message of the turn whose burst writes the marker, and of each turn after it until the
 write is answered, waits for it, in its order, so a record's custody never leaves ahead of its
-frame: one whose write fails never goes, and each link it was for ends, so no frame leaves past a
-marker that does not count it. A host that keeps no
-marker answers the write at once.
+frame. One write is asked at a time and a host performs one slot's writes in the order asked, so
+the count that stands is the last asked: a burst's write while an earlier one is unanswered waits
+for that answer, the latest such write standing for every one before it, and the messages after
+it wait for it in turn. A refused write is the device's own fact, not a link's: no link ends for
+it and nothing it holds is dropped, since a link ended and dialed again would send the frames past
+no fresh fence. What waited for it waits on, and the write is asked again with the next burst's
+write or the next link message, whichever comes first, so no frame leaves past a marker that does
+not count it. A host that keeps no marker answers the write at once.
 
 ## Edges
 

@@ -27,6 +27,8 @@ final class Platform {
   private(set) lazy var sockets = Sockets(owner: owner)
   private lazy var transfers = Transfers(owner: owner)
   private let reachability = NWPathMonitor()
+  /// docs/spec/storage/durability.md, Marker
+  private let slots = DispatchQueue(label: "dev.convex.embedded.slots", qos: .userInitiated)
 
   private static let launch = Logger(subsystem: "dev.convex.embedded", category: "launch")
 
@@ -78,12 +80,12 @@ final class Platform {
     sockets.closeAll()
   }
 
-  /// Reads the secret slot `name` off the queue, answered `slotted` (docs/spec/sync/keys.yaml,
+  /// Reads the secret slot `name` on `slots`, answered `slotted` (docs/spec/sync/keys.yaml,
   /// Slot); the seed read is wiped once the core was given it, and an owner gone meanwhile holds
   /// nothing of it.
   private func slot(op: UInt32, name: String, synced: Bool, count: UInt32?) {
     let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak owner] in
+    slots.async { [weak owner] in
       let input: Wire.CoreInput
       do {
         let slot = Slot(group: group, synced: synced, store: store)
@@ -99,11 +101,11 @@ final class Platform {
     }
   }
 
-  /// Writes `secret` to the empty slot `name` off the queue, answered `filled`; the seed is wiped
+  /// Writes `secret` to the empty slot `name` on `slots`, answered `filled`; the seed is wiped
   /// once written.
   private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool, count: UInt32?) {
     let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak owner] in
+    slots.async { [weak owner] in
       let input: Wire.CoreInput
       do {
         try Slot(group: group, synced: synced, store: store).fill(name, secret, count: count)
@@ -116,10 +118,10 @@ final class Platform {
     }
   }
 
-  /// Removes the slot `name` off the queue, answered `emptied`.
+  /// Removes the slot `name` on `slots`, answered `emptied`.
   private func empty(op: UInt32, name: String, synced: Bool) {
     let (group, store) = (group, store)
-    DispatchQueue.global(qos: .userInitiated).async { [weak owner] in
+    slots.async { [weak owner] in
       let input: Wire.CoreInput
       do {
         try Slot(group: group, synced: synced, store: store).empty(name)
@@ -134,7 +136,7 @@ final class Platform {
   /// docs/spec/storage/durability.md, Marker
   private func mark(op: UInt32, name: String, count: UInt32) {
     let store = store
-    DispatchQueue.global(qos: .userInitiated).async { [weak owner] in
+    slots.async { [weak owner] in
       let input: Wire.CoreInput
       do {
         try Slot(store: store).mark(name, count)

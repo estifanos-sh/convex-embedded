@@ -42,6 +42,9 @@ internal class Platform(private val owner: Owner, private val context: Context, 
   val sockets = Sockets(owner)
   private val transfers = Transfers(owner)
   private var nearby: Nearby? = null
+
+  /** docs/spec/storage/durability.md, Marker */
+  private val slots = Dispatchers.IO.limitedParallelism(1)
   private val reports = object : Reports {
     override val executor = owner.executor
 
@@ -96,10 +99,10 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     nearby = null
   }
 
-  /** Reads the secret slot [name] off the owner's thread, answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
+  /** Reads the secret slot [name] on [slots], answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
   private fun slotted(op: Long, name: String, synced: Boolean, count: Long?) {
     val held = if (synced) Synced(context, slot) else null
-    owner.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(slots) {
       val input = try {
         val secret = when {
           held != null -> held.read(name)
@@ -118,10 +121,10 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** Writes [secret] to the empty slot [name] off the owner's thread, answered `filled`. */
+  /** Writes [secret] to the empty slot [name] on [slots], answered `filled`. */
   private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean, count: Long?) {
     val held = if (synced) Synced(context, slot) else null
-    owner.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(slots) {
       val input = try {
         if (held != null) held.fill(name, secret) else slot.fill(name, secret, count)
         CoreInput.Filled(op)
@@ -134,10 +137,10 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** Removes the slot [name] off the owner's thread, answered `emptied`. */
+  /** Removes the slot [name] on [slots], answered `emptied`. */
   private fun emptied(op: Long, name: String, synced: Boolean) {
     val held = if (synced) Synced(context, slot) else null
-    owner.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(slots) {
       val input = try {
         if (held != null) held.empty(name) else slot.empty(name)
         CoreInput.Emptied(op)
@@ -150,7 +153,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
 
   /** docs/spec/storage/durability.md, Marker */
   private fun marked(op: Long, name: String, count: Long) {
-    owner.scope.launch(Dispatchers.IO) {
+    owner.scope.launch(slots) {
       val input = try {
         slot.mark(name, count)
         CoreInput.Marked(op)

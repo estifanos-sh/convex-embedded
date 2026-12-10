@@ -30,16 +30,36 @@ pub(crate) enum On {
 }
 
 /// docs/spec/storage/durability.md, Marker
-#[derive(Default)]
-struct Queued {
-    bytes: Writer<'static>,
-    links: BTreeSet<u32>,
+struct Mark {
+    op: u32,
+    name: String,
+    count: u32,
+}
+
+impl Mark {
+    fn effect(&self) -> CoreEffect {
+        CoreEffect::Mark {
+            op: self.op,
+            name: self.name.clone(),
+            count: self.count,
+        }
+    }
 }
 
 /// docs/spec/storage/durability.md, Marker
+type Queued = Box<Writer<'static>>;
+
+/// docs/spec/storage/durability.md, Marker
 enum Hold {
-    Free(Box<Queued>),
-    Asked { op: u32, held: Box<Queued> },
+    Free(Queued),
+    Asked { asked: Mark, held: Queued },
+    Behind {
+        asked: Mark,
+        held: Queued,
+        next: Mark,
+        after: Queued,
+    },
+    Failed { failed: Mark, held: Queued },
 }
 
 impl Default for Hold {
@@ -333,56 +353,129 @@ impl Outbox {
     /// docs/spec/storage/durability.md, Marker
     pub fn effect(&mut self, effect: &CoreEffect) {
         match effect {
-            CoreEffect::Mark { op, .. } => {
-                let held = match std::mem::take(&mut self.hold) {
-                    Hold::Free(held) | Hold::Asked { held, .. } => held,
+            CoreEffect::Mark { op, name, count } => {
+                let mark = Mark {
+                    op: *op,
+                    name: name.clone(),
+                    count: *count,
                 };
-                self.hold = Hold::Asked { op: *op, held };
-                sized(effect, &mut self.released);
+                self.hold = match std::mem::take(&mut self.hold) {
+                    Hold::Free(held) | Hold::Failed { held, .. } => {
+                        sized(effect, &mut self.released);
+                        Hold::Asked { asked: mark, held }
+                    }
+                    Hold::Asked { asked, held } => Hold::Behind {
+                        asked,
+                        held,
+                        next: mark,
+                        after: Box::default(),
+                    },
+                    Hold::Behind {
+                        asked, held, after, ..
+                    } => Hold::Behind {
+                        asked,
+                        held,
+                        next: mark,
+                        after,
+                    },
+                };
             }
             CoreEffect::Transmit { link, bytes, .. } => {
                 if let Some(mut trace) = self.traced() {
                     trace.transmitted(*link, bytes.len());
                 }
-                let (Hold::Free(held) | Hold::Asked { held, .. }) = &mut self.hold;
-                held.links.insert(*link);
-                sized(effect, &mut held.bytes);
+                self.wait(effect);
             }
-            CoreEffect::Unlink { link, .. } => {
-                let (Hold::Free(held) | Hold::Asked { held, .. }) = &mut self.hold;
-                held.links.insert(*link);
-                sized(effect, &mut held.bytes);
-            }
+            CoreEffect::Unlink { .. } => self.wait(effect),
             _ => sized(effect, &mut self.released),
         }
     }
 
     /// docs/spec/storage/durability.md, Marker
+    fn wait(&mut self, effect: &CoreEffect) {
+        self.hold = match std::mem::take(&mut self.hold) {
+            Hold::Free(mut held) => {
+                sized(effect, &mut held);
+                Hold::Free(held)
+            }
+            Hold::Asked { asked, mut held } => {
+                sized(effect, &mut held);
+                Hold::Asked { asked, held }
+            }
+            Hold::Behind {
+                asked,
+                held,
+                next,
+                mut after,
+            } => {
+                sized(effect, &mut after);
+                Hold::Behind {
+                    asked,
+                    held,
+                    next,
+                    after,
+                }
+            }
+            Hold::Failed { failed, mut held } => {
+                sized(effect, &mut held);
+                sized(&failed.effect(), &mut self.released);
+                Hold::Asked {
+                    asked: failed,
+                    held,
+                }
+            }
+        };
+    }
+
+    /// docs/spec/storage/durability.md, Marker
     pub(crate) fn marked(&mut self, op: u32, failure: Option<HostFailure>) {
-        if !matches!(self.hold, Hold::Asked { op: asked, .. } if asked == op) {
-            return;
-        }
-        let (Hold::Free(held) | Hold::Asked { held, .. }) = std::mem::take(&mut self.hold);
-        let Some(failure) = failure else {
-            self.hold = Hold::Free(held);
+        let (Hold::Asked { asked, .. } | Hold::Behind { asked, .. }) = &self.hold else {
             return;
         };
-        sized(
-            &CoreEffect::Trace {
-                span: "marker".to_owned(),
-                error: failure.message,
-            },
-            &mut self.released,
-        );
-        for link in held.links {
+        if asked.op != op {
+            return;
+        }
+        if let Some(failure) = failure {
             sized(
-                &CoreEffect::Unlink {
-                    link,
-                    refusal: None,
+                &CoreEffect::Trace {
+                    span: "marker".to_owned(),
+                    error: failure.message,
                 },
                 &mut self.released,
             );
+            self.hold = match std::mem::take(&mut self.hold) {
+                Hold::Asked { asked, held } => Hold::Failed {
+                    failed: asked,
+                    held,
+                },
+                Hold::Behind {
+                    mut held,
+                    next,
+                    after,
+                    ..
+                } => {
+                    held.raw(&(*after).finish());
+                    sized(&next.effect(), &mut self.released);
+                    Hold::Asked { asked: next, held }
+                }
+                hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
+            };
+            return;
         }
+        self.hold = match std::mem::take(&mut self.hold) {
+            Hold::Asked { held, .. } => Hold::Free(held),
+            Hold::Behind {
+                held, next, after, ..
+            } => {
+                self.released.raw(&(*held).finish());
+                sized(&next.effect(), &mut self.released);
+                Hold::Asked {
+                    asked: next,
+                    held: after,
+                }
+            }
+            hold @ (Hold::Free(_) | Hold::Failed { .. }) => hold,
+        };
     }
 
     /// The watch owes an answer for the changes from `at` on.
@@ -775,7 +868,7 @@ impl Outbox {
     #[inline(never)]
     pub fn release(&mut self) -> Vec<u8> {
         if let Hold::Free(held) = &mut self.hold {
-            let bytes = std::mem::take(&mut **held).bytes.finish();
+            let bytes = std::mem::take(&mut **held).finish();
             self.released.reserve(bytes.len());
             self.released.raw(&bytes);
         }
