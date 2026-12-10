@@ -25,6 +25,20 @@
   {
     "side": "scale",
     "harness": "core pushed keystroke",
+    "gate": "a keystroke push's own code makes at most one nested call, a stale read, at depths 1, 19 and 1000",
+    "owner": "wpushtables / P3",
+    "cause": "8 own nested calls a push at depth 1 and 9 at 19 and 1000 (plain and text alike): _settle:rows, _settle:checking, the run (notes:write or notes:embeddedRun) and every crossing; on a cloud preview (typists-1, hallowed-woodpecker-149, 12-10) the deployment's logs show 5-6, which miss the crossings inside a stale query; user p50 9.7-10.8 ms and exec p50 104-131 ms a push with the entry's context reused"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
+    "gate": "a keystroke push crosses the component boundary zero times at depths 1, 19 and 1000",
+    "owner": "wpushtables / P3",
+    "cause": "4 crossings a push at most at depth 1 and 5 at 19 and 1000; a push at 1000 crosses chunks:view 2.0, fields:push 1.0, fields:refuse 1.0 and fields:walk 1.0 times, chunks:hold 0.5 at depth 1; the embedded tables live in the component, so every read or write of them is a crossing of 12-16 ms of system time on a preview (1210-pushspeed section 1)"
+  },
+  {
+    "side": "scale",
+    "harness": "core pushed keystroke",
     "gate": "a keystroke push makes one component call at depths 1, 19 and 1000",
     "owner": "wpushtrace",
     "cause": "the bar is the redesign's (one field engine, one clean path): 7-9 nested calls a push into a plain field and 61 into a collaborative text at depths 19 and 1000 (fields.push, rendered, chunks.hold, admit, seal and the run's own); unchanged from 12-03 to 12-09"

@@ -13,7 +13,14 @@
 //! deployment, which in counts is one component call a push, documents read and written a
 //! keystroke within 1.6 times a plain Convex patch of the note's (`raw:patch`) plus the [`DESIGN`]
 //! documents a record's own log needs, and no conflict between two devices' pushes into disjoint rows or a push and a job.
+//!
+//! The push's own shape (owner ruling 12-10, cost is correctness; 1210-pushspeed §3.1): the
+//! nested calls the endpoint's own code makes, its application's and its crossings into the
+//! component, at most one, a stale read; and no crossing of the component boundary. A component
+//! function's own nested calls are not the push's. Each call's user and system time is the
+//! deployment's alone (`convex logs`), not measured in process.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -61,6 +68,12 @@ struct Pushed {
     depth: u64,
     pushes: u64,
     calls: u64,
+    /// The most nested calls the endpoint's own code made in one push, and the most of them
+    /// that crossed into the component.
+    own: u64,
+    crossings: u64,
+    /// The crossings of every push by the component function called.
+    crossed: BTreeMap<String, u64>,
     read: u64,
     written: u64,
     /// The records the pushes carried and those they answered.
@@ -75,6 +88,42 @@ struct Pushed {
 
 fn count(push: &serde_json::Value, key: &str) -> u64 {
     push[key].as_u64().unwrap_or(0)
+}
+
+/// The calls a by-name count holds in all.
+fn summed(by: &serde_json::Value) -> u64 {
+    by.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, calls)| calls.as_u64())
+        .sum()
+}
+
+/// The nested calls a push's own code made: every call, less those a component function made of
+/// its own.
+fn own(push: &serde_json::Value) -> u64 {
+    let inner = summed(&push["components"]).saturating_sub(summed(&push["crossed"]));
+    count(push, "calls").saturating_sub(inner)
+}
+
+/// The most nested calls a push's own code made, the most crossings one made, and every push's
+/// crossings by the component function called.
+fn called(pushes: &[serde_json::Value]) -> (u64, u64, BTreeMap<String, u64>) {
+    let mut crossed = BTreeMap::new();
+    for push in pushes {
+        for (name, calls) in push["crossed"].as_object().into_iter().flatten() {
+            *crossed.entry(name.clone()).or_default() += calls.as_u64().unwrap_or(0);
+        }
+    }
+    (
+        pushes.iter().map(own).max().unwrap_or(0),
+        pushes
+            .iter()
+            .map(|push| summed(&push["crossed"]))
+            .max()
+            .unwrap_or(0),
+        crossed,
+    )
 }
 
 /// The pushes that met a conflict, and every read they met one on, by kind and `table.index`.
@@ -175,6 +224,7 @@ fn pushed(
         let pushes = socket.pushes()?;
         let pushes = pushes.get(before..).unwrap_or_default();
         let (conflicted, tables) = tally(pushes);
+        let (own, crossings, crossed) = called(pushes);
         Ok(Pushed {
             shape,
             depth,
@@ -184,6 +234,9 @@ fn pushed(
                 .map(|push| count(push, "calls"))
                 .max()
                 .unwrap_or(0),
+            own,
+            crossings,
+            crossed,
             read: pushes.iter().map(|push| count(push, "read")).sum(),
             written: pushes.iter().map(|push| count(push, "written")).sum(),
             sent: pushes.iter().map(|push| count(push, "sent")).sum(),
@@ -231,6 +284,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     }
     std::fs::remove_dir_all(&dir).ok();
     let mut calls = true;
+    let mut nested = true;
+    let mut crossings = true;
     let mut documents = true;
     let mut conflicts = true;
     let mut settled = true;
@@ -245,6 +300,8 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             1.6 * plain_written as f64 + DESIGN,
         );
         calls &= pushed.calls <= 1;
+        nested &= pushed.own <= 1;
+        crossings &= pushed.crossings == 0;
         documents &= read <= read_bar && written <= written_bar;
         conflicts &= pushed.conflicted == 0;
         settled &= pushed.failures.is_empty();
@@ -258,6 +315,9 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                 "records sent a push": (per(pushed.sent, pushed.pushes) * 10.0).round() / 10.0,
                 "records answered a push": (per(pushed.answered, pushed.pushes) * 10.0).round() / 10.0,
                 "most calls a push": pushed.calls,
+                "most own calls a push": pushed.own,
+                "most crossings a push": pushed.crossings,
+                "crossings by name a push": pushed.crossed.iter().map(|(name, calls)| (name.clone(), (per(*calls, pushed.pushes) * 10.0).round() / 10.0)).collect::<BTreeMap<_, _>>(),
                 "read a keystroke": (read * 10.0).round() / 10.0,
                 "written a keystroke": (written * 10.0).round() / 10.0,
                 "read a push": (per(pushed.read, pushed.pushes) * 10.0).round() / 10.0,
@@ -275,6 +335,14 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
             calls,
         ),
         (
+            "a keystroke push's own code makes at most one nested call, a stale read, at depths 1, 19 and 1000",
+            nested,
+        ),
+        (
+            "a keystroke push crosses the component boundary zero times at depths 1, 19 and 1000",
+            crossings,
+        ),
+        (
             "a keystroke reads and writes within 1.6x a plain Convex patch's documents and its record's own at depths 1, 19 and 1000",
             documents,
         ),
@@ -289,7 +357,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if calls && documents && conflicts && settled {
+    if calls && nested && crossings && documents && conflicts && settled {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
