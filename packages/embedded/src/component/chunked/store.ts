@@ -109,6 +109,8 @@ export interface Store extends Reads, Writes {
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
 export class ConvexStore extends ConvexReads implements Store {
   readonly #narrowed = new Map<string, boolean>();
+  readonly #members = new Map<string, Doc<"ancestry">[]>();
+  readonly #lows = new Map<string, number>();
 
   constructor(
     private readonly writer: MutationCtx,
@@ -132,19 +134,29 @@ export class ConvexStore extends ConvexReads implements Store {
     return this.writer.db.vars.commitTs;
   }
 
-  members(identity: string): Promise<Doc<"ancestry">[]> {
-    return this.writer.db
+  async members(identity: string): Promise<Doc<"ancestry">[]> {
+    const known = this.#members.get(identity);
+    if (known !== undefined) return known;
+    const members = await this.writer.db
       .query("ancestry")
       .withIndex("by_identity", (q) => q.eq("identity", identity).lte("ts", this.snapshot))
       .collect();
+    this.#members.set(identity, members);
+    return members;
   }
 
-  lows(writers: readonly string[]): Promise<number[]> {
-    return this.writer.runQuery(
-      internal.chunks.lows,
-      { writers: [...writers] },
-      { useStaleSnapshot: true },
-    );
+  /** {@link Front} */
+  async lows(writers: readonly string[]): Promise<number[]> {
+    const unread = [...new Set(writers.filter((writer) => !this.#lows.has(writer)))];
+    if (unread.length > 0) {
+      const read = await this.writer.runQuery(
+        internal.chunks.lows,
+        { writers: unread },
+        { useStaleSnapshot: true },
+      );
+      for (const [at, writer] of unread.entries()) this.#lows.set(writer, read[at] ?? 0);
+    }
+    return writers.map((writer) => this.#lows.get(writer) ?? 0);
   }
 
   async floor(): Promise<number> {
