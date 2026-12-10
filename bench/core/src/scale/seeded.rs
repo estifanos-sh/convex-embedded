@@ -1,21 +1,21 @@
-//! `seeded <pack> <socket> [dir]`: the log-kind fields of a row a device inserts, over the real
+//! `seeded <pack> <socket> [dir]`: the held fields of a row a device inserts, over the real
 //! kernel and driver and the bench application's deployment in process (`heavy.rs`,
 //! `packages/embedded/bench/oracle/socket.ts`) (docs/spec/fields/log.yaml, Born). The insert
-//! sends no row of them: the row is their only copy, and the device holds each on the seed every
-//! start of the unmoved row writes (docs/spec/fields/log.yaml, Seeded). Six cases:
+//! sends no row of them: the row is their only copy, and a later push folds each from the value
+//! its check judged it on (docs/spec/fields/log.yaml, Hold), so no field-log seed is brought back
+//! and no field let go (`sown` and `letGo` stay 0). Six cases:
 //!
 //! - `bulk`: `NOTES` notes of `SIZE` characters each, inserted online one call each: the bytes the
 //!   deployment wrote, at most `BULK` times the texts' own, as a plain Convex insert writes the
 //!   rows alone;
 //! - `fed`: a note inserted with `ITEMS` list items, held on a hosted watch, which another client
-//!   then types into, starting the field from the row: the feed brings back the deployment's first
-//!   row, which must be the device's seed byte for byte (counted as `sown`), and the device's later
-//!   keystroke merges beside the other client's;
+//!   then types into, starting the field from the row, and the device's later keystroke merges
+//!   beside the other client's;
 //! - `same`: a note inserted and typed into in the same call, then typed into by a later call:
 //!   the later record carries the seed's digest, starts the field from the row and merges;
 //! - `moved`: a note inserted online, its text rewritten by a plain mutation (`raw:patch`) while
-//!   the device is offline and types into it: the seed is not the row's, so the record runs at head and the
-//!   device lets the field go (docs/spec/fields/log.yaml, Unlanded);
+//!   the device is offline and types into it: the record's view is not the row's, so it runs at
+//!   head, answered `replaced` (docs/spec/fields/merge.yaml, Head);
 //! - `split`: a note inserted empty and rewritten whole by a later call in the same push, as an
 //!   editor's split inserts a block and types into it: the empty value seeds no row on either side,
 //!   so the later record names no seed the deployment never logs (docs/spec/fields/log.yaml,
@@ -72,16 +72,15 @@ impl Case {
         }
     }
 
-    /// The text the deployment holds at the end, and the seeds the feed brought back and the
-    /// fields the device let go.
-    const fn expected(self) -> (&'static str, u64, u64) {
+    /// The text the deployment holds at the end.
+    const fn expected(self) -> &'static str {
         match self {
-            Self::Bulk => ("", 0, 0),
-            Self::Fed => ("zPhello", 1, 0),
-            Self::Same => ("zQhello", 0, 0),
-            Self::Moved => ("zworld", 0, 1),
-            Self::Split => ("z", 0, 0),
-            Self::Refiled => ("hello", 0, 0),
+            Self::Bulk => "",
+            Self::Fed => "zPhello",
+            Self::Same => "zQhello",
+            Self::Moved => "zworld",
+            Self::Split => "z",
+            Self::Refiled => "hello",
         }
     }
 }
@@ -115,23 +114,21 @@ struct Seeded {
 
 impl Seeded {
     fn pass(&self, case: Case) -> bool {
-        let (text, sown, let_go) = case.expected();
-        let ended = self.queued == Some(false) && self.failures.is_empty();
+        let text = case.expected();
+        let ended = self.queued == Some(false)
+            && self.failures.is_empty()
+            && self.sown == 0
+            && self.let_go == 0;
         let refused = usize::from(matches!(case, Case::Refiled));
         ended
             && self.refused == refused
             && match case {
                 Case::Bulk => self.ratio() <= BULK,
                 Case::Fed | Case::Same => {
-                    self.text == text
-                        && self.items == ITEMS
-                        && self.named
-                        && self.replaced == 0
-                        && self.sown == sown
-                        && self.let_go == let_go
+                    self.text == text && self.items == ITEMS && self.named && self.replaced == 0
                 }
-                Case::Moved => self.text == text && self.sown == sown && self.let_go == let_go,
-                Case::Split => self.text == text && self.replaced == 0 && self.let_go == let_go,
+                Case::Moved => self.text == text && self.replaced == 1,
+                Case::Split => self.text == text && self.replaced == 0,
                 Case::Refiled => self.text == text && self.plain.is_empty(),
             }
     }
@@ -528,7 +525,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "a device's insert sends no row of its log-kind fields: its later records start them from the row's seed, byte for byte the deployment's, an empty row seeds none, a moved row runs them at head, and a record refused in its row's inserting call is found where the settlement refiled it",
+            "gate": "a device's insert sends no row of its held fields: its later records fold on the row, its items named as the deployment's, an empty row seeds none, a moved row runs them at head, and a record refused in its row's inserting call is found where the settlement refiled it",
             "red": red,
             "pass": red.is_empty(),
         })

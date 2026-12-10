@@ -72,10 +72,11 @@
 //!   applied (`overrun.rs`).
 //! - `collected <pack> <socket> [dir]`: a held field's writes ended by its row's delete, before,
 //!   between and after the device's push, over the same deployment (`collected.rs`).
-//! - `seeded <pack> <socket> [dir]`: the log-kind fields of rows a device inserts, held on the
-//!   seed every start of the unmoved row writes, over the same deployment (`seeded.rs`).
+//! - `seeded <pack> <socket> [dir]`: the held fields of rows a device inserts, folded by later
+//!   pushes from the row, over the same deployment (`seeded.rs`).
 //! - `archived <pack> <socket> [dir]`: the `held` check's archives: writes on notes moved off the
-//!   device's page run at head, each archived once as a `rejected` revision (`archived.rs`).
+//!   device's page fold in their push, the refused one archived once as a `rejected` revision
+//!   (`archived.rs`).
 //! - `restored <pack> <socket> [dir]`: the `revisions` check's restore beside a concurrent append
 //!   and its refused write's restore (`restored.rs`).
 //! - `spread <pack> <socket> [dir]`: the `spread` check's first device, a child placed offline
