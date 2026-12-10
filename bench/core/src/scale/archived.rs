@@ -6,11 +6,11 @@
 //! deployment refuses once the note's run is flagged), while another client moves both to a
 //! flagged run, so they leave the page. Online (`withheld`: its pushes held back until the page
 //! answered, then sent on a fresh connection, as the check's wait behind an upload holds them;
-//! `direct`: answered in the order the device sends them), each moved
-//! note's writes run at head (docs/spec/fields/log.yaml, Unlisted) and the device archives what
-//! each showed as one `rejected` revision (docs/spec/fields/merge.yaml, Head;
-//! docs/spec/mutations/revisions.yaml, Archive): read back offline (`notes:archive`), the applied
-//! note's one archive ends in "H" and the refused note's in "F".
+//! `direct`: answered in the order the device sends them), each push folds its note's held text in
+//! its own transaction whatever page lists the row (docs/spec/fields/log.yaml, Hold): the applied
+//! keystroke merges, the deployment's text ending in "H" and the device archiving nothing of it,
+//! and the refused one is kept as one `rejected` revision (docs/spec/mutations/revisions.yaml,
+//! Archive), read back offline (`notes:archive`) ending in "F".
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -49,6 +49,7 @@ fn page() -> Value {
 #[derive(Default)]
 struct Archived {
     applied: Vec<String>,
+    deployed: String,
     refused: Vec<String>,
     replaced: usize,
     rejected: usize,
@@ -64,8 +65,8 @@ impl Archived {
     fn pass(&self) -> bool {
         self.failures.is_empty()
             && self.queued == Some(false)
-            && self.applied.len() == 1
-            && self.applied.iter().all(|text| text.ends_with('H'))
+            && self.applied.is_empty()
+            && self.deployed.ends_with('H')
             && self.refused.len() == 1
             && self.refused.iter().all(|text| text.ends_with('F'))
     }
@@ -95,6 +96,30 @@ fn counted(driven: &Driven) -> u64 {
         .unwrap_or(0)
 }
 
+/// Note `id`'s rich text as the deployment holds it, read over a connection of its own.
+fn deployed(socket: &mut Socket, id: &str) -> Result<String, String> {
+    let frame = serde_json::json!({
+        "type": "ModifyQuerySet",
+        "baseVersion": 0,
+        "newVersion": 1,
+        "modifications": [{ "type": "Add", "queryId": 0, "udfPath": "notes:text", "args": [{ "id": id }] }],
+    });
+    let answered = socket.read(&frame.to_string())?;
+    let transition: serde_json::Value = answered
+        .first()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .ok_or("the deployment answered no transition")?;
+    let value = &transition["modifications"][0]["value"];
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("notes:text answered {transition}"))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "one drive of the core and the deployment in the check's order"
+)]
 fn archived(pack: &str, program: &str, dir: &Path, withheld: bool) -> Result<Archived, String> {
     let path = dir.join(if withheld { "withheld" } else { "direct" });
     let mut driven = Driven::opened(pack, &path, true, &|_| Ok(()))?;
@@ -180,6 +205,7 @@ fn archived(pack: &str, program: &str, dir: &Path, withheld: bool) -> Result<Arc
             }
         }
         archived.let_go = counted(&driven);
+        archived.deployed = deployed(&mut socket, &heavy)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
         for (id, into) in [
@@ -219,6 +245,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
                     serde_json::json!({
                         "gate": format!("archived {case}"),
                         "applied": archived.applied,
+                        "deployed": archived.deployed,
                         "refused": archived.refused,
                         "replaced": archived.replaced,
                         "rejected": archived.rejected,
