@@ -126,7 +126,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room
     pub(super) fn withholds(&self, room: &Room, account: u32) -> bool {
-        self.withheld.contains(&account) || room.withholds(account)
+        self.members.withheld(account) || room.withholds(account)
     }
 
     /// docs/spec/sync/peers.yaml, Room
@@ -139,10 +139,9 @@ impl Stream {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Room: this end holds a membership delete of `account` whose
-    /// digest no frame brought it: every frame is withheld from that account at once.
-    pub fn withhold(&mut self, account: u32) {
-        if self.withheld.insert(account) {
+    /// docs/spec/sync/peers.yaml, Room
+    pub fn withhold(&mut self, withheld: &[u32]) {
+        for account in self.members.withhold(withheld) {
             self.silence(account);
         }
     }

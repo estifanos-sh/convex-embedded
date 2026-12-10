@@ -3,11 +3,19 @@
 use super::{Author, BTreeMap, Key, Member};
 
 /// docs/spec/sync/peers.yaml, Room
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Membership {
+    Seated,
+    Withheld,
+}
+
+/// docs/spec/sync/peers.yaml, Room
 #[derive(Default)]
 pub(super) struct Members {
     by_key: BTreeMap<Key, Author>,
     by_author: BTreeMap<Author, Key>,
     accounts: BTreeMap<Key, u32>,
+    memberships: BTreeMap<u32, Membership>,
 }
 
 impl Members {
@@ -15,13 +23,42 @@ impl Members {
     pub(super) fn seat(&mut self, members: &[Member]) {
         self.by_key.clear();
         self.by_author.clear();
+        let mut memberships = BTreeMap::new();
         for member in members {
             for device in &member.devices {
                 self.by_key.insert(device.key, device.author);
                 self.by_author.insert(device.author, device.key);
                 self.accounts.insert(member.root, device.author.account);
+                let held = self
+                    .memberships
+                    .get(&device.author.account)
+                    .copied()
+                    .unwrap_or(Membership::Seated);
+                memberships.insert(device.author.account, held);
             }
         }
+        self.memberships = memberships;
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    pub(super) fn withhold(&mut self, withheld: &[u32]) -> Vec<u32> {
+        let mut silenced = Vec::new();
+        for (place, membership) in &mut self.memberships {
+            let now = if withheld.contains(place) {
+                Membership::Withheld
+            } else {
+                Membership::Seated
+            };
+            if now == Membership::Withheld && *membership == Membership::Seated {
+                silenced.push(*place);
+            }
+            *membership = now;
+        }
+        silenced
+    }
+
+    pub(super) fn withheld(&self, account: u32) -> bool {
+        self.memberships.get(&account) == Some(&Membership::Withheld)
     }
 
     pub(super) fn author(&self, key: &Key) -> Option<Author> {

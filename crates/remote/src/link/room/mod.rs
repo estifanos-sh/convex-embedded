@@ -208,8 +208,6 @@ pub struct Stream {
     links: BTreeMap<u32, Far>,
     routes: Routes,
     heads: Heads,
-    /// docs/spec/sync/peers.yaml, Room
-    withheld: BTreeSet<u32>,
     out: Vec<Out>,
     /// docs/spec/sync/peers.yaml, Forked: how many of `out`'s messages events of committed
     /// transactions queued; a frame past them is one the transaction under way queued.
@@ -307,7 +305,6 @@ impl Stream {
             links: BTreeMap::new(),
             routes: Routes::default(),
             heads: Heads::default(),
-            withheld: BTreeSet::new(),
             out: Vec::new(),
             queued: 0,
             counts: Counts::default(),

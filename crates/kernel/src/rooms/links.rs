@@ -415,9 +415,7 @@ impl Rooms {
         for root in removed {
             room.stream.removed_root(root);
         }
-        for account in withheld {
-            room.stream.withhold(*account);
-        }
+        room.stream.withhold(withheld);
         if let Some(seed) = &self.seed {
             for (root, at) in deleted {
                 room.stream

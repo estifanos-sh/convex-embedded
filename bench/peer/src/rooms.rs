@@ -36,6 +36,10 @@
 //! - `redial`: account 1's dial of account 2 begins a link whose handshake ends before it opens
 //!   (`idle`, then `lost`): the dial is over, so account 2 is dialed again; a link refused
 //!   `identity` leaves it undialed until the logs move (docs/spec/sync/peers.yaml, Dialed).
+//! - `readmitted`: the keys hold a membership delete of account 2 the log has not ordered, so
+//!   account 1's device sends it no frame; once they let go of it, the user's membership row
+//!   delivered live again, account 1's next frame reaches account 2 (docs/spec/sync/peers.yaml,
+//!   Room).
 //! - `once`: account 1's device commits k records over one cell where account 2's m undecided
 //!   records stand: the kernel's commit (`Rooms::committed`) claims each foreign cell once, in the
 //!   first push over it, and no later commit rewrites an earlier push, so the queued pushes hold m
@@ -2123,6 +2127,52 @@ fn once(dir: &Path) -> Result<String, String> {
         return Err(format!(
             "{said} (want m claims, all in the first push, and 0 held once decided)"
         ));
+    }
+    Ok(said)
+}
+
+/// docs/spec/sync/peers.yaml, Room: see the module's `readmitted`.
+fn readmitted(dir: &Path) -> Result<String, String> {
+    let (store, mut device, mut peer) = device(dir, "readmitted")?;
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let room = || {
+        (
+            ("teams".to_owned(), NAME.to_owned()),
+            RING,
+            author(1),
+            members(2),
+        )
+    };
+    let holds = |peer: &Stream| {
+        peer.room(storage::room::Room::vector)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(by, _)| *by == author(1))
+            .map_or(0, |(_, turn)| turn)
+    };
+    let mut held = Vec::new();
+    for (counter, (field, withheld)) in [("title", vec![2]), ("shared", Vec::new())]
+        .into_iter()
+        .enumerate()
+    {
+        device
+            .withheld(&store, room(), (&key(1), &[1; 32]), withheld)
+            .map_err(|error| error.to_string())?;
+        let (push, written) = record(counter as u64 + 1, field, "v");
+        device
+            .committed(&store, (&push, &written), [1; 16])
+            .map_err(|error| error.to_string())?;
+        carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        held.push(holds(&peer));
+    }
+    let said = format!(
+        "account 2 holds account 1's frames through turn {} while the keys withhold it, {} once they no longer do",
+        held[0], held[1]
+    );
+    if held[0] != 0 || held[1] == 0 {
+        return Err(format!("{said} (want 0, then past 0)"));
     }
     Ok(said)
 }
@@ -4755,7 +4805,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 50] = [
+const ROWS: [&str; 51] = [
     "exchange",
     "forged",
     "principal",
@@ -4764,6 +4814,7 @@ const ROWS: [&str; 50] = [
     "deleted",
     "dial",
     "redial",
+    "readmitted",
     "early",
     "anchored",
     "parked",
@@ -4818,6 +4869,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "deleted" => vec![("deleted", deleted())],
         "dial" => vec![("dial", dial(dir))],
         "redial" => vec![("redial", redial(dir))],
+        "readmitted" => vec![("readmitted", readmitted(dir))],
         "early" => vec![("early", early(dir))],
         "anchored" => vec![("anchored", anchored(dir)), ("succeeded", succeeded(dir))],
         "parked" => vec![("parked", parked(dir))],

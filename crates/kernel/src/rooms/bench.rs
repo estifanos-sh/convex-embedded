@@ -116,6 +116,35 @@ impl Bench {
         (key, secret): (&[u8; 32], &[u8; 32]),
         (removed, log): (Vec<Digest>, Vec<(Digest, Era)>),
     ) -> Result<(), StorageError> {
+        self.stood(
+            store,
+            (audience, root, me, members),
+            (key, secret),
+            (removed, log, Vec::new()),
+        )
+    }
+
+    /// docs/spec/sync/peers.yaml, Room
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn withheld(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        seat: ((String, String), Digest, Author, Vec<Member>),
+        keys: (&[u8; 32], &[u8; 32]),
+        withheld: Vec<u32>,
+    ) -> Result<(), StorageError> {
+        self.stood(store, seat, keys, (Vec::new(), Vec::new(), withheld))
+    }
+
+    fn stood(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        (audience, root, me, members): ((String, String), Digest, Author, Vec<Member>),
+        (key, secret): (&[u8; 32], &[u8; 32]),
+        (removed, log, withheld): (Vec<Digest>, Vec<(Digest, Era)>, Vec<u32>),
+    ) -> Result<(), StorageError> {
         let tables = self.outbox.sealer.tables(&audience.0);
         let rule = self
             .outbox
@@ -127,7 +156,7 @@ impl Bench {
             me,
             members,
             users: BTreeMap::new(),
-            withheld: Vec::new(),
+            withheld,
             removed,
             log,
             before: Vec::new(),
