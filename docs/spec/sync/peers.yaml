@@ -2165,8 +2165,20 @@ Connection:
     linked, a removed member's departed, any other refused; a linked link's far end `hello` greets
     it (Chain), a fork, a removal or a fault departs it (Signed, Bounded), a second link to its
     member refuses it, and the session's close orphans it. Each state past the handshake keeps the
-    side, the peer's key and what its holder keeps, and any end ends it.
-  from: [Gated, Dialed, Room, Members, Chain, Signed, Bounded, principles.Explicit]
+    side, the peer's key and what its holder keeps, and any end ends it. A link ends only on an
+    event: either end's close or refusal, a transport fault, or the stateless reset a far end that
+    lost the connection answers any packet of it with, its reset key derived from the device's
+    secret so a restart answers for the connections it lost. A packet goes on a link when this end
+    writes to it, when a network change probes its paths, and when another link to the same key
+    opens, which pings every link standing to that key. No idle deadline ends a link and no
+    keep-alive keeps one: a silent link stays open, and a far end that vanished leaves it standing
+    until one of these events.
+  from:
+    [Gated, Dialed, Room, Members, Chain, Signed, Bounded, principles.Events, principles.Explicit]
+  source:
+    - name: RFC 9000, 10.1 Idle Timeout and 10.3 Stateless Reset
+      what: an absent idle timeout disables it, and a static key keeps a restarted end's resets valid
+      url: https://www.rfc-editor.org/rfc/rfc9000#section-10.3
   machine:
     states:
       Handshake: { holds: { dialed: opaque?, early: bool, kept: opaque } }

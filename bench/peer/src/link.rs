@@ -39,6 +39,9 @@
 //! - `socket`: the relay's socket A closes and B is dialed, then A's close and open arrive again
 //!   (docs/spec/sync/peers.yaml, Dialed): held when both are dropped as stale and B's own open
 //!   opens it.
+//! - `idle`: two endpoints linked in process, silent for an hour, then one losing its state and
+//!   dialing again (docs/spec/sync/peers.yaml, Connection): held when the silent hour ends no link
+//!   and the new link's open ends the old one.
 //! - `stream [dir]`: a message of 1 MB and of 10 MB arriving in 64 KB reads, and the endpoint's
 //!   relay owing them written 64 KB at a time: the bytes each buffer moved a message byte, held
 //!   within 2 at both sizes.
@@ -955,6 +958,137 @@ fn socket() -> bool {
         && socket.stale == 2
 }
 
+/// Vendored endpoints in process, each at its address: every datagram one goes to is that
+/// endpoint's `datagram`, delivered until none is in flight.
+struct Wire {
+    ends: Vec<(std::net::SocketAddr, endpoint::Endpoint)>,
+    opened: Vec<(usize, endpoint::Link)>,
+    ended: Vec<(usize, endpoint::Link, endpoint::Ended)>,
+    turns: u64,
+}
+
+impl Wire {
+    fn settle(&mut self, now: std::time::Instant) {
+        let mut flight = Vec::new();
+        loop {
+            self.turns += 1;
+            for (at, (from, end)) in self.ends.iter_mut().enumerate() {
+                let from = *from;
+                end.drive(now, &mut |to, bytes| {
+                    flight.push((from, to, bytes.to_vec()));
+                });
+                for event in end.events() {
+                    match event {
+                        endpoint::Event::Opened { link, .. } => self.opened.push((at, link)),
+                        endpoint::Event::Ended { link, ended } => {
+                            self.ended.push((at, link, ended));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if flight.is_empty() || self.turns > 1_000_000 {
+                return;
+            }
+            for (from, to, bytes) in std::mem::take(&mut flight) {
+                if let Some((_, end)) = self.ends.iter_mut().find(|(at, _)| *at == to) {
+                    end.datagram(now, from, None, bytes::BytesMut::from(&bytes[..]));
+                }
+            }
+        }
+    }
+
+    /// Runs every deadline the endpoints ask for up to `until`.
+    fn run(&mut self, now: std::time::Instant, until: std::time::Instant) {
+        self.settle(now);
+        while let Some(due) = self.ends.iter().filter_map(|(_, end)| end.deadline()).min()
+            && due <= until
+            && self.turns <= 1_000_000
+        {
+            self.settle(due.max(now));
+        }
+    }
+}
+
+/// docs/spec/sync/peers.yaml, Connection: A dials B in process and the link stays silent for an
+/// hour of the endpoints' own deadlines; then B's endpoint loses its state, opens again on the same
+/// key and address and dials A. Held when the silent hour ends no link, and the new link's open
+/// ends A's old one, whose probe B's new endpoint resets.
+fn idle() -> bool {
+    use endpoint::{Addr, Config, Endpoint, Protocol};
+    let config = || Config {
+        protocol: Protocol {
+            contract: "c".to_owned(),
+            schema: "s".to_owned(),
+        },
+        relay: None,
+        roots: None,
+    };
+    let (a_at, b_at) = (
+        std::net::SocketAddr::from(([10, 0, 0, 1], 1)),
+        std::net::SocketAddr::from(([10, 0, 0, 2], 2)),
+    );
+    let (Some(mut a), Some(b)) = (
+        Endpoint::new(&[7; 32], config()),
+        Endpoint::new(&[8; 32], config()),
+    ) else {
+        return false;
+    };
+    let (a_key, b_key) = (a.key(), b.key());
+    let start = std::time::Instant::now();
+    let Some(link) = a.dial(
+        start,
+        &Addr {
+            key: b_key,
+            direct: vec![b_at],
+            relay: false,
+        },
+    ) else {
+        return false;
+    };
+    let mut wire = Wire {
+        ends: vec![(a_at, a), (b_at, b)],
+        opened: Vec::new(),
+        ended: Vec::new(),
+        turns: 0,
+    };
+    wire.run(start, start + std::time::Duration::from_secs(3_600));
+    let opened = wire.opened.len();
+    let silent = std::mem::take(&mut wire.ended);
+    let restart = start + std::time::Duration::from_secs(3_601);
+    let Some(b) = Endpoint::new(&[8; 32], config()) else {
+        return false;
+    };
+    if let Some(end) = wire.ends.get_mut(1) {
+        end.1 = b;
+    }
+    let redialed = wire.ends.get_mut(1).and_then(|(_, b)| {
+        b.dial(
+            restart,
+            &Addr {
+                key: a_key,
+                direct: vec![a_at],
+                relay: false,
+            },
+        )
+    });
+    wire.opened.clear();
+    wire.run(restart, restart + std::time::Duration::from_secs(60));
+    let reopened = wire.opened.len();
+    let old = wire
+        .ended
+        .iter()
+        .filter(|(at, ended, _)| *at == 0 && *ended == link)
+        .map(|(_, _, why)| *why)
+        .collect::<Vec<_>>();
+    println!(
+        "link idle: {opened} ends opened, an hour silent ended {silent:?}; B restarted and redialed {}: {reopened} ends opened, A's old link ended {old:?}, {} turns ([], 2, [Closed] is the law)",
+        redialed.is_some(),
+        wire.turns
+    );
+    opened == 2 && silent.is_empty() && reopened == 2 && old == [endpoint::Ended::Closed]
+}
+
 fn spent() -> Result<bool, StorageError> {
     let mut held = true;
     for n in [100, 1_000] {
@@ -1599,9 +1733,9 @@ fn print(formed: &Formed) {
     );
 }
 
-const ROWS: [&str; 13] = [
+const ROWS: [&str; 14] = [
     "form", "stream", "waiting", "lost", "fresh", "placed", "behind", "slots", "spent", "hostile",
-    "declared", "greeted", "socket",
+    "declared", "greeted", "socket", "idle",
 ];
 
 fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
@@ -1619,6 +1753,7 @@ fn row(name: &str, dir: &Path) -> Option<Result<bool, StorageError>> {
         "declared" => declared(dir),
         "greeted" => greeted(dir),
         "socket" => Ok(socket()),
+        "idle" => Ok(idle()),
         _ => return None,
     })
 }
@@ -1646,7 +1781,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     };
     if rows.is_empty() {
         eprintln!(
-            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | greeted [dir] | socket | all [dir]"
+            "usage: bench-peer link form [dir] | stream [dir] | waiting [dir] | lost [dir] | fresh [dir] | placed [dir] | behind [dir] | slots | spent | hostile [dir] | declared [dir] | greeted [dir] | socket | idle | all [dir]"
         );
         return ExitCode::FAILURE;
     }

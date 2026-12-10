@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bench-trace = { workspace = true }
 binding = { workspace = true }
+bytes = { workspace = true }
 endpoint = { workspace = true }
 host = { workspace = true, features = ["endpoint"] }
 iroh = { workspace = true }

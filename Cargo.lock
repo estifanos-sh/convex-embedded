@@ -337,6 +337,7 @@ version = "0.0.0"
 dependencies = [
  "bench-trace",
  "binding",
+ "bytes",
  "endpoint",
  "host",
  "iroh",

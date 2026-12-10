@@ -122,7 +122,7 @@ late transfer) is refused as closed rather than reaching another store.
 `endpoint` (the feature both ABIs and the Node addon enable) runs the sans-I/O endpoint of
 `crates/endpoint` on the loop: `net.rs` holds the UDP socket and the relay's TCP socket on the
 loop's poll, and the endpoint carries the relay's WebSocket over that byte stream itself, with TLS
-through rustls for `https`. QUIC's loss and idle deadline is the loop's one timer. `station.rs`
+through rustls for `https`. QUIC's loss and probe deadline is the loop's one timer. `station.rs`
 serves the endpoint and the local network's DNS-SD on one poll, which the native loop and the Node
 addon's endpoint thread each hold: mDNSResponder's `dns_sd` on Apple (`discovery.rs`), the crate's
 own Multicast DNS on Linux (`mdns.rs`, `responder.rs`), and on Android the platform's `NsdManager`,

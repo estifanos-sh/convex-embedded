@@ -33,7 +33,7 @@ of two carriers, chosen when the socket opens (`Carrier`):
 Each of iroh's clocks is an event here: the holepunch interval is a NAT traversal round started by
 a change to the address book (`learned`) or an address the peer advertises (n0's `ADD_ADDRESS`,
 QUIC's `CallMeMaybe`); the relay's ping tracker is its socket's close or error; address
-discovery's refresh is a network change (`network_changed`); QUIC's loss and idle deadline is the
+discovery's refresh is a network change (`network_changed`); QUIC's loss and probe deadline is the
 host's one timer (`deadline`). A relay socket that reached the relay and closes is dialed again
 after Convex's reconnect backoff (`Backoff`, on `value::Clocks`: doubled for each socket in a row
 the relay closed before serving it a frame, jittered by up to half), which a network change or,

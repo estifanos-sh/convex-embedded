@@ -24,7 +24,8 @@
 //!   never on iroh's 5 s retry or 60 s upgrade check;
 //! - address discovery against the relay runs once a network change, not every 20 to 26 s;
 //! - the relay is dead when its socket closes or errs, not when a ping of ours goes unanswered;
-//! - no keep-alive: an idle link ends at QUIC's idle deadline, and a peer's keep-alive keeps it.
+//! - no keep-alive and no idle deadline: a link ends on a close, a fault or a stateless reset
+//!   (docs/spec/sync/peers.yaml, Connection).
 
 mod backoff;
 mod owed;
@@ -64,6 +65,10 @@ const CANDIDATES: u8 = 32;
 /// The relay's QUIC address discovery port (iroh-relay 1.6.0 `defaults.rs`).
 #[cfg(feature = "stream")]
 const QAD_PORT: u16 = 7842;
+
+/// docs/spec/sync/peers.yaml, Connection
+const RESET: &str = "convex-embedded endpoint 2026-12-10 stateless reset";
+const CIDS: &str = "convex-embedded endpoint 2026-12-10 connection ids";
 
 /// iroh-relay 1.6.0 `quic.rs`, `QUIC_ADDR_DISC_CLOSE_CODE` and its reason.
 const QAD_CLOSE: u32 = 1;
@@ -319,7 +324,7 @@ pub struct Addr {
 pub enum Ended {
     /// The peer or this end closed it.
     Closed,
-    /// QUIC's idle deadline passed with nothing heard.
+    /// The idle deadline a stock iroh peer advertised passed with nothing heard.
     Idle,
     /// Either end refused the link: TLS for another contract, the wrong key or no certificate,
     /// or an end's close with the reason's code.
@@ -610,10 +615,10 @@ fn numbered(id: StreamId) -> u32 {
     u32::try_from(u64::from(id)).unwrap_or(u32::MAX)
 }
 
-/// iroh 1.6.0's transport (`endpoint/quic.rs`), with its keep-alive off: QUIC's loss, idle and probe
-/// deadlines are the endpoint's only clocks.
+/// docs/spec/sync/peers.yaml, Connection
 fn transport() -> TransportConfig {
     let mut config = TransportConfig::default();
+    config.max_idle_timeout(None);
     config.max_concurrent_multipath_paths(PATHS);
     config.max_remote_nat_traversal_addresses(CANDIDATES);
     config.server_handshake_migration(true);
@@ -662,7 +667,17 @@ impl Endpoint {
         let transport = Arc::new(transport());
         let mut server = ServerConfig::with_crypto(Arc::clone(&tls.server) as Arc<_>);
         server.transport_config(Arc::clone(&transport));
-        let mut endpoint = EndpointConfig::default();
+        // docs/spec/sync/peers.yaml, Connection
+        let reset = blake3::derive_key(RESET, secret);
+        let mut endpoint = EndpointConfig::new(Arc::new(ring::hmac::Key::new(
+            ring::hmac::HMAC_SHA256,
+            &reset,
+        )));
+        let cids = blake3::derive_key(CIDS, secret);
+        let cids = u64::from_le_bytes(cids.first_chunk().copied().unwrap_or_default());
+        endpoint.cid_generator(Arc::new(move || {
+            Box::new(noq_proto::HashedConnectionIdGenerator::from_key(cids))
+        }));
         // iroh 1.6.0 `socket.rs`: a stock peer drops packets whose fixed bit is clear.
         endpoint.grease_quic_bit(false);
         let [full, _] = offers;
@@ -1344,9 +1359,9 @@ impl Endpoint {
         self.deadlines.first().map(|(due, _)| *due)
     }
 
-    /// Drives every connection an input touched or whose deadline is due: its timers, events,
-    /// stream bytes and transmits. `udp` performs one datagram to a real address; the relay's
-    /// collect in [`Self::relay_out`].
+    /// Drives every connection an input or another connection's step touched or whose deadline is
+    /// due: its timers, events, stream bytes and transmits. `udp` performs one datagram to a real
+    /// address; the relay's collect in [`Self::relay_out`].
     pub fn drive(&mut self, now: Instant, udp: &mut dyn FnMut(SocketAddr, &[u8])) {
         self.counts.turns += 1;
         for (to, bytes) in self.responses.drain(..) {
@@ -1364,13 +1379,16 @@ impl Endpoint {
                 visit.push(at);
             }
         }
-        for &at in &visit {
-            self.marked[at as usize] = false;
+        while !visit.is_empty() {
+            for &at in &visit {
+                self.marked[at as usize] = false;
+            }
+            for &at in &visit {
+                self.step(now, at, udp);
+            }
+            visit.clear();
+            std::mem::swap(&mut visit, &mut self.touched);
         }
-        for &at in &visit {
-            self.step(now, at, udp);
-        }
-        visit.clear();
         self.touched = visit;
         if let Some(relay) = self.relay.as_ref() {
             self.counts.copied_relay = relay.copied;
@@ -1599,9 +1617,7 @@ impl Endpoint {
         }
     }
 
-    /// A link's handshake proved `peer`: it advertises this endpoint's addresses for NAT
-    /// traversal; a dialer opens its stream now that the peer's limits allow one, an acceptor takes
-    /// the dialer's stream if it came first.
+    /// docs/spec/sync/peers.yaml, Connection
     fn opened(
         &mut self,
         link: Link,
@@ -1617,6 +1633,17 @@ impl Endpoint {
                 reason = "a peer without NAT traversal, or at its limit of addresses, keeps the paths it has"
             )]
             conn.add_nat_traversal_address(mapped(*addr)).ok();
+        }
+        for at in 0..self.slots.len() {
+            let Some(Some(other)) = self.slots.get_mut(at) else {
+                continue;
+            };
+            if let Role::Peer(State::Opened { peer: standing, .. }) = &other.role
+                && *standing == peer
+            {
+                other.conn.ping();
+                self.touch(u32::try_from(at).unwrap_or(u32::MAX));
+            }
         }
         let stream = stream.or_else(|| {
             if dialed {
