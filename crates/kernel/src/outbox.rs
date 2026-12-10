@@ -52,14 +52,20 @@ type Queued = Box<Writer<'static>>;
 /// docs/spec/storage/durability.md, Marker
 enum Hold {
     Free(Queued),
-    Asked { asked: Mark, held: Queued },
+    Asked {
+        asked: Mark,
+        held: Queued,
+    },
     Behind {
         asked: Mark,
         held: Queued,
         next: Mark,
         after: Queued,
     },
-    Failed { failed: Mark, held: Queued },
+    Failed {
+        failed: Mark,
+        held: Queued,
+    },
 }
 
 impl Default for Hold {
