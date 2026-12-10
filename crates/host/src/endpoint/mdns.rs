@@ -20,7 +20,6 @@
 //! or with IP TTL 255, which a router's hop would have lowered. What a packet from anyone on the
 //! link may cost is `responder.rs`'s.
 
-use std::collections::BTreeSet;
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
