@@ -906,7 +906,7 @@ const chunkParity = async (runner: string, prefix: string, say: string[]): Promi
     ["hostile"],
     ["ahead"],
     ["markcost"],
-    ["typing"],
+    ["keystrokes"],
     ["containers"],
     ["lists", "500"],
     ["listcost"],
