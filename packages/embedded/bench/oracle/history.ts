@@ -30,6 +30,9 @@ export type Step =
        * next run, as a shared run does whose records each render a field the next names
        * (docs/spec/mutations/replay.yaml, Runs). */
       readonly ahead?: true;
+      /** Another device's push whose transaction begins on the snapshot this one began on and
+       * commits after it, two writers of the field at once (docs/spec/fields/log.yaml, Hold). */
+      readonly with?: number;
     }
   /** A device writes and pushes at once, its handler refusing the write (unauthorised). */
   | { readonly t: "refuse"; readonly d: number; readonly pick: number; readonly at: number }
@@ -132,7 +135,9 @@ export class Histories {
           : roll < 0.54
             ? run < 0.2
               ? { t: "push", d, stale, raced: { pick, at: where } }
-              : { t: "push", d, stale }
+              : run < 0.45
+                ? { t: "push", d, stale, with: (d + 1) % devices }
+                : { t: "push", d, stale }
             : roll < 0.59
               ? { t: "refuse", d, pick, at: where }
               : roll < 0.66
@@ -196,10 +201,12 @@ export class Histories {
           const pick: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "pick") : 0;
           const at: unknown = typeof raced === "object" ? Reflect.get(Object(raced), "at") : 0;
           const ahead = Reflect.get(step, "ahead") === true ? { ahead: true as const } : {};
+          const other: unknown = Reflect.get(step, "with");
+          const beside = typeof other === "number" ? { with: other } : {};
           decoded.push(
             typeof raced === "object" && typeof pick === "number" && typeof at === "number"
-              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead }
-              : { t, d, stale: number("stale"), ...ahead },
+              ? { t, d, stale: number("stale"), raced: { pick, at }, ...ahead, ...beside }
+              : { t, d, stale: number("stale"), ...ahead, ...beside },
           );
           break;
         }
@@ -238,7 +245,11 @@ export class Histories {
     const steps = history.steps.flatMap((step): Step[] => {
       if (!("d" in step)) return [step];
       if (step.d === gone) return [];
-      return [{ ...step, d: step.d > gone ? step.d - 1 : step.d }];
+      const d = step.d > gone ? step.d - 1 : step.d;
+      if (step.t !== "push" || step.with === undefined) return [{ ...step, d }];
+      const { with: other, ...alone } = step;
+      if (other === gone) return [{ ...alone, d }];
+      return [{ ...alone, d, with: other > gone ? other - 1 : other }];
     });
     return { ...history, devices: history.devices - 1, steps };
   }
@@ -251,7 +262,7 @@ export class Histories {
       case "refuse":
         return `refuse d${step.d + 1} pick=${f(step.pick)} at=${f(step.at)}`;
       case "push":
-        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}`;
+        return `push d${step.d + 1} stale=${step.stale}${step.raced === undefined ? "" : ` raced by plain pick=${f(step.raced.pick)} at=${f(step.raced.at)}`}${step.ahead === true ? " runs of one" : ""}${step.with === undefined ? "" : ` with d${step.with + 1} beside`}`;
       case "hosted":
         return `hosted pick=${f(step.pick)} at=${f(step.at)} stale=${step.stale}`;
       case "plain":

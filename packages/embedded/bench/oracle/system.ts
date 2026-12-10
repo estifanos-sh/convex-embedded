@@ -604,8 +604,12 @@ export class System {
         await this.#write(step.d, step.pick, step.at, true);
         return await this.#push(step.d, 0);
       }
-      case "push":
-        return await this.#push(step.d, step.stale, step.raced, step.ahead === true);
+      case "push": {
+        const began = this.#store.now;
+        await this.#push(step.d, step.stale, step.raced, step.ahead === true);
+        if (step.with === undefined) return;
+        return await this.#push(step.with, step.stale, undefined, false, began);
+      }
       case "hosted":
         return await this.#hosted(step.pick, step.at, step.stale);
       case "plain":
@@ -836,12 +840,15 @@ export class System {
    * an unstarted field's value the row no longer holds wait for the chunk answer: the device lands
    * the field as it stands and keys them again there (docs/spec/fields/log.yaml, Unlanded). A
    * `raced` plain write commits once the device found its records keyed and before its push does,
-   * so a record seeded on the value it replaced runs at head, its ops dropped. */
+   * so a record seeded on the value it replaced runs at head, its ops dropped. A push `began` on
+   * an older version runs its transaction on that snapshot, beside the pushes committed since, as
+   * Convex runs a mutation that began before them. */
   async #push(
     d: number,
     stale: number,
     raced?: { readonly pick: number; readonly at: number },
     ended = false,
+    began = this.#store.now,
   ): Promise<void> {
     const device = this.#devices[d];
     if (device === undefined || !device.online) return;
@@ -869,11 +876,11 @@ export class System {
         (await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value: before.value }))
           ?.control.seed ?? digest(before.value),
     );
-    const checked = Math.max(this.#born, this.#store.now - stale);
+    const now = Math.min(began, this.#store.now);
+    const checked = Math.max(this.#born, now - stale);
     let whole = false;
     let outcomes: readonly Outcome[] = [];
     let view = checked;
-    const now = this.#store.now;
     const crossed = this.#deployment.crossed.length;
     this.#store.op = "push";
     for (;;)
@@ -881,6 +888,7 @@ export class System {
         this.#taken();
         outcomes = await this.#store.write(
           async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed, ended),
+          now,
         );
         view = this.#deployment.stale ? checked : now;
         break;
