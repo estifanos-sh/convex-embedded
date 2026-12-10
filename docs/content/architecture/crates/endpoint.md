@@ -41,18 +41,17 @@ in the browser, the page becoming visible ends.
 
 ## A link's life
 
-`peer.rs` holds a link from its dial or accept until it ends: one state union (`State`) and one
-total step (`State::step`, an `Event` in, the state and its `Effect`s out), the port of
+`peer.rs` holds a link from its dial or accept until it opens or ends: one state union (`State`)
+and one total step (`State::step`, an `Event` in, the state and its `Effect`s out), the port of
 `lean/Embedded/Peer.lean`, whose theorems prove it. The endpoint holds the link through its
-handshake and gives its open and its end; the core's session (`crates/kernel/src/session.rs`) holds
-it from the open. Each holder performs the effects that are its own; an event a state does not take
-changes nothing.
+handshake and gives its open and its end; the scopes take it from the open. An event a state does
+not take changes nothing.
 
 ## Where it sits
 
 - **Depends on:** `value`, `noq-proto`, `rustls` and `ring`, `blake3`, `bytes`, `getrandom`;
   `webpki-roots` with `stream`.
-- **Used by:** `kernel` (the session's links), `remote` (the link machine, over `endpoint::peer`'s events),
+- **Used by:** `kernel` (the scopes' links), `remote` (the link machine, over `endpoint::peer`'s events),
   `host` (with `stream`, behind its `endpoint` feature: the UDP and relay sockets on the loop's
   poll, and DNS-SD), `node`'s browser module (the relay over the worker's WebSocket,
   `packages/embedded/src/browser/endpoint.ts`), and `bench/peer`.

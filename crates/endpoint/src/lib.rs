@@ -1463,7 +1463,6 @@ impl Endpoint {
 
     /// Steps the link's life (`peer.rs`) and performs the endpoint's effects: the close under a
     /// refusal's code, the link's open with the key the handshake proved, and its end, given once.
-    /// The rest are the core's.
     fn live(&mut self, now: Instant, link: Link, slot: &mut Slot, event: peer::Event) {
         let Role::Peer(state) = &mut slot.role else {
             return;
@@ -1486,14 +1485,7 @@ impl Endpoint {
                     self.counts.ended += 1;
                     self.events.push(Event::Ended { link, ended });
                 }
-                Effect::Report(_)
-                | Effect::Close
-                | Effect::Count
-                | Effect::Uncount
-                | Effect::Hello
-                | Effect::Replay
-                | Effect::Part
-                | Effect::Undial => {}
+                Effect::Report(_) | Effect::Undial => {}
             }
         }
     }

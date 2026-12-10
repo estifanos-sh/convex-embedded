@@ -9,9 +9,8 @@
 //!   and the new link's open ends the old one.
 //! - `stream`: the endpoint's relay owing a message of 1 MB and of 10 MB written 64 KB at a time:
 //!   the bytes its buffer moved a message byte, held within 2 at both sizes.
-//! - `hostile`: bytes that do not decode refuse their link `contract`, and item ids chosen to
-//!   collide under `FxHash` cost within 2x an id at 1,000 and 10,000 (docs/spec/sync/peers.yaml,
-//!   Bounded).
+//! - `hostile`: item ids chosen to collide under `FxHash` cost within 2x an id at 1,000 and
+//!   10,000 (docs/spec/sync/peers.yaml, Bounded).
 #![expect(
     clippy::cast_precision_loss,
     reason = "a harness: its shares and ratios are reported, never exact"
@@ -225,25 +224,6 @@ fn idle() -> bool {
     opened == 2 && silent.is_empty() && reopened == 2 && old == [endpoint::Ended::Closed]
 }
 
-/// docs/spec/sync/peers.yaml, Bounded: bytes that do not decode refuse their link `contract`.
-fn undecoded() -> bool {
-    let greeted = endpoint::peer::State::Greeted {
-        side: endpoint::peer::Side::Dialed,
-        peer: endpoint::Key([0; 32]),
-        kept: (),
-    };
-    let (_, effects) = greeted.step(endpoint::peer::Event::Fault(endpoint::peer::Fault::Garbled));
-    let effects: Vec<endpoint::peer::Effect> = effects.iter().collect();
-    println!(
-        "link hostile undecoded: bytes that do not decode give {effects:?} ([Refuse(Contract), Part] is the law)"
-    );
-    effects
-        == [
-            endpoint::peer::Effect::Refuse(endpoint::Refusal::Contract),
-            endpoint::peer::Effect::Part,
-        ]
-}
-
 /// An item id that counts each comparison of it with another.
 struct Probed(sequence::chunk::items::ItemId);
 
@@ -328,7 +308,7 @@ fn collided() -> bool {
 
 /// docs/spec/sync/peers.yaml, Bounded: what a hostile end can send a link.
 fn hostile() -> bool {
-    undecoded() & collided()
+    collided()
 }
 
 fn stream() -> bool {

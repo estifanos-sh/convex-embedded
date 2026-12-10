@@ -6,11 +6,6 @@ inductive State where
   | Handshake (early : Bool)
   | Withheld
   | Opened
-  | Refused
-  | Linked
-  | Greeted
-  | Departed
-  | Orphan
   | Ended
   | Dropped
   deriving DecidableEq, Repr
@@ -18,12 +13,6 @@ inductive State where
 inductive Input where
   | Connected
   | Confirmed
-  | Admit
-  | Hello
-  | Fault
-  | Removed
-  | Supersede
-  | Shut
   | Ended
   deriving DecidableEq, Repr
 
@@ -44,53 +33,7 @@ inductive Step : State → Input → State → Prop where
       Step .Withheld .Confirmed .Ended
   | Withheld_Ended_Ended :
       Step .Withheld .Ended .Ended
-  | Opened_Admit_Refused :
-      Step .Opened .Admit .Refused
-  | Opened_Admit_Departed :
-      Step .Opened .Admit .Departed
-  | Opened_Admit_Linked :
-      Step .Opened .Admit .Linked
   | Opened_Ended_Ended :
       Step .Opened .Ended .Ended
-  | Refused_Shut_Orphan :
-      Step .Refused .Shut .Orphan
-  | Refused_Ended_Ended :
-      Step .Refused .Ended .Ended
-  | Linked_Hello_Greeted :
-      Step .Linked .Hello .Greeted
-  | Linked_Hello_Departed :
-      Step .Linked .Hello .Departed
-  | Linked_Removed_Departed :
-      Step .Linked .Removed .Departed
-  | Linked_Fault_Departed :
-      Step .Linked .Fault .Departed
-  | Linked_Supersede_Refused :
-      Step .Linked .Supersede .Refused
-  | Linked_Shut_Orphan :
-      Step .Linked .Shut .Orphan
-  | Linked_Ended_Ended :
-      Step .Linked .Ended .Ended
-  | Greeted_Hello_Greeted :
-      Step .Greeted .Hello .Greeted
-  | Greeted_Hello_Departed :
-      Step .Greeted .Hello .Departed
-  | Greeted_Removed_Departed :
-      Step .Greeted .Removed .Departed
-  | Greeted_Fault_Departed :
-      Step .Greeted .Fault .Departed
-  | Greeted_Supersede_Refused :
-      Step .Greeted .Supersede .Refused
-  | Greeted_Shut_Orphan :
-      Step .Greeted .Shut .Orphan
-  | Greeted_Ended_Ended :
-      Step .Greeted .Ended .Ended
-  | Departed_Supersede_Refused :
-      Step .Departed .Supersede .Refused
-  | Departed_Shut_Orphan :
-      Step .Departed .Shut .Orphan
-  | Departed_Ended_Ended :
-      Step .Departed .Ended .Ended
-  | Orphan_Ended_Ended :
-      Step .Orphan .Ended .Ended
 
 end Spec.sync.peers.Connection
