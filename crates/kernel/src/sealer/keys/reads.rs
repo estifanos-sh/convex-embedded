@@ -3,7 +3,7 @@
 use super::{
     Account, Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found,
     HANDLE, Hex, KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS,
-    StorageError, Value, WRAP, args, fixed, float, ordinal, read, refused, roots_of, text,
+    StorageError, Value, WRAP, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -253,6 +253,12 @@ impl Keys {
     pub(super) fn took(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         let mut moved = false;
         let mut answering = false;
+        let earlier: BTreeSet<Digest> = self
+            .account_wraps
+            .iter()
+            .filter(|(_, wraps)| wraps.answered())
+            .map(|(root, _)| *root)
+            .collect();
         for answer in answers {
             answering |= matches!(
                 &answer,
@@ -295,9 +301,22 @@ impl Keys {
                 .collect();
             self.verify_accounts();
             for (root, before) in keyed {
-                let after = self.holdings.accounts.get(&root).and_then(Log::key);
-                if before.is_some() && after.map(|(id, _)| *id) != before {
+                let after = self
+                    .holdings
+                    .accounts
+                    .get(&root)
+                    .and_then(Log::key)
+                    .map(|(id, _)| *id);
+                if after == before {
+                    continue;
+                }
+                if before.is_some() {
                     self.rotated(&root);
+                }
+                if earlier.contains(&root)
+                    && let Some(wraps) = self.account_wraps.get_mut(&root)
+                {
+                    wraps.ask(after.as_ref());
                 }
             }
             self.settle();
@@ -314,7 +333,7 @@ impl Keys {
                 || self.stale()
             {
                 let wraps = std::mem::take(&mut self.account_wraps);
-                self.adopt(&wraps);
+                self.adopt(&mut wraps.values().flat_map(Wraps::held));
                 self.account_wraps = wraps;
                 if self.unkeyed().is_none() {
                     audiences.extend(self.audiences.keys().cloned());
@@ -452,7 +471,10 @@ impl Keys {
                         .as_ref()
                         .is_some_and(|found| found.contains(&root))
                 {
-                    self.account_wrapped = true;
+                    self.account_wraps
+                        .entry(root)
+                        .or_insert(Wraps::Asked(Vec::new()))
+                        .answer();
                     self.blind = Some(refused(refusal));
                     return true;
                 }

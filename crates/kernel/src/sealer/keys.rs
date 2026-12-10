@@ -452,6 +452,45 @@ struct Account {
     older: BTreeMap<[u8; 32], (Key, Holder)>,
 }
 
+/// docs/spec/sync/keys.yaml, Held
+enum Wraps {
+    Asked(Vec<KeyringWrap>),
+    Answered(Vec<KeyringWrap>),
+}
+
+impl Wraps {
+    fn held(&self) -> &[KeyringWrap] {
+        match self {
+            Self::Asked(held) | Self::Answered(held) => held,
+        }
+    }
+
+    const fn answered(&self) -> bool {
+        matches!(self, Self::Answered(_))
+    }
+
+    fn answer(&mut self) {
+        if let Self::Asked(held) = self {
+            *self = Self::Answered(std::mem::take(held));
+        }
+    }
+
+    /// The root's newest generation moved to `newest`: a wrap of it is coming unless one is held.
+    fn ask(&mut self, newest: Option<&[u8; KEY_ID]>) {
+        if let Self::Answered(held) = self
+            && !held.iter().any(|wrap| Some(&wrap.key) == newest)
+        {
+            *self = Self::Asked(std::mem::take(held));
+        }
+    }
+
+    fn push(&mut self, wrap: KeyringWrap) {
+        match self {
+            Self::Asked(held) | Self::Answered(held) => held.push(wrap),
+        }
+    }
+}
+
 /// A member account as an audience is wrapped to it: its root and newest public half.
 type Grantee = (Digest, [u8; 32]);
 
@@ -827,10 +866,9 @@ pub(crate) struct Keys {
     /// This device cannot sign its account's root: its principal is past a signed entry's bound
     /// (docs/spec/sync/keys.yaml, Rooted), or the root it signed does not verify.
     unrootable: Option<Failure>,
-    /// The wraps to this device of its account's newest generation the deployment answered, by
-    /// account root, and whether it answered one for the account held.
-    account_wraps: BTreeMap<Digest, Vec<KeyringWrap>>,
-    account_wrapped: bool,
+    /// The wraps to this device of its account's generations the deployment answered, by account
+    /// root, each root's read asked again once its newest generation moves.
+    account_wraps: BTreeMap<Digest, Wraps>,
     /// What this device signed or the deployment answered since the store last kept it.
     unkept: KeyringsHeld,
     /// The host's label of this device, which its account's root or link record seals
@@ -1149,7 +1187,6 @@ impl Keys {
             blind: None,
             unrootable: None,
             account_wraps: BTreeMap::new(),
-            account_wrapped: false,
             unkept: KeyringsHeld::default(),
             label: String::new(),
             shows: None,
@@ -1226,7 +1263,7 @@ impl Keys {
         }
         keys.touched = keys.rings.keys().copied().collect();
         keys.verify_accounts();
-        keys.adopt(&wraps);
+        keys.adopt(&mut wraps.values().flatten());
         let mut chains: BTreeMap<(String, String), Vec<(Digest, Ring)>> = BTreeMap::new();
         for (name, root, ring) in audiences {
             keys.roots.insert(root, name.clone());

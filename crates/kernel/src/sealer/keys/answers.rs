@@ -3,7 +3,7 @@
 use super::{
     Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, Hex, KEY_ID, KeyringEntry,
     KeyringRecipient, KeyringSender, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed,
-    StorageError, Value, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused,
+    StorageError, Value, Wraps, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused,
     sender_of, unordered, unrootable, walk,
 };
 
@@ -338,7 +338,11 @@ impl Keys {
                 .is_some_and(|found| found.contains(&root)),
         };
         if own {
-            self.account_wrapped = true;
+            let wraps = self
+                .account_wraps
+                .entry(root)
+                .or_insert(Wraps::Asked(Vec::new()));
+            wraps.answer();
             let wrap = (|| {
                 Some(KeyringWrap {
                     root,
@@ -350,7 +354,7 @@ impl Keys {
             })();
             if let Some(wrap) = wrap {
                 self.unkept.wraps.push(wrap.clone());
-                self.account_wraps.entry(root).or_default().push(wrap);
+                wraps.push(wrap);
             }
             return true;
         }

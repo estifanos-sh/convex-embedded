@@ -11,7 +11,7 @@ use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
 
 use super::invites::{Join, Minted};
-use super::{Keys, Proposed, encoded, fixed, kind_byte, wrap_of};
+use super::{Keys, Proposed, Wraps, encoded, fixed, kind_byte, wrap_of};
 
 /// What `keys.state` answers once the keys know it.
 pub(crate) struct Status {
@@ -253,7 +253,10 @@ impl Keys {
         }
         let waiting = self.account.as_ref().is_some_and(|account| {
             account.opened.is_none()
-                && !self.account_wrapped
+                && !self
+                    .account_wraps
+                    .get(&account.root)
+                    .is_some_and(Wraps::answered)
                 && self
                     .holdings
                     .accounts

@@ -425,7 +425,7 @@ impl Keys {
     /// Takes this user's own account: the first held, verified log naming it of which this device
     /// is a current member, its newest generation opened under the device key. A device it no
     /// longer names takes none (docs/spec/sync/keys.yaml, Generation).
-    pub(super) fn adopt(&mut self, wraps: &BTreeMap<[u8; 32], Vec<KeyringWrap>>) {
+    pub(super) fn adopt(&mut self, wraps: &mut dyn Iterator<Item = &KeyringWrap>) {
         let device = self.device.key();
         let own = self.rings.iter().find(|(root, ring)| {
             matches!(ring.name(), Some(Name::Account { user }) if *user == self.user)
@@ -449,10 +449,7 @@ impl Keys {
                     .is_ok_and(|request| request.proves(&root, proof))
             });
         let opened = wraps
-            .get(&root)
-            .into_iter()
-            .flatten()
-            .filter(|wrap| proved && wrap.member == device)
+            .filter(|wrap| proved && wrap.root == root && wrap.member == device)
             .find_map(|wrap| {
                 let log = self.holdings.accounts.get(&root)?;
                 let (id, _) = log.key()?;

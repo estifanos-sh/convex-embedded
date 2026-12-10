@@ -363,6 +363,7 @@ Nouns:
     `Watch`,
     `Wire`,
     `Withheld`,
+    `Wraps`,
     `Write`.
   from: []
 

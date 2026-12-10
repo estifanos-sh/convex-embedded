@@ -3,7 +3,7 @@
 use super::{
     APPEND, Account, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed,
     KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Reader, STAGED,
-    Settled, Unopened, Value, bytes_of, fixed, owing, settled, staging, text, wrap_of,
+    Settled, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -36,7 +36,11 @@ impl Keys {
             Some(Account {
                 opened: Some(_), ..
             }) => None,
-            Some(_) => Some(self.account_wrapped),
+            Some(account) => Some(
+                self.account_wraps
+                    .get(&account.root)
+                    .is_some_and(Wraps::answered),
+            ),
             None => Some(match &self.found {
                 None => false,
                 Some(roots) if roots.is_empty() => self.halted().is_some(),
