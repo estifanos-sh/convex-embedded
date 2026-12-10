@@ -36,7 +36,7 @@ export interface NativeArtifactStore {
     selectorKey?: string,
     defaultIdentityKey?: string,
   ): Promise<CoreAddon> | CoreAddon;
-  /** Absent from the browser artifact, whose page deletes its OPFS files itself. */
+  /** Deletes the store at `name` through the core: in a browser, its worker holds the files. */
   delete?(name: string): Promise<void> | void;
 }
 

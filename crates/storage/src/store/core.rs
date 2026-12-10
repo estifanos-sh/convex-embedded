@@ -84,8 +84,8 @@ impl EmbeddedStore {
     /// Deletes the store at `path`, whatever layout wrote it, so the next open starts empty:
     /// every row, pending write, revision and blob it held. Refused while any store holds the
     /// path open, in this process or another.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn delete(path: &str) -> Result<(), StorageError> {
+        #[cfg(not(target_arch = "wasm32"))]
         let _lease = OwnerLease::try_take(path, &lock_key(path))?;
         let operation_lock = path_lock(path);
         let _guard = operation_lock.lock();

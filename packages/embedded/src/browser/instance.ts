@@ -12,6 +12,7 @@ interface Exports {
   core_call: Export;
   core_exchange: Export;
   core_close: Export;
+  store_delete: Export;
   dial: Export;
   endpoint_open: Export;
   endpoint_exchange: Export;
@@ -77,6 +78,7 @@ export class WasmInstance {
         core_call: bind("core_call"),
         core_exchange: bind("core_exchange"),
         core_close: bind("core_close"),
+        store_delete: bind("store_delete"),
         dial: bind("dial"),
         endpoint_open: bind("endpoint_open"),
         endpoint_exchange: bind("endpoint_exchange"),

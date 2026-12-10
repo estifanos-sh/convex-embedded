@@ -408,18 +408,28 @@ impl Driver {
         if path.starts_with(":memory:") {
             return Ok(());
         }
+        Self::erase(path, Self::slots(path))
+    }
+
+    /// docs/spec/storage/opfs.md, Reset
+    pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
+        Self::erase(path, Self::slots(path).chain(crate::outbox::names(path)))
+    }
+
+    /// docs/spec/storage/opfs.md, Reset
+    fn erase(path: &str, files: impl Iterator<Item = String>) -> Result<(), StorageError> {
         cfg_select! {
             target_arch = "wasm32" => {
                 if let Ok(io) = crate::opfs::pool(path) {
                     lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
                 }
-                crate::opfs::wipe(path)
+                crate::opfs::empty(files)
             }
             _ => {
                 if let Ok(io) = Self::pool(path) {
                     lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
                 }
-                Self::remove(Self::slots(path))
+                Self::remove(files)
             }
         }
     }
@@ -502,8 +512,7 @@ impl Driver {
     }
 
     /// The paths of the pool's files: the browser worker registers the same names.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn slots(path: &str) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn slots(path: &str) -> impl Iterator<Item = String> + '_ {
         (0..crate::files::Files::POOL).map(move |slot| {
             if slot == 0 {
                 path.to_owned()
@@ -511,17 +520,6 @@ impl Driver {
                 format!("{path}-{slot}")
             }
         })
-    }
-
-    /// Deletes the store at `path`: the engine's files, the outbox, and a SQL database an earlier
-    /// layout left at the path itself with its log and shared memory.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn delete(path: &str) -> Result<(), StorageError> {
-        // The manifest goes first, so a delete cut short leaves a pool that opens empty.
-        if let Ok(io) = Self::pool(path) {
-            lsm::Engine::delete(io.as_ref(), STORE).map_err(engine)?;
-        }
-        Self::remove(Self::slots(path).chain(crate::outbox::names(path)))
     }
 
     /// The store's files are named after the path's last component.

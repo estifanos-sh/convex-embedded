@@ -111,6 +111,15 @@ export class WasmArtifact {
               selectorKey,
               defaultIdentityKey,
             ),
+          delete: (path: string) => {
+            const request = new Writer();
+            request.str(path);
+            const bytes = request.finish();
+            reply(
+              loaded.reply(loaded.exports.store_delete(loaded.put(bytes), bytes.length)),
+              () => undefined,
+            );
+          },
         },
       },
       "browser WASM artifact",

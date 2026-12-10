@@ -151,6 +151,24 @@ pub unsafe extern "C" fn core_open(
     })
 }
 
+// docs/spec/storage/opfs.md, Reset
+/// # Safety
+///
+/// docs/spec/sync/contracts.yaml, Handed
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn store_delete(request: *mut u8, len: usize) -> *mut u8 {
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
+    let request = unsafe { memory::request(request, len) };
+    memory::reply(Reply::done(delete(&request)))
+}
+
+fn delete(request: &[u8]) -> Result<(), Failure> {
+    let mut input = Reader::new(request);
+    let path = input.str()?;
+    input.finish()?;
+    storage::EmbeddedStore::delete(&path).map_err(storage)
+}
+
 fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
     let mut input = Reader::new(request);
     let path = input.str()?;

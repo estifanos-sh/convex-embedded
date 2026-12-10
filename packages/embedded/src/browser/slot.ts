@@ -41,6 +41,7 @@ interface File {
 interface Directory {
   getFileHandle(name: string, options: { create: boolean }): Promise<File>;
   removeEntry(name: string): Promise<void>;
+  keys(): AsyncIterable<string>;
 }
 
 declare const indexedDB: { open(name: string, version: number): OpenRequest } | undefined;
@@ -127,6 +128,15 @@ export class BrowserSlot implements Slot {
   async empty(name: string): Promise<void> {
     await this.unfill(name);
     await this.remove(this.path(name));
+  }
+
+  /** {@link Rule} */
+  async clear(): Promise<void> {
+    const root = await navigator.storage.getDirectory();
+    const prefix = `${this.store}-slot-`;
+    const names: string[] = [];
+    for await (const name of root.keys()) if (name.startsWith(prefix)) names.push(name);
+    for (const name of names) await this.remove(name);
   }
 
   /** Removes the copy of the slot `name` a crash left apart, beside its file. */

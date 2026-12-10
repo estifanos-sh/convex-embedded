@@ -7,8 +7,11 @@ import {
 import { record } from "../lib/record";
 import type { Attributes } from "../client/trace";
 import type { WasmInstance } from "./instance";
+import { BrowserSlot } from "./slot";
 import { Verifier } from "./verifier";
 import { STORE_FILES } from "../lib/files";
+import type { Reset } from "../../../../docs/spec/storage/opfs.md";
+import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 
 interface SyncAccessHandle {
   close(): void;
@@ -54,12 +57,6 @@ const DATABASE_SUFFIXES = [
   ...Array.from({ length: STORE_FILES.pool - 1 }, (_, at) => `-${at + 1}`),
   ...STORE_FILES.outbox.map((suffix) => `-${suffix}`),
 ] as const;
-
-/**
- * Every file the store keeps, with the list of pack files its application names; a reset removes
- * all of them.
- */
-const STORE_SUFFIXES = [...DATABASE_SUFFIXES, PACK_SUFFIX] as const;
 
 /** A pack file streams into `<digest-name>.part`, which is renamed to its digest name once verified. */
 const PART_SUFFIX = ".part";
@@ -119,40 +116,17 @@ export class Opfs {
     void navigator.storage.persist().catch(() => undefined);
   }
 
-  /**
-   * Removes a database's files without opening them, so a page can reset what a worker owns, then
-   * every slot beside them, its key's and each principal's (sync/keys.yaml, Slot), so the next open
-   * fills fresh ones.
-   */
+  /** {@link Reset} */
   async delete(path: string): Promise<void> {
     const directory = await this.root();
-    if (directory.removeEntry === undefined) {
-      throw new EmbeddedError(
-        "EMBEDDED_STORAGE",
-        "ConvexEmbeddedClient browser storage requires OPFS removeEntry support.",
-      );
-    }
-    await Promise.all(
-      STORE_SUFFIXES.map(async (suffix) => {
-        try {
-          await directory.removeEntry?.(`${path}${suffix}`);
-        } catch (error) {
-          if (errorName(error) !== "NotFoundError") throw error;
-        }
-      }),
-    );
-    const slots: string[] = [];
-    for await (const name of directory.keys())
-      if (name.startsWith(`${path}-slot-`)) slots.push(name);
-    await Promise.all(
-      slots.map(async (name) => {
-        try {
-          await directory.removeEntry?.(name);
-        } catch (error) {
-          if (errorName(error) !== "NotFoundError") throw error;
-        }
-      }),
-    );
+    await Promise.all(DATABASE_SUFFIXES.map((suffix) => removed(directory, `${path}${suffix}`)));
+    await this.unlist(path);
+  }
+
+  /** {@link Reset}; {@link Slot} */
+  async unlist(path: string): Promise<void> {
+    await removed(await this.root(), `${path}${PACK_SUFFIX}`);
+    await new BrowserSlot(path).clear();
   }
 
   /**
@@ -397,6 +371,20 @@ async function navigatorRoot(): Promise<DirectoryHandle> {
       "ConvexEmbeddedClient browser storage is unavailable in this browsing context. Open the site in a context that provides OPFS, then reload and try again.",
       { cause },
     );
+  }
+}
+
+async function removed(directory: DirectoryHandle, name: string): Promise<void> {
+  if (directory.removeEntry === undefined) {
+    throw new EmbeddedError(
+      "EMBEDDED_STORAGE",
+      "ConvexEmbeddedClient browser storage requires OPFS removeEntry support.",
+    );
+  }
+  try {
+    await directory.removeEntry(name);
+  } catch (error) {
+    if (errorName(error) !== "NotFoundError") throw error;
   }
 }
 

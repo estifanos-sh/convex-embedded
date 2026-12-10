@@ -31,6 +31,16 @@ of them: a reload that tells its worker only at `pagehide` can end it before it 
 A page that stays after `beforeunload` (the unload was cancelled) runs a worker again on its next
 `focus`, `pointerdown`, `keydown` or visible `visibilitychange`, as on `pageshow`.
 
+## Reset
+
+A reset deletes the store through the core, as every host's does: once its leader closed, the
+worker acquires the store's files again, instantiates a module of its own, so one the closed store
+trapped in deletes nothing, and the core takes the manifest, then empties every file of the pool
+and the outbox (OPFS removes no entry a sync access handle holds, and an empty file opens as a
+fresh one). The host then removes what it kept beside the store: its list of pack files and its
+slots. A page whose store never opened in a worker removes the files by their declared names
+itself.
+
 ## Held
 
 A file a worker that never departed still holds refuses the next open `EMBEDDED_STORAGE`

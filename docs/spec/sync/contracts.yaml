@@ -58,6 +58,13 @@ Rebuilt:
     fields/sealed.yaml, Frozen).
   from: [principles.NoCompat]
 
+Handed:
+  rule: >-
+    A request crosses into the browser module as a block `binding_alloc` returned, every byte of
+    it written by the host, handed once to the one call that takes it and frees it; the host never
+    reads or hands that block again.
+  from: []
+
 Sink:
   rule: >-
     Where a value's encoding goes, one place each and never two: held in a buffer with where its

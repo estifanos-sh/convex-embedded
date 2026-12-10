@@ -90,19 +90,10 @@ impl lsm::File for Handle {
     }
 }
 
-/// The name of the pool's file `slot` for the store at `path`.
-fn slot(path: &str, slot: usize) -> String {
-    if slot == 0 {
-        path.to_owned()
-    } else {
-        format!("{path}-{slot}")
-    }
-}
-
 /// The pool over every file of the store at `path`, each one the worker registered.
 pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
-    let slots = (0..crate::files::Files::POOL)
-        .map(|at| file(&slot(path, at)))
+    let slots = crate::driver::Driver::slots(path)
+        .map(|name| file(&name))
         .collect::<Result<Vec<_>, _>>()?;
     let pool = lsm::PoolIo::open(slots).map_err(|error| match error {
         lsm::Error::Corrupt { .. } => StorageError::Layout(error.to_string()),
@@ -123,11 +114,10 @@ pub(crate) fn file(name: &str) -> Result<Arc<dyn lsm::File>, StorageError> {
     Ok(Arc::new(Handle(handle)))
 }
 
-/// Truncates every file of the store's pool at `path` to nothing, so it opens empty whatever
-/// format its bytes were in.
-pub(crate) fn wipe(path: &str) -> Result<(), StorageError> {
-    for at in 0..crate::files::Files::POOL {
-        lsm::File::truncate(file(&slot(path, at))?.as_ref(), 0).map_err(StorageError::Engine)?;
+/// docs/spec/storage/opfs.md, Reset
+pub(crate) fn empty(files: impl Iterator<Item = String>) -> Result<(), StorageError> {
+    for name in files {
+        lsm::File::truncate(file(&name)?.as_ref(), 0).map_err(StorageError::Engine)?;
     }
     Ok(())
 }

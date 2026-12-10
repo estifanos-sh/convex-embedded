@@ -6,12 +6,13 @@ import type { Worker } from "../worker/runtime";
 import { Coordinator } from "./coordinator/runtime";
 import { Opfs } from "./opfs";
 import { Program } from "./program";
+import type { Reset } from "../../../../docs/spec/storage/opfs.md";
 
 const bundle = BundleIdentity.decode(embeddedIdentity);
 if (bundle === undefined) {
   throw new EmbeddedDefinitionError("ConvexEmbeddedClient received a malformed bundle identity.");
 }
-Coordinator.open(bundle, open, (path) => new Opfs().delete(path));
+Coordinator.open(bundle, open, erase);
 
 /**
  * The storage runtime over the bundled application. Everything it needs starts at once: the
@@ -36,4 +37,18 @@ async function open(
   embedded.catch(() => undefined);
   const { BrowserWorker } = await import("./runtime");
   return BrowserWorker.init(request, post, { embedded, program, cell: { opfs, acquired } });
+}
+
+/** {@link Reset} */
+async function erase(path: string): Promise<void> {
+  const opfs = new Opfs();
+  try {
+    const [program] = await Promise.all([Program.open(), opfs.database(path)]);
+    const { WasmArtifact } = await import("./artifact");
+    const wasm = await WasmArtifact.open({ opfs, program });
+    await wasm.artifact.module.Store.delete?.(path);
+  } finally {
+    opfs.close();
+  }
+  await opfs.unlist(path);
 }
