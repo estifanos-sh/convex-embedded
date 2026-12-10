@@ -115,7 +115,13 @@ export const OUTLINE = "outline";
  * the `raw` shape does. */
 export const GRID = "grid";
 /** A field a device views: a drawn held field, or {@link NOTE}. */
-export type Viewable = Held | typeof NOTE | (typeof TEXTS)[number] | typeof GRID;
+export type Viewable =
+  | Held
+  | typeof NOTE
+  | (typeof TEXTS)[number]
+  | typeof GRID
+  | "gloss"
+  | (typeof GLOSSES)[number];
 export type Column = Held | "n";
 
 const schema = defineEmbeddedSchema({
@@ -847,7 +853,7 @@ export class App {
 
   constructor() {
     const kinds = this.installation.kinds.get(App.TABLE);
-    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS, GRID];
+    const viewed: readonly Viewable[] = [...HELDS, NOTE, ...TEXTS, GRID, "gloss", ...GLOSSES];
     this.kinds = new Map(
       viewed.map((name): [Viewable, Kind] => {
         const kind = kinds?.get(name);

@@ -57,12 +57,12 @@ import {
 import { Minted } from "../../src/lib/minted";
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";
-import { Id, Writer } from "../../src/sequence/id";
+import { Writer } from "../../src/sequence/id";
 import { Author } from "../../src/sequence/chunk/key";
 import type { Edited } from "../../src/sequence/chunk/fold";
 import { Row as Chunk } from "../../src/sequence/chunk/op";
 import { Fold } from "../../src/sequence/fold/field";
-import { Frontier, Row as LogRow } from "../../src/sequence/fold/row";
+import { Row as LogRow } from "../../src/sequence/fold/row";
 import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
@@ -96,7 +96,7 @@ import { Random } from "./history";
 import { Registry } from "./registry";
 import type { Applies } from "./applies";
 import type { Hashed } from "./hashed";
-import { type Ctx, type Doc, type Read, Versions, type Write } from "./store";
+import { type Ctx, type Doc, type Read, Versions } from "./store";
 import { Costs } from "./costs";
 import type { Failure } from "./system";
 
@@ -251,7 +251,9 @@ class Stop {
 
 /** A viewed field's value on a row holding no key for it. */
 const EMPTIES = new Map<string, Value>(Object.entries(EMPTY));
-const blank = (field: Viewable): Value => EMPTIES.get(field) ?? "";
+const RICHES: ReadonlySet<Viewable> = new Set(["gloss", ...GLOSSES]);
+const blank = (field: Viewable): Value =>
+  EMPTIES.get(field) ?? (RICHES.has(field) ? mirrored("") : "");
 const buffer = (bytes: Uint8Array): ArrayBuffer => new Uint8Array(bytes).buffer;
 const queried = (ctx: Ctx): ConvexReads => Reflect.construct(ConvexReads, [ctx]);
 const message = (error: unknown): string =>
@@ -519,13 +521,6 @@ export interface Settled {
   readonly ranges: number;
   readonly documents: number;
   readonly written: number;
-}
-
-/** A device's typing into a row's rich texts: each field's last character's id, and the counters
- * of the rows its log holds, by writer. */
-class Typed {
-  readonly last = new Map<string, Id>();
-  readonly seen = new Map<string, Map<string, number>>();
 }
 
 export class Replay {
@@ -829,9 +824,8 @@ export class Replay {
    * writes beside their runs, then settled, every row held to plain Convex's run of the records
    * answered applied (docs/spec/fields/log.yaml, Hold;
    * docs/spec/runtime/limits/transactions.yaml, Replay). `born` records, sent in the last push
-   * after the held ones, each insert a row holding a rich text of `text` characters, which the
-   * device writes as the field's log (`w`) and the call's birth folds after its hold
-   * (docs/spec/fields/log.yaml, Born).
+   * after the held ones, each insert a row holding a rich text of `text` characters, born bare
+   * in its call (docs/spec/fields/log.yaml, Born).
    */
   async holds(
     text: number,
@@ -927,44 +921,18 @@ export class Replay {
           const counter = this.#counter;
           const local = this.#local();
           const value = { marks: [], text: String.fromCharCode(0x61 + (n % 26)).repeat(text) };
-          const writer = Writer.replica(REPLICA);
-          const row = new LogRow(writer, counter + 1, 0, new Frontier([]), [
-            {
-              path: [],
-              form: {
-                kind: "insert",
-                left: undefined,
-                right: undefined,
-                side: "right",
-                first: new Id(writer, counter + 1),
-                text: value.text,
-              },
+          const record = this.#sent(
+            "born",
+            { key, field: "rich", value },
+            counter,
+            key,
+            false,
+            [],
+            local,
+            (model) => {
+              model.set(key, { ...EMPTY, key, rich: value });
             },
-          ]);
-          const record = {
-            ...this.#sent(
-              "born",
-              { key, field: "rich", value },
-              counter,
-              key,
-              false,
-              [],
-              local,
-              (model) => {
-                model.set(key, { ...EMPTY, key, rich: value });
-              },
-            ),
-            logged: [
-              {
-                table: App.TABLE,
-                rowId: local,
-                field: "rich",
-                row: buffer(row.encode()),
-                argument: "value",
-              },
-            ],
-            minted: 1 + value.text.length,
-          };
+          );
           if (alone) pushes.push(await this.#counted([record], crossed, written));
           else sent.push(record);
         }
@@ -3779,16 +3747,12 @@ export class Replay {
         await this.#settle();
         read("deployment settled");
       };
-      const device = new Typed();
       let text = "";
-      const call = (): Sent[] => {
-        const typing = String.fromCharCode(0x61 + this.#random.below(26));
-        text = `${text}${typing}`;
+      const call = async (): Promise<Sent[]> => {
+        text = `${text}${String.fromCharCode(0x61 + this.#random.below(26))}`;
         return [
-          this.#twin(
-            device,
+          await this.#twin(
             key,
-            typing,
             new Map([
               ["rich", text],
               ["gloss", text],
@@ -3807,7 +3771,7 @@ export class Replay {
           ]);
           await settle();
           for (; this.#step < rounds; this.#step += 1) {
-            let left = call();
+            let left = await call();
             for (let pushes = 0; left.length > 0; pushes += 1) {
               if (pushes >= 8)
                 this.#fail("threw", `a call's ${left.length} records never answered`);
@@ -3972,38 +3936,24 @@ export class Replay {
           await this.#settle();
           await this.#push([await this.#jot(grown, ["body"], "a".repeat(GROWN))]);
           await this.#settle();
-          const record = this.#span(inserted, this.#counter + 1, [
-            {
-              device: new Typed(),
-              key: grown,
-              typing: "b".repeat(LAGGED),
-              text: "b".repeat(LAGGED),
-            },
-            { device: new Typed(), key: other, typing: "b", text: "b" },
+          const record = await this.#span(inserted, [
+            { key: grown, text: "b".repeat(LAGGED) },
+            { key: other, text: "b" },
           ]);
-          const rowId = this.#ids.get(grown) ?? "";
           const lagging = "c".repeat(SPANNED);
+          this.#others += 1;
           await this.#push(
             [
-              {
-                ...this.#sent(
-                  "twin",
-                  { id: rowId, rich: mirrored(lagging) },
-                  0,
-                  grown,
-                  false,
-                  [],
-                  undefined,
-                  () => undefined,
-                ),
-                logged: [
-                  {
-                    ...this.#line(new Typed(), rowId, "rich", 0, lagging, 0, OTHER),
-                    argument: "rich",
-                  },
-                ],
-                minted: lagging.length,
-              },
+              this.#sent(
+                "twin",
+                { id: this.#ids.get(grown) ?? "", rich: mirrored(lagging) },
+                this.#others,
+                grown,
+                false,
+                [await this.#typing(grown, "rich", this.#others, lagging, 0, "rich", OTHER)],
+                undefined,
+                () => undefined,
+              ),
             ],
             OTHER,
           );
@@ -4068,46 +4018,40 @@ export class Replay {
           const rowId = this.#ids.get(key) ?? "";
           this.#counter += 1;
           const counter = this.#counter;
-          const record: Sent = {
-            ...this.#sent(
-              "twain",
-              { id: rowId, rich: mirrored("a"), seen: "x" },
-              counter,
-              key,
-              false,
-              [],
-              undefined,
-              (rows) => {
-                const was = rows.get(key);
-                if (was !== undefined)
-                  rows.set(key, { ...was, rich: Registry.value(doc().rich ?? null), n: 3 });
-              },
-            ),
-            logged: [{ ...this.#line(new Typed(), rowId, "rich", counter, "a"), argument: "rich" }],
-            minted: 1,
-          };
+          const record: Sent = this.#sent(
+            "twain",
+            { id: rowId, rich: mirrored("a"), seen: "x" },
+            counter,
+            key,
+            false,
+            [await this.#typing(key, "rich", counter, "a", Infinity, "rich")],
+            undefined,
+            (rows) => {
+              const was = rows.get(key);
+              if (was !== undefined)
+                rows.set(key, { ...was, rich: Registry.value(doc().rich ?? null), n: 3 });
+            },
+          );
+          this.#others += 1;
+          const others = this.#others;
+          const held: HeldSent[] = [];
+          for (const field of ["rich", "gloss"] as const)
+            held.push(await this.#typing(key, field, others, "x", 0, field, OTHER));
           await this.#push(
             [
-              {
-                ...this.#sent(
-                  "twin",
-                  { id: rowId, rich: mirrored("x"), gloss: mirrored("x") },
-                  0,
-                  key,
-                  false,
-                  [],
-                  undefined,
-                  (rows) => {
-                    const was = rows.get(key);
-                    if (was !== undefined) rows.set(key, { ...was, rich: mirrored("x") });
-                  },
-                ),
-                logged: ["rich", "gloss"].map((field) => ({
-                  ...this.#line(new Typed(), rowId, field, 0, "x", 0, OTHER),
-                  argument: field,
-                })),
-                minted: 1,
-              },
+              this.#sent(
+                "twin",
+                { id: rowId, rich: mirrored("x"), gloss: mirrored("x") },
+                others,
+                key,
+                false,
+                held,
+                undefined,
+                (rows) => {
+                  const was = rows.get(key);
+                  if (was !== undefined) rows.set(key, { ...was, rich: mirrored("x") });
+                },
+              ),
             ],
             OTHER,
           );
@@ -4178,28 +4122,24 @@ export class Replay {
             rich: mirrored(typed(Values.text(Values.get(was.rich ?? null, "text")), pos, text)),
           });
       };
-      const press = (
-        device: Typed,
+      const press = async (
+        views: Map<string, Viewed>,
         rowId: string,
         pos: number,
         text: string,
         replica = REPLICA,
-      ) => {
+      ): Promise<Sent> => {
         const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
-        return {
-          ...this.#sent(
-            "press",
-            { id: rowId, pos, text },
-            counter,
-            key,
-            false,
-            [],
-            undefined,
-            pressed(pos, text),
-          ),
-          logged: [this.#line(device, rowId, "rich", counter, text, counter, replica)],
-          minted: text.length,
-        };
+        return this.#sent(
+          "press",
+          { id: rowId, pos, text },
+          counter,
+          key,
+          false,
+          [await this.#typing(key, "rich", counter, text, pos, undefined, replica, views)],
+          undefined,
+          pressed(pos, text),
+        );
       };
       const counts = (text: string): string =>
         JSON.stringify(
@@ -4218,15 +4158,15 @@ export class Replay {
           ]);
           await this.#settle();
           const rowId = this.#ids.get(key) ?? "";
-          const device = new Typed();
-          await this.#push([press(device, rowId, 0, "-")]);
+          await this.#push([await press(new Map(), rowId, 0, "-")]);
           await this.#settle();
-          const other = new Typed();
+          const device = new Map<string, Viewed>();
+          const other = new Map<string, Viewed>();
           const typing: Sent[] = [];
           const others: Sent[] = [];
           for (let at = 0; at < AWAY; at += 1) {
-            typing.push(press(device, rowId, 1 + at, "a"));
-            others.push(press(other, rowId, 0, "b", OTHER));
+            typing.push(await press(device, rowId, 1 + at, "a"));
+            others.push(await press(other, rowId, 0, "b", OTHER));
           }
           for (let at = 0; at < AWAY; at += 1) {
             await this.#registry.mutation("notes:press", { id: rowId, pos: 0, text: "h" });
@@ -4240,7 +4180,11 @@ export class Replay {
           this.#say(`the other's records pushed: rich "${rich()}"`);
           await this.#settle();
           const end = modeled().length;
-          await this.#push([press(device, rowId, end, "A"), press(device, rowId, end + 1, "A")]);
+          const after = new Map<string, Viewed>();
+          await this.#push([
+            await press(after, rowId, end, "A"),
+            await press(after, rowId, end + 1, "A"),
+          ]);
           await this.#settle();
           reads += 1;
           const held = counts(rich());
@@ -4448,67 +4392,62 @@ export class Replay {
           ]);
           await this.#settle();
           const rowId = this.#ids.get(key) ?? "";
-          const device = new Typed();
-          const twin = (values: Record<string, string>): Sent => {
+          const twin = async (values: Record<string, string>): Promise<Sent> => {
             this.#counter += 1;
             const counter = this.#counter;
-            return {
-              ...this.#sent(
-                "twin",
-                {
-                  id: rowId,
-                  ...Object.fromEntries(
-                    Object.entries(values).map(([field, held]) => [field, mirrored(held)]),
-                  ),
-                },
-                counter,
-                key,
-                false,
-                [],
-                undefined,
-                (rows) => {
-                  const was = rows.get(key);
-                  if (was === undefined) return;
-                  const next = { ...was };
-                  for (const [field, held] of Object.entries(values)) next[field] = mirrored(held);
-                  rows.set(key, next);
-                },
-              ),
-              logged: Object.entries(values).map(([field, held]) => ({
-                ...this.#line(device, rowId, field, counter, held.slice(-1)),
+            const held: HeldSent[] = [];
+            for (const [field, text] of Object.entries(values)) {
+              const name = field === "rich" ? "rich" : "gloss";
+              const viewed = await this.#view(key, name, new Map(), new Map());
+              held.push({
+                ...(await this.#held(viewed, name, mirrored(text), counter)),
                 argument: field,
-              })),
-              minted: 1,
-            };
-          };
-          await this.#push([twin({ rich: "-", gloss: "-" })]);
-          await this.#settle();
-          const typing = twin({ gloss: "-g" });
-          this.#counter += 1;
-          const counter = this.#counter;
-          const beside: Sent = {
-            ...this.#sent(
-              "beside",
-              { id: rowId, pos: 1, text: "a" },
+              });
+            }
+            return this.#sent(
+              "twin",
+              {
+                id: rowId,
+                ...Object.fromEntries(
+                  Object.entries(values).map(([field, text]) => [field, mirrored(text)]),
+                ),
+              },
               counter,
               key,
               false,
-              [],
+              held,
               undefined,
               (rows) => {
                 const was = rows.get(key);
-                if (was !== undefined)
-                  rows.set(key, {
-                    ...was,
-                    rich: mirrored(
-                      typed(Values.text(Values.get(was.rich ?? null, "text")), 1, "a"),
-                    ),
-                  });
+                if (was === undefined) return;
+                const next = { ...was };
+                for (const [field, text] of Object.entries(values)) next[field] = mirrored(text);
+                rows.set(key, next);
               },
-            ),
-            logged: [this.#line(device, rowId, "rich", counter, "a")],
-            minted: 1,
+            );
           };
+          await this.#push([await twin({ rich: "-", gloss: "-" })]);
+          await this.#settle();
+          const typing = await twin({ gloss: "-g" });
+          this.#counter += 1;
+          const counter = this.#counter;
+          const beside: Sent = this.#sent(
+            "beside",
+            { id: rowId, pos: 1, text: "a" },
+            counter,
+            key,
+            false,
+            [await this.#typing(key, "rich", counter, "a", 1, undefined)],
+            undefined,
+            (rows) => {
+              const was = rows.get(key);
+              if (was !== undefined)
+                rows.set(key, {
+                  ...was,
+                  rich: mirrored(typed(Values.text(Values.get(was.rich ?? null, "text")), 1, "a")),
+                });
+            },
+          );
           await this.#push([typing, beside]);
           this.#say(
             `pushed: rich "${text("rich")}", gloss "${text("gloss")}"; answered ${[typing, beside].map((sent) => this.#answers.get(sent.counter) ?? "none").join(", ")}`,
@@ -4557,7 +4496,6 @@ export class Replay {
       let reads = 0;
       const key = this.#key();
       const kinds = this.#app.installation.kinds.get(App.TABLE);
-      const richKind = kinds?.get("rich") ?? this.#fail("threw", "oracle restore: no kind rich");
       const refsKind = kinds?.get(REFS) ?? this.#fail("threw", "oracle restore: no kind refs");
       const doc = () => {
         const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
@@ -4585,27 +4523,43 @@ export class Replay {
           ]);
           await this.#settle();
           const rowId = this.#ids.get(key) ?? "";
-          const richRef = Lineage.ref(App.TABLE, rowId, "rich");
           const refsRef = Lineage.ref(App.TABLE, rowId, REFS);
           /** A record of `replica` writing `value` whole over `field`, as `twin` or `lay` does. */
-          const wrote = (replica: string, field: string, value: Value): Sent => {
+          const wrote = async (replica: string, field: string, value: Value): Promise<Sent> => {
             const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+            if (field === "rich") {
+              const viewed = await this.#view(key, "rich", new Map(), new Map(), replica);
+              const sent = this.#sent(
+                "twin",
+                { id: rowId, rich: value },
+                counter,
+                key,
+                false,
+                [{ ...(await this.#held(viewed, "rich", value, counter)), argument: "rich" }],
+                undefined,
+                laid(Values.text(Values.get(value, "text"))),
+              );
+              return { ...sent, clock: replica === REPLICA ? this.#clock : counter * 1_000 };
+            }
             const clock = replica === REPLICA ? this.#clock : counter * 1_000;
-            const fold =
-              field === REFS ? this.#folded(refsRef, refsKind) : this.#folded(richRef, richKind);
-            const authored = this.#authored(fold, replica, counter, clock, value);
+            const authored = this.#authored(
+              this.#folded(refsRef, refsKind),
+              replica,
+              counter,
+              clock,
+              value,
+            );
             if (replica === REPLICA) this.#clock += authored.minted;
-            const lay = field === REFS;
             return {
               ...this.#sent(
-                lay ? "lay" : "twin",
-                lay ? { id: rowId, field, value } : { id: rowId, [field]: value },
+                "lay",
+                { id: rowId, field, value },
                 counter,
                 key,
                 false,
                 [],
                 undefined,
-                lay ? () => undefined : laid(Values.text(Values.get(value, "text"))),
+                () => undefined,
               ),
               logged: [
                 {
@@ -4613,17 +4567,19 @@ export class Replay {
                   rowId,
                   field,
                   row: authored.row,
-                  argument: lay ? "value" : field,
+                  argument: "value",
                 },
               ],
               minted: authored.minted,
               clock,
             };
           };
-          await this.#push([wrote(REPLICA, "rich", mirrored("ab"))]);
-          await this.#push([wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
+          await this.#push([await wrote(REPLICA, "rich", mirrored("ab"))]);
+          await this.#push([await wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
           await this.#settle();
-          const savedRich = this.#folded(richRef, richKind).value(undefined);
+          const savedRich = await (
+            await this.#view(key, "rich", new Map(), new Map())
+          ).field.render();
           const savedRefs = items(this.#folded(refsRef, refsKind).value(undefined));
           const revId = Values.text(
             Registry.value(await this.#registry.mutation("notes:save", { id: rowId })),
@@ -4631,10 +4587,10 @@ export class Replay {
           const [p, q] = savedRefs;
           if (p === undefined || q === undefined)
             this.#fail("threw", `the restore row's items stand ${JSON.stringify(savedRefs)}`);
-          await this.#push([wrote(REPLICA, "rich", mirrored("abcd"))]);
-          await this.#push([wrote(REPLICA, REFS, [q, { t: "r" }])]);
+          await this.#push([await wrote(REPLICA, "rich", mirrored("abcd"))]);
+          await this.#push([await wrote(REPLICA, REFS, [q, { t: "r" }])]);
           await this.#settle();
-          const richView = this.#folded(richRef, richKind);
+          const richView = await this.#view(key, "rich", new Map(), new Map());
           const refsView = this.#folded(refsRef, refsKind);
           const viewed = items(refsView.value(undefined));
           const held = new Set(viewed.map(id));
@@ -4648,21 +4604,15 @@ export class Replay {
           this.#counter += 1;
           const counter = this.#counter;
           const clock = this.#clock;
-          const richRow = this.#authored(
+          const richRow = await this.#held(
             richView,
-            REPLICA,
-            counter,
-            clock,
+            "rich",
             forged ? mirrored("abzz") : savedRich,
-          );
-          const refsRow = this.#authored(
-            refsView,
-            REPLICA,
             counter,
-            clock + richRow.minted,
-            written,
+            true,
           );
-          this.#clock += richRow.minted + refsRow.minted;
+          const refsRow = this.#authored(refsView, REPLICA, counter, clock, written);
+          this.#clock += refsRow.minted;
           const restore: Sent = {
             ...this.#sent(
               "restore",
@@ -4670,19 +4620,19 @@ export class Replay {
               counter,
               key,
               false,
-              [],
+              [richRow],
               undefined,
               laid(forged ? "ab" : "xab"),
             ),
-            logged: [
-              { table: App.TABLE, rowId, field: "rich", row: richRow.row },
-              { table: App.TABLE, rowId, field: REFS, row: refsRow.row },
-            ],
-            minted: richRow.minted + refsRow.minted,
+            logged: [{ table: App.TABLE, rowId, field: REFS, row: refsRow.row }],
+            minted: refsRow.minted,
             clock,
           };
           await this.#push(
-            [wrote(OTHER, "rich", mirrored("xabcd")), wrote(OTHER, REFS, [...viewed, { t: "s" }])],
+            [
+              await wrote(OTHER, "rich", mirrored("xabcd")),
+              await wrote(OTHER, REFS, [...viewed, { t: "s" }]),
+            ],
             OTHER,
           );
           await this.#settle();
@@ -4739,7 +4689,6 @@ export class Replay {
       let reads = 0;
       const key = this.#key();
       const kinds = this.#app.installation.kinds.get(App.TABLE);
-      const richKind = kinds?.get("rich") ?? this.#fail("threw", "oracle rewrite: no kind rich");
       const refsKind = kinds?.get(REFS) ?? this.#fail("threw", "oracle rewrite: no kind refs");
       const doc = () => {
         const found = this.#store.docs(App.TABLE).find((each) => each.key === key);
@@ -4767,27 +4716,43 @@ export class Replay {
           ]);
           await this.#settle();
           const rowId = this.#ids.get(key) ?? "";
-          const richRef = Lineage.ref(App.TABLE, rowId, "rich");
           const refsRef = Lineage.ref(App.TABLE, rowId, REFS);
           /** A record of `replica` writing `value` whole over `field`, as `twin` or `lay` does. */
-          const wrote = (replica: string, field: string, value: Value): Sent => {
+          const wrote = async (replica: string, field: string, value: Value): Promise<Sent> => {
             const counter = replica === REPLICA ? (this.#counter += 1) : (this.#others += 1);
+            if (field === "rich") {
+              const viewed = await this.#view(key, "rich", new Map(), new Map(), replica);
+              const sent = this.#sent(
+                "twin",
+                { id: rowId, rich: value },
+                counter,
+                key,
+                false,
+                [{ ...(await this.#held(viewed, "rich", value, counter)), argument: "rich" }],
+                undefined,
+                laid(Values.text(Values.get(value, "text"))),
+              );
+              return { ...sent, clock: replica === REPLICA ? this.#clock : counter * 1_000 };
+            }
             const clock = replica === REPLICA ? this.#clock : counter * 1_000;
-            const fold =
-              field === REFS ? this.#folded(refsRef, refsKind) : this.#folded(richRef, richKind);
-            const authored = this.#authored(fold, replica, counter, clock, value);
+            const authored = this.#authored(
+              this.#folded(refsRef, refsKind),
+              replica,
+              counter,
+              clock,
+              value,
+            );
             if (replica === REPLICA) this.#clock += authored.minted;
-            const lay = field === REFS;
             return {
               ...this.#sent(
-                lay ? "lay" : "twin",
-                lay ? { id: rowId, field, value } : { id: rowId, [field]: value },
+                "lay",
+                { id: rowId, field, value },
                 counter,
                 key,
                 false,
                 [],
                 undefined,
-                lay ? () => undefined : laid(Values.text(Values.get(value, "text"))),
+                () => undefined,
               ),
               logged: [
                 {
@@ -4795,17 +4760,17 @@ export class Replay {
                   rowId,
                   field,
                   row: authored.row,
-                  argument: lay ? "value" : field,
+                  argument: "value",
                 },
               ],
               minted: authored.minted,
               clock,
             };
           };
-          await this.#push([wrote(REPLICA, "rich", mirrored("abcd"))]);
-          await this.#push([wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
+          await this.#push([await wrote(REPLICA, "rich", mirrored("abcd"))]);
+          await this.#push([await wrote(REPLICA, REFS, [{ t: "p" }, { t: "q" }])]);
           await this.#settle();
-          const richView = this.#folded(richRef, richKind);
+          const richView = await this.#view(key, "rich", new Map(), new Map());
           const refsView = this.#folded(refsRef, refsKind);
           const viewed = items(refsView.value(undefined));
           const [p] = viewed;
@@ -4814,9 +4779,9 @@ export class Replay {
           this.#counter += 1;
           const counter = this.#counter;
           const clock = this.#clock;
-          const richRow = this.#authored(richView, REPLICA, counter, clock, mirrored("d"));
-          const refsRow = this.#authored(refsView, REPLICA, counter, clock + richRow.minted, [p]);
-          this.#clock += richRow.minted + refsRow.minted;
+          const richRow = await this.#held(richView, "rich", mirrored("d"), counter, true);
+          const refsRow = this.#authored(refsView, REPLICA, counter, clock, [p]);
+          this.#clock += refsRow.minted;
           const keep: Sent = {
             ...this.#sent(
               "keep",
@@ -4824,19 +4789,19 @@ export class Replay {
               counter,
               key,
               false,
-              [],
+              [richRow],
               undefined,
               laid("d"),
             ),
-            logged: [
-              { table: App.TABLE, rowId, field: "rich", row: richRow.row },
-              { table: App.TABLE, rowId, field: REFS, row: refsRow.row },
-            ],
-            minted: richRow.minted + refsRow.minted,
+            logged: [{ table: App.TABLE, rowId, field: REFS, row: refsRow.row }],
+            minted: refsRow.minted,
             clock,
           };
           await this.#push(
-            [wrote(OTHER, "rich", mirrored("xabcd")), wrote(OTHER, REFS, [...viewed, { t: "s" }])],
+            [
+              await wrote(OTHER, "rich", mirrored("xabcd")),
+              await wrote(OTHER, REFS, [...viewed, { t: "s" }]),
+            ],
             OTHER,
           );
           await this.#settle();
@@ -4863,161 +4828,6 @@ export class Replay {
             torn.set("a kept item under a fresh _id", 1);
             first.set("a kept item under a fresh _id", `${id(kept)} of ${id(p)}`);
           }
-        });
-        return { reads, torn, first };
-      } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
-        throw error;
-      }
-    });
-  }
-
-  /**
-   * The `rivals` shape (docs/spec/fields/log.yaml, Reads, Control): the device lays `-` in a row's
-   * rich text and `gloss`, settled; then the view a run of its next record on the rich text takes
-   * of `gloss` beside it, entered as a push's transaction takes it where its stale view differs
-   * (docs/spec/fields/log.yaml, Snapshot), reads on one snapshot with another device's push typing
-   * into `gloss`, and again, that push settled, on one snapshot with the settle that folds the
-   * other device's typing into the rich text. Plain Convex's runs of them meet only on the row's
-   * document; each read of the view that the other's writes land in, as Convex's OCC check finds
-   * them, counts under its class.
-   */
-  async rivals(): Promise<Torn> {
-    return await this.#quiet(async () => {
-      const torn = new Map<string, number>();
-      const first = new Map<string, string>();
-      let reads = 0;
-      const key = this.#key();
-      try {
-        await this.#guard(async () => {
-          const local = this.#local();
-          this.#counter += 1;
-          await this.#push([
-            this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
-              rows.set(key, { ...EMPTY, key });
-            }),
-          ]);
-          await this.#settle();
-          const rowId = this.#ids.get(key) ?? "";
-          const device = new Typed();
-          this.#counter += 1;
-          const laid = this.#counter;
-          await this.#push([
-            {
-              ...this.#sent(
-                "twin",
-                { id: rowId, rich: mirrored("-"), gloss: mirrored("-") },
-                laid,
-                key,
-                false,
-                [],
-                undefined,
-                (rows) => {
-                  const was = rows.get(key);
-                  if (was !== undefined)
-                    rows.set(key, { ...was, rich: mirrored("-"), gloss: mirrored("-") });
-                },
-              ),
-              logged: ["rich", "gloss"].map((field) => ({
-                ...this.#line(device, rowId, field, laid, "-"),
-                argument: field,
-              })),
-              minted: 1,
-            },
-          ]);
-          await this.#settle();
-          const view = async (): Promise<{ reads: readonly Read[]; at: number }> => {
-            const at = this.#store.now;
-            await this.#registry.query("fields:view", {
-              entered: true,
-              fields: [
-                {
-                  field: Lineage.ref(App.TABLE, rowId, "gloss"),
-                  kind: this.#app.installation.kinds.get(App.TABLE)?.get("gloss"),
-                  dot: { writer: buffer(Writer.replica(REPLICA).bytes), counter: laid + 2 },
-                  owner: { table: App.TABLE, rowId },
-                },
-              ],
-              inserting: [],
-            });
-            return { reads: this.#store.queried, at };
-          };
-          const met = (where: string, read: readonly Read[], writes: readonly Write[]): void => {
-            reads += 1;
-            const landed = this.#store
-              .overlap(read, writes)
-              .map((each) => `${each.table}.${"index" in each ? each.index : "get"}`);
-            this.#say(
-              `${where}: the view read ${read.length} range(s) and document(s) (${read.map((each) => `${each.table}.${"index" in each ? each.index : "get"}`).join(", ")}), ${landed.length} met`,
-            );
-            if (landed.length === 0) return;
-            torn.set(where, landed.length);
-            first.set(where, `${landed.length} read(s) met: ${[...new Set(landed)].join(", ")}`);
-          };
-          const beside = await view();
-          const other = new Typed();
-          this.#others += 1;
-          const count = this.#others;
-          await this.#push(
-            [
-              {
-                ...this.#sent(
-                  "twin",
-                  { id: rowId, gloss: mirrored("g-") },
-                  count,
-                  key,
-                  false,
-                  [],
-                  undefined,
-                  (rows) => {
-                    const was = rows.get(key);
-                    if (was !== undefined) rows.set(key, { ...was, gloss: mirrored("g-") });
-                  },
-                ),
-                logged: [
-                  {
-                    ...this.#line(other, rowId, "gloss", count, "g", count, OTHER),
-                    argument: "gloss",
-                  },
-                ],
-                minted: 1,
-              },
-            ],
-            OTHER,
-          );
-          met("a view beside another device's push", beside.reads, this.#store.since(beside.at));
-          await this.#settle();
-          this.#others += 1;
-          const pressed = this.#others;
-          await this.#push(
-            [
-              {
-                ...this.#sent(
-                  "press",
-                  { id: rowId, pos: 0, text: "b" },
-                  pressed,
-                  key,
-                  false,
-                  [],
-                  undefined,
-                  (rows) => {
-                    const was = rows.get(key);
-                    if (was !== undefined) rows.set(key, { ...was, rich: mirrored("b-") });
-                  },
-                ),
-                logged: [this.#line(other, rowId, "rich", pressed, "b", pressed, OTHER)],
-                minted: 1,
-              },
-            ],
-            OTHER,
-          );
-          const folded = await view();
-          await this.#settle();
-          met(
-            "a view beside a fold of its row's other field",
-            folded.reads,
-            this.#store.since(folded.at),
-          );
         });
         return { reads, torn, first };
       } catch (error) {
@@ -5137,140 +4947,6 @@ export class Replay {
       } catch (error) {
         if (error instanceof Stop)
           return { failure: error.failure, pushes, reads, writes, met, settled };
-        throw error;
-      }
-    });
-  }
-
-  /**
-   * The `stored` shape (docs/spec/fields/log.yaml, Walk, Adopted, Started): on each of two rows the
-   * device lays `-` in the rich text alone, settled, and an operator writes `gloss` plainly to `s`,
-   * which starts no field; then a `press` on the rich text, whose run reads `gloss` beside it, and a
-   * `twin` typing `g` into `gloss` and writing it whole. On the first row both go in one call, so
-   * the walk reaches `gloss` first beside, never started, then named; on the second each goes in a
-   * call of its own, the second record viewing `gloss` alone. Both rows hold one `gloss`: the walk
-   * adopts the stored value as a record alone does.
-   */
-  async stored(): Promise<Torn> {
-    return await this.#quiet(async () => {
-      const torn = new Map<string, number>();
-      const first = new Map<string, string>();
-      let reads = 0;
-      const text = (key: string, field: string): string =>
-        Values.text(
-          Values.get(
-            Registry.value(
-              this.#store.docs(App.TABLE).find((each) => each.key === key)?.[field] ?? null,
-            ),
-            "text",
-          ),
-        );
-      const row = async (walked: boolean): Promise<string> => {
-        const key = this.#key();
-        const local = this.#local();
-        this.#counter += 1;
-        await this.#push([
-          this.#sent("insert", { key }, this.#counter, key, false, [], local, (rows) => {
-            rows.set(key, { ...EMPTY, key });
-          }),
-        ]);
-        await this.#settle();
-        const rowId = this.#ids.get(key) ?? "";
-        const device = new Typed();
-        this.#counter += 1;
-        const laid = this.#counter;
-        await this.#push([
-          {
-            ...this.#sent(
-              "twin",
-              { id: rowId, rich: mirrored("-") },
-              laid,
-              key,
-              false,
-              [],
-              undefined,
-              (rows) => {
-                const was = rows.get(key);
-                if (was !== undefined) rows.set(key, { ...was, rich: mirrored("-") });
-              },
-            ),
-            logged: [{ ...this.#line(device, rowId, "rich", laid, "-"), argument: "rich" }],
-            minted: 1,
-          },
-        ]);
-        await this.#settle();
-        await this.#store.write(async (ctx) => {
-          await ctx.db.patch(App.TABLE, rowId, { gloss: mirrored("s") });
-        });
-        const was = this.#model.get(key);
-        if (was !== undefined) this.#model.set(key, { ...was, gloss: mirrored("s") });
-        this.#counter += 1;
-        const pressed = this.#counter;
-        const press: Sent = {
-          ...this.#sent(
-            "press",
-            { id: rowId, pos: 1, text: "a" },
-            pressed,
-            key,
-            false,
-            [],
-            undefined,
-            (rows) => {
-              const held = rows.get(key);
-              if (held !== undefined) rows.set(key, { ...held, rich: mirrored("-a") });
-            },
-          ),
-          logged: [this.#line(device, rowId, "rich", pressed, "a")],
-          minted: 1,
-        };
-        this.#counter += 1;
-        const written = this.#counter;
-        const twin: Sent = {
-          ...this.#sent(
-            "twin",
-            { id: rowId, gloss: mirrored("sg") },
-            written,
-            key,
-            false,
-            [],
-            undefined,
-            (rows) => {
-              const held = rows.get(key);
-              if (held !== undefined) rows.set(key, { ...held, gloss: mirrored("sg") });
-            },
-          ),
-          logged: [{ ...this.#line(device, rowId, "gloss", written, "g"), argument: "gloss" }],
-          minted: 1,
-        };
-        if (walked) await this.#push([press, twin]);
-        else {
-          await this.#push([press]);
-          await this.#settle();
-          await this.#push([twin]);
-        }
-        this.#say(
-          `${walked ? "walked" : "alone"}: answered ${[press, twin].map((sent) => this.#answers.get(sent.counter) ?? "none").join(", ")}`,
-        );
-        await this.#settle();
-        return text(key, "gloss");
-      };
-      try {
-        await this.#guard(async () => {
-          const walked = await row(true);
-          const alone = await row(false);
-          reads += 1;
-          this.#say(`stored settled: gloss "${walked}" walked, "${alone}" a record a call`);
-          if (walked !== alone) {
-            torn.set("a stored value a walk reaches beside before it names it", 1);
-            first.set(
-              "a stored value a walk reaches beside before it names it",
-              `walked "${walked}", a record a call "${alone}"`,
-            );
-          }
-        });
-        return { reads, torn, first };
-      } catch (error) {
-        if (error instanceof Stop) return { failure: error.failure, reads, torn, first };
         throw error;
       }
     });
@@ -6072,39 +5748,37 @@ export class Replay {
   }
 
   /**
-   * A `twin` record appending `typing` to each rich text of `key`'s row that `texts` names, leaving
-   * the text it names: its device's row a field, each inserting the character after the field's
-   * last over every row its log holds, and its run patching the row by its id unread with the
-   * texts, so it merges and defers.
+   * A `twin` record writing each rich text of `key`'s row that `texts` names to the text it names:
+   * its device's held record a field, diffed over its view, and its run patching the row by its id
+   * unread with the texts (docs/spec/fields/merge.yaml, Holds).
    */
-  #twin(device: Typed, key: string, typing: string, texts: ReadonlyMap<string, string>): Sent {
+  async #twin(key: string, texts: ReadonlyMap<string, string>): Promise<Sent> {
     const rowId = this.#ids.get(key) ?? "";
     this.#counter += 1;
     const counter = this.#counter;
-    const logged = [...texts.keys()].map((field) => ({
-      ...this.#line(device, rowId, field, counter, typing),
-      argument: field,
-    }));
     const values = Object.fromEntries([...texts].map(([field, text]) => [field, mirrored(text)]));
+    const held: HeldSent[] = [];
+    for (const [field, text] of texts) {
+      const name = [...this.#app.kinds.keys()].find((each) => each === field);
+      if (name === undefined) this.#fail("threw", `twin names no rich text ${field}`);
+      const viewed = await this.#view(key, name, new Map(), new Map());
+      held.push({ ...(await this.#held(viewed, name, mirrored(text), counter)), argument: field });
+    }
     const rich = texts.get("rich");
-    return {
-      ...this.#sent(
-        "twin",
-        { id: rowId, ...values },
-        counter,
-        key,
-        false,
-        [],
-        undefined,
-        (rows) => {
-          const was = rows.get(key);
-          if (was !== undefined && rich !== undefined)
-            rows.set(key, { ...was, rich: mirrored(rich) });
-        },
-      ),
-      logged,
-      minted: typing.length,
-    };
+    return this.#sent(
+      "twin",
+      { id: rowId, ...values },
+      counter,
+      key,
+      false,
+      held,
+      undefined,
+      (rows) => {
+        const was = rows.get(key);
+        if (was !== undefined && rich !== undefined)
+          rows.set(key, { ...was, rich: mirrored(rich) });
+      },
+    );
   }
 
   /**
@@ -6112,90 +5786,57 @@ export class Replay {
    * names, each by its id unread: an effect beyond one row's collaborative fields
    * (docs/spec/fields/log.yaml, Deferred).
    */
-  #span(
-    key: string,
-    clock: number,
-    typed: readonly { device: Typed; key: string; typing: string; text: string }[],
-  ): Sent {
+  async #span(key: string, typed: readonly { key: string; text: string }[]): Promise<Sent> {
     const local = this.#local(App.PARENTS);
     this.#counter += 1;
     const counter = this.#counter;
-    let minted = clock;
-    const [a, b] = typed.map(({ device, key: row, typing, text }, at) => {
-      const first = minted;
-      minted += typing.length;
-      return {
+    const spans: { key: string; rowId: string; text: string; held: HeldSent }[] = [];
+    for (const { key: row, text } of typed)
+      spans.push({
         key: row,
         rowId: this.#ids.get(row) ?? "",
         text,
-        argument: at === 0 ? "ra" : "rb",
-        logged: this.#line(device, this.#ids.get(row) ?? "", "rich", counter, typing, first),
-      };
-    });
+        held: await this.#typing(row, "rich", counter, text, 0, spans.length === 0 ? "ra" : "rb"),
+      });
+    const [a, b] = spans;
     if (a === undefined || b === undefined) this.#fail("threw", "a span names two rows");
-    return {
-      ...this.#sent(
-        "span",
-        { key, a: a.rowId, b: b.rowId, ra: mirrored(a.text), rb: mirrored(b.text) },
-        counter,
-        key,
-        false,
-        [],
-        local,
-        (rows) => {
-          for (const { key: row, text } of [a, b]) {
-            const was = rows.get(row);
-            if (was !== undefined) rows.set(row, { ...was, rich: mirrored(text) });
-          }
-        },
-      ),
-      logged: [a, b].map(({ logged, argument }) => ({ ...logged, argument })),
-      minted: minted - clock,
-      clock,
-    };
+    return this.#sent(
+      "span",
+      { key, a: a.rowId, b: b.rowId, ra: mirrored(a.text), rb: mirrored(b.text) },
+      counter,
+      key,
+      false,
+      [a.held, b.held],
+      local,
+      (rows) => {
+        for (const { key: row, text } of [a, b]) {
+          const was = rows.get(row);
+          if (was !== undefined) rows.set(row, { ...was, rich: mirrored(text) });
+        }
+      },
+    );
   }
 
-  /** The device's row of `rowId`'s rich text `field` for record `counter`: `typing` inserted after
-   * the field's last character, its first id minted at `at` by `replica`, over every row its log
-   * holds. */
-  #line(
-    device: Typed,
-    rowId: string,
-    field: string,
+  /** The held record of `key`'s text or rich text `field` with `typing` typed at `pos` of the
+   * device's view of it, or at its end where `pos` is past it, as `replica` writes it. */
+  async #typing(
+    key: string,
+    field: Viewable,
     counter: number,
     typing: string,
-    at = counter,
+    pos: number,
+    argument: string | undefined,
     replica = REPLICA,
-  ): Omit<LoggedSent, "argument"> {
-    const writer = Writer.replica(replica);
-    const id = new Id(writer, at);
-    const held = device.seen.get(field) ?? new Map<string, number>();
-    const ref = Lineage.ref(App.TABLE, rowId, field);
-    for (const doc of this.#store.docs("fieldLog"))
-      if (doc.field === ref && typeof doc.writer === "string" && typeof doc.counter === "number")
-        held.set(doc.writer, Math.max(held.get(doc.writer) ?? 0, doc.counter));
-    const frontier = new Frontier(
-      [...held].flatMap(([hex, at]) => {
-        const named = Hex.decode(hex);
-        return named === undefined ? [] : [[new Writer(named), at] as const];
-      }),
-    );
-    const op = {
-      path: [],
-      form: {
-        kind: "insert" as const,
-        left: device.last.get(field),
-        right: undefined,
-        side: "right" as const,
-        first: id,
-        text: typing,
-      },
-    };
-    const row = new LogRow(writer, counter + 1, 0, frontier, [op]);
-    device.last.set(field, id);
-    held.set(writer.hex, counter + 1);
-    device.seen.set(field, held);
-    return { table: App.TABLE, rowId, field, row: buffer(row.encode()) };
+    views = new Map<string, Viewed>(),
+  ): Promise<HeldSent> {
+    const viewed = await this.#view(key, field, new Map(), views, replica);
+    const shown = await viewed.field.render();
+    const value: Value =
+      this.#kind(field).kind === "rich"
+        ? mirrored(typed(Values.text(Values.get(shown, "text")), pos, typing))
+        : typed(Values.text(shown), pos, typing);
+    const sent = await this.#held(viewed, field, value, counter, true);
+    return argument === undefined ? sent : { ...sent, argument };
   }
 
   /**
@@ -6208,7 +5849,6 @@ export class Replay {
     return await this.#quiet(async () => {
       const key = this.#key();
       const fields = (held ? ["body", NOTE, ...TEXTS] : ["rich", "gloss", ...GLOSSES]).slice(0, f);
-      const device = new Typed();
       const texts = new Map(fields.map((field) => [field, ""]));
       const append = async (written: readonly string[], typing: string): Promise<Sent> => {
         if (held) return await this.#jot(key, written, typing);
@@ -6216,7 +5856,7 @@ export class Replay {
           written.map((field) => [field, `${texts.get(field) ?? ""}${typing}`] as const),
         );
         for (const [field, text] of next) texts.set(field, text);
-        return this.#twin(device, key, typing, next);
+        return await this.#twin(key, next);
       };
       const spent = async (): Promise<Settled> => {
         const at = { ...this.#store.metered };
@@ -6313,69 +5953,66 @@ export class Replay {
           ]);
           await this.#settle();
           const rowId = this.#ids.get(key) ?? "";
-          const device = new Typed();
           this.#counter += 1;
           const counter = this.#counter;
+          const laid: HeldSent[] = [];
+          for (const field of fields) {
+            const name = [...this.#app.kinds.keys()].find((each) => each === field);
+            if (name === undefined) this.#fail("threw", `heads names no rich text ${field}`);
+            laid.push(await this.#typing(key, name, counter, "-", 0, field));
+          }
           await this.#push([
-            {
-              ...this.#sent(
-                "twin",
-                { id: rowId, ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])) },
-                counter,
-                key,
-                false,
-                [],
-                undefined,
-                (rows) => {
-                  const was = rows.get(key);
-                  if (was !== undefined)
-                    rows.set(key, {
-                      ...was,
-                      ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])),
-                    });
-                },
-              ),
-              logged: fields.map((field) => ({
-                ...this.#line(device, rowId, field, counter, "-"),
-                argument: field,
-              })),
-              minted: 1,
-            },
+            this.#sent(
+              "twin",
+              { id: rowId, ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])) },
+              counter,
+              key,
+              false,
+              laid,
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was !== undefined)
+                  rows.set(key, {
+                    ...was,
+                    ...Object.fromEntries(fields.map((field) => [field, mirrored("-")])),
+                  });
+              },
+            ),
           ]);
           await this.#settle();
           let length = 1;
-          const press = (): Sent => {
+          const press = async (views: Map<string, Viewed>): Promise<Sent> => {
             this.#counter += 1;
             const at = this.#counter;
             const pos = length;
             length += 1;
-            return {
-              ...this.#sent(
-                "press",
-                { id: rowId, pos, text: "a" },
-                at,
-                key,
-                false,
-                [],
-                undefined,
-                (rows) => {
-                  const was = rows.get(key);
-                  if (was !== undefined)
-                    rows.set(key, {
-                      ...was,
-                      rich: mirrored(
-                        typed(Values.text(Values.get(was.rich ?? null, "text")), pos, "a"),
-                      ),
-                    });
-                },
-              ),
-              logged: [this.#line(device, rowId, "rich", at, "a")],
-              minted: 1,
-            };
+            return this.#sent(
+              "press",
+              { id: rowId, pos, text: "a" },
+              at,
+              key,
+              false,
+              [await this.#typing(key, "rich", at, "a", pos, undefined, REPLICA, views)],
+              undefined,
+              (rows) => {
+                const was = rows.get(key);
+                if (was !== undefined)
+                  rows.set(key, {
+                    ...was,
+                    rich: mirrored(
+                      typed(Values.text(Values.get(was.rich ?? null, "text")), pos, "a"),
+                    ),
+                  });
+              },
+            );
           };
-          alone = await spent(async () => await this.#push([press()]));
+          const first = await press(new Map());
+          alone = await spent(async () => await this.#push([first]));
           await this.#settle();
-          const call = Array.from({ length: AWAY }, () => press());
+          const views = new Map<string, Viewed>();
+          const call: Sent[] = [];
+          for (let at = 0; at < AWAY; at += 1) call.push(await press(views));
           walked = await spent(async () => await this.#push(call));
         });
       } catch (error) {
@@ -7232,68 +6869,30 @@ export class Replay {
     return kind;
   }
 
-  /**
-   * A rich text is held by the sequenced log (fieldLog), apart from the text's chunks: the
-   * device's patch of `key`'s by id, unread, deletes the first character of the first insert its
-   * log holds, a row minting no id over the log's whole frontier, so its fold is deferred to the
-   * settle the push scheduled (docs/spec/fields/log.yaml, Deferred). The text it leaves.
-   */
+  /** The device's patch of `key`'s rich text by id, unread, deleting its first character: a held
+   * record over its view. The text it leaves. */
   async #put(key: string, counter: number): Promise<string> {
     const rowId = this.#ids.get(key) ?? "";
-    const field = Lineage.ref(App.TABLE, rowId, "rich");
-    const rows = this.#store.docs("fieldLog").flatMap((each) => {
-      const bytes = Registry.value(each.row);
-      return each.field === field && bytes instanceof ArrayBuffer
-        ? [LogRow.decode(new Uint8Array(bytes))]
-        : [];
-    });
-    const inserted = rows.flatMap((each) => each.ops).find((op) => op.form.kind === "insert");
-    if (inserted?.form.kind !== "insert")
-      this.#fail("threw", `${key}'s rich text logged no insert`);
-    const { first, text } = inserted.form;
-    const value = { marks: [], text: text.slice(1) };
-    const row = new LogRow(
-      Writer.replica(REPLICA),
-      counter + 1,
-      0,
-      new Frontier(rows.map((each) => [each.writer, each.counter] as const)),
-      [{ path: inserted.path, form: { kind: "delete", first, last: first } }],
-    );
+    const viewed = await this.#view(key, "rich", new Map(), new Map());
+    const value = mirrored(Values.text(Values.get(await viewed.field.render(), "text")).slice(1));
     let sent: Sent[] = [
-      {
-        ...this.#sent(
-          "put",
-          { id: rowId, field: "rich", value },
-          counter,
-          key,
-          false,
-          [],
-          undefined,
-          () => undefined,
-        ),
-        logged: [
-          {
-            table: App.TABLE,
-            rowId,
-            field: "rich",
-            row: buffer(row.encode()),
-            argument: "value",
-          },
-        ],
-      },
+      this.#sent(
+        "put",
+        { id: rowId, field: "rich", value },
+        counter,
+        key,
+        false,
+        [{ ...(await this.#held(viewed, "rich", value, counter)), argument: "value" }],
+        undefined,
+        () => undefined,
+      ),
     ];
     for (let pushes = 0; sent.length > 0; pushes += 1) {
       if (pushes >= 8) this.#fail("threw", "the device's write never answered");
       const { answered, unstarted } = await this.#push(sent, REPLICA);
       sent = await this.#rekey(sent.slice(answered), unstarted);
     }
-    if (
-      !this.#store
-        .docs("fieldLog")
-        .some((each) => each.writer === WRITER && each.counter === counter + 1)
-    )
-      this.#fail("threw", `the device's write of ${key}'s rich text logged no row`);
-    this.#say(`device put ${key}'s rich text: ${JSON.stringify(value.text)}, its fold deferred`);
+    this.#say(`device put ${key}'s rich text: ${JSON.stringify(value.text)}`);
     return value.text;
   }
 

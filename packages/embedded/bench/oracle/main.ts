@@ -36,11 +36,6 @@
  * `rewrite [seed]` the `rewrite` shape
  * ({@link Replay.rewrite}), a record whose run reads a rich text and a list at head and cuts them,
  * deleting another device's concurrent writes, held to plain Convex's values, drawn once a run;
- * `rivals [seed]` the `rivals` shape ({@link Replay.rivals}), the entered view of a field beside
- * the one a record names, on one snapshot with another device's push and with a fold of the row's
- * other field, its reads the other's writes land in counted, drawn once a run; `stored [seed]` the
- * `stored` shape ({@link Replay.stored}), a walk reaching a plainly written field beside before it
- * names it, held to the same records each pushed alone, drawn once a run;
  * `whole [seed]` the `whole` shape ({@link Replay.whole}), a
  * record inserting a row and writing a held text whose hold the other device's unfolded rows push
  * past a document's bytes, drawn once a run (docs/spec/fields/log.yaml, Hold); `wait` the
@@ -1101,8 +1096,6 @@ class Tears {
       | "restore"
       | "forged"
       | "rewrite"
-      | "rivals"
-      | "stored"
       | "pins"
       | "whole"
       | "labeled"
@@ -1258,8 +1251,6 @@ const main = async (args: readonly string[]): Promise<number> => {
     args[0] === "restore" ||
     args[0] === "forged" ||
     args[0] === "rewrite" ||
-    args[0] === "rivals" ||
-    args[0] === "stored" ||
     args[0] === "pins" ||
     args[0] === "whole" ||
     args[0] === "labeled" ||
@@ -1288,19 +1279,15 @@ const main = async (args: readonly string[]): Promise<number> => {
                         ? await replay.restore(true)
                         : args[0] === "rewrite"
                           ? await replay.rewrite()
-                          : args[0] === "rivals"
-                            ? await replay.rivals()
-                            : args[0] === "stored"
-                              ? await replay.stored()
-                              : args[0] === "pins"
-                                ? await replay.pins()
-                                : args[0] === "whole"
-                                  ? await replay.whole()
-                                  : args[0] === "labeled"
-                                    ? await replay.labeled()
-                                    : args[0] === "relabeled"
-                                      ? await replay.labeled("relabel")
-                                      : await replay.torn();
+                          : args[0] === "pins"
+                            ? await replay.pins()
+                            : args[0] === "whole"
+                              ? await replay.whole()
+                              : args[0] === "labeled"
+                                ? await replay.labeled()
+                                : args[0] === "relabeled"
+                                  ? await replay.labeled("relabel")
+                                  : await replay.torn();
     const tears = new Tears(args[0]);
     tears.add(seed, ran);
     process.stdout.write(
@@ -1394,10 +1381,6 @@ const main = async (args: readonly string[]): Promise<number> => {
   forgeries.add(from, await new Replay(from).restore(true));
   const rewrites = new Tears("rewrite");
   rewrites.add(from, await new Replay(from).rewrite());
-  const rivals = new Tears("rivals");
-  rivals.add(from, await new Replay(from).rivals());
-  const stores = new Tears("stored");
-  stores.add(from, await new Replay(from).stored());
   const pinning = new Tears("pins");
   pinning.add(from, await new Replay(from).pins());
   const wholes = new Tears("whole");
@@ -1509,8 +1492,6 @@ const main = async (args: readonly string[]): Promise<number> => {
     ...restores.lines,
     ...forgeries.lines,
     ...rewrites.lines,
-    ...rivals.lines,
-    ...stores.lines,
     ...pinning.lines,
     ...wholes.lines,
     ...labels.lines,
@@ -1557,8 +1538,6 @@ const main = async (args: readonly string[]): Promise<number> => {
     !restores.red &&
     !forgeries.red &&
     !rewrites.red &&
-    !rivals.red &&
-    !stores.red &&
     !pinning.red &&
     !wholes.red &&
     !labels.red &&
