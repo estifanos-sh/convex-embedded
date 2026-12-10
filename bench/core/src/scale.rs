@@ -86,6 +86,8 @@
 //!   and the forwarded one named by the deployment's (`refiled.rs`).
 //! - `pushed <pack> <socket> [dir]`: what one keystroke's push costs the deployment at queue depths
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
+//! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
+//!   and a reconnect with 19 queued send (`queried.rs`).
 //! - `resent <pack> <socket> [dir]`: the `blocks` check's typing offline, its push's answer lost
 //!   with its socket and the call sent again, each record answered from its receipt (`resent.rs`).
 //! - `child <pack> <socket> [dir]`: the `settled` check's `child minted` stage: a parent created,
@@ -194,6 +196,7 @@ mod papers;
 mod parity;
 mod parts;
 mod pushed;
+mod queried;
 mod received;
 mod refiled;
 mod refused;
@@ -375,6 +378,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("refiled") => refiled::run(&args[1..]),
         Some("resent") => resent::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
+        Some("queried") => queried::run(&args[1..]),
         Some("child") => child::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
         Some("split") => split::run(&args[1..]),

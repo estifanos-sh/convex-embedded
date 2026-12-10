@@ -159,7 +159,17 @@ impl Core {
             if ran.is_some_and(|ran| ran.loading) {
                 advanced.settled.retain(|settled| settled.call != call);
                 self.calls.load(call, request, arrival);
-            } else if ran.is_some_and(|ran| self.decides(&request, ran)) {
+            } else if let Some(ran) = ran.filter(|ran| self.decides(&request, ran)) {
+                let refusal = match &ran.done {
+                    _ if ran.unheld => "unheld",
+                    Done::Threw(failure) | Done::Failed(failure) => {
+                        failure.code.as_deref().unwrap_or("threw")
+                    }
+                    Done::Returned(_) => "returned",
+                };
+                if let Some(mut trace) = self.outbox.traced() {
+                    trace.forwarded(call, refusal);
+                }
                 advanced.settled.retain(|settled| settled.call != call);
                 self.defer(call, request, arrival);
             }

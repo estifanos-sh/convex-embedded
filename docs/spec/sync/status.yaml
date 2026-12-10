@@ -147,7 +147,9 @@ Emitted:
     reading of the core call it happened in, its attributes, its events, and its failure. It
     produces `client.query`, `client.mutation` and `client.action` from a call's taking to its
     answer, a replicated mutation's held open from its local commit (event `applied`) to the
-    deployment's settlement; `query.load` from a watch's subscription to its first answer;
+    deployment's settlement, and one the deployment decides (mutations/online.yaml, Deployment)
+    carrying event `forwarded` with its device run's refusal code; `query.load` from a watch's
+    subscription to its first answer;
     `store.commit` per commit, with its source, rows and tables; `remote.tick` per replication
     turn, with the counts the turn holds; `remote.push` from a push sent to its last answer;
     `remote.connect` while replication is not online; `remote.drain` from a reconnect that finds

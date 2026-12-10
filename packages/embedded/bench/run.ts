@@ -37,7 +37,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
                             or costs: the fast cost rows of that table alone (core answered pushes,
-                            core plain answers, core pushed keystroke, core spaced keystroke, core page keystroke,
+                            core plain answers, core pushed keystroke, core query set, core spaced keystroke, core page keystroke,
                             core bounded, chunk laws, the outbox elsewhere and doubled), with the
                             same reds.json rule,
                             or two Node devices finding each other by DNS-SD and linking by
@@ -1147,6 +1147,7 @@ const COST_ROWS: ReadonlySet<string> = new Set([
   "core answered pushes",
   "core plain answers",
   "core pushed keystroke",
+  "core query set",
   "core spaced keystroke",
   "core page keystroke",
   "core bounded",
@@ -1308,6 +1309,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core answered pushes", core, ["scale", "answered", pack, socket, join(stores, "answered")]],
     ["core plain answers", core, ["scale", "answers", pack, socket, join(stores, "answers")]],
     ["core pushed keystroke", core, ["scale", "pushed", pack, socket, join(stores, "pushed")]],
+    ["core query set", core, ["scale", "queried", pack, socket, join(stores, "queried")]],
     ["core spaced keystroke", core, ["scale", "spaced", notes, socket, join(stores, "spaced")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],

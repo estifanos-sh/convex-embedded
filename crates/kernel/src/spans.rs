@@ -267,6 +267,14 @@ impl Trace<'_> {
         self.traced.mutations.insert(mutation.to_owned(), open);
     }
 
+    /// docs/spec/sync/status.yaml, Emitted
+    pub(crate) fn forwarded(&mut self, call: u32, refusal: &str) {
+        let forwarded = self.event("forwarded", vec![text("refusal", refusal)]);
+        if let Some(open) = self.traced.calls.get_mut(&call) {
+            open.events.push(forwarded);
+        }
+    }
+
     /// The host's call `call` was answered.
     pub(crate) fn settled(&mut self, call: u32, answer: &CoreAnswer) {
         if let Some(open) = self.traced.calls.remove(&call) {
