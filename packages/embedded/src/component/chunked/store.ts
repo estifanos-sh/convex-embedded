@@ -89,8 +89,8 @@ export interface Writes {
 
 export interface Store extends Reads, Writes {
   folds(field: string, after: number): Promise<Doc<"chunkFolds">[]>;
-  fold(field: string, counter: number): Promise<Doc<"chunkFolds">[]>;
-  oldestFold(field: string): Promise<Doc<"chunkFolds"> | null>;
+  /** {@link Floor} */
+  kept(field: string): AsyncIterable<Doc<"chunkFolds">>;
   /** {@link Front}: the writers registered under partition key `identity` at or below the
    * snapshot. Their rows are inserted once and never changed, and a later one commits past the
    * snapshot, outside the range read, so the read meets no concurrent push. */

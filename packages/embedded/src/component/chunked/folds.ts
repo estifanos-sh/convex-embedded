@@ -93,12 +93,14 @@ export class Folds {
       at = end;
     } while (at < encoded.length);
     let held = kept + wrote;
-    while (held > bytes) {
-      const oldest = await this.store.oldestFold(field);
-      if (oldest === null || oldest.counter === version.counter) break;
-      const parts = await this.store.fold(field, oldest.counter);
-      for (const doc of parts) await this.store.delete("chunkFolds", doc._id);
-      held -= parts.reduce((sum, doc) => sum + Folds.#size(doc), 0);
+    if (held <= bytes) return held;
+    let retiring: number | undefined;
+    for await (const doc of this.store.kept(field)) {
+      if (doc.counter === version.counter) break;
+      if (doc.counter !== retiring && held <= bytes) break;
+      retiring = doc.counter;
+      await this.store.delete("chunkFolds", doc._id);
+      held -= Folds.#size(doc);
     }
     return held;
   }
