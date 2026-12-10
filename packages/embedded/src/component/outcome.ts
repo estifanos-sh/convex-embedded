@@ -19,7 +19,6 @@ import type {
 } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Forgotten } from "../../../../docs/spec/sync/reset.md";
 import type { Reconcile } from "../../../../docs/spec/storage/outbox.md";
-import type { Front } from "../../../../docs/spec/fields/conflicts.yaml";
 import type { Hold, Owed } from "../../../../docs/spec/fields/log.yaml";
 
 /** How an applied record's run wrote its collaborative fields. */
@@ -51,11 +50,11 @@ export interface Receipted {
 
 /**
  * What the deployment admits a record on, one case for each its facts decide, in their order
- * ({@link Bound}, {@link Rotated}, {@link Counter}, {@link Resend}, {@link Clock}, {@link Front},
+ * ({@link Bound}, {@link Rotated}, {@link Counter}, {@link Resend}, {@link Clock},
  * {@link Taken}): its push under another identity, a record of its call answered past it, its
  * counter retired, its receipt holding another claim of its seed or another record's seed, its
- * receipt, past the next counter, or at the next counter minting below its replica's clock, with a
- * stale stamp, or as it should.
+ * receipt, past the next counter, or at the next counter minting below its replica's clock, its writer
+ * sealed, or as it should.
  */
 export type Admit<R extends Receipted = Receipted> =
   | {
@@ -67,7 +66,7 @@ export type Admit<R extends Receipted = Receipted> =
         | "taken"
         | "past"
         | "behind"
-        | "stale"
+        | "sealed"
         | "next";
     }
   | { readonly kind: "receipted"; readonly receipt: R };
@@ -155,7 +154,7 @@ const STUB: State = { kind: "stub" };
  * `lean/Embedded/Outcome.lean` (the device's is `crates/remote/src/driver/outcome.rs`), held to it
  * by `node packages/embedded/bench/run.ts --race trace --domain outcome`. The deployment takes a
  * record's admission and its run ({@link Bound}, {@link Counter}, {@link Clock}, {@link Resend},
- * {@link Asked}, {@link Rotated}, {@link Front}, {@link Oversized}); the device's answer, entries,
+ * {@link Asked}, {@link Rotated}, {@link Oversized}); the device's answer, entries,
  * failures, closes, replays and rotations ({@link Settles}, {@link Unbound}, {@link Untyped},
  * {@link Closed}, {@link Forgotten}, {@link Reconcile}, {@link Rotate}, {@link Reclaimed},
  * {@link Taken}) are the
@@ -367,7 +366,7 @@ export class Outcome {
   }
 
   /** {@link Bound}, {@link Counter}, {@link Clock}, {@link Resend}, {@link Asked},
-   * {@link Rotated}, {@link Front}, {@link Stub}: an ask runs nothing and is answered past the
+   * {@link Rotated}, {@link Stub}: an ask runs nothing and is answered past the
    * counters admitted; a stub is refused unrun, spending its counter. */
   static #admitted<R extends Receipted>(
     this: void,
@@ -405,12 +404,12 @@ export class Outcome {
   static #fresh<R extends Receipted>(
     this: void,
     entry: Exclude<Entry, "asked">,
-    fact: "behind" | "stale" | "next",
+    fact: "behind" | "sealed" | "next",
   ): { readonly state: State; readonly effect: Admitted<R> } {
     switch (fact) {
       case "behind":
         return Outcome.#answered(entry, "clock", { kind: "clocked" });
-      case "stale":
+      case "sealed":
         return Outcome.#told(entry, "reclaimed");
       case "next":
         switch (entry) {

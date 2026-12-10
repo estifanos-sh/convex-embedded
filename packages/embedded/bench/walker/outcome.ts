@@ -62,7 +62,7 @@ const decodeAdmit = (name: string): Admit => {
     case "taken":
     case "past":
     case "behind":
-    case "stale":
+    case "sealed":
     case "next":
       return { kind: name };
     default:

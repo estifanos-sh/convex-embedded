@@ -50,7 +50,7 @@ pub enum Receipt {
 
 /// What the deployment admits a record on, one variant for each case its facts decide, in their
 /// order (docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend;
-/// docs/spec/sync/reclaim.yaml, Settled, Taken; docs/spec/fields/conflicts.yaml, Front).
+/// docs/spec/sync/reclaim.yaml, Settled, Taken, Sealed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admit {
     /// Its push is under another identity than its replica's.
@@ -68,8 +68,8 @@ pub enum Admit {
     Past,
     /// At the next counter, minting below its replica's clock.
     Behind,
-    /// At the next counter, its stamp at or below its replica's low.
-    Stale,
+    /// At the next counter or past it, its writer sealed.
+    Sealed,
     Next,
 }
 
@@ -331,8 +331,7 @@ impl State {
 }
 
 /// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked;
-/// docs/spec/sync/reclaim.yaml, Settled; docs/spec/fields/conflicts.yaml, Front;
-/// docs/spec/sync/push.yaml, Stub, Untyped: an ask runs nothing and is answered past the counters
+/// docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped: an ask runs nothing and is answered past the counters
 /// admitted; a stub is refused unrun, spending its counter.
 fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     let told = |answer| {
@@ -350,9 +349,9 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     match (entry, admit) {
         (_, Admit::Unbound) => told(Answer::Unbound),
         (_, Admit::After | Admit::Past)
-        | (Entry::Asked, Admit::Behind | Admit::Stale | Admit::Next) => told(Answer::OutOfOrder),
+        | (Entry::Asked, Admit::Behind | Admit::Sealed | Admit::Next) => told(Answer::OutOfOrder),
         (_, Admit::Retired) => told(Answer::Acked),
-        (_, Admit::Other | Admit::Stale) => told(Answer::Refused(RejectionCode::Reclaimed)),
+        (_, Admit::Other | Admit::Sealed) => told(Answer::Refused(RejectionCode::Reclaimed)),
         (_, Admit::Taken) => told(Answer::Taken),
         (_, Admit::Receipted(receipt)) => (
             State::Wire(entry, Wire::Answered(receipt.answer())),

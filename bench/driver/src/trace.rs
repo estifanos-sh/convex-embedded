@@ -34,7 +34,7 @@ fn admit_of(name: &str) -> Option<Admit> {
         "taken" => Some(Admit::Taken),
         "past" => Some(Admit::Past),
         "behind" => Some(Admit::Behind),
-        "stale" => Some(Admit::Stale),
+        "sealed" => Some(Admit::Sealed),
         "next" => Some(Admit::Next),
         "rejected" => Some(Admit::Receipted(Receipt::Rejected)),
         "limitExceeded" => Some(Admit::Receipted(Receipt::LimitExceeded)),

@@ -18,10 +18,10 @@ set_option linter.unusedSimpArgs false
 
 namespace Embedded
 
-/-- A rank `(L, chain, op index)`, compared lexicographically: the frame's Lamport stamp, its
-author's session chain through it (`docs/spec/sync/peers.yaml, Chain`) and the op's place in its
-record. The stamp and the chain are the frame's own, fixed when it is first sent, so a writer
-rotation, which moves a record to a fresh writer and counter, never moves its rank (`rotated`). -/
+/-- A rank `(L, chain, op index)`, compared lexicographically: the frame's place in its room's
+order, `L` before `chain` (`docs/spec/sync/peers.yaml, Ranked`), and the op's place in its record.
+Both are the frame's own, fixed when it is written, so a writer rotation, which moves a record to a
+fresh writer and counter, never moves its rank (`rotated`). -/
 structure Rank where
   L : Nat
   chain : Nat
@@ -1042,8 +1042,8 @@ example : ([(⟨.framed 0 r2, .sum 1, 2⟩ : Eff Nat), ⟨.framed 0 r1, .sum 1, 
       .count 2 := by
   decide
 
-/-- Two copies of one frame (same writer and frame, different chains, an equivocation) rank apart
-by their chains, so every member orders them alike (`docs/spec/sync/peers.yaml, Chain`). -/
+/-- Two frames at one `L` rank apart by their `chain`, so every member orders them alike
+(`docs/spec/sync/peers.yaml, Ranked`). -/
 example : (⟨1, 8, 0⟩ : Rank) < ⟨1, 9, 0⟩ := by decide
 
 /-! ## Ties after writer rotation

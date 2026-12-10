@@ -126,18 +126,17 @@ A payload of format 9 or 10 is one or more records, each its kind (one byte), it
 and its body, so a commit's frame holds everything its transaction wrote under one seal. A payload
 whose first byte is `{` is one record of the table above, as every frame of formats 6 to 8 is.
 
-| Kind   | Body                                                                                                                                                 |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0x01` | `{"call":...}`, a committed write (Call)                                                                                                             |
-| `0x02` | `{"base":...}`, a row's base (Base)                                                                                                                  |
-| `0x03` | `{"settled":...}`                                                                                                                                    |
-| `0x04` | `{"bound":...}`                                                                                                                                      |
-| `0x05` | `{"kept":...}`, the kept index                                                                                                                       |
-| `0x06` | a call's framing (Framed): the id's length (`u32`) and UTF-8 bytes, `u32` writer, `u64` frame, `u64` stamp, 16-byte line, 16-byte root, 8-byte chain |
-| `0x07` | a committed write in the value codec (Coded)                                                                                                         |
-| `0x08` | a row's base in the value codec (Base)                                                                                                               |
-| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                        |
-| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch)   |
+| Kind   | Body                                                                                                                                               |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x01` | `{"call":...}`, a committed write (Call)                                                                                                           |
+| `0x02` | `{"base":...}`, a row's base (Base)                                                                                                                |
+| `0x03` | `{"settled":...}`                                                                                                                                  |
+| `0x04` | `{"bound":...}`                                                                                                                                    |
+| `0x05` | `{"kept":...}`, the kept index                                                                                                                     |
+| `0x07` | a committed write in the value codec (Coded)                                                                                                       |
+| `0x08` | a row's base in the value codec (Base)                                                                                                             |
+| `0x80` | the store the batches after it are of: its 16-byte id (Batch)                                                                                      |
+| `0x81` | a batch: `u64` sequence, `u64` synced, then the engine's operations as its log frame lays them, as one LZ4 block, then their length, `u32` (Batch) |
 
 A kind from `0x80` is the store's, its body of the store's layout and never frozen: a version that
 does not know it passes it over, as it passes the store it cannot read (Recovery). A kind below
@@ -188,16 +187,6 @@ file's last store record. A freeze orders the outbox before the manifest naming 
 (storage/durability.md, Order), so no manifest names a first batch a power cut can take from the
 outbox. Dead batches and store records count as dead bytes, which a compaction reclaims (Compact;
 storage/maintenance.md, Recycle).
-
-## Framed
-
-The commit that marks a call's frame first sent on a peer link (sync/peers.yaml, Stamp) writes its
-framing record: the member that signed it, the frame's counter in its draw (sync/peers.yaml, Link), its stamp `L`, the line and root of
-the replica it was written as, and its chain through the frame (sync/peers.yaml, Chain). The line is the frame's own writer's,
-a retired one's where its record was queued before a fresh writer was drawn (sync/reclaim.yaml, Fresh), never the writer
-current at the send: a writer frames under one draw, so the line names the frame's draw and a line with its frame names one frame. It lives
-while its call does, a compaction laying it after the call, and a carry reads it with the call
-(Reconcile). A call first sent by no session holds none.
 
 ## Items
 

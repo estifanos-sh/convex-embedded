@@ -651,7 +651,7 @@ impl Logged {
 /// frame of the writer's counts past (docs/spec/sync/peers.yaml, Stamp); the last landing a row
 /// was filed at (docs/spec/fields/base.yaml, Landed); and the draw its frames go under, the fresh
 /// writers the store drew after a cut, with `base` where the draw began, its frames numbered from
-/// there (docs/spec/sync/reclaim.yaml, Peered).
+/// there (docs/spec/sync/reclaim.yaml, Fresh).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,

@@ -6,101 +6,28 @@ Keyed:
   rule: >-
     A cell, map key or set member renders the last write placed on it (`Assign`, `Unset`, `Add`,
     `Remove`, `Cell`, `Clear`), whoever wrote it, last by its push's stamp, then writer, counter and
-    op index, as the last commit wins in Convex, but where one principal's session writes stand in
-    session order (Framed); unset and cleared render absent. A count sums its
+    op index, as the last commit wins in Convex, but where a room row's writes stand in the room's
+    order (Framed); unset and cleared render absent. A count sums its
     differences, alike in any order while each sum is an integer within 2^53.
   from: []
 
 Framed:
   rule: >-
-    One principal's session writes stand in session order, whatever order they commit in: a held
-    field's record its device sent in a frame is ranked `(stamp, chain, op index)` by its frame's
-    Lamport stamp and its author's session chain through the frame (sync/peers.Chain), and its push
-    states both. The chain breaks a tie of two frames at one stamp: it is the frame's own, fixed at
-    its first send and kept by the call's framed record (storage/outbox.md, Framed), so a writer
-    rotation, which moves a record to a fresh writer and counter (sync/reclaim.Rotate), moves no
-    rank and every end orders the two alike; a frame whose chain an end cannot know ranks with a
-    zero chain there. A framed put, remove, unset or clear
-    stands only past the floor its name holds, the rank of the last framed reset of the same
-    principal applied there, or of an unset at a name above it; a framed count difference sums only
-    past that floor too, and leaves it. A framed reset sets the floor where none stands or over its
-    own principal's; every other write applies in commit order, as in Convex, and leaves the floor
-    standing, so a write its principal superseded never returns over a write committed between
-    them. A reset that clears a name keeps the name's floor with it, and an unset keeps the head of
-    a map one later write of the principal left a key under. A frame stamped at 2^53 - 1 ranks as
-    unframed. A room row's cell keeps beside it the room reference of the record whose write it
-    holds, which the fold carries and never compares, and an answer brings it with the cell
-    (sync/peers.yaml, Ranked): the fold is unchanged.
-  from:
-    [
-      Keyed,
-      sync/peers.Stamp,
-      sync/peers.Chain,
-      sync/reclaim.Rotate,
-      principles.NoLoss,
-      principles.Convex,
-    ]
-  source:
-    - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
-      what: a total order consistent with causality from a logical clock and a tie-break by process
-      url: https://lamport.azurewebsites.net/pubs/time-clocks.pdf
-
-Front:
-  rule: >-
-    A floor the deployment holds stands only while a frame stamped at or below it may still arrive.
-    Every push of a store with an open session states its low: one less than the least stamp among
-    its frames not yet admitted, its clock when none is, and none from a carried push or a cut one
-    framing nothing; its admission keeps the greatest low stated, and a framed record stamped at or
-    below it is a second live copy's, answered `reclaimed` (sync/reclaim.Copies). A store is
-    registered once per principal: each partition is its own replica (sync/auth/partitions.Partition)
-    and a writer is admitted under one identity alone (mutations/admission.Bound), so a store's first
-    admitted push under a principal, signed in as it first or after another, registers that
-    partition's writer under it at that commit, from the low it stated, and the store is in the
-    principal's front from then on (`switched_registered`, `switched_in_front`).
-    A fold that read every row through its snapshot reads its principals' writers registered at or
-    below that snapshot, inserted once and never changed, and their lows on a stale snapshot, so no
-    push of the principal conflicts it: the front is the least, over the registered roots, of the
-    greater of the root's first low and its writers' lows, a writer that never stated one holding
-    nothing back. Each keyed chunk the fold writes collects every floor of the principal stamped at
-    or below that front, an entry's or a strip's, to the principal alone at the least rank, below
-    every framed op: the principal's later ops all outrank it as they outranked the floor, and
-    every other principal's op meets a floor of the principal as before, a reset leaving it
-    standing, so no op of any principal folds otherwise (`lean/Embedded/Front.lean`,
-    `retire_fold`, `designA_invisible`, `gap4_residual`). The entry stays, a take's too: an absent
-    entry holds no floor, and another principal's reset there would set its own
-    (`retire_keeps_taken`). The chunk keeps the front as the principal's mark there. A device's
-    clock passes every mark the chunks it lands carry, a session open or not (sync/peers.Stamp), so
-    every frame it stamps after is above them (`late_registered_above`). A store keeps its
-    registration in each partition, the commit timestamp of the first push answer that settled a
-    record of the partition's replica, and
-    each held field whose chunks were answered in a query set at or past it, once the commit that
-    landed them raised the clock. A frame that writes a held field of a kind other than a text,
-    whose fold keeps no floor and reads no rank, is gated: its stamp is given only once the store
-    holds its registration and keeps each such field, so the clock has passed every mark a
-    collection that left the store out wrote there, and every collection that read it registered
-    leaves a front below the stamp (sync/peers.Stamp; `sent_gated`, `gated_above`, `gated_waits`);
-    a stamp given before the wait would meet it (`waited_meets`). The driver asks for the chunks
-    of each field the first waiting frame's gate waits on until they land, so a field no query of
-    the application holds still opens its gate once online. A framed op stamped at or below its own principal's mark in the chunk it
-    meets is refused `EMBEDDED_REJECTED` and its record kept on its device as a rejected revision:
-    only a frame the registering push stamped, before the store was registered, reaches it
-    (`registering_meets`, `ungated_meets`), or one whose gate a refused read of the field opened
-    (sync/peers.Stamp).
-  from:
-    [
-      Framed,
-      sync/peers.Stamp,
-      sync/reclaim.Copies,
-      sync/auth/partitions.Partition,
-      mutations/admission.Writer,
-      mutations/admission.Bound,
-      principles.NoLoss,
-      principles.Cost,
-    ]
-  source:
-    - name: Convex, stale snapshot reads in a mutation (`useStaleSnapshot`)
-      what: a read outside the mutation's read set, which no concurrent write conflicts
-      url: https://docs.convex.dev/database/advanced/occ
+    A room row's writes stand in the room's order, whatever order they commit in: a held field's
+    record a room frame carried is ranked under the room's principal by its frame's room rank
+    `(era, depth, room author, room turn)` and its op index (sync/peers.Ranked), and its push states
+    it. A move to a fresh writer and counter (sync/reclaim.Rotate) moves no rank, so every end
+    orders the two alike. A framed put, remove, unset or clear stands only past the floor its name
+    holds, the rank of the last framed reset applied there, or of an unset at a name above it; a
+    framed count difference sums only past that floor too, and leaves it. A framed reset sets the
+    floor where none stands or over its own principal's; every other write applies in commit order,
+    as in Convex, and leaves the floor standing, so a write its room superseded never returns over a
+    write committed between them (`lean/Embedded/RoomOrder.lean`, `held_agree`). A reset that clears
+    a name keeps the name's floor with it, and an unset keeps the head of a map one later write of
+    the room left a key under. A room row's cell keeps beside it the room reference of the record
+    whose write it holds, which the fold carries and never compares, and an answer brings it with
+    the cell (sync/peers.yaml, Ranked): the fold is unchanged.
+  from: [Keyed, sync/reclaim.Rotate, principles.NoLoss, principles.Convex]
 
 Exact:
   rule: >-

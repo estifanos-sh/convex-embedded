@@ -6,8 +6,7 @@ and kept, or replayed: one state union (`State`) and one total step (`step`), th
 device's port (`crates/remote/src/driver/outcome.rs`) and the deployment's
 (`packages/embedded/src/component/outcome.ts`) both are. The deployment takes the record's
 admission (`docs/spec/mutations/admission.yaml`: Bound, Counter, Clock, Resend, Asked; the
-call's cut after a reclaimed record, `docs/spec/sync/reclaim.yaml, Settled`; a second live
-copy's stale stamp, `docs/spec/fields/conflicts.yaml, Front`) and its run (Verdict;
+call's cut after a reclaimed record, `docs/spec/sync/reclaim.yaml, Settled`) and its run (Verdict;
 `docs/spec/mutations/settlement.yaml`, Outcomes, Oversized); the device takes the answer
 (`docs/spec/sync/push.yaml`: Settles, Untyped, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
 Forgotten; `docs/spec/storage/outbox.md`, Reconcile; `docs/spec/sync/reclaim.yaml`, Rotate,
@@ -69,8 +68,8 @@ deriving DecidableEq, Repr
 under another identity than its replica's (Bound); a record of its call answered past it before it
 (sync/reclaim.yaml, Settled); its counter retired (at or below `acked`), its receipt holding another
 claim of its seed, another record's seed (sync/reclaim.yaml, Taken), its receipt, or past the
-next; at the next counter, minting below its replica's clock (Clock), its stamp at or below its
-replica's low (fields/conflicts.yaml, Front), or neither. Each
+next; at the next counter, minting below its replica's clock (Clock), its writer sealed (sync/reclaim.yaml, Sealed), or
+neither. Each
 is one variant, so no combination that cannot happen is written. -/
 inductive Admit where
   | unbound
@@ -81,7 +80,7 @@ inductive Admit where
   | receipted (r : Receipt)
   | past
   | behind
-  | stale
+  | sealed
   | next
 deriving DecidableEq, Repr
 
@@ -213,7 +212,7 @@ def Receipt.answer : Receipt → Answer
   | .limitExceeded => .refused .inadmissible
 
 /-- docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; sync/reclaim.yaml,
-Settled; fields/conflicts.yaml, Front; sync/push.yaml, Stub, Untyped: an ask runs nothing and is
+Settled, Sealed; sync/push.yaml, Stub, Untyped: an ask runs nothing and is
 answered past the counters admitted; a stub is refused unrun, spending its counter. -/
 def admitted : Entry → Admit → State × List Effect
   | e, .unbound => (.wire e (.answered .unbound), [.answer .unbound])
@@ -222,10 +221,10 @@ def admitted : Entry → Admit → State × List Effect
   | e, .other => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
   | e, .taken => (.wire e (.answered .taken), [.answer .taken])
   | e, .receipted r => (.wire e (.answered r.answer), [.receipted])
-  | .asked, .behind | .asked, .stale | .asked, .next =>
+  | .asked, .behind | .asked, .sealed | .asked, .next =>
     (.wire .asked (.answered .outOfOrder), [.answer .outOfOrder])
   | e, .behind => (.wire e (.answered .clock), [.clocked])
-  | e, .stale => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
+  | e, .sealed => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
   | .pushed, .next => (.wire .pushed .live, [.admitted])
   | .stub, .next => (.wire .stub (.answered (.refused .rejected)), [.refuse .rejected])
   | .oversize, .next =>

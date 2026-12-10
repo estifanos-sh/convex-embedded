@@ -30,7 +30,7 @@ Keyring:
     A `Key` naming an id or a public half an earlier generation of its log named is refused.
     `Named` is in the layout and no device writes it: a verifier refuses it, and so does the
     component's append.
-  from: [sync/peers.Chain, principles.Authorization, principles.Deterministic]
+  from: [sync/peers.Link, principles.Authorization, principles.Deterministic]
   source:
     - name: Keybase, Per-user keys and Sigchain
       what: a per-user key wrapped to each device, and a signed chain of the devices a user holds
@@ -313,7 +313,7 @@ Split:
     (Staged), is a split too, never a wait no event ends: every
     verifier refuses it alike, and it is held against its signer when its signature is that
     device's by Ed25519's plain equation and its key of large order (Succeeded).
-  from: [Keyring, sync/peers.Chain]
+  from: [Keyring, sync/peers.Link]
 
 Succeeded:
   rule: >-

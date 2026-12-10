@@ -18,60 +18,28 @@ Effects:
 
 Stamp:
   rule: >-
-    A frame's stamp is a Lamport clock, one past the greatest of the member's last, a frame's or a
-    link note's (Tree), and every stamp it has placed, given once for the frame's life: in the
-    commit that queues it when its gate is open then and no own frame before it waits, and otherwise
-    at its first send, on a link or in a push, once its gate is open (fields/conflicts.yaml, Front).
-    A frame whose gate is shut waits unstamped, and every own frame queued after it: offered to no
-    link, answered to no take and carried by no push. A waiting frame's rows and held records rank
-    above every stamp, its held records folding as unframed ones do, and the waiting frames take
-    their stamps in counter order, each one past the clock, which is past every stamp the member
-    placed and every mark and floor it landed, so each row and held record of it moves to its stamp
-    keeping its place on its device (`lean/Embedded/Front.lean`, `restamp_keeps`, `place_kept`,
-    `waiting_keeps`, `floor_keeps`), and a frame queued after outranks it. A frame still waiting
-    when its session closes never takes a stamp: its record goes unframed, as one queued with no
-    session open. The push that registers the store waits on nothing: it stamps each frame it
-    carries as it is dispatched (`registering_goes`), and every other wait ends at a landing at or
-    past the registration (`lands_opens`), the driver asking for the chunks of each field a waiting
-    frame's gate waits on meanwhile; a read of them the deployment refuses ends the wait as a
-    landing does, the frame going as it stands for the deployment to judge, but only while the store
-    stays open: no chunk raised the clock, so the refusal is kept nowhere and a reopen shuts the
-    gate again until the chunks land. A gate's landed state is kept in the store, so a gate open
-    before a reopen is open after it, offline too; it cannot open offline for a frame writing a
-    field of a kind other than a text while the store is unregistered, no push of it ever settled,
-    nor while that field's chunks have not landed in a query set at or past the registration: such a
-    frame waits for the device to come online. The commit that marks the frame first sent chains and
-    signs it (Signed). The store keeps it whether or not a session is open: a landing with none open
-    raises it, an open starts from it and a close keeps it, so a frame never meets a mark or floor
-    of its principal the store landed before it (`lean/Embedded/Front.lean`, `after_clear`,
-    `before_skips`); and the store's clock is never fed a peer's time. A frame's turn is its draw,
-    the fresh writers its store drew after a cut before it (sync/reclaim.Fresh), then its
+    An end's clock is a Lamport clock, one past the greatest of every stamp it gave and every link
+    note it holds (Tree), each stamp given once, in its own commit. The store keeps it whether or
+    not a session is open, so a note made after a restart outranks every note made before, and the
+    store's clock is never fed a peer's time. It stops at 2^53 - 1, the greatest integer Convex's
+    numbers hold exactly, and a message stamped past it is refused (Bounded). A frame's turn is its
+    draw, the fresh writers its store drew after a cut before it (sync/reclaim.Fresh), then its
     counter, its record's place among every record its store wrote in that draw, under any writer:
     one past the record's counter and the counters the draw's earlier writers took, each rotation
     (sync/reclaim.Rotate) adding the retired writer's push its fresh writer's push 0 took over, or
     its next where none moved, so a draw's first record is frame 1, a counter of 0 holds none, no
     two records of a draw share a frame, and a moved record keeps the frame its fresh writer's
-    numbering gives it (`lean/Embedded/Session.lean`, `frames_unique`, `frames_follow`, where a
-    record's own counter collided, `old_collides`). A cut takes the store's numbering back with its
-    records, so a fresh writer's frames go under the next draw, which no frame went under: a frame
-    goes only once its store's marker is fenced (storage/durability.md, Marker), and that fence keeps the draw it goes under
-    (`lean/Embedded/Cut.lean`, `writer_unequivocal`); the frame states the writer and the push its
-    record goes in, and every path that names a record's frame reads it from the frame or from that
-    numbering, never by the record's counter alone, nor a retired writer's queued record by the draw
-    the store frames under now: the replica keeps each retired writer's draw and the frame before
-    its push 0, and its records' frames are read from them (sync/reclaim.Fresh). The draw only grows
+    numbering gives it. A cut takes the store's numbering back with its records, so a fresh
+    writer's frames go under the next draw, which no frame went under: a frame goes only once its
+    store's marker is fenced (storage/durability.md, Marker), and that fence keeps the draw it goes
+    under (`lean/Embedded/Cut.lean`, `writer_unequivocal`). Every path that names a record's frame
+    reads it from the frame or from that numbering, never by the record's counter alone, nor a
+    retired writer's queued record by the draw the store frames under now: the replica keeps each
+    retired writer's draw and the frame before its push 0 (sync/reclaim.Fresh). The draw only grows
     for an author: a partition cleared with nothing queued takes a new replica whose frames go under
-    the next draw, past every frame number its writers took, for the directory keeps the author's
-    index (sync/auth/partitions.Clear). Every record below the front of the member's queue is
-    decided, its own floor whatever records it pushed before a session framed any. A held record's
-    push states its frame's stamp, which ranks its keyed resets (fields/conflicts.yaml, Framed), and
-    the clock absorbs the greatest stamp of the member's principal among the floors of the chunks it
-    lands, and every mark they carry (fields/conflicts.yaml, Front), so every frame it stamps after
-    outranks every reset it landed. The clock stops at 2^53 - 1, the greatest integer Convex's
-    numbers hold exactly: a frame stamped there ranks as unframed, and a frame or push stamped past
-    it is refused (`EMBEDDED_INADMISSIBLE` `limitExceeded` on the deployment), writes nothing and is
-    neither placed nor absorbed. A room frame takes no stamp and waits on no gate: it is built and
-    signed in the commit of its write, and ranks as Ranked states.
+    the next draw, for the directory keeps the author's index (sync/auth/partitions.Clear). A room
+    frame takes no stamp and waits on no gate: it is built and signed in the commit of its write,
+    and ranks as Ranked states.
   from: [Effects, sync/reclaim.Rotate, principles.Deterministic, principles.Events]
   source:
     - name: Lamport, Time, Clocks, and the Ordering of Events in a Distributed System (1978)
@@ -194,7 +162,7 @@ Link:
     author's last turn it holds, and each stream carries an author's frames in turn order past the
     turn its take named, so every frame below it is held, was dropped as superseded, or was one a
     cut took back from its author that the end never held, which its writer's seal decides
-    (sync/reclaim.Peered): its author holds it no more, so no member is owed it, and a member that
+    (sync/reclaim.Sealed): its author holds it no more, so no member is owed it, and a member that
     placed it and one past it on the vector differ until the deployment decides it, by a run or the
     seal, and then hold the same (`lean/Embedded/Cut.lean`, `lost_decided_by_seal`); members
     converge on such a frame only through the deployment. One that reaches the end late, over a
@@ -706,61 +674,21 @@ Moved:
     alone names the move, from what the fresh writer's push states. The rotation's commit keeps,
     with the replica's writer, the retired writer's push the fresh writer's push 0 takes over (the
     first it moved), and the batch carrying push 0 states it; the fresh writer's first admitted
-    push files it with the writer's ancestry beside the writer it succeeded (mutations/admission.Bound),
-    never changed after. A status read of a member's placed record answers, beside the writer's
-    own, the writer that succeeded it, that push, and the successor's status, decided push and
-    index on the same snapshot, and a push's answer names them of each member writer it carries.
-    A member re-keys each placed record pending under the retired writer at or past that push to
-    the successor and the push less it, in the transition whose answer names it, before that
-    transition's chunks land, so the successor's status releases it in the transition that lands
-    its fold, and its decided frames are the successor's decided push plus it: no order of the
-    frame, the successor's admission and the chunks carrying its fold shows the record twice, and
-    every order ends with one view of one write (`lean/Embedded/Moved.lean`, `succeeded_once`,
-    `succeeded_ends`, `admitted_once`, `admitted_ends`), where keeping the frame's writer showed it
-    twice in every order (`old_stuck`) and a move sent over the links, a channel no event orders
-    with the deployment's, showed it twice wherever the fold landed first (`moved_late`). The
-    retired writer counts as decided only below that push. A carried batch states none, so a
-    record moved and then carried by another store keeps the frame's writer; and a copy of the
-    store pushing under the retired writer past that push, an equivocation of its session, has its
-    placed records re-keyed with the moved ones.
+    push files it with the writer's ancestry beside the writer it succeeded
+    (mutations/admission.Bound), never changed after. A status read of a member's placed record
+    answers, beside the writer's own, the writer that succeeded it, that push, and the successor's
+    status, decided push and index on the same snapshot, and a push's answer names them of each
+    member writer it carries. The retired writer counts as decided only below that push. A carried
+    batch states none, so a record moved and then carried by another store keeps the frame's
+    writer.
   from:
     [
       Released,
       sync/reclaim.Rotate,
       mutations/admission.Bound,
       principles.Events,
-      principles.Cost,
       principles.Deterministic,
     ]
-
-Chain:
-  rule: >-
-    Each end keeps a digest of every author's frames beside each frame, `digest(previous chain,
-    frame)` (8 bytes, domain `sync/session-chain`), a draw's first frame chaining from none, and
-    `hello` names each author's chain at its turn, which the far end compares with its own at that
-    turn; a frame is sent with the chain before it only where the far end's vector does not end at
-    the frame before it, so a live stream carries none, and a frame arriving at an `(author, draw,
-    counter)` the end holds is compared too. Two different frames at one `(author, draw, counter)`,
-    each its author's signed frame, are an equivocation, a fork that convicts its device (Signed); a
-    chain the end cannot know, its frame reached out of order with none given, is compared with
-    nothing. The chain stays the deployment's verifier: each record's push states its author's chain
-    through the record's frame where the pushing end holds it (8 bytes), and the author's admission
-    keeps the chain at its `readyThrough`, written in the patch that moves it, so no read joins the
-    push. The push reads the chain from the call's framed record (storage/outbox.md, Framed), and a
-    carried push at the frame its session keyed the record by (Carried), never by its counter, which
-    a rotation moves (`lean/Embedded/Session.lean`, `chain_whole`, `old_misreads`), and the rank of
-    its keyed resets breaks a stamp tie on it (fields/conflicts.yaml, Framed): a member places a
-    frame at the chain it holds through it, and ranks its own record at the chain its first send
-    gives it. That chain digests the frame, whose rows spell the edits the record's write folded, so
-    the write folds it at a zero chain and the first send folds it again from the head, with the
-    records that read what it read, so the floors it left rank at the chain. A text's and its marks'
-    folds keep no floor and read no rank, so a record that edits only those stands as its write
-    folded it: a send folds again only what a floor of the record can meet.
-  from: [Link, errors/codes.PeerRefused, principles.Authorization]
-  source:
-    - name: Kleppmann, Making CRDTs Byzantine Fault Tolerant (2022)
-      what: a hash chain over an author's operations makes two operations at one position detectable
-      url: https://martin.kleppmann.com/papers/bft-crdt-papoc22.pdf
 
 Signed:
   rule: >-
@@ -787,7 +715,6 @@ Signed:
   from:
     [
       Link,
-      Chain,
       Released,
       Members,
       Scope,
@@ -1058,9 +985,7 @@ Indexed:
     status read of each would answer on the chunks' own snapshot, its index among it, as it carries
     the own index: the chunks land with those records named by the index, and those the status
     shows folded leave with them, in the transition that lands their fold, so the view follows the
-    chunks at once and nothing waits on a status or on an author that stays offline; naming only
-    the writers not yet indexed showed an indexed writer's record twice until the next status
-    (`lean/Embedded/Session.lean`, `named_once`, `named_ends`, `old_doubles`). An own record naming a member by its
+    chunks at once and nothing waits on a status or on an author that stays offline. An own record naming a member by its
     held index waits as Return's held record does, so the status names the index first; once that
     member's records it saw are released, a refused one included, it is pushed as it stands, and
     the deployment's fold applies what it names as the member that pushes it shows it, a child
@@ -1415,8 +1340,7 @@ Ranked:
     a restore brings back under its key resumes past every turn it sent where its host keeps a
     marker no backup holds (sync/keys.yaml, Slot), so no honest author writes two frames at one
     turn; elsewhere a restore that resumes an older turn is one device running twice (Forked). A record's room frame
-    is built and signed in the commit of its write and takes no stamp, so it waits on no gate
-    (Stamp): its header holds its room author, its room turn, its anchor (Room) with the audience
+    is built and signed in the commit of its write and takes no stamp (Stamp): its header holds its room author, its room turn, its anchor (Room) with the audience
     log's 32-byte chain digest at it, its era, the digest of its body, its principal's `(writer, counter)`, the record's id with the digest of
     each of its parts (Placed), the membership deletes it carries (Room; sync/keys.yaml, Added), and
     at most two references: `prev`, its author's previous room frame, and `top`, the deepest frame
@@ -1757,7 +1681,6 @@ Forked:
     forked writes gone.
   from:
     [
-      Chain,
       Signed,
       Released,
       Room,

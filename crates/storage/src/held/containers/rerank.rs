@@ -16,8 +16,8 @@ use super::{Containers, Draft, rejoin};
 type Named = (usize, Arc<[u8]>);
 
 impl Containers {
-    /// docs/spec/sync/peers.yaml, Chain, Stamp: own records `moved`, each framed at the rank
-    /// beside it before its chain or stamp moved it, fold again at their ranks now. One whose
+    /// docs/spec/sync/peers.yaml, Ranked: own records `moved`, each framed at the rank beside it
+    /// before its room frame moved it, fold again at their ranks now. One whose
     /// every edit is a keyed container's folds by name ([`Self::rerank`]); every other folds
     /// again with the records that read what it read, in one refresh for them all.
     pub(super) fn reranked(&mut self, moved: &[(Dot, Option<Framed>)]) -> Result<(), StorageError> {

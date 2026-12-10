@@ -452,7 +452,7 @@ theorem sealed_final : ∀ es ∈ histories session 5, (run .sealed es).late = f
 /-! ## Peers: a placed record is its writer and counter
 
 One author device, its frames and one member (`docs/spec/sync/peers.yaml`, Stamp, Placed,
-Signed, Released, Indexed; `docs/spec/sync/reclaim.yaml`, Peered). The author writes under the
+Signed, Released, Indexed; `docs/spec/sync/reclaim.yaml`, Sealed). The author writes under the
 `sealed` design: a marker the first send arms, a fresh writer at an open after a cut, its retired
 writers named sealed by the next call. Every record is framed as it is written, the frame stamped
 one past the author's Lamport clock, which a cut takes back with the store. A frame states its
@@ -463,22 +463,14 @@ Two ways a member keys an author's frames are weighed:
 
 - `place`, as the product stood: by author and frame number, every writer of an author held under
   the author's one session place. A cut that took back a framed record numbers the fresh writer's
-  first frame as the lost one, an equivocation (`place_equivocates`), and once the author has a
-  fresh writer the place holds two writers' items unindexed, the oracle's class 257 ("one writer's
+  first frame as the lost one, an equivocation, and once the author has a fresh writer the place holds two writers' items unindexed, the oracle's class 257 ("one writer's
   places under two ties", `place_two_ties`), with no cut needed: a crash with the marker set does
   it.
 - `writer`: by author, writer and counter, each writer of an author its own held index. No two
-  frames meet at one key (`writer_unequivocal`), each index holds one writer by construction, and
-  a member ends on the log with nothing placed and no writer held unindexed (`peers_end`): a writer
-  leaves the member's held indexes once a read shows a row of it (the dictionary names it) or shows
-  it sealed, and a placed record once a read shows a row at its counter or its writer sealed.
-
-A frame's rank breaks a stamp tie by the writer before the counter: a cut takes the clock
-back, so the lost frame and the fresh writer's first carry one stamp (`stamps_tie`), while under
-one writer stamps follow counters, and no two frames share a rank (`ranks_distinct`,
-`ranks_follow`). Writers are drawn in order here; the distinctness needs only a key one writer
-has alone, which the product takes as the writer's tie, the same on every member. Every frame a fresh writer sends first names the writer it succeeds
-(`succession_stated`).
+  frames meet at one key (`writer_unequivocal`), and each index holds one writer by construction:
+  a writer leaves the member's held indexes once a read shows a row of it (the dictionary names
+  it) or shows it sealed, and a placed record once a read shows a row at its counter or its writer
+  sealed.
 -/
 
 namespace Peers
@@ -625,67 +617,21 @@ def run (k : Keying) (es : List Event) : S := es.foldl (step k) {}
 def equivocal (k : Keying) (s : S) : Bool :=
   s.air.any fun f => s.air.any fun g => f.key k == g.key k && f.record.seed != g.record.seed
 
-/-- A frame's rank: its stamp, then its writer's order (writers are drawn in order), then its
-counter. -/
-def Frame.rank (f : Frame) : Nat × Nat × Nat := (f.stamp, f.record.writer, f.record.counter)
-
-def ranksDistinct (s : S) : Bool :=
-  s.air.all fun f => s.air.all fun g => f.record.seed == g.record.seed || f.rank != g.rank
-
-/-- Under one writer, a later counter carries a later stamp. -/
-def ranksFollow (s : S) : Bool :=
-  s.air.all fun f => s.air.all fun g =>
-    !(f.record.writer == g.record.writer && f.record.counter < g.record.counter) || f.stamp < g.stamp
-
-def stated (s : S) : Bool :=
-  s.air.all fun f => f.record.writer == 0 || f.record.counter != 0 || f.succeeds.isSome
-
-def drain : List Event := [.push, .push, .push, .push, .push, .push, .hear, .read]
-
-def ended (k : Keying) (es : List Event) : Bool :=
-  let s := run k (es ++ drain)
-  s.author.queue.isEmpty && s.member.placed.isEmpty && s.member.held.isEmpty &&
-    !s.member.equivocated && !s.member.tied
-
 def session : List Event := [.write, .push, .fence, .cut, .hear, .read]
-
-/-- A framed record the cut took back and the fresh writer's first: one frame number, two seeds. -/
-def lost : List Event := [.write, .cut, .write]
 
 /-- The oracle's 257: a record framed and heard, the process killed with the marker set (a fence
 of everything, then the cut), the fresh writer's record framed and heard. -/
 def crashed : List Event := [.write, .hear, .fence, .cut, .write, .hear]
-
-theorem place_equivocates :
-    equivocal .place (run .place lost) = true ∧ equivocal .writer (run .writer lost) = false ∧
-      (run .place (lost ++ [.hear])).member.equivocated = true := by
-  decide
 
 theorem place_two_ties :
     (run .place crashed).member.tied = true ∧ (run .writer crashed).member.tied = false ∧
       (run .writer crashed).member.held = [0, 1] := by
   decide
 
-theorem stamps_tie :
-    ((run .writer lost).air.map (·.stamp)) = [1, 1] ∧ ranksDistinct (run .writer lost) = true := by
-  decide
-
 set_option maxRecDepth 100000 in
 theorem writer_unequivocal :
     ∀ es ∈ histories session 5, equivocal .writer (run .writer es) = false ∧
       (run .writer es).member.equivocated = false ∧ (run .writer es).member.tied = false := by
-  decide +kernel
-
-set_option maxRecDepth 100000 in
-theorem ranks_distinct :
-    ∀ es ∈ histories session 5, ranksDistinct (run .writer es) = true ∧
-      ranksFollow (run .writer es) = true ∧ stated (run .writer es) = true := by
-  decide +kernel
-
-set_option maxRecDepth 100000 in
-/-- Every member ends on the log: nothing queued, nothing placed, no writer held unindexed, no
-equivocation and no index under two writers. -/
-theorem peers_end : ∀ es ∈ histories session 4, ended .writer es = true := by
   decide +kernel
 
 /-- A member's vector entry for the author: the last frame it placed, by writer (writers are
@@ -713,7 +659,7 @@ def split : List Event := [.write, .hear, .cut, .write, .hear]
 
 /-- The second member's vector is past the lost frame, so no take carries it: the two hold
 different frames until the deployment decides the lost one, by the seal of its writer, and then
-hold the same, nothing (sync/peers.yaml, Link; sync/reclaim.yaml, Peered). -/
+hold the same, nothing (sync/peers.yaml, Link; sync/reclaim.yaml, Sealed). -/
 theorem lost_decided_by_seal :
     let s := run .writer split
     let near := take { placed := s.air.drop 1 } s.member

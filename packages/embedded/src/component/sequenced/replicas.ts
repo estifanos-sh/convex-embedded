@@ -263,20 +263,20 @@ export class Replicas {
   }
 
   /** {@link Counter}, {@link Resend}, {@link Clock}, {@link Taken}, {@link Sealed}: what admits `counter` against `readyThrough`, `held` saying whether its receipt
-   * holds the record's claim, only its seed, or another record's seed; `behind` and `stale` say how
-   * a record at the next counter stands against its replica's clock; a sealed writer's
-   * record past `readyThrough` is answered `reclaimed`, as a second copy's. */
+   * holds the record's claim, only its seed, or another record's seed; `behind` says how a record at
+   * the next counter stands against its replica's clock; a sealed writer's record past
+   * `readyThrough` is answered `reclaimed`, as a second copy's. */
   static #admit(
     this: void,
     counter: number,
     readyThrough: number,
     receipt: Receipt | null | undefined,
     held: (receipt: Receipt) => "receipted" | "other" | "taken",
-    { behind = false, stale = false, sealed = false } = {},
+    { behind = false, sealed = false } = {},
   ): Admit<Receipt> {
-    if (counter > readyThrough && sealed) return { kind: "stale" };
+    if (counter > readyThrough && sealed) return { kind: "sealed" };
     if (counter > readyThrough + 1) return { kind: "past" };
-    if (counter > readyThrough) return { kind: behind ? "behind" : stale ? "stale" : "next" };
+    if (counter > readyThrough) return { kind: behind ? "behind" : "next" };
     if (receipt === null || receipt === undefined) return { kind: "retired" };
     const kind = held(receipt);
     return kind === "receipted" ? { kind, receipt } : { kind };

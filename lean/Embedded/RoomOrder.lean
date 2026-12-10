@@ -1238,8 +1238,7 @@ concurrent one ranked below it is absorbed whole at every end (`record_floor`), 
 skips it. Another principal's op, framed or plain, meets the floor as before. -/
 
 /-- **Roomed floor stands.** A floor the principal `R` left blocks no op of another principal and
-no plain op, and collecting it changes nothing such an op shows: no roomed floor needs collecting
-(fields/conflicts.yaml, Front, deleted with the session engine). -/
+no plain op, and collecting it changes nothing such an op shows: no roomed floor needs collecting. -/
 theorem roomed_floor_stands (R F : Nat) (s : Slot V) (f : Rank) (hf : s.floor = some (R, f))
     (e : Eff V) (he : ∀ r, e.who ≠ .framed R r) :
     blocks s.floor e.who = false ∧

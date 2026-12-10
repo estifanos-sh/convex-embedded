@@ -15,8 +15,8 @@ none and for a sum's), and its floor: the principal and the rank `[L, chain, op]
 Input, per sequence:
 - `name`;
 - `records`: `id`, `principal` (a string, or null for a plain record), `L`, `writer`, `frame`,
-  `chain` (below 2^53: a rank's chain is 8 bytes, `docs/spec/sync/peers.yaml, Chain`, and the
-  runner and the TypeScript port read the trace's numbers as doubles, so a wider one would part
+  `chain` (below 2^53: the ports read `L` and `chain` as a room rank's depth and author
+  (`docs/spec/sync/peers.yaml, Ranked`), and the runner and the TypeScript port read the trace's numbers as doubles, so a wider one would part
   them from the oracle on its rounding), `ops` and `before` (the ids of the records in its causal
   past), and `rotated`, the `writer` and `frame` its push goes under once its author rotated
   (`docs/spec/sync/reclaim.yaml, Rotate`), which no rank reads;
