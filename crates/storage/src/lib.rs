@@ -41,7 +41,7 @@ pub use driver::{
     unclosed, withdrawn,
 };
 pub use error::{StorageError, panic_message};
-pub use fields::{Asked, Cursor, Fed, Follow, Followed, Tail, TailRow, Unshown};
+pub use fields::{Asked, Cursor, Fed, Follow, Followed, Stand, Tail, TailRow, Unshown};
 pub use keyspace::book::{Addresses, Member};
 #[cfg(feature = "counters")]
 pub use keyspace::documents::keyed;

@@ -94,7 +94,7 @@ impl Feeds {
             fields.unfollowed_all()?;
             let mut followed = Vec::new();
             for follow in fields.followed()? {
-                if follow.unlanded {
+                if follow.stand.unlanded() {
                     fields.unlisting(&follow.table, &follow.row)?;
                 }
                 let owed = fields.owed(&place(&follow))?.is_some();
@@ -333,14 +333,14 @@ impl Feeds {
         self.held.get(&follow.name).is_none_or(|held| {
             (held.follow.cap.is_none() && follow.cap.is_some())
                 || Self::reopens(&held.follow, follow)
-                || (held.follow.unlanded && !follow.unlanded)
+                || (held.follow.stand.unlanded() && !follow.stand.unlanded())
                 || held.follow.waits != follow.waits
         })
     }
 
     fn reopens(was: &Follow, now: &Follow) -> bool {
-        (was.up_to != now.up_to || was.unlanded != now.unlanded || was.opened != now.opened)
-            && now.unlanded
+        (was.up_to != now.up_to || was.stand != now.stand)
+            && now.stand.unlanded()
             && now.cap.is_some()
     }
 
@@ -358,7 +358,8 @@ impl Feeds {
             );
             return false;
         };
-        let anew = held.follow.up_to != follow.up_to || held.follow.unlanded != follow.unlanded;
+        let anew = held.follow.up_to != follow.up_to
+            || held.follow.stand.unlanded() != follow.stand.unlanded();
         let reopened = Self::reopens(&held.follow, &follow);
         held.follow = follow;
         if anew && held.follow.cap.is_some() {
@@ -372,14 +373,14 @@ impl Feeds {
         let shown = self
             .held
             .iter()
-            .filter(|(_, held)| !held.follow.landed)
+            .filter(|(_, held)| !held.follow.stand.landed())
             .map(|(name, held)| {
                 format!(
                     "{name} opened={} cap={} upTo={} landed={}",
                     held.seed.opened(),
                     held.follow.cap.is_some(),
                     held.follow.up_to.unwrap_or(-1),
-                    held.follow.landed
+                    held.follow.stand.landed()
                 )
             })
             .collect::<Vec<_>>();
@@ -408,7 +409,7 @@ impl Feeds {
         let name = storage::reference(&at.0, &at.1, &at.2);
         let owed = self.held.get(&name).is_some_and(|held| match held.seed {
             Seed::Unopened => true,
-            Seed::Opened => held.follow.unlanded,
+            Seed::Opened => held.follow.stand.unlanded(),
             Seed::Wire { .. } => false,
         });
         if owed {

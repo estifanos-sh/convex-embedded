@@ -68,7 +68,7 @@ pub fn crossed(dir: &Path, exit_first: bool) -> Result<(usize, u64, usize), Stri
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((waiting, reader.fields().let_go(), played.pushed))
 }
@@ -130,7 +130,7 @@ pub fn crowded(dir: &Path, n: usize) -> Result<(usize, u64, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((waiting, reader.fields().let_go(), played.reads - first))
 }
@@ -230,7 +230,7 @@ pub fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], Strin
             .followed()
             .map_err(|error| error.to_string())?
             .iter()
-            .filter(|follow| follow.cap.is_some() && !follow.landed)
+            .filter(|follow| follow.cap.is_some() && !follow.stand.landed())
             .count();
         let refused = played.refusals - refusals;
         println!("H1 unrevoked {n} sealed: {refused} refused, {capped} waiting under a capability");

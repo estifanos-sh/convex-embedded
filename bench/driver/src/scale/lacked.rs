@@ -204,7 +204,7 @@ fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
         .followed()
         .map_err(error)?
         .iter()
-        .any(|follow| follow.unlanded && follow.up_to == Some(9));
+        .any(|follow| follow.stand.unlanded() && follow.up_to == Some(9));
     Ok((bound, unlanded))
 }
 

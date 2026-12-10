@@ -750,10 +750,6 @@ pub struct Asked {
 
 /// A followed field as the driver subscribes to it.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "each a fact of the field the driver compares on its own"
-)]
 pub struct Follow {
     pub table: String,
     pub row: String,
@@ -762,12 +758,32 @@ pub struct Follow {
     pub cursor: Option<Cursor>,
     pub cap: Option<String>,
     pub up_to: Option<i64>,
-    pub landed: bool,
-    pub unlanded: bool,
-    /// docs/spec/fields/log.yaml, Seeded: the unlanded writes' bound is an `open`'s.
-    pub opened: bool,
+    pub stand: Stand,
     /// docs/spec/fields/log.yaml, Unrendered: the field's row waits at a bound.
     pub waits: bool,
+}
+
+/// docs/spec/fields/base.yaml, Landed; docs/spec/fields/log.yaml, Unlanded
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    Followed,
+    /// docs/spec/fields/log.yaml, Seeded
+    Unlanded {
+        opened: bool,
+    },
+    Landed,
+}
+
+impl Stand {
+    #[must_use]
+    pub const fn landed(self) -> bool {
+        matches!(self, Self::Landed)
+    }
+
+    #[must_use]
+    pub const fn unlanded(self) -> bool {
+        matches!(self, Self::Unlanded { .. })
+    }
 }
 
 /// docs/spec/fields/feeds.yaml, Tail

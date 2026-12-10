@@ -268,7 +268,7 @@ pub fn unanswered(dir: &Path, again: bool) -> Result<[usize; 4], String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     let went = usize::try_from(reader.fields().let_go()).unwrap_or(usize::MAX);
     Ok([played.seeds, went, waiting, played.followed()])
@@ -319,14 +319,14 @@ pub fn past(dir: &Path, ahead: u64) -> Result<(usize, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     let landed = reader
         .fields()
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.landed)
+        .filter(|follow| follow.stand.landed())
         .count();
     Ok((waiting, landed))
 }
@@ -387,7 +387,7 @@ pub fn resubscribed(dir: &Path) -> Result<(usize, u64, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((waiting, reader.fields().let_go(), played.pushed))
 }
@@ -424,7 +424,7 @@ pub fn unlisted(dir: &Path) -> Result<(usize, u64, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((waiting, reader.fields().let_go(), played.pushed))
 }
@@ -469,7 +469,7 @@ pub fn identified(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((
         waiting,

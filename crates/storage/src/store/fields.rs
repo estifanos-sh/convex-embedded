@@ -17,8 +17,8 @@ use super::Txn;
 use crate::data::put_path;
 use crate::error::StorageError;
 use crate::fields::{
-    Deferred, Fed, Follow, Followed, Grant, Kept, Logged, Meta, Names, Reach, Renames, Retired,
-    Round, Tail, Typed, Unlanded, Unshown, engine,
+    Deferred, Fed, Follow, Followed, Grant, Ground, Kept, Logged, Meta, Names, Reach, Renames,
+    Retired, Round, Stand, Tail, Typed, Unlanded, Unshown, engine,
 };
 use crate::keyspace::Keys;
 use crate::keyspace::fields::{FieldPlace, Place};
@@ -2146,9 +2146,13 @@ impl Txn<'_> {
             cursor: meta.cursor,
             cap,
             up_to,
-            landed: meta.landed(),
-            unlanded: meta.unlanded().is_some(),
-            opened: meta.unlanded().is_some_and(|unlanded| unlanded.opened),
+            stand: match &meta.ground {
+                Ground::Followed => Stand::Followed,
+                Ground::Unlanded(unlanded) => Stand::Unlanded {
+                    opened: unlanded.opened,
+                },
+                Ground::Landed => Stand::Landed,
+            },
             waits: meta.round.is_some(),
         })
     }

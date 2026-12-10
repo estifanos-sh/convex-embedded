@@ -151,7 +151,7 @@ pub fn plain(dir: &Path, case: Plain) -> Result<Planed, String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok(Planed {
         waiting,
@@ -229,7 +229,7 @@ pub fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
         .followed()
         .map_err(|error| error.to_string())?
         .iter()
-        .filter(|follow| follow.unlanded && !follow.landed)
+        .filter(|follow| follow.stand.unlanded())
         .count();
     Ok((waiting, played.watches, played.pushed, played.fielded))
 }
