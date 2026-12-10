@@ -44,9 +44,11 @@
  * ran that conflicted, by name (`{"frames": [], "ran": {name: runs}, "jobs": {runs, read, written,
  * conflicted: {name: runs}, spent: {name: {read, written}}}}`); `{"pushes": true}` each
  * `embedded:push` a device core ran, its nested calls, documents read and written, records sent
- * and answered and the conflicts it would meet (`{"frames": [], "pushes": [{calls, read, written,
- * sent, answered, push, settle}]}`,
- * {@link Socket.pushes}); `{"pulls": true}` each query's runs
+ * and answered and the conflicts it would meet, each `table.index[fields]` (`{"frames": [],
+ * "pushes": [{calls, components, reads, read, written, tabled, sent, answered, segments, push,
+ * settle}]}`, {@link Socket.pushes}); `{"settles": true}` each scheduled job run, its calls and
+ * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
+ * tabled}]}`); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
  * invalidated, diverged}}}`, `diverged` the runs that answered it);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
@@ -117,10 +119,25 @@ import { embeddedManifest } from "../linear/convex/_embedded/contract";
 import { components } from "../linear/convex/mount";
 import schema from "../linear/convex/schema";
 import { pull, push } from "../linear/convex/embedded";
+import * as notesBlocks from "../../../../demos/notes/convex/blocks";
+import * as notesInvites from "../../../../demos/notes/convex/invites";
+import * as notesMembers from "../../../../demos/notes/convex/members";
+import * as notesPages from "../../../../demos/notes/convex/pages";
+import * as notesSpaces from "../../../../demos/notes/convex/spaces";
+import * as notesBlocksTransport from "../../../../demos/notes/convex/_embedded/transport/blocks";
+import * as notesInvitesTransport from "../../../../demos/notes/convex/_embedded/transport/invites";
+import * as notesMembersTransport from "../../../../demos/notes/convex/_embedded/transport/members";
+import * as notesPagesTransport from "../../../../demos/notes/convex/_embedded/transport/pages";
+import * as notesSpacesTransport from "../../../../demos/notes/convex/_embedded/transport/spaces";
+import * as notesSettled from "../../../../demos/notes/convex/_embedded/transport/_settle";
+import * as notesKeyrings from "../../../../demos/notes/convex/_embedded/keyrings";
+import { embeddedManifest as notesManifest } from "../../../../demos/notes/convex/_embedded/contract";
+import notesSchema from "../../../../demos/notes/convex/schema";
+import { pull as notesPull, push as notesPush } from "../../../../demos/notes/convex/embedded";
 import { Registry } from "./registry";
 import * as paired from "./paired";
 import * as straddle from "./straddle";
-import { type Read, type Tables, Versions } from "./store";
+import { type Read, type Tabled, type Tables, Versions } from "./store";
 
 /** The prefix of a Convex Auth session's id, the rest its user's. */
 const SESSION = "session-";
@@ -153,9 +170,94 @@ const counted = (frame: Record<string, unknown>, name: string): number => {
   return value;
 };
 
+/** A deployment the socket serves: its contract and schema, its push and pull, each module with
+ * its transport, and every other module by the prefix its functions are named under. */
+interface Application {
+  readonly convexDir: string;
+  readonly manifest: typeof embeddedManifest | typeof notesManifest;
+  readonly schema: typeof schema | typeof notesSchema;
+  readonly push: unknown;
+  readonly pull: unknown;
+  readonly modules: readonly (readonly [string, object, object])[];
+  readonly others: readonly (readonly [string, object])[];
+}
+
+/** By the socket's argument; each `convexDir` from the built `socket.mjs`, which lives in the
+ * package's `node_modules/.cache/oracle-build`. */
+const APPLICATIONS: Readonly<Record<string, Application>> = {
+  bench: {
+    convexDir: fileURLToPath(new URL("../../../bench/linear/convex", import.meta.url)),
+    manifest: embeddedManifest,
+    schema,
+    push,
+    pull,
+    modules: [
+      ["reads", reads, readsTransport],
+      ["borns", borns, bornsTransport],
+      ["ceilings", ceilings, ceilingsTransport],
+      ["notes", notes, notesTransport],
+      ["history", history, historyTransport],
+      ["joined", joined, joinedTransport],
+      ["kinds", kinds, kindsTransport],
+      ["nests", nests, nestsTransport],
+      ["papers", papers, papersTransport],
+      ["parts", parts, partsTransport],
+      ["settled", parented, settledTransport],
+      ["spreads", spreads, spreadsTransport],
+      ["structured", structured, structuredTransport],
+      ["vaults", vaults, vaultsTransport],
+      ["watch", watch, watchTransport],
+    ],
+    others: [
+      ["_embedded/transport/_settle", settled],
+      ["raw", raw],
+      ["settledJobs", settledJobs],
+      ["straddle", straddle],
+      ["paired", paired],
+      ["_embedded/keyrings", keyrings],
+    ],
+  },
+  // The notes demo's own functions (`demos/notes/convex`): its spaces, their members, invites,
+  // pages and blocks, which every page table names the space's audience of.
+  notes: {
+    convexDir: fileURLToPath(new URL("../../../../../demos/notes/convex", import.meta.url)),
+    manifest: notesManifest,
+    schema: notesSchema,
+    push: notesPush,
+    pull: notesPull,
+    modules: [
+      ["blocks", notesBlocks, notesBlocksTransport],
+      ["invites", notesInvites, notesInvitesTransport],
+      ["members", notesMembers, notesMembersTransport],
+      ["pages", notesPages, notesPagesTransport],
+      ["spaces", notesSpaces, notesSpacesTransport],
+    ],
+    others: [
+      ["_embedded/transport/_settle", notesSettled],
+      ["_embedded/keyrings", notesKeyrings],
+    ],
+  },
+};
+
 /** One `embedded:push`'s nested calls, documents read and written, and records carried and
  * answered. */
-type Counted = { calls: number; read: number; written: number; sent: number; answered: number };
+type Counted = {
+  calls: number;
+  /** The component's functions among {@link calls}, by name. */
+  components: Record<string, number>;
+  /** The documents each function called read, those it called included, by name. */
+  reads: Record<string, number>;
+  read: number;
+  written: number;
+  tabled: Tabled;
+  sent: number;
+  answered: number;
+  /** The segments the answer's `trace` timed (docs/spec/sync/status.yaml, Hosted). */
+  segments: Record<string, number>;
+};
+
+/** What a scheduled job's transaction spent: by name, its calls and documents. */
+type Ran = Omit<Counted, "sent" | "answered" | "segments"> & { name: string };
 
 class Socket {
   readonly #store: Versions;
@@ -190,7 +292,12 @@ class Socket {
   } = { runs: 0, read: 0, written: 0, conflicted: {}, spent: {} };
   /** Every push a device core's session ran and every job, in commit order, with its session and
    * footprint; and each session's last push there. */
-  readonly #commits: { session: Session; job: boolean; footprint: Versions["footprint"] }[] = [];
+  readonly #commits: {
+    session: Session;
+    job: boolean;
+    name: string;
+    footprint: Versions["footprint"];
+  }[] = [];
   readonly #pushed = new Map<Session, number>();
   /** Each `embedded:push` a device core's session ran: its nested calls, the documents it read and
    * wrote, and the reads Convex's OCC check would find written, by `table.index`, were it run beside
@@ -198,6 +305,8 @@ class Socket {
    * sends its next push once the last is answered; a job its push scheduled runs beside it), with
    * the records it carried and those it answered. */
   readonly #pushes: (Counted & { session: Session; at: number; since: number | undefined })[] = [];
+  /** Each scheduled job run, in commit order, with what it spent. */
+  readonly settles: Ran[] = [];
   /** Each pull kind's runs and the index ranges and point reads they spent. */
   readonly pulls = new Map<
     string,
@@ -213,12 +322,12 @@ class Socket {
   /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
   #snapshot: Tables | undefined;
 
-  /** `contexts`: each module's context reads, as the build counts them into the application's pack. */
-  constructor(contexts: Readonly<Record<string, number>>) {
+  /** `contexts`: each module's context reads, as the build counts them into `application`'s pack. */
+  constructor(application: Application, contexts: Readonly<Record<string, number>>) {
     const installation = new Installation({
       component: components.embedded,
-      manifest: embeddedManifest,
-      schema: new Computed(schema),
+      manifest: application.manifest,
+      schema: new Computed(application.schema),
     });
     const tables = [...installation.indexes.keys()];
     this.#store = new Versions(
@@ -227,42 +336,17 @@ class Socket {
       installation.indexes,
     );
     this.#registry = new Registry(this.#store, contexts);
-    this.#registry.add("embedded:push", push);
-    this.#registry.add("embedded:pull", pull);
-    for (const [module, app, transport] of [
-      ["reads", reads, readsTransport],
-      ["borns", borns, bornsTransport],
-      ["ceilings", ceilings, ceilingsTransport],
-      ["notes", notes, notesTransport],
-      ["history", history, historyTransport],
-      ["joined", joined, joinedTransport],
-      ["kinds", kinds, kindsTransport],
-      ["nests", nests, nestsTransport],
-      ["papers", papers, papersTransport],
-      ["parts", parts, partsTransport],
-      ["settled", parented, settledTransport],
-      ["spreads", spreads, spreadsTransport],
-      ["structured", structured, structuredTransport],
-      ["vaults", vaults, vaultsTransport],
-      ["watch", watch, watchTransport],
-    ] as const) {
+    this.#registry.add("embedded:push", application.push);
+    this.#registry.add("embedded:pull", application.pull);
+    for (const [module, app, transport] of application.modules) {
       for (const [name, registration] of Object.entries(app))
         this.#registry.add(`${module}:${name}`, registration);
       for (const [name, registration] of Object.entries(transport))
         this.#registry.add(`_embedded/transport/${module}:${name}`, registration);
     }
-    for (const [name, registration] of Object.entries(settled))
-      this.#registry.add(`_embedded/transport/_settle:${name}`, registration);
-    for (const [name, registration] of Object.entries(raw))
-      this.#registry.add(`raw:${name}`, registration);
-    for (const [name, registration] of Object.entries(settledJobs))
-      this.#registry.add(`settledJobs:${name}`, registration);
-    for (const [name, registration] of Object.entries(straddle))
-      this.#registry.add(`straddle:${name}`, registration);
-    for (const [name, registration] of Object.entries(paired))
-      this.#registry.add(`paired:${name}`, registration);
-    for (const [name, registration] of Object.entries(keyrings))
-      this.#registry.add(`_embedded/keyrings:${name}`, registration);
+    for (const [prefix, exports] of application.others)
+      for (const [name, registration] of Object.entries(exports))
+        this.#registry.add(`${prefix}:${name}`, registration);
     this.#registry.define("auth/public:getSession", async (args) => Socket.#user(args));
   }
 
@@ -425,6 +509,8 @@ class Socket {
           "Too many reads in a single function execution (limit: 4096). Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.",
         );
       const calls = this.#registry.calls;
+      const called = new Map(this.#registry.called);
+      const reading = new Map(this.#registry.read);
       const value = await this.#registry.mutation(
         name,
         jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
@@ -433,10 +519,23 @@ class Socket {
       if (own && name === "embedded:push") {
         const request: unknown = Reflect.get(Object(Array.isArray(args) ? args[0] : {}), "request");
         const length = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
+        const segments: unknown = Reflect.get(
+          Object(Reflect.get(Object(value), "trace")),
+          "segments",
+        );
         this.#push({
           calls: this.#registry.calls - calls,
+          components: this.#components(called),
+          reads: this.#reads(reading),
           read: spent?.documentsRead ?? 0,
           written: spent?.documentsWritten ?? 0,
+          tabled: this.#store.tabled,
+          segments: Object.fromEntries(
+            (Array.isArray(segments) ? segments : []).map((segment: unknown) => [
+              String(Reflect.get(Object(segment), "name")),
+              Number(Reflect.get(Object(segment), "ms")),
+            ]),
+          ),
           sent:
             length(Reflect.get(Object(request), "records")) +
             length(Reflect.get(Object(request), "asked")),
@@ -483,6 +582,26 @@ class Socket {
     return frames;
   }
 
+  /** The component calls made since the registry's calls stood at `before`, by name. */
+  #components(before: ReadonlyMap<string, number>): Record<string, number> {
+    return Object.fromEntries(
+      [...this.#registry.called]
+        .filter(
+          ([name, calls]) => this.#registry.component(name) && calls > (before.get(name) ?? 0),
+        )
+        .map(([name, calls]) => [name, calls - (before.get(name) ?? 0)]),
+    );
+  }
+
+  /** The documents each function called read since the registry's reads stood at `before`. */
+  #reads(before: ReadonlyMap<string, number>): Record<string, number> {
+    return Object.fromEntries(
+      [...this.#registry.read]
+        .filter(([name, read]) => read > (before.get(name) ?? 0))
+        .map(([name, read]) => [name, read - (before.get(name) ?? 0)]),
+    );
+  }
+
   /** Keeps the push that just committed, with the commits since its session's push before it,
    * which {@link pushes} checks it against. */
   #push(counted: Counted): void {
@@ -494,7 +613,12 @@ class Socket {
       since: this.#pushed.get(session),
     });
     this.#pushed.set(session, this.#commits.length);
-    this.#commits.push({ session, job: false, footprint: this.#store.footprint });
+    this.#commits.push({
+      session,
+      job: false,
+      name: "embedded:push",
+      footprint: this.#store.footprint,
+    });
   }
 
   /** Each push counted, its conflicts found only when asked, outside every answer. */
@@ -506,11 +630,19 @@ class Socket {
         ...new Set(
           beside
             .filter((commit) => (job ? commit.job : !commit.job && commit.session !== session))
-            .flatMap((commit) => [
-              ...this.#store.overlap(footprint.reads, commit.footprint.writes),
-              ...this.#store.overlap(commit.footprint.reads, footprint.writes),
-            ])
-            .map((read) => ("index" in read ? `${read.table}.${read.index}` : read.table)),
+            .flatMap((commit) =>
+              [
+                ...this.#store.overlap(footprint.reads, commit.footprint.writes),
+                ...this.#store.overlap(commit.footprint.reads, footprint.writes),
+              ].map(
+                (read) =>
+                  `${job ? `${commit.name} ` : ""}${
+                    "index" in read
+                      ? `${read.table}.${read.index}[${read.bounds.map(({ field }) => field).join(",")}]`
+                      : `${read.table}._id`
+                  }`,
+              ),
+            ),
         ),
       ];
       return { ...counted, push: conflicts(false), settle: conflicts(true) };
@@ -527,12 +659,29 @@ class Socket {
     for (let runs = 0; this.#registry.pending; runs += 1) {
       if (runs >= JOBS)
         throw new EmbeddedInvariantError("socket: the scheduled jobs never went idle");
+      const called = new Map(this.#registry.called);
+      const reading = new Map(this.#registry.read);
+      const calls = this.#registry.calls;
       const failed = await this.#registry.step();
       if (failed !== undefined) process.stderr.write(`socket: a job failed: ${failed}\n`);
       const read = this.#store.spent?.documentsRead ?? 0;
       const written = this.#store.spent?.documentsWritten ?? 0;
       const named = this.#registry.last ?? "";
-      this.#commits.push({ session: this.#session, job: true, footprint: this.#store.footprint });
+      this.#commits.push({
+        session: this.#session,
+        job: true,
+        name: named,
+        footprint: this.#store.footprint,
+      });
+      this.settles.push({
+        name: named,
+        calls: this.#registry.calls - calls,
+        components: this.#components(called),
+        reads: this.#reads(reading),
+        read,
+        written,
+        tabled: this.#store.tabled,
+      });
       const spent = this.#ran.spent[named] ?? { read: 0, written: 0 };
       this.#ran.spent[named] = { read: spent.read + read, written: spent.written + written };
       this.#ran.runs += 1;
@@ -811,10 +960,12 @@ process.env.CONVEX_CLOUD_URL ??= "https://oracle.convex.cloud";
 // The one relay the directory lists, through which devices of two principals dial each other
 // (docs/spec/sync/peers.yaml, Homes).
 process.env.CONVEX_EMBEDDED_RELAYS ??= "https://relay.oracle.test/";
-// The built `socket.mjs` lives in the package's `node_modules/.cache/oracle-build`.
-const convexDir = fileURLToPath(new URL("../../../bench/linear/convex", import.meta.url));
+const application = APPLICATIONS[process.argv[2] ?? "bench"];
+if (application === undefined)
+  throw new EmbeddedInvariantError(`socket: no application ${String(process.argv[2])}`);
+const { convexDir } = application;
 const contexts = await Contexts.open(convexDir, `${convexDir}/_embedded/transport`, new Set());
-const socket = new Socket(contexts.reads);
+const socket = new Socket(application, contexts.reads);
 const quiet = { log: console.log, info: console.info, warn: console.warn, error: console.error };
 const said = (...args: unknown[]): void => {
   if (process.env.SOCKET_DEBUG !== undefined)
@@ -868,6 +1019,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "ran") === true) {
     process.stdout.write(`${JSON.stringify({ frames: [], ran: socket.ran, jobs: socket.jobs })}\n`);
+    continue;
+  }
+  if (Reflect.get(Object(asked), "settles") === true) {
+    process.stdout.write(`${JSON.stringify({ frames: [], settles: socket.settles })}\n`);
     continue;
   }
   if (Reflect.get(Object(asked), "pushes") === true) {

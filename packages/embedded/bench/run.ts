@@ -17,6 +17,7 @@ import type { Paged } from "../../../docs/spec/fields/log.yaml";
 import type { Begin, Hosted } from "../../../docs/spec/sync/reset.md";
 import type { Cost as Linear } from "../../../docs/spec/principles.yaml";
 import { Backend } from "../../../tools/backend.ts";
+import { signingKey } from "./benchkey.ts";
 import { Cloud } from "./runner/cloud.ts";
 import { LogTail } from "./logtail.ts";
 import { Functions, Verdicts, type Window } from "./runner/functions.ts";
@@ -38,8 +39,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             every scale gate (the quadratics audit's and the G-series cost
                             laws), one table, failing on any red,
                             or costs: the fast cost rows of that table alone (core answered pushes,
-                            core pushed keystroke, core page keystroke, core bounded, chunk laws,
-                            the outbox elsewhere and doubled), with the same reds.json rule,
+                            core pushed keystroke, core spaced keystroke, core page keystroke,
+                            core bounded, chunk laws, the outbox elsewhere and doubled), with the
+                            same reds.json rule,
                             or two Node devices finding each other by DNS-SD and linking by
                             key, locally and through a local relay; a Chromium and a WebKit
                             device, relayed, to Node and to each other, and the browser
@@ -1310,6 +1312,7 @@ const mergeRace = async (prefix: string): Promise<void> => {
 const COST_ROWS: ReadonlySet<string> = new Set([
   "core answered pushes",
   "core pushed keystroke",
+  "core spaced keystroke",
   "core page keystroke",
   "core bounded",
   "chunk laws",
@@ -1356,6 +1359,26 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
   const temporary = join(stores, "temporary");
   mkdirSync(temporary);
+  // The notes demo's pack, compiled as a native build compiles it and signed with the bench's key.
+  await workspace.must(workspace.vp, ["run", "build:ts"], { cwd: workspace.package });
+  const key = join(stores, "notes.pem");
+  writeFileSync(key, signingKey, { mode: 0o600 });
+  await workspace.must(
+    "node",
+    [
+      join(workspace.package, "dist/internal/platform.mjs"),
+      "pack",
+      join(workspace.root, "demos/notes"),
+      stores,
+      "notes",
+      "--convex",
+      "convex",
+      "--local",
+      "local",
+    ],
+    { env: workspace.environment({ CONVEX_EMBEDDED_SIGNING_KEY_FILE: key }) },
+  );
+  const notes = join(stores, "notes.pack");
   const [store, driver, merge, core] = ["store", "driver", "merge", "core"].map((domain) =>
     join(workspace.target, `trace/bench-${domain}`),
   );
@@ -1466,6 +1489,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ],
     ["core answered pushes", core, ["scale", "answered", pack, socket, join(stores, "answered")]],
     ["core pushed keystroke", core, ["scale", "pushed", pack, socket, join(stores, "pushed")]],
+    ["core spaced keystroke", core, ["scale", "spaced", notes, socket, join(stores, "spaced")]],
     ["core removed held text", core, ["scale", "removed", pack, socket, join(stores, "removed")]],
     ["core seeded", core, ["scale", "seeded", pack, socket, join(stores, "seeded")]],
     ["core settled child", core, ["scale", "child", pack, socket, join(stores, "child")]],

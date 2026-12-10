@@ -150,6 +150,7 @@ class Scan implements AsyncIterable<Doc> {
         this.txn.versions.meter("read", 1);
         this.txn.versions.counted.read += 1;
         this.txn.used.documentsRead += 1;
+        this.txn.charge("read", this.table);
         this.txn.used.bytesRead += DocumentSize.value(doc);
         yield { ...doc };
       }
@@ -235,6 +236,9 @@ export type Used = Record<
   number
 >;
 
+/** Documents read and written, by table. */
+export type Tabled = { read: Record<string, number>; written: Record<string, number> };
+
 /** One transaction: reads at its version, writes into tables it copied from it. */
 class Txn {
   #copied = new Map<string, Map<string, Doc>>();
@@ -243,6 +247,8 @@ class Txn {
   readonly #intervals = new Set<string>();
   readonly reads: Read[] = [];
   readonly writes: Write[] = [];
+  /** The documents the transaction read and wrote, by table, as {@link used} counts them. */
+  readonly tabled: Tabled = { read: {}, written: {} };
   readonly used: Used = {
     documentsRead: 0,
     bytesRead: 0,
@@ -341,13 +347,19 @@ class Txn {
     const writes = this.writes.length;
     const written = new Set(this.written);
     const { documentsWritten, bytesWritten } = this.used;
+    const tabled = { ...this.tabled.written };
     return () => {
+      this.tabled.written = tabled;
       this.#copied = copied;
       this.writes.length = writes;
       for (const doc of this.written) if (!written.has(doc)) this.written.delete(doc);
       this.used.documentsWritten = documentsWritten;
       this.used.bytesWritten = bytesWritten;
     };
+  }
+
+  charge(kind: keyof Tabled, table: string): void {
+    this.tabled[kind][table] = (this.tabled[kind][table] ?? 0) + 1;
   }
 
   /** One write of a user table, as Convex counts it: every write, the same document's again too,
@@ -359,6 +371,7 @@ class Txn {
   #wrote(table: string, doc: Doc | undefined): void {
     if (table.startsWith("_")) return;
     this.used.documentsWritten += 1;
+    this.charge("written", table);
     this.used.bytesWritten += doc === undefined ? 0 : DocumentSize.value(doc);
     if (this.versions.unlimited) return;
     if (this.used.documentsWritten > LIMITS.documentsWritten)
@@ -398,6 +411,7 @@ class Txn {
         this.versions.meter("read", 1);
         this.versions.counted.read += 1;
         this.used.documentsRead += 1;
+        this.charge("read", name);
         this.used.bytesRead += DocumentSize.value(found);
       }
       return found ?? null;
@@ -490,6 +504,7 @@ class Txn {
     this.interval(`${table}\0_id\0${id}`);
     this.reads.push({ table, id });
     this.used.documentsRead += 1;
+    this.charge("read", table);
     this.used.bytesRead += DocumentSize.value(held);
   }
 
@@ -546,6 +561,8 @@ export class Versions implements HostedIds {
   validator: ((table: string, doc: Doc) => string | Error | undefined) | undefined;
   /** What the last committed write spent. */
   spent: Readonly<Used> | undefined;
+  /** What the last committed write read and wrote, by table. */
+  tabled: Tabled = { read: {}, written: {} };
   footprint: { readonly reads: readonly Read[]; readonly writes: readonly Write[] } = {
     reads: [],
     writes: [],
@@ -749,6 +766,7 @@ export class Versions implements HostedIds {
       );
     this.footprint = { reads: txn.reads, writes: txn.writes };
     this.spent = txn.used;
+    this.tabled = txn.tabled;
     return out;
   }
 

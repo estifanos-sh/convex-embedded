@@ -76,6 +76,11 @@ export class Registry {
   /** The nested calls every function made so far, queries and mutations, each a function
    * execution of its own on Convex. */
   calls = 0;
+  /** {@link calls} by the function called. */
+  readonly called = new Map<string, number>();
+  /** The documents each function's calls read, by the function called, those of the calls it
+   * made included. */
+  readonly read = new Map<string, number>();
   /** Where set, each function call's arguments and result as Convex's JSON carries them, by
    * name: what crosses between functions (`large`). */
   crossings: Map<string, { calls: number; args: number; result: number }> | undefined;
@@ -125,6 +130,11 @@ export class Registry {
       for (const [name, registration] of Object.entries(exports))
         this.add(`${module}:${name}`, registration);
     }
+  }
+
+  /** Whether `name` is a function of the component, not the application's. */
+  component(name: string): boolean {
+    return this.#components.has(name.slice(0, name.lastIndexOf(":")));
   }
 
   /** `value` typed as a Convex value: the oracle's own values are built as Convex's. */
@@ -223,6 +233,7 @@ export class Registry {
       ) => {
         const { name: called, run } = this.#handler(reference);
         this.calls += 1;
+        this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
         const stale = options?.useStaleSnapshot === true;
         const ranges = options?.transactionLimits?.databaseQueries;
@@ -232,6 +243,7 @@ export class Registry {
         };
         // A stale query runs in a transaction of its own, which its context's reads apply to
         // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
+        const reading = ctx.used.documentsRead;
         const answered = stale
           ? await this.store.read(this.store.now, async (read) => {
               this.#start(read, called);
@@ -240,6 +252,7 @@ export class Registry {
           : ranges === undefined
             ? await nested()
             : await ctx.bound(ranges, nested);
+        this.#read(called, ctx.used.documentsRead - reading);
         this.#cross(
           options?.useStaleSnapshot === true ? `${called} (stale)` : called,
           given,
@@ -255,6 +268,7 @@ export class Registry {
         if (!writable) throw new EmbeddedInvariantError("oracle: a query ran a mutation");
         const { name: called, run } = this.#handler(reference);
         this.calls += 1;
+        this.called.set(called, (this.called.get(called) ?? 0) + 1);
         const given = crossed(args ?? {});
         const handed = this.handed.get(called) ?? { calls: 0, bytes: 0 };
         handed.calls += 1;
@@ -266,6 +280,7 @@ export class Registry {
           this.#start(ctx, called);
           return crossed(await run(this.ctx(ctx, called, true, job), given));
         };
+        const reading = ctx.used.documentsRead;
         try {
           const answered = ranges === undefined ? await nested() : await ctx.bound(ranges, nested);
           this.#cross(called, given, answered);
@@ -273,9 +288,15 @@ export class Registry {
         } catch (error) {
           restore();
           throw error;
+        } finally {
+          this.#read(called, ctx.used.documentsRead - reading);
         }
       },
     };
+  }
+
+  #read(name: string, documents: number): void {
+    this.read.set(name, (this.read.get(name) ?? 0) + documents);
   }
 
   /** Where set, the function whose every nested call loses its caller's transaction, as one

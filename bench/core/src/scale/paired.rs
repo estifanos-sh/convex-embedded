@@ -87,6 +87,7 @@ use super::driver::base64;
 use super::heavy::Socket;
 
 pub(super) mod count;
+pub(super) mod spaced;
 
 const RUN: &str = "paired";
 const URL: &str = "https://notes.example/join";
@@ -103,7 +104,12 @@ const MEMBERS: u32 = 3;
 /// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
 /// subject the session, which Convex Auth's `getSession` answers is `user`'s.
 fn token(user: &str) -> String {
-    let payload = base64(format!(r#"{{"iss":"{ISSUER}","sub":"session-{user}"}}"#).as_bytes())
+    signed(ISSUER, &format!("session-{user}"))
+}
+
+/// An access token of `subject` from `issuer`, as the socket's deployment reads it.
+fn signed(issuer: &str, subject: &str) -> String {
+    let payload = base64(format!(r#"{{"iss":"{issuer}","sub":"{subject}"}}"#).as_bytes())
         .replace('+', "-")
         .replace('/', "_");
     format!("e30.{}.c2ln", payload.trim_end_matches('='))
@@ -139,6 +145,8 @@ struct Peer {
     reach: String,
     /// Every failure the core traced to its host.
     traces: Vec<String>,
+    /// The token the host answers the core's auth with.
+    token: String,
     frames: Option<binding::PeersFrames>,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
@@ -168,6 +176,7 @@ impl Peer {
             rings: Vec::new(),
             reach: String::new(),
             traces: Vec::new(),
+            token: token(user),
             frames: None,
             rooms: 0,
             seats: Vec::new(),
@@ -269,7 +278,12 @@ impl World {
     /// Every device's turn until none asks anything: its socket answered while online, its host
     /// effects performed, each other online device handed the commits that moved its queries.
     fn settle(&mut self) -> Result<(), String> {
-        for _ in 0..ROUNDS {
+        self.settle_within(ROUNDS)
+    }
+
+    /// [`Self::settle`], stalled only past `rounds`.
+    fn settle_within(&mut self, rounds: usize) -> Result<(), String> {
+        for _ in 0..rounds {
             let mut busy = false;
             for at in 0..self.peers.len() {
                 busy |= self.serve(at)?;
@@ -303,7 +317,7 @@ impl World {
                 return Ok(());
             }
         }
-        Err(format!("the world never quieted in {ROUNDS} rounds"))
+        Err(format!("the world never quieted in {rounds} rounds"))
     }
 
     /// Device `at`'s socket and host effects answered once: whether it asked for anything.
@@ -337,7 +351,7 @@ impl World {
                 self.socket.answer(&mut peer.driven)?;
             }
         }
-        let token = token(peer.user);
+        let token = peer.token.clone();
         for effect in peer
             .driven
             .heard

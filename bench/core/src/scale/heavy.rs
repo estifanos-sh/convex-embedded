@@ -68,8 +68,15 @@ pub(super) struct Socket {
 
 impl Socket {
     pub(super) fn open(program: &str) -> Result<Self, String> {
+        Self::serving(program, "bench")
+    }
+
+    /// The socket over `application`'s deployment (`socket.ts`, `APPLICATIONS`): `bench`, or the
+    /// notes demo's own functions, `notes`.
+    pub(super) fn serving(program: &str, application: &str) -> Result<Self, String> {
         let mut child = Command::new("node")
             .arg(program)
+            .arg(application)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -199,6 +206,12 @@ impl Socket {
     pub(super) fn pushes(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"pushes":true}"#)?;
         Ok(answer["pushes"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Each scheduled job the deployment ran so far, in commit order, with its calls and documents.
+    pub(super) fn settles(&mut self) -> Result<Vec<serde_json::Value>, String> {
+        let answer = self.line(r#"{"settles":true}"#)?;
+        Ok(answer["settles"].as_array().cloned().unwrap_or_default())
     }
 
     /// The bytes every committed mutation of the deployment wrote so far, summed over its tables.
