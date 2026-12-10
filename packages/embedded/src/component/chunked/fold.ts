@@ -512,7 +512,7 @@ export class Folder {
     const kept = followed
       ? await folds.write(
           asked.field,
-          { from: control.version, version, next: control.next },
+          { from: control.version, version, next: control.next, digest: control.digest },
           this.#landed,
           { kept: control.kept ?? 0, bytes: field.bytes },
         )

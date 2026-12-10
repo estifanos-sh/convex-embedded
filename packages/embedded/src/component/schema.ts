@@ -462,6 +462,8 @@ export default defineSchema({
     part: v.number(),
     nonce: v.string(),
     from: versionValidator(),
+    /** docs/spec/mutations/revisions.yaml, Patch */
+    digest: v.string(),
     next: v.number(),
     records: v.bytes(),
   }).index("by_counter", ["field", "counter", "part"]),

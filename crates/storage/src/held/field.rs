@@ -885,13 +885,37 @@ impl Field {
                     if let Some(record) = chars.records.get_mut(counter) {
                         let carried = record.carried();
                         carried.writer = Some(writer);
-                        carried.pair = pair;
+                        carried.pair = carried.pair.minted(pair);
                     }
                 }
             }
             Self::Kinds(containers) => containers.stamp(&minted, writer, pair),
         }
         Ok(minted)
+    }
+
+    /// docs/spec/mutations/revisions.yaml, Patch
+    pub fn frame(&mut self, after: i64, framed: Pair) -> i64 {
+        let mut last = after;
+        match self {
+            Self::Text(chars) => {
+                for (counter, record) in chars.records.range_mut(after.saturating_add(1)..) {
+                    last = counter;
+                    if record.stage.phase() == Phase::Local {
+                        record.carried().pair = framed;
+                    }
+                }
+            }
+            Self::Kinds(containers) => {
+                for (counter, record) in containers.records.range_mut(after.saturating_add(1)..) {
+                    last = *counter;
+                    if record.stage.phase() == Phase::Local {
+                        record.pair = framed;
+                    }
+                }
+            }
+        }
+        last
     }
 
     /// C3: how many of the minted unsent records one call carries within `bound` bytes.

@@ -44,7 +44,12 @@ export class Folds {
   /** {@link Floor} */
   async write(
     field: string,
-    { from, version, next }: { from: Version; version: Version; next: number },
+    {
+      from,
+      version,
+      next,
+      digest,
+    }: { from: Version; version: Version; next: number; digest: string },
     landed: readonly Landed[],
     { kept, bytes }: { kept: number; bytes: number },
   ): Promise<number> {
@@ -54,6 +59,7 @@ export class Folds {
       part: 0,
       nonce: version.nonce,
       from,
+      digest,
       next,
       records: stored(new Uint8Array(0)),
     };
@@ -103,6 +109,19 @@ export class Folds {
   async clear(field: string): Promise<void> {
     for (const doc of await this.store.folds(field, -1))
       await this.store.delete("chunkFolds", doc._id);
+  }
+
+  /** {@link Patch} */
+  static rendered(
+    this: void,
+    docs: readonly Doc<"chunkFolds">[],
+    head: Pick<Doc<"chunkHeads">, "version" | "digest">,
+    seed: string,
+  ): Version | undefined {
+    if (head.digest === seed) return head.version;
+    let at: Version | undefined;
+    for (const doc of docs) if (doc.part === 0 && doc.digest === seed) at = doc.from;
+    return at;
   }
 
   /** {@link Follow} */

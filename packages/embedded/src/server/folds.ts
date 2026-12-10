@@ -798,8 +798,13 @@ export class Folds {
     installation: Pick<Installation, "component">,
     field: string,
     version: Version,
+    seed: string | undefined,
   ): Promise<Uint8Array[] | undefined> {
-    const parts = await ctx.runQuery(installation.component.chunks.kept, { field, version });
+    const parts = await ctx.runQuery(installation.component.chunks.kept, {
+      field,
+      version,
+      ...(seed === undefined ? {} : { seed }),
+    });
     return parts?.map((part) => new Uint8Array(part));
   }
 

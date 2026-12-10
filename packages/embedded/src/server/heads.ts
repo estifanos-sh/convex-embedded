@@ -667,14 +667,20 @@ export class Heads {
       this.installation,
       holding.place.field,
       holding.pair?.control ?? FIRST,
+      holding.pair?.control === undefined ? undefined : holding.pair.seed,
     );
     const undone = parts === undefined ? undefined : Chunked.undone(parts, this.call.writer);
     if (undone === undefined) return false;
     const head = await this.#reopened(holding);
+    const read = await head.render();
     if ((await Heads.#applied(head, ops)) !== undefined) return false;
     for (const { index, edits } of undone)
       if ((await Heads.#applied(head, edits, index)) !== undefined) return false;
-    return Values.equal(spelling.written(await head.render()), written);
+    const rendered = await head.render();
+    return (
+      Values.equal(spelling.written(rendered), written) ||
+      Values.equal(new Unminted(holding.kind, read).written(rendered), written)
+    );
   }
 
   async #reopened(holding: Held): Promise<Head> {

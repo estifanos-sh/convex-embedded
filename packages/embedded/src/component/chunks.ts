@@ -822,16 +822,21 @@ export const unfolded = query({
 /** {@link Patch} */
 export const kept = query({
   get args() {
-    return { field: v.string(), version: versionValidator() };
+    return { field: v.string(), version: versionValidator(), seed: v.optional(v.string()) };
   },
   get returns() {
     return v.union(v.null(), v.array(v.bytes()));
   },
-  handler: async (ctx, { field, version }) => {
+  handler: async (ctx, { field, version, seed }) => {
     const reads = new ConvexReads(ctx);
     const head = await reads.head(field);
-    if (head === null || sameVersion(head.version, version)) return [];
-    const folds = Folds.reached(await reads.folds(field, version.counter), version, head.version);
+    if (head === null || (seed === undefined && sameVersion(head.version, version))) return [];
+    const docs = await reads.folds(field, seed === undefined ? version.counter : -1);
+    const at = seed === undefined ? version : Folds.rendered(docs, head, seed);
+    if (at === undefined) return null;
+    if (sameVersion(head.version, at)) return [];
+    const past = seed === undefined ? docs : docs.filter((doc) => doc.counter > at.counter);
+    const folds = Folds.reached(past, at, head.version);
     return folds?.map(({ records }) => stored(records)) ?? null;
   },
 });

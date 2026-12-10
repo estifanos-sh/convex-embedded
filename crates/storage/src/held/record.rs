@@ -90,6 +90,21 @@ pub struct Pair {
     pub seed: Option<u128>,
 }
 
+impl Pair {
+    /// docs/spec/mutations/revisions.yaml, Patch
+    #[must_use]
+    pub fn minted(self, keyed: Self) -> Self {
+        match keyed.control {
+            None => keyed,
+            Some(control) => Self {
+                control: Some(self.control.unwrap_or(control)),
+                row: keyed.row,
+                seed: self.seed.or(keyed.seed),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Local,

@@ -526,6 +526,8 @@ struct Hold {
     /// The greatest `ts` a chunk answer landed at, or the field's open chunk read was current at:
     /// the commit the field's chunks hold every decided record through.
     fresh: u64,
+    /// docs/spec/mutations/revisions.yaml, Patch
+    framed: i64,
 }
 
 /// docs/spec/sync/peers.yaml, Ranked, Indexed: the room records a field holds, kept so an answer
@@ -870,6 +872,7 @@ impl Held {
                 naming: BTreeSet::new(),
                 rooms: Roomed::default(),
                 fresh: 0,
+                framed: 0,
             },
         );
     }
@@ -2342,6 +2345,19 @@ fn land(
             landing,
             ..
         } => {
+            let framed = match holding.answered {
+                Some((Some(at), _)) => (at != control).then_some(Pair {
+                    control: Some(at),
+                    ..Pair::default()
+                }),
+                _ => field
+                    .origin()
+                    .filter(|origin| *origin != page.digest)
+                    .map(|seed| Pair {
+                        seed: Some(seed),
+                        ..Pair::default()
+                    }),
+            };
             let foreign = field.foreign(seed);
             let asked = own.filter(|_| Some(writer) == current);
             let retired = field
@@ -2389,6 +2405,9 @@ fn land(
             };
             field.raw_as(raw);
             field.started();
+            if let Some(framed) = framed {
+                holding.framed = field.frame(holding.framed, framed);
+            }
             holding.answered = Some((head, page));
         }
     }

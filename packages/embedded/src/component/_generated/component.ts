@@ -356,7 +356,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       kept: FunctionReference<
         "query",
         "internal",
-        { field: string; version: { counter: number; nonce: string } },
+        {
+          field: string;
+          seed?: string;
+          version: { counter: number; nonce: string };
+        },
         null | Array<ArrayBuffer>,
         Name
       >;

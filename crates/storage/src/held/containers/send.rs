@@ -123,12 +123,12 @@ impl Containers {
     }
 
     /// The records `minted` name the writer whose call carries them and the pair they keyed
-    /// against.
+    /// against (docs/spec/mutations/revisions.yaml, Patch).
     pub fn stamp(&mut self, minted: &[i64], writer: Writer, pair: Pair) {
         for counter in minted {
             if let Some(record) = self.records.get_mut(counter) {
                 record.writer = Some(writer);
-                record.pair = pair;
+                record.pair = record.pair.minted(pair);
                 self.unsaved_records.push(Dot::own(*counter));
             }
         }
