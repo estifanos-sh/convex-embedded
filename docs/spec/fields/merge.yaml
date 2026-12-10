@@ -480,10 +480,12 @@ Behind:
     chunk answer's but for a raw one, which lands no chunk (fields/log.yaml, Raw), whenever a page
     answer names the field's row at another pair than the last chunk answer read (the row's
     version entry and its value's 16 B digest, a row without the field its kind's unwritten value),
-    and holds the read open until an answer's pair is the page's. The pair is read from the row the
-    page answer already carries (sync/pages.yaml, Lean), so it costs no read and no round trip of
-    its own, and a page answer that keeps the pair asks nothing.
-  from: [Versioned, sync/pages.Lean, principles.Cost]
+    and holds the read open while a held query returns the row, asked again from the version each
+    answer moves it to (sync/driver.yaml, Follow), so an answer whose pair is the page's ends no
+    read and a row's query set changes once an answer. The pair is read from the row the page
+    answer already carries (sync/pages.yaml, Lean), so it costs no read and no round trip of its
+    own, and a page answer that keeps the pair asks nothing.
+  from: [Versioned, sync/pages.Lean, sync/driver.Follow, principles.Cost]
 
 Unlogged:
   rule: >-

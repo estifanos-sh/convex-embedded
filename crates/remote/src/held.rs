@@ -2151,6 +2151,14 @@ impl Held {
         wanted
     }
 
+    /// docs/spec/sync/driver.yaml, Follow
+    #[must_use]
+    pub fn control(&self, name: &str) -> Option<Option<Version>> {
+        self.fields
+            .get(name)
+            .and_then(|holding| holding.answered.map(|(control, _)| control))
+    }
+
     /// What the field `name` asks for, by the same rule as [`Self::wanted`]; nothing for a field
     /// this writer does not hold.
     #[must_use]

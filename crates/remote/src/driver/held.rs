@@ -642,11 +642,15 @@ impl Watch {
         }
         let mut refollow = BTreeSet::new();
         for name in names {
-            let next = held.wants(&name);
+            let mut next = held.wants(&name);
             let (asker, last) = self
                 .asked
                 .remove(&name)
                 .unwrap_or_else(|| (held.writer, Wants::default()));
+            // docs/spec/sync/driver.yaml, Follow
+            if next.chunks.is_none() && last.chunks.is_some() && asker == held.writer {
+                next.chunks = held.control(&name);
+            }
             let asks = Self::reads(&name, &next, held.writer);
             for want in Self::reads(&name, &last, asker) {
                 if !asks.contains(&want) {
