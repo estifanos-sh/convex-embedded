@@ -170,7 +170,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               control: { counter: number; nonce: string };
               folds: Array<{
                 counter: number;
-                fronts?: ArrayBuffer;
                 next: number;
                 nonce: string;
                 records: ArrayBuffer;
@@ -623,10 +622,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admission: null | {
             _id: string;
             acked?: number;
-            chain?: ArrayBuffer;
             clock: number;
             identity?: string;
-            low?: number;
             readyThrough: number;
             root?: string;
             sealed?: true;
@@ -1013,10 +1010,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admission?: null | {
             _id: string;
             acked?: number;
-            chain?: ArrayBuffer;
             clock: number;
             identity?: string;
-            low?: number;
             readyThrough: number;
             root?: string;
             sealed?: true;
@@ -1038,7 +1033,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               removed: number;
             };
             bump: Array<Array<{ rowId: string; table: string }>>;
-            chain?: ArrayBuffer;
             clock: number;
             effects?: {
               inserts: string;
@@ -1139,7 +1133,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             filed: Array<string>;
             from?: number;
             identity?: string;
-            low?: number;
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
             rendering: boolean;
@@ -1175,7 +1168,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             root: string;
             rows: Array<ArrayBuffer>;
             seq: number;
-            stamp?: number;
             starts?: Array<{
               digest: string;
               field: string;
@@ -1237,10 +1229,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             admission: null | {
               _id: string;
               acked?: number;
-              chain?: ArrayBuffer;
               clock: number;
               identity?: string;
-              low?: number;
               readyThrough: number;
               root?: string;
               sealed?: true;
@@ -1396,16 +1386,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admission?: null | {
             _id: string;
             acked?: number;
-            chain?: ArrayBuffer;
             clock: number;
             identity?: string;
-            low?: number;
             readyThrough: number;
             root?: string;
             sealed?: true;
             writer: string;
           };
-          chain?: ArrayBuffer;
           claims?: Array<{
             cells: Array<{ cell: string; rowId: string; table: string }>;
             counter: number;
@@ -1448,21 +1435,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             each: string;
           };
           identity?: string;
-          low?: number;
           minted: number;
           root: string;
           rows: Array<ArrayBuffer>;
-          stamp?: number;
           writer: ArrayBuffer;
         },
         {
           admission: null | {
             _id: string;
             acked?: number;
-            chain?: ArrayBuffer;
             clock: number;
             identity?: string;
-            low?: number;
             readyThrough: number;
             root?: string;
             sealed?: true;
@@ -1528,10 +1511,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           admission: null | {
             _id: string;
             acked?: number;
-            chain?: ArrayBuffer;
             clock: number;
             identity?: string;
-            low?: number;
             readyThrough: number;
             root?: string;
             sealed?: true;
@@ -1539,7 +1520,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           records: Array<{
             acked: number;
-            chain?: ArrayBuffer;
             clock: number;
             envelope: {
               args: any;
@@ -1559,11 +1539,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             epoch: string | null;
             from?: number;
             identity?: string;
-            low?: number;
             minted: number;
             root: string;
             rows: Array<ArrayBuffer>;
-            stamp?: number;
             writer: ArrayBuffer;
           }>;
         },

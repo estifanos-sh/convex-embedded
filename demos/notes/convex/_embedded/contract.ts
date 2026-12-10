@@ -116,7 +116,7 @@ export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis,
 
 export const moduleGraphHash = "4c3c03c397912cd16ab0f8d98eda5f20623a6209874774a73656736439d7e5b0";
 
-export const schemaHash = "e4df778166ee8d0d540b193966316d836c8ea7d7d1e363de702a37303c5fc853";
+export const schemaHash = "10d8ff5319cdfcc132731611692ece3ab3d66ce46914ecdfa35c4f24b4108ec9";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the
