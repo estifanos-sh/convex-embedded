@@ -6,7 +6,8 @@ use std::ops::Bound::{Excluded, Included, Unbounded};
 use sequence::room::{self, Author, Era, Header};
 
 use super::order::{
-    CONVICTED, Frame, Held, LOOKED, REPORTED, Room, SCANNED, Snapshots, Stage, TAKEN, count,
+    CONVICTED, Frame, Held, LOOKED, Log, Principal, REPORTED, Room, SCANNED, Snapshots, Stage,
+    TAKEN, count,
 };
 
 /// What taking a frame did (docs/spec/sync/peers.yaml, Checked, Room).
@@ -71,45 +72,31 @@ impl Room {
     /// The newest root's audience log length this end verified.
     #[must_use]
     pub fn length(&self) -> u32 {
-        let held = self.logs.last().map_or_default(Vec::len);
-        u32::try_from(held.saturating_sub(1)).unwrap_or(u32::MAX)
+        self.log.length()
     }
 
     /// The successions this end verified.
     #[must_use]
     pub fn successions(&self) -> u32 {
-        let held = u32::try_from(self.logs.len().saturating_sub(1)).unwrap_or(u32::MAX);
-        self.first().saturating_add(held)
+        self.first().saturating_add(self.log.succeeded())
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded: the first log this end holds is its root's at the
     /// successions its `Succeeds` states, as a device that first met the row past a succession
     /// holds it, before any entry of it lands.
     pub fn root(&mut self, successions: u32) {
-        if self.logs.len() == 1 && self.logs.first().is_some_and(|log| log.len() == 1) {
-            self.logs = vec![vec![(
-                [0; 32],
-                Era {
-                    successions,
-                    removals: 0,
-                },
-            )]];
-        }
+        self.log.root(successions);
     }
 
     pub(super) fn head(&self) -> ([u8; 32], Era) {
-        self.logs
-            .last()
-            .and_then(|log| log.last())
-            .copied()
-            .unwrap_or_default()
+        self.log.head()
     }
 
     /// The log entry a header anchors at: the chain digest and era there, where this end holds it.
     fn entry(&self, header: &Header) -> Option<([u8; 32], Era)> {
         let root = usize::try_from(header.era.successions.checked_sub(self.first())?).ok()?;
         let at = usize::try_from(header.anchor).ok()?;
-        self.logs.get(root)?.get(at).copied()
+        self.log.entry(root, at)
     }
 
     /// A frame this end wrote or another end sent or relayed (docs/spec/sync/peers.yaml, Checked):
@@ -318,7 +305,7 @@ impl Room {
                 rejected: false,
                 under: 0,
                 placed: 0,
-                owed: false,
+                principal: Principal::of(header),
             },
         );
     }
@@ -477,9 +464,7 @@ impl Room {
     /// The newest root's audience log grew by one entry, at `era` with chain digest `digest`
     /// (docs/spec/sync/peers.yaml, Room): the frames anchored there place in this commit.
     pub fn extend(&mut self, era: Era, digest: [u8; 32], landings: &mut dyn Snapshots) {
-        if let Some(log) = self.logs.last_mut() {
-            log.push((digest, era));
-        }
+        self.log.grow((digest, era));
         self.ready(landings);
     }
 
@@ -490,8 +475,7 @@ impl Room {
             successions: self.successions().saturating_add(1),
             removals: 0,
         };
-        self.logs.push(vec![(digest, era)]);
-        self.read = false;
+        self.log.succeed((digest, era));
         self.ready(landings);
     }
 
@@ -507,8 +491,13 @@ impl Room {
             .range(..(self.first(), 0, Author::default(), 0))
             .copied()
             .collect();
-        for (root, log) in (self.first()..=newest).zip(&self.logs) {
-            if root == newest && !self.read {
+        let (roots, read) = match &self.log {
+            Log::Fresh { .. } => (&[][..], false),
+            Log::Open(roots) => (roots.as_slice(), false),
+            Log::Read(roots) => (roots.as_slice(), true),
+        };
+        for (root, log) in (self.first()..=newest).zip(roots) {
+            if root == newest && !read {
                 continue;
             }
             let past = u32::try_from(log.len()).unwrap_or(u32::MAX);
@@ -649,10 +638,7 @@ impl Room {
     /// a frame anchored on a root before it is refused here.
     #[must_use]
     pub fn first(&self) -> u32 {
-        self.logs
-            .first()
-            .and_then(|log| log.first())
-            .map_or_default(|(_, era)| era.successions)
+        self.log.first()
     }
 
     /// docs/spec/sync/peers.yaml, Released: whether this end holds a frame of `author` past `turn`,

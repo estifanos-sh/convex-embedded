@@ -252,6 +252,126 @@ impl Stage {
     }
 }
 
+pub(super) type Entry = ([u8; 32], Era);
+
+/// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Succeeded
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Log {
+    Fresh { successions: u32 },
+    Open(Vec<Vec<Entry>>),
+    Read(Vec<Vec<Entry>>),
+}
+
+impl Log {
+    const fn genesis(successions: u32) -> Entry {
+        (
+            [0; 32],
+            Era {
+                successions,
+                removals: 0,
+            },
+        )
+    }
+
+    pub(super) fn roots(&self) -> &[Vec<Entry>] {
+        match self {
+            Self::Fresh { .. } => &[],
+            Self::Open(roots) | Self::Read(roots) => roots,
+        }
+    }
+
+    pub(super) fn first(&self) -> u32 {
+        match self {
+            Self::Fresh { successions } => *successions,
+            Self::Open(roots) | Self::Read(roots) => roots
+                .first()
+                .and_then(|log| log.first())
+                .map_or_default(|(_, era)| era.successions),
+        }
+    }
+
+    pub(super) fn entry(&self, root: usize, at: usize) -> Option<Entry> {
+        match self {
+            Self::Fresh { successions } => {
+                (root == 0 && at == 0).then(|| Self::genesis(*successions))
+            }
+            Self::Open(roots) | Self::Read(roots) => roots.get(root)?.get(at).copied(),
+        }
+    }
+
+    pub(super) fn head(&self) -> Entry {
+        match self {
+            Self::Fresh { successions } => Self::genesis(*successions),
+            Self::Open(roots) | Self::Read(roots) => roots
+                .last()
+                .and_then(|log| log.last())
+                .copied()
+                .unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn length(&self) -> u32 {
+        let held = self.roots().last().map_or(1, Vec::len);
+        u32::try_from(held.saturating_sub(1)).unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn succeeded(&self) -> u32 {
+        u32::try_from(self.roots().len().saturating_sub(1)).unwrap_or(u32::MAX)
+    }
+
+    /// docs/spec/sync/keys.yaml, Succeeded
+    pub(super) fn root(&mut self, successions: u32) {
+        match self {
+            Self::Fresh { successions: held } => *held = successions,
+            Self::Open(roots) | Self::Read(roots) => {
+                if let [log] = roots.as_mut_slice()
+                    && log.len() == 1
+                {
+                    *log = vec![Self::genesis(successions)];
+                }
+            }
+        }
+    }
+
+    pub(super) fn grow(&mut self, entry: Entry) {
+        match self {
+            Self::Fresh { successions } => {
+                *self = Self::Open(vec![vec![Self::genesis(*successions), entry]]);
+            }
+            Self::Open(roots) | Self::Read(roots) => {
+                if let Some(log) = roots.last_mut() {
+                    log.push(entry);
+                }
+            }
+        }
+    }
+
+    pub(super) fn succeed(&mut self, entry: Entry) {
+        match self {
+            Self::Fresh { successions } => {
+                *self = Self::Open(vec![vec![Self::genesis(*successions)], vec![entry]]);
+            }
+            Self::Open(roots) => roots.push(vec![entry]),
+            Self::Read(roots) => {
+                let mut roots = std::mem::take(roots);
+                roots.push(vec![entry]);
+                *self = Self::Open(roots);
+            }
+        }
+    }
+
+    pub(super) fn answer(&mut self, read: bool) {
+        match (&mut *self, read) {
+            (Self::Fresh { successions }, true) => {
+                *self = Self::Read(vec![vec![Self::genesis(*successions)]]);
+            }
+            (Self::Open(roots), true) => *self = Self::Read(std::mem::take(roots)),
+            (Self::Read(roots), false) => *self = Self::Open(std::mem::take(roots)),
+            (Self::Fresh { .. } | Self::Open(_), false) | (Self::Read(_), true) => {}
+        }
+    }
+}
+
 pub(super) struct Held {
     pub(super) header: Header,
     pub(super) signature: [u8; 64],
@@ -269,9 +389,25 @@ pub(super) struct Held {
     /// docs/spec/sync/peers.yaml, Released: how many of its writes stand placed at their cells:
     /// one or more, and this end shows the record.
     pub(super) placed: u32,
-    /// docs/spec/sync/peers.yaml, Released: this device's own record it frames is owed its
-    /// answer, which a verdict may yet go round for: decided, it stays until [`Room::answered`].
-    pub(super) owed: bool,
+    pub(super) principal: Principal,
+}
+
+/// docs/spec/sync/peers.yaml, Ranked, Released
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Principal {
+    Unnamed,
+    Named,
+    Owed,
+}
+
+impl Principal {
+    pub(super) fn of(header: &Header) -> Self {
+        if header.writer == [0; 17] && header.counter == 0 {
+            Self::Unnamed
+        } else {
+            Self::Named
+        }
+    }
 }
 
 impl Held {
@@ -311,30 +447,73 @@ impl Held {
 /// frame gives from its author, turn and op index, so the cell keeps no second index of them.
 #[derive(Default)]
 pub(super) struct Cell {
-    pub(super) floor: Option<Rank>,
-    pub(super) source: Option<[u8; 32]>,
+    pub(super) landed: Option<Landed>,
     pub(super) resets: BTreeSet<Rank>,
     pub(super) live: BTreeSet<Rank>,
-    pub(super) sums: BTreeMap<Rank, i64>,
+    pub(super) sums: Sums,
+}
+
+/// docs/spec/sync/peers.yaml, Ranked
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Landed {
+    pub(super) floor: Rank,
+    pub(super) source: [u8; 32],
+}
+
+impl Landed {
+    fn of((reference, op): &(Reference, u32)) -> Self {
+        Self {
+            floor: reference.rank(*op),
+            source: reference.digest,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sums {
+    pub(super) amounts: BTreeMap<Rank, i64>,
     pub(super) total: i128,
 }
 
+impl Sums {
+    fn put(&mut self, rank: Rank, amount: i64) -> bool {
+        let std::collections::btree_map::Entry::Vacant(at) = self.amounts.entry(rank) else {
+            return false;
+        };
+        at.insert(amount);
+        self.total += i128::from(amount);
+        true
+    }
+
+    fn out(&mut self, rank: &Rank) -> bool {
+        let Some(amount) = self.amounts.remove(rank) else {
+            return false;
+        };
+        self.total -= i128::from(amount);
+        true
+    }
+}
+
 impl Cell {
+    pub(super) fn floor(&self) -> Option<Rank> {
+        self.landed.map(|landed| landed.floor)
+    }
+
     fn below(&self, rank: Rank) -> bool {
-        self.floor.is_some_and(|floor| rank < floor)
+        self.floor().is_some_and(|floor| rank < floor)
     }
 
     /// Every write placed here, by its author, turn and op index, in that order.
     pub(super) fn placed(&self) -> BTreeSet<(Author, u32, u32)> {
         self.resets
             .iter()
-            .chain(self.sums.keys())
+            .chain(self.sums.amounts.keys())
             .map(|rank| (rank.author, rank.turn, rank.op))
             .collect()
     }
 
     fn is_empty(&self) -> bool {
-        self.resets.is_empty() && self.sums.is_empty()
+        self.resets.is_empty() && self.sums.amounts.is_empty()
     }
 }
 
@@ -452,11 +631,7 @@ pub struct Room {
     /// docs/spec/sync/peers.yaml, Forked: the chain through this end's own last frame, which its
     /// next frame states.
     pub(super) chain: [u8; 32],
-    /// Each root's audience log as far as this end verified it, a succession starting the next
-    /// (docs/spec/sync/keys.yaml, Succeeded): its chain digest and era at each length, from 0; the
-    /// first held at the successions its first entry's era states ([`Room::first`]), the row's
-    /// before it held by no log of this end's.
-    pub(super) logs: Vec<Vec<([u8; 32], Era)>>,
+    pub(super) log: Log,
     pub(super) frames: BTreeMap<(Author, u32), Held>,
     pub(super) digests: BTreeMap<[u8; 32], (Author, u32)>,
     /// docs/spec/sync/peers.yaml, Carried: each held frame of this end's own account by the
@@ -468,9 +643,6 @@ pub struct Room {
     pub(super) naming: BTreeMap<[u8; 32], Vec<(Author, u32)>>,
     /// The frames in an anchor-awaiting [`Stage`]: by root and anchor, then author and turn.
     pub(super) ahead: BTreeSet<(u32, u32, Author, u32)>,
-    /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's log read through
-    /// the length the deployment last answered, so a frame anchored past it is refused.
-    pub(super) read: bool,
     /// The frames refused for their anchor since [`Room::prune`] last answered them.
     pub(super) refused: Vec<(Author, u32)>,
     /// Each cell a write stands placed at, gone with its last write.
@@ -524,13 +696,12 @@ impl Room {
             turn: 0,
             prev: None,
             chain: [0; 32],
-            logs: vec![vec![([0; 32], Era::default())]],
+            log: Log::Fresh { successions: 0 },
             frames: BTreeMap::new(),
             digests: BTreeMap::new(),
             principals: BTreeMap::new(),
             naming: BTreeMap::new(),
             ahead: BTreeSet::new(),
-            read: false,
             refused: Vec::new(),
             cells: BTreeMap::new(),
             index: BTreeSet::new(),
@@ -560,8 +731,7 @@ impl Room {
     #[must_use]
     pub fn bare(&self) -> Self {
         let mut room = Self::new(self.me, self.scope.clone());
-        room.logs.clone_from(&self.logs);
-        room.read = self.read;
+        room.log.clone_from(&self.log);
         room.removed.clone_from(&self.removed);
         room
     }
@@ -677,13 +847,7 @@ impl Room {
             values,
         };
         self.take(&frame, landings);
-        if principal != ([0; 17], 0)
-            && let Some(held) = self
-                .frames
-                .get_mut(&(frame.header.author, frame.header.turn))
-        {
-            held.owed = true;
-        }
+        self.owe(frame.header.author, frame.header.turn);
         frame
     }
 
@@ -777,13 +941,7 @@ impl Room {
         };
         let key = (rank.author, rank.turn, rank.op);
         let placed = match write.effect {
-            Effect::Sum(amount) => {
-                let placed = cell.sums.insert(rank, amount).is_none();
-                if placed {
-                    cell.total += i128::from(amount);
-                }
-                placed
-            }
+            Effect::Sum(amount) => cell.sums.put(rank, amount),
             Effect::Reset => cell.resets.insert(rank),
         };
         if !placed {
@@ -827,8 +985,7 @@ impl Room {
         self.cells.insert(
             at.clone(),
             Cell {
-                floor: source.map(|(reference, op)| reference.rank(op)),
-                source: source.map(|(reference, _)| reference.digest),
+                landed: source.as_ref().map(Landed::of),
                 ..Cell::default()
             },
         );
@@ -880,11 +1037,10 @@ impl Room {
         };
         let below = held.below(rank);
         match effect {
-            Effect::Sum(amount) => {
-                if held.sums.remove(&rank).is_none() {
+            Effect::Sum(_) => {
+                if !held.sums.out(&rank) {
                     return false;
                 }
-                held.total -= i128::from(amount);
             }
             Effect::Reset => {
                 if !held.resets.remove(&rank) {
@@ -923,7 +1079,7 @@ impl Room {
             return;
         };
         self.unoffered.remove(cell);
-        self.sourced(held.source, None);
+        self.sourced(held.landed.map(|landed| landed.source), None);
         let low = CellKey {
             unit: cell.unit.clone(),
             field: 0,
@@ -981,17 +1137,28 @@ impl Room {
         count(FLOORED, moved);
     }
 
-    /// `cell`'s landed floor moves to `floor`: each placed reset it crosses goes below it or comes
-    /// back above it.
-    fn floor(&mut self, cell: &CellKey, floor: Option<Rank>) {
+    /// `cell`'s landed source moves to `source`: each placed reset its floor crosses goes below it
+    /// or comes back above it.
+    fn landed(&mut self, cell: &CellKey, source: Option<&(Reference, u32)>) {
         let Some(held) = self.cells.get_mut(cell) else {
             return;
         };
-        let old = held.floor;
+        let landed = source.map(Landed::of);
+        let before = std::mem::replace(&mut held.landed, landed);
+        self.sourced(
+            before.map(|before| before.source),
+            source.map(|(reference, _)| reference),
+        );
+        let (old, floor) = (
+            before.map(|before| before.floor),
+            landed.map(|landed| landed.floor),
+        );
         if old == floor {
             return;
         }
-        held.floor = floor;
+        let Some(held) = self.cells.get(cell) else {
+            return;
+        };
         let (below, low, high) = match (old, floor) {
             (None, Some(high)) => (true, None, Some(high)),
             (Some(high), None) => (false, None, Some(high)),
@@ -1130,8 +1297,8 @@ impl Room {
     /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's audience log
     /// read through the length the deployment last answered; while it does, a frame waiting past
     /// that log is refused at the next [`Room::prune`], as are those past a root it succeeded.
-    pub const fn answer(&mut self, read: bool) {
-        self.read = read;
+    pub fn answer(&mut self, read: bool) {
+        self.log.answer(read);
     }
 
     #[must_use]
@@ -1241,7 +1408,7 @@ impl Room {
             let removed = self.removed.contains(&key.0.account);
             let decided = removed || held.rejected || self.cut(key.0, key.1);
             let bodied = held.stage.bodied();
-            if held.owed || !decided && bodied && !Self::settled(held) {
+            if held.principal == Principal::Owed || !decided && bodied && !Self::settled(held) {
                 continue;
             }
             judge(&held.header, bodied && !decided);
@@ -1332,7 +1499,9 @@ impl Room {
         if let Some(key) = self.principals.get(&(*writer, counter)).copied()
             && let Some(held) = self.frames.get_mut(&key)
         {
-            held.owed = false;
+            if held.principal == Principal::Owed {
+                held.principal = Principal::Named;
+            }
             self.unsettled.insert(key);
         }
     }
@@ -1343,14 +1512,16 @@ impl Room {
     pub fn owed(&self, author: Author, turn: u32) -> bool {
         self.frames
             .get(&(author, turn))
-            .is_some_and(|held| held.owed)
+            .is_some_and(|held| held.principal == Principal::Owed)
     }
 
     /// docs/spec/sync/peers.yaml, Released: `author`'s frame at `turn`, taken again as the room
     /// opens, is owed its record's answer, as its stored record states.
     pub fn owe(&mut self, author: Author, turn: u32) {
-        if let Some(held) = self.frames.get_mut(&(author, turn)) {
-            held.owed = true;
+        if let Some(held) = self.frames.get_mut(&(author, turn))
+            && held.principal == Principal::Named
+        {
+            held.principal = Principal::Owed;
         }
     }
 
@@ -1378,7 +1549,7 @@ impl Room {
         marks: Marks,
     ) {
         for (cell, source) in cells {
-            let Some(held) = self.cells.get_mut(cell) else {
+            if !self.cells.contains_key(cell) {
                 if let Some((reference, _)) = source
                     && !self.cut(reference.author, reference.turn)
                 {
@@ -1388,13 +1559,8 @@ impl Room {
                         .source(*reference);
                 }
                 continue;
-            };
-            let before = std::mem::replace(
-                &mut held.source,
-                source.map(|(reference, _)| reference.digest),
-            );
-            self.sourced(before, source.as_ref().map(|(reference, _)| reference));
-            self.floor(cell, source.map(|(reference, op)| reference.rank(op)));
+            }
+            self.landed(cell, source.as_ref());
         }
         let mut decided = Vec::new();
         for (author, mark) in marks.iter(&self.scope) {
@@ -1632,7 +1798,7 @@ impl Room {
             .map(|cell| {
                 tree::<Rank, ()>(cell.resets.len())
                     + tree::<Rank, ()>(cell.live.len())
-                    + tree::<Rank, i64>(cell.sums.len())
+                    + tree::<Rank, i64>(cell.sums.amounts.len())
             })
             .sum();
         let changes: usize = self

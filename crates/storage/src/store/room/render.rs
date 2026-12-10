@@ -203,7 +203,7 @@ impl Room {
         let Some(held) = self.cells.get(cell) else {
             return 0;
         };
-        let above = held.floor.map_or(Unbounded, Excluded);
+        let above = held.floor().map_or(Unbounded, Excluded);
         let standing = room::stand(
             &mut held.live.range((above, Unbounded)).rev().copied(),
             &mut |_| false,
@@ -211,6 +211,7 @@ impl Room {
         let from = standing.map_or(Unbounded, Excluded);
         let sum = held
             .sums
+            .amounts
             .range((from, Unbounded))
             .filter(|(rank, _)| counted(rank.author))
             .fold(0, |sum: i128, (_, amount)| sum + i128::from(*amount));
@@ -235,19 +236,20 @@ impl Room {
         let Some(held) = self.cells.get(cell) else {
             return Rendered::default();
         };
-        let above = held.floor.map_or(Unbounded, Excluded);
+        let above = held.floor().map_or(Unbounded, Excluded);
         let standing = room::stand(
             &mut held.live.range((above, Unbounded)).rev().copied(),
             &mut |_| false,
         );
         let mut walked = usize::from(standing.is_some());
-        let sum = standing.map_or(held.total, |rank| {
-            held.sums
-                .range((Excluded(rank), Unbounded))
-                .fold(0, |sum: i128, (_, amount)| {
+        let sum = standing.map_or(held.sums.total, |rank| {
+            held.sums.amounts.range((Excluded(rank), Unbounded)).fold(
+                0,
+                |sum: i128, (_, amount)| {
                     walked += 1;
                     sum + i128::from(*amount)
-                })
+                },
+            )
         });
         let sum = saturate(sum);
         count(WALKED, walked);
@@ -267,7 +269,7 @@ impl Room {
         by: &dyn Fn(Author) -> bool,
     ) -> Option<(Author, u32, u32)> {
         let held = self.cells.get(cell)?;
-        let above = held.floor.map_or(Unbounded, Excluded);
+        let above = held.floor().map_or(Unbounded, Excluded);
         let mut walked = 0;
         let found = held
             .live
