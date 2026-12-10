@@ -50,7 +50,8 @@
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
- * invalidated, diverged}}}`, `diverged` the runs that answered it);
+ * invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that answered
+ * it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
@@ -159,6 +160,8 @@ interface Subscribed {
   readonly udfPath: string;
   readonly args: Value;
   value?: string;
+  /** Its request's kind (an `embedded:pull`'s) or its function's path, as its last run named it. */
+  kind?: string;
   /** What its last run read, and the version it read at. */
   read?: { readonly reads: readonly Read[]; readonly at: number };
 }
@@ -319,6 +322,9 @@ class Socket {
       diverged: number;
     }
   >();
+  /** The bytes of the values each seated session was handed, by the request's kind. */
+  readonly handed = new Map<number, Map<string, number>>();
+  #seat = 0;
   /** Every table as `{"snapshot": true}` found it, which `{"restore": true}` imports. */
   #snapshot: Tables | undefined;
 
@@ -376,6 +382,7 @@ class Socket {
    * devices share the one deployment, each handed only its own session's transitions. */
   seat(n: number): void {
     this.#session = this.#seated(n);
+    this.#seat = n;
     this.#registry.identity = this.#session.user;
   }
 
@@ -418,6 +425,7 @@ class Socket {
       const text = JSON.stringify(value);
       if (Reflect.get(Object(value), "diverged") === true) diverged = true;
       query.value = text;
+      query.kind = kind;
       query.read = { reads: this.#store.queried, at };
       return { type: "QueryUpdated", value, logLines: [] };
     } catch (error) {
@@ -449,6 +457,15 @@ class Socket {
     }
   }
 
+  /** `ran`, a run of `query` handed to the seated session, counted by its kind. */
+  #hand(query: Subscribed, ran: Record<string, JSONValue>): Record<string, JSONValue> {
+    const kinds = this.handed.get(this.#seat) ?? new Map<string, number>();
+    this.handed.set(this.#seat, kinds);
+    const kind = query.kind ?? query.udfPath;
+    kinds.set(kind, (kinds.get(kind) ?? 0) + (query.value?.length ?? 0));
+    return ran;
+  }
+
   async #modified(frame: Record<string, unknown>): Promise<string[]> {
     const base = counted(frame, "baseVersion");
     const next = counted(frame, "newVersion");
@@ -467,14 +484,14 @@ class Socket {
         args: jsonToConvex(Array.isArray(args) ? (args[0] ?? {}) : {}),
       };
       this.#session.queries.set(queryId, query);
-      modifications.push({ queryId, ...(await this.#run(query)) });
+      modifications.push({ queryId, ...this.#hand(query, await this.#run(query)) });
     }
     const added = new Set(modifications.map((change) => Reflect.get(Object(change), "queryId")));
     for (const [queryId, query] of this.#session.queries) {
       if (added.has(queryId)) continue;
       const was = query.value;
       const ran = await this.#run(query);
-      if (query.value !== was) modifications.push({ queryId, ...ran });
+      if (query.value !== was) modifications.push({ queryId, ...this.#hand(query, ran) });
     }
     this.#session.set = next;
     const start = this.#session.ts;
@@ -776,7 +793,7 @@ class Socket {
     for (const [queryId, query] of this.#session.queries) {
       const was = query.value;
       const ran = await this.#run(query);
-      if (query.value !== was) modifications.push({ queryId, ...ran });
+      if (query.value !== was) modifications.push({ queryId, ...this.#hand(query, ran) });
     }
     return [
       JSON.stringify({
@@ -796,7 +813,7 @@ class Socket {
     for (const [queryId, query] of this.#session.queries) {
       const was = query.value;
       const ran = await this.#run(query);
-      if (query.value !== was) modifications.push({ queryId, ...ran });
+      if (query.value !== was) modifications.push({ queryId, ...this.#hand(query, ran) });
     }
     return JSON.stringify({
       type: "Transition",
@@ -1031,7 +1048,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (Reflect.get(Object(asked), "pulls") === true) {
     process.stdout.write(
-      `${JSON.stringify({ frames: [], pulls: Object.fromEntries(socket.pulls) })}\n`,
+      `${JSON.stringify({
+        frames: [],
+        pulls: Object.fromEntries(socket.pulls),
+        handed: Object.fromEntries(
+          [...socket.handed].map(([seat, kinds]) => [seat, Object.fromEntries(kinds)]),
+        ),
+      })}\n`,
     );
     continue;
   }

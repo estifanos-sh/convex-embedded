@@ -202,6 +202,18 @@ impl Socket {
             .unwrap_or(0))
     }
 
+    /// The bytes of the values the deployment handed session `seat` so far, by the request's kind
+    /// (an `embedded:pull`'s) or the function's path.
+    pub(super) fn handed(&mut self, seat: u32) -> Result<BTreeMap<String, u64>, String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        Ok(answer["handed"][seat.to_string()]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(kind, bytes)| bytes.as_u64().map(|bytes| (kind.clone(), bytes)))
+            .collect())
+    }
+
     /// Each `embedded:push` a device core ran so far, in commit order, as the socket counted it.
     pub(super) fn pushes(&mut self) -> Result<Vec<serde_json::Value>, String> {
         let answer = self.line(r#"{"pushes":true}"#)?;

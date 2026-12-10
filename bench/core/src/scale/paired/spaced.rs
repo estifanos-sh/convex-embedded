@@ -22,6 +22,11 @@
 //! (fields/log.yaml, Root, Spelled; owner rulings 11-03 and 11-14); exactly one component call a
 //! push and a settle (mutations/replay.yaml, Admitted; owner ruling 11-09); and every keystroke
 //! landed.
+//!
+//! F1, in a fresh world at text lengths 200 and 2,000: Alice types into her block online, one
+//! keystroke landed before the next, while Bob, who typed into it once, follows it; the bytes the
+//! deployment hands Bob a keystroke by the request's kind, gated on the held field's landings
+//! (`chunks`, `status`, `markers`, `follow`) flat at 10x the text (principles.Cost).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -54,6 +59,16 @@ const PLAIN: (f64, f64) = (4.0, 1.0);
 /// (fields/log.yaml, Spelled), and the record's receipt (mutations/admission.yaml, Resend).
 const SPEC_READ: [&str; 3] = ["content base", "text base", "seen base"];
 const SPEC_WRITTEN: [&str; 4] = ["content row", "text row", "seen row", "receipt"];
+
+/// F1: the text lengths a member types into while another follows, one tenfold the other.
+const LENGTHS: [usize; 2] = [200, 2_000];
+/// The keystrokes typed at each length, one a turn, each landed before the next.
+const FOLLOWED: usize = 10;
+/// The seat the follower's session holds on the deployment (`Peer::new`).
+const BOB: u32 = 2;
+/// The reads a held field's landings travel by; a page's `rows` carry the row as Convex renders it.
+const LANDINGS: [&str; 4] = ["chunks", "status", "markers", "follow"];
+const FOLLOWS: &str = "F1: the bytes a follower is handed a remote keystroke into a held text, at 10x the text within 1.6x of 1x (principles.Cost)";
 
 const DOCUMENTS: &str = "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)";
 const CONFLICTS: &str = "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)";
@@ -399,6 +414,76 @@ fn spaced(pack: &str, program: &str, dir: &Path, depth: u64) -> Result<Spaced, S
     ran
 }
 
+/// F1: Alice types into her block, online, while Bob, who typed into it once so his device holds
+/// its fields, follows it: the bytes the deployment hands Bob a keystroke, by the request's kind,
+/// once her text holds `length` chars.
+fn followed(
+    pack: &str,
+    program: &str,
+    dir: &Path,
+    length: usize,
+) -> Result<BTreeMap<String, f64>, String> {
+    let dir = dir.join(format!("followed-{length}"));
+    let (mut world, blocks) = space(pack, program, &dir)?;
+    let ran = (|| -> Result<BTreeMap<String, f64>, String> {
+        let [block, _] = &blocks;
+        let mut shown = "y".repeat(length);
+        world.call(
+            0,
+            CallKind::Mutation,
+            "blocks:type",
+            &object(&[
+                ("id", block.clone()),
+                ("text", Value::String(shown.clone())),
+                ("base", Value::String(String::new())),
+            ]),
+        )?;
+        world.settle()?;
+        let typed = format!("{shown}b");
+        world.call(
+            1,
+            CallKind::Mutation,
+            "blocks:type",
+            &object(&[
+                ("id", block.clone()),
+                ("text", Value::String(typed.clone())),
+                ("base", Value::String(shown)),
+            ]),
+        )?;
+        world.settle()?;
+        shown = typed;
+        let before = world.socket.handed(BOB)?;
+        for _ in 0..FOLLOWED {
+            let typed = format!("{shown}z");
+            world.call(
+                0,
+                CallKind::Mutation,
+                "blocks:type",
+                &object(&[
+                    ("id", block.clone()),
+                    ("text", Value::String(typed.clone())),
+                    ("base", Value::String(shown)),
+                ]),
+            )?;
+            world.settle()?;
+            shown = typed;
+        }
+        let after = world.socket.handed(BOB)?;
+        #[expect(clippy::cast_precision_loss, reason = "bytes of a bench run")]
+        Ok(after
+            .into_iter()
+            .map(|(kind, bytes)| {
+                let moved = bytes - before.get(&kind).copied().unwrap_or(0);
+                (kind, moved as f64 / FOLLOWED as f64)
+            })
+            .filter(|(_, bytes)| *bytes > 0.0)
+            .collect())
+    })();
+    world.socket.close();
+    std::fs::remove_dir_all(&dir).ok();
+    ran
+}
+
 fn per(count: u64, of: u64) -> f64 {
     #[expect(
         clippy::cast_precision_loss,
@@ -434,6 +519,28 @@ fn top(reads: &BTreeMap<String, u64>, of: u64) -> serde_json::Value {
     )
 }
 
+/// F1 at each of [`LENGTHS`], printed: whether the landing bytes a keystroke stay within 1.6x of
+/// the shorter text's at the longer.
+fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let held = |handed: &BTreeMap<String, f64>| -> f64 {
+        handed
+            .iter()
+            .filter(|(kind, _)| LANDINGS.contains(&kind.as_str()))
+            .map(|(_, bytes)| bytes)
+            .sum()
+    };
+    let mut measured = Vec::new();
+    for length in LENGTHS {
+        let handed = followed(pack, program, dir, length)?;
+        println!(
+            "followed {}",
+            serde_json::json!({ "length": length, "keystrokes": FOLLOWED, "landing bytes a keystroke": held(&handed), "bytes by kind a keystroke": handed })
+        );
+        measured.push(held(&handed));
+    }
+    Ok(matches!(measured.as_slice(), [one, ten] if *ten <= 1.6 * *one))
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale spaced <notes pack> <socket.mjs> [dir]");
@@ -453,6 +560,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
             }
         }
     }
+    let follows_flat = match follows(pack, program, &dir) {
+        Ok(flat) => flat,
+        Err(error) => {
+            eprintln!("followed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     std::fs::remove_dir_all(&dir).ok();
     #[expect(clippy::cast_precision_loss, reason = "a handful of named documents")]
     let bar = (
@@ -504,6 +618,7 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (CONFLICTS, conflicts),
         (CALLS, calls),
         (LANDED, landed),
+        (FOLLOWS, follows_flat),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
