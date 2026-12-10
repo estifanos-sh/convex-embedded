@@ -130,11 +130,11 @@ impl Containers {
             }))
             .collect();
         for at in slots {
-            let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
-            if !matches!(held.content, Content::List | Content::Tree) {
+            let container = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+            if !matches!(container.content, Content::List | Content::Tree) {
                 continue;
             }
-            let head = &held.head;
+            let head = &container.head;
             let folded = over.get(&at);
             let view = self.view.get(&at);
             let mut incs: BTreeSet<Inc> = replaced
@@ -367,13 +367,13 @@ impl Containers {
         let Some(rank) = record.framing() else {
             return true;
         };
-        let Some(held) = self.containers.get(&at) else {
+        let Some(container) = self.containers.get(&at) else {
             return false;
         };
-        let (head, kind, address) = (&held.head, &held.kind, &held.address);
-        let floor = |held: &[u8]| {
-            let number = head.directory.find(held).ok()?;
-            head.slots.get(&number)?.slot(held)
+        let (head, kind, address) = (&container.head, &container.kind, &container.address);
+        let floor = |container: &[u8]| {
+            let number = head.directory.find(container).ok()?;
+            head.slots.get(&number)?.slot(container)
         };
         record
             .edits
@@ -392,9 +392,9 @@ impl Containers {
             .find(|(_, names)| names.last().is_some_and(|last| **last == *name))
             .is_some_and(|(op, names)| {
                 let rank = rank.at(u32::try_from(op).unwrap_or(u32::MAX));
-                names.iter().all(|held| {
-                    floor(held).is_none_or(|slot| {
-                        (**held != *name && !slot.strip)
+                names.iter().all(|container| {
+                    floor(container).is_none_or(|slot| {
+                        (**container != *name && !slot.strip)
                             || rank.admits(slot.floor.as_ref())
                             || slot.floor.is_some_and(|floor| floor.at(0) == rank.at(0))
                     })
@@ -522,8 +522,8 @@ impl Containers {
         at: usize,
         group: &BTreeSet<Inc>,
     ) -> Option<Vec<(Dot, Inc, Vec<Inc>)>> {
-        let held = self.containers.get(&at)?;
-        let (head, address, kind) = (&held.head, &held.address, &held.kind);
+        let container = self.containers.get(&at)?;
+        let (head, address, kind) = (&container.head, &container.address, &container.kind);
         let mut reads = Vec::new();
         for number in group {
             if before.directory.get(*number).is_none() {
@@ -753,10 +753,10 @@ impl Containers {
                     .first(&doc)
                     .is_none_or(|reader| reader > landed)
             });
-            let (Some(held), Some(folded)) = (self.containers.get(&at), over.get(&at)) else {
+            let (Some(container), Some(folded)) = (self.containers.get(&at), over.get(&at)) else {
                 return Err(lost("container"));
             };
-            let head = &held.head;
+            let head = &container.head;
             let empty = Chunk::new(inc, Text::default());
             let parts = fold::cut(
                 folded.chunks.get(&inc).unwrap_or(&empty),
@@ -793,14 +793,14 @@ impl Containers {
                 }
             }
             let itemwise = matches!(
-                self.containers.get(&at).map(|held| held.content),
+                self.containers.get(&at).map(|container| &container.content),
                 Some(Content::List | Content::Tree)
             );
             let view = self.view.entry(at).or_default();
             self.folds.recut += u64::from(itemwise);
-            if let Some(held) = view.chunks.remove(&inc) {
-                for part in
-                    fold::cut(&held, &head.maps, &head.router).map_err(crate::fields::engine)?
+            if let Some(container) = view.chunks.remove(&inc) {
+                for part in fold::cut(&container, &head.maps, &head.router)
+                    .map_err(crate::fields::engine)?
                 {
                     view.chunks.insert(part.inc, part);
                 }
@@ -824,16 +824,19 @@ impl Containers {
             return Ok(());
         }
         let readers = self.readers.take(&doc);
-        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
-        let (address, head) = (&held.address, &held.head);
+        let head = &self
+            .containers
+            .get(&at)
+            .ok_or_else(|| lost("container"))?
+            .head;
         let mut reached = Vec::new();
         for dot in readers {
             let ops = || {
                 self.pending(dot)
                     .into_iter()
-                    .flat_map(|record| record.edits.iter())
-                    .filter(|edited| edited.address == *address)
-                    .flat_map(|edited| edited.ops.iter())
+                    .flat_map(|record| record.edits.iter().map(move |edited| (record, edited)))
+                    .filter(|(record, edited)| self.slot_in(record, edited) == Some(at))
+                    .flat_map(|(_, edited)| edited.ops.iter())
             };
             reached.clear();
             if ops().any(names) {
@@ -873,10 +876,10 @@ impl Containers {
         numbers: &[Inc],
         changed: &mut FxHashSet<(usize, ItemId)>,
     ) -> Result<(), StorageError> {
-        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+        let container = self.containers.get(&at).ok_or_else(|| lost("container"))?;
         let (head, itemwise) = (
-            &held.head,
-            matches!(held.content, Content::List | Content::Tree),
+            &container.head,
+            matches!(container.content, Content::List | Content::Tree),
         );
         let view = self.view.entry(at).or_default();
         let mut was: FxHashMap<ItemId, &Placed> = FxHashMap::default();

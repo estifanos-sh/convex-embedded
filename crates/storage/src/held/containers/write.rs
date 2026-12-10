@@ -67,8 +67,10 @@ impl Containers {
         edits: Vec<Edited>,
     ) -> Result<Option<StorageError>, StorageError> {
         self.sequence += 1;
+        let mut edits = edits;
+        self.spell_unindexed(&mut edits);
         let record = Draft::new(counter, mutation, client, self.sequence, edits);
-        self.hold_edits(&record.edits)?;
+        self.hold_edits(&record)?;
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
@@ -971,17 +973,21 @@ impl Containers {
             }
             docs.directory = head.directory;
             if matches!(content, Content::List | Content::Tree) {
-                for chunk in was.chunks.values() {
-                    for item in chunk.items.iter().flat_map(|items| items.list.iter()) {
-                        let number = docs.index.find(&item.id).map_err(crate::fields::engine)?;
-                        if docs
-                            .ids
-                            .get(&number)
-                            .and_then(|ids| ids.get(&item.id))
-                            .is_none()
-                        {
-                            self.parted.insert((at, item.id));
-                        }
+                let ids = was
+                    .chunks
+                    .values()
+                    .flat_map(|chunk| chunk.items.iter().flat_map(|items| items.list.iter()))
+                    .map(|item| item.id)
+                    .chain(
+                        was.ids
+                            .values()
+                            .flat_map(|ids| ids.entries.iter())
+                            .map(|placed| placed.id),
+                    );
+                for id in ids {
+                    let number = docs.index.find(&id).map_err(crate::fields::engine)?;
+                    if docs.ids.get(&number).and_then(|ids| ids.get(&id)).is_none() {
+                        self.parted.insert((at, id));
                     }
                 }
             }

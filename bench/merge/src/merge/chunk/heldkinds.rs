@@ -47,6 +47,7 @@ type Refusals = (Vec<(Vec<String>, Head)>, BTreeSet<i64>);
 
 /// The deployment's copy of the field: each container's docs, folded under the bound.
 pub(super) struct Hosted {
+    kind: Kind,
     addresses: Vec<Vec<String>>,
     contents: Vec<Content>,
     kinds: Vec<Kind>,
@@ -85,6 +86,7 @@ impl Hosted {
             .max()
             .unwrap_or(0);
         Self {
+            kind: field.kind.clone(),
             addresses: field
                 .containers
                 .values()
@@ -161,6 +163,30 @@ impl Hosted {
         let mut heads = Vec::new();
         let mut refused = BTreeSet::new();
         refused.extend(forced);
+        let records: Vec<(u32, i64, Vec<Edited>)> = records
+            .iter()
+            .map(|(writer, counter, edits)| {
+                let edits = edits
+                    .iter()
+                    .map(|edited| {
+                        Ok(Edited {
+                            address: sequence::chunk::fold::named(&edited.address, &[*writer])
+                                .map_err(|e| e.to_string())?
+                                .unwrap_or_else(|| edited.address.clone()),
+                            ops: edited.ops.clone(),
+                        })
+                    })
+                    .collect::<Out<Vec<_>>>()?;
+                Ok((*writer, *counter, edits))
+            })
+            .collect::<Out<_>>()?;
+        for (_, _, edits) in &records {
+            for edited in edits {
+                if !self.addresses.contains(&edited.address) {
+                    self.item(&edited.address)?;
+                }
+            }
+        }
         for (at, address) in self.addresses.iter().enumerate() {
             let ops: Vec<(u32, i64, Option<Rank>, &Edited)> = records
                 .iter()
@@ -225,8 +251,11 @@ impl Hosted {
                     refused.insert(counter);
                 }
             }
+            let itemized = address.iter().any(|key| key.starts_with('$'));
+            let mut own = last(docs);
+            let next = if itemized { &mut own } else { &mut self.next };
             let mut folded = fold
-                .finish(&BOUND, &mut self.next, self.version)
+                .finish(&BOUND, next, self.version)
                 .map_err(|e| e.to_string())?;
             let mut entered: HashMap<Inc, Values> = folded
                 .values
@@ -243,7 +272,7 @@ impl Hosted {
                     },
                     &mut Split::Past {
                         bound: &BOUND,
-                        next: &mut self.next,
+                        next: if itemized { &mut own } else { &mut self.next },
                     },
                     self.version,
                 )
@@ -315,9 +344,94 @@ impl Hosted {
             }
             heads.push((address.clone(), head));
         }
+        self.part();
         Ok((heads, refused))
     }
+
+    /// An item's container at `address` as its item's Put bears it: numbered from
+    /// `fold::FIRST`, as the device's is (docs/spec/fields/kinds.yaml, Composed).
+    fn item(&mut self, address: &[String]) -> Out<()> {
+        let mut at = &self.kind;
+        for key in address {
+            at = match at {
+                Kind::List(item) | Kind::Tree(item) if key.starts_with('$') => item,
+                Kind::Map(fields) => fields
+                    .iter()
+                    .find_map(|(name, inner)| (name == key).then_some(inner))
+                    .ok_or("an item container the kind does not declare")?,
+                _ => return Err("an item container the kind does not declare".to_owned()),
+            };
+        }
+        let kind = at.clone();
+        let content = Content::of(&kind).map_err(|e| e.to_string())?;
+        let first = sequence::chunk::fold::FIRST;
+        let mut docs = Docs {
+            router: sequence::chunk::router::Router::new(vec![sequence::chunk::router::Entry {
+                inc: first,
+                version: 0,
+                chars: 0,
+            }]),
+            ..Docs::default()
+        };
+        docs.chunks.insert(
+            first,
+            Chunk::new(first, sequence::chunk::text::Text::default()),
+        );
+        if content == Content::Marks {
+            let number = first + 1;
+            docs.valued = sequence::chunk::values::Valued::empty(number);
+            docs.values.insert(number, Values::new(number));
+        }
+        self.addresses.push(address.to_vec());
+        self.contents.push(content);
+        self.kinds.push(kind);
+        self.docs.push(docs);
+        Ok(())
+    }
+
+    /// Every item container whose item its list or tree no longer holds let go.
+    fn part(&mut self) {
+        let mut gone: BTreeSet<usize> = self
+            .addresses
+            .iter()
+            .enumerate()
+            .filter_map(|(at, address)| {
+                let place = address.iter().position(|key| key.starts_with('$'))?;
+                let parent = address.get(..place)?;
+                let id =
+                    sequence::chunk::items::ItemId::decode(address.get(place)?.strip_prefix('$')?)?;
+                let docs = self
+                    .docs
+                    .get(self.addresses.iter().position(|each| each == parent)?)?;
+                let number = docs.index.find(&id).ok()?;
+                docs.ids
+                    .get(&number)
+                    .and_then(|ids| ids.get(&id))
+                    .is_none()
+                    .then_some(at)
+            })
+            .collect();
+        while let Some(at) = gone.pop_last() {
+            self.addresses.remove(at);
+            self.contents.remove(at);
+            self.kinds.remove(at);
+            self.docs.remove(at);
+        }
+    }
 }
+
+/// The last incarnation an item's container numbered, which its next split counts past.
+fn last(docs: &Docs) -> Inc {
+    docs.router
+        .entries()
+        .iter()
+        .map(|entry| entry.inc)
+        .chain(docs.index.shelves().iter().map(|shelf| shelf.number))
+        .chain(docs.valued.shelves.iter().map(|shelf| shelf.number))
+        .max()
+        .unwrap_or(sequence::chunk::fold::FIRST)
+}
+
 /// What the deployment's admission of a record refuses `EMBEDDED_INVARIANT` before it folds
 /// (`packages/embedded/src/component/chunked/head.ts`, `admit`): a char, item or node another
 /// author minted, or one placed at a key the state holds already.
@@ -2681,6 +2795,10 @@ fn unlands(red: &mut Vec<String>) {
 /// kind the engine does not fold yet answers its refusal.
 pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
     if let Some(name) = only {
+        if name == "nested" {
+            nests(red);
+            return;
+        }
         isolate(red, &[name]);
         alone(red, name);
         if matches!(name, "text" | "rich" | "list") {
@@ -2755,6 +2873,7 @@ pub(super) fn run(red: &mut Vec<String>, only: Option<&str>) {
         rekeys(red, name);
     }
     splits(red);
+    nests(red);
 }
 
 /// A lone writer's rows of kind `name` at N and 10N: red where a count per write grows past 3x (the
@@ -3245,5 +3364,199 @@ fn retracts(red: &mut Vec<String>) {
             "kinds list retracted bare: a released record leaves the view apart from the row"
                 .to_owned(),
         );
+    }
+}
+
+/// A list of objects whose `t` is a text, each item's text a container of its own
+/// (docs/spec/fields/kinds.yaml, Composed): two devices put items, drop them and type into their
+/// texts offline, a call of each folded every 16 steps and installed as a clean jump, then the
+/// first device's field flushed to its store and opened again. Red unless the devices converge,
+/// every char typed into an item no device dropped shows, neither they nor the deployment hold a
+/// dropped item's text past the round that dropped it, and the reopened field reads what it held.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row of the gate, its two writers, rounds and reopen"
+)]
+fn nested(keystrokes: usize) -> Out<Value> {
+    let kind = Kind::List(Box::new(Kind::Map(vec![("t".to_owned(), Kind::Text)])));
+    let mut random = Random::new(31);
+    let mut devices = [
+        Containers::empty(kind.clone()).map_err(held)?,
+        Containers::empty(kind.clone()).map_err(held)?,
+    ];
+    let mut hosted = Hosted::new(&devices[0]);
+    for (writer, device) in (1_u64..).zip(devices.iter_mut()) {
+        device.tie = super::world::TIE ^ writer;
+        device.ack(0, 0);
+    }
+    let mut next = 0_u32;
+    let (mut typed, mut dropped) = (BTreeMap::new(), BTreeSet::new());
+    let id_of = |object: &Object, writer: usize| match object.get("_id") {
+        Some(value::Value::String(id)) => {
+            Some(id.replace("d4294967295.", &format!("d{}.", writer + 1)))
+        }
+        _ => None,
+    };
+    for step in 0..keystrokes + 32 {
+        if step < keystrokes {
+            let at = random.below(2);
+            let device = devices.get_mut(at).ok_or("a device")?;
+            let version = device.sequence;
+            let value::Value::Array(mut items) = device.read().map_err(held)? else {
+                return Err("nested: a list read as no array".to_owned());
+            };
+            let pick = random.below(10);
+            if items.is_empty() || pick < 2 {
+                let mut object = Object::with_capacity(1);
+                object.insert("t", value::Value::String(String::new()));
+                items.insert(random.below(items.len() + 1), value::Value::Object(object));
+            } else if pick < 3 {
+                if let value::Value::Object(object) = items.remove(random.below(items.len()))
+                    && let Some(id) = id_of(&object, at)
+                {
+                    dropped.insert(id);
+                }
+            } else {
+                let place = random.below(items.len());
+                let Some(value::Value::Object(object)) = items.get_mut(place) else {
+                    return Err("nested: an item read as no object".to_owned());
+                };
+                let mut text: Vec<char> = match object.get("t") {
+                    Some(value::Value::String(text)) => text.chars().collect(),
+                    _ => Vec::new(),
+                };
+                let char = char::from_u32(0x1_0000 + next).ok_or("a char")?;
+                next += 1;
+                text.insert(random.below(text.len() + 1), char);
+                if let Some(id) = id_of(object, at) {
+                    typed.insert(char, id);
+                }
+                object.insert("t", value::Value::String(text.into_iter().collect()));
+            }
+            device
+                .write(&value::Value::Array(items), version, 0, Mutation::default())
+                .map_err(held)?;
+        }
+        if step % 16 != 15 {
+            continue;
+        }
+        let mut sent = Vec::new();
+        for (writer, device) in (1_u32..).zip(devices.iter_mut()) {
+            device.mint(usize::MAX);
+            for (counter, edits) in device.send(usize::MAX) {
+                sent.push((writer, counter, edits));
+            }
+        }
+        let heads = hosted.fold(&sent)?;
+        for (writer, device) in (1_u32..).zip(devices.iter_mut()) {
+            device.jump(heads.clone(), Some(writer)).map_err(held)?;
+            for (who, counter, _) in &sent {
+                if *who == writer {
+                    device.forget(Dot::own(*counter));
+                }
+            }
+            device.freshen().map_err(held)?;
+            let sequence = device.sequence;
+            device.ack(0, sequence);
+        }
+    }
+    let [first, second] = &mut devices;
+    let (one, two) = (first.read().map_err(held)?, second.read().map_err(held)?);
+    let standing: BTreeSet<String> = match &one {
+        value::Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                value::Value::Object(object) => match object.get("_id") {
+                    Some(value::Value::String(id)) => Some(format!("${id}")),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    let stale = |addresses: &mut dyn Iterator<Item = &Vec<String>>| {
+        addresses
+            .filter(|address| {
+                address
+                    .iter()
+                    .find(|key| key.starts_with('$'))
+                    .is_some_and(|key| !standing.contains(key))
+            })
+            .count()
+    };
+    let shown: BTreeSet<char> = match &one {
+        value::Value::Array(items) => items
+            .iter()
+            .filter_map(|item| match item {
+                value::Value::Object(object) => match object.get("t") {
+                    Some(value::Value::String(text)) => Some(text.chars()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flatten()
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    let lost = typed
+        .iter()
+        .filter(|(char, id)| !dropped.contains(*id) && !shown.contains(char))
+        .count();
+    let held_texts =
+        |device: &Containers| stale(&mut device.containers.values().map(|held| &held.address));
+    let (texts, others) = (held_texts(first), held_texts(second));
+    let dir = std::env::temp_dir().join("bench-held-kinds-nested");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let db = dir.join("device.db").to_string_lossy().into_owned();
+    let at = FieldAt::new("notes", "notes|row", "nested");
+    let store = super::held::opened(&db)?;
+    let flush = first.flush().map_err(held)?;
+    store.held().write(at, &flush).map_err(held)?;
+    store.close().map_err(held)?;
+    drop(store);
+    let store = super::held::opened(&db)?;
+    let stored = store
+        .held()
+        .read(at)
+        .map_err(held)?
+        .ok_or("no held field stored")?;
+    let mut opened = Containers::open(kind, &stored).map_err(held)?;
+    let reread = opened.read().map_err(held)?;
+    store.close().map_err(held)?;
+    std::fs::remove_dir_all(&dir).ok();
+    Ok(json!({
+        "held": "nested",
+        "keystrokes": keystrokes,
+        "items": standing.len(),
+        "typed": typed.len(),
+        "lost": lost,
+        "texts": texts,
+        "otherTexts": others,
+        "hostedTexts": stale(&mut hosted.addresses.iter()),
+        "apart": one != two,
+        "same": reread == one,
+    }))
+}
+
+/// [`nested`] at 300 and 3000 keystrokes.
+fn nests(red: &mut Vec<String>) {
+    for keystrokes in [300, 3000] {
+        let line = nested(keystrokes).unwrap_or_else(
+            |refused| json!({ "held": "nested", "keystrokes": keystrokes, "refused": refused }),
+        );
+        println!("{line}");
+        let clean = line.get("apart") == Some(&Value::Bool(false))
+            && line.get("lost") == Some(&json!(0))
+            && line.get("same") == Some(&Value::Bool(true))
+            && ["texts", "otherTexts", "hostedTexts"]
+                .iter()
+                .all(|key| line.get(*key) == Some(&json!(0)));
+        if !clean {
+            red.push(format!(
+                "kinds nested {keystrokes}: devices apart, a char lost, a dropped item's text held, or a reopen apart"
+            ));
+        }
     }
 }

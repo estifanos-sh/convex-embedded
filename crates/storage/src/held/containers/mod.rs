@@ -309,9 +309,7 @@ impl Docs {
         Ok(docs)
     }
 
-    /// An item's container of `content` as its item's Put bears it, numbered from
-    /// [`fold::FIRST`] on both sides, so a device's offline mint into it keys what the
-    /// deployment's fold resolves (docs/spec/fields/kinds.yaml, Composed).
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn item(content: Content) -> Result<Self, StorageError> {
         let mut next = fold::FIRST - 1;
         let mut docs = Self::empty(content, &mut next)?;
@@ -322,8 +320,7 @@ impl Docs {
         Ok(docs)
     }
 
-    /// The last incarnation it numbered: an item's container counts its own, past every one it
-    /// holds, as the newest it minted stands or one minted past it does.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn last(&self) -> Inc {
         self.router
             .entries()
@@ -369,14 +366,10 @@ impl Docs {
     }
 }
 
-/// Documents laid over the head, by the slot of their container: only the containers a fold or a
-/// jump changed.
+/// docs/spec/fields/kinds.yaml, Composed
 pub(super) type Layer = BTreeMap<usize, Docs>;
 
-/// One container of the field: its address, kind and content, and its head. A root or a declared
-/// key's holds its slot for the field's life; an item's takes a slot no container held before
-/// when a record or a head first names it, and leaves at the landing that drops its item
-/// (docs/spec/fields/kinds.yaml, Composed).
+/// docs/spec/fields/kinds.yaml, Composed
 #[derive(Clone, Debug)]
 pub struct Container {
     pub address: Vec<String>,
@@ -479,7 +472,7 @@ struct Undo {
 }
 
 impl Undo {
-    /// Its ops, its container's kind `kind` naming what an item's declared keys are.
+    /// docs/spec/fields/kinds.yaml, Composed
     fn ops(&self, kind: Option<&Kind>) -> Result<&[Op], StorageError> {
         if let Some(ops) = self.ops.get() {
             return Ok(ops);
@@ -697,7 +690,7 @@ struct Traces {
     names: Names,
     /// The documents the folds wrote, by container.
     written: Vec<(usize, Read)>,
-    /// A fold's edits by container, each the slot, the record's place and the edit's.
+    /// docs/spec/fields/kinds.yaml, Composed
     order: Vec<(usize, usize, usize)>,
     /// The documents a fold moved out of the view, empty between folds, and the tables a fold
     /// builds: kept so a fold allocates none for them.
@@ -807,12 +800,12 @@ impl Refold {
 )]
 pub struct Containers {
     pub kind: Kind,
-    /// The containers by slot, and the slot each address holds.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub containers: BTreeMap<usize, Container>,
     slots: FxHashMap<Vec<String>, usize>,
-    /// The slot the next item container takes: past every one the field held since it opened.
+    /// docs/spec/fields/kinds.yaml, Composed
     next_slot: usize,
-    /// An item's text and rich text as born, which an item no record or head named reads as.
+    /// docs/spec/fields/kinds.yaml, Composed
     blanks: Box<[Docs; 2]>,
     view: Layer,
     refold: Refold,
@@ -844,8 +837,7 @@ pub struct Containers {
     added: FxHashSet<(usize, Read)>,
     reshaped: BTreeSet<usize>,
     retired: BTreeSet<(usize, Inc)>,
-    /// The items a jump dropped from a list or a tree, by its slot, whose containers leave once
-    /// the view stands over the jump (docs/spec/fields/kinds.yaml, Composed).
+    /// docs/spec/fields/kinds.yaml, Composed
     parted: FxHashSet<(usize, ItemId)>,
     /// Each container a jump replaced since the view's last fold as it stood then: its router,
     /// index, directory and maps, and each document a jump replaced as it stood.
@@ -937,8 +929,7 @@ pub struct Origin {
     pub named: bool,
 }
 
-/// The container `address` names in a field of `kind`: a key's of a map, an item's by a `$<id>`
-/// segment past a list or a tree (docs/spec/fields/kinds.yaml, Composed).
+/// docs/spec/fields/kinds.yaml, Composed
 fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
     let mut at = kind;
     for key in address {
@@ -954,12 +945,12 @@ fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
     Ok(at.clone())
 }
 
-/// Whether `address` names a container inside an item.
+/// docs/spec/fields/kinds.yaml, Composed
 pub(super) fn itemized(address: &[String]) -> bool {
     address.iter().any(|key| key.starts_with('$'))
 }
 
-/// One container as a render and a diff read it.
+/// docs/spec/fields/kinds.yaml, Composed
 struct Viewed<'a> {
     router: &'a Router,
     maps: &'a Maps,
@@ -1036,8 +1027,7 @@ impl<'a> Viewed<'a> {
     }
 }
 
-/// The containers as a render and a diff read them: an item's no record or head named yet reads
-/// as its container is born ([`Docs::item`]).
+/// docs/spec/fields/kinds.yaml, Composed
 pub(super) struct Shown<'a> {
     kind: &'a Kind,
     slots: &'a FxHashMap<Vec<String>, usize>,
@@ -1161,12 +1151,12 @@ impl Containers {
     pub(super) fn itemwise(&self, at: usize, doc: &Read) -> bool {
         matches!(doc, Read::Chunk(_))
             && matches!(
-                self.containers.get(&at).map(|held| held.content),
+                self.containers.get(&at).map(|held| &held.content),
                 Some(Content::List | Content::Tree)
             )
     }
 
-    /// The container at slot `at`.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn at(&self, at: usize) -> Result<&Container, StorageError> {
         self.containers.get(&at).ok_or_else(|| lost("container"))
     }
@@ -1177,12 +1167,12 @@ impl Containers {
             .ok_or_else(|| lost("container"))
     }
 
-    /// The slot of the container at `address`.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub fn slot(&self, address: &[String]) -> Option<usize> {
         self.slots.get(address).copied()
     }
 
-    /// The content of the container at `address`, held or an item's the field's kind declares.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub fn content_at(&self, address: &[String]) -> Option<Content> {
         if let Some(held) = self.slot(address).and_then(|at| self.containers.get(&at)) {
             return Some(held.content);
@@ -1193,9 +1183,7 @@ impl Containers {
             .flatten()
     }
 
-    /// The slot of the container at `address`: an item's text or rich text no record or head
-    /// named yet is born there ([`Docs::item`]) at a slot no container held before
-    /// (docs/spec/fields/kinds.yaml, Composed).
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn hold_at(&mut self, address: &[String]) -> Result<usize, StorageError> {
         if let Some(at) = self.slot(address) {
             return Ok(at);
@@ -1210,7 +1198,7 @@ impl Containers {
         Ok(at)
     }
 
-    /// An item's container at `address` held at slot `at`, as its item's Put bears it.
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn held_at(&mut self, at: usize, address: Vec<String>) -> Result<(), StorageError> {
         let kind = kind_at(&self.kind, &address).map_err(|_| undeclared())?;
         let content = Content::of(&kind).map_err(crate::fields::engine)?;
@@ -1231,17 +1219,48 @@ impl Containers {
         Ok(())
     }
 
-    /// The containers of each item a jump dropped let go, but one a pending record or a kept
-    /// landing still names (docs/spec/fields/kinds.yaml, Composed).
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn leave_items(&mut self, record: &Draft) {
+        for edited in &record.edits {
+            let Ok(address) = self.addressed(record, edited) else {
+                continue;
+            };
+            let Some(place) = address.iter().position(|key| key.starts_with('$')) else {
+                continue;
+            };
+            let parent = address.get(..place).and_then(|parent| self.slot(parent));
+            let id = address
+                .get(place)
+                .and_then(|key| key.strip_prefix('$'))
+                .and_then(ItemId::decode);
+            if let (Some(parent), Some(id)) = (parent, id) {
+                self.parted.insert((parent, id));
+            }
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn part(&mut self) {
+        let mut kept = FxHashSet::default();
         for (parent, id) in std::mem::take(&mut self.parted) {
-            let Some(held) = self.containers.get(&parent) else {
+            let Some(container) = self.containers.get(&parent) else {
                 continue;
             };
-            let (Kind::List(item) | Kind::Tree(item)) = &held.kind else {
+            let head = &container.head;
+            let standing = head
+                .index
+                .find(&id)
+                .ok()
+                .and_then(|number| head.ids.get(&number))
+                .and_then(|ids| ids.get(&id))
+                .is_some();
+            if standing {
+                continue;
+            }
+            let (Kind::List(item) | Kind::Tree(item)) = &container.kind else {
                 continue;
             };
-            let mut base = held.address.clone();
+            let mut base = container.address.clone();
             base.push(fold::segment(id));
             for path in fold::contained(item) {
                 let mut address = base.clone();
@@ -1253,12 +1272,18 @@ impl Containers {
                     .records
                     .values()
                     .chain(self.foreign.values())
-                    .any(|record| record.edits.iter().any(|edited| edited.address == address))
+                    .any(|record| {
+                        record
+                            .edits
+                            .iter()
+                            .any(|edited| self.slot_in(record, edited) == Some(at))
+                    })
                     || self.retained.values().any(|landing| {
                         landing.replaced.iter().any(|(each, _)| *each == at)
                             || landing.undo.iter().any(|each| each.at == at)
                     });
                 if named {
+                    kept.insert((parent, id));
                     continue;
                 }
                 self.slots.remove(&address);
@@ -1276,17 +1301,97 @@ impl Containers {
                 self.unsaved_directories.insert(at);
             }
         }
+        self.parted = kept;
     }
 
-    /// Each container `edits` names held, an item's born where none was.
-    pub(super) fn hold_edits(&mut self, edits: &[Edited]) -> Result<(), StorageError> {
-        for edited in edits {
-            self.hold_at(&edited.address)?;
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn hold_edits(&mut self, record: &Draft) -> Result<(), StorageError> {
+        for edited in &record.edits {
+            let address = self.addressed(record, edited)?;
+            self.hold_at(&address)?;
         }
         Ok(())
     }
 
-    /// The containers become `containers`, each at its slot.
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn addressed<'a>(
+        &self,
+        record: &Draft,
+        edited: &'a Edited,
+    ) -> Result<std::borrow::Cow<'a, [String]>, StorageError> {
+        Ok(
+            match fold::named(&edited.address, &[self.names_of(record)])
+                .map_err(crate::fields::engine)?
+            {
+                Some(named) => std::borrow::Cow::Owned(named),
+                None => std::borrow::Cow::Borrowed(&edited.address),
+            },
+        )
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn slot_in(&self, record: &Draft, edited: &Edited) -> Option<usize> {
+        self.addressed(record, edited)
+            .ok()
+            .and_then(|address| self.slot(&address))
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn spell_unindexed(&self, edits: &mut [Edited]) {
+        if self.own.is_some() {
+            return;
+        }
+        for edited in edits {
+            for key in &mut edited.address {
+                let Some(id) = key.strip_prefix('$').and_then(ItemId::decode) else {
+                    continue;
+                };
+                if id.author.who() == Who::Index(UNINDEXED) {
+                    *key = fold::segment(ItemId {
+                        author: Author::new(Who::OWN, id.author.minter()),
+                        counter: id.counter,
+                    });
+                }
+            }
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
+    pub(super) fn readdress(&mut self, own: u32) {
+        let moved: Vec<(usize, Vec<String>)> = self
+            .containers
+            .iter()
+            .filter_map(|(at, held)| {
+                let mut changed = false;
+                let address = held
+                    .address
+                    .iter()
+                    .map(|key| match key.strip_prefix('$').and_then(ItemId::decode) {
+                        Some(id) if id.author.who() == Who::Index(UNINDEXED) => {
+                            changed = true;
+                            fold::segment(ItemId {
+                                author: Author::new(Who::Index(own), id.author.minter()),
+                                counter: id.counter,
+                            })
+                        }
+                        _ => key.clone(),
+                    })
+                    .collect();
+                changed.then_some((*at, address))
+            })
+            .collect();
+        for (at, address) in moved {
+            let Some(held) = self.containers.get_mut(&at) else {
+                continue;
+            };
+            self.slots.remove(&held.address);
+            self.slots.insert(address.clone(), at);
+            held.address = address;
+            self.unsaved_shapes.insert(at);
+        }
+    }
+
+    /// docs/spec/fields/kinds.yaml, Composed
     pub(super) fn hold(&mut self, containers: BTreeMap<usize, Container>) {
         self.slots = containers
             .iter()
@@ -1294,7 +1399,7 @@ impl Containers {
             .collect();
         self.next_slot = self
             .next_slot
-            .max(containers.last_key_value().map_or(0, |(at, _)| at + 1));
+            .max(containers.last_key_value().map_or_default(|(at, _)| at + 1));
         self.containers = containers;
     }
 
@@ -1459,7 +1564,7 @@ fn routed(
 ) -> Result<Routed, StorageError> {
     let mut moved: Vec<ItemId> = changed
         .iter()
-        .filter(|(container, _)| *container == at)
+        .filter(|(held, _)| *held == at)
         .map(|(_, id)| *id)
         .collect();
     moved.sort_by(ItemId::order);

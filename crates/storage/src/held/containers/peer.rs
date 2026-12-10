@@ -45,6 +45,7 @@ impl Containers {
         };
         self.unsaved_records.push(dot);
         self.unkeep();
+        self.leave_items(&record);
         self.unnote(dot);
         self.ranks.remove(&record.rank());
         self.refold.mark(record.sequence <= self.unfolded);
@@ -216,7 +217,7 @@ impl Containers {
     /// write's outcome; one that crosses a record ranked above it ([`Self::crossed`]) folds again
     /// with it from the head, in rank order.
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
-        self.hold_edits(&record.edits)?;
+        self.hold_edits(&record)?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
         #[cfg(feature = "counters")]
@@ -338,7 +339,7 @@ impl Containers {
 
     /// The keyed container at `address` and its kind, none where it is not one.
     fn keyed_at(&self, address: &[String]) -> Result<Option<(usize, &Kind)>, StorageError> {
-        let Some(at) = self.slot(&address) else {
+        let Some(at) = self.slot(address) else {
             return Ok(None);
         };
         if self.containers.get(&at).map(|held| &held.content) != Some(&Content::Keyed) {

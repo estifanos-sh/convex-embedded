@@ -148,6 +148,24 @@ pub fn segment(id: ItemId) -> String {
 }
 
 /// docs/spec/fields/kinds.yaml, Composed
+pub fn named(address: &[String], names: &[u32]) -> Result<Option<Vec<String>>, Error> {
+    let mut out: Option<Vec<String>> = None;
+    for (at, key) in address.iter().enumerate() {
+        let Some(id) = key.strip_prefix('$').and_then(ItemId::decode) else {
+            continue;
+        };
+        if !matches!(id.author.who(), super::key::Who::Named(_)) {
+            continue;
+        }
+        let spelled = segment(id.resolved(names)?);
+        if let Some(slot) = out.get_or_insert_with(|| address.to_vec()).get_mut(at) {
+            *slot = spelled;
+        }
+    }
+    Ok(out)
+}
+
+/// docs/spec/fields/kinds.yaml, Composed
 pub const FIRST: Inc = 1;
 
 /// docs/spec/fields/kinds.yaml, Composed

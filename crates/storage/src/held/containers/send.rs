@@ -43,6 +43,7 @@ impl Containers {
     /// (Indexed).
     pub(super) fn owned(&mut self, own: u32) {
         let ready = self.ready();
+        self.readdress(own);
         self.own = Some(own);
         self.rename(ready, UNINDEXED, own);
     }

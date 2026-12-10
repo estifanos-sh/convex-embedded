@@ -1584,6 +1584,18 @@ export class Fold {
   }
 
   /** {@link Composed} */
+  static named(this: void, address: Address, names: readonly number[]): Address | undefined {
+    let out: string[] | undefined;
+    for (const [at, key] of address.entries()) {
+      const id = key.startsWith("$") ? ItemId.decode(key.slice(1)) : undefined;
+      if (id === undefined || typeof id.author.who === "number") continue;
+      out ??= [...address];
+      out[at] = Fold.segment(id.resolved(names));
+    }
+    return out;
+  }
+
+  /** {@link Composed} */
   static empty(this: void): View {
     return {
       router: new Router([{ inc: FIRST, version: 0, chars: 0 }]),

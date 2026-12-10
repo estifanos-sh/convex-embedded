@@ -100,7 +100,7 @@ impl Containers {
         let mut landing = Landed::default();
         let mut over = Layer::new();
         let cut = next.is_some();
-        self.hold_edits(&record.edits)?;
+        self.hold_edits(record)?;
         if let Some(refused) = self.fold_cut(
             &Layer::new(),
             &Layer::new(),
@@ -157,12 +157,12 @@ impl Containers {
                 was.valued = head.valued.clone();
                 self.revalue(at, folded.valued, folded.values)?;
             }
-            let held = self
+            let container = self
                 .containers
                 .get_mut(&at)
                 .ok_or_else(|| lost("container"))?;
-            let content = held.content;
-            let head = &mut held.head;
+            let content = container.content;
+            let head = &mut container.head;
             if cut {
                 let Docs { chunks, router, .. } = head;
                 chunks.retain(|inc, _| router.holds(*inc));
@@ -183,11 +183,11 @@ impl Containers {
     /// holds is never copied (amp-engine.md R2), and only the documents the fold wrote are saved
     /// again. A record refused in its one container folds nothing of it, so the head stands.
     fn headed_alone(&mut self, record: &Draft, next: Option<&mut Inc>) -> Result<(), StorageError> {
-        self.hold_edits(&record.edits)?;
+        self.hold_edits(record)?;
         let mut over = Layer::new();
         for edited in &record.edits {
             let at = self
-                .slot(&edited.address)
+                .slot_in(record, edited)
                 .ok_or_else(|| lost("container"))?;
             let head = &mut self
                 .containers
@@ -382,6 +382,10 @@ impl Containers {
 
     /// What changed since the last flush, for its store to write ([`crate::held::Chars::flush`]'s
     /// layout, a doc of each container by its place among the field's).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/fields/kinds.yaml, Composed"
+    )]
     pub fn flush(&mut self) -> Result<Flush, StorageError> {
         if self.seed == Seed::Stood {
             self.seed = Seed::Landed;
@@ -551,6 +555,10 @@ impl Containers {
 
     /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
     /// pending, none on the wire. It folds the view on its first read.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/fields/kinds.yaml, Composed"
+    )]
     pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
         let writing = Tip::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
@@ -653,7 +661,7 @@ impl Containers {
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
-            field.hold_edits(&record.edits)?;
+            field.hold_edits(&record)?;
             field.ranks.insert(record.rank(), record.dot());
             match record.author {
                 Some(_) => drop(field.foreign.insert(record.dot(), record)),

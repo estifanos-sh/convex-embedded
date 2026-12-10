@@ -18,8 +18,8 @@ use sequence::chunk::values::Values;
 use std::collections::BTreeSet;
 
 use super::{
-    Containers, Docs, Draft, Effects, Layer, Over, Rank, Scratch, Traces, holds, item_at,
-    itemized, standing_key,
+    Containers, Docs, Draft, Effects, Layer, Over, Rank, Scratch, Traces, holds, item_at, itemized,
+    standing_key,
 };
 
 /// Where a fold's cut lands: a view, which never re-keys and whose rich texts' value chunks take
@@ -51,6 +51,10 @@ impl Containers {
     /// [`Containers::fold_into`], each container finished under [`BOUND`] with its re-keys and
     /// splits numbered from the field's counter when `cut` gives one: a first state's cut
     /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/fields/kinds.yaml, Composed"
+    )]
     pub(super) fn fold_cut(
         &self,
         before: &Layer,
@@ -70,7 +74,7 @@ impl Containers {
         for (each, record) in records.iter().enumerate() {
             for (edit, edited) in record.edits.iter().enumerate() {
                 let at = self
-                    .slot(&edited.address)
+                    .slot_in(record, edited)
                     .ok_or_else(|| lost("container"))?;
                 order.push((at, each, edit));
             }
@@ -86,11 +90,11 @@ impl Containers {
                     Some((record, record.edits.get(*edit)?.ops.as_slice()))
                 })
             };
-            let held = self.at(at)?;
-            let head = &held.head;
+            let container = self.at(at)?;
+            let head = &container.head;
             let docs = over.entry(at).or_default();
-            let content = held.content;
-            let kind = &held.kind;
+            let content = container.content;
+            let kind = &container.kind;
             let under = ground.get(&at);
             let router = if docs.router.entries().is_empty() && content != Content::Keyed {
                 under
@@ -148,7 +152,7 @@ impl Containers {
             traced.names = fold.take_names();
             let mut own = head.last();
             let mut split = match next.as_deref_mut() {
-                Some(_) if itemized(&held.address) => Split::Past {
+                Some(_) if itemized(&container.address) => Split::Past {
                     bound: &BOUND,
                     next: &mut own,
                 },
@@ -232,6 +236,10 @@ impl Containers {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "docs/spec/fields/kinds.yaml, Composed"
+    )]
     pub(super) fn refresh(&mut self) -> Result<(), StorageError> {
         if self.refold.stale() {
             return self.rebuild();
@@ -397,9 +405,9 @@ impl Containers {
     /// Document `doc` of container `at` in the view put back to the head's: an index entry to the
     /// head's entry for its item, in the view's index chunk that holds it.
     pub(super) fn unfold(&mut self, at: usize, doc: Read) -> Result<(), StorageError> {
-        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+        let container = self.containers.get(&at).ok_or_else(|| lost("container"))?;
         let view = self.view.entry(at).or_default();
-        let head = &held.head;
+        let head = &container.head;
         self.shifted.set(true);
         match doc {
             Read::Chunk(inc) => drop(view.chunks.remove(&inc)),
@@ -407,8 +415,11 @@ impl Containers {
             Read::Slots(number) => drop(view.slots.remove(&number)),
             Read::Entry(id) => {
                 let number = head.index.find(&id).map_err(engine)?;
-                let standing = head.ids.get(&number).and_then(|held| held.get(&id));
-                let itemwise = matches!(held.content, Content::List | Content::Tree);
+                let standing = head
+                    .ids
+                    .get(&number)
+                    .and_then(|container| container.get(&id));
+                let itemwise = matches!(container.content, Content::List | Content::Tree);
                 if itemwise {
                     let stood = match self.folds.items.resets.remove(&(at, id)) {
                         Some(stood) => stood,
@@ -457,7 +468,11 @@ impl Containers {
                         None => ids.remove(&id),
                     }
                     if itemwise {
-                        match head.ids.get(&number).and_then(|held| held.awaits(&id)) {
+                        match head
+                            .ids
+                            .get(&number)
+                            .and_then(|container| container.awaits(&id))
+                        {
                             Some(kept) => ids.keep(kept.clone()),
                             None => drop(ids.met(&id)),
                         }

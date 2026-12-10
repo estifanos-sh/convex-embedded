@@ -408,7 +408,7 @@ impl Containers {
     /// Whether `record` edits a container of `window`.
     fn edits_in(&self, record: &Draft, window: &BTreeSet<usize>) -> bool {
         record.edits.iter().any(|edited| {
-            self.slot(&edited.address)
+            self.slot_in(record, edited)
                 .is_some_and(|at| window.contains(&at))
         })
     }
@@ -417,7 +417,7 @@ impl Containers {
     fn spread(&self, record: &Draft, window: &mut BTreeSet<usize>) -> bool {
         let mut grew = false;
         for edited in &record.edits {
-            if let Some(at) = self.slot(&edited.address) {
+            if let Some(at) = self.slot_in(record, edited) {
                 grew |= window.insert(at);
             }
         }
