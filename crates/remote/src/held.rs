@@ -1969,7 +1969,16 @@ impl Held {
     fn marked(&mut self, fields: &mut Fields, markers: &[Marker], ts: u64) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
         for marker in markers {
-            if marker.writer != self.writer && !self.retired.contains(&marker.writer) {
+            // docs/spec/fields/log.yaml, Flipped; docs/spec/sync/reclaim.yaml, Fresh
+            let ours = marker.writer == self.writer
+                || self.retired.contains(&marker.writer)
+                || fields.get(&marker.field).is_some_and(|held| {
+                    marker
+                        .flipped
+                        .iter()
+                        .any(|(counter, _)| held.writer_of(*counter) == Some(marker.writer))
+                });
+            if !ours {
                 continue;
             }
             mark(&mut self.dirty, &marker.field);
@@ -1985,9 +1994,10 @@ impl Held {
                 if judged {
                     holding.pending.remove(&dot);
                     settled.extend(refused(fields, &marker.field, *counter, *code)?);
-                } else if marker.writer == self.writer
-                    && !holding.pending.contains_key(&dot)
+                } else if !holding.pending.contains_key(&dot)
                     && field(fields, &marker.field)?.record(*counter).is_some()
+                    && (marker.writer == self.writer
+                        || field(fields, &marker.field)?.writer_of(*counter) == Some(marker.writer))
                 {
                     holding.flips.insert(*counter, (*code, marker.id));
                 }
