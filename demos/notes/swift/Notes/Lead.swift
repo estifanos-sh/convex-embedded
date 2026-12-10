@@ -48,14 +48,21 @@ final class Lead: NSObject, UITextViewDelegate {
   private let body: Body
   /// The text the input showed before its latest change.
   private var shown = ""
-  /// The range of the shown text the input is replacing, and with what.
-  private var change: (range: NSRange, text: String)?
+  private var keystroke = Keystroke.rest
   /// A paragraph this field inserted as its second line, shown from its keys until it is the head.
   private var made: Made?
-  /// Heads this field joined onto the title, left out until their removal lands.
+  /// Heads this field joined onto the title, each left out until its removal lands.
   private var joined: Set<String> = []
-  /// Whether Enter in the second line is moving the caret to the block it split off.
-  private var splitting = false
+
+  /// The keystroke the input is taking: `changed` carries the range of the shown text the input is
+  /// replacing, and with what, from `shouldChangeTextIn` to `textViewDidChange`; `split` holds while
+  /// Enter in the second line moves the caret to the block it split off, until `caret` or the end
+  /// of editing.
+  private enum Keystroke {
+    case rest
+    case changed(range: NSRange, text: String)
+    case split
+  }
 
   /// `asked` ends on the insert's id, `minted` once the body's head is that id.
   private enum Made {
@@ -189,7 +196,7 @@ final class Lead: NSObject, UITextViewDelegate {
 
   /// Puts the caret at `at` in the second line and types `typed` there.
   private func caret(_ at: Int, _ typed: String) {
-    splitting = false
+    keystroke = .rest
     render()
     if !input.isFirstResponder { input.becomeFirstResponder() }
     let parts = Self.lines(shown)
@@ -228,12 +235,12 @@ final class Lead: NSObject, UITextViewDelegate {
   }
 
   func textViewDidEndEditing(_ textView: UITextView) {
-    splitting = false
+    keystroke = .rest
     render()
   }
 
   func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-    if splitting {
+    if case .split = keystroke {
       body.keyboard?(text)
       return false
     }
@@ -242,15 +249,15 @@ final class Lead: NSObject, UITextViewDelegate {
     if text == "\n", parts.line != nil, made == nil, range.location > titleLength {
       if range.length > 0 {
         input.textStorage.replaceCharacters(in: range, with: "")
-        change = (range, "")
+        keystroke = .changed(range: range, text: "")
         textViewDidChange(input)
       }
       guard let rich = rich(head ?? "") else { return false }
-      splitting = true
+      keystroke = .split
       body.enterHead?(range.location - titleLength - 1, rich)
       return false
     }
-    change = (range, text)
+    keystroke = .changed(range: range, text: text)
     return true
   }
 
@@ -258,8 +265,13 @@ final class Lead: NSObject, UITextViewDelegate {
     let text = EditorController.owned(input.text ?? "")
     let before = shown
     shown = text
-    let edit = change ?? Self.edit(before, text)
-    change = nil
+    let edit: (range: NSRange, text: String)
+    if case .changed(let range, let typed) = keystroke {
+      edit = (range, typed)
+      keystroke = .rest
+    } else {
+      edit = Self.edit(before, text)
+    }
     guard input.markedTextRange == nil || before != text else { return }
     let was = Self.lines(before)
     let parts = text.components(separatedBy: "\n")

@@ -4,15 +4,14 @@
 // outlives it.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 
 const BINARIES = join(homedir(), ".cache/convex/binaries");
-// How long a backend may take to answer once started; only a hang guard.
-const STARTUP_MS = 60_000;
+/** The line the backend logs once its HTTP port is bound. */
+const LISTENING = /\bbackend listening on /;
 
 const port = (): Promise<number> =>
   new Promise((resolve, reject) => {
@@ -34,12 +33,22 @@ const cached = (): string[] =>
         .filter((path) => existsSync(path))
     : [];
 
+/**
+ * `started` until the backend logs its port bound and answers `/version`, or exits; `stopped` once
+ * its process exited, what it persisted kept for a restart; `closed` once that is removed.
+ */
+type BackendState =
+  | { kind: "started"; process: ChildProcess }
+  | { kind: "ready"; process: ChildProcess }
+  | { kind: "stopped" }
+  | { kind: "closed" };
+
 export class Backend {
   readonly url: string;
   readonly key: string;
   /** The SQLite file it persists to, which the bench reads its revision counts from. */
   readonly database: string;
-  #process: ChildProcess;
+  #state: BackendState;
   readonly #scratch: string;
   /** How it was started, so a restart runs it again on the same ports and storage. */
   readonly #start: () => ChildProcess;
@@ -50,7 +59,7 @@ export class Backend {
     this.database = join(scratch, "db.sqlite3");
     this.#scratch = scratch;
     this.#start = start;
-    this.#process = start();
+    this.#state = { kind: "started", process: start() };
   }
 
   /** What points the Convex CLI at this backend instead of `.env.local`'s deployment. */
@@ -88,9 +97,9 @@ export class Backend {
       .trim();
     const [cloud, site] = ports ?? [await port(), await port()];
     const scratch = mkdtempSync(join(tmpdir(), `convex-backend-${name}-`));
-    const log = openSync(join(scratch, "backend.log"), "w");
-    const start = () =>
-      spawn(
+    const log = createWriteStream(join(scratch, "backend.log"));
+    const start = (): ChildProcess => {
+      const child = spawn(
         binary,
         [
           "--port",
@@ -109,10 +118,14 @@ export class Backend {
         // A plan's write rate (4 MiB/s) is throughput, not a transaction's semantics: the `reset`
         // check seeds more than one slice reads in one burst.
         {
-          stdio: ["ignore", log, log],
+          stdio: ["ignore", "pipe", "pipe"],
           env: { ...process.env, MAX_BYTES_WRITTEN_PER_SECOND: String(1 << 30) },
         },
       );
+      child.stdout?.pipe(log, { end: false });
+      child.stderr?.pipe(log, { end: false });
+      return child;
+    };
     const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, start);
     try {
       await backend.#ready(signal);
@@ -152,23 +165,53 @@ export class Backend {
     return found;
   }
 
+  /** Ends on the backend's line that it listens and its first `/version` answer, or on its exit
+   * or `signal`'s abort. */
   async #ready(signal?: AbortSignal): Promise<void> {
-    const deadline = performance.now() + STARTUP_MS;
-    while (performance.now() < deadline) {
-      signal?.throwIfAborted();
-      if (this.#process.exitCode !== null) {
-        throw new Error(`convex-local-backend exited ${this.#process.exitCode}`);
-      }
-      try {
-        if ((await fetch(`${this.url}/version`, { signal })).ok) return;
-      } catch {}
-      await sleep(200, undefined, { signal });
-    }
-    throw new Error(`convex-local-backend: no answer on ${this.url}`);
+    if (this.#state.kind !== "started")
+      throw new Error(`convex-local-backend is ${this.#state.kind}, not started`);
+    const child = this.#state.process;
+    signal?.throwIfAborted();
+    if (child.exitCode !== null || child.signalCode !== null)
+      throw new Error(`convex-local-backend exited ${child.exitCode ?? child.signalCode}`);
+    await new Promise<void>((resolve, reject) => {
+      let line = "";
+      const end = (): void => {
+        child.off("exit", exited);
+        child.stdout?.off("data", heard);
+        child.stderr?.off("data", heard);
+        signal?.removeEventListener("abort", aborted);
+      };
+      const exited = (code: number | null, killed: NodeJS.Signals | null): void => {
+        end();
+        reject(new Error(`convex-local-backend exited ${code ?? killed}`));
+      };
+      const aborted = (): void => {
+        end();
+        reject(signal?.reason);
+      };
+      const heard = (chunk: Buffer): void => {
+        line += chunk.toString();
+        if (LISTENING.test(line)) {
+          end();
+          resolve();
+        } else line = line.slice(line.lastIndexOf("\n") + 1);
+      };
+      child.once("exit", exited);
+      child.stdout?.on("data", heard);
+      child.stderr?.on("data", heard);
+      signal?.addEventListener("abort", aborted, { once: true });
+    });
+    const version = await fetch(`${this.url}/version`, { signal });
+    if (!version.ok) throw new Error(`convex-local-backend: /version answered ${version.status}`);
+    if (this.#state.kind === "started" && this.#state.process === child)
+      this.#state = { kind: "ready", process: child };
   }
 
   /** A counter `/metrics` serves since the backend started, its series summed. */
   async metric(name: string): Promise<number> {
+    if (this.#state.kind !== "ready")
+      throw new Error(`convex-local-backend is ${this.#state.kind}, not ready`);
     const text = await (await fetch(`${this.url}/metrics`)).text();
     const sample = new RegExp(`^convex_local_backend_${name}(?:\\{[^}]*\\})? (\\S+)$`, "gm");
     return [...text.matchAll(sample)].reduce((sum, [, value]) => sum + Number(value), 0);
@@ -176,22 +219,28 @@ export class Backend {
 
   /** Stop the backend and start it again on its ports and what it persisted, as a deployment restarts. */
   async restart(): Promise<void> {
+    if (this.#state.kind === "closed") throw new Error("convex-local-backend is closed");
     await this.stop();
-    this.#process = this.#start();
+    this.#state = { kind: "started", process: this.#start() };
     await this.#ready();
   }
 
   /** Stop the backend, keeping what it persisted until `close`. */
   async stop(): Promise<void> {
-    if (this.#process.exitCode === null && this.#process.signalCode === null) {
-      const exited = new Promise((resolve) => this.#process.once("exit", resolve));
-      this.#process.kill();
+    if (this.#state.kind !== "started" && this.#state.kind !== "ready") return;
+    const child = this.#state.process;
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once("exit", resolve));
+      child.kill();
       await exited;
     }
+    this.#state = { kind: "stopped" };
   }
 
   async close(): Promise<void> {
+    if (this.#state.kind === "closed") return;
     await this.stop();
+    this.#state = { kind: "closed" };
     rmSync(this.#scratch, { recursive: true, force: true });
   }
 

@@ -210,75 +210,99 @@ function decodeInvite(link: string): string | undefined {
  * opens it as it opens the link itself (docs/spec/sync/keys.yaml, Invited).
  */
 export function ScanJoin(props: { open: boolean; onClose: () => void }): ReactElement {
-  const [mode, setMode] = useState<"scan" | "type">("scan");
-  const [draft, setDraft] = useState("");
-  const [wrong, setWrong] = useState(false);
-  const read = (link: string): void => {
-    const text = decodeInvite(link);
-    if (text === undefined) {
-      setWrong(true);
-      return;
-    }
-    setWrong(false);
-    setDraft("");
-    props.onClose();
-    location.assign(`${location.origin}/join#${text}`);
-  };
   return (
     <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
       <Dialog.Portal>
         <Dialog.Backdrop className="backdrop" />
         <Dialog.Popup className="sheet">
-          <header className="sheetHead">
-            <Dialog.Title className="sheetTitle">Scan to join</Dialog.Title>
-            <Dialog.Close className="plainButton">Cancel</Dialog.Close>
-          </header>
-          <p className="sheetLede">
-            {mode === "scan"
-              ? "Scan the invite code a member of the space shows you."
-              : "Paste the invite link a member of the space sent you."}
-          </p>
-          <div className="codeEntry">
-            {mode === "scan" ? (
-              <Viewfinder busy={false} onRead={read} />
-            ) : (
-              <form
-                className="codeForm"
-                onSubmit={(event: FormEvent) => {
-                  event.preventDefault();
-                  read(draft);
-                }}
-              >
-                <input
-                  className="input code"
-                  aria-label="Invite link"
-                  autoComplete="off"
-                  autoFocus
-                  spellCheck={false}
-                  placeholder="Invite link"
-                  value={draft}
-                  onChange={(event) => setDraft(event.currentTarget.value)}
-                />
-                <button className="button primary" type="submit" disabled={draft.trim() === ""}>
-                  Open
-                </button>
-              </form>
-            )}
-            {wrong ? (
-              <p className="footnote refused">
-                That isn't an invite link. Scan the code a member shows from Share.
-              </p>
-            ) : null}
-            <button
-              className="plainButton"
-              type="button"
-              onClick={() => setMode(mode === "scan" ? "type" : "scan")}
-            >
-              {mode === "scan" ? "Paste the link instead" : "Use the camera instead"}
-            </button>
-          </div>
+          <ScanEntry onClose={props.onClose} />
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/**
+ * What the scan dialog shows: the camera or the pasted link's field, each refused once a read was
+ * no invite link, until the next read or a switch. The popup unmounts while the dialog is closed,
+ * so each open starts at the camera.
+ */
+type Scan =
+  | { kind: "scan" }
+  | { kind: "type"; draft: string }
+  | { kind: "wrong"; mode: { kind: "scan" } | { kind: "type"; draft: string } };
+
+function ScanEntry(props: { onClose: () => void }): ReactElement {
+  const [scan, setScan] = useState<Scan>({ kind: "scan" });
+  const mode = scan.kind === "wrong" ? scan.mode : scan;
+  const read = (link: string): void => {
+    const text = decodeInvite(link);
+    if (text === undefined) {
+      setScan({ kind: "wrong", mode });
+      return;
+    }
+    props.onClose();
+    location.assign(`${location.origin}/join#${text}`);
+  };
+  return (
+    <>
+      <header className="sheetHead">
+        <Dialog.Title className="sheetTitle">Scan to join</Dialog.Title>
+        <Dialog.Close className="plainButton">Cancel</Dialog.Close>
+      </header>
+      <p className="sheetLede">
+        {mode.kind === "scan"
+          ? "Scan the invite code a member of the space shows you."
+          : "Paste the invite link a member of the space sent you."}
+      </p>
+      <div className="codeEntry">
+        {mode.kind === "scan" ? (
+          <Viewfinder busy={false} onRead={read} />
+        ) : (
+          <form
+            className="codeForm"
+            onSubmit={(event: FormEvent) => {
+              event.preventDefault();
+              read(mode.draft);
+            }}
+          >
+            <input
+              className="input code"
+              aria-label="Invite link"
+              autoComplete="off"
+              autoFocus
+              spellCheck={false}
+              placeholder="Invite link"
+              value={mode.draft}
+              onChange={(event) => {
+                const draft = event.currentTarget.value;
+                setScan(
+                  scan.kind === "wrong"
+                    ? { kind: "wrong", mode: { kind: "type", draft } }
+                    : { kind: "type", draft },
+                );
+              }}
+            />
+            <button className="button primary" type="submit" disabled={mode.draft.trim() === ""}>
+              Open
+            </button>
+          </form>
+        )}
+        {scan.kind === "wrong" ? (
+          <p className="footnote refused">
+            That isn't an invite link. Scan the code a member shows from Share.
+          </p>
+        ) : null}
+        <button
+          className="plainButton"
+          type="button"
+          onClick={() =>
+            setScan(mode.kind === "scan" ? { kind: "type", draft: "" } : { kind: "scan" })
+          }
+        >
+          {mode.kind === "scan" ? "Paste the link instead" : "Use the camera instead"}
+        </button>
+      </div>
+    </>
   );
 }

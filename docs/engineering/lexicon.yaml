@@ -198,6 +198,7 @@ Nouns:
     `Journal`,
     `KeyedMap`,
     `Keyer`,
+    `Keystroke`,
     `Keystrokes`,
     `Lag`,
     `Landed`,
