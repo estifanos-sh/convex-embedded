@@ -11,7 +11,7 @@ use sequence::chunk::op::Op;
 use sequence::{Kind, Writer};
 use std::rc::Rc;
 
-use super::{Containers, Draft, Landed};
+use super::{Containers, Draft, Landed, Layer};
 
 impl Containers {
     /// docs/spec/sync/peers.yaml, Released: a record leaves pending, this device's own or another
@@ -216,11 +216,18 @@ impl Containers {
     /// write's outcome; one that crosses a record ranked above it ([`Self::crossed`]) folds again
     /// with it from the head, in rank order.
     pub(super) fn enter(&mut self, dot: Dot, record: Draft) -> Result<bool, StorageError> {
+        self.hold_edits(&record.edits)?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
         #[cfg(feature = "counters")]
         let folding = crate::Phase::enter("enter: fold");
-        let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
+        let folded = self.fold_into(
+            &Layer::new(),
+            &Layer::new(),
+            &mut view,
+            &[&record],
+            &mut traced,
+        );
         #[cfg(feature = "counters")]
         drop(folding);
         self.view = view;
@@ -331,15 +338,18 @@ impl Containers {
 
     /// The keyed container at `address` and its kind, none where it is not one.
     fn keyed_at(&self, address: &[String]) -> Result<Option<(usize, &Kind)>, StorageError> {
-        let Some(at) = self.addresses.iter().position(|held| *held == address) else {
+        let Some(at) = self.slot(&address) else {
             return Ok(None);
         };
-        if self.contents.get(at) != Some(&Content::Keyed) {
+        if self.containers.get(&at).map(|held| &held.content) != Some(&Content::Keyed) {
             return Ok(None);
         }
         Ok(Some((
             at,
-            self.kinds.get(at).ok_or_else(|| lost("container"))?,
+            self.containers
+                .get(&at)
+                .map(|held| &held.kind)
+                .ok_or_else(|| lost("container"))?,
         )))
     }
 

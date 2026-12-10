@@ -22,9 +22,10 @@ use sequence::chunk::router::Router;
 use std::sync::Arc;
 use value::Value;
 
-use super::{Base, Containers, Docs, Draft, Kept, Rank, Shown, Traces, merge};
+use super::{Base, Containers, Docs, Draft, Kept, Layer, Rank, Shown, Traces, merge};
 #[cfg(feature = "counters")]
 use super::{Room, Tables};
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Containers {
     /// The documents each record's fold read, kept beside it.
@@ -120,8 +121,12 @@ impl Containers {
     /// a device's fold writes no new incarnation, so the head names every document it holds);
     /// none when it holds no document of the container.
     pub(super) fn reshape(&mut self, at: usize) -> Result<(), StorageError> {
-        let head = self.head.get(at).ok_or_else(|| lost("container"))?;
-        let view = self.view.get_mut(at).ok_or_else(|| lost("container"))?;
+        let head = &self
+            .containers
+            .get(&at)
+            .ok_or_else(|| lost("container"))?
+            .head;
+        let view = self.view.entry(at).or_default();
         if view.chunks.is_empty() && view.ids.is_empty() && view.slots.is_empty() {
             view.router = Router::default();
             view.index = Index::default();
@@ -254,7 +259,7 @@ impl Containers {
             && self
                 .fold_into(
                     &kept.base.before,
-                    &[],
+                    &Layer::new(),
                     &mut kept.base.over,
                     &records,
                     &mut Traces::default(),
@@ -298,9 +303,9 @@ impl Containers {
         seen: &dyn Fn(&Draft) -> bool,
     ) -> Result<(Base, Option<Rank>), StorageError> {
         let mut base = Base {
-            over: vec![Docs::default(); self.head.len()],
-            before: Vec::new(),
-            window: vec![false; self.head.len()],
+            over: Layer::new(),
+            before: Layer::new(),
+            window: BTreeSet::new(),
             folded: 0,
         };
         let landings = || self.retained.range(version + 1..);
@@ -309,11 +314,8 @@ impl Containers {
         let pending = || self.records.values().chain(self.foreign.values());
         for (_, landing) in landings() {
             let changed = landing.replaced.iter().map(|(at, _)| *at);
-            for at in changed.chain(landing.undo.iter().map(|each| each.at)) {
-                if let Some(slot) = base.window.get_mut(at) {
-                    *slot = true;
-                }
-            }
+            base.window
+                .extend(changed.chain(landing.undo.iter().map(|each| each.at)));
         }
         for record in landed()
             .filter(|record| seen(record))
@@ -330,38 +332,41 @@ impl Containers {
                 }
             }
         }
-        let mut undo: Vec<Vec<Op>> = vec![Vec::new(); self.head.len()];
+        let mut undo: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
         for (_, landing) in landings().rev() {
             for (at, docs) in &landing.replaced {
-                if let Some(slot) = base.over.get_mut(*at) {
-                    merge(slot, docs);
-                }
+                merge(base.over.entry(*at).or_default(), docs);
             }
             for each in &landing.undo {
-                if let Some(slot) = undo.get_mut(each.at) {
-                    slot.extend(each.ops(&self.kinds)?.iter().cloned());
-                }
+                let kind = self.containers.get(&each.at).map(|held| &held.kind);
+                undo.entry(each.at)
+                    .or_default()
+                    .extend(each.ops(kind)?.iter().cloned());
             }
         }
-        let edits: Vec<Edited> = self
-            .addresses
-            .iter()
-            .zip(undo)
+        let edits: Vec<Edited> = undo
+            .into_iter()
             .filter(|(_, ops)| !ops.is_empty())
-            .map(|(address, ops)| Edited {
-                address: address.clone(),
-                ops,
+            .filter_map(|(at, ops)| {
+                Some(Edited {
+                    address: self.containers.get(&at)?.address.clone(),
+                    ops,
+                })
             })
             .collect();
         base.before = base
             .over
             .iter()
-            .zip(&self.head)
-            .map(|(over, head)| {
-                (!over.router.entries().is_empty()).then(|| Docs {
-                    maps: head.maps.before(&over.router),
-                    ..Docs::default()
-                })
+            .filter(|(_, over)| !over.router.entries().is_empty())
+            .filter_map(|(at, over)| {
+                let head = &self.containers.get(at)?.head;
+                Some((
+                    *at,
+                    Docs {
+                        maps: head.maps.before(&over.router),
+                        ..Docs::default()
+                    },
+                ))
             })
             .collect();
         let undone = Draft::new(0, Mutation::default(), 0, 0, edits);
@@ -375,7 +380,7 @@ impl Containers {
         records.insert(0, &undone);
         self.fold_into(
             &base.before,
-            &[],
+            &Layer::new(),
             &mut base.over,
             &records,
             &mut Traces::default(),
@@ -392,7 +397,7 @@ impl Containers {
     /// The call's base counted, when its window held a container.
     pub(super) fn counted(&mut self, windowed: bool) {
         if let (true, Some(kept)) = (windowed, &self.kept)
-            && kept.base.window.contains(&true)
+            && !kept.base.window.is_empty()
         {
             self.folds.bases += 1;
             self.folds.based += kept.base.folded;
@@ -401,26 +406,19 @@ impl Containers {
     }
 
     /// Whether `record` edits a container of `window`.
-    fn edits_in(&self, record: &Draft, window: &[bool]) -> bool {
+    fn edits_in(&self, record: &Draft, window: &BTreeSet<usize>) -> bool {
         record.edits.iter().any(|edited| {
-            self.addresses
-                .iter()
-                .position(|address| *address == edited.address)
-                .is_some_and(|at| window.get(at).copied().unwrap_or_default())
+            self.slot(&edited.address)
+                .is_some_and(|at| window.contains(&at))
         })
     }
 
     /// Every container `record` edits joins `window`: whether one was not in it.
-    fn spread(&self, record: &Draft, window: &mut [bool]) -> bool {
+    fn spread(&self, record: &Draft, window: &mut BTreeSet<usize>) -> bool {
         let mut grew = false;
         for edited in &record.edits {
-            let at = self
-                .addresses
-                .iter()
-                .position(|address| *address == edited.address);
-            if let Some(slot) = at.and_then(|at| window.get_mut(at)) {
-                grew |= !*slot;
-                *slot = true;
+            if let Some(at) = self.slot(&edited.address) {
+                grew |= window.insert(at);
             }
         }
         grew
@@ -441,10 +439,8 @@ impl Containers {
     /// rest from the view.
     pub(super) fn over<'a>(&'a self, base: Option<&'a Base>) -> Shown<'a> {
         let mut shown = self.stacked(&|at| match base {
-            Some(base) if base.window.get(at).copied().unwrap_or_default() => {
-                [base.over.get(at), None]
-            }
-            _ => [self.view.get(at), None],
+            Some(base) if base.window.contains(&at) => [base.over.get(&at), None],
+            _ => [self.view.get(&at), None],
         });
         // A window's router may be one a landing took the container back to, which the head's
         // maps have since retired past (docs/spec/fields/log.yaml, Repointed): a key of it is
@@ -452,11 +448,10 @@ impl Containers {
         for (at, was) in base.iter().flat_map(|base| {
             base.before
                 .iter()
-                .enumerate()
-                .filter(|(at, _)| base.window.get(*at).copied().unwrap_or_default())
+                .filter(|(at, _)| base.window.contains(at))
         }) {
-            if let (Some(was), Some(maps)) = (was, shown.maps.get_mut(at)) {
-                *maps = &was.maps;
+            if let Some(viewed) = shown.views.get_mut(at) {
+                viewed.maps = &was.maps;
             }
         }
         shown
@@ -526,11 +521,18 @@ impl Containers {
     /// gate holds the view to.
     #[cfg(feature = "counters")]
     pub fn refolded(&self) -> Result<(Value, usize), StorageError> {
-        let mut over = vec![Docs::default(); self.head.len()];
-        self.fold_into(&[], &[], &mut over, &self.ranked(), &mut Traces::default())?;
+        let mut over = Layer::new();
+        self.fold_into(
+            &Layer::new(),
+            &Layer::new(),
+            &mut over,
+            &self.ranked(),
+            &mut Traces::default(),
+        )?;
         let (shown, again) = (self.shown(&self.view), self.shown(&over));
         let mut apart = 0;
-        for (at, content) in self.contents.iter().enumerate() {
+        for (at, held) in &self.containers {
+            let content = &held.content;
             if *content == Content::Keyed {
                 let slots = |docs: Option<&Vec<&Slots>>| -> FxHashMap<Arc<[u8]>, Slot> {
                     docs.into_iter()
@@ -539,7 +541,10 @@ impl Containers {
                         .map(|slot| (Arc::clone(&slot.name), slot.clone()))
                         .collect()
                 };
-                let (held, folded) = (slots(shown.slots.get(at)), slots(again.slots.get(at)));
+                let (held, folded) = (
+                    slots(shown.views.get(at).map(|viewed| &viewed.slots)),
+                    slots(again.views.get(at).map(|viewed| &viewed.slots)),
+                );
                 apart += held
                     .iter()
                     .filter(|(name, slot)| folded.get(*name) != Some(*slot))
@@ -559,7 +564,10 @@ impl Containers {
                     .map(|placed| (placed.id, placed.node.clone()))
                     .collect()
             };
-            let (held, folded) = (nodes(shown.ids.get(at)), nodes(again.ids.get(at)));
+            let (held, folded) = (
+                nodes(shown.views.get(at).map(|viewed| &viewed.ids)),
+                nodes(again.views.get(at).map(|viewed| &viewed.ids)),
+            );
             apart += held
                 .iter()
                 .filter(|(id, node)| folded.get(*id) != Some(*node))

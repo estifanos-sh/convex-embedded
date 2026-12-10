@@ -2,8 +2,8 @@
 
 use crate::error::StorageError;
 use crate::held::flush::{
-    Doc, Flush, Stored, Tip, laid, landing_number, mapped, relaid, shape, shown_doc, shown_of,
-    token_doc, token_of, unlaid, unmapped, unshape,
+    Doc, Flush, Stored, Tip, addressed, laid, landing_number, mapped, relaid, shape, shown_doc,
+    shown_of, token_doc, token_of, unaddressed, unlaid, unmapped, unshape,
 };
 use crate::held::record::{Answer, Dot, Mutation};
 use crate::held::view::lost;
@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use value::{Domain, Hasher, Hex, Reader, Refusal, Value};
 
 use super::folds::Cut;
-use super::{Containers, Docs, Draft, Landed, Origin, Seed, Traces, ordinal};
+use super::{Containers, Docs, Draft, Landed, Layer, Origin, Seed, Traces, itemized, ordinal};
 use sequence::chunk::fold::Doc as Read;
 
 impl Containers {
@@ -62,8 +62,8 @@ impl Containers {
                 Some(&mut next),
             )?;
         }
-        seeded.unsaved_shapes = (0..seeded.head.len()).collect();
-        seeded.unsaved_directories = (0..seeded.head.len()).collect();
+        seeded.unsaved_shapes = seeded.containers.keys().copied().collect();
+        seeded.unsaved_directories = seeded.containers.keys().copied().collect();
         seeded.seed = Seed::Own;
         Ok(seeded)
     }
@@ -98,11 +98,12 @@ impl Containers {
             return Ok(Landed::default());
         }
         let mut landing = Landed::default();
-        let mut over = vec![Docs::default(); self.head.len()];
+        let mut over = Layer::new();
         let cut = next.is_some();
+        self.hold_edits(&record.edits)?;
         if let Some(refused) = self.fold_cut(
-            &[],
-            &[],
+            &Layer::new(),
+            &Layer::new(),
             &mut over,
             &[record],
             &mut Traces::default(),
@@ -110,7 +111,7 @@ impl Containers {
         )? {
             return Err(refused);
         }
-        for (at, folded) in over.into_iter().enumerate() {
+        for (at, folded) in over {
             if folded.chunks.is_empty()
                 && folded.ids.is_empty()
                 && folded.slots.is_empty()
@@ -118,7 +119,11 @@ impl Containers {
             {
                 continue;
             }
-            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let head = &mut self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
             let mut was = Docs {
                 router: head.router.clone(),
                 index: head.index.clone(),
@@ -152,7 +157,12 @@ impl Containers {
                 was.valued = head.valued.clone();
                 self.revalue(at, folded.valued, folded.values)?;
             }
-            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let held = self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?;
+            let content = held.content;
+            let head = &mut held.head;
             if cut {
                 let Docs { chunks, router, .. } = head;
                 chunks.retain(|inc, _| router.holds(*inc));
@@ -161,7 +171,6 @@ impl Containers {
             if relaid(&was.directory, &head.directory) {
                 self.unsaved_directories.insert(at);
             }
-            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             landing.keep((at, content), was, (head, &touched), false);
         }
         self.refold.mark(true);
@@ -174,21 +183,43 @@ impl Containers {
     /// holds is never copied (amp-engine.md R2), and only the documents the fold wrote are saved
     /// again. A record refused in its one container folds nothing of it, so the head stands.
     fn headed_alone(&mut self, record: &Draft, next: Option<&mut Inc>) -> Result<(), StorageError> {
-        let mut over: Vec<Docs> = self
-            .head
-            .iter_mut()
-            .map(|head| Docs {
-                chunks: std::mem::take(&mut head.chunks),
-                ids: std::mem::take(&mut head.ids),
-                slots: std::mem::take(&mut head.slots),
-                ..Docs::default()
-            })
-            .collect();
+        self.hold_edits(&record.edits)?;
+        let mut over = Layer::new();
+        for edited in &record.edits {
+            let at = self
+                .slot(&edited.address)
+                .ok_or_else(|| lost("container"))?;
+            let head = &mut self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
+            over.insert(
+                at,
+                Docs {
+                    chunks: std::mem::take(&mut head.chunks),
+                    ids: std::mem::take(&mut head.ids),
+                    slots: std::mem::take(&mut head.slots),
+                    ..Docs::default()
+                },
+            );
+        }
         let cut = next.is_some();
         let mut traced = self.traces.take().unwrap_or_default();
-        let folded = self.fold_cut(&[], &[], &mut over, &[record], &mut traced, Cut::Head(next));
-        for (at, folded) in over.into_iter().enumerate() {
-            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+        let folded = self.fold_cut(
+            &Layer::new(),
+            &Layer::new(),
+            &mut over,
+            &[record],
+            &mut traced,
+            Cut::Head(next),
+        );
+        for (at, folded) in over {
+            let head = &mut self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
             head.chunks = folded.chunks;
             head.ids = folded.ids;
             head.slots = folded.slots;
@@ -204,7 +235,11 @@ impl Containers {
             if !folded.valued.shelves.is_empty() {
                 self.revalue(at, folded.valued, folded.values)?;
             }
-            let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let head = &mut self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
             if cut {
                 let Docs { chunks, router, .. } = head;
                 chunks.retain(|inc, _| router.holds(*inc));
@@ -370,28 +405,46 @@ impl Containers {
             ..Flush::default()
         };
         while let Some(at) = self.unsaved_shapes.pop_first() {
-            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
+            let Some(held) = self.containers.get(&at) else {
+                for doc in [Doc::Container, Doc::Values, Doc::Address] {
+                    flush.docs.push((ordinal(at)?, doc, 0, None));
+                }
+                continue;
+            };
+            let docs = &held.head;
             flush.docs.push((
                 ordinal(at)?,
                 Doc::Container,
                 0,
                 Some(shape(&docs.router, &docs.index)?),
             ));
-            if self.contents.get(at) == Some(&Content::Marks) {
+            if held.content == Content::Marks {
                 flush
                     .docs
                     .push((ordinal(at)?, Doc::Values, 0, Some(docs.valued.encode())));
             }
+            if itemized(&held.address) {
+                flush.docs.push((
+                    ordinal(at)?,
+                    Doc::Address,
+                    0,
+                    Some(addressed(&held.address)),
+                ));
+            }
         }
         while let Some(at) = self.unsaved_directories.pop_first() {
-            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
-            flush
-                .docs
-                .push((ordinal(at)?, Doc::Directory, 0, Some(laid(&docs.directory))));
+            let laid = self
+                .containers
+                .get(&at)
+                .map(|held| laid(&held.head.directory));
+            flush.docs.push((ordinal(at)?, Doc::Directory, 0, laid));
         }
+        let gone = Docs::default();
         while let Some((at, doc, number)) = self.unsaved_docs.pop_first() {
-            let docs = self.head.get(at).ok_or_else(|| lost("container"))?;
-            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
+            let (docs, content) = match self.containers.get(&at) {
+                Some(held) => (&held.head, held.content),
+                None => (&gone, Content::Text),
+            };
             let written = match doc {
                 Doc::Chunk if matches!(content, Content::List | Content::Tree) => {
                     self.paged.chunk(at, number, docs.chunks.get(&number))?
@@ -415,7 +468,8 @@ impl Containers {
                 | Doc::Raw
                 | Doc::Landed
                 | Doc::Shown
-                | Doc::Token => {
+                | Doc::Token
+                | Doc::Address => {
                     vec![(doc, number, None)]
                 }
             };
@@ -487,7 +541,7 @@ impl Containers {
                     0,
                     Doc::Landed,
                     landing_number(sequence)?,
-                    Some(landing.encode(&self.addresses, &self.kinds)?),
+                    Some(landing.encode(&self.containers)?),
                 ));
                 self.stored_landings.insert(sequence);
             }
@@ -513,23 +567,51 @@ impl Containers {
         } else {
             Seed::Landed
         };
-        let mut pages: Vec<FxHashMap<u32, &[u8]>> = vec![FxHashMap::default(); field.head.len()];
+        let mut pages: FxHashMap<usize, FxHashMap<u32, &[u8]>> = FxHashMap::default();
         for (at, doc, id, bytes) in &stored.docs {
-            if *doc == Doc::Page {
-                let at = usize::try_from(*at).map_err(|_| lost("container"))?;
-                pages
-                    .get_mut(at)
-                    .ok_or_else(|| lost("container"))?
-                    .insert(*id, bytes.as_slice());
-                field.paged.stored(*id);
+            let at = usize::try_from(*at).map_err(|_| lost("container"))?;
+            match doc {
+                Doc::Page => {
+                    pages.entry(at).or_default().insert(*id, bytes.as_slice());
+                    field.paged.stored(*id);
+                }
+                Doc::Address => field.held_at(at, unaddressed(bytes)?)?,
+                _ => {}
             }
         }
+        let unpaged = FxHashMap::default();
         for (at, doc, number, bytes) in &stored.docs {
             let at = usize::try_from(*at).map_err(|_| lost("container"))?;
-            let content = *field.contents.get(at).ok_or_else(|| lost("container"))?;
-            let docs = field.head.get_mut(at).ok_or_else(|| lost("container"))?;
             let unread = |refusal: Refusal| StorageError::unread("a held doc", &refusal);
-            let held = pages.get(at).ok_or_else(|| lost("container"))?;
+            let held = pages.get(&at).unwrap_or(&unpaged);
+            match doc {
+                Doc::Page | Doc::Address => continue,
+                Doc::Landed => {
+                    let landing = Landed::decode(bytes, &field)?;
+                    field.retained.insert(u64::from(*number), landing);
+                    field.stored_landings.insert(u64::from(*number));
+                    continue;
+                }
+                Doc::Shown => {
+                    field.shown_at = Some(shown_of(bytes)?);
+                    continue;
+                }
+                Doc::Token => {
+                    (field.token, field.opened) = (token_of(bytes)?, token_of(bytes)?);
+                    continue;
+                }
+                Doc::Raw => {
+                    field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?));
+                    continue;
+                }
+                _ => {}
+            }
+            let container = field
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?;
+            let content = container.content;
+            let docs = &mut container.head;
             match doc {
                 Doc::Container => (docs.router, docs.index) = unshape(bytes)?,
                 Doc::Directory => docs.directory = unlaid(bytes)?,
@@ -551,15 +633,7 @@ impl Containers {
                         .map_err(unread)?;
                     docs.ids.insert(*number, ids);
                 }
-                Doc::Page => {}
-                Doc::Landed => {
-                    let landing = Landed::decode(bytes, &field.addresses, &field.contents)?;
-                    field.retained.insert(u64::from(*number), landing);
-                    field.stored_landings.insert(u64::from(*number));
-                }
-                Doc::Shown => field.shown_at = Some(shown_of(bytes)?),
-                Doc::Token => (field.token, field.opened) = (token_of(bytes)?, token_of(bytes)?),
-                Doc::Raw => field.raw = Some(Box::new(Value::decode(bytes).map_err(unread)?)),
+                Doc::Page | Doc::Address | Doc::Landed | Doc::Shown | Doc::Token | Doc::Raw => {}
                 Doc::Slots => {
                     docs.slots
                         .insert(*number, Slots::decode(bytes, *number).map_err(unread)?);
@@ -579,6 +653,7 @@ impl Containers {
         for (_, bytes) in &stored.records {
             let record = Draft::decode(bytes)
                 .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
+            field.hold_edits(&record.edits)?;
             field.ranks.insert(record.rank(), record.dot());
             match record.author {
                 Some(_) => drop(field.foreign.insert(record.dot(), record)),
@@ -599,7 +674,11 @@ impl Containers {
         directory: Valued,
         written: FxHashMap<Inc, Values>,
     ) -> Result<(), StorageError> {
-        let head = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+        let head = &mut self
+            .containers
+            .get_mut(&at)
+            .ok_or_else(|| lost("container"))?
+            .head;
         for (number, values) in written {
             self.unsaved_docs.insert((at, Doc::Values, number));
             head.values.insert(number, values);

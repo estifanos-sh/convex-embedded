@@ -309,6 +309,32 @@ impl Docs {
         Ok(docs)
     }
 
+    /// An item's container of `content` as its item's Put bears it, numbered from
+    /// [`fold::FIRST`] on both sides, so a device's offline mint into it keys what the
+    /// deployment's fold resolves (docs/spec/fields/kinds.yaml, Composed).
+    pub(super) fn item(content: Content) -> Result<Self, StorageError> {
+        let mut next = fold::FIRST - 1;
+        let mut docs = Self::empty(content, &mut next)?;
+        if matches!(content, Content::Text | Content::Marks) {
+            docs.chunks
+                .insert(fold::FIRST, Chunk::new(fold::FIRST, Text::default()));
+        }
+        Ok(docs)
+    }
+
+    /// The last incarnation it numbered: an item's container counts its own, past every one it
+    /// holds, as the newest it minted stands or one minted past it does.
+    pub(super) fn last(&self) -> Inc {
+        self.router
+            .entries()
+            .iter()
+            .map(|entry| entry.inc)
+            .chain(self.index.shelves().iter().map(|shelf| shelf.number))
+            .chain(self.valued.shelves.iter().map(|shelf| shelf.number))
+            .max()
+            .unwrap_or(fold::FIRST)
+    }
+
     /// The entries of the values `chunks` name, each in a copy of the value chunk that holds it:
     /// what takes a landing back reads a mark's value by, once the head may hold it no longer.
     pub(super) fn named<'a>(
@@ -341,6 +367,22 @@ impl Docs {
         }
         out
     }
+}
+
+/// Documents laid over the head, by the slot of their container: only the containers a fold or a
+/// jump changed.
+pub(super) type Layer = BTreeMap<usize, Docs>;
+
+/// One container of the field: its address, kind and content, and its head. A root or a declared
+/// key's holds its slot for the field's life; an item's takes a slot no container held before
+/// when a record or a head first names it, and leaves at the landing that drops its item
+/// (docs/spec/fields/kinds.yaml, Composed).
+#[derive(Clone, Debug)]
+pub struct Container {
+    pub address: Vec<String>,
+    pub content: Content,
+    pub kind: Kind,
+    pub head: Docs,
 }
 
 /// A pending record: the call that authored it, the mutation whose commit made it, the landing
@@ -437,17 +479,12 @@ struct Undo {
 }
 
 impl Undo {
-    /// Its ops, the containers' kinds `kinds` naming what an item's declared keys are.
-    fn ops(&self, kinds: &[Kind]) -> Result<&[Op], StorageError> {
+    /// Its ops, its container's kind `kind` naming what an item's declared keys are.
+    fn ops(&self, kind: Option<&Kind>) -> Result<&[Op], StorageError> {
         if let Some(ops) = self.ops.get() {
             return Ok(ops);
         }
-        let made = undone(
-            (self.content, kinds.get(self.at)),
-            &self.was,
-            &self.now,
-            &self.touched,
-        )?;
+        let made = undone((self.content, kind), &self.was, &self.now, &self.touched)?;
         Ok(self.ops.get_or_init(|| made))
     }
 }
@@ -457,7 +494,7 @@ impl Landed {
     /// docs)* lp(edits) uv(folded) lp(record)*`, a keyed container's replaced docs as
     /// [`write_docs`] lays them, the ops taking each sequence container back as an own record's
     /// edits, and each record it folded as [`Draft::encode`] keeps it.
-    fn encode(&self, addresses: &[Vec<String>], kinds: &[Kind]) -> Result<Vec<u8>, StorageError> {
+    fn encode(&self, containers: &BTreeMap<usize, Container>) -> Result<Vec<u8>, StorageError> {
         let mut out = Bytes::new();
         out.count(self.replaced.len());
         for (at, docs) in &self.replaced {
@@ -468,12 +505,10 @@ impl Landed {
             .undo
             .iter()
             .map(|each| {
+                let held = containers.get(&each.at).ok_or_else(|| lost("container"))?;
                 Ok(Edited {
-                    address: addresses
-                        .get(each.at)
-                        .ok_or_else(|| lost("container"))?
-                        .clone(),
-                    ops: each.ops(kinds)?.to_vec(),
+                    address: held.address.clone(),
+                    ops: each.ops(Some(&held.kind))?.to_vec(),
                 })
             })
             .collect::<Result<Vec<_>, StorageError>>()?;
@@ -485,18 +520,14 @@ impl Landed {
         Ok(out.finish())
     }
 
-    fn decode(
-        bytes: &[u8],
-        addresses: &[Vec<String>],
-        contents: &[Content],
-    ) -> Result<Self, StorageError> {
+    fn decode(bytes: &[u8], field: &Containers) -> Result<Self, StorageError> {
         let unread = |refusal: Refusal| StorageError::unread("a held landing", &refusal);
         let mut reader = Reader::new(bytes);
         let mut landing = Self::default();
         for _ in 0..reader.count().map_err(unread)? {
             let at =
                 usize::try_from(reader.u32().map_err(unread)?).map_err(|_| lost("container"))?;
-            let listed = matches!(contents.get(at), Some(Content::List | Content::Tree));
+            let listed = matches!(field.at(at)?.content, Content::List | Content::Tree);
             landing.replaced.push((at, read_docs(&mut reader, listed)?));
         }
         let edits = session::read(
@@ -506,13 +537,12 @@ impl Landed {
         .map_err(unread)?;
         for mut edited in edits {
             session::unspell(&mut edited.ops);
-            let at = addresses
-                .iter()
-                .position(|address| *address == edited.address)
+            let at = field
+                .slot(&edited.address)
                 .ok_or_else(|| lost("container"))?;
             landing.undo.push(Undo {
                 at,
-                content: *contents.get(at).ok_or_else(|| lost("container"))?,
+                content: field.at(at)?.content,
                 was: Docs::default(),
                 now: Docs::default(),
                 touched: Vec::new(),
@@ -642,9 +672,9 @@ pub struct Folds {
 /// its folds read: those of the head while the router it was taken back to stood
 /// (docs/spec/fields/log.yaml, Repointed).
 pub(super) struct Base {
-    over: Vec<Docs>,
-    before: Vec<Option<Docs>>,
-    window: Vec<bool>,
+    over: Layer,
+    before: Layer,
+    window: BTreeSet<usize>,
     folded: u64,
 }
 
@@ -667,6 +697,8 @@ struct Traces {
     names: Names,
     /// The documents the folds wrote, by container.
     written: Vec<(usize, Read)>,
+    /// A fold's edits by container, each the slot, the record's place and the edit's.
+    order: Vec<(usize, usize, usize)>,
     /// The documents a fold moved out of the view, empty between folds, and the tables a fold
     /// builds: kept so a fold allocates none for them.
     moved: FxHashSet<Read>,
@@ -775,11 +807,14 @@ impl Refold {
 )]
 pub struct Containers {
     pub kind: Kind,
-    pub addresses: Vec<Vec<String>>,
-    pub contents: Vec<Content>,
-    pub kinds: Vec<Kind>,
-    pub head: Vec<Docs>,
-    view: Vec<Docs>,
+    /// The containers by slot, and the slot each address holds.
+    pub containers: BTreeMap<usize, Container>,
+    slots: FxHashMap<Vec<String>, usize>,
+    /// The slot the next item container takes: past every one the field held since it opened.
+    next_slot: usize,
+    /// An item's text and rich text as born, which an item no record or head named reads as.
+    blanks: Box<[Docs; 2]>,
+    view: Layer,
     refold: Refold,
     /// The documents each pending record's fold read, by container, and the records that read
     /// each one, ordered by rank.
@@ -809,9 +844,12 @@ pub struct Containers {
     added: FxHashSet<(usize, Read)>,
     reshaped: BTreeSet<usize>,
     retired: BTreeSet<(usize, Inc)>,
+    /// The items a jump dropped from a list or a tree, by its slot, whose containers leave once
+    /// the view stands over the jump (docs/spec/fields/kinds.yaml, Composed).
+    parted: FxHashSet<(usize, ItemId)>,
     /// Each container a jump replaced since the view's last fold as it stood then: its router,
     /// index, directory and maps, and each document a jump replaced as it stood.
-    was: Vec<Option<Docs>>,
+    was: Layer,
     /// The records that left pending since the view's last fold, own and placed, folded or
     /// refused.
     landed: Vec<Rc<Draft>>,
@@ -899,60 +937,133 @@ pub struct Origin {
     pub named: bool,
 }
 
-/// The container `address` names in a field of `kind`.
+/// The container `address` names in a field of `kind`: a key's of a map, an item's by a `$<id>`
+/// segment past a list or a tree (docs/spec/fields/kinds.yaml, Composed).
 fn kind_at(kind: &Kind, address: &[String]) -> Result<Kind, StorageError> {
     let mut at = kind;
     for key in address {
-        let Kind::Map(fields) = at else {
-            return Err(lost("container at an address"));
+        at = match at {
+            Kind::List(item) | Kind::Tree(item) if key.starts_with('$') => item,
+            Kind::Map(fields) => fields
+                .iter()
+                .find_map(|(name, inner)| (name == key).then_some(inner))
+                .ok_or_else(|| lost("container at an address"))?,
+            _ => return Err(lost("container at an address")),
         };
-        at = fields
-            .iter()
-            .find_map(|(name, inner)| (name == key).then_some(inner))
-            .ok_or_else(|| lost("container at an address"))?;
     }
     Ok(at.clone())
 }
 
-/// The containers as a render and a diff read them.
+/// Whether `address` names a container inside an item.
+pub(super) fn itemized(address: &[String]) -> bool {
+    address.iter().any(|key| key.starts_with('$'))
+}
+
+/// One container as a render and a diff read it.
+struct Viewed<'a> {
+    router: &'a Router,
+    maps: &'a Maps,
+    chunks: Vec<&'a Chunk>,
+    ids: Vec<&'a Ids>,
+    slots: Vec<&'a Slots>,
+    values: Vec<&'a Values>,
+}
+
+impl<'a> Viewed<'a> {
+    fn of(head: &'a Docs, layers: &[Option<&'a Docs>; 2]) -> Self {
+        let layers = || layers.iter().copied().flatten();
+        let router = layers()
+            .find(|docs| !docs.router.entries().is_empty())
+            .map_or(&head.router, |docs| &docs.router);
+        let index = layers()
+            .find(|docs| !docs.index.shelves().is_empty())
+            .map_or(&head.index, |docs| &docs.index);
+        let directory = layers()
+            .find(|docs| !docs.directory.shelves().is_empty())
+            .map_or(&head.directory, |docs| &docs.directory);
+        Self {
+            router,
+            maps: &head.maps,
+            chunks: router
+                .entries()
+                .iter()
+                .filter_map(|entry| {
+                    layers()
+                        .find_map(|docs| docs.chunks.get(&entry.inc))
+                        .or_else(|| head.chunks.get(&entry.inc))
+                })
+                .collect(),
+            ids: index
+                .shelves()
+                .iter()
+                .filter_map(|shelf| {
+                    layers()
+                        .find_map(|docs| docs.ids.get(&shelf.number))
+                        .or_else(|| head.ids.get(&shelf.number))
+                })
+                .collect(),
+            slots: directory
+                .shelves()
+                .iter()
+                .filter_map(|shelf| {
+                    layers()
+                        .find_map(|docs| docs.slots.get(&shelf.number))
+                        .or_else(|| head.slots.get(&shelf.number))
+                })
+                .collect(),
+            values: head
+                .valued
+                .shelves
+                .iter()
+                .filter_map(|shelf| {
+                    layers()
+                        .find_map(|docs| docs.values.get(&shelf.number))
+                        .or_else(|| head.values.get(&shelf.number))
+                })
+                .collect(),
+        }
+    }
+
+    fn view(&self) -> View<'_> {
+        View {
+            router: self.router,
+            maps: self.maps,
+            chunks: &self.chunks,
+            ids: &self.ids,
+            slots: &self.slots,
+            values: &self.values,
+        }
+    }
+}
+
+/// The containers as a render and a diff read them: an item's no record or head named yet reads
+/// as its container is born ([`Docs::item`]).
 pub(super) struct Shown<'a> {
-    addresses: &'a [Vec<String>],
-    routers: Vec<&'a Router>,
-    maps: Vec<&'a Maps>,
-    chunks: Vec<Vec<&'a Chunk>>,
-    ids: Vec<Vec<&'a Ids>>,
-    slots: Vec<Vec<&'a Slots>>,
-    values: Vec<Vec<&'a Values>>,
+    kind: &'a Kind,
+    slots: &'a FxHashMap<Vec<String>, usize>,
+    views: FxHashMap<usize, Viewed<'a>>,
+    blanks: [Viewed<'a>; 2],
 }
 
 impl Views for Shown<'_> {
     fn view(&self, address: &[String]) -> Result<View<'_>, sequence::Error> {
-        let at = self
-            .addresses
-            .iter()
-            .position(|each| each.as_slice() == address)
-            .ok_or_else(|| sequence::Error::mismatch("a container the held field does not hold"))?;
-        match (
-            self.routers.get(at),
-            self.maps.get(at),
-            self.chunks.get(at),
-            self.ids.get(at),
-            self.slots.get(at),
-            self.values.get(at),
-        ) {
-            (Some(router), Some(maps), Some(chunks), Some(ids), Some(slots), Some(values)) => {
-                Ok(View {
-                    router,
-                    maps,
-                    chunks,
-                    ids,
-                    slots,
-                    values,
-                })
-            }
-            _ => Err(sequence::Error::mismatch(
-                "a container the held field does not hold",
-            )),
+        let held = self
+            .slots
+            .get(address)
+            .and_then(|at| self.views.get(at))
+            .map(Viewed::view);
+        if let Some(view) = held {
+            return Ok(view);
+        }
+        let unheld = || sequence::Error::mismatch("a container the held field does not hold");
+        if !itemized(address) {
+            return Err(unheld());
+        }
+        let [text, marks] = &self.blanks;
+        match kind_at(self.kind, address).map_err(|_| unheld())? {
+            Kind::Text => Ok(text.view()),
+            Kind::Rich => Ok(marks.view()),
+            _ => Err(unheld()),
         }
     }
 }
@@ -966,26 +1077,30 @@ impl Containers {
     /// The field's containers empty, numbered from the field's one counter `next` in address order
     /// as the deployment's first state numbers them.
     pub(super) fn first(kind: Kind, next: &mut Inc) -> Result<Self, StorageError> {
-        let addresses = fold::addresses(&kind);
-        let mut kinds = Vec::with_capacity(addresses.len());
-        let mut contents = Vec::with_capacity(addresses.len());
-        let mut head = Vec::with_capacity(addresses.len());
-        for address in &addresses {
-            let inner = kind_at(&kind, address)?;
+        let mut containers = BTreeMap::new();
+        let mut slots = FxHashMap::default();
+        for (at, address) in fold::addresses(&kind).into_iter().enumerate() {
+            let inner = kind_at(&kind, &address)?;
             let content = Content::of(&inner).map_err(crate::fields::engine)?;
-            head.push(Docs::empty(content, next)?);
-            contents.push(content);
-            kinds.push(inner);
+            slots.insert(address.clone(), at);
+            containers.insert(
+                at,
+                Container {
+                    address,
+                    content,
+                    kind: inner,
+                    head: Docs::empty(content, next)?,
+                },
+            );
         }
-        let view = vec![Docs::default(); head.len()];
-        let head_len = head.len();
+        let roots = containers.len();
         Ok(Self {
             kind,
-            addresses,
-            contents,
-            kinds,
-            head,
-            view,
+            containers,
+            slots,
+            next_slot: roots,
+            blanks: Box::new([Docs::item(Content::Text)?, Docs::item(Content::Marks)?]),
+            view: Layer::new(),
             refold: Refold::Fresh,
             readers: Readers::default(),
             traces: None,
@@ -999,7 +1114,8 @@ impl Containers {
             added: FxHashSet::default(),
             reshaped: BTreeSet::new(),
             retired: BTreeSet::new(),
-            was: vec![None; head_len],
+            parted: FxHashSet::default(),
+            was: Layer::new(),
             landed: Vec::new(),
             unfolded: 0,
             own: None,
@@ -1026,8 +1142,8 @@ impl Containers {
             seed: Seed::Landed,
             origin: None,
             unsaved_docs: BTreeSet::new(),
-            unsaved_shapes: (0..head_len).collect(),
-            unsaved_directories: (0..head_len).collect(),
+            unsaved_shapes: (0..roots).collect(),
+            unsaved_directories: (0..roots).collect(),
             unsaved_records: Vec::new(),
             unsaved_maps: Vec::new(),
             unsaved_landings: BTreeSet::new(),
@@ -1044,7 +1160,142 @@ impl Containers {
     /// its items (docs/spec/fields/log.yaml, Itemized).
     pub(super) fn itemwise(&self, at: usize, doc: &Read) -> bool {
         matches!(doc, Read::Chunk(_))
-            && matches!(self.contents.get(at), Some(Content::List | Content::Tree))
+            && matches!(
+                self.containers.get(&at).map(|held| held.content),
+                Some(Content::List | Content::Tree)
+            )
+    }
+
+    /// The container at slot `at`.
+    pub(super) fn at(&self, at: usize) -> Result<&Container, StorageError> {
+        self.containers.get(&at).ok_or_else(|| lost("container"))
+    }
+
+    pub(super) fn at_mut(&mut self, at: usize) -> Result<&mut Container, StorageError> {
+        self.containers
+            .get_mut(&at)
+            .ok_or_else(|| lost("container"))
+    }
+
+    /// The slot of the container at `address`.
+    pub fn slot(&self, address: &[String]) -> Option<usize> {
+        self.slots.get(address).copied()
+    }
+
+    /// The content of the container at `address`, held or an item's the field's kind declares.
+    pub fn content_at(&self, address: &[String]) -> Option<Content> {
+        if let Some(held) = self.slot(address).and_then(|at| self.containers.get(&at)) {
+            return Some(held.content);
+        }
+        let kind = kind_at(&self.kind, address).ok()?;
+        (itemized(address) && matches!(kind, Kind::Text | Kind::Rich))
+            .then(|| Content::of(&kind).ok())
+            .flatten()
+    }
+
+    /// The slot of the container at `address`: an item's text or rich text no record or head
+    /// named yet is born there ([`Docs::item`]) at a slot no container held before
+    /// (docs/spec/fields/kinds.yaml, Composed).
+    pub(super) fn hold_at(&mut self, address: &[String]) -> Result<usize, StorageError> {
+        if let Some(at) = self.slot(address) {
+            return Ok(at);
+        }
+        if !itemized(address) {
+            return Err(undeclared());
+        }
+        let at = self.next_slot;
+        self.held_at(at, address.to_vec())?;
+        self.unsaved_shapes.insert(at);
+        self.unsaved_directories.insert(at);
+        Ok(at)
+    }
+
+    /// An item's container at `address` held at slot `at`, as its item's Put bears it.
+    pub(super) fn held_at(&mut self, at: usize, address: Vec<String>) -> Result<(), StorageError> {
+        let kind = kind_at(&self.kind, &address).map_err(|_| undeclared())?;
+        let content = Content::of(&kind).map_err(crate::fields::engine)?;
+        if !itemized(&address) || !matches!(content, Content::Text | Content::Marks) {
+            return Err(undeclared());
+        }
+        self.next_slot = self.next_slot.max(at + 1);
+        self.slots.insert(address.clone(), at);
+        self.containers.insert(
+            at,
+            Container {
+                address,
+                content,
+                kind,
+                head: Docs::item(content)?,
+            },
+        );
+        Ok(())
+    }
+
+    /// The containers of each item a jump dropped let go, but one a pending record or a kept
+    /// landing still names (docs/spec/fields/kinds.yaml, Composed).
+    pub(super) fn part(&mut self) {
+        for (parent, id) in std::mem::take(&mut self.parted) {
+            let Some(held) = self.containers.get(&parent) else {
+                continue;
+            };
+            let (Kind::List(item) | Kind::Tree(item)) = &held.kind else {
+                continue;
+            };
+            let mut base = held.address.clone();
+            base.push(fold::segment(id));
+            for path in fold::contained(item) {
+                let mut address = base.clone();
+                address.extend(path);
+                let Some(at) = self.slot(&address) else {
+                    continue;
+                };
+                let named = self
+                    .records
+                    .values()
+                    .chain(self.foreign.values())
+                    .any(|record| record.edits.iter().any(|edited| edited.address == address))
+                    || self.retained.values().any(|landing| {
+                        landing.replaced.iter().any(|(each, _)| *each == at)
+                            || landing.undo.iter().any(|each| each.at == at)
+                    });
+                if named {
+                    continue;
+                }
+                self.slots.remove(&address);
+                self.view.remove(&at);
+                if let Some(gone) = self.containers.remove(&at) {
+                    let docs = &gone.head;
+                    self.unsaved_docs.extend(
+                        docs.chunks
+                            .keys()
+                            .map(|inc| (at, Doc::Chunk, *inc))
+                            .chain(docs.values.keys().map(|number| (at, Doc::Values, *number))),
+                    );
+                }
+                self.unsaved_shapes.insert(at);
+                self.unsaved_directories.insert(at);
+            }
+        }
+    }
+
+    /// Each container `edits` names held, an item's born where none was.
+    pub(super) fn hold_edits(&mut self, edits: &[Edited]) -> Result<(), StorageError> {
+        for edited in edits {
+            self.hold_at(&edited.address)?;
+        }
+        Ok(())
+    }
+
+    /// The containers become `containers`, each at its slot.
+    pub(super) fn hold(&mut self, containers: BTreeMap<usize, Container>) {
+        self.slots = containers
+            .iter()
+            .map(|(at, held)| (held.address.clone(), *at))
+            .collect();
+        self.next_slot = self
+            .next_slot
+            .max(containers.last_key_value().map_or(0, |(at, _)| at + 1));
+        self.containers = containers;
     }
 
     pub(super) fn author(&self) -> (Author, Tie) {
@@ -1149,14 +1400,8 @@ impl Containers {
     }
 
     /// One container's docs where `over` changed them, `under`'s elsewhere, as the views read them.
-    pub(super) fn shown<'a>(&'a self, over: &'a [Docs]) -> Shown<'a> {
-        self.layered(&[], over)
-    }
-
-    /// The containers as the views read them through `over` laid on `ground` laid on the head:
-    /// each doc from the first that holds it.
-    pub(super) fn layered<'a>(&'a self, ground: &'a [Docs], over: &'a [Docs]) -> Shown<'a> {
-        self.stacked(&|at| [over.get(at), ground.get(at)])
+    pub(super) fn shown<'a>(&'a self, over: &'a Layer) -> Shown<'a> {
+        self.stacked(&|at| [over.get(&at), None])
     }
 
     /// The containers as the views read them through the layers `layers` names for each, laid on
@@ -1165,75 +1410,20 @@ impl Containers {
         &'a self,
         layers: &dyn Fn(usize) -> [Option<&'a Docs>; 2],
     ) -> Shown<'a> {
-        let mut shown = Shown {
-            addresses: &self.addresses,
-            routers: Vec::with_capacity(self.head.len()),
-            maps: Vec::with_capacity(self.head.len()),
-            chunks: Vec::with_capacity(self.head.len()),
-            ids: Vec::with_capacity(self.head.len()),
-            slots: Vec::with_capacity(self.head.len()),
-            values: Vec::with_capacity(self.head.len()),
-        };
-        for (at, head) in self.head.iter().enumerate() {
-            let layers = layers(at);
-            let layers = || layers.iter().copied().flatten();
-            let router = layers()
-                .find(|docs| !docs.router.entries().is_empty())
-                .map_or(&head.router, |docs| &docs.router);
-            shown.routers.push(router);
-            shown.maps.push(&head.maps);
-            shown.chunks.push(
-                router
-                    .entries()
-                    .iter()
-                    .filter_map(|entry| {
-                        layers()
-                            .find_map(|docs| docs.chunks.get(&entry.inc))
-                            .or_else(|| head.chunks.get(&entry.inc))
-                    })
-                    .collect(),
-            );
-            let index = layers()
-                .find(|docs| !docs.index.shelves().is_empty())
-                .map_or(&head.index, |docs| &docs.index);
-            shown.ids.push(
-                index
-                    .shelves()
-                    .iter()
-                    .filter_map(|shelf| {
-                        layers()
-                            .find_map(|docs| docs.ids.get(&shelf.number))
-                            .or_else(|| head.ids.get(&shelf.number))
-                    })
-                    .collect(),
-            );
-            let directory = layers()
-                .find(|docs| !docs.directory.shelves().is_empty())
-                .map_or(&head.directory, |docs| &docs.directory);
-            shown.slots.push(
-                directory
-                    .shelves()
-                    .iter()
-                    .filter_map(|shelf| {
-                        layers()
-                            .find_map(|docs| docs.slots.get(&shelf.number))
-                            .or_else(|| head.slots.get(&shelf.number))
-                    })
-                    .collect(),
-            );
-            shown.values.push(
-                head.valued
-                    .shelves
-                    .iter()
-                    .filter_map(|shelf| {
-                        layers()
-                            .find_map(|docs| docs.values.get(&shelf.number))
-                            .or_else(|| head.values.get(&shelf.number))
-                    })
-                    .collect(),
-            );
+        let [text, marks] = &*self.blanks;
+        Shown {
+            kind: &self.kind,
+            slots: &self.slots,
+            views: self
+                .containers
+                .iter()
+                .map(|(at, held)| (*at, Viewed::of(&held.head, &layers(*at))))
+                .collect(),
+            blanks: [
+                Viewed::of(text, &[None, None]),
+                Viewed::of(marks, &[None, None]),
+            ],
         }
-        shown
     }
 }
 
@@ -1729,11 +1919,12 @@ fn merge(into: &mut Docs, docs: &Docs) {
 }
 
 /// Whether `over` holds document `doc`.
-fn holds(over: &[Docs], (at, doc): (usize, Read)) -> bool {
-    over.get(at).is_some_and(|over| match doc {
-        Read::Chunk(inc) => over.chunks.contains_key(&inc),
-        Read::Ids(number) => over.ids.contains_key(&number),
-        Read::Slots(number) => over.slots.contains_key(&number),
+fn holds(over: &Layer, (at, doc): (usize, Read)) -> bool {
+    let over = over.get(&at);
+    match doc {
+        Read::Chunk(inc) => over.is_some_and(|over| over.chunks.contains_key(&inc)),
+        Read::Ids(number) => over.is_some_and(|over| over.ids.contains_key(&number)),
+        Read::Slots(number) => over.is_some_and(|over| over.slots.contains_key(&number)),
         Read::Map(_) | Read::Entry(_) | Read::Scan | Read::Item(_) => true,
-    })
+    }
 }

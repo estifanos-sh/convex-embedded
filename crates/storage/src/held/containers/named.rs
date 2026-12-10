@@ -1,6 +1,7 @@
 //! A writer's naming, renamed where the view holds it (docs/spec/sync/peers.yaml, Indexed).
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
@@ -309,8 +310,12 @@ impl Containers {
         let mut rereads = Vec::new();
         let mut changed = false;
         let mut walked = 0;
-        for (at, view) in self.view.iter_mut().enumerate() {
-            let head = self.head.get(at).ok_or_else(|| lost("container"))?;
+        for (&at, view) in &mut self.view {
+            let head = &self
+                .containers
+                .get(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
             let router = if view.router.entries().is_empty() {
                 &head.router
             } else {
@@ -372,7 +377,7 @@ impl Containers {
             from: Who::Index(index),
             to: Who::Index(index),
         };
-        self.head.iter().any(|head| {
+        self.containers.values().map(|held| &held.head).any(|head| {
             head.chunks.values().any(|chunk| rename.touches(chunk))
                 || head.ids.values().any(|ids| rename.touches_ids(ids))
         })
@@ -395,8 +400,9 @@ impl Containers {
             to: Who::Index(to),
         };
         let mut walked = 0usize;
-        let mut renamed = Vec::with_capacity(self.head.len());
-        for head in &self.head {
+        let mut renamed: BTreeMap<usize, Renamed> = BTreeMap::new();
+        for (&at, held) in &self.containers {
+            let head = &held.head;
             let mut chunks = Vec::new();
             for (inc, chunk) in &head.chunks {
                 walked += 1 + chunk.text.segs.len() + chunk.ahead.segs.len();
@@ -426,7 +432,7 @@ impl Containers {
                 }
                 taken.extend(moved);
             }
-            renamed.push((chunks, ids, taken));
+            renamed.insert(at, (chunks, ids, taken));
         }
         let (landings, work) = self.renamed_landings(rename, (from, to), &renamed)?;
         walked += work;
@@ -447,7 +453,12 @@ impl Containers {
             }
             self.unsaved_landings.insert(sequence);
         }
-        for (at, (head, (chunks, ids, taken))) in self.head.iter_mut().zip(renamed).enumerate() {
+        for (at, (chunks, ids, taken)) in renamed {
+            let head = &mut self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?
+                .head;
             for (inc, chunk) in chunks {
                 head.chunks.insert(inc, chunk);
                 self.unsaved_docs.insert((at, Doc::Chunk, inc));
@@ -478,17 +489,22 @@ impl Containers {
         &self,
         rename: Rename,
         (from, to): (u32, u32),
-        renamed: &[Renamed],
+        renamed: &BTreeMap<usize, Renamed>,
     ) -> Result<(Vec<Relanded>, usize), StorageError> {
         let mut walked = 0;
         let mut landings = Vec::new();
-        let mut later: Vec<FxHashMap<Inc, Ids>> = vec![FxHashMap::default(); self.head.len()];
+        let mut later: FxHashMap<usize, FxHashMap<Inc, Ids>> = FxHashMap::default();
+        let none = FxHashMap::default();
         for (sequence, landing) in self.retained.iter().rev() {
             let mut replaced = Vec::new();
             for (k, (at, docs)) in landing.replaced.iter().enumerate() {
-                let head = self.head.get(*at).ok_or_else(|| lost("container"))?;
-                let (_, ids, taken) = renamed.get(*at).ok_or_else(|| lost("container"))?;
-                let after = later.get(*at).ok_or_else(|| lost("container"))?;
+                let head = &self
+                    .containers
+                    .get(at)
+                    .ok_or_else(|| lost("container"))?
+                    .head;
+                let (_, ids, taken) = renamed.get(at).ok_or_else(|| lost("container"))?;
+                let after = later.get(at).unwrap_or(&none);
                 let fill = |number: Inc| {
                     after.get(&number).cloned().unwrap_or_else(|| {
                         let mut filled = ids
@@ -521,15 +537,15 @@ impl Containers {
                     .iter()
                     .find(|(each, _)| *each == k)
                     .map_or(docs, |(_, copy)| copy);
-                if let Some(after) = later.get_mut(*at) {
-                    for (number, held) in &docs.ids {
-                        after.insert(*number, held.clone());
-                    }
+                let after = later.entry(*at).or_default();
+                for (number, held) in &docs.ids {
+                    after.insert(*number, held.clone());
                 }
             }
             let mut undo = Vec::new();
             for (k, each) in landing.undo.iter().enumerate() {
-                let mut ops = each.ops(&self.kinds)?.to_vec();
+                let kind = self.containers.get(&each.at).map(|held| &held.kind);
+                let mut ops = each.ops(kind)?.to_vec();
                 walked += ops.len();
                 if session::moved(&mut ops, from, to) {
                     undo.push((

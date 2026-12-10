@@ -51,6 +51,9 @@ pub enum Doc {
     /// The store's landing token of the field's last landing past the device's own calls, at
     /// container 0 and number 0, written as it changes (docs/spec/fields/base.yaml, Restart).
     Token = 11,
+    /// An item's container's address, at its container and number 0: what a reopen holds it
+    /// at (docs/spec/fields/kinds.yaml, Composed).
+    Address = 12,
 }
 
 impl Doc {
@@ -69,6 +72,7 @@ impl Doc {
             9 => Some(Self::Landed),
             10 => Some(Self::Shown),
             11 => Some(Self::Token),
+            12 => Some(Self::Address),
             _ => None,
         }
     }
@@ -187,6 +191,31 @@ pub fn shape(router: &Router, index: &Index) -> Result<Vec<u8>, StorageError> {
     router.write(&mut out);
     index.write(&mut out).map_err(crate::fields::engine)?;
     Ok(out.finish())
+}
+
+/// [`Doc::Address`]'s bytes: `uv(segments) str*`.
+#[must_use]
+pub(super) fn addressed(address: &[String]) -> Vec<u8> {
+    let mut out = Bytes::new();
+    out.count(address.len());
+    for segment in address {
+        out.str(segment);
+    }
+    out.finish()
+}
+
+/// [`addressed`]'s bytes read back.
+pub(super) fn unaddressed(bytes: &[u8]) -> Result<Vec<String>, StorageError> {
+    let mut reader = Reader::new(bytes);
+    let read = |reader: &mut Reader<'_>| -> Result<_, Refusal> {
+        let mut out = Vec::new();
+        for _ in 0..reader.count()? {
+            out.push(reader.text()?.to_owned());
+        }
+        reader.finish()?;
+        Ok(out)
+    };
+    read(&mut reader).map_err(|refusal| StorageError::unread("a held address", &refusal))
 }
 
 /// [`shape`]'s bytes read back.
@@ -539,7 +568,7 @@ impl Saved {
                     by_inc.insert(*number, chunk);
                 }
                 Doc::Map => maps.insert(unmapped(bytes)?),
-                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values => {
+                Doc::Ids | Doc::Slots | Doc::Page | Doc::Directory | Doc::Values | Doc::Address => {
                     return Err(lost("text field's index"));
                 }
             }

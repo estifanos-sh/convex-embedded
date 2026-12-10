@@ -10,7 +10,7 @@ use sequence::chunk::op::Op;
 use sequence::chunk::rank::Rank as Framed;
 use std::sync::Arc;
 
-use super::{Containers, Draft, rejoin};
+use super::{Containers, Draft, Layer, rejoin};
 
 /// A name of a keyed container, by the container's place.
 type Named = (usize, Arc<[u8]>);
@@ -94,7 +94,7 @@ impl Containers {
             || !self.added.is_empty()
             || !self.retired.is_empty()
             || !self.reshaped.is_empty()
-            || self.was.iter().any(Option::is_some)
+            || !self.was.is_empty()
         {
             return Ok(false);
         }
@@ -124,17 +124,17 @@ impl Containers {
         };
         let rank = record.rank();
         for edited in &record.edits {
-            let Some(at) = self
-                .addresses
-                .iter()
-                .position(|held| *held == edited.address)
-            else {
+            let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
             };
-            if self.contents.get(at) != Some(&Content::Keyed) {
+            if self.containers.get(&at).map(|held| &held.content) != Some(&Content::Keyed) {
                 return Ok(false);
             }
-            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            let kind = self
+                .containers
+                .get(&at)
+                .map(|held| &held.kind)
+                .ok_or_else(|| lost("container"))?;
             for (place, op) in edited.ops.iter().enumerate() {
                 let Op::Keyed {
                     item: None,
@@ -222,7 +222,7 @@ impl Containers {
             .collect();
         order.sort_by_key(|record| (record.rank(), record.dot()));
         let count = order.len() as u64;
-        let folded = self.fold_into(&[], &[], &mut view, &order, &mut traced);
+        let folded = self.fold_into(&Layer::new(), &Layer::new(), &mut view, &order, &mut traced);
         drop(order);
         self.view = view;
         self.refold.mark(folded.is_err());
@@ -239,17 +239,17 @@ impl Containers {
     pub(super) fn touched(&self, record: &Draft) -> Result<Option<Vec<Named>>, StorageError> {
         let mut out = Vec::new();
         for edited in &record.edits {
-            let Some(at) = self
-                .addresses
-                .iter()
-                .position(|held| *held == edited.address)
-            else {
+            let Some(at) = self.slot(&edited.address) else {
                 return Ok(None);
             };
-            if self.contents.get(at) != Some(&Content::Keyed) {
+            if self.containers.get(&at).map(|held| &held.content) != Some(&Content::Keyed) {
                 return Ok(None);
             }
-            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            let kind = self
+                .containers
+                .get(&at)
+                .map(|held| &held.kind)
+                .ok_or_else(|| lost("container"))?;
             for op in &edited.ops {
                 let Op::Keyed {
                     item: None,
@@ -274,14 +274,14 @@ impl Containers {
     /// exactly when it does at `now` (`lean/Embedded/Rerank.lean`, `rerank_sums`).
     fn summed(&self, record: &Draft, was: Framed, now: Framed) -> Result<bool, StorageError> {
         for edited in &record.edits {
-            let Some(at) = self
-                .addresses
-                .iter()
-                .position(|held| *held == edited.address)
-            else {
+            let Some(at) = self.slot(&edited.address) else {
                 return Ok(false);
             };
-            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
+            let kind = self
+                .containers
+                .get(&at)
+                .map(|held| &held.kind)
+                .ok_or_else(|| lost("container"))?;
             for (place, op) in edited.ops.iter().enumerate() {
                 let Op::Keyed {
                     item: None,
@@ -311,14 +311,17 @@ impl Containers {
 
     /// Name `name`'s slot in container `at` as the head holds it.
     fn head_slot(&self, at: usize, name: &[u8]) -> Option<&Slot> {
-        let head = self.head.get(at)?;
+        let head = self.containers.get(&at).map(|held| &held.head)?;
         let number = head.directory.find(name).ok()?;
         head.slots.get(&number)?.slot(name)
     }
 
     /// Name `name`'s slot in container `at` as the view shows it.
     fn slot_at(&self, at: usize, name: &[u8]) -> Option<&Slot> {
-        let (view, head) = (self.view.get(at)?, self.head.get(at)?);
+        let (view, head) = (
+            self.view.get(&at)?,
+            self.containers.get(&at).map(|held| &held.head)?,
+        );
         let directory = if view.directory.shelves().is_empty() {
             &head.directory
         } else {
@@ -333,9 +336,12 @@ impl Containers {
 
     /// Name `name` of container `at` put back in the view to the head's entry and floor.
     fn restore(&mut self, at: usize, name: &Arc<[u8]>) -> Result<(), StorageError> {
-        let (Some(view), Some(head)) = (self.view.get_mut(at), self.head.get(at)) else {
-            return Err(lost("container"));
-        };
+        let head = &self
+            .containers
+            .get(&at)
+            .ok_or_else(|| lost("container"))?
+            .head;
+        let view = self.view.entry(at).or_default();
         let directory = if view.directory.shelves().is_empty() {
             &head.directory
         } else {

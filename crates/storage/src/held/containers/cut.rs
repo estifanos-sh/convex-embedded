@@ -19,7 +19,7 @@ use std::sync::Arc;
 use value::Value;
 
 use super::{
-    Adds, Containers, Docs, Effects, Move, Moved, Rank, Traces, keyed, names, reach, rejoin,
+    Adds, Containers, Docs, Effects, Layer, Move, Moved, Rank, Traces, keyed, names, reach, rejoin,
     rekeyed, routed, standing_key,
 };
 
@@ -85,13 +85,13 @@ impl Containers {
     /// entries they leave apart from the head's.
     pub(super) fn recuts(
         &mut self,
-        was: &[Option<Docs>],
-        over: &[Docs],
+        was: &Layer,
+        over: &Layer,
         replaced: &mut FxHashSet<(usize, Read)>,
     ) -> Result<FxHashSet<(usize, ItemId)>, StorageError> {
         let mut changed: FxHashSet<(usize, ItemId)> = FxHashSet::default();
-        for (at, before) in was.iter().enumerate() {
-            let (Some(before), Some(folded)) = (before, over.get(at)) else {
+        for (&at, before) in was {
+            let Some(folded) = over.get(&at) else {
                 continue;
             };
             let numbers: Vec<Inc> = replaced
@@ -116,18 +116,27 @@ impl Containers {
     /// item the old chunk held twice is apart. Where the view held each is kept for its reset.
     pub(super) fn items_changed(
         &mut self,
-        was: &[Option<Docs>],
-        over: &[Docs],
+        was: &Layer,
+        over: &Layer,
         replaced: &FxHashSet<(usize, Read)>,
     ) -> Result<FxHashSet<(usize, ItemId)>, StorageError> {
         let mut changed = FxHashSet::default();
-        for (at, folded) in over.iter().enumerate() {
-            if !matches!(self.contents.get(at), Some(Content::List | Content::Tree)) {
+        let slots: BTreeSet<usize> = over
+            .keys()
+            .copied()
+            .chain(replaced.iter().filter_map(|(at, doc)| match doc {
+                Read::Chunk(_) => Some(*at),
+                _ => None,
+            }))
+            .collect();
+        for at in slots {
+            let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+            if !matches!(held.content, Content::List | Content::Tree) {
                 continue;
             }
-            let (Some(head), Some(view)) = (self.head.get(at), self.view.get(at)) else {
-                return Err(lost("container"));
-            };
+            let head = &held.head;
+            let folded = over.get(&at);
+            let view = self.view.get(&at);
             let mut incs: BTreeSet<Inc> = replaced
                 .iter()
                 .filter_map(|(each, doc)| match doc {
@@ -135,13 +144,17 @@ impl Containers {
                     _ => None,
                 })
                 .collect();
-            incs.extend(folded.chunks.keys().copied());
+            incs.extend(
+                folded
+                    .into_iter()
+                    .flat_map(|docs| docs.chunks.keys().copied()),
+            );
             if incs.is_empty() {
                 continue;
             }
             let mut then: FxHashMap<ItemId, (Span, &Item)> = FxHashMap::default();
             let mut apart: Vec<(ItemId, Option<Span>)> = Vec::new();
-            for chunk in folded.chunks.values() {
+            for chunk in folded.into_iter().flat_map(|docs| docs.chunks.values()) {
                 let retired = !head.router.holds(chunk.inc);
                 for (run, off, item) in keyed(chunk) {
                     let mut key = Span {
@@ -189,13 +202,10 @@ impl Containers {
                 }
             }
             apart.extend(then.into_iter().map(|(id, (key, _))| (id, Some(key))));
-            let index = was
-                .get(at)
-                .and_then(Option::as_ref)
-                .map_or(&head.index, |before| &before.index);
+            let index = was.get(&at).map_or(&head.index, |before| &before.index);
             for (id, key) in apart {
                 let number = index.find(&id).map_err(crate::fields::engine)?;
-                let shown = match view.ids.get(&number) {
+                let shown = match view.and_then(|view| view.ids.get(&number)) {
                     Some(ids) => ids.get(&id).cloned(),
                     None => key.map(|key| Placed {
                         id,
@@ -219,18 +229,17 @@ impl Containers {
     /// (docs/spec/fields/log.yaml, Repointed).
     pub(super) fn resplit(
         &mut self,
-        was: &[Option<Docs>],
-        over: &[Docs],
+        was: &Layer,
+        over: &Layer,
         moved: [&FxHashSet<(usize, Read)>; 2],
         landing: &Effects<'_>,
     ) -> FxHashSet<(usize, Read)> {
         let mut taken = FxHashSet::default();
-        for at in 0..self.head.len() {
+        for &at in was.keys() {
             let cut = was
-                .get(at)
-                .and_then(Option::as_ref)
-                .zip(self.head.get(at))
-                .is_some_and(|(before, now)| relaid(&before.directory, &now.directory));
+                .get(&at)
+                .zip(self.containers.get(&at))
+                .is_some_and(|(before, now)| relaid(&before.directory, &now.head.directory));
             if !cut {
                 continue;
             }
@@ -358,13 +367,10 @@ impl Containers {
         let Some(rank) = record.framing() else {
             return true;
         };
-        let (Some(head), Some(kind), Some(address)) = (
-            self.head.get(at),
-            self.kinds.get(at),
-            self.addresses.get(at),
-        ) else {
+        let Some(held) = self.containers.get(&at) else {
             return false;
         };
+        let (head, kind, address) = (&held.head, &held.kind, &held.address);
         let floor = |held: &[u8]| {
             let number = head.directory.find(held).ok()?;
             head.slots.get(&number)?.slot(held)
@@ -404,16 +410,16 @@ impl Containers {
     /// was when not.
     pub(super) fn split(
         &mut self,
-        was: &[Option<Docs>],
-        over: &[Docs],
+        was: &Layer,
+        over: &Layer,
         at: usize,
         group: &BTreeSet<Inc>,
         landing: &Effects<'_>,
     ) -> bool {
-        let Some(Some(before)) = was.get(at) else {
+        let Some(before) = was.get(&at) else {
             return false;
         };
-        let Some(head) = self.head.get(at) else {
+        let Some(head) = self.containers.get(&at).map(|held| &held.head) else {
             return false;
         };
         let refines = before.directory.shelves().iter().all(|old| {
@@ -437,7 +443,7 @@ impl Containers {
                 before.directory.get(*number).is_some()
                     && self
                         .view
-                        .get(at)
+                        .get(&at)
                         .is_some_and(|docs| docs.slots.contains_key(number))
             })
             .collect();
@@ -468,13 +474,13 @@ impl Containers {
     pub(super) fn cut_moves(
         &self,
         before: &Docs,
-        over: &[Docs],
+        over: &Layer,
         at: usize,
         group: &BTreeSet<Inc>,
         stood: &[Inc],
         landing: &Effects<'_>,
     ) -> Option<Vec<Move>> {
-        let (now_docs, folded) = (self.head.get(at)?, over.get(at)?);
+        let (now_docs, folded) = (&self.containers.get(&at)?.head, over.get(&at)?);
         let mut moves = Vec::new();
         let (mut left, mut right) = (
             ordered(folded, group).peekable(),
@@ -516,9 +522,8 @@ impl Containers {
         at: usize,
         group: &BTreeSet<Inc>,
     ) -> Option<Vec<(Dot, Inc, Vec<Inc>)>> {
-        let head = self.head.get(at)?;
-        let address = self.addresses.get(at)?;
-        let kind = self.kinds.get(at)?;
+        let held = self.containers.get(&at)?;
+        let (head, address, kind) = (&held.head, &held.address, &held.kind);
         let mut reads = Vec::new();
         for number in group {
             if before.directory.get(*number).is_none() {
@@ -558,9 +563,10 @@ impl Containers {
     /// directory, their pages shared with the cut parts but for the one page each cut falls in;
     /// they are left as they were when a sum cannot move.
     pub(super) fn cut_view(&mut self, at: usize, stood: &[Inc], moves: Vec<Move>) -> bool {
-        let (Some(view), Some(heads)) = (self.view.get_mut(at), self.head.get(at)) else {
+        let Some(heads) = self.containers.get(&at).map(|held| &held.head) else {
             return false;
         };
+        let view = self.view.entry(at).or_default();
         let mut taken: Vec<Slots> = stood
             .iter()
             .filter_map(|number| view.slots.remove(number))
@@ -635,23 +641,24 @@ impl Containers {
     /// its readers again.
     pub(super) fn settled(
         &mut self,
-        was: &[Option<Docs>],
-        over: &[Docs],
+        was: &Layer,
+        over: &Layer,
         at: usize,
         number: Inc,
         landing: &Effects<'_>,
     ) -> bool {
         let (Some(head), Some(folded)) = (
-            self.head.get(at).and_then(|docs| docs.slots.get(&number)),
-            over.get(at).and_then(|docs| docs.slots.get(&number)),
+            self.containers
+                .get(&at)
+                .and_then(|held| held.head.slots.get(&number)),
+            over.get(&at).and_then(|docs| docs.slots.get(&number)),
         ) else {
             return false;
         };
         let cut = was
-            .get(at)
-            .and_then(Option::as_ref)
-            .zip(self.head.get(at))
-            .is_some_and(|(before, now)| relaid(&before.directory, &now.directory));
+            .get(&at)
+            .zip(self.containers.get(&at))
+            .is_some_and(|(before, now)| relaid(&before.directory, &now.head.directory));
         if cut {
             return false;
         }
@@ -691,7 +698,7 @@ impl Containers {
         }
         let Some(view) = self
             .view
-            .get_mut(at)
+            .get_mut(&at)
             .and_then(|docs| docs.slots.get_mut(&number))
         else {
             return false;
@@ -727,8 +734,8 @@ impl Containers {
     /// and retired since that fold is cut through with the one it was made from.
     pub(super) fn retire(
         &mut self,
-        was: &[Option<Docs>],
-        over: &mut [Docs],
+        was: &Layer,
+        over: &mut Layer,
         last: &mut FxHashMap<(usize, Read), Rank>,
         retired: BTreeSet<(usize, Inc)>,
     ) -> Result<(), StorageError> {
@@ -736,8 +743,7 @@ impl Containers {
             let doc = (at, Read::Chunk(inc));
             let landed = last.remove(&doc);
             let stood = was
-                .get(at)
-                .and_then(Option::as_ref)
+                .get(&at)
                 .is_some_and(|before| before.router.entries().iter().any(|entry| entry.inc == inc));
             if !stood {
                 continue;
@@ -747,9 +753,10 @@ impl Containers {
                     .first(&doc)
                     .is_none_or(|reader| reader > landed)
             });
-            let (Some(head), Some(folded)) = (self.head.get(at), over.get(at)) else {
+            let (Some(held), Some(folded)) = (self.containers.get(&at), over.get(&at)) else {
                 return Err(lost("container"));
             };
+            let head = &held.head;
             let empty = Chunk::new(inc, Text::default());
             let parts = fold::cut(
                 folded.chunks.get(&inc).unwrap_or(&empty),
@@ -779,18 +786,18 @@ impl Containers {
             // loop finds them alike and leaves their readers unfolded.
             if alike
                 && !self.itemwise(at, &doc.1)
-                && let Some(folded) = over.get_mut(at)
+                && let Some(folded) = over.get_mut(&at)
             {
                 for part in &parts {
                     folded.chunks.insert(part.inc, part.clone());
                 }
             }
-            let view = self.view.get_mut(at).ok_or_else(|| lost("container"))?;
-            self.folds.recut += u64::from(
-                self.contents
-                    .get(at)
-                    .is_some_and(|content| matches!(content, Content::List | Content::Tree)),
+            let itemwise = matches!(
+                self.containers.get(&at).map(|held| held.content),
+                Some(Content::List | Content::Tree)
             );
+            let view = self.view.entry(at).or_default();
+            self.folds.recut += u64::from(itemwise);
             if let Some(held) = view.chunks.remove(&inc) {
                 for part in
                     fold::cut(&held, &head.maps, &head.router).map_err(crate::fields::engine)?
@@ -817,9 +824,8 @@ impl Containers {
             return Ok(());
         }
         let readers = self.readers.take(&doc);
-        let (Some(address), Some(head)) = (self.addresses.get(at), self.head.get(at)) else {
-            return Err(lost("container"));
-        };
+        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+        let (address, head) = (&held.address, &held.head);
         let mut reached = Vec::new();
         for dot in readers {
             let ops = || {
@@ -867,9 +873,12 @@ impl Containers {
         numbers: &[Inc],
         changed: &mut FxHashSet<(usize, ItemId)>,
     ) -> Result<(), StorageError> {
-        let (Some(view), Some(head)) = (self.view.get_mut(at), self.head.get(at)) else {
-            return Err(lost("container"));
-        };
+        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+        let (head, itemwise) = (
+            &held.head,
+            matches!(held.content, Content::List | Content::Tree),
+        );
+        let view = self.view.entry(at).or_default();
         let mut was: FxHashMap<ItemId, &Placed> = FxHashMap::default();
         for ids in folded.ids.values() {
             for placed in &ids.entries {
@@ -901,7 +910,7 @@ impl Containers {
                 kept.push((*id, None));
             }
         }
-        if matches!(self.contents.get(at), Some(Content::List | Content::Tree)) {
+        if itemwise {
             for (id, stood) in kept {
                 let number = before.index.find(&id).map_err(crate::fields::engine)?;
                 let shown = match view.ids.get(&number) {
@@ -961,14 +970,16 @@ impl Containers {
     /// head holds it now.
     pub(super) fn alike(
         &self,
-        over: &[Docs],
+        over: &Layer,
         (at, doc): (usize, Read),
     ) -> Result<bool, StorageError> {
-        let (Some(head), Some(over)) = (self.head.get(at), over.get(at)) else {
-            return Err(lost("container"));
-        };
+        let head = &self.at(at)?.head;
+        let over = over.get(&at);
         Ok(match doc {
-            Read::Chunk(inc) => match (over.chunks.get(&inc), head.chunks.get(&inc)) {
+            Read::Chunk(inc) => match (
+                over.and_then(|over| over.chunks.get(&inc)),
+                head.chunks.get(&inc),
+            ) {
                 // A record that left keyed on a seed a foreign answer replaced folds its keys
                 // over the log's under one index and two ties, which no chunk spells: not the
                 // head's (docs/spec/fields/log.yaml, Unlanded).
@@ -979,12 +990,18 @@ impl Containers {
                 (None, Some(_)) => true,
                 _ => false,
             },
-            Read::Ids(number) => match (over.ids.get(&number), head.ids.get(&number)) {
+            Read::Ids(number) => match (
+                over.and_then(|over| over.ids.get(&number)),
+                head.ids.get(&number),
+            ) {
                 (Some(was), Some(now)) => was == now,
                 (None, Some(_)) => true,
                 _ => false,
             },
-            Read::Slots(number) => match (over.slots.get(&number), head.slots.get(&number)) {
+            Read::Slots(number) => match (
+                over.and_then(|over| over.slots.get(&number)),
+                head.slots.get(&number),
+            ) {
                 (Some(was), Some(now)) => was == now,
                 (None, Some(_)) => true,
                 _ => false,

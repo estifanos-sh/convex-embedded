@@ -206,8 +206,9 @@ impl Deployment {
         }
         let born = Containers::seed(self.kind.clone(), &self.value, &self.name).map_err(held)?;
         self.next = born
-            .head
-            .iter()
+            .containers
+            .values()
+            .map(|held| &held.head)
             .flat_map(|docs| {
                 docs.router
                     .entries()
@@ -219,10 +220,22 @@ impl Deployment {
             })
             .max()
             .unwrap_or(0);
-        self.addresses.clone_from(&born.addresses);
-        self.contents.clone_from(&born.contents);
-        self.kinds.clone_from(&born.kinds);
-        self.docs.clone_from(&born.head);
+        self.addresses = born
+            .containers
+            .values()
+            .map(|held| held.address.clone())
+            .collect();
+        self.contents = born.containers.values().map(|held| held.content).collect();
+        self.kinds = born
+            .containers
+            .values()
+            .map(|held| held.kind.clone())
+            .collect();
+        self.docs = born
+            .containers
+            .values()
+            .map(|held| held.head.clone())
+            .collect();
         let mut hasher = value::Hasher::new(value::Domain::PLAIN);
         hasher.value(&self.value);
         let digest = value::Hex::encode(&hasher.finish());
@@ -280,9 +293,17 @@ impl Deployment {
             docs.chunks.insert(chunk.inc, chunk);
         }
         self.next = next;
-        self.addresses.clone_from(&empty.addresses);
-        self.contents.clone_from(&empty.contents);
-        self.kinds.clone_from(&empty.kinds);
+        self.addresses = empty
+            .containers
+            .values()
+            .map(|held| held.address.clone())
+            .collect();
+        self.contents = empty.containers.values().map(|held| held.content).collect();
+        self.kinds = empty
+            .containers
+            .values()
+            .map(|held| held.kind.clone())
+            .collect();
         self.docs = vec![docs];
         self.started = true;
         self.version += 1;

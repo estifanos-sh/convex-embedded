@@ -2879,17 +2879,9 @@ fn land_containers(
 ) -> Out<Vec<Unkeyed>> {
     let mut heads: Vec<(Vec<String>, Content, Head)> = Vec::with_capacity(containers.len());
     for shape in containers {
-        let Some(at) = field
-            .addresses
-            .iter()
-            .position(|address| *address == shape.address)
-        else {
+        let Some(content) = field.content_at(&shape.address) else {
             continue;
         };
-        let content = *field
-            .contents
-            .get(at)
-            .ok_or_else(|| broken("a container"))?;
         let mut head = Head {
             router: shape.router,
             ..Head::default()
@@ -2977,11 +2969,17 @@ fn place(
         return Ok(());
     }
     let mut owners: HashMap<Inc, usize> = HashMap::new();
-    for (at, docs) in field.head.iter().enumerate() {
-        owners.extend(docs.router.entries().iter().map(|entry| (entry.inc, at)));
+    for (at, held) in &field.containers {
+        owners.extend(
+            held.head
+                .router
+                .entries()
+                .iter()
+                .map(|entry| (entry.inc, *at)),
+        );
     }
     for (address, _, head) in heads.iter() {
-        if let Some(at) = field.addresses.iter().position(|held| held == address) {
+        if let Some(at) = field.slot(address) {
             for entry in head.router.entries() {
                 owners.entry(entry.inc).or_insert(at);
             }
@@ -2995,7 +2993,8 @@ fn place(
     };
     for (map, at) in maps.into_iter().zip(placed) {
         let head = at
-            .and_then(|at| field.addresses.get(at))
+            .and_then(|at| field.containers.get(&at))
+            .map(|held| &held.address)
             .and_then(|address| heads.iter_mut().find(|(held, _, _)| held == address))
             .ok_or_else(|| broken("a re-key map no container's router reaches"))?;
         head.2.maps.push(map);

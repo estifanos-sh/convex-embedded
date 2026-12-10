@@ -233,16 +233,15 @@ impl Rekey {
             None
         } else {
             seed.ties(
-                seed.addresses
-                    .iter()
-                    .zip(&seed.contents)
-                    .filter(|(_, content)| matches!(content, Content::Text | Content::Marks))
-                    .filter_map(|(address, _)| head(address)),
+                seed.containers
+                    .values()
+                    .filter(|held| matches!(held.content, Content::Text | Content::Marks))
+                    .filter_map(|held| head(&held.address)),
             )
         };
-        let mut lanes = Vec::with_capacity(seed.addresses.len());
-        for (at, (address, content)) in seed.addresses.iter().zip(&seed.contents).enumerate() {
-            let ours = seed.head.get(at).ok_or_else(|| lost("container"))?;
+        let mut lanes = Vec::with_capacity(seed.containers.len());
+        for held in seed.containers.values() {
+            let (address, content, ours) = (&held.address, &held.content, &held.head);
             let mine = Laid::docs(ours);
             // A container the answer does not carry stays the seed's through the jump.
             let (now, foreign, maps) = match head(address) {
@@ -275,7 +274,11 @@ impl Rekey {
             lanes.push(lane);
         }
         Ok(Self {
-            addresses: seed.addresses.clone(),
+            addresses: seed
+                .containers
+                .values()
+                .map(|held| held.address.clone())
+                .collect(),
             lanes,
         })
     }
@@ -1304,11 +1307,10 @@ impl Containers {
     /// again ([`retied`]).
     fn ties<'a>(&self, texts: impl Iterator<Item = &'a Head>) -> Option<(Tie, Tie)> {
         let own = first_tie(
-            self.contents
-                .iter()
-                .zip(&self.head)
-                .filter(|(content, _)| matches!(content, Content::Text | Content::Marks))
-                .flat_map(|(_, docs)| docs.chunks.values()),
+            self.containers
+                .values()
+                .filter(|held| matches!(held.content, Content::Text | Content::Marks))
+                .flat_map(|held| held.head.chunks.values()),
         )?;
         let first = first_tie(texts.flat_map(|head| head.chunks.iter()))?;
         (own != first).then_some((own, first))

@@ -20,7 +20,7 @@ use std::collections::VecDeque;
 use value::Value;
 
 use super::rekey::{Rekey, Theirs};
-use super::{Containers, Docs, Draft, Head, Landed, Retired, Seed, Traces, undeclared};
+use super::{Containers, Docs, Draft, Head, Landed, Layer, Retired, Seed, Traces, undeclared};
 use crate::held::align::Snakes;
 
 impl Containers {
@@ -68,10 +68,17 @@ impl Containers {
     ) -> Result<Option<StorageError>, StorageError> {
         self.sequence += 1;
         let record = Draft::new(counter, mutation, client, self.sequence, edits);
+        self.hold_edits(&record.edits)?;
         self.fresh()?;
         let mut view = std::mem::take(&mut self.view);
         let mut traced = self.traces.take().unwrap_or_default();
-        let folded = self.fold_into(&[], &[], &mut view, &[&record], &mut traced);
+        let folded = self.fold_into(
+            &Layer::new(),
+            &Layer::new(),
+            &mut view,
+            &[&record],
+            &mut traced,
+        );
         self.view = view;
         self.refold.mark(folded.is_err());
         if let Some(refused) = folded? {
@@ -300,7 +307,7 @@ impl Containers {
         drop(rekey);
         self.offs = offs;
         counted.add(&mut self.folds);
-        let seed = self.head.clone();
+        let seed = self.containers.clone();
         let mut taken = Vec::with_capacity(unsent.len());
         for counter in &unsent {
             let record = self.records.remove(counter).ok_or_else(|| lost("record"))?;
@@ -342,7 +349,7 @@ impl Containers {
         let _unkeying = crate::Phase::enter("reseed: unkeyed");
         refused.sort_by_key(|(at, _)| *at);
         let mut before = Self::empty(self.kind.clone())?;
-        before.head = seed;
+        before.hold(seed);
         before.own = self.own;
         before.tie = self.tie;
         before.owners = self.owners.clone();
@@ -366,7 +373,11 @@ impl Containers {
             return Ok(());
         }
         let origin = first.origin;
-        let addresses = first.addresses.clone();
+        let addresses: Vec<Vec<String>> = first
+            .containers
+            .values()
+            .map(|held| held.address.clone())
+            .collect();
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
         self.stand();
@@ -397,7 +408,11 @@ impl Containers {
             return Ok(Vec::new());
         }
         let origin = first.origin;
-        let addresses = first.addresses.clone();
+        let addresses: Vec<Vec<String>> = first
+            .containers
+            .values()
+            .map(|held| held.address.clone())
+            .collect();
         let maps = vec![Vec::new(); addresses.len()];
         let heads = first.answered(addresses, maps)?;
         let held = self.own_index();
@@ -417,7 +432,7 @@ impl Containers {
         (own, bare): (Option<u32>, (u32, u32)),
     ) -> Result<Vec<Unkeyed>, StorageError> {
         let mut value =
-            fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+            fold::render(&self.kind, &self.shown(&Layer::new())).map_err(crate::fields::engine)?;
         self.spell(&mut value, bare);
         self.reborn(&value, field, (own, Some(bare)))
     }
@@ -437,7 +452,7 @@ impl Containers {
             return Ok(Vec::new());
         }
         let mut value =
-            fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+            fold::render(&self.kind, &self.shown(&Layer::new())).map_err(crate::fields::engine)?;
         if !value.rename(renamed) {
             return Ok(Vec::new());
         }
@@ -453,9 +468,9 @@ impl Containers {
             return;
         }
         let held: FxHashSet<ItemId> = self
-            .head
-            .iter()
-            .flat_map(|docs| docs.chunks.values())
+            .containers
+            .values()
+            .flat_map(|held| held.head.chunks.values())
             .filter_map(|chunk| chunk.items.as_ref())
             .flat_map(|items| items.list.iter())
             .map(|item| item.id)
@@ -534,7 +549,7 @@ impl Containers {
         let author = Author::device(Who::Index(fold::reserve(&self.kind, value)));
         fold::diff(
             &self.kind,
-            &self.shown(&[]),
+            &self.shown(&Layer::new()),
             value,
             (author, tie),
             counter,
@@ -571,7 +586,8 @@ impl Containers {
             let rendered: &Value = match &mut shown {
                 Some(rendered) => rendered,
                 None => shown.insert(
-                    fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?,
+                    fold::render(&self.kind, &self.shown(&Layer::new()))
+                        .map_err(crate::fields::engine)?,
                 ),
             };
             let held = items(rendered, address);
@@ -696,9 +712,9 @@ impl Containers {
 
     /// The lists and trees among the containers, by address, each whether it is a tree.
     fn sequences(&self) -> impl Iterator<Item = (&[String], bool)> {
-        self.addresses
-            .iter()
-            .zip(&self.contents)
+        self.containers
+            .values()
+            .map(|held| (&held.address, held.content))
             .filter_map(|(address, content)| match content {
                 Content::List => Some((address.as_slice(), false)),
                 Content::Tree => Some((address.as_slice(), true)),
@@ -716,11 +732,17 @@ impl Containers {
         if refused.is_empty() {
             return Ok(Vec::new());
         }
-        let mut over = vec![Docs::default(); self.head.len()];
+        let mut over = Layer::new();
         let mut traced = Traces::default();
         let mut shown = Vec::with_capacity(records.len());
         for record in records {
-            folded(self.fold_into(&[], &[], &mut over, &[*record], &mut traced))?;
+            folded(self.fold_into(
+                &Layer::new(),
+                &Layer::new(),
+                &mut over,
+                &[*record],
+                &mut traced,
+            ))?;
             shown
                 .push(fold::render(&self.kind, &self.shown(&over)).map_err(crate::fields::engine)?);
         }
@@ -752,12 +774,8 @@ impl Containers {
             .into_iter()
             .zip(maps)
             .map(|(address, maps)| {
-                let at = self
-                    .addresses
-                    .iter()
-                    .position(|held| *held == address)
-                    .ok_or_else(undeclared)?;
-                let docs = std::mem::take(self.head.get_mut(at).ok_or_else(|| lost("container"))?);
+                let at = self.slot(&address).ok_or_else(undeclared)?;
+                let docs = std::mem::take(&mut self.at_mut(at)?.head);
                 Ok((
                     address,
                     Head {
@@ -814,29 +832,26 @@ impl Containers {
         self.unkeep();
         let mut landing = Landed::default();
         for (address, head) in heads {
-            let at = self
-                .addresses
-                .iter()
-                .position(|held| *held == address)
-                .ok_or_else(undeclared)?;
-            let docs = self.head.get_mut(at).ok_or_else(|| lost("container"))?;
+            let at = self.hold_at(&address)?;
+            let held = self
+                .containers
+                .get_mut(&at)
+                .ok_or_else(|| lost("container"))?;
+            let content = held.content;
+            let docs = &mut held.head;
             let mut was = Docs {
                 router: docs.router.clone(),
                 index: docs.index.clone(),
                 directory: docs.directory.clone(),
                 ..Docs::default()
             };
-            let before = self
-                .was
-                .get_mut(at)
-                .ok_or_else(|| lost("container"))?
-                .get_or_insert_with(|| Docs {
-                    router: docs.router.clone(),
-                    index: docs.index.clone(),
-                    directory: docs.directory.clone(),
-                    maps: docs.maps.clone(),
-                    ..Docs::default()
-                });
+            let before = self.was.entry(at).or_insert_with(|| Docs {
+                router: docs.router.clone(),
+                index: docs.index.clone(),
+                directory: docs.directory.clone(),
+                maps: docs.maps.clone(),
+                ..Docs::default()
+            });
             self.unsaved_shapes.insert(at);
             self.reshaped.insert(at);
             let carried: Vec<Chunk> = head
@@ -921,7 +936,6 @@ impl Containers {
                 }
                 docs.maps.insert(map);
             }
-            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
             if content == Content::Marks {
                 was.values = docs.named(was.chunks.values());
                 was.valued = docs.valued.clone();
@@ -956,6 +970,21 @@ impl Containers {
                 self.unsaved_directories.insert(at);
             }
             docs.directory = head.directory;
+            if matches!(content, Content::List | Content::Tree) {
+                for chunk in was.chunks.values() {
+                    for item in chunk.items.iter().flat_map(|items| items.list.iter()) {
+                        let number = docs.index.find(&item.id).map_err(crate::fields::engine)?;
+                        if docs
+                            .ids
+                            .get(&number)
+                            .and_then(|ids| ids.get(&item.id))
+                            .is_none()
+                        {
+                            self.parted.insert((at, item.id));
+                        }
+                    }
+                }
+            }
             landing.keep((at, content), was, (docs, &touched), whole);
         }
         self.retained.insert(self.sequence, landing);

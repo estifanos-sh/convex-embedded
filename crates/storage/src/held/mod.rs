@@ -43,7 +43,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 #[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
-pub use containers::{Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
+pub use containers::{Container, Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
 pub use field::{Field, Recorded, Texts, digest};

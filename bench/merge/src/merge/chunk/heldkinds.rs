@@ -70,8 +70,9 @@ impl Hosted {
     /// documents hold, as the field's first state counts (docs/spec/fields/merge.yaml, Born).
     pub(super) fn new(field: &Containers) -> Self {
         let next = field
-            .head
-            .iter()
+            .containers
+            .values()
+            .map(|held| &held.head)
             .flat_map(|docs| {
                 docs.router
                     .entries()
@@ -84,10 +85,22 @@ impl Hosted {
             .max()
             .unwrap_or(0);
         Self {
-            addresses: field.addresses.clone(),
-            contents: field.contents.clone(),
-            kinds: field.kinds.clone(),
-            docs: field.head.clone(),
+            addresses: field
+                .containers
+                .values()
+                .map(|held| held.address.clone())
+                .collect(),
+            contents: field.containers.values().map(|held| held.content).collect(),
+            kinds: field
+                .containers
+                .values()
+                .map(|held| held.kind.clone())
+                .collect(),
+            docs: field
+                .containers
+                .values()
+                .map(|held| held.head.clone())
+                .collect(),
             next,
             version: 0,
             rekeys: 0,
@@ -618,7 +631,8 @@ fn row(name: &str, writes: usize, period: usize) -> Out<Value> {
                 Doc::Directory => laid_bytes += bytes.as_ref().map_or_default(Vec::len),
                 Doc::Container => {
                     let mut out = Bytes::new();
-                    if let Some(docs) = field.head.get(*at as usize) {
+                    if let Some(docs) = field.containers.get(&(*at as usize)).map(|held| &held.head)
+                    {
                         docs.directory
                             .write(&mut out)
                             .map_err(|error| error.to_string())?;
@@ -2085,9 +2099,10 @@ fn split(pending: usize, spread: Spread) -> Out<Value> {
             .map(|(counter, edits)| (OWN, *counter, edits.clone()))
             .collect();
         shelves = field
-            .head
-            .first()
-            .map_or(0, |docs| docs.directory.shelves().len());
+            .containers
+            .values()
+            .next()
+            .map_or(0, |held| held.head.directory.shelves().len());
         let heads = hosted.fold(&records)?;
         field.jump(heads, Some(OWN)).map_err(held)?;
         for (counter, _) in &sent {
@@ -2098,9 +2113,10 @@ fn split(pending: usize, spread: Spread) -> Out<Value> {
         }
     }
     let splits = field
-        .head
-        .first()
-        .map_or(0, |docs| docs.directory.shelves().len())
+        .containers
+        .values()
+        .next()
+        .map_or(0, |held| held.head.directory.shelves().len())
         .saturating_sub(shelves);
     let records = field.folds.records;
     let (refold, freshened) = crate::HEAP.measure(|| field.freshen());

@@ -112,20 +112,15 @@ impl Containers {
         (next, version): (&mut Inc, u32),
     ) -> Result<Vec<(Vec<String>, Head)>, StorageError> {
         let mut heads = Vec::new();
-        for (at, address) in self.addresses.iter().enumerate() {
+        for held in self.containers.values() {
+            let address = &held.address;
             if !records
                 .iter()
                 .any(|record| record.edits.iter().any(|edited| edited.address == *address))
             {
                 continue;
             }
-            let (Some(docs), Some(content), Some(kind)) =
-                (self.head.get(at), self.contents.get(at), self.kinds.get(at))
-            else {
-                return Err(StorageError::Invariant(
-                    "a followed container the field does not declare".to_owned(),
-                ));
-            };
+            let (docs, content, kind) = (&held.head, &held.content, &held.kind);
             let written = docs.fold(
                 (*content, kind),
                 (&BOUND, &mut *next, version),

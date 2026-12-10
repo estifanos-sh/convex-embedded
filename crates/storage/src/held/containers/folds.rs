@@ -18,7 +18,8 @@ use sequence::chunk::values::Values;
 use std::collections::BTreeSet;
 
 use super::{
-    Containers, Docs, Draft, Effects, Over, Rank, Scratch, Traces, holds, item_at, standing_key,
+    Containers, Docs, Draft, Effects, Layer, Over, Rank, Scratch, Traces, holds, item_at,
+    itemized, standing_key,
 };
 
 /// Where a fold's cut lands: a view, which never re-keys and whose rich texts' value chunks take
@@ -38,9 +39,9 @@ impl Containers {
     /// `before` holds folds through the maps it held.
     pub(super) fn fold_into(
         &self,
-        before: &[Option<Docs>],
-        ground: &[Docs],
-        over: &mut [Docs],
+        before: &Layer,
+        ground: &Layer,
+        over: &mut Layer,
         records: &[&Draft],
         traced: &mut Traces,
     ) -> Result<Option<StorageError>, StorageError> {
@@ -52,9 +53,9 @@ impl Containers {
     /// (docs/spec/fields/merge.yaml, Born). Without one it never re-keys.
     pub(super) fn fold_cut(
         &self,
-        before: &[Option<Docs>],
-        ground: &[Docs],
-        over: &mut [Docs],
+        before: &Layer,
+        ground: &Layer,
+        over: &mut Layer,
         records: &[&Draft],
         traced: &mut Traces,
         cut: Cut<'_>,
@@ -64,24 +65,33 @@ impl Containers {
             Cut::Head(next) => (next, true),
         };
         let mut refusal = None;
-        for (at, head) in self.head.iter().enumerate() {
-            let address = self.addresses.get(at).ok_or_else(|| lost("container"))?;
+        let mut order = std::mem::take(&mut traced.order);
+        order.clear();
+        for (each, record) in records.iter().enumerate() {
+            for (edit, edited) in record.edits.iter().enumerate() {
+                let at = self
+                    .slot(&edited.address)
+                    .ok_or_else(|| lost("container"))?;
+                order.push((at, each, edit));
+            }
+        }
+        order.sort_unstable();
+        for run in order.chunk_by(|left, right| left.0 == right.0) {
+            let Some(&(at, _, _)) = run.first() else {
+                continue;
+            };
             let edits = || {
-                records.iter().flat_map(|record| {
-                    record
-                        .edits
-                        .iter()
-                        .filter(|edited| edited.address == *address)
-                        .map(|edited| (*record, edited.ops.as_slice()))
+                run.iter().filter_map(|(_, each, edit)| {
+                    let record = *records.get(*each)?;
+                    Some((record, record.edits.get(*edit)?.ops.as_slice()))
                 })
             };
-            if edits().next().is_none() {
-                continue;
-            }
-            let docs = over.get_mut(at).ok_or_else(|| lost("container"))?;
-            let content = *self.contents.get(at).ok_or_else(|| lost("container"))?;
-            let kind = self.kinds.get(at).ok_or_else(|| lost("container"))?;
-            let under = ground.get(at);
+            let held = self.at(at)?;
+            let head = &held.head;
+            let docs = over.entry(at).or_default();
+            let content = held.content;
+            let kind = &held.kind;
+            let under = ground.get(&at);
             let router = if docs.router.entries().is_empty() && content != Content::Keyed {
                 under
                     .filter(|docs| !docs.router.entries().is_empty())
@@ -106,10 +116,7 @@ impl Containers {
             } else {
                 std::mem::take(&mut docs.directory)
             };
-            let maps = before
-                .get(at)
-                .and_then(Option::as_ref)
-                .map_or(&head.maps, |was| &was.maps);
+            let maps = before.get(&at).map_or(&head.maps, |was| &was.maps);
             let mut reader = Over {
                 view: docs,
                 ground: under,
@@ -139,7 +146,12 @@ impl Containers {
                 traced.add(record.dot(), at, &mut fold);
             }
             traced.names = fold.take_names();
+            let mut own = head.last();
             let mut split = match next.as_deref_mut() {
+                Some(_) if itemized(&held.address) => Split::Past {
+                    bound: &BOUND,
+                    next: &mut own,
+                },
                 Some(next) => Split::Past {
                     bound: &BOUND,
                     next,
@@ -157,6 +169,7 @@ impl Containers {
             }
             traced.scratch = written(docs, folded, at, &mut traced.written);
         }
+        traced.order = order;
         Ok(refusal)
     }
 
@@ -170,7 +183,9 @@ impl Containers {
     pub(super) fn fresh(&mut self) -> Result<(), StorageError> {
         let freshened = self.refresh();
         self.refold.mark(freshened.is_err());
-        freshened
+        freshened?;
+        self.part();
+        Ok(())
     }
 
     /// What a jump or a leaving record moved since the view's last fold, as the view now holds it.
@@ -182,17 +197,23 @@ impl Containers {
         self.retired.clear();
         self.landed.clear();
         self.folds.items.resets.clear();
-        self.was = vec![None; self.head.len()];
+        self.was.clear();
     }
 
     /// The view folded again from the head, every pending record in rank order, its read index
     /// and writers noted afresh.
     fn rebuild(&mut self) -> Result<(), StorageError> {
         self.unkeep();
-        let mut over = vec![Docs::default(); self.head.len()];
+        let mut over = Layer::new();
         let records = self.ranked();
         let mut traced = Traces::default();
-        self.fold_into(&[], &[], &mut over, &records, &mut traced)?;
+        self.fold_into(
+            &Layer::new(),
+            &Layer::new(),
+            &mut over,
+            &records,
+            &mut traced,
+        )?;
         let whole = records.len() as u64;
         self.folds.records += whole;
         if std::mem::take(&mut self.refold) == Refold::Renamed {
@@ -274,7 +295,13 @@ impl Containers {
             records.sort_by_key(|record| (record.rank(), record.dot()));
             let count = records.len() as u64;
             traced.empty();
-            let folded = self.fold_into(&[], &[], &mut view, &records, &mut traced);
+            let folded = self.fold_into(
+                &Layer::new(),
+                &Layer::new(),
+                &mut view,
+                &records,
+                &mut traced,
+            );
             drop(records);
             self.view = view;
             self.refold.mark(folded.is_err());
@@ -370,9 +397,9 @@ impl Containers {
     /// Document `doc` of container `at` in the view put back to the head's: an index entry to the
     /// head's entry for its item, in the view's index chunk that holds it.
     pub(super) fn unfold(&mut self, at: usize, doc: Read) -> Result<(), StorageError> {
-        let (Some(view), Some(head)) = (self.view.get_mut(at), self.head.get(at)) else {
-            return Err(lost("container"));
-        };
+        let held = self.containers.get(&at).ok_or_else(|| lost("container"))?;
+        let view = self.view.entry(at).or_default();
+        let head = &held.head;
         self.shifted.set(true);
         match doc {
             Read::Chunk(inc) => drop(view.chunks.remove(&inc)),
@@ -381,7 +408,7 @@ impl Containers {
             Read::Entry(id) => {
                 let number = head.index.find(&id).map_err(engine)?;
                 let standing = head.ids.get(&number).and_then(|held| held.get(&id));
-                let itemwise = matches!(self.contents.get(at), Some(Content::List | Content::Tree));
+                let itemwise = matches!(held.content, Content::List | Content::Tree);
                 if itemwise {
                     let stood = match self.folds.items.resets.remove(&(at, id)) {
                         Some(stood) => stood,
@@ -456,24 +483,21 @@ impl Containers {
             && self.replaced.is_empty()
             && self.added.is_empty()
             && self.retired.is_empty()
-            && self.was.iter().all(Option::is_none)
+            && self.was.is_empty()
         {
             return Ok(());
         }
-        let was = std::mem::replace(&mut self.was, vec![None; self.head.len()]);
+        let was = std::mem::take(&mut self.was);
         let landed = std::mem::take(&mut self.landed);
         let leaving = !landed.is_empty();
         let mut replaced = std::mem::take(&mut self.replaced);
         let added = std::mem::take(&mut self.added);
-        let mut over: Vec<Docs> = was
-            .iter()
-            .map(|before| before.clone().unwrap_or_default())
-            .collect();
+        let mut over = was.clone();
         let mut records: Vec<&Draft> = landed.iter().map(|record| &**record).collect();
         records.sort_by_key(|record| record.rank());
         let mut traced = Traces::default();
         if !records.is_empty() {
-            let absent = absent(&added, self.head.len());
+            let absent = absent(&added);
             self.fold_into(&was, &absent, &mut over, &records, &mut traced)?;
             self.folds.records += records.len() as u64;
         }
@@ -600,12 +624,10 @@ impl Joins {
 }
 
 /// Each document a jump added, as the head held it before the jump: absent, read empty.
-fn absent(added: &FxHashSet<(usize, Read)>, containers: usize) -> Vec<Docs> {
-    let mut absent = vec![Docs::default(); containers];
+fn absent(added: &FxHashSet<(usize, Read)>) -> Layer {
+    let mut absent = Layer::new();
     for &(at, doc) in added {
-        let Some(docs) = absent.get_mut(at) else {
-            continue;
-        };
+        let docs = absent.entry(at).or_default();
         match doc {
             Read::Chunk(inc) => {
                 docs.chunks.insert(inc, Chunk::new(inc, Text::default()));
