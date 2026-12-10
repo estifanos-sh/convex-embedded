@@ -2554,94 +2554,174 @@ const lockstep = (): string => {
   return PLATFORMS;
 };
 
-const USAGE = `usage: node tools/build.ts <artifact>
-  wasm [--names|--heap]  the browser module and its capability modules into dist/wasm (--names,
-                         --heap: target/names, target/heap; never packed)
-  native [--heap]        the Node addon into packages/platforms/<target> (--heap: target/heap/native)
-  hosts                  type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)
-  mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
-         [--release <version> <dir>]
-                         (--release, with ios: the released Swift package into <dir>/package and
-                         its zipped XCFramework beside it, named by URL and checksum)
-  pgo                    the profile the native libraries build with, trained on the Node addon and
+/** What one artifact name builds: its usage, the source trees it fetches first, and its build. */
+interface Artifact {
+  /** Its arguments, `""` for none, and what it builds, wrapped at the usage text's column. */
+  readonly args: string;
+  readonly does: string;
+  /** The external source trees (`tools/sources.ts`) it needs fetched before it runs. */
+  readonly sources: readonly string[];
+  readonly build: () => Promise<void>;
+}
+
+const ENGINE = ["icu4c", "quickjs-ng"];
+const EVERY = SOURCES.map(({ name }) => name);
+const COLUMN = 25;
+
+const [name, ...rest] = process.argv.slice(2);
+const flag = (arg: string): boolean => rest.includes(arg);
+
+const ARTIFACTS: Record<string, Artifact> = {
+  wasm: {
+    args: "[--names|--heap]",
+    does: `the browser module and its capability modules into dist/wasm (--names,
+                         --heap: target/names, target/heap; never packed)`,
+    sources: EVERY,
+    build: async () => {
+      if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
+      built(await wasm(flag("--names"), flag("--heap")));
+    },
+  },
+  native: {
+    args: "[--heap]",
+    does: "the Node addon into packages/platforms/<target> (--heap: target/heap/native)",
+    sources: ENGINE,
+    build: async () => built(native(flag("--heap"))),
+  },
+  hosts: {
+    args: "",
+    does: "type-check the Swift and Kotlin libraries (swiftc, gradle compileDebugKotlin)",
+    sources: [],
+    build: async () => hosts(),
+  },
+  mobile: {
+    args: `<ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
+         [--release <version> <dir>]`,
+    does: `(--release, with ios: the released Swift package into <dir>/package and
+                         its zipped XCFramework beside it, named by URL and checksum)`,
+    sources: ENGINE,
+    build: async () => {
+      const at = rest.indexOf("--release");
+      await mobile(
+        rest.find((arg) => !arg.startsWith("--")) ?? "verify",
+        flag("--prepare"),
+        flag("--dry-run"),
+        at < 0 ? undefined : rest.slice(at + 1, at + 3),
+      );
+    },
+  },
+  pgo: {
+    args: "",
+    does: `the profile the native libraries build with, trained on the Node addon and
                          kept in target/pgo by the digest of its sources; a build that runs before
-                         install takes it from there
-  packer                 the pack compiler into packages/platforms/<target>, beside the Node addon
-  linux                  the packer step in an amd64 Docker container: the pack compiler into
-                         packages/platforms/linux-x64-gnu
-  icu                    the ICU data file every host installs, into dist/icu and the React
-                         Native package
-  version                every packages/platforms package at the main package's version, with
-                         its license
-  runtime [--gate] [--core] [--smoke] [--rows a,b]
-                         QuickJS-ng's pack compiler and the gate runner into target/runtime, and the
+                         install takes it from there`,
+    sources: ENGINE,
+    build: async () => built(profiled().file),
+  },
+  packer: {
+    args: "",
+    does: "the pack compiler into packages/platforms/<target>, beside the Node addon",
+    sources: ENGINE,
+    build: async () => built(packer()),
+  },
+  linux: {
+    args: "",
+    does: `the packer step in an amd64 Docker container: the pack compiler into
+                         packages/platforms/linux-x64-gnu`,
+    sources: ENGINE,
+    build: async () => built(linux()),
+  },
+  icu: {
+    args: "",
+    does: `the ICU data file every host installs, into dist/icu and the React
+                         Native package`,
+    sources: ENGINE,
+    build: async () => built(icuData()),
+  },
+  version: {
+    args: "",
+    does: `every packages/platforms package at the main package's version, with
+                         its license`,
+    sources: [],
+    build: async () => built(lockstep()),
+  },
+  runtime: {
+    args: "[--gate] [--core] [--smoke] [--rows a,b]",
+    does: `QuickJS-ng's pack compiler and the gate runner into target/runtime, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
                          the platform package and dist/icu, comparing values and failures; --smoke: only
-                         open the gate pack in the engine and run its first query and mutation)
-  clippy                 clippy over the crates the browser module compiles, for wasm32-wasip1
-  relay                  the relay an operator runs for a deployment into target/relay, against
-                         its patched iroh-relay
-  sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C,
-                         QuickJS-ng, iroh-relay, binaryen's wasm-split)
-  all                    everything npm pack ships in the four packages, and the root README.md
-                         beside the main package's`;
+                         open the gate pack in the engine and run its first query and mutation)`,
+    sources: ENGINE,
+    build: async () => {
+      const at = rest.indexOf("--rows");
+      const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
+      built(await runtime(flag("--gate"), only, flag("--core"), flag("--smoke")));
+    },
+  },
+  clippy: {
+    args: "",
+    does: "clippy over the crates the browser module compiles, for wasm32-wasip1",
+    sources: EVERY,
+    build: clippyWasm,
+  },
+  relay: {
+    args: "",
+    does: `the relay an operator runs for a deployment into target/relay, against
+                         its patched iroh-relay`,
+    sources: [],
+    build: async () => built(await relay()),
+  },
+  sources: {
+    args: "",
+    does: `fetch the external source trees into target/sources (wasi-sdk, ICU4C,
+                         QuickJS-ng, iroh-relay, binaryen's wasm-split)`,
+    sources: EVERY,
+    build: async () => console.log(`target/sources`),
+  },
+  all: {
+    args: "",
+    does: `everything npm pack ships in the four packages, and the root README.md
+                         beside the main package's`,
+    sources: EVERY,
+    build: async () => {
+      run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
+      // The tree's one README is the root's; the tarball carries a gitignored copy.
+      // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
+      copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
+      built(lockstep());
+      run(VP, ["pack"], { cwd: PACKAGE });
+      built(await wasm(false, false));
+      built(native(false));
+      built(packer());
+      built(linux());
+      built(icuData());
+      ios();
+      android();
+    },
+  },
+};
 
-const [artifact, ...rest] = process.argv.slice(2);
-const flag = (name: string): boolean => rest.includes(name);
+const usage = (): string =>
+  [
+    "usage: node tools/build.ts <artifact>",
+    ...Object.entries(ARTIFACTS).map(([each, { args, does }]) => {
+      const head = `  ${[each, args].filter((part) => part !== "").join(" ")}`;
+      return head.length < COLUMN
+        ? `${head.padEnd(COLUMN)}${does}`
+        : `${head}\n${" ".repeat(COLUMN)}${does}`;
+    }),
+  ].join("\n");
+
+const artifact = name !== undefined && Object.hasOwn(ARTIFACTS, name) ? ARTIFACTS[name] : undefined;
 try {
-  if (artifact === "wasm" || artifact === "clippy" || artifact === "all" || artifact === "sources")
-    for (const { name } of SOURCES) await source(name);
-  else if (
-    artifact !== undefined &&
-    artifact !== "hosts" &&
-    artifact !== "version" &&
-    artifact !== "relay"
-  )
-    for (const name of ["icu4c", "quickjs-ng"]) await source(name);
-  if (artifact === "sources") console.log(`target/sources`);
-  else if (artifact === "wasm") {
-    if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
-    built(await wasm(flag("--names"), flag("--heap")));
-  } else if (artifact === "clippy") await clippyWasm();
-  else if (artifact === "hosts") hosts();
-  else if (artifact === "relay") built(await relay());
-  else if (artifact === "native") built(native(flag("--heap")));
-  else if (artifact === "pgo") built(profiled().file);
-  else if (artifact === "packer") built(packer());
-  else if (artifact === "linux") built(linux());
-  else if (artifact === "icu") built(icuData());
-  else if (artifact === "version") built(lockstep());
-  else if (artifact === "runtime") {
-    const at = rest.indexOf("--rows");
-    const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
-    built(await runtime(flag("--gate"), only, flag("--core"), flag("--smoke")));
-  } else if (artifact === "mobile") {
-    const at = rest.indexOf("--release");
-    await mobile(
-      rest.find((arg) => !arg.startsWith("--")) ?? "verify",
-      flag("--prepare"),
-      flag("--dry-run"),
-      at < 0 ? undefined : rest.slice(at + 1, at + 3),
-    );
-  } else if (artifact === "all") {
-    run("node", [join(ROOT, "tools/generate.ts"), "--check"]);
-    // The tree's one README is the root's; the tarball carries a gitignored copy.
-    // pnpm 11 stats every packed file after `postpack`, so a `postpack` that removes the copy fails the pack.
-    copyFileSync(join(ROOT, "README.md"), join(PACKAGE, "README.md"));
-    built(lockstep());
-    run(VP, ["pack"], { cwd: PACKAGE });
-    built(await wasm(false, false));
-    built(native(false));
-    built(packer());
-    built(linux());
-    built(icuData());
-    ios();
-    android();
-  } else {
-    console.error(USAGE);
+  if (artifact === undefined) {
+    console.error(usage());
     process.exitCode = 2;
+  } else {
+    for (const each of artifact.sources) await source(each);
+    await artifact.build();
   }
 } catch (error) {
   if (!(error instanceof Failure)) throw error;
