@@ -143,16 +143,16 @@ Spans:
 Emitted:
   rule: >-
     The core alone produces the spans of what it does, each a `span` effect when it opens and again
-    when it ends: its id, its parent's, its name, its start and end on the storage clock's wall
-    reading, its attributes, its events, and its failure. It produces `client.query`,
-    `client.mutation` and `client.action` from a call's taking to its answer, a replicated
-    mutation's held open from its local commit (event `applied`) to the deployment's settlement;
-    `query.load` from a watch's subscription to its first answer; `store.commit` per commit, with
-    its source, rows and tables; `remote.tick` per replication turn, with the counts the turn
-    holds; `remote.push` from a push sent to its last answer; `remote.connect` while replication
-    is not online; `remote.drain` from a reconnect that finds writes queued (`queued`) to the
-    queue's emptying, with the pushes it sent; and `peer.link` per peer link, with the bytes and
-    frames it carried. A host builds no span of what the core does.
+    when it ends: its id, its parent's, its name, its start, end and each event's time as the wall
+    reading of the core call it happened in, its attributes, its events, and its failure. It
+    produces `client.query`, `client.mutation` and `client.action` from a call's taking to its
+    answer, a replicated mutation's held open from its local commit (event `applied`) to the
+    deployment's settlement; `query.load` from a watch's subscription to its first answer;
+    `store.commit` per commit, with its source, rows and tables; `remote.tick` per replication
+    turn, with the counts the turn holds; `remote.push` from a push sent to its last answer;
+    `remote.connect` while replication is not online; `remote.drain` from a reconnect that finds
+    writes queued (`queued`) to the queue's emptying, with the pushes it sent; and `peer.link` per
+    peer link, with the bytes and frames it carried. A host builds no span of what the core does.
   from: [Spans, Derived, principles.OnePath, principles.Events]
 
 Hosted:

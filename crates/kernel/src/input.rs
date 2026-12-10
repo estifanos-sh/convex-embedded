@@ -98,7 +98,7 @@ impl Core {
             }
             CoreInput::Observe { peers, keys, spans } => {
                 self.reports.observe(peers, keys);
-                self.outbox.spans.observe(spans);
+                self.outbox.spans.observe(now, spans);
             }
             CoreInput::Relay { down } => self.peers.relay(down),
             CoreInput::Marked { op, failure } => self.outbox.marked(op, failure),

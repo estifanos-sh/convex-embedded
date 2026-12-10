@@ -17,10 +17,10 @@ pub(crate) enum Spans {
 }
 
 impl Spans {
-    pub(crate) fn observe(&mut self, on: bool) {
+    pub(crate) fn observe(&mut self, now: Time, on: bool) {
         match (on, &*self) {
             (false, _) => *self = Self::Off,
-            (true, Self::Off) => *self = Self::On(Box::default()),
+            (true, Self::Off) => *self = Self::On(Box::new(Traced::new(now))),
             (true, Self::On(_)) => {}
         }
     }
@@ -33,8 +33,9 @@ impl Spans {
 }
 
 /// The spans open while the host observes them, each keyed by the event that closes it.
-#[derive(Default)]
 pub(crate) struct Traced {
+    /// The wall reading of the core call in progress, which every span and event it produces
+    /// carries (docs/spec/sync/status.yaml, Emitted).
     now: f64,
     next: u32,
     calls: BTreeMap<u32, Open>,
@@ -44,6 +45,22 @@ pub(crate) struct Traced {
     connect: Connect,
     drain: Drain,
     push: Push,
+}
+
+impl Traced {
+    fn new(now: Time) -> Self {
+        Self {
+            now: now.wall_ms(),
+            next: 0,
+            calls: BTreeMap::new(),
+            mutations: BTreeMap::new(),
+            watches: BTreeMap::new(),
+            links: BTreeMap::new(),
+            connect: Connect::Up,
+            drain: Drain::Empty,
+            push: Push::Idle,
+        }
+    }
 }
 
 struct Open {
