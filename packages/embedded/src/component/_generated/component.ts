@@ -979,7 +979,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             sealed?: true;
             writer: string;
           };
-          marked?: boolean;
           records: Array<{
             acked: number;
             admits?: Array<{ principal: string; row: string; table: string }>;
@@ -1342,7 +1341,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               ts: bigint;
             };
           }>;
-          spent?: Record<string, number>;
+          spent: Record<string, number>;
         },
         Name
       >;
