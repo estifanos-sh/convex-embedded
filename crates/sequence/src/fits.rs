@@ -5,8 +5,6 @@
 //! with the `_id` it mints, which counts where the written value leaves it out, and a node naming
 //! its parent by its index in the write renders that parent's `_id`. The counts are walked without
 //! recursion and refused at the first crossed; the size is the whole value's, as Convex refuses it.
-//! A field's lists and trees together place at most `arrayItems` items
-//! (docs/spec/runtime/limits/fields.yaml, Items), counted in the same walk.
 //! `packages/embedded/src/sequence/fits.ts` measures the same.
 
 use value::{Large, Limits, Value};
@@ -46,7 +44,6 @@ impl Fits {
     /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
     pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
         let mut rendered = 0usize;
-        let mut placed = 0usize;
         let mut stack: Vec<Visit<'_, '_>> = Vec::new();
         let mut first = Some(Visit::Value(written, Some(kind)));
         while let Some(visit) = first.take().or_else(|| stack.pop()) {
@@ -77,12 +74,6 @@ impl Fits {
                     }
                     let item = kind.and_then(Kind::item);
                     let tree = matches!(kind, Some(Kind::Tree(_)));
-                    if tree || matches!(kind, Some(Kind::List(_))) {
-                        placed += items.len();
-                        if placed > Limits::ARRAY_ITEMS {
-                            return Err(Self::placed());
-                        }
-                    }
                     for value in items {
                         if let (Some(Kind::Map(_)), Value::Object(object)) = (item, value) {
                             let mut fields = object.len();
@@ -138,16 +129,6 @@ impl Fits {
     fn long(len: usize) -> Error {
         Error::limit(format!(
             "Array length is too long ({len} > maximum length {})",
-            Limits::ARRAY_ITEMS
-        ))
-    }
-
-    #[cold]
-    #[optimize(size)]
-    #[inline(never)]
-    fn placed() -> Error {
-        Error::limit(format!(
-            "a field holds more than {} list items and tree nodes",
             Limits::ARRAY_ITEMS
         ))
     }

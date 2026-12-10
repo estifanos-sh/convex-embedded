@@ -47,23 +47,15 @@ Depth:
     tree renders past it.
   from: [Fits, runtime/limits/documents.Document, principles.OnePath]
 
-Items:
-  rule: >-
-    A field's value holds at most `arrayItems` (8192) list items and tree nodes in all, every list
-    and tree of it together, as many as one Convex array holds; a write past it is `limitExceeded`
-    and lands nothing, counted in the walk `Fits` already makes of the whole write, so it costs what
-    the write measures. Every item a placement makes is a node the deployment's component holds in
-    its function's memory (64 MB, Convex's), where an item of a container kind is a container too,
-    and one array's worth of them fits it with margin; Convex lets a document hold many arrays,
-    whose items together do not.
-  from: [principles.OnePath, principles.Convex, fields/log.Bounded]
-
 Batch:
   rule: >-
-    A batch places records while the rows it writes fit `documentBytes` and the items they place
-    stay within `arrayItems` (`Items`), its drops' runs cut to the room left; a first record still
-    over the bound (only a split interval can be) is refused as a Head writing nothing.
-  from: [fields/log.Bounded, Items, principles.NoLoss]
+    A batch places records while the rows it writes fit `documentBytes`, its drops' runs cut to the
+    room left; a first record still over the bound (only a split interval can be) is refused as a
+    Head writing nothing. Where the component carries rows, fences, receipts or ids as an array it
+    pages them `arrayItems` (8192) an array, as Convex bounds one; no application sees a page, and
+    a field's value is bounded only as `Fits` bounds it, each array on its own, however many lists
+    and trees it holds together.
+  from: [fields/log.Bounded, Fits, principles.Convex, principles.OnePath, principles.NoLoss]
 
 Feed:
   rule: >-

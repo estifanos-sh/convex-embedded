@@ -8,7 +8,7 @@ import { ConvexError } from "convex/values";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
 import type { Write } from "../../../docs/spec/fields/hosted.yaml";
-import type { Items } from "../../../docs/spec/runtime/limits/fields.yaml";
+import type { Fits } from "../../../docs/spec/runtime/limits/fields.yaml";
 import type { Lookup, Unhosted } from "../../../docs/spec/fields/lineage.yaml";
 import type { Hosted } from "../../../docs/spec/fields/log.yaml";
 
@@ -33,6 +33,7 @@ const ARRAY = 8_192;
 const FILLS = [
   { list: ARRAY, tree: 0 },
   { list: 0, tree: ARRAY },
+  { list: ARRAY, tree: ARRAY },
 ] as const;
 
 /**
@@ -41,9 +42,10 @@ const FILLS = [
  * application to. A client's direct call grows the list to each of `SIZES`, then appends `APPEND`
  * items, the timed write; the last ends on 8,192 items, the most an array holds. Each write must
  * be applied within the deployment's limits, which a mutation past its execution time is not. Then
- * the largest writes ({@link Items}): a row inserted with a list of 8,192 items, and one with a tree
- * of 8,192 nodes, each applied in one hosted write, within the component's 64 MB of memory; and one
- * placing an item past them, refused `limitExceeded` before it places anything. Last, a paper's
+ * the largest writes ({@link Fits}): a row inserted with a list of 8,192 items, one with a tree of
+ * 8,192 nodes, and one with both in one field, each applied in one hosted write, within the
+ * component's 64 MB of memory, for a field's arrays are bounded each on its own as Convex bounds
+ * them; and one with a list of 8,193 items, refused `limitExceeded` before it places anything. Last, a paper's
  * list of 8,192 block ids reordered in one hosted write whose cut is the whole list
  * ({@link Unhosted}): its last 100 moved first, and all of it reversed, each applied within the
  * deployment's index ranges, for a field no device wrote holds no log whose record a bound counts
@@ -116,7 +118,7 @@ export class HostedListCheck {
       rows.push({
         browser: "node",
         scale: sized.list + sized.tree,
-        workload: `hosted-list fill ${sized.list === 0 ? "tree" : "list"}`,
+        workload: `hosted-list fill ${sized.tree === 0 ? "list" : sized.list === 0 ? "tree" : "list and tree"}`,
         ops: 1,
       });
     }
@@ -174,8 +176,8 @@ export class HostedListCheck {
     }
     stage = "fill past one array";
     try {
-      await hosted.mutation(fill, { run: `${run}:over`, list: ARRAY, tree: 1 });
-      failures.push(`${stage}: a write placing ${ARRAY + 1} items was applied`);
+      await hosted.mutation(fill, { run: `${run}:over`, list: ARRAY + 1, tree: 0 });
+      failures.push(`${stage}: a list of ${ARRAY + 1} items was applied`);
     } catch (error) {
       if (!HostedListCheck.#limited(error))
         failures.push(`${stage}: refused otherwise: ${String(error).slice(0, 300)}`);

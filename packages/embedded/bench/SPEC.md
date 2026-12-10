@@ -333,9 +333,9 @@ at N and 10N as plain Convex runs it in one transaction and as a replicated func
 write applied, the query answered online and offline, `bench/ceiling.ts`), `hosted-list` (a
 client's direct call appends 10 items to a list of 1,000, 2,000, 4,000 and 8,182 items, the last
 ending on Convex's 8,192 array items: each append applied within the deployment's limits, its wall
-time reported, docs/spec/fields/hosted.yaml, Write; then one hosted write of a list of 8,192 items and
-one of a tree of 8,192 nodes applied within the component's memory, and one placing an item past
-them refused `limitExceeded`, docs/spec/runtime/limits/fields.yaml, Items; then a paper's 8,192 block ids,
+time reported, docs/spec/fields/hosted.yaml, Write; then one hosted write of a list of 8,192 items,
+one of a tree of 8,192 nodes and one of both in one field applied within the component's memory,
+and one of a list of 8,193 items refused `limitExceeded`, docs/spec/runtime/limits/fields.yaml, Fits; then a paper's 8,192 block ids,
 which no device wrote, moved and reversed, each applied, as Convex applies them, for the 256-command
 bound counts a device's record, docs/spec/fields/log.yaml, Hosted; then a paper inserted listing
 8,192 hosted block ids and an empty paper written with them, each applied or refused
