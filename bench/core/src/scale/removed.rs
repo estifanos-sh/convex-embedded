@@ -9,14 +9,13 @@
 //! the chunks that empty the field's head, which trails it (docs/spec/fields/base.yaml, Device).
 //!
 //! Then the negative case: the device writes the held text `borns.text` of a row holding no key
-//! for it and of one holding it, by id alone, so each record waits on the settle that folds it
-//! into its row (docs/spec/fields/sequencer.yaml, Lag), which the held scheduler keeps back past
-//! the commit: the rows the pages land meanwhile, moved past the commit by another client's insert,
-//! hold the deployment's row before that fold, and release it (docs/spec/sync/pages.yaml, Applied). The
-//! device then inserts a row the watched page lists, its push answered only after the transitions
-//! it moved, so the page write naming that row waits on the device's resolve
-//! (docs/spec/sync/pages.yaml, Echo) while the settle's transition folds both records. Each write
-//! stays visible through that wait and after it, as the deployment's rows hold it.
+//! for it and of one holding it, by id alone, and the push folds each record into its row in its
+//! own transaction, scheduling no settle (docs/spec/fields/log.yaml, Hold): the held scheduler runs
+//! no job at its release. Another client's insert moves the page past the commit, and the device
+//! then inserts a row the watched page lists, its push answered only after the transitions it
+//! moved, so the page write naming that row waits on the device's resolve
+//! (docs/spec/sync/pages.yaml, Echo). Each write stays visible through that wait and after it, as
+//! the deployment's rows hold it.
 //!
 //! Last, the live check's last stage: the device's later run of a row whose held text another
 //! client removed after the device's write of it folded pushes no op on a presence register and
@@ -104,7 +103,7 @@ fn deployed(socket: &mut Socket) -> Result<String, String> {
 /// and once everything was answered, and what the deployment's rows held.
 struct Kept {
     resolving: bool,
-    /// The jobs the held scheduler ran at its release: the settles that fold the two records.
+    /// The jobs the held scheduler ran at its release: none, for the push folded both records.
     settles: u64,
     during: (String, String),
     after: (String, String),
@@ -115,7 +114,7 @@ impl Kept {
     fn pass(&self) -> bool {
         let folded = || ("\"folded\"".to_owned(), "\"folded\"".to_owned());
         self.resolving
-            && self.settles > 0
+            && self.settles == 0
             && self.during == folded()
             && self.after == folded()
             && self.deployed == folded()
@@ -180,7 +179,7 @@ fn deployed_texts(socket: &mut Socket, ids: (&str, &str)) -> Result<(String, Str
 const KEPT: &str = "removed-kept";
 
 /// Hands the core the transitions its insert's push moved, that push's answer withheld, then the
-/// held scheduler's settles: whether the core asked a resolve meanwhile, the settles run, and what
+/// held scheduler's jobs: whether the core asked a resolve meanwhile, the jobs run, and what
 /// the watch showed of `ids` before the answer. The answer is handed last, and every frame the core
 /// sent meanwhile is left for the deployment to answer.
 fn withheld(
@@ -283,7 +282,7 @@ fn kept(pack: &str, program: &str, dir: &Path) -> Result<Kept, String> {
         }
         socket.answer(&mut driven)?;
         // Another client's insert moves the page past the writes' commit, so on the next
-        // connection its rows land, and release, the deployment's rows before the settles.
+        // connection its rows land.
         socket.write(
             "borns:insert",
             &serde_json::json!({ "run": KEPT, "how": "alone", "field": "count", "last": 5 }),
