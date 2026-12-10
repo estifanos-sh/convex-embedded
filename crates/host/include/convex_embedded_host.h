@@ -58,6 +58,10 @@ typedef struct CemRowSink {
   void (*close)(void*);
 } CemRowSink;
 
+typedef void (*CemHand)(void*);
+
+typedef void (*CemReleased)(void*, bool);
+
 #if defined(__ANDROID__)
 typedef struct CemHeader {
   struct CemSlice name;
@@ -176,6 +180,28 @@ bool cem_value_walk(const uint8_t *value,
 #if defined(CONVEX_EMBEDDED_DIAGNOSTICS)
 void cem_tally(uint64_t (*out)[8]);
 #endif
+
+uint64_t cem_hold_open(void);
+
+void cem_hold_close(uint64_t hold);
+
+bool cem_hold_make(uint64_t hold, int64_t *landed);
+
+bool cem_hold_unmake(uint64_t hold);
+
+void cem_hold_land(uint64_t hold,
+                   bool stood,
+                   int64_t landed,
+                   uint32_t took,
+                   const uint64_t *subscribers,
+                   void *const *contexts,
+                   uintptr_t count,
+                   CemHand hand,
+                   CemReleased released);
+
+void cem_hold_release(uint64_t hold);
+
+void cem_hold_clear(uint64_t hold);
 
 #if defined(__ANDROID__)
 bool cem_android_resolve(struct CemSlice path, struct CemBuffer *out, struct CemBuffer *error);
