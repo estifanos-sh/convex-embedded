@@ -112,9 +112,8 @@
 //!   offline while both write one plain field, landing every keystroke of both (`shared.rs`).
 //! - `first <pack> <socket> [dir]`: a hosted watch added on a core's first connection, opened and
 //!   handed the same deployment's rows (`first.rs`).
-//! - `denied <pack> <socket> [dir] [case]`: the device's answered writes a reset cleared untold (a
-//!   wedged held text, a wedged rich text, a flip it never read) each kept `rejected` and nothing
-//!   more, learned idle online, across a reopen before the identity answer, across a crash that
+//! - `denied <pack> <socket> [dir] [case]`: the device's answered writes a reset cleared untold (two
+//!   wedged held texts and a wedged rich text) each kept `rejected` and nothing more, learned idle online, across a reopen before the identity answer, across a crash that
 //!   retired their writer, across a rotation while the identity read stood, across a rotation
 //!   that retired their writer, and across a reopen or a sealing answer that found a retired
 //!   writer only held texts hold (`denied.rs`).

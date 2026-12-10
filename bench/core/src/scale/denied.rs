@@ -4,13 +4,12 @@
 //! Another client creates two notes and types into each one's held text (`plain`) and the first's
 //! rich text (`body`), settled, so a control holds each. The device holds both on hosted watches
 //! and, offline, blindly writes the first's held text and rich text and the second's held text
-//! (`notes:retitle`, `notes:write`), each a deferred record a settle folds. Its push is answered
-//! with the deployment's scheduler held, and the device goes offline before any settle runs. The
-//! first note's held text is then wedged, every patch of both rows refused as the application's
-//! validator refuses a value, so the rich text's settle wedges its field and the second note's
-//! settle flips the device's write (a marker the device never reads), the stamp rotated and a reset
-//! begun, and every held job run: the settles, and the slices waiting on them. The device then
-//! comes online, meets the new epoch, and its store empties and opens afresh.
+//! (`notes:retitle`, `notes:write`). Both rows' held texts are wedged before its push, so the
+//! push's hold folds none of the three records and logs them for the settle (docs/spec/fields/log.yaml,
+//! Hold); the push is answered with the deployment's scheduler held, and the device goes offline
+//! before any settle runs. The stamp is then rotated and a reset begun, and every held job run: the
+//! settles, which fold nothing past a wedge, and the slices waiting on them. The device then comes online, meets the new epoch, and
+//! its store empties and opens afresh.
 //!
 //! The cases: `online`, the driver that pushed reconnecting idle, its standing identity read
 //! answered anew with the reset's end and no write of its own sent (sync/reset.md, Identity);
@@ -44,10 +43,9 @@ use super::device::{Driven, now, request};
 use super::heavy::Socket;
 
 const REVISIONS: &str = "__e_revisions";
-/// The device's writes the reset clears untold: a wedged held text, a wedged rich text, a flipped
-/// held text.
+/// The device's writes the reset clears untold: two wedged held texts and a wedged rich text.
 const WRITES: u64 = 3;
-/// The device's writes to its held texts alone, the wedged and the flipped.
+/// The device's writes to its held texts alone.
 const HELD: u64 = 2;
 
 #[derive(Clone, Copy)]
@@ -62,13 +60,10 @@ enum Case {
 }
 
 impl Case {
-    /// The writes a reset clears untold: in `rotated`, the first write alone, for the fresh
-    /// writer's lane sends one record a call while the deployment's scheduler is held, and the
-    /// other two, unanswered when the device goes offline, run on the new state.
+    /// The writes a reset clears untold.
     const fn writes(self) -> u64 {
         match self {
-            Self::Online | Self::Reopened | Self::Crashed | Self::Taken => WRITES,
-            Self::Rotated => 1,
+            Self::Online | Self::Reopened | Self::Crashed | Self::Rotated | Self::Taken => WRITES,
             Self::Retaken | Self::Resealed => HELD,
         }
     }
@@ -132,14 +127,14 @@ fn created(socket: &mut Socket) -> Result<String, String> {
 /// Another client's two notes, typed into: the first's held text and rich text, the second's held
 /// text, each settled.
 fn typed(socket: &mut Socket) -> Result<(String, String), String> {
-    let (wedged, flipped) = (created(socket)?, created(socket)?);
-    for (note, plain) in [(&wedged, true), (&wedged, false), (&flipped, true)] {
+    let (wedged, second) = (created(socket)?, created(socket)?);
+    for (note, plain) in [(&wedged, true), (&wedged, false), (&second, true)] {
         socket.write(
             "notes:type",
             &serde_json::json!({ "id": note, "text": "a", "plain": plain }),
         )?;
     }
-    Ok((wedged, flipped))
+    Ok((wedged, second))
 }
 
 fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, String> {
@@ -154,17 +149,17 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Driven, String> {
         socket.answer(&mut driven)?;
-        let (wedged, flipped) = typed(&mut socket)?;
+        let (wedged, second) = typed(&mut socket)?;
         held(
             &mut driven,
             &mut socket,
-            &[&wedged, &flipped].map(String::as_str),
+            &[&wedged, &second].map(String::as_str),
         )?;
         let rich = !matches!(case, Case::Resealed);
         pushed(
             &mut driven,
             &mut socket,
-            (wedged.as_str(), flipped.as_str()),
+            (wedged.as_str(), second.as_str()),
             rich,
         )?;
         if matches!(case, Case::Resealed) {
@@ -173,7 +168,7 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
             driven.drive(vec![CoreInput::Network { online: false }])?;
             socket.answer(&mut driven)?;
         }
-        reset(&mut socket, &wedged, &flipped)?;
+        reset(&mut socket)?;
         if matches!(case, Case::Reopened | Case::Crashed) {
             driven = relaunched(driven, case, &path, &root)?;
         }
@@ -199,24 +194,24 @@ fn denied(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, S
 }
 
 /// The device's three writes, offline, pushed with the deployment's scheduler held and answered
-/// before it goes offline again; then the first note's held text wedged, both rows' patches
-/// refused, the stamp rotated and a reset begun, and every held job run.
+/// before it goes offline again; then the stamp rotated and a reset begun, and every held job run.
 fn wrote(
     driven: &mut Driven,
     socket: &mut Socket,
     wedged: &str,
-    flipped: &str,
+    second: &str,
 ) -> Result<(), String> {
-    pushed(driven, socket, (wedged, flipped), true)?;
-    reset(socket, wedged, flipped)
+    pushed(driven, socket, (wedged, second), true)?;
+    reset(socket)
 }
 
-/// The device's writes, offline, pushed with the deployment's scheduler held and answered before
-/// it goes offline again: the held texts', and with `rich` the rich text's.
+/// The device's writes, offline, both rows' held texts wedged and pushed with the deployment's
+/// scheduler held and answered before it goes offline again: the held texts', and with `rich` the
+/// rich text's.
 fn pushed(
     driven: &mut Driven,
     socket: &mut Socket,
-    (wedged, flipped): (&str, &str),
+    (wedged, second): (&str, &str),
     rich: bool,
 ) -> Result<(), String> {
     driven.call(
@@ -243,8 +238,13 @@ fn pushed(
     driven.call(
         CallKind::Mutation,
         "notes:retitle",
-        &object(&[id(flipped), ("title", Value::String("flipped".to_owned()))]),
+        &object(&[id(second), ("title", Value::String("second".to_owned()))]),
     )?;
+    for note in [wedged, second] {
+        socket.tell(&serde_json::json!({
+            "wedge": { "table": "notes", "id": note, "name": "plain" },
+        }))?;
+    }
     socket.hold()?;
     driven.drive(vec![CoreInput::Network { online: true }])?;
     socket.answer(driven)?;
@@ -253,19 +253,11 @@ fn pushed(
     Ok(())
 }
 
-/// The first note's held text wedged, both rows' patches refused, the stamp rotated and a reset
-/// begun, and every held job run.
-fn reset(socket: &mut Socket, wedged: &str, flipped: &str) -> Result<(), String> {
-    socket.tell(&serde_json::json!({
-        "wedge": { "table": "notes", "id": wedged, "name": "plain" },
-    }))?;
-    socket.tell(&serde_json::json!({
-        "refuse": { "table": "notes", "ids": [wedged, flipped] },
-    }))?;
+/// The stamp rotated and a reset begun, and every held job run.
+fn reset(socket: &mut Socket) -> Result<(), String> {
     socket.tell(&serde_json::json!({ "rotate": true }))?;
     socket.write("contracts:reset", &serde_json::json!({}))?;
     socket.released()?;
-    socket.tell(&serde_json::json!({ "refuse": null }))?;
     Ok(())
 }
 
@@ -360,12 +352,12 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Driven, String> {
         socket.answer(&mut driven)?;
-        let (wedged, flipped) = typed(&mut socket)?;
+        let (wedged, second) = typed(&mut socket)?;
         let spare = created(&mut socket)?;
         held(
             &mut driven,
             &mut socket,
-            &[&wedged, &flipped, &spare].map(String::as_str),
+            &[&wedged, &second, &spare].map(String::as_str),
         )?;
         let step = closed(driven)?;
         copied(&path, &copy)?;
@@ -388,7 +380,7 @@ fn rotated(pack: &str, program: &str, dir: &Path) -> Result<Denied, String> {
         socket.answer(&mut driven)?;
         driven.drive(vec![CoreInput::Network { online: false }])?;
         socket.answer(&mut driven)?;
-        wrote(&mut driven, &mut socket, &wedged, &flipped)?;
+        wrote(&mut driven, &mut socket, &wedged, &second)?;
         driven.drive(vec![CoreInput::Network { online: true }])?;
         socket.answer(&mut driven)?;
         for _ in 0..2 {
@@ -420,18 +412,18 @@ fn taken(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, St
     let mut socket = Socket::open(program)?;
     let ran = (|| -> Result<Driven, String> {
         socket.answer(&mut driven)?;
-        let (wedged, flipped) = typed(&mut socket)?;
+        let (wedged, second) = typed(&mut socket)?;
         let spare = created(&mut socket)?;
         held(
             &mut driven,
             &mut socket,
-            &[&wedged, &flipped, &spare].map(String::as_str),
+            &[&wedged, &second, &spare].map(String::as_str),
         )?;
         let rich = matches!(case, Case::Taken);
         pushed(
             &mut driven,
             &mut socket,
-            (wedged.as_str(), flipped.as_str()),
+            (wedged.as_str(), second.as_str()),
             rich,
         )?;
         let step = closed(driven)?;
@@ -460,7 +452,7 @@ fn taken(pack: &str, program: &str, dir: &Path, case: Case) -> Result<Denied, St
             driven = Driven::after(&db(&copy), true, 10, step + 1)?;
             start(&mut driven, &root)?;
         }
-        reset(&mut socket, &wedged, &flipped)?;
+        reset(&mut socket)?;
         online(&mut driven, &mut socket)?;
         Ok(driven)
     })();
@@ -563,7 +555,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
     println!(
         "gate {}",
         serde_json::json!({
-            "gate": "the device's answered writes a reset cleared untold, a wedged held text, a wedged rich text and a flip it never read, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, across a rotation while the identity read stood, across a rotation that retired their writer, and across a reopen that found a retired writer only held texts hold",
+            "gate": "the device's answered writes a reset cleared untold, two wedged held texts and a wedged rich text, are each kept rejected and nothing more, learned idle online, across a reopen before the identity answer, across a crash that retired their writer, across a rotation while the identity read stood, across a rotation that retired their writer, and across a reopen that found a retired writer only held texts hold",
             "red": red,
             "pass": red.is_empty(),
         })
