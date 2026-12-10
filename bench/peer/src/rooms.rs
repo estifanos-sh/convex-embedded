@@ -35,7 +35,8 @@
 //!   2 through it, and the link that comes up carries the room's stream, its id written first.
 //! - `redial`: account 1's dial of account 2 begins a link whose handshake ends before it opens
 //!   (`idle`, then `lost`): the dial is over, so account 2 is dialed again; a link refused
-//!   `identity` leaves it undialed until the logs move (docs/spec/sync/peers.yaml, Dialed).
+//!   `identity` leaves it undialed until the logs move, and the move dials it again
+//!   (docs/spec/sync/peers.yaml, Dialed).
 //! - `readmitted`: the keys hold a membership delete of account 2 the log has not ordered, so
 //!   account 1's device sends it no frame; once they let go of it, the user's membership row
 //!   delivered live again, account 1's next frame reaches account 2 (docs/spec/sync/peers.yaml,
@@ -1317,12 +1318,30 @@ fn redial(dir: &Path) -> Result<String, String> {
         device.unlinked(link, ended);
         dials.push(turn(&mut device)?);
     }
+    let era = Era {
+        successions: 0,
+        removals: 0,
+    };
+    device
+        .grown(
+            &store,
+            (
+                ("teams".to_owned(), NAME.to_owned()),
+                RING,
+                author(1),
+                members(2),
+            ),
+            (&key(1), &[1; 32]),
+            (Vec::new(), vec![([0; 32], era), ([1; 32], era)]),
+        )
+        .map_err(|error| error.to_string())?;
+    dials.push(turn(&mut device)?);
     let said = format!(
-        "dials of account 2: {} at first, then after a link the dial began ended before it opened {} (idle), {} (lost), {} (identity)",
-        dials[0], dials[1], dials[2], dials[3]
+        "dials of account 2: {} at first, then after a link the dial began ended before it opened {} (idle), {} (lost), {} (identity), then {} once the logs moved",
+        dials[0], dials[1], dials[2], dials[3], dials[4]
     );
-    if dials != [1, 1, 1, 0] {
-        return Err(format!("{said} (want 1, 1, 1, 0)"));
+    if dials != [1, 1, 1, 0, 1] {
+        return Err(format!("{said} (want 1, 1, 1, 0, 1)"));
     }
     Ok(said)
 }

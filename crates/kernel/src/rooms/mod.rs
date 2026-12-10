@@ -186,6 +186,7 @@ enum Dial {
     Asked,
     Dialed(Option<u32>),
     Unasked(Option<u32>),
+    Refused,
 }
 
 /// docs/spec/sync/peers.yaml, Dialed
@@ -195,7 +196,7 @@ fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bo
             return true;
         }
         match *dial {
-            Dial::Asked => false,
+            Dial::Asked | Dial::Refused => false,
             Dial::Dialed(link) | Dial::Unasked(link) => {
                 *dial = Dial::Unasked(link);
                 true
@@ -223,12 +224,6 @@ pub(crate) struct Rooms {
     homes: BTreeMap<[u8; 32], Option<String>>,
     /// docs/spec/sync/peers.yaml, Dialed
     wanted: BTreeMap<[u8; 32], Dial>,
-    /// docs/spec/sync/peers.yaml, Dialed: the keys whose end refused this device's link
-    /// `identity`, its logs not seating this device, and what the rooms' logs held then: such a
-    /// key is dialed again once they move, never on the link's end alone, which would dial it
-    /// again at once.
-    refused: BTreeSet<[u8; 32]>,
-    standing: Vec<(Scope, usize, usize, usize, usize)>,
     /// An event that can make a member reachable came since the streams last asked their dials
     /// (docs/spec/sync/peers.yaml, Dialed).
     redial: bool,
@@ -294,7 +289,7 @@ impl Rooms {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.marker.name(marker);
-        self.restand(&seated);
+        self.restand();
         let mut kept = BTreeMap::new();
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.scope) {

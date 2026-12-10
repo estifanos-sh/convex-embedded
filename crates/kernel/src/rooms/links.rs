@@ -2,8 +2,7 @@
 
 use super::{
     BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
-    Outbox, Reader, Room, Rooms, Scope, Seated, Side, StorageError, Stream, VecDeque, Writer,
-    unasked,
+    Outbox, Reader, Room, Rooms, Scope, Side, StorageError, Stream, VecDeque, Writer, unasked,
 };
 
 impl Rooms {
@@ -25,7 +24,7 @@ impl Rooms {
             (Some(Dial::Unasked(_)), None) => {
                 self.wanted.remove(key);
             }
-            (Some(Dial::Asked) | None, _) => {}
+            (Some(Dial::Asked | Dial::Refused) | None, _) => {}
         }
     }
 
@@ -35,17 +34,16 @@ impl Rooms {
     fn undialed(&mut self, link: u32, ended: &str) {
         let Some((key, dial)) = self.wanted.iter().find_map(|(key, dial)| match dial {
             Dial::Dialed(Some(at)) | Dial::Unasked(Some(at)) if *at == link => Some((*key, *dial)),
-            Dial::Asked | Dial::Dialed(_) | Dial::Unasked(_) => None,
+            Dial::Asked | Dial::Dialed(_) | Dial::Unasked(_) | Dial::Refused => None,
         }) else {
             return;
         };
-        if matches!(dial, Dial::Dialed(_)) {
+        if ended == "identity" {
+            self.wanted.insert(key, Dial::Refused);
+        } else if matches!(dial, Dial::Dialed(_)) {
             self.wanted.insert(key, Dial::Asked);
         } else {
             self.wanted.remove(&key);
-        }
-        if ended == "identity" {
-            self.refused.insert(key);
         }
         self.redial = true;
     }
@@ -315,24 +313,12 @@ impl Rooms {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Dialed: the keys a far end refused are dialed again once the
-    /// logs the rooms are seated from move.
-    pub(super) fn restand(&mut self, seated: &[Seated]) {
-        let standing: Vec<(Scope, usize, usize, usize, usize)> = seated
-            .iter()
-            .map(|seat| {
-                (
-                    seat.scope.clone(),
-                    seat.members.len(),
-                    seat.log.len(),
-                    seat.removed.len(),
-                    seat.deleted.len(),
-                )
-            })
-            .collect();
-        if standing != self.standing {
-            self.standing = standing;
-            self.refused.clear();
+    /// docs/spec/sync/peers.yaml, Dialed
+    pub(super) fn restand(&mut self) {
+        let refused = self.wanted.len();
+        self.wanted.retain(|_, dial| *dial != Dial::Refused);
+        if self.wanted.len() != refused {
+            self.redial = true;
         }
     }
 
@@ -345,7 +331,7 @@ impl Rooms {
             return;
         };
         if ended == "identity" {
-            self.refused.insert(at.key);
+            self.wanted.insert(at.key, Dial::Refused);
         }
         self.redial = true;
         for channel in at.channels.into_values() {
@@ -377,9 +363,6 @@ impl Rooms {
             .map(|(key, _)| *key)
             .collect();
         for key in &asked {
-            if self.refused.contains(key) {
-                continue;
-            }
             let addresses = store.book().read(key)?;
             let relayed = relay.is_some()
                 && self
