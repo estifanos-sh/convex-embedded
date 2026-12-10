@@ -110,13 +110,9 @@ public final class Session: @unchecked Sendable {
   /// device, each write it makes is shared.
   ///
   /// - Throws: ``ClientError/EmbeddedError(msg:code:refusal:)`` `EMBEDDED_CLOSED` for a client
-  ///   already closed, `EMBEDDED_UNSUPPORTED` for one whose calls reach no store of this device.
+  ///   already closed.
   public static func open(_ client: ConvexClient) async throws -> Session {
-    guard let embedded = client.ffiClient as? MobileConvexClient else {
-      throw ClientError.EmbeddedError(
-        msg: "a session needs a client over this device's store", code: .unsupported,
-        refusal: nil)
-    }
+    let embedded = client.ffiClient
     return Session(client: embedded, device: try await embedded.share(true))
   }
 
