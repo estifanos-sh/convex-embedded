@@ -98,6 +98,14 @@ const NAME: &str = "body";
 /// writer's (`lean/Embedded/Cut.lean`, `fresh`).
 const FRESH: u32 = 1000;
 
+/// Shrunk histories every run replays beside its draws, so a change to the draw never loses the
+/// failure each one found. Seed 286: a bare push's record answered replaced names its items
+/// under the judge's index in a row of another digest than the device's render, and a record
+/// written after a power cut sets one of them (docs/spec/fields/log.yaml, Born).
+const KEPT: &[&str] = &[
+    r#"{"seed":286,"kind":"list","size":5,"devices":1,"steps":[{"t":"write","d":0,"pick":0.056656476808711886,"at":0.9343745075166225,"run":0.809860264416784},{"t":"write","d":0,"pick":0.007189565105363727,"at":0.6295718909241259,"run":0.2491203632671386},{"t":"write","d":0,"pick":0.059304338647052646,"at":0.681174831930548,"run":0.4543174437712878},{"t":"fly","d":0},{"t":"write","d":0,"pick":0.3610225236043334,"at":0.14031238062307239,"run":0.6749759456142783},{"t":"refuse","d":0,"pick":0.5997418933548033,"at":0.567169141722843},{"t":"cut","d":0},{"t":"write","d":0,"pick":0.8489571996033192,"at":0.7313190069980919,"run":0.1457100505940616}],"unstarted":true,"named":true,"keys":4,"born":true}"#,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Text,
@@ -2535,6 +2543,24 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     let mut unlisted = 0;
+    let mut kept = 0;
+    for text in KEPT {
+        let Some(history) = serde_json::from_str::<Json>(text)
+            .ok()
+            .and_then(|json| History::decode(&json))
+        else {
+            kept += 1;
+            println!("twin: RED a kept history does not decode");
+            continue;
+        };
+        if let Some(failure) = ran(&history, &mut model, false).0.failure {
+            kept += 1;
+            println!(
+                "twin: RED kept history of seed {}: {} at step {}: {}",
+                history.seed, failure.check, failure.step, failure.message
+            );
+        }
+    }
     for (key, seeds) in &classes {
         let shown: Vec<String> = seeds.iter().take(12).map(u32::to_string).collect();
         let owner = listed.owner(key);
@@ -2562,7 +2588,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {unlisted} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
@@ -2571,6 +2597,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[4],
         answered[5],
         answered[6],
+        unlisted + kept,
         classes.len() - unlisted,
         f64::from(runs) / wall,
         model.lines,
@@ -2602,6 +2629,7 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     let roomed = rooms::seeded(from, runs);
     if unlisted == 0
+        && kept == 0
         && stale == 0
         && grown
         && named

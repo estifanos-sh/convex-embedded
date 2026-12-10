@@ -410,6 +410,18 @@ impl Containers {
         Ok(unkeyed)
     }
 
+    /// docs/spec/fields/log.yaml, Born
+    pub fn reborn_spelled(
+        &mut self,
+        field: &str,
+        (own, bare): (Option<u32>, (u32, u32)),
+    ) -> Result<Vec<Unkeyed>, StorageError> {
+        let mut value =
+            fold::render(&self.kind, &self.shown(&[])).map_err(crate::fields::engine)?;
+        self.spell(&mut value, bare);
+        self.reborn(&value, field, (own, Some(bare)))
+    }
+
     /// docs/spec/fields/merge.yaml, Assigned: the push that inserted the row settled, filing each
     /// row it inserted under its hosted id, while the head is still this device's own seed. The
     /// deployment's row names those rows by their hosted ids (fields/lineage.yaml, Row), so its

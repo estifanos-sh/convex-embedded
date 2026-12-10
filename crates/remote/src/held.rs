@@ -2442,8 +2442,8 @@ fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
 /// (the one the deployment's judge gave it, which the row's `_id`s name), the head becomes that
 /// value's seed, the deployment's first state: at once over the records written since, each keyed
 /// again onto it by item id, so their push applies on the row rather than running at head; through
-/// [`rebirth`] once none is left. Another digest, a record replaced, leaves the head to the row's
-/// page; where it is the digest the head was seeded from, the records leave the head unfolded, so
+/// [`rebirth`] once none is left; another digest, a record replaced, as its own render so named.
+/// Where it is the digest the head was seeded from, the records leave the head unfolded, so
 /// the head is that seed, the deployment's first state. Answers the records the re-key refused.
 fn bare(
     holding: &mut Hold,
@@ -2503,14 +2503,24 @@ fn bare(
     let Some((rendered, left)) = left else {
         return Ok((settled, Vec::new()));
     };
-    if rendered != digest || field.origin() == Some(digest) {
+    if field.origin() == Some(digest) {
         return Ok((settled, Vec::new()));
+    }
+    let own = field.own();
+    if rendered != digest {
+        let pending = field.pending();
+        return match (field, bare) {
+            (Field::Kinds(containers), Some(bare)) if pending => {
+                let unkeyed = containers.reborn_spelled(name, (own, bare))?;
+                Ok((settled, unkeyed))
+            }
+            _ => Ok((settled, Vec::new())),
+        };
     }
     if !field.pending() {
         holding.row = Some((digest, left, bare));
         return Ok((settled, Vec::new()));
     }
-    let own = field.own();
     let unkeyed = match field {
         Field::Text(chars) => {
             let (Value::String(text), None) = (&left, &chars.raw) else {
