@@ -1,6 +1,7 @@
 //! The engine's files in the browser: a pool over the OPFS files the worker opened for the store
-//! before instantiating the module. The worker opens every name the artifact's metadata lists,
-//! `path` then `path-1`, `path-2`, …, and the pool takes each one the worker registered.
+//! before instantiating the module. The worker opens every name its file list holds
+//! (`packages/embedded/src/browser/opfs.ts`), `path` then `path-1`, `path-2`, …, and the pool takes
+//! each one the worker registered. The imports below are the worker's whole file surface.
 
 use std::sync::Arc;
 

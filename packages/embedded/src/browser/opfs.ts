@@ -41,9 +41,6 @@ declare const navigator:
       locks: { request<T>(name: string, work: () => Promise<T>): Promise<T> };
     };
 
-declare const DedicatedWorkerGlobalScope: undefined | (new () => unknown);
-declare const self: unknown;
-
 /** The files an installed pack names, one name a line, beside the store that installed it. */
 const PACK_SUFFIX = ".pack";
 
@@ -324,16 +321,17 @@ export class Opfs {
     this.byHandle.clear();
   }
 
-  /** The `env` imports the WASM store reaches this root through; a failed call answers -1. */
+  /**
+   * The `env` imports the WASM store reaches this root through, exactly those
+   * `crates/storage/src/opfs.rs` declares; a failed call answers -1.
+   */
   imports(memory: { buffer: ArrayBufferLike }): Record<string, unknown> {
     const path = (ptr: number, len: number) => getString(memory, ptr, len);
     const bytes = (ptr: number, len: number) => getBytes(memory, ptr, len);
     return {
-      opfs_is_dedicated_worker: dedicatedWorker,
       opfs_get_file: guarded(
         (ptr: number, len: number) => this.byPath.get(path(ptr, len))?.handle ?? -404,
       ),
-      opfs_close_file: guarded((handle: number) => this.release(handle)),
       opfs_read: guarded((handle: number, ptr: number, len: number, offset: number) =>
         this.held(handle).read(bytes(ptr, len), { at: offset }),
       ),
@@ -348,7 +346,6 @@ export class Opfs {
         this.held(handle).truncate(len);
         return 0;
       }),
-      opfs_remove_file: guarded((ptr: number, len: number) => this.remove(path(ptr, len))),
       opfs_size: guarded((handle: number) => this.held(handle).getSize()),
     };
   }
@@ -371,29 +368,6 @@ export class Opfs {
     this.byPath.set(path, { handle: this.nextHandle, sync });
     this.byHandle.set(this.nextHandle, sync);
     return sync;
-  }
-
-  private release(handle: number): number {
-    const sync = this.byHandle.get(handle);
-    if (sync === undefined) return 0;
-    this.byHandle.delete(handle);
-    for (const [path, held] of this.byPath) {
-      if (held.handle === handle) {
-        this.byPath.delete(path);
-        break;
-      }
-    }
-    sync.close();
-    return 0;
-  }
-
-  private remove(path: string): number {
-    const sync = this.byPath.get(path)?.sync;
-    if (sync !== undefined) {
-      sync.truncate(0);
-      sync.flush();
-    }
-    return 0;
   }
 
   private held(handle: number): SyncAccessHandle {
@@ -538,10 +512,4 @@ function getString(memory: { buffer: ArrayBufferLike }, ptr: number, len: number
   const copy = new Uint8Array(shared.length);
   copy.set(shared);
   return new TextDecoder("utf-8").decode(copy);
-}
-
-function dedicatedWorker(): boolean {
-  return (
-    typeof DedicatedWorkerGlobalScope !== "undefined" && self instanceof DedicatedWorkerGlobalScope
-  );
 }
