@@ -1112,14 +1112,19 @@ impl Room {
             .map(|held| (&held.header, &held.signature))
     }
 
-    /// docs/spec/sync/peers.yaml, Carried: the signed header this end holds of the frame that
+    /// docs/spec/sync/peers.yaml, Carried, Scope: the signed header this end holds of the frame that
     /// projects the principal record `(writer, counter)`.
     #[must_use]
     pub fn principal(&self, writer: &[u8; 17], counter: u64) -> Option<(&Header, &[u8; 64])> {
         self.principals
             .get(&(*writer, counter))
             .and_then(|(author, turn)| self.header(*author, *turn))
-            .filter(|(header, _)| header.author.account == self.me.account)
+            .filter(|(header, _)| self.principal_of(header.author))
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Carried
+    pub(super) fn principal_of(&self, author: Author) -> bool {
+        matches!(self.scope, Scope::Account { .. }) || author.account == self.me.account
     }
 
     /// docs/spec/sync/peers.yaml, Room: whether this end holds the newest root's audience log
@@ -1494,7 +1499,9 @@ impl Room {
         self.fenced = 0;
         self.principals.clear();
         for (key, held) in &self.frames {
-            if held.header.author.account == author.account {
+            if matches!(self.scope, Scope::Account { .. })
+                || held.header.author.account == author.account
+            {
                 self.principals
                     .entry((held.header.writer, held.header.counter))
                     .or_insert(*key);

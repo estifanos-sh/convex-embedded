@@ -51,6 +51,21 @@ fn seated() -> Result<(usize, usize), String> {
     Ok((usize::from(room.0 == entries + 1 && entries > 0), room.1))
 }
 
+/// docs/spec/sync/peers.yaml, Scope; sync/keys.yaml, Approved: the account scope an account of
+/// two devices seats its first device in, with both as members, and the wait of a device its log
+/// does not name, which holds the log's root.
+fn approved() -> Result<(bool, bool), String> {
+    let mut entropy = seal::Entropy::new([70; 32]);
+    let owner = Account::with(&mut entropy, "owner", 1).map_err(fail)?;
+    let mut held = KeyringsHeld::default();
+    owner.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let keys = Sealing::load(&owner.seed, "owner", super::copied(&held))?;
+    let root = owner.root().map_err(fail)?;
+    let seated = keys.approval(&owner.device.key()) == Some(Ok(2));
+    let awaited = matches!(keys.approval(&[9; 32]), Some(Err((held, _))) if held == root);
+    Ok((seated, awaited))
+}
+
 /// An invite of `owner`'s audience row `row`, minted and ordered.
 fn minted(owner: &mut Sealing, row: &str) -> Result<Minted, String> {
     owner.invite((TABLE, row), URL)?;
@@ -410,6 +425,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let (sealed, answered, reopened) = super::resent::ordered()?;
     let (holding, resent, released) = super::resent::unloaded(&dir)?;
     let rooms = seated()?;
+    let account = approved()?;
     let seeds = [
         ("locked invite starts the user over", waited * rooted),
         ("join kept across a restart", completed * linked),
@@ -444,6 +460,10 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         (
             "own membership delete signed into its room",
             u64::from(rooms.1 == 1),
+        ),
+        (
+            "account scope seats the log's devices, awaits an unnamed one",
+            u64::from(account.0 && account.1),
         ),
     ];
     let mut pass = true;

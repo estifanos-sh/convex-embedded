@@ -450,7 +450,12 @@ impl Room {
                 reads && (table == NOTES || table == SPACES)
             });
         Stream::new(
-            (store, NAME),
+            (
+                store,
+                remote::link::room::Scope::Audience {
+                    audience: NAME.to_owned(),
+                },
+            ),
             ROOM,
             key(author),
             author,

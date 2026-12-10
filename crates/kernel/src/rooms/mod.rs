@@ -38,6 +38,8 @@ use crate::outbox::Outbox;
 use crate::sealer::Seated;
 
 #[cfg(feature = "counters")]
+mod account;
+#[cfg(feature = "counters")]
 mod bench;
 mod links;
 mod marker;
@@ -45,12 +47,40 @@ mod placed;
 mod report;
 
 #[cfg(feature = "counters")]
+pub(crate) use self::account::Approval;
+#[cfg(feature = "counters")]
 pub use self::bench::Bench;
 #[cfg(feature = "counters")]
 pub use self::report::REPORTS;
 
 /// An audience row: its table and hosted id.
 type Audience = (String, String);
+
+/// docs/spec/sync/peers.yaml, Scope
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Scope {
+    #[cfg_attr(
+        not(feature = "counters"),
+        expect(dead_code, reason = "docs/spec/sync/peers.yaml, Scope")
+    )]
+    Account {
+        root: Digest,
+    },
+    Audience {
+        audience: Audience,
+    },
+}
+
+impl Scope {
+    fn ordered(&self) -> remote::link::room::Scope {
+        match self {
+            Self::Account { root } => remote::link::room::Scope::Account { root: *root },
+            Self::Audience { audience } => remote::link::room::Scope::Audience {
+                audience: audience.1.clone(),
+            },
+        }
+    }
+}
 
 /// The endpoint as the rooms' dials see it: closed, or open at its relay where it has one.
 #[derive(Clone, Copy)]
@@ -127,7 +157,7 @@ impl Room {
 struct Carried {
     link: u32,
     stream: u32,
-    audience: Audience,
+    scope: Scope,
 }
 
 /// docs/spec/sync/peers.yaml, Room
@@ -139,7 +169,7 @@ struct Link {
 
 /// docs/spec/sync/peers.yaml, Room
 enum Side {
-    Dialed(VecDeque<Audience>),
+    Dialed(VecDeque<Scope>),
     Accepted,
 }
 
@@ -186,7 +216,7 @@ fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bo
 
 #[derive(Default)]
 pub(crate) struct Rooms {
-    held: BTreeMap<Audience, Room>,
+    held: BTreeMap<Scope, Room>,
     links: BTreeMap<u32, Link>,
     /// Each room stream by the handle its room's `Stream` names it as.
     carried: BTreeMap<u32, Carried>,
@@ -208,7 +238,7 @@ pub(crate) struct Rooms {
     /// key is dialed again once they move, never on the link's end alone, which would dial it
     /// again at once.
     refused: BTreeSet<[u8; 32]>,
-    standing: Vec<(Audience, usize, usize, usize, usize)>,
+    standing: Vec<(Scope, usize, usize, usize, usize)>,
     /// An event that can make a member reachable came since the streams last asked their dials
     /// (docs/spec/sync/peers.yaml, Dialed).
     redial: bool,
@@ -266,7 +296,7 @@ impl Rooms {
         self.restand(&seated);
         let mut kept = BTreeMap::new();
         for mut seat in seated {
-            let mut room = match self.held.remove(&seat.audience) {
+            let mut room = match self.held.remove(&seat.scope) {
                 Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.stream.me() != Some(seat.me) {
                         room.stream.seat(seat.me, &seat.members);
@@ -307,7 +337,7 @@ impl Rooms {
                 &seat.deleted,
             );
             room.stream.order(|order, _| order.answer(seat.read));
-            kept.insert(seat.audience, room);
+            kept.insert(seat.scope, room);
         }
         for mut room in std::mem::replace(&mut self.held, kept).into_values() {
             self.unseat(store, &mut room)?;
@@ -318,7 +348,7 @@ impl Rooms {
         let gone: Vec<u32> = self
             .carried
             .iter()
-            .filter(|(_, carried)| !self.held.contains_key(&carried.audience))
+            .filter(|(_, carried)| !self.held.contains_key(&carried.scope))
             .map(|(handle, _)| *handle)
             .collect();
         for handle in gone {
@@ -338,7 +368,7 @@ impl Rooms {
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Stream, StorageError> {
         let mut stream = Stream::new(
-            (Arc::clone(store), &seat.audience.1),
+            (Arc::clone(store), seat.scope.ordered()),
             seat.root,
             *key,
             seat.me,
@@ -352,7 +382,7 @@ impl Rooms {
         Self::logged(&mut stream, &seat.before, &seat.log);
         stream.restore()?;
         for (handle, carried) in &self.carried {
-            if carried.audience == seat.audience
+            if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)
             {
                 stream.linked(*handle, &link.key);
@@ -550,7 +580,7 @@ impl Rooms {
         for link in dialed {
             self.open(link);
         }
-        let seated: Vec<(u32, u32, Audience)> = self
+        let seated: Vec<(u32, u32, Scope)> = self
             .links
             .iter()
             .flat_map(|(at, link)| {
@@ -562,13 +592,16 @@ impl Rooms {
                 let Channel::Parked { name, .. } = channel else {
                     return None;
                 };
-                let (audience, room) = self.held.iter().find(|((_, row), _)| row == name)?;
-                room.seats(&key).then(|| (link, stream, audience.clone()))
+                let (scope, room) = self
+                    .held
+                    .iter()
+                    .find(|(_, room)| room.stream.name() == name)?;
+                room.seats(&key).then(|| (link, stream, scope.clone()))
             })
             .collect();
-        for (link, stream, audience) in seated {
+        for (link, stream, scope) in seated {
             if let Some(bytes) = self.unparked(link, stream) {
-                self.carry(link, stream, audience);
+                self.carry(link, stream, scope);
                 if !bytes.is_empty() {
                     self.received(link, stream, &bytes);
                 }

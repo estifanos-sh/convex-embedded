@@ -110,6 +110,8 @@ Nouns:
     `Alias`,
     `Answer`,
     `Append`,
+    `Approval`,
+    `Approved`,
     `Arrays`,
     `Arrival`,
     `Ask`,

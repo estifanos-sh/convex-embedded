@@ -106,7 +106,12 @@ impl World {
             for account in *accounts {
                 let store = stores.entry(*account).or_insert_with(super::memory);
                 let mut stream = Stream::new(
-                    (std::sync::Arc::clone(store), name),
+                    (
+                        std::sync::Arc::clone(store),
+                        remote::link::room::Scope::Audience {
+                            audience: (*name).to_owned(),
+                        },
+                    ),
                     [7; 32],
                     key(*account),
                     author(*account),

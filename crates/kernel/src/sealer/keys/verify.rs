@@ -1,5 +1,7 @@
 //! Verifying the logs and rings the keyring tables hold, and the audiences and eras they open.
 
+#[cfg(feature = "counters")]
+use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holdings, KEY_ID,
     KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Recipient, Resolve,
@@ -261,7 +263,9 @@ impl Keys {
             let read = log.length() >= held.ring.length().max(held.ring.behind);
             let deleted = self.own_deletes(name, &places);
             rooms.push(Seated {
-                audience: name.clone(),
+                scope: crate::rooms::Scope::Audience {
+                    audience: name.clone(),
+                },
                 root,
                 me,
                 members,
@@ -277,6 +281,35 @@ impl Keys {
             });
         }
         rooms
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
+    #[cfg(feature = "counters")]
+    pub(crate) fn account(
+        &self,
+        device: &[u8; 32],
+        own: (room::Tables, room::Rule),
+    ) -> Option<crate::rooms::Approval> {
+        let root = self.account.as_ref()?.root;
+        let log = self.holdings.accounts.get(&root)?;
+        let ring = self.rings.get(&root)?;
+        let devices: Vec<([u8; 32], u32)> = log
+            .members()
+            .filter(|member| member.kind == Kind::Device)
+            .filter_map(|member| {
+                let place = log.seated(&member.key)?.saturating_add(1);
+                Some((member.key, u32::try_from(place).ok()?))
+            })
+            .collect();
+        let removed = log.removers().map(|(member, _, _)| *member).collect();
+        let read = log.length() >= ring.length().max(ring.behind);
+        Some(crate::rooms::Approval::seat(
+            root,
+            &devices,
+            device,
+            (chain(ring, log, 0), removed, read),
+            own,
+        ))
     }
 
     /// docs/spec/sync/keys.yaml, Added: the membership deletes of the audience `name` this

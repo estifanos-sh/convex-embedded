@@ -1478,10 +1478,39 @@ impl Sealer {
     pub(crate) fn seated(&self, store: &Arc<EmbeddedStore>, device: &[u8; 32]) -> Vec<Seated> {
         let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
         for seat in &mut seated {
-            seat.tables = self.tables(&seat.audience.0);
-            seat.rule = self.ours(store, &seat.audience);
+            if let crate::rooms::Scope::Audience { audience } = &seat.scope {
+                seat.tables = self.tables(&audience.0);
+                seat.rule = self.ours(store, audience);
+            }
         }
         seated
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Checked, Projected
+    #[cfg(feature = "counters")]
+    pub(crate) fn own(&self) -> (remote::link::room::Tables, remote::link::room::Rule) {
+        let audiences: BTreeSet<&str> = self
+            .fields
+            .values()
+            .flatten()
+            .map(|field| field.table.as_str())
+            .chain(self.readers.values().map(|readers| readers.table.as_str()))
+            .collect();
+        let tables: remote::link::room::Tables = self
+            .merged
+            .iter()
+            .filter(|(table, _)| {
+                !audiences.contains(table.as_str())
+                    && !self.fields.contains_key(*table)
+                    && !self.readers.contains_key(*table)
+            })
+            .map(|(table, merged)| (table.clone(), merged.clone()))
+            .collect();
+        let owned: BTreeSet<String> = tables.keys().cloned().collect();
+        (
+            tables,
+            std::rc::Rc::new(move |table: &str, _: &str, _: Option<&Value>| owned.contains(table)),
+        )
     }
 
     /// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room of the audience table

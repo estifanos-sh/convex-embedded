@@ -1,8 +1,8 @@
 //! The rooms' links and streams: dials, the streams a link opens, and the bytes each carries.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era,
-    Link, Listed, Outbox, Reader, Room, Rooms, Seated, Side, StorageError, Stream, VecDeque,
+    BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
+    Listed, Outbox, Reader, Room, Rooms, Scope, Seated, Side, StorageError, Stream, VecDeque,
     Writer, unasked,
 };
 
@@ -104,21 +104,21 @@ impl Rooms {
         else {
             return;
         };
-        let wanted: Vec<Audience> = self
+        let wanted: Vec<Scope> = self
             .held
             .iter()
-            .filter(|(audience, room)| {
+            .filter(|(scope, room)| {
                 room.seats(key)
-                    && !opening.contains(audience)
+                    && !opening.contains(scope)
                     && !self
                         .carried
                         .values()
-                        .any(|carried| carried.link == link && carried.audience == **audience)
+                        .any(|carried| carried.link == link && carried.scope == **scope)
             })
-            .map(|(audience, _)| audience.clone())
+            .map(|(scope, _)| scope.clone())
             .collect();
-        for audience in wanted {
-            opening.push_back(audience);
+        for scope in wanted {
+            opening.push_back(scope);
             self.effects.push(CoreEffect::Channel { link });
         }
     }
@@ -160,22 +160,24 @@ impl Rooms {
         let Side::Dialed(opening) = &mut at.side else {
             return;
         };
-        let (Some(audience), Some(stream)) = (opening.pop_front(), stream) else {
+        let (Some(scope), Some(stream)) = (opening.pop_front(), stream) else {
+            return;
+        };
+        let Some(room) = self.held.get(&scope) else {
             return;
         };
         let mut named = Writer::new();
-        named.str(&audience.1);
+        named.str(room.stream.name());
         self.effects.push(CoreEffect::Transmit {
             link,
             channel: stream,
             bytes: named.finish(),
         });
-        self.carry(link, stream, audience);
+        self.carry(link, stream, scope);
     }
 
-    pub(super) fn carry(&mut self, link: u32, stream: u32, audience: Audience) {
-        let (Some(room), Some(at)) = (self.held.get_mut(&audience), self.links.get_mut(&link))
-        else {
+    pub(super) fn carry(&mut self, link: u32, stream: u32, scope: Scope) {
+        let (Some(room), Some(at)) = (self.held.get_mut(&scope), self.links.get_mut(&link)) else {
             return;
         };
         let handle = self.next;
@@ -187,7 +189,7 @@ impl Rooms {
             Carried {
                 link,
                 stream,
-                audience,
+                scope,
             },
         );
     }
@@ -235,7 +237,7 @@ impl Rooms {
 
     /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
     /// room's messages. A stream naming a room this end does not hold is left unread; one whose
-    /// name runs past the longest id refuses its link `limit`.
+    /// name runs past the longest scope id refuses its link `limit`.
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
         self.reported = None;
         let Some(channel) = self
@@ -255,7 +257,7 @@ impl Rooms {
             Channel::Carried(handle) => {
                 let handle = *handle;
                 if let Some(carried) = self.carried.get(&handle)
-                    && let Some(room) = self.held.get_mut(&carried.audience)
+                    && let Some(room) = self.held.get_mut(&carried.scope)
                 {
                     room.stream.bytes(handle, bytes);
                 }
@@ -270,7 +272,7 @@ impl Rooms {
             Err(refusal) if refusal.fault == value::Fault::Truncated => return,
             Err(_) => usize::MAX,
         };
-        if length > value::Limits::LONGEST_ID {
+        if length > remote::link::room::NAMED {
             if let Some(at) = self.links.get_mut(&link) {
                 at.channels.remove(&stream);
             }
@@ -286,12 +288,17 @@ impl Rooms {
         };
         let name = String::from_utf8_lossy(name).into_owned();
         let rest = naming.get(start + length..).unwrap_or_default().to_vec();
-        let Some(audience) = self.held.keys().find(|(_, row)| *row == name).cloned() else {
+        let Some(scope) = self
+            .held
+            .iter()
+            .find(|(_, room)| room.stream.name() == name)
+            .map(|(scope, _)| scope.clone())
+        else {
             *channel = Channel::Parked { name, bytes: rest };
             self.charge(link);
             return;
         };
-        self.carry(link, stream, audience);
+        self.carry(link, stream, scope);
         if !rest.is_empty() {
             self.received(link, stream, &rest);
         }
@@ -300,11 +307,11 @@ impl Rooms {
     /// docs/spec/sync/peers.yaml, Dialed: the keys a far end refused are dialed again once the
     /// logs the rooms are seated from move.
     pub(super) fn restand(&mut self, seated: &[Seated]) {
-        let standing: Vec<(Audience, usize, usize, usize, usize)> = seated
+        let standing: Vec<(Scope, usize, usize, usize, usize)> = seated
             .iter()
             .map(|seat| {
                 (
-                    seat.audience.clone(),
+                    seat.scope.clone(),
                     seat.members.len(),
                     seat.log.len(),
                     seat.removed.len(),
@@ -333,7 +340,7 @@ impl Rooms {
         for channel in at.channels.into_values() {
             if let Channel::Carried(handle) = channel
                 && let Some(carried) = self.carried.remove(&handle)
-                && let Some(room) = self.held.get_mut(&carried.audience)
+                && let Some(room) = self.held.get_mut(&carried.scope)
             {
                 room.stream.unlinked(handle);
             }

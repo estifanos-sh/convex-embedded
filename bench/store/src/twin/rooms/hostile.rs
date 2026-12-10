@@ -43,7 +43,12 @@ struct Room(Stream);
 impl Room {
     fn new(me: Author) -> Self {
         Self(Stream::new(
-            (super::memory(), "s1"),
+            (
+                super::memory(),
+                remote::link::room::Scope::Audience {
+                    audience: "s1".to_owned(),
+                },
+            ),
             [0; 32],
             [0; 32],
             me,

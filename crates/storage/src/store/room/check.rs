@@ -284,7 +284,7 @@ impl Room {
         if let Some((before, _)) = self.frames.range((header.author, 0)..key).next_back() {
             self.unsettled.insert(*before);
         }
-        if header.author.account == self.me.account {
+        if self.principal_of(header.author) {
             self.principals
                 .entry((header.writer, header.counter))
                 .or_insert(key);

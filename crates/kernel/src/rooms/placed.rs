@@ -1,8 +1,8 @@
 //! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
 
 use super::{
-    Audience, BTreeMap, BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Listed, Outbox,
-    Principal, Reach, Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    BTreeMap, BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Listed, Outbox, Principal, Reach,
+    Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
@@ -13,11 +13,11 @@ impl Rooms {
     pub(crate) fn carried(&self, replica: &[u8; 16], counter: u64) -> Vec<storage::room::Pushed> {
         let principal = Principal::replica(replica, counter);
         self.held
-            .iter()
-            .filter_map(|((_, room), held)| {
+            .values()
+            .filter_map(|held| {
                 let (header, signature, arrivals) = held.stream.carried(principal)?;
                 Some(storage::room::Pushed {
-                    room: room.clone(),
+                    room: held.stream.name().to_owned(),
                     header,
                     signature,
                     claims: Vec::new(),
@@ -62,7 +62,6 @@ impl Rooms {
         };
         let mut pushed = Vec::new();
         let principal = Principal::replica(&replica, push.counter);
-        let audiences: Vec<Audience> = self.held.keys().cloned().collect();
         let mut streams: Vec<&mut Stream> = self
             .held
             .values_mut()
@@ -80,8 +79,10 @@ impl Rooms {
             &mut streams,
             record,
             &ours,
-            &mut |at, stream, order, named| {
-                let audience = audiences.get(at).filter(|_| !order.room.silenced())?;
+            &mut |_, stream, order, named| {
+                if order.room.silenced() {
+                    return None;
+                }
                 let roomed: Vec<storage::push::HeldRow> = push
                     .held
                     .iter()
@@ -113,7 +114,7 @@ impl Rooms {
                 let mut header = Writer::new();
                 frame.header.encode(&mut header);
                 pushed.push(storage::room::Pushed {
-                    room: audience.1.clone(),
+                    room: stream.name().to_owned(),
                     header: header.finish(),
                     signature: frame.signature,
                     claims,

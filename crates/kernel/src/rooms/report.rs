@@ -3,7 +3,7 @@
 
 use super::{
     Author, BTreeMap, BTreeSet, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser, Rooms,
-    Route,
+    Route, Scope,
 };
 
 /// docs/spec/sync/peers.yaml, Observed: the rooms' part of the `peers` report and the devices of
@@ -40,8 +40,8 @@ impl Rooms {
     /// with its room, the audience row's id, and its member, the account and device places.
     fn routes(&self) -> Vec<PeersRoute> {
         self.held
-            .iter()
-            .flat_map(|((_, row), room)| {
+            .values()
+            .flat_map(|room| {
                 room.stream
                     .routes()
                     .into_iter()
@@ -51,7 +51,7 @@ impl Rooms {
                         leaving: false,
                         held: i64::from(route.held),
                         heard: i64::from(route.heard),
-                        room: Some(row.clone()),
+                        room: Some(room.stream.name().to_owned()),
                         member: Some(PeersPlace {
                             account: author.account,
                             device: author.device,
@@ -61,14 +61,18 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each room's member accounts by the user its verified
-    /// log roots, this device alone left out: the turns held and heard of its devices, summed, and
-    /// the user whose device this end takes them from, the member itself where a device of its own
-    /// carries one, none while no link does.
+    /// docs/spec/sync/peers.yaml, Observed: each audience room's member accounts by the user its
+    /// verified log roots, this device alone left out: the turns held and heard of its devices,
+    /// summed, and the user whose device this end takes them from, the member itself where a device
+    /// of its own carries one, none while no link does.
     fn rooms(&self) -> Vec<PeersRoom> {
         self.held
             .iter()
-            .map(|((_, row), room)| {
+            .filter_map(|(scope, room)| match scope {
+                Scope::Audience { audience: (_, row) } => Some((row, room)),
+                Scope::Account { .. } => None,
+            })
+            .map(|(row, room)| {
                 let routes: BTreeMap<Author, Route> = room.stream.routes().into_iter().collect();
                 let through = |handle: u32| {
                     let carried = self.carried.get(&handle)?;
@@ -129,18 +133,21 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the devices of this device's own account, other than
-    /// itself, that a proof one of its rooms holds convicts, by key.
+    /// docs/spec/sync/keys.yaml, Leave; docs/spec/sync/peers.yaml, Scope: the devices of this
+    /// device's own account, other than itself, that a proof one of its rooms holds convicts.
     fn convicted(&self) -> BTreeSet<[u8; 32]> {
         self.held
-            .values()
-            .flat_map(|room| {
+            .iter()
+            .flat_map(|(scope, room)| {
+                let account = matches!(scope, Scope::Account { .. });
                 room.stream
                     .room(|order| {
                         let me = order.me();
                         order
                             .convicted()
-                            .filter(|author| author.account == me.account && *author != me)
+                            .filter(|author| {
+                                (account || author.account == me.account) && *author != me
+                            })
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
@@ -155,6 +162,10 @@ impl Rooms {
     fn removals(&self) -> Vec<PeersRemoval> {
         self.held
             .iter()
+            .filter_map(|(scope, room)| match scope {
+                Scope::Audience { audience } => Some((audience, room)),
+                Scope::Account { .. } => None,
+            })
             .flat_map(|((table, row), room)| {
                 room.stream
                     .removals()

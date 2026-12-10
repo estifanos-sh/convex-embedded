@@ -716,6 +716,20 @@ impl Bench {
             .collect()
     }
 
+    /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
+    #[must_use]
+    pub fn approval(&self, device: &[u8; 32]) -> Option<Result<usize, (Digest, usize)>> {
+        let own = (
+            remote::link::room::Tables::new(),
+            std::rc::Rc::new(|_: &str, _: &str, _: Option<&Value>| false)
+                as remote::link::room::Rule,
+        );
+        match self.keys.account(device, own)? {
+            crate::rooms::Approval::Approved(seated) => Some(Ok(seated.members.len())),
+            crate::rooms::Approval::Awaited { root, length } => Some(Err((root, length))),
+        }
+    }
+
     /// docs/spec/sync/peers.yaml, Ranked: the era a room frame anchored at the tip of the audience
     /// row `row` of `table`'s newest verified log states, `(successions, removals)`.
     #[must_use]

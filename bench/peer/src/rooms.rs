@@ -171,6 +171,13 @@
 //!   lets `x` leave the device: no projection record and no count of rows a render stands on stay
 //!   (docs/spec/sync/peers.yaml, Released). `vacated` beside it: the room meets `x` through
 //!   account 2's frame, then the logs seat the device in no room: the clear lets go of `x`'s units.
+//! - `account`: two devices of one account in its account scope, which the harness's handle alone
+//!   seats (docs/spec/sync/peers.yaml, Scope): a device the account log does not name waits; an
+//!   offline write to a row of `logs`, a table naming no audience, frames in its commit and shows
+//!   at the sibling once linked; a second writer of the device takes the next turn; the sibling
+//!   finds the record by its principal to carry it (Carried); the log's `Remove` of the sibling
+//!   decides its frame and refuses its link `identity`; and a keystroke's store reads and writes,
+//!   framed and turned, are within twice at 100 and 1,000 keystrokes (principles.Cost).
 
 #![expect(
     clippy::arc_with_non_send_sync,
@@ -262,7 +269,7 @@ fn end(account: u8, accounts: u8) -> Stream {
 /// An end of account `account` among `accounts` whose order `store` holds.
 fn end_on(store: Arc<EmbeddedStore>, account: u8, accounts: u8) -> Stream {
     Stream::new(
-        (store, NAME),
+        (store, scope()),
         RING,
         key(account),
         author(account),
@@ -525,7 +532,7 @@ impl World {
 /// A copy of account 1's device a restore resumed under its key at an older turn.
 fn copy(accounts: u8) -> Stream {
     Stream::new(
-        (memory(), NAME),
+        (memory(), scope()),
         RING,
         key(1),
         author(1),
@@ -1754,7 +1761,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
     drop(store);
     let store = open(&home).map_err(|error| error.to_string())?;
     let mut reopened = Stream::new(
-        (Arc::clone(&store), NAME),
+        (Arc::clone(&store), scope()),
         RING,
         key(3),
         author(3),
@@ -2946,7 +2953,7 @@ fn bodied(store: Arc<EmbeddedStore>, account: u8) -> Stream {
         std::collections::BTreeSet::from(["body".to_owned()]),
     );
     Stream::new(
-        (store, NAME),
+        (store, scope()),
         RING,
         key(account),
         author(account),
@@ -3637,7 +3644,7 @@ fn tabled(dir: &Path) -> Result<Arc<EmbeddedStore>, String> {
         .migration()
         .prepare(&storage::StoreSchema {
             hash: "0".repeat(64),
-            tables: vec![table("teams"), table("notes")],
+            tables: vec![table("teams"), table("notes"), table("logs")],
         })
         .map_err(|error| error.to_string())?;
     Ok(Arc::new(store))
@@ -4357,7 +4364,7 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         .landed("notes", &x, false)
         .map_err(|error| error.to_string())?;
     let mut device = Stream::new(
-        (Arc::clone(&store), NAME),
+        (Arc::clone(&store), scope()),
         RING,
         key(1),
         author(1),
@@ -4748,7 +4755,7 @@ fn regreeted() -> Result<String, String> {
     }
 }
 
-const ROWS: [&str; 49] = [
+const ROWS: [&str; 50] = [
     "exchange",
     "forged",
     "principal",
@@ -4798,6 +4805,7 @@ const ROWS: [&str; 49] = [
     "unseated",
     "released",
     "vacated",
+    "account",
 ];
 
 fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, String>)> {
@@ -4851,6 +4859,7 @@ fn row(name: &str, dir: &std::path::Path) -> Vec<(&'static str, Result<String, S
         "unseated" => vec![("unseated", unseated(dir))],
         "released" => vec![("released", released(dir))],
         "vacated" => vec![("vacated", vacated(dir))],
+        "account" => vec![("account", account(dir))],
         _ => Vec::new(),
     }
 }
@@ -4883,5 +4892,247 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// The account scope's account root.
+const ACCOUNT: [u8; 32] = [110; 32];
+
+fn accounted() -> sequence::room::Scope {
+    sequence::room::Scope::Account { root: ACCOUNT }
+}
+
+/// The account log's first `count` devices, each its key and its place.
+fn placed(count: u8) -> Vec<([u8; 32], u32)> {
+    (1..=count).map(|at| (key(at), u32::from(at))).collect()
+}
+
+/// The account scope's members as its log seats them: each device an account of its own at its
+/// place (docs/spec/sync/peers.yaml, Scope).
+fn siblings(count: u8) -> Vec<Member> {
+    (1..=count)
+        .map(|at| Member {
+            root: key(at),
+            admitted: [0; 32],
+            devices: vec![Device {
+                key: key(at),
+                author: author(at),
+            }],
+        })
+        .collect()
+}
+
+/// The account's second device's end of its account scope.
+fn sibling() -> Stream {
+    let tables: Tables =
+        std::iter::once(("logs".to_owned(), std::collections::BTreeSet::new())).collect();
+    Stream::new(
+        (memory(), accounted()),
+        ACCOUNT,
+        key(2),
+        author(2),
+        &[2; 32],
+        &siblings(2),
+        (
+            tables,
+            std::rc::Rc::new(|table: &str, _: &str, _: Option<&value::Value>| table == "logs"),
+        ),
+    )
+}
+
+/// [`record_at`] writing the row `row` of `logs`, a table naming no audience.
+fn logged(row: &str, counter: u64, value: &str) -> (storage::push::Push, storage::Writes) {
+    let (mut push, mut written) = record_at(row, counter, "title", value);
+    for image in push.after_images.iter_mut().chain(&mut written.images) {
+        if let storage::push::Image::Value { table, .. } = image {
+            "logs".clone_into(table);
+        }
+    }
+    (push, written)
+}
+
+/// The turn and writer of the account-scope frame the push of `mutation` carries.
+fn account_turn(store: &EmbeddedStore, mutation: &str) -> Result<(u32, [u8; 17]), String> {
+    let pushed = store
+        .rooms()
+        .pushed(mutation)
+        .map_err(|error| error.to_string())?;
+    let name = remote::link::room::named(&accounted());
+    let frame = pushed
+        .iter()
+        .find(|frame| frame.room == name)
+        .ok_or("no account-scope frame pushed")?;
+    let digest = remote::link::room::digest(&name, &frame.header);
+    let header =
+        sequence::room::Header::decode(&frame.header, digest).map_err(|error| error.to_string())?;
+    Ok((header.turn, header.writer))
+}
+
+/// Account 1's device in its account scope, the log naming its first `count` devices.
+fn account_device(
+    dir: &Path,
+    label: &str,
+    count: u8,
+) -> Result<(Arc<EmbeddedStore>, kernel::Rooms, Option<usize>), String> {
+    let home = dir.join(format!("rooms-account-{label}"));
+    std::fs::remove_dir_all(&home).ok();
+    let store = tabled(&home)?;
+    let devices: Vec<([u8; 32], u32)> = placed(count).into_iter().skip(1).collect();
+    let named = if label == "awaited" {
+        devices
+    } else {
+        placed(count)
+    };
+    let (rooms, awaited) = kernel::Rooms::accounted(
+        &store,
+        &schema(),
+        (ACCOUNT, &named, Vec::new()),
+        (&key(1), &[1; 32]),
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((store, rooms, awaited))
+}
+
+/// One keystroke's cost on a row of `logs` in the account scope, averaged over `n`: store keys
+/// its framing read and wrote, those its turn read and wrote, and the room work of both.
+fn account_typed(dir: &Path, n: u64) -> Result<[u64; 5], String> {
+    let (store, mut device, _) = account_device(dir, &format!("typed-{n}"), 2)?;
+    let mut peer = sibling();
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let mut costs = [0; 5];
+    for counter in 1..=n {
+        let (push, written) = logged("l1", counter, &format!("k{counter}"));
+        let before = work();
+        let [points, scans, writes] = touched(&mut || {
+            device
+                .committed(&store, (&push, &written), [1; 16])
+                .map_err(|error| error.to_string())
+        })?;
+        let [turn_points, turn_scans, turn_writes] =
+            touched(&mut || carry(&store, &mut device, &mut peer, &mut naming, &mut sent))?;
+        costs[0] += points + scans;
+        costs[1] += writes;
+        costs[2] += turn_points + turn_scans;
+        costs[3] += turn_writes;
+        costs[4] += work() - before;
+        device.settled(
+            Principal::replica(&[1; 16], counter),
+            &push.mutation_id,
+            false,
+        );
+        if counter % 10 == 0 {
+            let mut marks = sequence::room::Marks::default();
+            marks.take(
+                &accounted(),
+                author(1),
+                u32::try_from(counter - 1).unwrap_or(u32::MAX),
+            );
+            let mut encoded = value::Writer::new();
+            marks.encode(&mut encoded);
+            let mut units = value::Writer::new();
+            units.count(1);
+            units.str("logs");
+            units.str("l1");
+            units.count(1);
+            units.str("");
+            units.bytes(&encoded.finish());
+            units.bytes(&[0]);
+            units.count(0);
+            units.bool(false);
+            device
+                .land(&store, &units.finish())
+                .map_err(|error| error.to_string())?;
+            carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+        }
+    }
+    Ok(costs.map(|cost| cost / n.max(1)))
+}
+
+/// docs/spec/sync/peers.yaml, Scope, Carried, Room: see the module's `account`.
+fn account(dir: &Path) -> Result<String, String> {
+    let failed = |error: StorageError| error.to_string();
+    let (_, _, awaited) = account_device(dir, "awaited", 2)?;
+    let (store, mut device, seated) = account_device(dir, "seated", 2)?;
+    let (push, written) = logged("l1", 1, "a");
+    device
+        .committed(&store, (&push, &written), [1; 16])
+        .map_err(failed)?;
+    let first = account_turn(&store, "m1")?;
+    let mut peer = sibling();
+    joined(&store, &mut device, &mut peer)?;
+    let (mut naming, mut sent) = (true, Vec::new());
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let offline = peer
+        .render("logs", "l1", "title")
+        .is_some_and(|rendered| rendered.standing.is_some());
+    let carried = peer.carried(Principal::replica(&[1; 16], 1)).is_some();
+    let (push, written) = logged("l1", 2, "b");
+    device
+        .committed(&store, (&push, &written), [2; 16])
+        .map_err(failed)?;
+    let second = account_turn(&store, "m2")?;
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let rotated = second.0 > first.0 && second.1 != first.1;
+    let write = Named {
+        table: "logs".to_owned(),
+        ..named("l3", "title")
+    };
+    peer.frame(&[write], Principal::default(), &mut sign(2));
+    carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
+    let shown = device.shows("logs", "l3", "title");
+    device
+        .account(
+            &store,
+            (ACCOUNT, &placed(1), vec![key(2)]),
+            (&key(1), &[1; 32]),
+        )
+        .map_err(failed)?;
+    let effects = device
+        .turn(&store, kernel::Reach::Open(None))
+        .map_err(failed)?;
+    let refused = effects.iter().any(|effect| {
+        matches!(effect, CoreEffect::Unlink { link: 7, refusal: Some(why) } if why == "identity")
+    });
+    let decided = !device.shows("logs", "l3", "title");
+    let small = account_typed(dir, 100)?;
+    let large = account_typed(dir, 1_000)?;
+    let names = [
+        "store keys the framing read",
+        "store writes the framing",
+        "store keys the turn read",
+        "store writes the turn",
+        "room work",
+    ];
+    let costs = names
+        .iter()
+        .zip(small.iter().zip(&large))
+        .map(|(name, (small, large))| format!("{name} {small} -> {large}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let flat = small
+        .iter()
+        .zip(&large)
+        .all(|(small, large)| *large <= (*small).max(1) * 2);
+    let said = format!(
+        "an unnamed device awaits past length {awaited:?}, a named one seated {}; an offline write turn {} shows at the sibling {offline}; a second writer's turn {} ({rotated}); the sibling finds the record to carry {carried}; the sibling's write shown {shown}, decided by its Remove {decided}, its link refused identity {refused}; {costs} a keystroke at 100 -> 1,000 keystrokes",
+        seated.is_none(),
+        first.0,
+        second.0,
+    );
+    if awaited.is_some()
+        && seated.is_none()
+        && offline
+        && rotated
+        && carried
+        && shown
+        && decided
+        && refused
+        && flat
+    {
+        Ok(said)
+    } else {
+        Err(said)
     }
 }

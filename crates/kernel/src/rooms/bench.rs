@@ -1,11 +1,13 @@
 //! The harness's handle on one device's rooms.
 
 use super::{
-    Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member, Outbox,
-    PeersRoom, Reach, Reader, Rooms, Seated, StorageError,
+    Approval, Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member,
+    Outbox, PeersRoom, Reach, Reader, Rooms, Scope, Seated, StorageError,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
+
+type Logged<'a> = (Digest, &'a [([u8; 32], u32)], Vec<Digest>);
 
 /// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
 /// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
@@ -64,7 +66,7 @@ impl Bench {
             .sealer
             .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
         let seated = Seated {
-            audience,
+            scope: Scope::Audience { audience },
             root,
             me,
             members,
@@ -120,7 +122,7 @@ impl Bench {
             .sealer
             .rule(&audience, Box::new(|_: &str, id: &str| Some(id.to_owned())));
         let seated = Seated {
-            audience,
+            scope: Scope::Audience { audience },
             root,
             me,
             members,
@@ -135,6 +137,55 @@ impl Bench {
             rule,
         };
         self.rooms.stand(store, vec![seated], key, secret, None)
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn accounted(
+        store: &Arc<EmbeddedStore>,
+        schema: &binding::Schema,
+        logged: Logged<'_>,
+        (key, secret): (&[u8; 32], &[u8; 32]),
+    ) -> Result<(Self, Option<usize>), StorageError> {
+        let mut outbox = Outbox::default();
+        outbox.sealer = Sealer::new(Some(schema));
+        let mut bench = Self {
+            rooms: Rooms::default(),
+            outbox,
+        };
+        let awaited = bench.account(store, logged, (key, secret))?;
+        Ok((bench, awaited))
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope
+    ///
+    /// # Errors
+    /// The store's.
+    pub fn account(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        (root, devices, removed): Logged<'_>,
+        (key, secret): (&[u8; 32], &[u8; 32]),
+    ) -> Result<Option<usize>, StorageError> {
+        let approval = Approval::seat(
+            root,
+            devices,
+            key,
+            (Vec::new(), removed, false),
+            self.outbox.sealer.own(),
+        );
+        match approval {
+            Approval::Approved(seated) => {
+                self.rooms.stand(store, vec![*seated], key, secret, None)?;
+                Ok(None)
+            }
+            Approval::Awaited { length, .. } => {
+                self.rooms.stand(store, Vec::new(), key, secret, None)?;
+                Ok(Some(length))
+            }
+        }
     }
 
     /// The logs seat this device in no room now.

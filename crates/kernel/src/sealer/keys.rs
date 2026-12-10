@@ -651,12 +651,12 @@ fn settled(owed: &Owed) -> Settled {
     )
 }
 
-/// docs/spec/sync/peers.yaml, Room: an audience this device trusts whose verified log admits its
-/// account, as the logs it verified alone name it: its root, this device's room author, each
+/// docs/spec/sync/peers.yaml, Room, Scope: an audience this device trusts whose verified log admits
+/// its account, or its account's own log, as the logs it verified alone name it: its root, each
 /// member account with the devices its verified log names, and the accounts a membership delete
 /// this device holds removed, and the account roots the audience log's ordered `Remove`s removed.
 pub(crate) struct Seated {
-    pub(crate) audience: (String, String),
+    pub(crate) scope: crate::rooms::Scope,
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
     pub(crate) members: Vec<room::Member>,
@@ -707,18 +707,18 @@ fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
                     },
                 )]
             },
-            |log| chain(before, log, successions),
+            |log| chain(&before.ring, log, successions),
         ));
     }
-    (chain(held, log, newest), chains)
+    (chain(&held.ring, log, newest), chains)
 }
 
 /// One root's audience log as a room's order reads it: its chain digest and era at each length.
 type Chain = Vec<(Digest, room::Era)>;
 
-/// The audience `held`'s log `log` as a room's order reads it, its root `successions` past the
+/// The log `log` of the keyring `ring` as a room's order reads it, its root `successions` past the
 /// row's first: its chain digest and era at each length from 0.
-fn chain(held: &Audience, log: &Log, successions: u32) -> Chain {
+fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     let era = |removals: u32| room::Era {
         successions,
         removals,
@@ -726,7 +726,7 @@ fn chain(held: &Audience, log: &Log, successions: u32) -> Chain {
     let mut chain = Vec::with_capacity(log.digests().len() + 1);
     chain.push(([0; 32], era(0)));
     let mut removals = 0_u32;
-    for (entry, digest) in held.ring.entries.iter().zip(log.digests()) {
+    for (entry, digest) in ring.entries.iter().zip(log.digests()) {
         if matches!(entry.body.op, Op::Remove { .. }) {
             removals = removals.saturating_add(1);
         }

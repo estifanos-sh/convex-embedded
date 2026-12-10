@@ -24,7 +24,7 @@ use std::sync::Arc;
 use self::members::Members;
 use self::wired::Wired;
 use sequence::room::Header;
-pub use sequence::room::{Author, Era, Marks, Reference};
+pub use sequence::room::{Author, Era, Marks, Reference, Scope};
 use storage::push::{Image, Push};
 pub use storage::room::Room;
 pub use storage::room::{CellKey, Epoch, Presence, Proof, UnitKey};
@@ -176,7 +176,7 @@ pub struct Stream {
     /// last reported one ([`Self::fault`]); the event dropped the order, which the room's next event
     /// seats again from its records before it runs.
     unreported: Option<StorageError>,
-    /// The room's id, its audience row's, which a successor root keeps.
+    /// The room's id, its scope's ([`named`]), which a successor root keeps.
     name: Arc<str>,
     /// The root of the audience keyring the room is seated from: the one keyring its links tell
     /// tips and carry records of (docs/spec/sync/peers.yaml, Room, Keyrings).
@@ -243,14 +243,28 @@ fn unpacked(author: u64) -> Author {
     }
 }
 
+/// docs/spec/sync/peers.yaml, Scope: the longest scope id a stream's first bytes name, an account
+/// root's in hex.
+pub const NAMED: usize = 64;
+
+/// docs/spec/sync/peers.yaml, Scope: the id the room of `scope` is named by on its streams, in its
+/// frames' digests and in the store: its audience row's id, or its account root's in hex.
+#[must_use]
+pub fn named(scope: &Scope) -> String {
+    match scope {
+        Scope::Account { root } => value::Hex::encode(root),
+        Scope::Audience { audience } => audience.clone(),
+    }
+}
+
 impl Stream {
-    /// The stream of the room `name`, its audience row's id, whose order `store` holds, whose ring
-    /// the keyring root `ring` places, at the device `key`, whose author the verified logs make
-    /// `me`, among `members`; `secret` keys the witness's order; `tables` what the device's schema
-    /// lets its frames write.
+    /// The stream of the room of `scope`, whose order `store` holds, whose ring the keyring root
+    /// `ring` places, at the device `key`, whose author the verified logs make `me`, among
+    /// `members`; `secret` keys the witness's order; `tables` what the device's schema lets its
+    /// frames write.
     #[must_use]
     pub fn new(
-        (store, name): (Arc<EmbeddedStore>, &str),
+        (store, scope): (Arc<EmbeddedStore>, Scope),
         ring: Key,
         key: Key,
         me: Author,
@@ -258,9 +272,7 @@ impl Stream {
         members: &[Member],
         (tables, rule): (Tables, Rule),
     ) -> Self {
-        let scope = sequence::room::Scope::Audience {
-            audience: name.to_owned(),
-        };
+        let name = named(&scope);
         let order = store.rooms().seat(Room::new(me, scope));
         let mut stream = Self {
             store,

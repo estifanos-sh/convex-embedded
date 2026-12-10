@@ -288,7 +288,12 @@ impl Product {
         let rule: remote::link::room::Rule =
             std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false);
         Stream::new(
-            (store, NAME),
+            (
+                store,
+                remote::link::room::Scope::Audience {
+                    audience: NAME.to_owned(),
+                },
+            ),
             [0; 32],
             key,
             me,

@@ -49,7 +49,12 @@ fn key(account: u8) -> [u8; 32] {
 /// The stream of `account`'s device among `members`, its order in a store of its own.
 fn end(account: u8, members: &[Member]) -> Stream {
     Stream::new(
-        (super::memory(), NAME),
+        (
+            super::memory(),
+            remote::link::room::Scope::Audience {
+                audience: NAME.to_owned(),
+            },
+        ),
         ROOM,
         key(account),
         author(account),
