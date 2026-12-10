@@ -1587,11 +1587,6 @@ impl Deployment {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo: rows a link's verdict named, handed the driver.
-    pub fn resolve(&mut self, inserts: Vec<(String, String)>) {
-        self.driver.resolve(value::Time::ZERO, inserts);
-    }
-
     /// The resolves the driver sent and the rows they named.
     pub const fn resolves(&self) -> (u64, u64) {
         self.driver.resolves()

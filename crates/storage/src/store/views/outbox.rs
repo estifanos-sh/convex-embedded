@@ -35,13 +35,6 @@ pub struct Replayed {
 }
 
 impl Outbox<'_> {
-    /// docs/spec/storage/outbox.md, Framed: the chain call `id`'s frame took on a peer link,
-    /// which its push states (docs/spec/sync/peers.yaml, Chain).
-    pub fn chain(&self, id: &str) -> Result<Option<[u8; 8]>, StorageError> {
-        self.store
-            .read(|txn| txn.driver.outbox_read(&mut |outbox| outbox.chain(id)))
-    }
-
     /// docs/spec/storage/outbox.md, Kept
     pub fn keep(&self) -> Result<usize, StorageError> {
         self.store
@@ -224,7 +217,6 @@ impl Outbox<'_> {
                         after_images_commit_ts: false,
                         handed: None,
                         declared: Vec::new(),
-                        framed: None,
                         reads: Vec::new(),
                         written,
                         swaps: Vec::new(),

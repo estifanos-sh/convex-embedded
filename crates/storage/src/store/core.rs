@@ -180,10 +180,6 @@ impl EmbeddedStore {
             let store = opened.map(|driver| Self {
                 lease: Guarded::new(entropy.uuid()),
                 session: Guarded::new((entropy.uuid(), 0)),
-                peers: Guarded::new(super::session::Peers::Unread),
-                custody: Guarded::new(std::collections::BTreeSet::new()),
-                landed: Guarded::new(super::session::Landed::default()),
-                answered: Guarded::new(Vec::new()),
                 rowed: Guarded::new(None),
                 entropy: Guarded::new(entropy),
                 driver,
@@ -216,8 +212,6 @@ impl EmbeddedStore {
                 replayed: super::AtomicU64::new(0),
                 retried: super::AtomicU64::new(0),
                 walked: super::AtomicU64::new(0),
-                #[cfg(feature = "counters")]
-                woken: super::AtomicU64::new(0),
                 #[cfg(feature = "counters")]
                 writers: super::AtomicU64::new(0),
                 stages: Guarded::new(super::content::Stages::default()),
@@ -436,8 +430,6 @@ impl EmbeddedStore {
     pub(super) fn partition_forget(&self) {
         self.fields.lock().forget();
         self.held.lock().forget();
-        *self.landed.lock() = super::session::Landed::default();
-        self.peers.write(super::session::Peers::Unread);
         self.rowed.write(None);
         self.lease.write(self.entropy.lock().uuid());
     }

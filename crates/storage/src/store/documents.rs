@@ -644,47 +644,6 @@ impl Txn<'_> {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Effects: the queuing commit completes `framed` with its
-    /// record's counter, rows and the rows they stand on, stamped `stamp`, and queues it; one
-    /// not `gated` waits on its gate unstamped until its first send stamps it (Stamp).
-    fn commit_frame(
-        &self,
-        framed: crate::types::Framed,
-        record: &crate::push::Push,
-        (stamp, gated): (u64, bool),
-    ) -> Result<(), StorageError> {
-        let crate::types::Framed { mut frame, before } = framed;
-        let turn = self.session_turn(record.counter)?;
-        (frame.draw, frame.counter) = (turn.draw, turn.counter);
-        frame.push = record.counter;
-        frame.stamp = stamp;
-        if !gated {
-            self.session_waits(turn)?;
-        }
-        frame.fields.clone_from(&record.fields);
-        for (author, turn) in self.fields_needs(&frame.fields)? {
-            frame.needs.push(crate::push::Need {
-                author,
-                draw: turn.draw,
-                counter: turn.counter,
-            });
-        }
-        frame
-            .needs
-            .sort_unstable_by_key(|need| (need.author, need.draw, need.counter));
-        frame.needs.dedup();
-        let framed = self.held_framed(&record.held, frame.author)?;
-        frame.held = super::session::held(&frame.images, &record.held, framed)?;
-        frame.writer = self.held_writer(&frame.held)?;
-        frame.succeeds = self.held_succeeds(record.counter)?;
-        self.session_queued(&frame, &record.mutation_id, &before)?;
-        Ok(())
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the commit's one pass, with the bench's phase guards beside it"
-    )]
     pub(super) fn commit_batch(
         &self,
         batch: &mut WriteBatch,
@@ -710,28 +669,6 @@ impl Txn<'_> {
         #[cfg(feature = "counters")]
         let held_phase = crate::Phase::enter("held");
         let (held, writes) = self.held_split(writes)?;
-        let (stamp, gated) = match options.push.as_ref().and_then(|push| push.framed.as_ref()) {
-            Some(_) => {
-                let rows = BatchRows::new(batch);
-                let names = self.session_marked(
-                    held.iter()
-                        .filter(|write| !rows.fresh(&write.row.table, &write.row.document_id))
-                        .map(|write| {
-                            (
-                                write.row.table.as_str(),
-                                write.row.document_id.as_str(),
-                                write.field.as_str(),
-                            )
-                        }),
-                )?;
-                if self.session_queue_gated(names)? {
-                    (self.session_stamp()?, true)
-                } else {
-                    (crate::keyspace::session::WAITING, false)
-                }
-            }
-            None => (0, true),
-        };
         let held = match &options.push {
             _ if held.is_empty() => Vec::new(),
             Some(push) => self.held_commit(
@@ -741,11 +678,11 @@ impl Txn<'_> {
                     id: push.record.mutation_id.clone(),
                     time: push.record.mutation_time,
                 }),
-                (push.handed, stamp),
+                push.handed,
                 &push.record.args,
                 &push.declared,
             )?,
-            None => self.held_commit(batch, held, None, (None, 0), &value::Value::Null, &[])?,
+            None => self.held_commit(batch, held, None, None, &value::Value::Null, &[])?,
         };
         #[cfg(feature = "counters")]
         drop(held_phase);
@@ -789,9 +726,6 @@ impl Txn<'_> {
                     .push(row.name.clone());
             }
             name(&mut push.record.after_images, &named);
-            if let Some(framed) = push.framed.as_deref_mut() {
-                name(&mut framed.frame.images, &named);
-            }
             drop(named);
             for (place, value) in authored.shown {
                 self.fields_show(&mut push.record.after_images, &place, value)?;
@@ -801,9 +735,6 @@ impl Txn<'_> {
             push.record.minted = authored.minted;
             push.record.fields = authored.fields;
             push.record.held = held;
-            if let Some(framed) = push.framed.take() {
-                self.commit_frame(*framed, &push.record, (stamp, gated))?;
-            }
             self.write_push_envelope(push, &options.mutation, &result)?;
         }
         result.commit_ts = timestamp;

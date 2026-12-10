@@ -18,7 +18,6 @@ counters = ["remote/counters", "runtime/counters", "storage/counters"]
 [dependencies]
 base64 = { workspace = true }
 binding = { workspace = true }
-endpoint = { workspace = true }
 pack = { workspace = true }
 remote = { workspace = true }
 runtime = { workspace = true }

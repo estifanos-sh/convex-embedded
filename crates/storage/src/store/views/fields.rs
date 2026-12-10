@@ -6,24 +6,9 @@ use crate::keyspace::fields::FieldPlace;
 use crate::store::StorageError;
 use crate::types::{CommitResult, RetainedRevision};
 
-/// What the deployment's decision of records with no row logged did: the commits, the revisions
-/// it kept, and the held records the frames it woke placed.
-type Unlogged = (
-    Vec<CommitResult>,
-    Vec<RetainedRevision>,
-    Vec<crate::PlacedHeld>,
-);
-
-/// What an own record waits on (docs/spec/sync/peers.yaml, Return).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stands {
-    /// A field it wrote whose log has yet to land (docs/spec/fields/log.yaml, Unlanded): it
-    /// carries no row of it yet, and the landing makes its write one, on whatever frontier.
-    Unlanded,
-    /// The least other member's row, `(author, turn)`, its field rows stand on that this store
-    /// holds unanswered.
-    Row(u32, crate::Turn),
-}
+/// What the deployment's decision of records with no row logged did: the commits and the
+/// revisions it kept.
+type Unlogged = (Vec<CommitResult>, Vec<RetainedRevision>);
 
 scoped! {
     /// The device's field logs (`crate::fields`): what the driver follows and applies. Each call
@@ -150,71 +135,19 @@ impl Fields<'_> {
         self.store.read(|txn| txn.fields_disclosers(table, row))
     }
 
-    /// docs/spec/sync/peers.yaml, Return: the least other member's record, `(author, counter)`,
-    /// whose row of `fields` this store holds unanswered; none where it holds none.
-    pub fn needs(
-        &self,
-        fields: &[crate::push::FieldRow],
-    ) -> Result<Option<(u32, crate::Turn)>, StorageError> {
-        self.store
-            .read(|txn| Ok(txn.fields_needs(fields)?.into_iter().min()))
-    }
-
-    /// docs/spec/sync/peers.yaml, Return: what this member's queued `push` waits on before the
-    /// deployment may take it, none where it waits on nothing: the one rule the link machine and
-    /// the driver's hold both judge by.
-    pub fn stands(&self, push: &crate::push::Push) -> Result<Option<Stands>, StorageError> {
-        self.store.read(|txn| {
-            if txn.fields_landing(push)? {
-                return Ok(Some(Stands::Unlanded));
-            }
-            Ok(txn
-                .fields_needs(&push.fields)?
-                .into_iter()
-                .min()
-                .map(|(author, turn)| Stands::Row(author, turn)))
-        })
-    }
-
-    /// docs/spec/sync/peers.yaml, Return: the rows of other members, `(author, turn)`, this
-    /// store answered since this was last asked.
-    #[expect(
-        clippy::redundant_closure_for_method_calls,
-        reason = "the method's path takes one Txn lifetime, the read a higher-ranked one"
-    )]
-    pub fn answers(&self) -> Result<Vec<(u32, crate::Turn)>, StorageError> {
-        self.store.read(|txn| txn.fields_answers())
-    }
-
-    /// docs/spec/sync/peers.yaml, Waited: the placed record, `(author, turn)`, a held record
-    /// of `held` stands on, one the deployment has not admitted; none where none is.
-    pub fn held_resting(
-        &self,
-        held: &[crate::push::HeldRow],
-    ) -> Result<Option<(u32, crate::Turn)>, StorageError> {
-        self.store.read(|txn| txn.held_resting(held))
-    }
-
-    /// docs/spec/fields/log.yaml, Spent: a link opened, or an author left the link set; answers
-    /// how many rows of other members it asks the deployment's log of.
-    pub fn reask(&self) -> Result<usize, StorageError> {
-        self.store.read(|txn| txn.atomic(|| txn.fields_reasked()))
-    }
-
     /// docs/spec/fields/log.yaml, Spent: the rows to ask the deployment's log of, at most `limit`.
     pub fn asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         self.store.read(|txn| txn.fields_asking(limit))
     }
 
     /// docs/spec/fields/log.yaml, Spent: the deployment decided the records of `rows` with no
-    /// row logged; with the held records the frames it woke placed (docs/spec/sync/peers.yaml,
-    /// Released).
+    /// row logged.
     pub fn unlogged(&self, rows: &[Asked]) -> Result<Unlogged, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| {
-                let (mut flipped, mut placed) = (Vec::new(), Vec::new());
-                let committed = txn.fields_unlogged(rows, &mut flipped, &mut placed)?;
-                Ok((committed, flipped, placed))
+                let mut flipped = Vec::new();
+                let committed = txn.fields_unlogged(rows, &mut flipped)?;
+                Ok((committed, flipped))
             })
         })
     }
@@ -309,8 +242,7 @@ impl Fields<'_> {
         self.store.read(|txn| {
             txn.atomic(|| {
                 let mut flipped = Vec::new();
-                let (fed, committed) =
-                    txn.fields_feed(place, tail, up_to, (&mut flipped, &mut Vec::new()))?;
+                let (fed, committed) = txn.fields_feed(place, tail, up_to, &mut flipped)?;
                 Ok((fed, committed, flipped))
             })
         })

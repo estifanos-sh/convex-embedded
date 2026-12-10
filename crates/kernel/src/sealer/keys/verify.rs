@@ -1,6 +1,5 @@
 //! Verifying the logs and rings the keyring tables hold, and the audiences and eras they open.
 
-#[cfg(feature = "counters")]
 use super::chain;
 use super::{
     Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holdings, KEY_ID,
@@ -284,7 +283,6 @@ impl Keys {
     }
 
     /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
-    #[cfg(feature = "counters")]
     pub(crate) fn account(
         &self,
         device: &[u8; 32],

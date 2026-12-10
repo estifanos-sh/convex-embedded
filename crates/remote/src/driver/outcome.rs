@@ -162,8 +162,6 @@ pub enum Effect {
     Apply(Verdict),
     /// Kept as a `rejected` revision with its code (docs/spec/mutations/revisions.yaml, Archive).
     Archive(RejectionCode),
-    /// docs/spec/fields/conflicts.yaml, Front
-    Register,
     /// The replica is reclaimed through the answer's `readyThrough` (docs/spec/sync/reclaim.yaml,
     /// Settled).
     Reclaim,
@@ -381,25 +379,17 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
 const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) {
     const RECLAIMED: RejectionCode = RejectionCode::Reclaimed;
     match (entry, answer, gap) {
-        (Entry::Asked, Answer::Applied(verdict), _) => (
-            State::Applied(verdict),
-            Effects::one(Effect::Apply(verdict)),
-        ),
         (_, Answer::Applied(verdict), _) => (
             State::Applied(verdict),
-            Effects::two(Effect::Register, Effect::Apply(verdict)),
+            Effects::one(Effect::Apply(verdict)),
         ),
         (_, Answer::Refused(RECLAIMED) | Answer::Acked, _) => (
             State::Refused(RECLAIMED),
             Effects::two(Effect::Archive(RECLAIMED), Effect::Reclaim),
         ),
-        (Entry::Asked, Answer::Refused(code), _) => {
+        (_, Answer::Refused(code), _) => {
             (State::Refused(code), Effects::one(Effect::Archive(code)))
         }
-        (_, Answer::Refused(code), _) => (
-            State::Refused(code),
-            Effects::two(Effect::Register, Effect::Archive(code)),
-        ),
         (Entry::Asked, Answer::OutOfOrder | Answer::Clock | Answer::Unbound, _) => {
             (State::Queued, Effects::two(Effect::Unask, Effect::Resend))
         }

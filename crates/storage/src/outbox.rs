@@ -46,7 +46,6 @@ const SETTLED: u8 = 3;
 const SETTLED_TEXT: usize = "{\"settled\":[]}".len();
 const BOUND: u8 = 4;
 const KEPT: u8 = 5;
-const FRAMED: u8 = 6;
 /// docs/spec/storage/outbox.md, Coded: a committed write, its body the value codec's.
 const CODED: u8 = 7;
 /// docs/spec/storage/outbox.md, Base: a row's base, its body the value codec's.
@@ -314,8 +313,6 @@ pub(crate) enum Frame {
         identity: String,
         pairs: Vec<(String, String)>,
     },
-    /// The identity call `id`'s frame took on a peer link (docs/spec/storage/outbox.md, Framed).
-    Framed { id: String, framing: Signer },
     /// A row's base, its record's body as [`Frame::based`] lays it (docs/spec/storage/outbox.md,
     /// Base).
     Based(Vec<u8>),
@@ -343,7 +340,7 @@ impl Frame {
     pub(crate) const fn joined(&self) -> usize {
         match self {
             Self::Bound { pairs, .. } => pairs.len(),
-            Self::Settled(_) | Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => 0,
+            Self::Settled(_) | Self::Call { .. } | Self::Based(_) => 0,
         }
     }
 
@@ -351,7 +348,7 @@ impl Frame {
     pub(crate) fn unjoin(&mut self, joined: usize) {
         match self {
             Self::Bound { pairs, .. } => pairs.truncate(joined),
-            Self::Settled(_) | Self::Call { .. } | Self::Framed { .. } | Self::Based(_) => {}
+            Self::Settled(_) | Self::Call { .. } | Self::Based(_) => {}
         }
     }
 
@@ -763,63 +760,6 @@ fn uncoded() -> StorageError {
     )
 }
 
-/// docs/spec/storage/outbox.md, Framed: the member that signed a call's frame, the frame's
-/// number, the stamp it took (L), the line and root of the replica that wrote it, and its chain.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signer {
-    pub writer: u32,
-    pub frame: u64,
-    pub stamp: u64,
-    pub line: [u8; 16],
-    pub root: [u8; 16],
-    pub chain: [u8; 8],
-}
-
-impl Signer {
-    /// The body of call `id`'s framed record: the id's length and bytes, then each field, its
-    /// numbers big-endian.
-    fn body(&self, id: &str) -> Result<Vec<u8>, StorageError> {
-        let length = u32::try_from(id.len()).map_err(|_| oversized())?;
-        let mut out = Vec::with_capacity(4 + id.len() + 4 + 16 + 40);
-        out.extend_from_slice(&length.to_be_bytes());
-        out.extend_from_slice(id.as_bytes());
-        out.extend_from_slice(&self.writer.to_be_bytes());
-        out.extend_from_slice(&self.frame.to_be_bytes());
-        out.extend_from_slice(&self.stamp.to_be_bytes());
-        out.extend_from_slice(&self.line);
-        out.extend_from_slice(&self.root);
-        out.extend_from_slice(&self.chain);
-        Ok(out)
-    }
-
-    fn decode(body: &[u8]) -> Result<(String, Self), StorageError> {
-        let shape = || {
-            unreadable("a framed record is not its id, writer, frame, stamp, line, root and chain")
-        };
-        let (length, rest) = body.split_first_chunk::<4>().ok_or_else(shape)?;
-        let length = u32::from_be_bytes(*length) as usize;
-        let (id, rest) = rest.split_at_checked(length).ok_or_else(shape)?;
-        let id = std::str::from_utf8(id).map_err(|_| shape())?.to_owned();
-        let (writer, rest) = rest.split_first_chunk::<4>().ok_or_else(shape)?;
-        let (frame, rest) = rest.split_first_chunk::<8>().ok_or_else(shape)?;
-        let (stamp, rest) = rest.split_first_chunk::<8>().ok_or_else(shape)?;
-        let (line, rest) = rest.split_first_chunk::<16>().ok_or_else(shape)?;
-        let (root, rest) = rest.split_first_chunk::<16>().ok_or_else(shape)?;
-        let chain: [u8; 8] = rest.try_into().map_err(|_| shape())?;
-        Ok((
-            id,
-            Self {
-                writer: u32::from_be_bytes(*writer),
-                frame: u64::from_be_bytes(*frame),
-                stamp: u64::from_be_bytes(*stamp),
-                line: *line,
-                root: *root,
-                chain,
-            },
-        ))
-    }
-}
-
 /// One record of a frame's payload (docs/spec/storage/outbox.md, Records).
 enum Record<'a> {
     Written(Written<'a>),
@@ -835,7 +775,6 @@ enum Record<'a> {
         table: &'a str,
         key: String,
     },
-    Framed(String, Signer),
     Store([u8; 16]),
     Batch {
         sequence: u64,
@@ -886,10 +825,6 @@ fn records(payload: &[u8]) -> Result<Vec<(Record<'_>, usize, usize)>, StorageErr
                     table,
                     key,
                 }
-            }
-            FRAMED => {
-                let (id, framing) = Signer::decode(body)?;
-                Record::Framed(id, framing)
             }
             STORE => Record::Store(
                 body.try_into()
@@ -2193,8 +2128,6 @@ struct Rows {
     /// The newest coded base of each row, by partition, table and key.
     keys: FxHashMap<Row, usize>,
     parts: FxHashMap<String, Part>,
-    /// docs/spec/storage/outbox.md, Framed: each live call's framed record, where it lies.
-    framed: FxHashMap<String, (Signer, Spot)>,
 }
 
 impl Rows {
@@ -2314,10 +2247,6 @@ impl Index {
                 self.take_based((identity.to_owned(), table.to_owned(), key), spot);
                 Ok(())
             }
-            Record::Framed(id, framing) => {
-                self.take_framed(&id, framing, spot);
-                Ok(())
-            }
             Record::Store(store) => {
                 self.take_store(store, spot.weight);
                 Ok(())
@@ -2392,10 +2321,6 @@ impl Index {
             }
             Taken::Bound(identity, pairs) => {
                 self.take_bound(identity, pairs, spot.weight);
-                Ok(())
-            }
-            Taken::Framed(id, framing) => {
-                self.take_framed(id, framing.clone(), spot);
                 Ok(())
             }
             Taken::Store(store) => {
@@ -2558,10 +2483,6 @@ impl Index {
             return;
         };
         for id in ids {
-            if let Some((_, spot)) = held.framed.remove(id) {
-                self.live -= spot.weight;
-                self.dead += spot.weight;
-            }
             let Some(call) = held
                 .at
                 .remove(id)
@@ -2640,23 +2561,6 @@ impl Index {
         self.rewrites = self.rewriting(&kept);
         self.kept = kept;
         self.listed = weight;
-    }
-
-    /// docs/spec/storage/outbox.md, Framed: live while its call is.
-    fn take_framed(&mut self, id: &str, framing: Signer, spot: Spot) {
-        let Some(held) = self.rows.rows_mut() else {
-            self.live += spot.weight;
-            return;
-        };
-        if !held.at.contains_key(id) {
-            self.dead += spot.weight;
-            return;
-        }
-        if let Some((_, before)) = held.framed.insert(id.to_owned(), (framing, spot)) {
-            self.live -= before.weight;
-            self.dead += before.weight;
-        }
-        self.live += spot.weight;
     }
 
     /// docs/spec/storage/outbox.md, Batch: the batches before a record naming another store are
@@ -3462,10 +3366,6 @@ impl Outbox {
             };
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
-            if let Some((framing, _)) = left.framed.get(&call.id) {
-                let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
-                index.take_framed(&call.id, framing.clone(), spot);
-            }
         }
         Ok(())
     }
@@ -3964,10 +3864,6 @@ impl Outbox {
                     }
                     .payload(&mut staged.text);
                 }
-                Frame::Framed { id, framing } => {
-                    staged.begin(FRAMED, Taken::Framed(id, framing))?;
-                    staged.piece(Piece::Owned(framing.body(id)?));
-                }
             }
         }
         Ok(staged)
@@ -4186,10 +4082,6 @@ impl Outbox {
             let body = Self::call_body(&here, held, &self.index.bound, call)?;
             let spot = writer.record(CODED, &body)?;
             index.take_coded(&call.id, &call.identity, &body, spot)?;
-            if let Some((framing, _)) = held.framed.get(&call.id) {
-                let spot = writer.record(FRAMED, &framing.body(&call.id)?)?;
-                index.take_framed(&call.id, framing.clone(), spot);
-            }
         }
         for (base, stood) in held.stood.iter().enumerate() {
             if stood.counted && !laid[base] {
@@ -4991,16 +4883,6 @@ impl Outbox {
         Ok(self.rows()?.at.contains_key(id))
     }
 
-    /// docs/spec/storage/outbox.md, Framed: the chain call `id`'s frame took, kept whatever
-    /// writer a rotation moved the call to; none for a call no session sent.
-    pub(crate) fn chain(&mut self, id: &str) -> Result<Option<[u8; 8]>, StorageError> {
-        Ok(self
-            .rows()?
-            .framed
-            .get(id)
-            .map(|(framing, _)| framing.chain))
-    }
-
     /// Only a carry queues a call already written.
     pub(crate) fn carrying(&self, id: &str) -> bool {
         self.index
@@ -5048,10 +4930,6 @@ impl Outbox {
             receipt: called
                 .receipt
                 .map(|receipt| (receipt.owner, receipt.mutation, receipt.result)),
-            framing: rows
-                .framed
-                .get(&call.id)
-                .map(|(framing, _)| framing.clone()),
         }))
     }
 
@@ -5142,8 +5020,6 @@ pub struct Carried {
     pub images: Vec<Image>,
     /// The receipt its client awaits: the client, its mutation id and the value its run returned.
     pub receipt: Option<(String, String, Value)>,
-    /// The identity its frame took on a peer link (docs/spec/storage/outbox.md, Framed).
-    pub framing: Option<Signer>,
 }
 
 fn extend(runs: &mut Vec<Run>, identity: &str, at: u64, length: u64) {
@@ -5267,7 +5143,6 @@ struct Batched<'a> {
 enum Piece<'a> {
     Head([u8; RECORD]),
     Fixed([u8; 16]),
-    Owned(Vec<u8>),
     Bytes(&'a [u8]),
 }
 
@@ -5276,7 +5151,6 @@ impl Piece<'_> {
         match self {
             Self::Head(bytes) => bytes,
             Self::Fixed(bytes) => bytes,
-            Self::Owned(bytes) => bytes,
             Self::Bytes(bytes) => bytes,
         }
     }
@@ -5412,7 +5286,6 @@ enum Taken<'a> {
     /// A run of settled frames.
     Settled(&'a [Frame]),
     Bound(&'a str, &'a [(String, String)]),
-    Framed(&'a str, &'a Signer),
     Store([u8; 16]),
     Batch(u64),
 }

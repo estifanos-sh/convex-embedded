@@ -31,7 +31,6 @@ pub(crate) mod revisions;
 pub(crate) mod rooms;
 pub(crate) mod schedules;
 pub(crate) mod search;
-pub(crate) mod session;
 pub(crate) mod table;
 
 use std::cell::{Cell, RefCell};

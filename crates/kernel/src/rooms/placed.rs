@@ -1,32 +1,11 @@
 //! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
 
 use super::{
-    BTreeMap, BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Listed, Outbox, Principal, Reach,
-    Rooms, StorageError, Stream, Value, Writer, filed, frames, units,
+    BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Outbox, Principal, Reach, Rooms,
+    StorageError, Stream, Value, Writer, filed, frames, units,
 };
 
 impl Rooms {
-    /// docs/spec/sync/peers.yaml, Carried: the room frames of another device of this account's
-    /// record `counter` of the replica `replica`, each the signed header and signature its author
-    /// built in the record's commit, as this end's held rooms took them, for the record's carried
-    /// push to send (`y`). Its claims stay its author's own push's.
-    pub(crate) fn carried(&self, replica: &[u8; 16], counter: u64) -> Vec<storage::room::Pushed> {
-        let principal = Principal::replica(replica, counter);
-        self.held
-            .values()
-            .filter_map(|held| {
-                let (header, signature, arrivals) = held.stream.carried(principal)?;
-                Some(storage::room::Pushed {
-                    room: held.stream.name().to_owned(),
-                    header,
-                    signature,
-                    claims: Vec::new(),
-                    arrivals,
-                })
-            })
-            .collect()
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `mutation`, whose
     /// run wrote `written`, inside that commit's transaction, `event`: each room it wrote rows of
     /// frames its projection, signed by the device key, and claims the foreign records placed
@@ -244,13 +223,11 @@ impl Rooms {
     /// a burst carrying its own before the bytes queued after the fence
     /// (docs/spec/storage/durability.md, Marker), and each message on its room's stream.
     ///
-    /// `endpoint` is the endpoint's relay while it is open; `principal` the session's members,
-    /// which the session dials.
+    /// `endpoint` is the endpoint's relay while it is open.
     pub(crate) fn drain(
         &mut self,
         store: &EmbeddedStore,
         endpoint: Reach<'_>,
-        principal: &BTreeMap<[u8; 32], Listed>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         self.tell(outbox)?;
@@ -278,10 +255,21 @@ impl Rooms {
             }
         }
         for effect in self.effects.drain(..) {
+            if let CoreEffect::Unlink {
+                refusal: Some(refusal),
+                ..
+            } = &effect
+            {
+                self.refusal = Some(if refusal == "limit" {
+                    "limit"
+                } else {
+                    "identity"
+                });
+            }
             outbox.effect(&effect);
         }
         if asked && let Reach::Open(relay) = endpoint {
-            self.dial(store, relay, principal, outbox)?;
+            self.dial(store, relay, outbox)?;
         }
         Ok(())
     }

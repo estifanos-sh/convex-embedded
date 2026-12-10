@@ -103,16 +103,9 @@ pub(crate) enum Table {
     FieldHeldDocs = 114,
     FieldHeldRecords = 115,
     Book = 116,
-    Session = 117,
-    SessionFrames = 118,
-    SessionCells = 119,
     FieldBases = 120,
     Keyrings = 121,
-    SessionFields = 122,
-    SessionUnasked = 123,
-    SessionUnfiled = 124,
-    SessionLanded = 125,
-    SessionRows = 126,
+    FieldAsks = 122,
     RoomFrames = 127,
     RoomFacts = 128,
     FieldWindow = 131,
@@ -129,7 +122,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 69] = [
+    pub(crate) const GENERATION: [Self; 62] = [
         Self::Meta,
         Self::Mutations,
         Self::Revs,
@@ -188,14 +181,7 @@ impl Table {
         Self::FieldHeldDocs,
         Self::FieldHeldRecords,
         Self::Book,
-        Self::Session,
-        Self::SessionFrames,
-        Self::SessionCells,
-        Self::SessionFields,
-        Self::SessionUnasked,
-        Self::SessionUnfiled,
-        Self::SessionLanded,
-        Self::SessionRows,
+        Self::FieldAsks,
         Self::Keyrings,
         Self::RoomFrames,
         Self::RoomFacts,
@@ -209,7 +195,7 @@ impl Table {
     /// cells stand on the rows the copy carries; and of `Counts`
     /// and `Meta`, only the upload count, the identity state and its results' confirmation. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 52] = [
+    pub(crate) const CARRIED: [Self; 45] = [
         Self::FieldMeta,
         Self::FieldWindow,
         Self::FieldBases,
@@ -249,14 +235,7 @@ impl Table {
         Self::ResultDigests,
         Self::ResultsLive,
         Self::Book,
-        Self::Session,
-        Self::SessionFrames,
-        Self::SessionCells,
-        Self::SessionFields,
-        Self::SessionUnasked,
-        Self::SessionUnfiled,
-        Self::SessionLanded,
-        Self::SessionRows,
+        Self::FieldAsks,
         Self::Keyrings,
         Self::RoomFrames,
         Self::RoomFacts,

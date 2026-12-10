@@ -89,9 +89,6 @@ pub struct PushEnvelope {
     /// Answered), bound to hosted ids as the call sends it.
     pub rows: Vec<Wrote>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
-    /// docs/spec/sync/peers.yaml, Signed: the author's session chain through the record's frame,
-    /// where the pushing end holds it, which the author's admission keeps.
-    pub chain: Option<storage::Chain>,
     /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read, by
     /// table, each by its hosted id once the store maps it, which binding rewrites.
     pub reads: Vec<(String, String)>,
@@ -202,7 +199,6 @@ impl PushEnvelope {
                 .enumerate()
                 .map(RevisionCheckpoint::decode)
                 .collect(),
-            chain: None,
             reads: queued.reads,
             unfolded,
             frames: queued.frames,
@@ -270,7 +266,6 @@ impl PushEnvelope {
                 })
                 .collect(),
         );
-        self.signed(&mut entry);
         paged(
             &mut entry,
             "h",
@@ -449,13 +444,6 @@ impl PushEnvelope {
         Some(Json::Owned(Value::String(text)))
     }
 
-    /// docs/spec/sync/peers.yaml, Signed: the author's session chain, where the record has one.
-    fn signed<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
-        if let Some(chain) = self.chain {
-            entry.push(("g", Json::Owned(Value::Bytes(chain.to_vec()))));
-        }
-    }
-
     /// The clock, ids minted, mutation and prints an entry names between its inserts and its
     /// checkpoints: the logical fingerprint's eight bytes, then, where `rows`, each row's print
     /// (docs/spec/sync/push.yaml, Sent).
@@ -506,7 +494,6 @@ impl PushEnvelope {
             ("a", Json::Owned(Value::Object(value::Object::default()))),
             ("c", Json::Owned(count(self.counter))),
         ];
-        self.signed(&mut entry);
         self.named(&mut entry, false);
         entry.extend([
             why,
@@ -807,13 +794,6 @@ pub(crate) struct Batch<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
-    /// docs/spec/fields/conflicts.yaml, Front: one less than the least stamp among the device's
-    /// frames not yet admitted, its clock when none is; none for a store with no session, a
-    /// carried batch, or a cut one that frames nothing.
-    pub low: Option<u64>,
-    /// docs/spec/sync/peers.yaml, Moved: the retired writer's counter the replica's push 0 is,
-    /// stated by a batch carrying push 0 of a writer its rotation moved records to.
-    pub from: Option<u64>,
     /// docs/spec/sync/reclaim.yaml, Sealed: the writers the replica retired none of whose records
     /// it holds queued, which the deployment admits nothing more of.
     pub retired: &'a [[u8; 16]],
@@ -843,16 +823,10 @@ impl<'a> Batch<'a> {
         if let Epoch::Named(id) = self.epoch {
             request.push(("epoch", Json::Text(id)));
         }
-        if let Some(from) = self.from {
-            request.push(("from", Json::Owned(count(from))));
-        }
         if let Some(held) = self.held {
             request.push(("held", held.json()));
         }
         request.push(("kind", Json::Text("batch")));
-        if let Some(low) = self.low {
-            request.push(("low", Json::Owned(count(low))));
-        }
         if let Some(partition) = self.partition {
             request.push(("partition", Json::Text(partition)));
         }

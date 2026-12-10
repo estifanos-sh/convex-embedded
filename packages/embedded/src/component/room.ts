@@ -12,13 +12,14 @@ import { Header } from "../sequence/room/header";
 import { Marks } from "../sequence/room/marks";
 import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
-import { decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
+import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
 import type {
   Departed,
   Ranked,
   Room as RoomLaw,
+  Scope as ScopeLaw,
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
@@ -396,7 +397,7 @@ export class Room {
     taken: readonly { writer: string; counter: number }[],
     room: string,
   ): Promise<Rendered[]> {
-    const scope: Scope = { kind: "audience", audience: room };
+    const scope = decodeNamed(room);
     const out: Rendered[] = [];
     for (const { writer, counter } of taken) {
       const reference = (await this.#framed(writer, counter)).get(room);
@@ -616,7 +617,7 @@ export class Room {
   /** {@link Ranked} */
   static framed(this: void, { room, bytes }: { room: string; bytes: ArrayBuffer }): ArrayBuffer {
     return Writer.encode((out) => {
-      encodeScope(out, { kind: "audience", audience: room });
+      encodeScope(out, decodeNamed(room));
       out.raw(new Uint8Array(bytes));
     }).slice().buffer;
   }
@@ -725,6 +726,8 @@ export class Room {
     log: string,
   ): Promise<{ key: Uint8Array; era: Era } | undefined> {
     if (author.account < 1 || author.device < 1 || author.account > anchor) return undefined;
+    if (decodeNamed(room).kind === "account")
+      return await this.#accounted(room, author, anchor, log);
     for await (const audience of this.ctx.db
       .query("keyrings")
       .withIndex("by_row", (q) => q.eq("row", room))) {
@@ -748,18 +751,34 @@ export class Room {
         .withIndex("by_root", (q) => q.eq("root", Hex.encode(account)))
         .unique();
       if (head?.user === undefined) return undefined;
-      const seated = Room.#op(await this.#entry(head._id, author.device - 1));
-      const key =
-        (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
-          ? seated.member.key
-          : seated?.op === "reset"
-            ? seated.keep
-            : seated?.op === "approved"
-              ? seated.member
-              : undefined;
+      const key = Room.#seated(await this.#entry(head._id, author.device - 1));
       return key === undefined ? undefined : { key, era: await this.#era(audience, anchor) };
     }
     return undefined;
+  }
+
+  /**
+   * {@link ScopeLaw}: the key of `author`, `(device place, 1)`, on the account log whose root `room`
+   * names and whose entry ending its first `anchor` entries is `log`: the device its entry at the
+   * device place seats, read as an audience's member device is, and the era the log states there.
+   */
+  async #accounted(
+    room: string,
+    author: Author,
+    anchor: number,
+    log: string,
+  ): Promise<{ key: Uint8Array; era: Era } | undefined> {
+    if (author.device !== 1) return undefined;
+    const head = await this.ctx.db
+      .query("keyrings")
+      .withIndex("by_root", (q) => q.eq("root", room))
+      .unique();
+    if (head?.user === undefined || anchor > head.length) return undefined;
+    const tip = await this.#entry(head._id, anchor - 1);
+    if (tip === undefined || Hex.encode(new Hasher(Domain.SEAL_ENTRY).fixed(tip).finish()) !== log)
+      return undefined;
+    const key = Room.#seated(await this.#entry(head._id, author.account - 1));
+    return key === undefined ? undefined : { key, era: await this.#era(head, anchor) };
   }
 
   /**
@@ -807,6 +826,19 @@ export class Room {
       .withIndex("by_keyring_and_at", (q) => q.eq("keyring", keyring).eq("at", at))
       .unique();
     return row === null ? undefined : new Uint8Array(row.bytes);
+  }
+
+  /** The device key an account log's entry seats, which a later `Add`, `Remove` or restore leaves
+   * verifying what it signed (sync/keys.yaml, Slot); none for an entry that seats no device. */
+  static #seated(this: void, bytes: Uint8Array | undefined): Uint8Array | undefined {
+    const seated = Room.#op(bytes);
+    return (seated?.op === "root" || seated?.op === "add") && seated.member.kind === "device"
+      ? seated.member.key
+      : seated?.op === "reset"
+        ? seated.keep
+        : seated?.op === "approved"
+          ? seated.member
+          : undefined;
   }
 
   /** An entry's op; none for bytes that are no entry, which the component stores none of. */

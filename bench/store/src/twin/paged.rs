@@ -27,13 +27,6 @@ const WAITED: f64 = 0.5;
 /// The store loses power after a write in the window this often, the next write its fresh
 /// writer's (docs/spec/sync/reclaim.yaml, Fresh).
 const CUT: f64 = 0.5;
-/// The store is a session member this often, and another member's frame carries a row standing
-/// on the window's first row, which waits until that page files the row and then rises in the
-/// same page (docs/spec/sync/peers.yaml, Placed): the page renders nothing still, and the row's
-/// mark, which the log brings with the next page, is kept with the rest.
-const RISEN: f64 = 0.5;
-/// The other member's mark.
-const PEERED: &str = "S";
 /// A write between two pages is one mutation patching the field twice this often, the second
 /// patch an edit of the first, while the field waits unrendered.
 const TWICE: f64 = 0.5;
@@ -47,7 +40,6 @@ pub(super) struct Paged {
     pub marks: u64,
     pub waited: u64,
     pub cut: u64,
-    pub risen: u64,
     pub twice: u64,
 }
 
@@ -59,21 +51,13 @@ impl Paged {
         self.marks += other.marks;
         self.waited += other.waited;
         self.cut += other.cut;
-        self.risen += other.risen;
         self.twice += other.twice;
     }
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} paged landings ({} feed pages, {} local writes between pages, {} beside a page waiting on an own answer, {} across a power cut, {} with a member's placed row risen in the window, {} mutations patching the field twice between pages, {} other writer's marks kept) (log.yaml, Unrendered)",
-            self.cases,
-            self.pages,
-            self.writes,
-            self.waited,
-            self.cut,
-            self.risen,
-            self.twice,
-            self.marks
+            "{} paged landings ({} feed pages, {} local writes between pages, {} beside a page waiting on an own answer, {} across a power cut, {} mutations patching the field twice between pages, {} other writer's marks kept) (log.yaml, Unrendered)",
+            self.cases, self.pages, self.writes, self.waited, self.cut, self.twice, self.marks
         )
     }
 }
@@ -136,7 +120,6 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     let pages = 2 + random.below(MARKS.len() - 1);
     let waited = random.next() < WAITED;
     let cut = random.next() < CUT;
-    let risen = !waited && Random::new(seed ^ 0x7269_7365).next() < RISEN;
     let mut doubled = Random::new(seed ^ 0x7477_6963);
     let mut note = Note::new(dir, seed, shape)?;
     let mut model = Fold::new(shape.kind(), Fold::TOP);
@@ -155,15 +138,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
     };
     model.apply(&base).map_err(|error| engine(&error))?;
     note.feed(&[&base], false)?;
-    if risen {
-        note.store
-            .session()
-            .open(0)
-            .map_err(super::deployment::held)?;
-    }
     let other = Writer([9; sequence::WRITER]);
-    let peer = Writer([7; sequence::WRITER]);
-    let mut placed = None;
     let mut stamp = 2;
     let early = if waited {
         let shown = note.value()?;
@@ -194,78 +169,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
             rows.push(logged);
             stamp += 1;
         }
-        if let Some(row) = placed.take() {
-            rows.insert(0, row);
-        }
-        if page == 0 && risen {
-            let head = model.value(None).map_err(|error| engine(&error))?;
-            placed = Some(committed(
-                &mut model,
-                (&peer, 1),
-                MINT * 7,
-                &shape.marked(&head, PEERED),
-                stamp,
-            )?);
-            stamp += 1;
-        }
         log.push(rows);
-    }
-    if let Some(row) = &placed {
-        return Err(format!(
-            "paged: the member's row {row:?} found no page after the first"
-        ));
-    }
-    if risen {
-        let Some(row) = log.get(1).and_then(|rows| rows.first()) else {
-            return Err("paged: no second page carries the member's row".to_owned());
-        };
-        let (table, row_id, field) = note.place();
-        let frame = storage::push::Frame {
-            author: 1,
-            draw: 0,
-            counter: 1,
-            push: 0,
-            stamp: 1,
-            needs: Vec::new(),
-            inserts: Vec::new(),
-            fields: vec![storage::push::FieldRow {
-                table,
-                row_id,
-                field,
-                row: Row {
-                    stamp: sequence::fold::PENDING,
-                    ..row.clone()
-                }
-                .encode(),
-                digest: String::new(),
-                argument: None,
-                expected: None,
-            }],
-            held: Vec::new(),
-            writer: Some(peer.0.to_vec()),
-            succeeds: None,
-            images: Vec::new(),
-            unset: Vec::new(),
-        };
-        let shown = note.value()?;
-        let offered = note
-            .store
-            .session()
-            .place(&[frame], &[], &[])
-            .map_err(super::deployment::held)?;
-        if offered.waits != 1 || offered.fields != 0 {
-            return Err(format!(
-                "paged: the member's row named the window's first row and filed {} row(s), {} waiting, before it arrived",
-                offered.fields, offered.waits
-            ));
-        }
-        if shape.compared(&note.value()?) != shape.compared(&shown) {
-            return Err(format!(
-                "paged: a member's waiting row rendered: read {:?}, shown {shown:?}",
-                note.value()?
-            ));
-        }
-        counted.risen += 1;
     }
     let mut sent = Vec::with_capacity(4 * pages);
     for (page, filed) in log.iter().enumerate() {
@@ -328,8 +232,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Paged) -> Out<()> {
             "paged: the note's head: read {read:?}, the deployment's {want:?}"
         ));
     }
-    let peered = risen.then_some(PEERED);
-    for mark in MARKS.iter().take(pages).copied().chain(peered) {
+    for mark in MARKS.iter().take(pages).copied() {
         if !holds(shape, &read, mark) {
             return Err(format!(
                 "paged: the other writer's {mark} is lost: read {read:?} ({} writes between {pages} pages{}{})",

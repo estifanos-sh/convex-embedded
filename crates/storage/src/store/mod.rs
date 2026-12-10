@@ -57,18 +57,17 @@ pub mod room;
 mod run;
 mod schedule;
 mod search;
-mod session;
 mod snapshot;
 mod txn;
 mod upload;
 pub(crate) mod views;
 pub mod walk;
 
+pub use held::{LeftHeld, PlacedHeld, Rendered};
 pub use migration::target::Target;
 #[cfg(feature = "counters")]
 pub use records::Samples;
 pub(crate) use revision::REVISIONS;
-pub use session::{Decided, Given, LeftHeld, Placed, PlacedHeld, Rendered};
 pub(crate) use txn::Txn;
 pub use views::{FieldAt, doc::Builds, doc::Built, doc::Documents, maintenance::MaintenanceStep};
 
@@ -115,19 +114,6 @@ pub struct EmbeddedStore {
     lease: Guarded<[u8; 16]>,
     /// This instance's Convex session: its id and the request id it numbers from.
     session: Guarded<([u8; 16], u32)>,
-    /// The member index of the peer session open in the partition it stands in, once read from
-    /// its head, so a run in a partition with none reads no head.
-    peers: Guarded<session::Peers>,
-    /// docs/spec/mutations/admission.yaml, Asked: the dots of this member's records a neighbour
-    /// holds in custody, which no rewrite of the outbox may touch.
-    custody: Guarded<std::collections::BTreeSet<crate::Turn>>,
-    /// docs/spec/fields/conflicts.yaml, Front: the held fields this process knows landed at or
-    /// past the store's registration, which an own frame's gate reads.
-    landed: Guarded<session::Landed>,
-    /// docs/spec/sync/peers.yaml, Return: the rows of other writers this store answered since a
-    /// session's link last asked, by writer and counter: an own record standing on one looks
-    /// again, and no other does. An open starts with none, its links asking each record anew.
-    answered: Guarded<Vec<(sequence::Writer, u64)>>,
     /// docs/spec/sync/peers.yaml, Released: whether a room's render stands on any row of the
     /// partition it stands in, once read, so a device that holds no room reads no row's room
     /// state.
@@ -179,9 +165,6 @@ pub struct EmbeddedStore {
     replayed: AtomicU64,
     retried: AtomicU64,
     walked: AtomicU64,
-    /// The frame rows a wait woke (docs/spec/sync/peers.yaml, Placed).
-    #[cfg(feature = "counters")]
-    woken: AtomicU64,
     /// Reads of the replica's writers, which a removal's cost counts.
     #[cfg(feature = "counters")]
     writers: AtomicU64,

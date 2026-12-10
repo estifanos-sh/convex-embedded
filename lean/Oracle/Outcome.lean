@@ -73,7 +73,6 @@ def effectJson : Effect → Json
   | .receipt => "receipt"
   | .apply v => Json.arr #["apply", verdictJson v]
   | .archive c => Json.arr #["archive", codeJson c]
-  | .register => "register"
   | .reclaim => "reclaim"
   | .remint => "remint"
   | .reclock => "reclock"

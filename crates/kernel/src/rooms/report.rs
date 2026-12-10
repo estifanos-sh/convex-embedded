@@ -46,16 +46,14 @@ impl Rooms {
                     .routes()
                     .into_iter()
                     .map(|(author, route)| PeersRoute {
-                        author: 0,
                         link: route.via,
-                        leaving: false,
                         held: i64::from(route.held),
                         heard: i64::from(route.heard),
-                        room: Some(room.stream.name().to_owned()),
-                        member: Some(PeersPlace {
+                        room: room.stream.name().to_owned(),
+                        member: PeersPlace {
                             account: author.account,
                             device: author.device,
-                        }),
+                        },
                     })
             })
             .collect()

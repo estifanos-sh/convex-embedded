@@ -235,11 +235,6 @@ impl Client {
         self.driver.share(now, below, asked);
     }
 
-    /// docs/spec/sync/pages.yaml, Echo
-    pub(crate) fn resolve(&mut self, now: Time, inserts: Vec<(String, String)>) {
-        self.driver.resolve(now, inserts);
-    }
-
     pub(crate) fn listed(&mut self) -> bool {
         self.driver.listed()
     }
@@ -259,8 +254,7 @@ impl Client {
         self.driver.keyring_answers()
     }
 
-    /// docs/spec/mutations/admission.yaml, Carried: hands the driver the records the session
-    /// released to push, releasing what the driver answers at once.
+    /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn carry(
         &mut self,
         now: Time,

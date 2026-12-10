@@ -2,8 +2,8 @@
 
 use super::{
     BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
-    Listed, Outbox, Reader, Room, Rooms, Scope, Seated, Side, StorageError, Stream, VecDeque,
-    Writer, unasked,
+    Outbox, Reader, Room, Rooms, Scope, Seated, Side, StorageError, Stream, VecDeque, Writer,
+    unasked,
 };
 
 impl Rooms {
@@ -124,8 +124,16 @@ impl Rooms {
     }
 
     /// The endpoint's link to `key` opened: the dialer asks a stream for each room both ends hold.
+    /// One to a key no held room seats is refused `identity` (docs/spec/sync/peers.yaml, Dialed).
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
         self.reported = None;
+        if !self.seats(&key) {
+            self.effects.push(CoreEffect::Unlink {
+                link,
+                refusal: Some("identity".to_owned()),
+            });
+            return;
+        }
         let side = if dialed {
             Side::Dialed(VecDeque::new())
         } else {
@@ -183,6 +191,9 @@ impl Rooms {
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
         at.channels.insert(stream, Channel::Carried(handle));
+        if matches!(scope, Scope::Account { .. }) {
+            self.refusal = None;
+        }
         room.stream.linked(handle, &at.key);
         self.carried.insert(
             handle,
@@ -348,14 +359,13 @@ impl Rooms {
     }
 
     /// docs/spec/sync/peers.yaml, Homes, Dialed: each key the streams asked dialed that no link
-    /// reaches, no dial is out for and the session does not dial itself, at its book addresses,
+    /// reaches and no dial is out for, at its book addresses,
     /// and through the relay when its home relay is the endpoint's own; one neither reaches
     /// counted unsent until an event moves it.
     pub(super) fn dial(
         &mut self,
         store: &EmbeddedStore,
         relay: Option<&str>,
-        principal: &BTreeMap<[u8; 32], Listed>,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
         let linked: BTreeSet<[u8; 32]> = self.links.values().map(|link| link.key).collect();
@@ -367,7 +377,7 @@ impl Rooms {
             .map(|(key, _)| *key)
             .collect();
         for key in &asked {
-            if principal.contains_key(key) || self.refused.contains(key) {
+            if self.refused.contains(key) {
                 continue;
             }
             let addresses = store.book().read(key)?;

@@ -49,17 +49,8 @@ impl Seed {
         signing.sign(&digest.finish()).to_bytes()
     }
 
-    /// docs/spec/sync/peers.yaml, Signed: the seed's signature of a session frame it authors,
-    /// over the frame's bytes.
-    #[must_use]
-    pub fn framed(&self, frame: &[u8]) -> [u8; 64] {
-        use ed25519_dalek::Signer as _;
-        let signing = ed25519_dalek::SigningKey::from_bytes(&self.0);
-        signing.sign(&frame_digest(frame)).to_bytes()
-    }
-
-    /// docs/spec/sync/peers.yaml, Tree and Released: the seed's signature of what it says of a
-    /// session beside its frames, a link note or a verdict, `statement` as the link carries it.
+    /// docs/spec/sync/peers.yaml, Released: the seed's signature of a verdict it states beside its
+    /// frames, `statement` as the link carries it.
     #[must_use]
     pub fn said(&self, statement: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
@@ -78,28 +69,13 @@ impl Seed {
     }
 }
 
-fn frame_digest(frame: &[u8]) -> [u8; 32] {
-    let mut digest = Hasher::new(Domain::SESSION_FRAME);
-    digest.bytes(frame);
-    digest.finish()
-}
-
-/// The frame domain under an empty frame, then the statement: a frame's digest is its length and
-/// its bytes, and no frame is empty, so no statement's digest is a frame's.
 fn statement_digest(statement: &[u8]) -> [u8; 32] {
-    let mut digest = Hasher::new(Domain::SESSION_FRAME);
-    digest.bytes(&[]).fixed(statement);
+    let mut digest = Hasher::new(Domain::STATEMENT);
+    digest.fixed(statement);
     digest.finish()
 }
 
-/// docs/spec/sync/peers.yaml, Signed: whether `signature` is the device key `key`'s of the session
-/// frame `frame`, verified strictly (docs/spec/sync/keys.yaml, Strict).
-#[must_use]
-pub fn framed_by(key: &[u8; 32], frame: &[u8], signature: &[u8; 64]) -> bool {
-    verified(key, &frame_digest(frame), signature)
-}
-
-/// docs/spec/sync/peers.yaml, Tree and Released: whether `signature` is the device key `key`'s of
+/// docs/spec/sync/peers.yaml, Released: whether `signature` is the device key `key`'s of
 /// `statement`, verified strictly (docs/spec/sync/keys.yaml, Strict).
 #[must_use]
 pub fn said_by(key: &[u8; 32], statement: &[u8], signature: &[u8; 64]) -> bool {

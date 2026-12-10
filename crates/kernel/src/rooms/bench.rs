@@ -377,8 +377,7 @@ impl Bench {
         store: &EmbeddedStore,
         endpoint: Reach<'_>,
     ) -> Result<Vec<CoreEffect>, StorageError> {
-        self.rooms
-            .drain(store, endpoint, &BTreeMap::new(), &mut self.outbox)?;
+        self.rooms.drain(store, endpoint, &mut self.outbox)?;
         let released = self.outbox.release();
         let mut input = Reader::new(&released);
         let mut effects = Vec::new();

@@ -343,24 +343,20 @@ export const BINDING_DECLARATION = {
     },
     // The \`peers\` report (docs/spec/sync/peers.yaml, Observed), each part read from the structure
     // that holds it. A link: its id, whether this end dialed it, and its life's state
-    // (\`endpoint::peer::State\`). A member: its key, author index and home relay, how many of the
-    // book's addresses of it are IPv4 and IPv6 (never the addresses), and its link. A route: the
-    // link an author's frames come over, \`leaving\` while its \`left\` is not yet in, the
-    // counter of its last frame held and the greatest a head or \`hello\` named; a room author's
-    // also names its room, the audience row's id, and its member, the author's account and device
-    // places, its link the one it takes the author from (docs/spec/sync/peers.yaml, Room). A removal: a
-    // membership delete pending at this device, its audience row, the room account it removes and
-    // how many of the room's member devices' frames show they hold it. The frames: the link
-    // machine's counts, the frames waiting on a barrier, and this member's records held back from
-    // the deployment. A room: its audience row's id and each member account but this device's
-    // alone, by the user its verified log roots: the turns this end holds and has heard of its
-    // other devices, summed, and the user whose device it takes them from, none while no link
-    // carries them.
+    // (\`endpoint::peer::State\`). A member, a device of the account scope: its key and home
+    // relay, how many of the book's addresses of it are IPv4 and IPv6 (never the addresses), and
+    // its link. A route: the link an author's frames come over, the turn of its last frame held
+    // and the greatest a head or \`hello\` named, its scope's id and its member, the author's
+    // account and device places (docs/spec/sync/peers.yaml, Room). A removal: a membership delete
+    // pending at this device, its audience row, the room account it removes and how many of the
+    // room's member devices' frames show they hold it. A room: its audience row's id and each
+    // member account but this device's alone, by the user its verified log roots: the turns this
+    // end holds and has heard of its other devices, summed, and the user whose device it takes
+    // them from, none while no link carries them.
     PeersLink: { fields: { link: "u32", key: "bytes", dialed: "bool", state: "str" } },
     PeersMember: {
       fields: {
         key: "bytes",
-        index: "u32",
         relay: "str?",
         v4: "u32",
         v6: "u32",
@@ -370,13 +366,11 @@ export const BINDING_DECLARATION = {
     PeersPlace: { fields: { account: "u32", device: "u32" } },
     PeersRoute: {
       fields: {
-        author: "u32",
         link: "u32?",
-        leaving: "bool",
         held: "i64",
         heard: "i64",
-        room: "str?",
-        member: "PeersPlace?",
+        room: "str",
+        member: "PeersPlace",
       },
     },
     PeersRemoval: { fields: { table: "str", row: "str", account: "u32", holders: "u32" } },
@@ -391,38 +385,16 @@ export const BINDING_DECLARATION = {
         convicted: "PeersDevice[]",
       },
     },
-    PeersFrames: {
-      fields: {
-        frames: "i64",
-        frameBytes: "i64",
-        duplicates: "i64",
-        coalesced: "i64",
-        carried: "i64",
-        carriedBytes: "i64",
-        verdicts: "i64",
-        unheld: "i64",
-        pending: "i64",
-        refused: "i64",
-        forged: "i64",
-        exiled: "i64",
-        strangers: "i64",
-        tips: "i64",
-        keys: "i64",
-        waiting: "u32",
-        held: "u32",
-      },
-    },
     // Where the session and the endpoint stand: \`open\` while a handle is, the endpoint's state
-    // and this device's key, author index and home relay, the relay's state (\`relayed\` once its
-    // handshake completed, \`down\` the reason it last went down, none since), the members wanted,
-    // the links to no member, the routes and the frames, none while no session runs, the
-    // removals pending in the device's rooms, and its rooms' members.
+    // and this device's key and home relay, the relay's state (\`relayed\` once its handshake
+    // completed, \`down\` the reason it last went down, none since), the members wanted, the links
+    // to no member, the routes, the removals pending in the device's rooms, and its rooms'
+    // members.
     PeersReport: {
       fields: {
         open: "bool",
         endpoint: "bool",
         key: "bytes?",
-        index: "u32?",
         relay: "str?",
         relayed: "bool",
         down: "str?",
@@ -431,7 +403,6 @@ export const BINDING_DECLARATION = {
         members: "PeersMember[]",
         strangers: "PeersLink[]",
         routes: "PeersRoute[]",
-        frames: "PeersFrames?",
         removals: "PeersRemoval[]",
         rooms: "PeersRoom[]",
       },
@@ -747,13 +718,12 @@ export const BINDING_DECLARATION = {
         // Members): while it is open the core wants the directory members of the partition the
         // store stands in, less itself, and each open is answered with \`browse\`.
         endpoint: { open: "bool", relay: "str?" },
-        // A session (docs/spec/sync/peers.yaml, Members): \`session\` opens one handle, or closes
-        // one, answered once the store's session stands as the handles left say: the first open
-        // opens it, so every later write of this device is framed, and the last close closes it,
-        // dropping every foreign cell (Closed). The endpoint's links: \`dialed\`, the dial of
+        // A session (docs/spec/sync/peers.yaml, Scope): \`session\` opens one handle, or closes
+        // one, answered once the handles left say: the first open seats the account scope and the
+        // last close unseats it. The endpoint's links: \`dialed\`, the dial of
         // \`key\` the \`dial\` effect asked made \`link\`, none when it cannot be dialed;
         // \`linked\`, the link's handshake completed with \`key\` proven; \`received\`, bytes of
-        // its stream \`channel\`, in order, 0 the principal stream; \`writable\`, that stream takes
+        // its stream \`channel\`, in order; \`writable\`, that stream takes
         // bytes again; \`channeled\`, a room's stream \`channel\` on the link, \`opened\` when the
         // \`channel\` effect asked it and none when the far end opened it (docs/spec/sync/peers.yaml,
         // Room), none at all when the link took no more; \`unlinked\`, it ended, \`ended\` the

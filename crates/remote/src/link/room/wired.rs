@@ -28,6 +28,8 @@ pub(super) const UNDECIDED: u64 = 10;
 pub(super) const REJECTED: u64 = 11;
 pub(super) const CHAIN: u64 = 12;
 pub(super) const HOLDS: u64 = 14;
+pub(super) const LANE: u64 = 15;
+pub(super) const CARRIED: u64 = 16;
 
 /// A message as the wire carries it, its frames' writes named.
 pub(super) enum Wired {
@@ -79,6 +81,13 @@ pub fn body(room: &str, writes: &[Named]) -> Digest {
         }
     });
     hasher.finish()
+}
+
+fn carried_encode(out: &mut Writer, replica: &wire::Replica, push: &storage::push::Push) {
+    out.u64(CARRIED);
+    out.raw(&replica.id);
+    out.raw(&replica.root);
+    push.encode(out);
 }
 
 pub(super) fn signed_encode(out: &mut Writer, (header, signature): &(Header, [u8; 64])) {
@@ -194,6 +203,11 @@ impl Wired {
                 author_encode(out, *author);
                 out.u32(*turn);
             }
+            Message::Lane { up } => {
+                out.u64(LANE);
+                out.bool(*up);
+            }
+            Message::Carried { replica, push } => carried_encode(out, replica, push),
             Message::Chain { headers } => {
                 out.u64(CHAIN);
                 out.count(headers.len());
@@ -206,7 +220,7 @@ impl Wired {
 
     pub(super) fn decode(bytes: &[u8], room: &str) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
-        let wired = match input.tag(HOLDS + 1)? {
+        let wired = match input.tag(CARRIED + 1)? {
             HELLO => Self::Message(Message::Hello {
                 vector: input.list(&mut |input| {
                     Ok((author_decode(input)?, input.u32()?, input.array::<32>()?))
@@ -266,6 +280,14 @@ impl Wired {
             HOLDS => Self::Message(Message::Holds {
                 author: author_decode(&mut input)?,
                 turn: input.u32()?,
+            }),
+            LANE => Self::Message(Message::Lane { up: input.bool()? }),
+            CARRIED => Self::Message(Message::Carried {
+                replica: wire::Replica {
+                    id: input.array::<16>()?,
+                    root: input.array::<16>()?,
+                },
+                push: Box::new(storage::push::Push::decode(&mut input)?),
             }),
             _ => return Err(input.refusal_at(0, "a room message's tag")),
         };

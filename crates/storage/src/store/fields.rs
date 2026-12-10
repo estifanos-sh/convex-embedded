@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod placed;
 
-pub(super) use placed::authored;
-pub(in crate::store) use placed::{Roomed, Woken};
+pub(in crate::store) use placed::Roomed;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::fold::{Fold, Frontier, Op, PENDING, Pager, Row};
@@ -931,7 +930,7 @@ impl Txn<'_> {
                 }
             }
             push.fields = kept;
-            if push.fields.len() != before && !self.queued_push_handed(&push)? {
+            if push.fields.len() != before {
                 self.queued_push_held_write(&mutation_id, &push)?;
             }
         }
@@ -2569,7 +2568,7 @@ impl Txn<'_> {
             let (fed, committed) = self.fields_tail(
                 &place,
                 (tail, Some(page.up_to)),
-                (&mut out.flipped, &mut out.placed),
+                &mut out.flipped,
                 (&mut kept, &mut taken),
             )?;
             out.tailed.extend(committed);
@@ -2590,9 +2589,7 @@ impl Txn<'_> {
             out.fed.push((place, fed));
         }
         for (row, tailed) in rows {
-            for (place, committed) in
-                self.fields_row(row, tailed, Some((&mut out.flipped, &mut out.placed)))?
-            {
+            for (place, committed) in self.fields_row(row, tailed, Some(&mut out.flipped))? {
                 if committed.is_empty() {
                     continue;
                 }
@@ -2630,7 +2627,7 @@ impl Txn<'_> {
         &self,
         (table, row): (&str, &str),
         mut tailed: Vec<Tailed>,
-        mut filing: Option<(&mut Vec<RetainedRevision>, &mut Vec<super::PlacedHeld>)>,
+        mut filing: Option<&mut Vec<RetainedRevision>>,
     ) -> Result<Vec<(FieldPlace, Vec<CommitResult>)>, StorageError> {
         let identity = self.fields_identity();
         let runtime = self.store().runtime(table)?;
@@ -2723,13 +2720,13 @@ impl Txn<'_> {
             }
             let mut committed = Vec::new();
             match (render, taken, filing.as_mut()) {
-                (true, taken, Some((flipped, placed))) if windowed => {
+                (true, taken, Some(flipped)) if windowed => {
                     let kind = self.fields_kind(table, &place.2)?;
                     let Some(settled) = self.fields_window_file(
                         &place,
                         (&kind, &mut meta),
                         taken,
-                        (&mut committed, flipped, placed),
+                        (&mut committed, flipped),
                     )?
                     else {
                         if !committed.is_empty() {
@@ -2883,15 +2880,11 @@ impl Txn<'_> {
         place: &FieldPlace,
         tail: &Tail,
         up_to: Option<i64>,
-        (flipped, placed): (&mut Vec<RetainedRevision>, &mut Vec<super::PlacedHeld>),
+        flipped: &mut Vec<RetainedRevision>,
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let (mut kept, mut taken) = (None, None);
-        let (mut fed, mut committed) = self.fields_tail(
-            place,
-            (tail, up_to),
-            (flipped, placed),
-            (&mut kept, &mut taken),
-        )?;
+        let (mut fed, mut committed) =
+            self.fields_tail(place, (tail, up_to), flipped, (&mut kept, &mut taken))?;
         let tailed = Tailed {
             field: place.2.clone(),
             up_to,
@@ -2900,7 +2893,7 @@ impl Txn<'_> {
             taken,
         };
         for (shown, mut rendered) in
-            self.fields_row((&place.0, &place.1), vec![tailed], Some((flipped, placed)))?
+            self.fields_row((&place.0, &place.1), vec![tailed], Some(flipped))?
         {
             if shown == *place
                 && !rendered.is_empty()
@@ -3021,7 +3014,7 @@ impl Txn<'_> {
         &self,
         place: &FieldPlace,
         (tail, up_to): (&Tail, Option<i64>),
-        (flipped, placed): (&mut Vec<RetainedRevision>, &mut Vec<super::PlacedHeld>),
+        flipped: &mut Vec<RetainedRevision>,
         (kept, taken): (&mut Option<Meta>, &mut Option<Page>),
     ) -> Result<(Fed, Vec<CommitResult>), StorageError> {
         let identity = self.fields_identity();
@@ -3075,13 +3068,7 @@ impl Txn<'_> {
             (writer, &writers),
         )?;
         if let Some(counter) = stop.at {
-            self.fields_risen(
-                place,
-                &before,
-                &meta,
-                false,
-                (&mut committed, flipped, placed),
-            )?;
+            self.fields_risen(place, &before, &meta)?;
             return Ok((Fed::Wait(counter), committed));
         }
         // docs/spec/fields/log.yaml, Unrendered: from the page holding a row the device holds
@@ -3200,15 +3187,7 @@ impl Txn<'_> {
                 self.store().fields.lock().changed.insert(place.clone());
             }
         }
-        if meta.landed()
-            && self.fields_risen(
-                place,
-                &before,
-                &meta,
-                landing,
-                (&mut committed, flipped, placed),
-            )?
-        {
+        if meta.landed() && self.fields_risen(place, &before, &meta)? {
             moved = true;
             if let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? {
                 meta = risen;
@@ -3380,11 +3359,7 @@ impl Txn<'_> {
         place: &FieldPlace,
         (kind, meta): (&Kind, &mut Meta),
         taken: Option<Page>,
-        (committed, flipped, placed): (
-            &mut Vec<CommitResult>,
-            &mut Vec<RetainedRevision>,
-            &mut Vec<super::PlacedHeld>,
-        ),
+        (committed, flipped): (&mut Vec<CommitResult>, &mut Vec<RetainedRevision>),
     ) -> Result<Option<bool>, StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
@@ -3425,7 +3400,7 @@ impl Txn<'_> {
         if pages > 0 {
             self.driver.keys(&mut |keys| keys.field_window_drop(at))?;
         }
-        if self.fields_risen(place, &before, meta, false, (committed, flipped, placed))?
+        if self.fields_risen(place, &before, meta)?
             && let Some(risen) = self.driver.keys(&mut |keys| keys.field_meta_read(at))?
         {
             *meta = risen;
@@ -3709,11 +3684,9 @@ impl Txn<'_> {
             keys.field_own_delete(at, &writer, counter)?;
             keys.field_shown_delete(at, &writer, counter)?;
             keys.field_deferred_delete(at, &writer, counter)?;
-            keys.session_ask_delete(at, &writer, counter)?;
-            keys.session_unasked_delete(at, &writer, counter)?;
+            keys.field_ask_delete(at, &writer, counter)?;
             keys.field_owed_delete(at, &writer, counter)
         })?;
-        self.fields_heard(writer, counter)?;
         if changed {
             self.fields_owed_changed();
         }
@@ -4428,7 +4401,6 @@ impl Txn<'_> {
                         keys.field_own_delete(at, &writer, dot)?;
                         keys.field_shown_delete(at, &writer, dot)
                     })?;
-                    self.fields_heard(writer, dot)?;
                     if !reclaimed {
                         meta.spent.push((writer, dot, ordinal));
                         self.fields_unstood(at, &mut meta, (&writer, dot))?;
@@ -4823,7 +4795,6 @@ impl Txn<'_> {
     /// docs/spec/sync/reclaim.yaml, Rotate: a fresh writer, every queued record moved to it,
     /// counted from zero, its rows renamed.
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
-        self.store().custody.lock().clear();
         let identity = self.fields_identity();
         let mut replica = self.fields_replica()?;
         let queue = self.fields_queued()?;

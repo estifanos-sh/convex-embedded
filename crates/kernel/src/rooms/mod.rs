@@ -23,21 +23,20 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use binding::{
-    CoreEffect, PeersDevice, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
+    CoreEffect, PeersDevice, PeersLink, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser,
 };
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
     Author, Device, Era, Member, Out, Principal, Room as Order, Stream, frames, units,
 };
-use storage::{EmbeddedStore, Member as Listed, StorageError};
+use storage::{EmbeddedStore, StorageError};
 
 use value::{Digest, Hex, Reader, RowId, Value, Writer};
 
 use crate::outbox::Outbox;
 use crate::sealer::Seated;
 
-#[cfg(feature = "counters")]
 mod account;
 #[cfg(feature = "counters")]
 mod bench;
@@ -46,7 +45,6 @@ mod marker;
 mod placed;
 mod report;
 
-#[cfg(feature = "counters")]
 pub(crate) use self::account::Approval;
 #[cfg(feature = "counters")]
 pub use self::bench::Bench;
@@ -59,16 +57,8 @@ type Audience = (String, String);
 /// docs/spec/sync/peers.yaml, Scope
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Scope {
-    #[cfg_attr(
-        not(feature = "counters"),
-        expect(dead_code, reason = "docs/spec/sync/peers.yaml, Scope")
-    )]
-    Account {
-        root: Digest,
-    },
-    Audience {
-        audience: Audience,
-    },
+    Account { root: Digest },
+    Audience { audience: Audience },
 }
 
 impl Scope {
@@ -263,6 +253,17 @@ pub(crate) struct Rooms {
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
     /// the tips of, none since a stream opened.
     told: Option<u64>,
+    /// The device key the rooms were last seated at.
+    me: [u8; 32],
+    /// docs/spec/sync/peers.yaml, Observed: why the latest link was refused, until an account
+    /// scope's stream opens.
+    pub(crate) refusal: Option<&'static str>,
+    /// The principal the device's directory row lists it under, whose rows home the account
+    /// scope's devices (docs/spec/sync/peers.yaml, Homes).
+    pub(crate) principal: Option<String>,
+    /// docs/spec/sync/peers.yaml, Carried: the last queued push custody handed, by its commit
+    /// sequence and mutation id.
+    custodied: Option<(i64, String)>,
 }
 
 impl Rooms {
@@ -511,13 +512,15 @@ impl Rooms {
         anchors
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays, this
-    /// device `key` left out, and the wanted keys no held room names any more let go.
+    /// docs/spec/sync/peers.yaml, Homes: each held audience room's ask of its co-members' home
+    /// relays, this device `key` left out, and the wanted keys no held room names any more let go.
+    /// The account scope asks none: its devices' homes are the principal's own directory rows.
     fn ask(&mut self, key: &[u8; 32]) {
         self.asks = self
             .held
-            .values()
-            .filter_map(|room| {
+            .iter()
+            .filter(|(scope, _)| matches!(scope, Scope::Audience { .. }))
+            .filter_map(|(_, room)| {
                 let mut keys: Vec<[u8; 32]> = room
                     .members
                     .iter()
@@ -532,6 +535,7 @@ impl Rooms {
                 })
             })
             .collect();
+        self.me = *key;
         let held = &self.held;
         unasked(&mut self.wanted, &|key| {
             held.values().any(|room| room.seats(key))
@@ -622,7 +626,73 @@ impl Rooms {
 
     /// Every key the rooms' members name but this device's, which the book browses for.
     pub(crate) fn keys(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
-        self.asks.iter().flat_map(|home| home.keys.iter().copied())
+        let keys: BTreeSet<[u8; 32]> = self
+            .held
+            .values()
+            .flat_map(|room| room.members.iter())
+            .flat_map(|member| member.devices.iter().map(|device| device.key))
+            .filter(|device| *device != self.me)
+            .collect();
+        keys.into_iter()
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope, Observed: the links that carry the account scope's
+    /// stream, each to one of this account's devices.
+    pub(crate) fn accounted(&self) -> u32 {
+        let links: BTreeSet<u32> = self
+            .carried
+            .values()
+            .filter(|carried| matches!(carried.scope, Scope::Account { .. }))
+            .map(|carried| carried.link)
+            .collect();
+        u32::try_from(links.len()).unwrap_or(u32::MAX)
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: each device of the account scope but this one, its
+    /// home relay, and its link where one is open.
+    pub(crate) fn devices(&self) -> Vec<([u8; 32], Option<String>, Option<PeersLink>)> {
+        self.held
+            .iter()
+            .filter(|(scope, _)| matches!(scope, Scope::Account { .. }))
+            .flat_map(|(_, room)| room.members.iter())
+            .flat_map(|member| member.devices.iter().map(|device| device.key))
+            .filter(|device| *device != self.me)
+            .map(|device| {
+                let link = self
+                    .links
+                    .iter()
+                    .find(|(_, link)| link.key == device)
+                    .map(|(at, link)| Self::lived(*at, link));
+                (device, self.homes.get(&device).cloned().flatten(), link)
+            })
+            .collect()
+    }
+
+    /// docs/spec/sync/peers.yaml, Observed: the links to a key no seated scope names.
+    pub(crate) fn strangers(&self) -> Vec<PeersLink> {
+        self.links
+            .iter()
+            .filter(|(_, link)| !self.seats(&link.key))
+            .map(|(at, link)| Self::lived(*at, link))
+            .collect()
+    }
+
+    fn lived(at: u32, link: &Link) -> PeersLink {
+        PeersLink {
+            link: at,
+            key: link.key.to_vec(),
+            dialed: matches!(link.side, Side::Dialed(_)),
+            state: if link
+                .channels
+                .values()
+                .any(|channel| matches!(channel, Channel::Carried(_)))
+            {
+                "opened"
+            } else {
+                "linked"
+            }
+            .to_owned(),
+        }
     }
 
     /// An event that can make a member reachable: the endpoint opened, the book found it, or a
@@ -631,12 +701,27 @@ impl Rooms {
         self.redial = true;
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: the book's homes for the rooms held, read again when a
-    /// directory answer moved them; a move is an event a dial may now reach.
+    /// docs/spec/sync/peers.yaml, Homes: the book's homes for the rooms held, and for the account
+    /// scope's devices the principal's own directory rows, read again when a directory answer moved
+    /// them; a move is an event a dial may now reach.
     pub(crate) fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let mut homes = BTreeMap::new();
         for ask in &self.asks {
             homes.extend(store.book().homes(&ask.root)?);
+        }
+        if let Some(principal) = &self.principal
+            && self
+                .held
+                .keys()
+                .any(|scope| matches!(scope, Scope::Account { .. }))
+        {
+            homes.extend(
+                store
+                    .book()
+                    .wanted(principal)?
+                    .into_iter()
+                    .map(|(key, member)| (key, member.relay)),
+            );
         }
         if homes != self.homes {
             self.homes = homes;

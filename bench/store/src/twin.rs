@@ -3090,8 +3090,6 @@ pub fn run(args: &[String]) -> ExitCode {
         for seed in from..from.saturating_add(count) {
             let (counted, failure) = unlanded::pending(seed);
             cases.cases += counted.cases;
-            cases.lowered += counted.lowered;
-            cases.lowered_rows += counted.lowered_rows;
             cases.retired += counted.retired;
             cases.retired_writes += counted.retired_writes;
             if let Some(failure) = failure {
@@ -3100,9 +3098,9 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
         println!(
-            "pending: {} case(s); {} lowered ({} queued rows lowered), {} retired ({} writes \
-             checked) (log.yaml, Stated); {failed} failed",
-            cases.cases, cases.lowered, cases.lowered_rows, cases.retired, cases.retired_writes
+            "pending: {} case(s); {} retired ({} writes checked) (log.yaml, Stated); {failed} \
+             failed",
+            cases.cases, cases.retired, cases.retired_writes
         );
         return if failed == 0 {
             ExitCode::SUCCESS

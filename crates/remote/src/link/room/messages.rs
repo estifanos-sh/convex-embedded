@@ -28,6 +28,8 @@ impl Stream {
                 signature,
             } => self.heard(order, link, (author, turn), signature),
             Message::Holds { author, turn } => self.told_by(order, link, author, turn),
+            Message::Lane { up } => self.laned(link, up),
+            Message::Carried { replica, push } => self.handed(replica, *push),
             Message::Delete { deletion } => {
                 if !self.deleting(order, &deletion) {
                     self.counts.refused += 1;

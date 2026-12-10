@@ -70,8 +70,8 @@ data class PeerMember(val user: String, val held: Long, val heard: Long, val via
 }
 
 /**
- * A session this device shares with its principal's other signed-in devices, the members the
- * deployment's directory names (docs/spec/sync/peers.yaml, Members): while any session of the store
+ * A session this device shares with its principal's other signed-in devices, the devices its
+ * account's keyring names (docs/spec/sync/peers.yaml, Scope): while any session of the store
  * is open, each write of this device reaches the members it links to as it lands, and theirs reach
  * it, before the deployment answers; every link is found and dialed by the device itself, and
  * nothing a member does changes what the deployment decides.
@@ -99,8 +99,8 @@ class Session private constructor(private val client: MobileConvexClient, device
 
     /**
      * Closes this handle of the session, returned once its core let it go; the last one's close
-     * drops every write of another member the deployment has not answered
-     * (docs/spec/sync/peers.yaml, Closed). A second close returns at once.
+     * unseats its account scope, so another device's write the deployment has not answered
+     * shows no more (docs/spec/sync/peers.yaml, Scope). A second close returns at once.
      */
     suspend fun close() {
         if (state.getAndUpdate { SessionState.Closed } is SessionState.Closed) return
@@ -114,8 +114,8 @@ class Session private constructor(private val client: MobileConvexClient, device
     companion object {
         /**
          * Opens a session of [client]'s store, returned once its core holds the handle; it never
-         * waits on a peer, the network or sign-in. From then on, once the deployment's directory
-         * lists this device under the signed-in principal, each write it makes is shared.
+         * waits on a peer, the network or sign-in. From then on, once its account's keyring names
+         * this device, each write it makes is shared.
          *
          * @throws ServerError with [ServerError.code] `EMBEDDED_CLOSED` for a client already
          *   closed, `EMBEDDED_UNSUPPORTED` for one whose calls reach no store of this device

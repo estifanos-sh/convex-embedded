@@ -50,7 +50,6 @@ pub use keyspace::keyrings::{
     KeyringRecipient, KeyringSender, KeyringUnsent, KeyringWrap, KeyringsHeld,
 };
 pub use keyspace::schedules::SCHEDULED_FUNCTIONS;
-pub use keyspace::session::{Chain, Prior, Rank, Signature, Turn};
 /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
@@ -173,15 +172,14 @@ pub fn operated(
 #[cfg(feature = "counters")]
 pub use store::Samples;
 pub use store::views::deployment::Epoch;
-pub use store::views::fields::{Fields, Stands};
+pub use store::views::fields::Fields;
 pub use store::views::file::{CHUNK_ROOM, FileBody};
 pub use store::views::outbox::Replayed;
 pub use store::views::replica::Rotated;
 pub use store::walk;
 pub use store::{
-    Builds, Built, Decided, Documents, EmbeddedStore, FieldAt, Given, HeldPlace, Holds, LeftHeld,
-    MaintenanceStep, Moved, Placed, PlacedHeld, Rejected, Rendered, SEALED, Target, Written,
-    reference,
+    Builds, Built, Documents, EmbeddedStore, FieldAt, HeldPlace, Holds, LeftHeld, MaintenanceStep,
+    Moved, PlacedHeld, Rejected, Rendered, SEALED, Target, Written, reference,
 };
 pub use types::push;
 pub use types::{

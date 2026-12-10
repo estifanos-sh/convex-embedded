@@ -280,12 +280,3 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.remote_delete(&identity, commit_seq))
     }
 }
-
-/// docs/spec/mutations/admission.yaml, Asked: a record in a neighbour's custody is answered by its
-/// seed alone, so a rewrite of it would settle what the deployment never ran.
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn handed() -> StorageError {
-    StorageError::Invariant("a record a neighbour holds in custody is rewritten".to_owned())
-}

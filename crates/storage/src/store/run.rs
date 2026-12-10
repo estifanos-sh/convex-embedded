@@ -190,8 +190,6 @@ struct Built {
     images: Vec<crate::push::Image>,
     inserts: Vec<crate::push::Insert>,
     changed: Vec<RunChange>,
-    /// The record's frame, while a session is open.
-    framed: Option<crate::types::Framed>,
     /// What the record's run wrote.
     written: crate::types::Writes,
     /// Whether a written row holds a pending commit timestamp, which the commit allocates.
@@ -306,8 +304,6 @@ enum Undo {
 /// A mutation's staged state, held by the store from `run.start` to `run.finish`.
 pub(crate) struct Run {
     device: bool,
-    /// This member's index in the session open when the run started, for a run that pushes.
-    session: Option<u32>,
     time: f64,
     creation: Option<u64>,
     args: Option<Value>,
@@ -318,10 +314,6 @@ pub(crate) struct Run {
     /// The fields each row of `rows` was set, by its place there, kept only by a run that pushes:
     /// one that does not holds no mask and allocates none.
     masks: Vec<Set>,
-    /// What each stored row of `rows` held of the fields the run set, by its place there, taken
-    /// as the run first set each, kept only while a session is open: a frame's cells rest on it,
-    /// so its queuing commit reads no row again.
-    bases: Vec<Object>,
     mappings: Vec<IdMap>,
     mapped: FxHashSet<String>,
     /// Each table's hosted id length, read once a run.
@@ -339,7 +331,6 @@ pub(crate) struct Spare {
     rows: Vec<Touched>,
     at: HashTable<usize>,
     masks: Vec<Set>,
-    bases: Vec<Object>,
     delta: FxHashMap<String, i64>,
     doc_writes: Vec<DocWrite<'static>>,
 }
@@ -438,10 +429,9 @@ fn encode_without(fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
 }
 
 impl Run {
-    fn new(start: RunStart, time: f64, session: Option<u32>, spare: Spare) -> Self {
+    fn new(start: RunStart, time: f64, spare: Spare) -> Self {
         Self {
             device: start.device,
-            session,
             time,
             creation: None,
             args: start.args,
@@ -449,7 +439,6 @@ impl Run {
             push: start.push,
             rows: spare.rows,
             masks: spare.masks,
-            bases: spare.bases,
             at: spare.at,
             mappings: Vec::new(),
             mapped: FxHashSet::default(),
@@ -465,7 +454,6 @@ impl Run {
     fn spare(mut self) -> Spare {
         lsm::keep(&mut self.rows);
         lsm::keep(&mut self.masks);
-        lsm::keep(&mut self.bases);
         lsm::keep(&mut self.doc_writes);
         self.at.clear();
         self.at
@@ -477,7 +465,6 @@ impl Run {
             rows: self.rows,
             at: self.at,
             masks: self.masks,
-            bases: self.bases,
             delta: self.delta,
             doc_writes: self.doc_writes,
         }
@@ -563,57 +550,6 @@ impl Run {
         }
         if let Some(held) = self.masks.get_mut(index) {
             *held = mask;
-        }
-    }
-
-    /// What `current`, the row as the run holds it, holds of each of `names` the run has not yet
-    /// set, which is what the store holds: the fields an earlier write set are its mask's, and a
-    /// replace set them all. None outside a session or for a row it inserted, and none of a
-    /// collaborative field (`merged`), whose writes go as field rows and never as cells.
-    fn unbased(
-        &self,
-        (table, id): (&str, &str),
-        (fresh, merged): (bool, &[Arc<str>]),
-        names: &mut dyn Iterator<Item = &str>,
-        current: &Object,
-    ) -> Object {
-        let mut out = Object::new();
-        if self.session.is_none() || fresh {
-            return out;
-        }
-        let earlier = self.mask(table, id);
-        if matches!(earlier, Some(Set::Whole(_))) {
-            return out;
-        }
-        for name in names {
-            if merged.binary_search_by(|field| (**field).cmp(name)).is_ok() {
-                continue;
-            }
-            if let Some(Set::Fields(set)) = earlier
-                && set.iter().any(|field| **field == *name)
-            {
-                continue;
-            }
-            if let Some(value) = current.get(name)
-                && !out.contains_key(name)
-            {
-                out.insert(name, value.clone());
-            }
-        }
-        out
-    }
-
-    fn based(&mut self, index: usize, bases: Object) {
-        if bases.is_empty() {
-            return;
-        }
-        if self.bases.len() <= index {
-            self.bases.resize_with(index + 1, Object::new);
-        }
-        if let Some(held) = self.bases.get_mut(index) {
-            for (name, value) in bases {
-                held.insert(name, value);
-            }
         }
     }
 
@@ -748,7 +684,6 @@ impl Run {
                             entry.remove();
                         }
                         self.masks.truncate(self.rows.len());
-                        self.bases.truncate(self.rows.len());
                     }
                 }
                 Undo::Mapped { key } => {
@@ -825,7 +760,6 @@ impl Run {
             after_images_commit_ts,
             handed: push.handed,
             declared: push.declared.clone(),
-            framed: None,
             reads: Vec::new(),
             written: crate::types::Writes::default(),
             swaps,
@@ -883,12 +817,8 @@ impl Txn<'_> {
             _ => None,
         };
         if receipt.is_none() {
-            let session = match start.push {
-                Some(_) => self.session_member()?,
-                None => None,
-            };
             let spare = std::mem::take(&mut *self.store().spare.lock());
-            *self.store().run.lock() = Some(Run::new(start, time, session, spare));
+            *self.store().run.lock() = Some(Run::new(start, time, spare));
             self.store().gate().write();
         }
         Ok(RunStarted { time, receipt })
@@ -1166,12 +1096,6 @@ impl Txn<'_> {
             (Some(_), Some(earlier)) => earlier.patched(&keys, unset),
             (Some(_), None) => Set::Fields(keys.iter().map(|key| Arc::from(*key)).collect()),
         };
-        let bases = run.unbased(
-            (table, id),
-            (fresh, &target.runtime.merged),
-            &mut keys.iter().copied(),
-            &current,
-        );
         // The collaborative fields the row holds written: an earlier write's, unless this one sets
         // or unsets them, and this one's.
         let mut carried: Vec<Arc<str>> =
@@ -1243,7 +1167,6 @@ impl Txn<'_> {
             }),
         );
         run.masked(index, mask);
-        run.based(index, bases);
         Ok(answer)
     }
 
@@ -1275,12 +1198,6 @@ impl Txn<'_> {
             cleared.push(Arc::from(merge.field.as_str()));
         }
         let fresh = run.touched(table, id).is_some_and(|row| row.fresh);
-        let bases = run.unbased(
-            (table, id),
-            (fresh, &target.runtime.merged),
-            &mut current.keys().chain(replaced.keys()),
-            &current,
-        );
         let set = if run.push.is_some() {
             let mut removed: Vec<Arc<str>> = current
                 .keys()
@@ -1329,7 +1246,6 @@ impl Txn<'_> {
             }),
         );
         run.masked(index, set);
-        run.based(index, bases);
         Ok(answer)
     }
 
@@ -1456,7 +1372,6 @@ impl Txn<'_> {
             images,
             inserts,
             mut changed,
-            framed,
             written,
             pending,
             images_pending,
@@ -1471,10 +1386,6 @@ impl Txn<'_> {
                 push.written = written.clone();
             }
             queued = Some((push.mutation_id.clone(), written));
-        }
-        if let (Some(push), Some(mut framed)) = (push.as_mut(), framed) {
-            framed.frame.needs = self.session_needs(framed.frame.author, &effects.read)?;
-            push.framed = Some(Box::new(framed));
         }
         batch.schedules = effects.schedules;
         batch.cancels = effects.cancels;
@@ -1533,34 +1444,11 @@ impl Txn<'_> {
     #[inline(never)]
     fn run_batch(&self, run: &mut Run, changes: bool) -> Result<Built, StorageError> {
         let pushed = run.push.is_some();
-        let mut built = Built {
-            framed: run
-                .session
-                .filter(|_| pushed)
-                .map(|me| crate::types::Framed {
-                    frame: crate::push::Frame {
-                        author: me,
-                        draw: 0,
-                        counter: 0,
-                        push: 0,
-                        stamp: 0,
-                        needs: Vec::new(),
-                        inserts: Vec::new(),
-                        fields: Vec::new(),
-                        held: Vec::new(),
-                        writer: None,
-                        succeeds: None,
-                        images: Vec::new(),
-                        unset: Vec::new(),
-                    },
-                    before: Vec::new(),
-                }),
-            ..Built::default()
-        };
+        let mut built = Built::default();
         built.batch.doc_writes = std::mem::take(&mut run.doc_writes);
         let mut edited: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut deleted = Vec::new();
-        let (masks, bases) = (&run.masks, &mut run.bases);
+        let masks = &run.masks;
         for (index, row) in run.rows.drain(..).enumerate() {
             let runtime = self.store().runtime(&row.table)?;
             if row.fresh && !run.device {
@@ -1610,7 +1498,7 @@ impl Txn<'_> {
                 );
             }
             let edited = changes.then_some(&mut edited);
-            let set = (masks.get(index), bases.get_mut(index).map(std::mem::take));
+            let set = masks.get(index);
             let creation_time = write.creation_time;
             let spot = Spot::new(&row.table, &row.id, row.root, row.fresh);
             let data = self.run_staged(spot, (write, set), &runtime, pushed, edited, &mut built)?;
@@ -1621,10 +1509,6 @@ impl Txn<'_> {
                 creation_time,
                 insert: row.fresh,
             });
-        }
-        if let Some(framed) = &mut built.framed {
-            framed.frame.images.extend(deleted.iter().cloned());
-            framed.before.resize(framed.frame.images.len(), None);
         }
         built.written.images.extend(deleted.iter().cloned());
         built.images.append(&mut deleted);
@@ -1639,7 +1523,7 @@ impl Txn<'_> {
     fn run_staged(
         &self,
         row: Spot<'_>,
-        (write, (mask, bases)): (Staged, (Option<&Set>, Option<Object>)),
+        (write, mask): (Staged, Option<&Set>),
         runtime: &TableRuntime,
         pushed: bool,
         edited: Option<&mut FxHashMap<String, Vec<String>>>,
@@ -1681,19 +1565,6 @@ impl Txn<'_> {
                 image: u32::try_from(images.len()).unwrap_or(u32::MAX),
                 fields: unset.clone(),
             };
-            if let Some(crate::types::Framed { frame, before }) = &mut built.framed {
-                if !unset.is_empty() {
-                    frame.unset.push(unsets(&frame.images));
-                }
-                if row.fresh {
-                    frame.inserts.push(crate::push::Insert {
-                        table: row.table.to_owned(),
-                        local_id: row.id.to_owned(),
-                    });
-                }
-                before.push((!row.fresh).then(|| bases.unwrap_or_default()));
-                frame.images.push(image(value.clone()));
-            }
             let written = &mut built.written;
             if !unset.is_empty() {
                 written.unset.push(unsets(&written.images));

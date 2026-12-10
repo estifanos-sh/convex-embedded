@@ -1486,8 +1486,12 @@ impl Sealer {
         seated
     }
 
+    /// docs/spec/sync/peers.yaml, Scope; docs/spec/sync/keys.yaml, Approved
+    pub(crate) fn account(&self, device: &[u8; 32]) -> Option<crate::rooms::Approval> {
+        self.held.keys()?.account(device, self.own())
+    }
+
     /// docs/spec/sync/peers.yaml, Scope, Checked, Projected
-    #[cfg(feature = "counters")]
     pub(crate) fn own(&self) -> (remote::link::room::Tables, remote::link::room::Rule) {
         let audiences: BTreeSet<&str> = self
             .fields

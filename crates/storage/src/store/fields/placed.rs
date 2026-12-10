@@ -1,11 +1,11 @@
-//! Another member's field-log rows, carried by its frames (docs/spec/sync/peers.yaml, Placed):
+//! Other accounts' field-log rows a room's render offers (docs/spec/sync/peers.yaml, Released):
 //! each is filed as a pending row of its writer once every row its frontier names is known, or
 //! waits on the one it lacks, and the arrival of that row wakes it alone.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Bound;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use sequence::fold::{Frontier, Row};
 use sequence::{Kind, Writer};
 
@@ -13,45 +13,23 @@ use super::{at_place, corrupt};
 use crate::error::StorageError;
 use crate::fields::{Asked, Logged, Meta, engine};
 use crate::keyspace::fields::{FieldPlace, Place};
-use crate::keyspace::session::{Turn, Wait};
-use crate::push::Frame;
 use crate::store::Txn;
-use crate::store::session::{Placed, PlacedHeld};
 use crate::types::{CommitResult, RetainedRevision};
-
-/// What offering one frame's row to its field did.
-enum Offered {
-    /// Filed under its writer's dot, the field started by it where `started`.
-    Filed {
-        writer: Writer,
-        started: bool,
-    },
-    Waits,
-    /// The member already holds the dot: placed, fed, settled or spent.
-    Known,
-}
 
 /// What judging one frame row of a field found.
 enum Judged {
     Waits(Wait),
     Known,
-    /// It files over `meta`, the field started by it where `started`.
-    Files(Box<Meta>, bool),
+    /// It files over `meta`.
+    Files(Box<Meta>),
 }
 
-/// What the waits that moved placed: the commits of the plain values and held views each frame's
-/// writes to a row placed, those rows, the fields its rows filed in, and how many, the held
-/// records placed; the wakes and the frames' writes to a row still to try
-/// (docs/spec/sync/peers.yaml, Placed).
-#[derive(Default)]
-pub(in crate::store) struct Woken {
-    pub(in crate::store) commits: Vec<CommitResult>,
-    pub(in crate::store) rows: Vec<(String, String)>,
-    pub(in crate::store) moved: Vec<FieldPlace>,
-    pub(in crate::store) filed: usize,
-    pub(in crate::store) held: Vec<PlacedHeld>,
-    wakes: Vec<(FieldPlace, Vec<Writer>, bool)>,
-    pub(in crate::store) parts: VecDeque<((u32, Turn), (String, String))>,
+/// What a field-log row waits on before it files (docs/spec/fields/merge.yaml, Ready): the field's
+/// landing, or a dot its frontier names that the field does not know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    Unlanded,
+    Dot(Writer, u64),
 }
 
 /// A row's place in its writer's log: its writer and counter.
@@ -156,101 +134,6 @@ impl Offers {
 pub(in crate::store) type Roomed<'a> = (&'a str, &'a [Vec<u8>], &'a [Vec<u8>]);
 
 impl Txn<'_> {
-    /// docs/spec/sync/peers.yaml, Placed: files the field rows each of `frames` writes to the rows
-    /// its placement placed now, then everything the rows filed woke, and renders each field
-    /// that moved once.
-    pub(in crate::store) fn fields_place(
-        &self,
-        frames: &[(&Frame, Vec<(String, String)>)],
-        placed: &mut Placed,
-    ) -> Result<(), StorageError> {
-        let mut woken = Woken::default();
-        for (frame, rows) in frames {
-            for row in rows {
-                self.fields_row_file(frame, (&row.0, &row.1), &mut woken)?;
-            }
-        }
-        self.fields_woken(&mut woken)?;
-        placed.fields += woken.filed;
-        placed.held.append(&mut woken.held);
-        placed.rendered.append(&mut woken.rows);
-        for row in rows_of(&woken.moved, None) {
-            if self
-                .fields_row(
-                    (&row.0, &row.1),
-                    Vec::new(),
-                    Some((&mut placed.flipped, &mut placed.held)),
-                )?
-                .iter()
-                .any(|(_, committed)| !committed.is_empty())
-            {
-                placed.rendered.push(row);
-            }
-        }
-        self.fields_settled();
-        Ok(())
-    }
-
-    /// Files each field row `frame` writes to `row`, which waits on nothing: a row that still
-    /// lacks one waits on it alone.
-    pub(in crate::store) fn fields_row_file(
-        &self,
-        frame: &Frame,
-        row: (&str, &str),
-        woken: &mut Woken,
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        for field in &frame.fields {
-            if (field.table.as_str(), field.row_id.as_str()) != row {
-                continue;
-            }
-            let place = (
-                field.table.clone(),
-                field.row_id.clone(),
-                field.field.clone(),
-            );
-            let inserted = inserts(frame, &place);
-            if let Offered::Filed { writer, started } =
-                self.fields_offer(&place, (frame.author, frame.turn()), &field.row, inserted)?
-            {
-                self.driver.keys(&mut |keys| {
-                    keys.session_author_write(&identity, &writer, authored(frame))
-                })?;
-                woken.filed += 1;
-                if !woken.moved.contains(&place) {
-                    woken.moved.push(place.clone());
-                }
-                woken.wakes.push((place, vec![writer], started));
-            }
-        }
-        Ok(())
-    }
-
-    /// The first field row `frame` writes to `row` that cannot file yet, with what it waits on.
-    pub(in crate::store) fn fields_lacks(
-        &self,
-        frame: &Frame,
-        row: (&str, &str),
-    ) -> Result<Option<(FieldPlace, Wait)>, StorageError> {
-        for field in &frame.fields {
-            if (field.table.as_str(), field.row_id.as_str()) != row {
-                continue;
-            }
-            let place = (
-                field.table.clone(),
-                field.row_id.clone(),
-                field.field.clone(),
-            );
-            let decoded = Row::decode(&field.row).map_err(|_| corrupt("a frame's field row"))?;
-            if let Judged::Waits(wait) =
-                self.fields_judge(&place, &decoded, inserts(frame, &place))?
-            {
-                return Ok(Some((place, wait)));
-            }
-        }
-        Ok(None)
-    }
-
     /// One frame's row of `place`: it files as its writer's pending row, as an own pending row
     /// is (docs/spec/fields/merge.yaml, Pending), once every entry of its frontier is known, its
     /// own writer's among them (Ready); else it waits on the first it lacks, or, where that is a
@@ -268,7 +151,6 @@ impl Txn<'_> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
         let stored = self.driver.keys(&mut |keys| keys.field_meta_read(at))?;
-        let started = stored.is_none();
         let meta = match stored {
             Some(meta) if meta.landed() => meta,
             None if inserted || self.fields_held_absent(place)? => Meta {
@@ -294,35 +176,8 @@ impl Txn<'_> {
                 Judged::Waits(Wait::Dot(writer, dot))
             }
             Some((by, at_counter)) => Judged::Waits(Wait::Dot(by, at_counter)),
-            None => Judged::Files(Box::new(meta), started),
+            None => Judged::Files(Box::new(meta)),
         })
-    }
-
-    /// One frame's row of `place`, from `(author, counter)`, filed as [`Self::fields_judge`]
-    /// finds it may be, or waiting on what it lacks.
-    fn fields_offer(
-        &self,
-        place: &FieldPlace,
-        (author, counter): (u32, Turn),
-        bytes: &[u8],
-        inserted: bool,
-    ) -> Result<Offered, StorageError> {
-        let row = Row::decode(bytes).map_err(|_| corrupt("a frame's field row"))?;
-        let (mut meta, started) = match self.fields_judge(place, &row, inserted)? {
-            Judged::Waits(wait) => {
-                self.fields_waits(place, wait, (author, counter))?;
-                return Ok(Offered::Waits);
-            }
-            Judged::Known => return Ok(Offered::Known),
-            Judged::Files(meta, started) => (*meta, started),
-        };
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let (writer, dot) = (row.writer, row.counter);
-        self.fields_hold(place, &mut meta, row)?;
-        self.driver
-            .keys(&mut |keys| keys.session_unasked_write(at, &writer, dot))?;
-        Ok(Offered::Filed { writer, started })
     }
 
     /// Files `row` in `place` as its writer's pending row over `meta`, which a judge found it may
@@ -373,7 +228,7 @@ impl Txn<'_> {
                         .field_own_read(at, &decoded.writer, decoded.counter)?
                         .is_some()
                     {
-                        keys.session_ask_write(at, &decoded.writer, decoded.counter)?;
+                        keys.field_ask_write(at, &decoded.writer, decoded.counter)?;
                     }
                     Ok(())
                 })?;
@@ -462,7 +317,7 @@ impl Txn<'_> {
             let decoded = Row::decode(&bytes).map_err(|_| corrupt("a room frame's field row"))?;
             let dot = (decoded.writer, decoded.counter);
             match self.fields_judge(place, &decoded, inserted)? {
-                Judged::Files(mut meta, _) => {
+                Judged::Files(mut meta) => {
                     self.fields_hold(place, &mut meta, decoded)?;
                     filed = true;
                     work.extend(offers.woken(dot));
@@ -481,18 +336,6 @@ impl Txn<'_> {
         Ok(filed)
     }
 
-    pub(in crate::store) fn fields_waits(
-        &self,
-        place: &FieldPlace,
-        wait: Wait,
-        (author, counter): (u32, Turn),
-    ) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        self.driver
-            .keys(&mut |keys| keys.session_wait_write(at, wait, author, counter))
-    }
-
     /// The member's row holds none of the optional field `place` names.
     fn fields_held_absent(&self, place: &FieldPlace) -> Result<bool, StorageError> {
         let runtime = self.store().runtime(&place.0)?;
@@ -507,70 +350,16 @@ impl Txn<'_> {
                 .is_some_and(|doc| doc.get(place.2.as_str()).is_none()))
     }
 
-    /// Tries each frame whose wait moved: on a field's landing, or on a dot of a writer the field
-    /// now knows. A frame's writes to the row place whole once each of its field rows there files
-    /// and its author's frame before it on the row placed; one that still lacks a row waits again
-    /// on that one, and its rows filed wake the frames waiting on them in turn.
-    pub(in crate::store) fn fields_woken(&self, woken: &mut Woken) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        loop {
-            if let Some((frame, row)) = woken.parts.pop_front() {
-                self.session_row_retry(frame, (&row.0, &row.1), woken)?;
-                continue;
-            }
-            let Some((place, writers, landing)) = woken.wakes.pop() else {
-                return Ok(());
-            };
-            let at = at_place(&identity, &place);
-            let mut frames = Vec::new();
-            if landing {
-                frames.extend(self.driver.keys(&mut |keys| keys.session_wake(at, None))?);
-            }
-            for writer in writers {
-                let known = self
-                    .driver
-                    .keys(&mut |keys| keys.field_meta_read(at))?
-                    .map_or_default(|meta| meta.known.get(&writer));
-                frames.extend(
-                    self.driver
-                        .keys(&mut |keys| keys.session_wake(at, Some((writer, known))))?,
-                );
-            }
-            for frame in frames {
-                #[cfg(feature = "counters")]
-                self.store()
-                    .woken
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                woken
-                    .parts
-                    .push_back((frame, (place.0.clone(), place.1.clone())));
-            }
-        }
-    }
-
-    /// docs/spec/sync/peers.yaml, Placed: a feed moved `place` from `before` to `meta`, landing it
-    /// where `landing`; the frames waiting on what it brought are tried, each one's writes to a row
-    /// placing whole, their commits joining `committed`, and every other row they filed in
-    /// renders as its round allows (docs/spec/fields/log.yaml, Unrendered); `place`'s own row
-    /// renders with the feed's answer. Answers whether any row of `place` filed, `meta` then
-    /// written and read again by the caller.
-    ///
-    /// The rows a room offered that wait on what the feed brought are offered again over it
-    /// (docs/spec/sync/peers.yaml, Released), the field's meta first written as the feed left it
-    /// where no frame woke, so the rows that file stand over it.
+    /// docs/spec/sync/peers.yaml, Released: a feed moved `place` from `before` to `meta`; the
+    /// rows a room offered that wait on what it brought are offered again over it, the field's
+    /// meta first written as the feed left it, so the rows that file stand over it. Answers
+    /// whether any filed, `meta` then written and read again by the caller.
     pub(super) fn fields_risen(
         &self,
         place: &FieldPlace,
         before: &Frontier,
         meta: &Meta,
-        landing: bool,
-        (committed, flipped, handed): (
-            &mut Vec<CommitResult>,
-            &mut Vec<RetainedRevision>,
-            &mut Vec<PlacedHeld>,
-        ),
     ) -> Result<bool, StorageError> {
-        let woke = self.fields_woke(place, before, meta, landing, (committed, flipped, handed))?;
         let waits = self
             .store()
             .fields
@@ -579,12 +368,10 @@ impl Txn<'_> {
             .get(place)
             .is_some_and(Offers::waits);
         if !waits {
-            return Ok(woke);
+            return Ok(false);
         }
-        if !woke {
-            self.fields_meta_shown(place, before, meta)?;
-        }
-        Ok(self.fields_offered(place, Vec::new(), None)? || woke)
+        self.fields_meta_shown(place, before, meta)?;
+        self.fields_offered(place, Vec::new(), None)
     }
 
     /// `meta` written as the feed left it, its render still the one `before` the feed stood on.
@@ -604,214 +391,10 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.field_meta_write(at, &shown))
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: the frames waiting on what the feed of `place` brought,
-    /// tried as [`Txn::fields_risen`] says.
-    fn fields_woke(
-        &self,
-        place: &FieldPlace,
-        before: &Frontier,
-        meta: &Meta,
-        landing: bool,
-        (committed, flipped, handed): (
-            &mut Vec<CommitResult>,
-            &mut Vec<RetainedRevision>,
-            &mut Vec<PlacedHeld>,
-        ),
-    ) -> Result<bool, StorageError> {
-        if self.session_member()?.is_none() {
-            return Ok(false);
-        }
-        let risen: Vec<Writer> = meta
-            .known
-            .entries()
-            .iter()
-            .filter(|(writer, counter)| before.get(writer) < *counter)
-            .map(|(writer, _)| *writer)
-            .collect();
-        if risen.is_empty() && !landing {
-            return Ok(false);
-        }
-        self.fields_meta_shown(place, before, meta)?;
-        let mut woken = Woken::default();
-        woken.wakes.push((place.clone(), risen, landing));
-        self.fields_woken(&mut woken)?;
-        handed.append(&mut woken.held);
-        committed.append(&mut woken.commits);
-        let own = woken.moved.contains(place);
-        for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
-            for (_, mut rendered) in
-                self.fields_row((&row.0, &row.1), Vec::new(), Some((flipped, handed)))?
-            {
-                committed.append(&mut rendered);
-            }
-        }
-        Ok(own)
-    }
-
-    /// docs/spec/sync/peers.yaml, Return: `writer`'s row `counter` is answered here, so an own
-    /// record standing on it looks again ([`Txn::fields_answers`]).
-    pub(in crate::store) fn fields_heard(
-        &self,
-        writer: Writer,
-        counter: u64,
-    ) -> Result<(), StorageError> {
-        if self.session_member()?.is_some() {
-            self.store().answered.lock().push((writer, counter));
-        }
-        Ok(())
-    }
-
-    /// The rows of other members answered since this was last asked, by author and turn.
-    pub(in crate::store) fn fields_answers(&self) -> Result<Vec<(u32, Turn)>, StorageError> {
-        let answered = std::mem::take(&mut *self.store().answered.lock());
-        let identity = self.fields_identity();
-        let mut out = Vec::with_capacity(answered.len());
-        for (writer, counter) in answered {
-            if let Some((author, draw, base)) = self
-                .driver
-                .keys(&mut |keys| keys.session_author(&identity, &writer))?
-            {
-                out.push((author, Turn::new(draw, base + counter)));
-            }
-        }
-        Ok(out)
-    }
-
-    /// The other members' rows this member placed that its record's field row stands on, each
-    /// named by its author's frame (docs/spec/sync/peers.yaml, Return): a frontier entry naming
-    /// a row the member still holds pending, of a writer whose frames carried it.
-    pub(in crate::store) fn fields_needs(
-        &self,
-        fields: &[crate::push::FieldRow],
-    ) -> Result<Vec<(u32, Turn)>, StorageError> {
-        let identity = self.fields_identity();
-        if self.fields_replica()?.writer.is_none() {
-            return Ok(Vec::new());
-        }
-        let own = self.replica_writers()?;
-        let mut needs = Vec::new();
-        for field in fields {
-            let place = (
-                field.table.clone(),
-                field.row_id.clone(),
-                field.field.clone(),
-            );
-            let at = at_place(&identity, &place);
-            let row = Row::decode(&field.row).map_err(|_| corrupt("a record's field row"))?;
-            for (writer, counter) in row.frontier.entries() {
-                if own.contains(writer) {
-                    continue;
-                }
-                let need = self.driver.keys(&mut |keys| {
-                    if keys.field_own_read(at, writer, *counter)?.is_none() {
-                        return Ok(None);
-                    }
-                    keys.session_author(&identity, writer)
-                })?;
-                if let Some((author, draw, base)) = need {
-                    needs.push((author, Turn::new(draw, base + *counter)));
-                }
-            }
-        }
-        Ok(needs)
-    }
-
-    /// docs/spec/sync/peers.yaml, Closed: every other writer's pending row of `place` goes, for
-    /// the session's close takes every other member's frame, a set no row of another member's
-    /// stands outside (`lean/Embedded/Snapshot.lean`, `close_upward`), so a record goes from every
-    /// field it wrote (`cascade_whole`); the field's known rows fall back below them, so its feed
-    /// files them when it brings them. Answers whether any went.
-    pub(super) fn fields_drop(
-        &self,
-        place: &FieldPlace,
-        meta: &mut Meta,
-    ) -> Result<bool, StorageError> {
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        // docs/spec/sync/reclaim.yaml, Fresh: a retired writer's rows are the store's own, as the
-        // current writer's are, and never go with a member's.
-        let own = self.replica_writers()?;
-        let mut held = self.driver.keys(&mut |keys| keys.field_held_all(at))?;
-        held.retain(|(writer, _, _)| !own.contains(writer));
-        let mut fallen: FxHashMap<Writer, u64> = FxHashMap::default();
-        for (writer, counter, ordinal) in held {
-            let logged = self
-                .driver
-                .keys(&mut |keys| keys.field_row_read(at, ordinal))?;
-            let Some(Logged::Held(row)) = logged else {
-                return Err(corrupt("a held row's entry names no held row"));
-            };
-            let below = row.frontier.get(&writer);
-            fallen
-                .entry(writer)
-                .and_modify(|lowest| *lowest = (*lowest).min(below))
-                .or_insert(below);
-            self.driver.keys(&mut |keys| {
-                keys.field_row_delete(at, ordinal)?;
-                keys.session_ask_delete(at, &writer, counter)?;
-                keys.session_unasked_delete(at, &writer, counter)?;
-                keys.field_own_delete(at, &writer, counter)
-            })?;
-            self.fields_heard(writer, counter)?;
-        }
-        if fallen.is_empty() {
-            return Ok(false);
-        }
-        for (writer, below) in fallen {
-            meta.fall(writer, below);
-        }
-        let key = self.fields_key(place)?;
-        self.store().fields.lock().folds.remove(&key);
-        self.fields_unreplaced(place)?;
-        Ok(true)
-    }
-
-    /// docs/spec/fields/log.yaml, Spent: a verdict named `frame`'s record rejected, so each of its
-    /// rows the member holds pending is asked of the deployment's log.
-    pub(in crate::store) fn fields_rejected(&self, frame: &Frame) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        for field in &frame.fields {
-            let row = Row::decode(&field.row).map_err(|_| corrupt("a frame's field row"))?;
-            let place = (
-                field.table.clone(),
-                field.row_id.clone(),
-                field.field.clone(),
-            );
-            self.driver.keys(&mut |keys| {
-                let at = at_place(&identity, &place);
-                if keys.field_own_read(at, &row.writer, row.counter)?.is_some() {
-                    keys.session_ask_write(at, &row.writer, row.counter)?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
-    }
-
-    /// docs/spec/fields/log.yaml, Spent: a link opened, or an author left the link set, so each
-    /// row of another member this member holds unanswered is asked of the deployment's log, for a
-    /// verdict on its record may have gone round while this member was away, or may now reach it
-    /// from the deployment alone; a row the log holds or will hold answers nothing until its feed
-    /// does. A row stays asked until its answer, so an ask takes only the rows filed since the
-    /// last one.
-    pub(in crate::store) fn fields_reasked(&self) -> Result<usize, StorageError> {
-        let identity = self.fields_identity();
-        self.driver.keys(&mut |keys| {
-            let unasked = keys.session_unasked_take(&identity)?;
-            for (place, writer, counter) in &unasked {
-                let at = at_place(&identity, place);
-                if keys.field_own_read(at, writer, *counter)?.is_some() {
-                    keys.session_ask_write(at, writer, *counter)?;
-                }
-            }
-            Ok(unasked.len())
-        })
-    }
-
     /// The rows asked of the deployment's log, at most `limit`: each goes at its answer.
     pub(in crate::store) fn fields_asking(&self, limit: usize) -> Result<Vec<Asked>, StorageError> {
         let identity = self.fields_identity();
-        let asks = self.driver.keys(&mut |keys| keys.session_asks(&identity))?;
+        let asks = self.driver.keys(&mut |keys| keys.field_asks(&identity))?;
         Ok(asks
             .into_iter()
             .take(limit)
@@ -832,7 +415,6 @@ impl Txn<'_> {
         &self,
         rows: &[Asked],
         flipped: &mut Vec<RetainedRevision>,
-        handed: &mut Vec<PlacedHeld>,
     ) -> Result<Vec<CommitResult>, StorageError> {
         let identity = self.fields_identity();
         let own = self.fields_replica()?.writer;
@@ -869,7 +451,7 @@ impl Txn<'_> {
                 deferred.as_ref(),
             )?;
             // docs/spec/fields/log.yaml, Spent: the log never holds the row, so the field falls
-            // below it as a dropped frame's does (docs/spec/sync/peers.yaml, Closed).
+            // below it as a dropped frame's does (docs/spec/sync/peers.yaml, Scope).
             meta.unlog(asked.dot, asked.counter, below);
             self.fields_unstood(at, &mut meta, (&asked.dot, asked.counter))?;
             self.fields_unretire(at, own, &mut meta)?;
@@ -877,59 +459,11 @@ impl Txn<'_> {
                 .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
             committed.extend(listed);
             flipped.extend(kept);
-            self.fields_respent(
-                &asked.place,
-                (asked.dot, asked.counter),
-                (&mut committed, flipped, handed),
-            )?;
             if meta.landed() {
                 committed.extend(self.fields_render(&asked.place, &kind)?);
             }
         }
         Ok(committed)
-    }
-
-    /// docs/spec/fields/log.yaml, Spent: the frames whose row of `place` waits on the row `spent`,
-    /// which the log never holds, tried again, so each waits on its own row's answer instead
-    /// ([`Txn::fields_judge`]).
-    fn fields_respent(
-        &self,
-        place: &FieldPlace,
-        spent: Dot,
-        (committed, flipped, handed): (
-            &mut Vec<CommitResult>,
-            &mut Vec<RetainedRevision>,
-            &mut Vec<PlacedHeld>,
-        ),
-    ) -> Result<(), StorageError> {
-        if self.session_member()?.is_none() {
-            return Ok(());
-        }
-        let identity = self.fields_identity();
-        let at = at_place(&identity, place);
-        let frames = self
-            .driver
-            .keys(&mut |keys| keys.session_wake(at, Some(spent)))?;
-        if frames.is_empty() {
-            return Ok(());
-        }
-        let mut woken = Woken::default();
-        woken.parts.extend(
-            frames
-                .into_iter()
-                .map(|frame| (frame, (place.0.clone(), place.1.clone()))),
-        );
-        self.fields_woken(&mut woken)?;
-        handed.append(&mut woken.held);
-        committed.append(&mut woken.commits);
-        for row in rows_of(&woken.moved, Some((&place.0, &place.1))) {
-            for (_, mut rendered) in
-                self.fields_row((&row.0, &row.1), Vec::new(), Some((flipped, handed)))?
-            {
-                committed.append(&mut rendered);
-            }
-        }
-        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Lowered: before another writer's held rows of `place` leave the
@@ -1080,75 +614,6 @@ impl Txn<'_> {
         falls.insert(*writer, fall);
         Ok(fall)
     }
-
-    /// docs/spec/sync/peers.yaml, Closed: each other member's row `frames` carried that the
-    /// member still holds pending goes, every field of its record with it; each own row standing
-    /// on one is lowered first (docs/spec/fields/log.yaml, Lowered) and held out of the fold until
-    /// its answer.
-    pub(in crate::store) fn fields_closed(&self, frames: &[Frame]) -> Result<(), StorageError> {
-        let identity = self.fields_identity();
-        let mut places: FxHashMap<FieldPlace, FxHashSet<(Writer, u64)>> = FxHashMap::default();
-        for frame in frames {
-            for field in &frame.fields {
-                let row = Row::decode(&field.row).map_err(|_| corrupt("a frame's field row"))?;
-                places
-                    .entry((
-                        field.table.clone(),
-                        field.row_id.clone(),
-                        field.field.clone(),
-                    ))
-                    .or_default()
-                    .insert((row.writer, row.counter));
-            }
-        }
-        for (place, dots) in places {
-            let at = at_place(&identity, &place);
-            let Some(mut meta) = self.driver.keys(&mut |keys| keys.field_meta_read(at))? else {
-                continue;
-            };
-            let mut low: FxHashMap<Writer, u64> = FxHashMap::default();
-            for (writer, counter) in &dots {
-                if self
-                    .driver
-                    .keys(&mut |keys| keys.field_own_read(at, writer, *counter))?
-                    .is_some()
-                {
-                    low.entry(*writer)
-                        .and_modify(|least| *least = (*least).min(*counter))
-                        .or_insert(*counter);
-                }
-            }
-            if low.is_empty() {
-                continue;
-            }
-            let kind = self.fields_kind(&place.0, &place.2)?;
-            self.fields_lowered(&place, &kind, &low, true)?;
-            if self.fields_drop(&place, &mut meta)? {
-                self.driver
-                    .keys(&mut |keys| keys.field_meta_write(at, &meta))?;
-                self.fields_render(&place, &kind)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-/// The rows `moved` names, each once, but `but`.
-fn rows_of(moved: &[FieldPlace], but: Option<(&str, &str)>) -> Vec<(String, String)> {
-    let mut seen: FxHashSet<(&str, &str)> = FxHashSet::default();
-    moved
-        .iter()
-        .map(|(table, row, _)| (table.as_str(), row.as_str()))
-        .filter(|row| but != Some(*row) && seen.insert(*row))
-        .map(|(table, row)| (table.to_owned(), row.to_owned()))
-        .collect()
-}
-
-fn inserts(frame: &Frame, place: &FieldPlace) -> bool {
-    frame
-        .inserts
-        .iter()
-        .any(|insert| insert.table == place.0 && insert.local_id == place.1)
 }
 
 /// The first entry of `row`'s frontier the member does not know, its own writer's included
@@ -1160,14 +625,4 @@ fn lacked(known: &Frontier, row: &Row) -> Option<(Writer, u64)> {
         .iter()
         .find(|(writer, counter)| known.get(writer) < *counter)
         .copied()
-}
-
-/// docs/spec/sync/peers.yaml, Stamp: `frame`'s author, its draw, and the frames its draw's earlier
-/// writers took, which its writer's row `counter` is the frame `base + counter` past.
-pub(in crate::store) fn authored(frame: &Frame) -> (u32, u64, u64) {
-    (
-        frame.author,
-        frame.draw,
-        frame.counter.saturating_sub(frame.push.saturating_add(1)),
-    )
 }

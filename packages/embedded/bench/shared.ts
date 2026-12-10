@@ -9,7 +9,7 @@ import { record } from "../src/lib/record";
 import { Replica } from "./linear/replica";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
-import type { Members, Placed, Return } from "../../../docs/spec/sync/peers.yaml";
+import type { Members, Placed, Return, Scope } from "../../../docs/spec/sync/peers.yaml";
 
 const signUp = makeFunctionReference<"mutation">("accounts:signUpWithUsernamePassword");
 const signIn = makeFunctionReference<"mutation">("accounts:signInWithUsernamePassword");
@@ -18,6 +18,8 @@ const create = makeFunctionReference<"mutation">("structured:create");
 const rename = makeFunctionReference<"mutation">("structured:rename");
 const snapshot = makeFunctionReference<"query">("structured:snapshot");
 const held = makeFunctionReference<"query">("structured:held");
+const keysState = makeFunctionReference<"query">("_embedded/keys:state");
+const unlock = makeFunctionReference<"mutation">("_embedded/keys:unlock");
 
 type Peered = {
   sent: number;
@@ -76,7 +78,8 @@ function token(answer: unknown): Tokens {
 /**
  * The `shared` product check: two devices of one principal, each on the addon in this process,
  * each with a {@link Session} open, write one sheet's plain name (`structured:rename`), each write
- * the name with one more mark ({@link Members}). A frame carries a record's documents, not its
+ * the name with one more mark ({@link Members}). Before the sessions open, A approves B's device
+ * request (`_embedded/keys:unlock`), so the account's keyring names both ({@link Scope}). A frame carries a record's documents, not its
  * collaborative fields' log, so the name is a plain field.
  *
  * 1. `link`: both sessions open; timed until each reports a link, found by DNS-SD and dialed.
@@ -180,6 +183,19 @@ export class SharedCheck {
     const whole = (answer: unknown): boolean => record(record(answer)?.sheet)?.name === "";
     await bounded("seed: a holds the sheet", a.hold<unknown>(held, { run }, whole));
     await bounded("seed: b holds the sheet", b.hold<unknown>(held, { run }, whole));
+
+    stage = "approve";
+    console.error(`shared: ${stage}`);
+    if (!this.plain) {
+      const requested = (answer: unknown): unknown => record(answer)?.request;
+      const pending = await bounded(
+        `${stage}: b's request`,
+        b.until<unknown>(keysState, {}, (state) => typeof requested(state) === "string"),
+      );
+      const request = requested(pending);
+      if (typeof request !== "string") throw new Error(`shared: ${failures.join("; ")}`);
+      await bounded(`${stage}: a unlocks b`, a.mutation(unlock, { value: request }));
+    }
 
     stage = "link";
     console.error(`shared: ${stage}`);

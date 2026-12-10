@@ -22,7 +22,6 @@ mod fan;
 mod few;
 mod files;
 mod handlers;
-mod hold;
 mod hosted;
 mod identity;
 mod journal;
@@ -37,7 +36,6 @@ mod scope;
 mod sealer;
 #[cfg(unix)]
 mod served;
-mod session;
 mod setup;
 mod slot;
 mod spans;

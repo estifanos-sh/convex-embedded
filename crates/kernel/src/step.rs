@@ -60,10 +60,9 @@ impl Core {
         self.linked_keys();
     }
 
-    /// The rows the session placed and the rooms rendered, which the watches reading them run
-    /// again over.
+    /// The rows the rooms rendered, which the watches reading them run again over.
     fn placed(&mut self, online: bool) {
-        match self.peers.placed(&self.store, online, &mut self.outbox) {
+        match self.peers.placed(&self.store, online) {
             Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
@@ -77,10 +76,9 @@ impl Core {
         let ClientState::Idle(operations) = &mut self.client else {
             return;
         };
-        if let Err(error) = self.peers.lane(&self.store, false, &mut self.outbox) {
+        if let Err(error) = self.peers.offline(&self.store) {
             self.failure.get_or_insert_with(|| error.into());
         }
-        self.peers.dropped(&mut self.outbox);
         if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted) {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -97,28 +95,17 @@ impl Core {
         self.watches.write(&lens, client);
         client.list(now, self.peers.listing());
         client.home(now, self.peers.rooms.asks());
-        if let Err(error) = self.peers.offer(&self.store, &mut self.outbox) {
-            self.failure.get_or_insert_with(|| error.into());
-        }
-        let shared = match self
-            .peers
-            .below(&self.store)
-            .and_then(|below| Ok((below, self.peers.asked(&self.store)?)))
-            .and_then(|(below, asked)| {
-                let withheld = self.outbox.sealer.withheld(&self.store)?;
-                Ok((below, withheld, asked))
-            }) {
-            Ok((below, withheld, asked)) => {
-                client.share(now, below.into_iter().chain(withheld).min(), asked);
-                Some((below, withheld, asked))
+        let shared = match self.outbox.sealer.withheld(&self.store) {
+            Ok(withheld) => {
+                client.share(now, withheld, None);
+                Some(withheld)
             }
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
                 None
             }
         };
-        client.resolve(now, self.peers.resolving(&mut self.outbox));
-        client.placed(now, self.peers.pending(&mut self.outbox));
+        client.placed(now, self.peers.pending());
         match self.store.fields().wanting() {
             Ok(true) => client.wanted(now),
             Ok(false) => {}
@@ -130,16 +117,7 @@ impl Core {
         client.keyrings(now, reads, appends, reloaded);
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
-        if let Err(error) = self
-            .peers
-            .lane(&self.store, client.connected(), &mut self.outbox)
-        {
-            self.failure.get_or_insert_with(|| error.into());
-        }
-        match self
-            .peers
-            .placed(&self.store, client.connected(), &mut self.outbox)
-        {
+        match self.peers.placed(&self.store, client.connected()) {
             Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
@@ -151,10 +129,10 @@ impl Core {
         let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
         // docs/spec/sync/keys.yaml, Ordered: an answer this turn took may end the sealer's hold on
         // the pushes, which no later event would otherwise lift.
-        if let Some((below, withheld, asked)) = shared {
+        if let Some(withheld) = shared {
             match self.outbox.sealer.withheld(&self.store) {
                 Ok(now_withheld) if now_withheld != withheld => {
-                    client.share(now, below.into_iter().chain(now_withheld).min(), asked);
+                    client.share(now, now_withheld, None);
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -185,12 +163,14 @@ impl Core {
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
         self.watches.took(&lens, &mut self.outbox);
         self.watches.report(&mut self.outbox);
+        if let Err(error) = self.peers.land(&self.store, client) {
+            self.failure.get_or_insert_with(|| error.into());
+        }
         if let Err(error) = self.peers.carry(
             now,
             &self.store,
             client,
-            &mut self.outbox,
-            &mut self.watches,
+            (&mut self.outbox, &mut self.watches),
         ) {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -346,13 +326,6 @@ impl Core {
                 self.replication.runtime(),
                 &mut self.outbox,
             );
-            // docs/spec/sync/peers.yaml, Closed: the close dropped every foreign cell, which the
-            // watches read again in the turn this one owes.
-            if std::mem::take(&mut self.peers.closed) {
-                let rereads = self.watches.reread(None, &mut self.outbox);
-                self.tally.reread(rereads);
-                step = Step::Busy;
-            }
             if let Err(error) = self
                 .reports
                 .turn(&self.store, &mut self.peers, &mut self.outbox)

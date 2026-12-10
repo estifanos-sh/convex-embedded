@@ -67,6 +67,7 @@ impl Stream {
             self.out.push(Out::Refuse { link });
             return;
         };
+        self.superseded(author);
         self.links.insert(
             link,
             Far {
@@ -77,6 +78,7 @@ impl Stream {
                 proved: BTreeMap::new(),
                 ahead: BTreeSet::new(),
                 inbound: Inbound::default(),
+                lane: false,
             },
         );
         self.ended(author.account);
@@ -121,6 +123,12 @@ impl Stream {
             });
         }
         self.tell_in(order.room, link, false);
+        if self.lane {
+            self.out.push(Out::Send {
+                link,
+                message: Box::new(Message::Lane { up: true }),
+            });
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings: of `tips`, what this end holds of each keyring,
@@ -286,6 +294,7 @@ impl Stream {
         if let Some(far) = self.links.remove(&link) {
             self.ended(far.author.account);
         }
+        self.unhand(link);
         self.heads.closed(link);
     }
 

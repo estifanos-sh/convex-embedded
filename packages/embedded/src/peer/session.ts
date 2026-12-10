@@ -2,7 +2,7 @@ import type { EmbeddedClient } from "../client/client";
 import { handle } from "../client/handle";
 import type { Shared } from "../storage/peer";
 import { Signal } from "../lib/signal";
-import type { Closed, Gated, Members } from "../../../../docs/spec/sync/peers.yaml";
+import type { Gated, Scope } from "../../../../docs/spec/sync/peers.yaml";
 
 /** Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason ({@link Gated}). */
 export type PeerRefusal = "contract" | "schema" | "identity" | "limit";
@@ -37,8 +37,8 @@ function decodeRefusal(reason: string | undefined): PeerRefusal | null {
 }
 
 /**
- * A session this device shares with its principal's other signed-in devices, the members the
- * deployment's directory names ({@link Members}): while any session of the store is open, each
+ * A session this device shares with its principal's other signed-in devices, the devices its
+ * account's keyring names ({@link Scope}): while any session of the store is open, each
  * write of this device reaches the members it links to as it lands, and theirs reach it, before
  * the deployment answers; every link is found and dialed by the device itself, and nothing a
  * member does changes what the deployment decides.
@@ -60,8 +60,8 @@ export class Session {
 
   /**
    * Opens a session of `client`'s store, resolved once its core holds the handle; it never waits
-   * on a peer, the network or sign-in. From then on, once the deployment's directory lists this
-   * device under the signed-in principal, each write it makes is shared. A client already closed
+   * on a peer, the network or sign-in. From then on, once its account's keyring names this device,
+   * each write it makes is shared. A client already closed
    * rejects `EMBEDDED_CLOSED`.
    */
   static async open(client: EmbeddedClient): Promise<Session> {
@@ -81,7 +81,7 @@ export class Session {
   /**
    * Closes this handle of the session, resolved once its core let it go; the
    * last one's close drops every write of another member the deployment has not answered
-   * ({@link Closed}). A second close resolves at once.
+   * ({@link Scope}). A second close resolves at once.
    */
   async close(): Promise<void> {
     if (this.handle.kind === "closed") return;

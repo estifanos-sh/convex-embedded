@@ -29,9 +29,6 @@
 //!   (`carry.rs`, the `device` feature).
 //! - `paired <pack> <socket> [dir]`: two principals' devices sharing one room end to end, over
 //!   the same deployment and links played in process (`paired.rs`).
-//! - `peercount <pack> <socket> [dir]`: a keystroke's store writes, bytes to a sibling and
-//!   deployment documents on the principal session's path and a room's, interleaved
-//!   (`paired/count.rs`).
 //! - `spaced <notes pack> <socket> [dir]`: what one keystroke's push and settle cost the deployment
 //!   when two members of one notes-demo space type into one page's blocks, at queue depths 1, 19
 //!   and 1,000 (`paired/spaced.rs`).
@@ -227,7 +224,6 @@ mod structured;
 mod taken;
 mod tick;
 mod unread;
-mod waited;
 mod watched;
 mod written;
 
@@ -342,7 +338,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("members") => members::run(&args[1..]),
         Some("owned") => owned::run(&args[1..]),
         Some("paired") => paired::run(&args[1..]),
-        Some("peercount") => paired::count::run(&args[1..]),
         Some("spaced") => paired::spaced::run(&args[1..]),
         Some("heavy") => heavy::run(&args[1..]),
         Some("devtools") => devtools::run(&args[1..]),
@@ -389,7 +384,6 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("structured") => structured::run(&args[1..]),
         Some("shared") => shared::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
-        Some("waited") => waited::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
         Some("cleared") => cleared::run(&args[1..]),
@@ -403,7 +397,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | members | owned | paired | peercount | spaced | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | waited | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | members | owned | paired | spaced | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

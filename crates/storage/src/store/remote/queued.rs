@@ -6,8 +6,6 @@ use super::super::{
 };
 use crate::push::{Image, Push};
 
-use super::handed;
-
 impl Txn<'_> {
     pub(in super::super) fn write_projection_head(
         &self,
@@ -264,22 +262,12 @@ impl Txn<'_> {
         Ok(std::borrow::Cow::Owned(value))
     }
 
-    /// Whether a peer session holds the queued `push`'s frame, which no rewrite of it may change.
-    pub(in super::super) fn queued_push_handed(&self, push: &Push) -> Result<bool, StorageError> {
-        let frame = self.session_framed(push.commit_seq, push.counter)?;
-        Ok(self.store().custody.lock().contains(&frame))
-    }
-
     /// Writes the queued `push` back under `mutation_id` as the store holds it.
     pub(in super::super) fn queued_push_held_write(
         &self,
         mutation_id: &str,
         push: &Push,
     ) -> Result<(), StorageError> {
-        let frame = self.session_framed(push.commit_seq, push.counter)?;
-        if self.store().custody.lock().contains(&frame) {
-            return Err(handed());
-        }
         let mut held = push.clone();
         held.mutation_id.clear();
         self.origin_put(

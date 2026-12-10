@@ -32,7 +32,6 @@ use crate::keyspace::documents::Layout;
 use crate::keyspace::ledger::MutationRow;
 use crate::keyspace::marks::Mark;
 use crate::keyspace::revisions::Base;
-use crate::keyspace::session::{Cell, Clock, Did, Prior, Rank, Wait};
 use crate::keyspace::table::{Entry, Table};
 use crate::types::{
     ColValue, ColumnDef, FileMetadata, HostedFile, IdMap, IdMappingContent, IndexDef, Lease,
@@ -1178,89 +1177,15 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldOwed
         | Table::FieldWindow => field_samples(keys)?,
         Table::FieldHeld | Table::FieldHeldDocs | Table::FieldHeldRecords => held_samples(keys)?,
-        Table::Session => {
-            keys.session_clock_write(
-                IDENTITY,
-                Clock {
-                    member: crate::keyspace::session::Member::Open {
-                        me: 2,
-                        unstamped: Some(crate::Turn::new(1, 4)),
-                    },
-                    stamp: 300,
-                    registered: Some(1_700_000_000_000_000_000),
-                },
-            )?;
-            keys.session_author_write(
-                IDENTITY,
-                &sequence::Writer([1; sequence::WRITER]),
-                (3, 1, 0),
-            )?;
-        }
-        Table::SessionFrames => {
-            keys.session_frame_write(
-                IDENTITY,
-                &frame(),
-                Some("call"),
-                Some(Prior::First),
-                &mut |_| Some([7; 64]),
-            )?;
-        }
-        Table::SessionCells => {
-            let order = Rank {
-                stamp: 300,
-                author: 3,
-                turn: crate::Turn::new(1, 41),
-            };
-            keys.session_cell_write(
-                IDENTITY,
-                TABLE,
-                ROW,
-                "status",
-                &Cell {
-                    order,
-                    did: Did::Wrote,
-                    base: crate::keyspace::session::Base::Held(value::Value::String(
-                        "open".to_owned(),
-                    )),
-                    created: 0.0,
-                    deletes: Vec::new(),
-                },
-            )?;
-            keys.session_cell_write(
-                IDENTITY,
-                TABLE,
-                ROW,
-                crate::keyspace::session::ROW,
-                &Cell {
-                    order,
-                    did: Did::Deleted,
-                    base: crate::keyspace::session::Base::Inserted,
-                    created: 1.5,
-                    deletes: vec![Rank {
-                        stamp: 301,
-                        author: 4,
-                        turn: crate::Turn::new(0, 2),
-                    }],
-                },
-            )?;
-        }
-        Table::SessionFields => {
+        Table::FieldAsks => {
             let place = crate::keyspace::fields::Place {
                 identity: IDENTITY,
                 table: TABLE,
                 row: ROW,
                 field: "body",
             };
-            keys.session_wait_write(place, Wait::Unlanded, 3, crate::Turn::new(1, 41))?;
-            keys.session_wait_write(
-                place,
-                Wait::Dot(sequence::Writer([1; sequence::WRITER]), 7),
-                4,
-                crate::Turn::new(0, 2),
-            )?;
-            keys.session_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
+            keys.field_ask_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
         }
-        Table::SessionUnfiled => keys.session_unfiled_write(IDENTITY, TABLE, ROW)?,
         Table::RoomFrames => {
             for (turn, frame, verdict) in [(3, Some(vec![1, 2, 3]), None), (4, None, Some([4; 64]))]
             {
@@ -1286,21 +1211,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 entry: Some(vec![1, 2, 3]),
             },
         )?,
-        Table::SessionRows => {
-            keys.session_row_wait_write(IDENTITY, 3, (TABLE, ROW), crate::Turn::new(1, 41))?;
-        }
-        Table::SessionLanded => {
-            keys.session_landed_write(IDENTITY, &super::reference(TABLE, ROW, "body"))?;
-        }
-        Table::SessionUnasked => {
-            let place = crate::keyspace::fields::Place {
-                identity: IDENTITY,
-                table: TABLE,
-                row: ROW,
-                field: "body",
-            };
-            keys.session_unasked_write(place, &sequence::Writer([1; sequence::WRITER]), 9)?;
-        }
         Table::FileHoldersByFile
         | Table::DocumentCounts
         | Table::ResultDigests
@@ -1323,64 +1233,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::SchedulesLocalByState => {}
     }
     Ok(())
-}
-
-/// A frame of each part: a need, a field row, a held row, a value, a delete and an unset field.
-fn frame() -> crate::push::Frame {
-    crate::push::Frame {
-        author: 3,
-        draw: 1,
-        counter: 41,
-        push: 40,
-        stamp: 300,
-        needs: vec![crate::push::Need {
-            author: 1,
-            draw: 0,
-            counter: 7,
-        }],
-        inserts: vec![crate::push::Insert {
-            table: TABLE.to_owned(),
-            local_id: ROW.to_owned(),
-        }],
-        fields: vec![crate::push::FieldRow {
-            table: TABLE.to_owned(),
-            row_id: ROW.to_owned(),
-            field: "body".to_owned(),
-            row: vec![1, 2, 3],
-            digest: "d".to_owned(),
-            argument: Some("body".to_owned()),
-            expected: Some(value::Value::String("b".into())),
-        }],
-        held: vec![crate::push::HeldWrite {
-            image: 0,
-            name: "title".to_owned(),
-            counter: 5,
-            argument: None,
-            rows: vec![1, 0],
-        }],
-        writer: Some(vec![7; 17]),
-        succeeds: Some(vec![6; 17]),
-        images: vec![
-            crate::push::Image::Value {
-                table: TABLE.to_owned(),
-                row_id: ROW.to_owned(),
-                value: value::Value::Object(::value::Object::from([(
-                    "status".to_owned(),
-                    value::Value::String("closed".to_owned()),
-                )])),
-                collaborative: vec!["title".to_owned()],
-                creation_time: 1.5,
-            },
-            crate::push::Image::Deleted {
-                table: TABLE.to_owned(),
-                row_id: ROW.to_owned(),
-            },
-        ],
-        unset: vec![crate::push::Unset {
-            image: 0,
-            fields: vec!["parent".to_owned()],
-        }],
-    }
 }
 
 /// A followed field's entries, one of each.

@@ -16,27 +16,15 @@
 //! lands only once the row waits on the first's backlog, by its own record's answer at a later
 //! stamp than the pinned bound, after another writer's record writing both fields past that
 //! bound, so it joins the round past the bound holding that record and the bound rises to it, the
-//! first field read on to it. In a drawn share of cases the store is a session member, and once
-//! the row waits with one field's tail having filed rows of the round and the other's none, another
-//! member's frame writing both fields, standing on rows the store holds, places: its rows file
-//! in both fields and show in both or in neither until the round renders them
-//! (docs/spec/sync/peers.yaml, Placed). In a drawn share of the cases no such frame places in,
-//! drawn from a stream of its own, the store is a session member, another member's frame writing
-//! both fields places while the row waits at no bound and shows in both, and once the row waits
-//! with one field's tail having filed rows of the round and the other's none, the frame goes: its
-//! record refused with no row logged, or its session closed while the member still holds it. It
-//! shows in both fields or in neither after every read, and in neither once the row settles
-//! (docs/spec/fields/log.yaml, Unrendered; `lean/Embedded/Snapshot.lean`, `removal_whole`). Of the
-//! cases left, a stream of their own draws one of three more removals at that point: a second
-//! member's frame standing on the first in one field and not the other, both going as the session
-//! closes (`cascade_whole`); the first member's two frames, the later standing on the earlier,
-//! refused in turn, after which a write of each field the row read to its end names neither
-//! (log.yaml, Spent, Stated; `fall_unrefused`); or the device's own record writing both fields,
-//! queued before the row waits and refused by its push answer (merge.yaml, Answered). Of the
-//! cases drawing none of these, a stream of its own draws that last removal with the store losing
-//! power once the record is queued, so it is a retired writer's record refused while the fresh
-//! writer writes, after which a write of each field the row read to its end names no row of it
-//! (log.yaml, Spent, Stated; reclaim.yaml, Fresh). The stand-in deployment refuses a write naming
+//! first field read on to it. In a drawn share of cases, drawn from a stream of its own, the
+//! device's own record writing both fields, queued before the row waits, is refused by its push
+//! answer once the row waits with one field's tail having filed rows of the round and the other's
+//! none (merge.yaml, Answered): it shows in both fields or in neither after every read, and in
+//! neither once the row settles (docs/spec/fields/log.yaml, Unrendered). Of the cases drawing
+//! none, a stream of its own draws that removal with the store losing power once the record is
+//! queued, so it is a retired writer's record refused while the fresh writer writes, after which
+//! a write of each field the row read to its end names no row of it (log.yaml, Spent, Stated;
+//! reclaim.yaml, Fresh). The stand-in deployment refuses a write naming
 //! a row its log does not hold as the deployment's `Stated` does.
 
 use std::path::Path;
@@ -69,76 +57,20 @@ const WRITES: f64 = 0.5;
 const READS: usize = 400;
 /// The second field lands while the row waits this often.
 const LATE: f64 = 0.3;
-/// The store is a session member and another member's frame writes both fields while the row
-/// waits this often.
-const PEERED: f64 = 0.5;
-/// The other member's mark.
-const PEER: &str = "Z";
-/// The mint the other member's rows start from.
-const PEER_MINT: u64 = 90_000;
-/// Of the cases no frame places in, the store is a session member whose other member's frame
-/// shows in both fields and then goes this often.
-const GOES: f64 = 0.5;
-/// The mark of the member's frame that goes.
-const GONE: &str = "Y";
-/// The mint the rows of the frame that goes start from.
-const GONE_MINT: u64 = 95_000;
-/// Of the cases left, one of the further removals is drawn this often.
-const MORE: f64 = 0.75;
-/// The mark of the second member's frame that stands on the first in one field.
-const STANDS: &str = "X";
-const STANDS_MINT: u64 = 96_000;
-/// The mark of the first member's later frame, standing on its earlier one.
-const LATER: &str = "V";
-const LATER_MINT: u64 = 97_000;
+/// The device's own record writing both fields is refused this often.
+const OWNED: f64 = 0.5;
 /// The mark of the device's own record writing both fields.
 const OWN: &str = "U";
-/// The writer of the member's frames that go.
-const GONE_BYTE: u8 = 6;
 /// Of the cases drawing no removal, the device's own record refused is its retired writer's this
 /// often.
 const RETIRED: f64 = 0.75;
 
-/// How the member's frame goes.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Gone {
-    /// A verdict refuses its record and the deployment logs none of its rows
-    /// (docs/spec/fields/log.yaml, Spent).
-    Refused,
-    /// The session closes while the member still holds its rows (docs/spec/sync/peers.yaml,
-    /// Closed).
-    Closed,
-    /// A second member's frame stands on the first in one field and not the other, and the
-    /// session closes while the member holds both.
-    Dependent,
-    /// The member's later frame stands on its earlier one in both fields, and a verdict refuses
-    /// each in turn, the earlier first, no row of either logged.
-    Chained,
-    /// The device's own record writing both fields, refused by its push answer.
-    Own,
-    /// The device's own record writing both fields, its writer retired by a power cut once it is
-    /// queued, refused by its push answer.
-    Retired,
-}
-
-/// The member's frame that shows in both fields and then goes.
+/// The device's own record writing both fields, refused by its push answer; `retired` where its
+/// writer is retired by a power cut once it is queued.
 struct Departure {
-    gone: Gone,
-    shown: bool,
+    retired: bool,
     went: bool,
-    /// The device's own record, where it is the one that goes.
     own: Vec<Sent>,
-}
-
-impl Departure {
-    const fn marks(&self) -> &'static [&'static str] {
-        match self.gone {
-            Gone::Refused | Gone::Closed => &[GONE],
-            Gone::Dependent => &[GONE, STANDS],
-            Gone::Chained => &[GONE, LATER],
-            Gone::Own | Gone::Retired => &[OWN],
-        }
-    }
 }
 
 /// The other writer's mark of its record `at`: one of `MARKS` for the first ten, then a bracketed
@@ -163,16 +95,10 @@ pub(super) struct Rowed {
     pub logged: u64,
     pub late: u64,
     pub rose: u64,
-    pub placed: u64,
     pub went: u64,
     pub went_waiting: u64,
-    pub dependent: u64,
-    pub chained: u64,
-    pub own: u64,
     pub retired: u64,
-    /// Writes after a chained refusal, each checked to name neither refused row, and after a
-    /// retired writer's refusal, checked to name no row of it.
-    pub after_chained: u64,
+    /// Writes after a retired writer's refusal, each checked to name no row of it.
     pub after_retired: u64,
     /// What the removals cost: fold renders, log rows a fold rebuild replayed, and reads of the
     /// replica's writers.
@@ -193,13 +119,8 @@ impl Rowed {
         self.tails += other.tails;
         self.logged += other.logged;
         self.rose += other.rose;
-        self.placed += other.placed;
         self.went += other.went;
         self.went_waiting += other.went_waiting;
-        self.dependent += other.dependent;
-        self.chained += other.chained;
-        self.own += other.own;
-        self.after_chained += other.after_chained;
         self.retired += other.retired;
         self.after_retired += other.after_retired;
         self.removal_renders += other.removal_renders;
@@ -209,7 +130,7 @@ impl Rowed {
 
     pub(super) fn line(&self) -> String {
         format!(
-            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} member frames writing both fields placed while the row waited; {} member frames writing both fields gone after showing, {} of them while the row waited: {} with a dependent frame, {} chained refusals ({} writes after them), {} own records refused, {} of them a retired writer's ({} writes after them); the removals {} renders, {} log rows replayed, {} reads of the replica's writers) (log.yaml, Unrendered; merge.yaml, Cut; peers.yaml, Placed)",
+            "{} rows of two fields ({} reads, {} leaving the row waiting at its bound over {} rounds, {} field tails answered, {} log rows in them, {} local writes while it waited, {} other writer's records, {} of them writing both fields; {} cases landing a field while the row waited, {} raising its bound; {} own records writing both fields refused, {} of them while the row waited, {} of them a retired writer's ({} writes after them); the removals {} renders, {} log rows replayed, {} reads of the replica's writers) (log.yaml, Unrendered; merge.yaml, Cut)",
             self.cases,
             self.reads,
             self.waited,
@@ -221,13 +142,8 @@ impl Rowed {
             self.both,
             self.late,
             self.rose,
-            self.placed,
             self.went,
             self.went_waiting,
-            self.dependent,
-            self.chained,
-            self.after_chained,
-            self.own,
             self.retired,
             self.after_retired,
             self.removal_renders,
@@ -254,9 +170,7 @@ struct World {
     /// The row waited after the last read, and which fields filed rows since it began waiting.
     waits: bool,
     filed: [bool; 2],
-    /// The other member's frame is still to place, or placed.
-    peer: Option<bool>,
-    /// The member's frame that goes, where the case drew one.
+    /// The device's own record that goes, where the case drew one.
     going: Option<Departure>,
 }
 
@@ -376,196 +290,16 @@ impl World {
         Ok(self.waits)
     }
 
-    /// Another member's frame writing both fields, each row standing on the rows of it the store
-    /// has read, placed in the store and then logged by the deployment
-    /// (docs/spec/sync/peers.yaml, Placed). Answers whether both rows filed.
-    fn peer(&mut self, note: &Note) -> Out<bool> {
-        let filed = self.frame(note, (PEER, PEER_MINT, 7), true)?;
-        self.peer = Some(true);
-        Ok(filed)
-    }
-
-    /// A member's frame writing both fields with `mark`, its rows minted from `mint` under the
-    /// writer `byte`, each standing on the rows of it the store has read, placed in the store and,
-    /// where `logs`, logged by the deployment. Answers whether both rows filed.
-    fn frame(&mut self, note: &Note, spec: (&str, u64, u8), logs: bool) -> Out<bool> {
-        let (filed, rows) = self.placed(note, spec, (1, 1), [&[], &[]])?;
-        if !logs {
-            return Ok(filed);
-        }
-        self.now += 1;
-        for (field, row) in rows.into_iter().enumerate() {
-            let logged = Row {
-                stamp: self.now,
-                ..row
-            };
-            self.models[field]
-                .apply(&logged)
-                .map_err(|error| engine(&error))?;
-            self.logs[field].push((self.now, logged));
-        }
-        Ok(filed)
-    }
-
-    /// `author`'s frame `turn`, writing both fields with `mark`, its rows minted from `mint` under
-    /// the writer `byte` at its counter `turn`, each standing on the rows of it the store has read
-    /// and on `on`'s rows of its field, placed in the store. Answers whether both rows filed, and
-    /// the rows.
-    fn placed(
-        &self,
-        note: &Note,
-        (mark, mint, byte): (&str, u64, u8),
-        (author, turn): (u32, u64),
-        on: [&[Row]; 2],
-    ) -> Out<(bool, Vec<Row>)> {
-        let follows = note.follows()?;
-        let peer = Writer([byte; sequence::WRITER]);
-        let mut rows = Vec::with_capacity(2);
-        for (field, shape) in self.shapes.iter().enumerate() {
-            let read = follows
-                .iter()
-                .find(|follow| follow.place.2 == shape.field())
-                .and_then(|follow| follow.cursor)
-                .map_or(i64::MIN, |cursor| cursor.ts);
-            let mut fold = Fold::new(shape.kind(), Fold::TOP);
-            for (ts, row) in &self.logs[field] {
-                if i64::try_from(*ts).unwrap_or(i64::MAX) <= read {
-                    fold.apply(row).map_err(|error| engine(&error))?;
-                }
-            }
-            for row in on[field] {
-                fold.apply(row).map_err(|error| engine(&error))?;
-            }
-            let shown = fold.value(None).map_err(|error| engine(&error))?;
-            let mint = mint + 500 * u64::try_from(field).unwrap_or(0);
-            rows.push(committed(
-                &mut fold,
-                (&peer, turn),
-                mint,
-                &shape.marked(&shown, mark),
-                1,
-            )?);
-        }
-        let (table, row_id, _) = note.place();
-        let frame = storage::push::Frame {
-            author,
-            draw: 0,
-            counter: turn,
-            push: turn - 1,
-            stamp: turn,
-            needs: Vec::new(),
-            inserts: Vec::new(),
-            fields: self
-                .shapes
-                .iter()
-                .zip(&rows)
-                .map(|(shape, row)| storage::push::FieldRow {
-                    table: table.clone(),
-                    row_id: row_id.clone(),
-                    field: shape.field().to_owned(),
-                    row: Row {
-                        stamp: sequence::fold::PENDING,
-                        ..row.clone()
-                    }
-                    .encode(),
-                    digest: String::new(),
-                    argument: None,
-                    expected: None,
-                })
-                .collect(),
-            held: Vec::new(),
-            writer: Some(peer.0.to_vec()),
-            succeeds: None,
-            images: Vec::new(),
-            unset: Vec::new(),
-        };
-        let offered = note
-            .store
-            .session()
-            .place(&[frame], &[], &[])
-            .map_err(super::deployment::held)?;
-        Ok((offered.fields == 2, rows))
-    }
-
-    /// The member's frames that go, placed while the row waits at no bound: the first, and the
-    /// second member's or its own later frame where the case drew one. Answers whether every row
-    /// filed.
-    fn goers(&self, note: &Note, gone: Gone) -> Out<bool> {
-        let (first, rows) = self.placed(note, (GONE, GONE_MINT, GONE_BYTE), (1, 1), [&[], &[]])?;
-        let later = match gone {
-            Gone::Dependent => {
-                self.placed(
-                    note,
-                    (STANDS, STANDS_MINT, GONE_BYTE - 1),
-                    (2, 1),
-                    [std::slice::from_ref(&rows[0]), &[]],
-                )?
-                .0
-            }
-            Gone::Chained => {
-                self.placed(
-                    note,
-                    (LATER, LATER_MINT, GONE_BYTE),
-                    (1, 2),
-                    [
-                        std::slice::from_ref(&rows[0]),
-                        std::slice::from_ref(&rows[1]),
-                    ],
-                )?
-                .0
-            }
-            Gone::Refused | Gone::Closed | Gone::Own | Gone::Retired => true,
-        };
-        Ok(first && later)
-    }
-
-    /// `author`'s frame `turn` is refused with no row logged (docs/spec/fields/log.yaml, Spent).
-    fn refuse(note: &Note, (author, turn): (u32, u64)) -> Out<()> {
-        note.store
-            .session()
-            .retract(author, storage::Turn::new(0, turn), None)
-            .map_err(super::deployment::held)?;
-        let asked = note
-            .store
-            .fields()
-            .asking(64)
-            .map_err(super::deployment::held)?;
-        if asked.is_empty() {
-            return Err("row: the refused frame's rows were not asked".to_owned());
-        }
-        note.store
-            .fields()
-            .unlogged(&asked)
-            .map_err(super::deployment::held)?;
-        Ok(())
-    }
-
-    /// The member's frame goes, as the case drew: its record refused with no row logged, or its
-    /// session closed.
+    /// The device's own record goes, refused by its push answer.
     fn remove(&mut self, note: &Note) -> Out<()> {
         let Some(going) = self.going.as_mut() else {
             return Ok(());
         };
-        match going.gone {
-            Gone::Refused => Self::refuse(note, (1, 1))?,
-            Gone::Chained => {
-                Self::refuse(note, (1, 1))?;
-                Self::refuse(note, (1, 2))?;
-            }
-            Gone::Closed | Gone::Dependent => {
-                note.store
-                    .session()
-                    .close()
-                    .map_err(super::deployment::held)?;
-            }
-            Gone::Own | Gone::Retired => {
-                let own = going
-                    .own
-                    .first()
-                    .ok_or_else(|| "row: the own record that goes queued no row".to_owned())?;
-                note.rejected(own)?;
-            }
-        }
+        let own = going
+            .own
+            .first()
+            .ok_or_else(|| "row: the own record that goes queued no row".to_owned())?;
+        note.rejected(own)?;
         going.went = true;
         Ok(())
     }
@@ -584,8 +318,7 @@ impl World {
         }
     }
 
-    /// The device writes each field whose tail ended after a chained refusal, or a retired
-    /// writer's: its row names no row of the refused records, for the log holds none
+    /// The device writes each field whose tail ended after a retired writer's refusal: its row names no row of the refused records, for the log holds none
     /// (docs/spec/fields/log.yaml, Stated). Answers the writes.
     fn after_refused(&self, note: &mut Note, sent: &mut Vec<(usize, Sent)>) -> Out<u64> {
         let mut writes = 0;
@@ -661,20 +394,15 @@ impl World {
             note.value_of(self.shapes[0])?,
             note.value_of(self.shapes[1])?,
         ];
-        let going = self
-            .going
-            .as_ref()
-            .filter(|going| going.shown)
-            .map_or(&[][..], Departure::marks);
-        let peer = (self.peer == Some(true)).then_some(PEER);
-        for mark in peer.into_iter().chain(going.iter().copied()) {
+        if self.going.is_some() {
+            let mark = OWN;
             let shown = [
                 holds(self.shapes[0], &values[0], mark),
                 holds(self.shapes[1], &values[1], mark),
             ];
             if shown[0] != shown[1] {
                 return Err(format!(
-                    "row: after read {read} the other member's frame {mark} shows in one field \
+                    "row: after read {read} the own record {mark} shows in one field \
                      of the row and not the other: `{}` reads {:?}, `{}` reads {:?}",
                     self.shapes[0].field(),
                     values[0],
@@ -759,29 +487,14 @@ fn drain(
         counted.rounds += u64::from(waits && !waited);
         waited = waits;
         world.one(note, read)?;
-        if waits
-            && world.peer == Some(false)
-            && world.filed.iter().filter(|filed| **filed).count() == 1
-        {
-            if !world.peer(note)? {
-                return Err(format!(
-                    "row: the other member's frame, standing on rows the store holds, did not \
-                     file both fields at read {read}"
-                ));
-            }
-            world.one(note, read)?;
-            counted.placed += 1;
-        }
         goes(world, note, (waits, read), counted, sent.as_deref_mut())?;
         if waits {
             counted.waited += 1;
             let ended: Vec<usize> = (0..2).filter(|field| !world.behind[*field]).collect();
-            // The device's write would stand on the frame that goes, and its row, lowered when the
-            // frame goes (docs/spec/fields/log.yaml, Lowered), is not the one the deployment logs.
-            let standing = world
-                .going
-                .as_ref()
-                .is_some_and(|going| going.shown && !going.went);
+            // The device's write would stand on the record that goes, and its row, lowered when
+            // the record goes (docs/spec/fields/log.yaml, Lowered), is not the one the deployment
+            // logs.
+            let standing = world.going.as_ref().is_some_and(|going| !going.went);
             if let Some(sent) = sent.as_deref_mut()
                 && !standing
                 && !ended.is_empty()
@@ -818,9 +531,8 @@ fn drain(
     ))
 }
 
-/// The member's frame that goes: placed while the row waits at no bound, where it shows in both
-/// fields, and gone once the row waits with one field having filed rows of the round and the other
-/// none.
+/// The own record that goes, once the row waits with one field having filed rows of the round and
+/// the other none.
 fn goes(
     world: &mut World,
     note: &mut Note,
@@ -831,47 +543,15 @@ fn goes(
     let Some(going) = &world.going else {
         return Ok(());
     };
-    if !waits && !going.shown {
-        if !world.goers(note, going.gone)? {
-            return Err(format!(
-                "row: the member's frame that goes did not file both fields at read {read}"
-            ));
-        }
-        for mark in going.marks() {
-            let shown = [
-                holds(world.shapes[0], &note.value_of(world.shapes[0])?, mark),
-                holds(world.shapes[1], &note.value_of(world.shapes[1])?, mark),
-            ];
-            if shown != [true, true] {
-                return Err(format!(
-                    "row: the member's frame {mark}, placed while the row waited at no bound, \
-                     shows in {shown:?} of its fields at read {read}"
-                ));
-            }
-        }
-        if let Some(going) = world.going.as_mut() {
-            going.shown = true;
-        }
-        world.one(note, read)?;
-    } else if waits
-        && going.shown
-        && !going.went
-        && world.filed.iter().filter(|filed| **filed).count() == 1
-    {
-        let gone = going.gone;
+    if waits && !going.went && world.filed.iter().filter(|filed| **filed).count() == 1 {
+        let retired = going.retired;
         removed(world, note, counted)?;
         world.one(note, read)?;
         counted.went_waiting += 1;
-        if matches!(gone, Gone::Chained | Gone::Retired)
-            && let Some(sent) = sent
-        {
+        if retired && let Some(sent) = sent {
             let writes = world.after_refused(note, sent)?;
             counted.writes += writes;
-            if gone == Gone::Chained {
-                counted.after_chained += writes;
-            } else {
-                counted.after_retired += writes;
-            }
+            counted.after_retired += writes;
             world.one(note, read)?;
         }
     }
@@ -887,16 +567,7 @@ fn removed(world: &mut World, note: &Note, counted: &mut Rowed) -> Out<()> {
     counted.removal_replayed += fields.replayed() - before.1;
     counted.removal_writers += fields.writers() - before.2;
     counted.went += 1;
-    match world.going.as_ref().map(|going| going.gone) {
-        Some(Gone::Dependent) => counted.dependent += 1,
-        Some(Gone::Chained) => counted.chained += 1,
-        Some(Gone::Own) => counted.own += 1,
-        Some(Gone::Retired) => {
-            counted.own += 1;
-            counted.retired += 1;
-        }
-        _ => {}
-    }
+    counted.retired += u64::from(world.going.as_ref().is_some_and(|going| going.retired));
     Ok(())
 }
 
@@ -975,48 +646,18 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         logged: 0,
         waits: false,
         filed: [false; 2],
-        peer: None,
         going: None,
     };
-    if Random::new(seed ^ 0x7065_6572).next() < PEERED {
-        note.store
-            .session()
-            .open(0)
-            .map_err(super::deployment::held)?;
-        world.peer = Some(false);
+    let retired = if Random::new(seed ^ 0x6d6f_7265).next() < OWNED {
+        Some(false)
     } else {
-        let mut goes = Random::new(seed ^ 0x676f_6e65);
-        let mut more = Random::new(seed ^ 0x6d6f_7265);
-        let gone = if goes.next() < GOES {
-            Some(if goes.next() < 0.5 {
-                Gone::Refused
-            } else {
-                Gone::Closed
-            })
-        } else if more.next() < MORE {
-            Some(match more.below(3) {
-                0 => Gone::Dependent,
-                1 => Gone::Chained,
-                _ => Gone::Own,
-            })
-        } else {
-            (Random::new(seed ^ 0x7274_7264).next() < RETIRED).then_some(Gone::Retired)
-        };
-        if let Some(gone) = gone {
-            if !matches!(gone, Gone::Own | Gone::Retired) {
-                note.store
-                    .session()
-                    .open(0)
-                    .map_err(super::deployment::held)?;
-            }
-            world.going = Some(Departure {
-                gone,
-                shown: false,
-                went: false,
-                own: Vec::new(),
-            });
-        }
-    }
+        (Random::new(seed ^ 0x7274_7264).next() < RETIRED).then_some(true)
+    };
+    world.going = retired.map(|retired| Departure {
+        retired,
+        went: false,
+        own: Vec::new(),
+    });
     let late_draw = random.next() < LATE;
     land(&mut world, &mut note, &mut random, 0)?;
     if late_draw {
@@ -1028,17 +669,14 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
     for _ in 0..2 + random.below(2) {
         world.commit(&mut random, false)?;
     }
-    if let Some(going) = world.going.as_mut()
-        && matches!(going.gone, Gone::Own | Gone::Retired)
-    {
+    if let Some(going) = world.going.as_mut() {
         let writes = [a, b].map(|shape| {
             note.value_of(shape)
                 .map(|value| (shape, shape.marked(&value, OWN)))
         });
         let [first, second] = writes;
         going.own = note.put_both([first?, second?])?;
-        going.shown = true;
-        if going.gone == Gone::Retired {
+        if going.retired {
             note = note.cut()?;
         }
         world.one(&note, 0)?;
@@ -1051,11 +689,7 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
         (counted, total),
         Some(&mut sent),
     )?;
-    if world
-        .going
-        .as_ref()
-        .is_some_and(|going| going.shown && !going.went)
-    {
+    if world.going.as_ref().is_some_and(|going| !going.went) {
         removed(&mut world, &note, counted)?;
         world.one(&note, READS)?;
     }
@@ -1074,19 +708,9 @@ fn case(dir: &Path, seed: u32, counted: &mut Rowed) -> Out<()> {
                 shape.field()
             ));
         }
-        if let Some(going) = world.going.as_ref().filter(|going| going.shown) {
-            for mark in going.marks() {
-                if holds(shape, &read, mark) {
-                    return Err(format!(
-                        "row: the gone {mark} stays in `{}`: reads {read:?}",
-                        shape.field()
-                    ));
-                }
-            }
-        }
-        if world.peer == Some(true) && !holds(shape, &read, PEER) {
+        if world.going.is_some() && holds(shape, &read, OWN) {
             return Err(format!(
-                "row: the other member's {PEER} is lost from `{}`: reads {read:?}",
+                "row: the gone {OWN} stays in `{}`: reads {read:?}",
                 shape.field()
             ));
         }
@@ -1254,7 +878,6 @@ fn bursted(
         logged: 0,
         waits: false,
         filed: [false; 2],
-        peer: None,
         going: None,
     };
     land(&mut world, &mut note, &mut random, 0)?;
@@ -1511,7 +1134,6 @@ fn held_case(dir: &Path, seed: u32, counted: &mut Held) -> Out<()> {
         logged: 0,
         waits: false,
         filed: [false; 2],
-        peer: None,
         going: None,
     };
     land(&mut world, &mut note, &mut random, 0)?;
@@ -1975,7 +1597,6 @@ fn based_case(dir: &Path, seed: u32, counted: &mut Held, reopen: bool) -> Out<()
         logged: 0,
         waits: false,
         filed: [false; 2],
-        peer: None,
         going: None,
     };
     land(&mut world, &mut note, &mut random, 0)?;

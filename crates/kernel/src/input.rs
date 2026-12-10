@@ -127,8 +127,8 @@ impl Core {
     pub(super) fn peer(&mut self, input: CoreInput<'_>) {
         if let CoreInput::Session { call, open } = input {
             self.peers.share(call, open);
-        } else if let Err(error) = self.peers.link(&self.store, input, &mut self.outbox) {
-            self.failure.get_or_insert_with(|| error.into());
+        } else {
+            self.peers.link(input, &mut self.outbox);
         }
     }
 

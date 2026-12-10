@@ -103,7 +103,7 @@ Placed:
     Unrendered), whether the frame's arrival or a feed's page filed them: at once where the row
     waits at no bound, else with the page that ends its round, so a frame writing two fields of a
     waiting row shows in both or in neither; a placed record that goes, its record decided with no
-    row logged (fields/log.yaml, Spent) or its session closed (Closed), leaves every field of its
+    row logged (fields/log.yaml, Spent) or its account scope unseated (Scope), leaves every field of its
     row at once, waiting or not, so it goes from both or from neither (fields/log.yaml, Unrendered;
     `lean/Embedded/Snapshot.lean`, `removal_whole`). A frame names frontiers only for the fields it
     writes, so a frame writing only plain fields waits on nothing but that preceding frame and,
@@ -237,7 +237,7 @@ Members:
     every tree, and from then places none of its frames and sends none on, drops the records of it
     it held to push, which the deployment refuses as a retired replica's, and counts a barrier
     naming one of its frames as met; its cells placed before stay as a vanished member's do
-    (Closed). No directory row verifies a room frame: the component verifies each against the key
+    (Scope). No directory row verifies a room frame: the component verifies each against the key
     the room's logs give its author (Ranked), so a device whose row a new key replaced or a
     `Remove` deleted still has the records it framed admitted. The directory itself needs no pin: a frame carries only rows and fields the
     deployment may read, so a device the deployment adds learns nothing it could not, and the
@@ -733,34 +733,6 @@ Moved:
       principles.Deterministic,
     ]
 
-Closed:
-  rule: >-
-    Closing a session drops every foreign cell and leaves the store as the deployment last
-    answered it, the member's own records untouched; it is the session's only end, and a member
-    that vanishes without it leaves its cells placed until each member's own close or its
-    records settle. Every other member's pending field-log row goes too, so a record goes from
-    every field it wrote and no other member's row stays standing on one that went, the set that
-    goes closed under standing record by record with no walk of what stands on what
-    (`lean/Embedded/Snapshot.lean`, `close_upward`, `cascade_whole`, `cascade_closed`; one field
-    at a time a record standing on one in one field alone would go from that field alone,
-    `per_field_torn`); each own row standing on one is lowered first (fields/log.Lowered), so it
-    names none of what went and sends its write as that view renders it, and what its ops name
-    of the rows that went is held out until its own answer. The field's known rows fall back
-    below what went, past every row of its writer the log never holds (fields/log.yaml, Spent),
-    so the feed files it if it lands later, and the frontier the field's document last rendered
-    falls with them, so a field whose row waits renders what went gone with the row's other
-    fields and the feed's later row of it waits for the round (fields/log.yaml, Unrendered).
-  from:
-    [
-      Released,
-      Return,
-      fields/log.Lowered,
-      fields/log.Spent,
-      fields/merge.Pending,
-      principles.Events,
-      principles.NoLoss,
-    ]
-
 Chain:
   rule: >-
     Each end keeps a digest of every author's frames beside each frame, `digest(previous chain,
@@ -932,7 +904,7 @@ Return:
     that waits so, and the
     wait ends only on the store's answer to the row (the feed's row, the log's answer that none
     will land, its writer sealed) or on the session's close (`Session.close()`), which lowers the
-    record's rows (Closed), never on a refusal of the record or on elapsed time. One rule judges
+    record's rows (Scope), never on a refusal of the record or on elapsed time. One rule judges
     the wait, the link machine's and the driver's alike. An own held record waits as
     Waited says, and every later own record with it. A record pushed past such an
     absent author lands what its run wrote, and that author's record, pushed by its author or by an
@@ -992,51 +964,33 @@ Waited:
     [fields/conflicts.Framed, Stamp, Room, Released, Checked, principles.NoLoss, principles.Events]
 Carried:
   rule: >-
-    A stream carries records, by custody or by need, only in a scope every member of which is the
-    carrier's principal, and that is the account scope alone, whose members are the devices its
-    account log names (Scope): a record to carry crosses its author's account scope's stream toward
-    an end that must push it, and never an audience scope's (Room), so a record never crosses
-    principals (`lean/Embedded/RoomStore.lean`, `carry_principal`, `audience_carries_none`). By
-    custody only while its author's lane is down, from its close or error to its reopen: each
-    record of the author's it has not released to push goes, whole and once, to one linked
-    neighbour that takes records to carry, the one it already hands them to or else the least key;
-    an end takes them while its own lane is up and its host pushes carried batches, telling each
-    link so (`lane`) at its open and on each change. The author's reopen hands no more and pushes
-    the rest itself after the neighbour's admissions; a handed record the neighbour has not
-    released goes back to its author when their link ends or the neighbour takes no more, its lane
-    down, which drops it there. With every lane up no record crosses by custody, so a session costs
-    the deployment what the plain path does. By need: the far end holds a record whose run read a
-    row this record inserts (a `get`, a query's row or a row it wrote over, each a read as Convex
-    counts one), named by the insert key on its frame; it pushes it only once its author
-    left the link set, the author else pushing it itself. A record whose field rows stand on
-    another member's row its author holds unanswered, or stood on one the author's answer refused
-    or re-minted, crosses by neither: it travels only with its author, which alone lowers it
-    (fields/log.Lowered), and custody hands none of the author's records from it on, so the run
-    stays in counter order. A record crosses with the replica and root its author pushes it as;
-    one with files, uploads or held fields never crosses, since its call and fence are its
-    author's device's (mutations/admission.yaml, Carried). An end holds a carried record only to
-    push it and never places it, since a record crosses outside the stream: its frame reaches the
-    end by the stream, in its causal place (Link). Its host pushes the records it releases as
-    carried batches, one call on the wire at a time, each author's as one run in counter order, each
-    record named by its frame and its push stating its author's chain there (Chain) and carrying,
-    as `y`, the room frames its author signed in its commit as this end's rooms hold them, found by
-    the record its header states and only among its own account's frames, so no other account's
-    header stands for it (Ranked); a record the
-    answer admits through its frame, its replica's `readyThrough` counted past the record's frame as
-    its pushes count past the record's (Stamp), is admitted for every link, a refusal applied as the
-    author's own verdict would be, and one the answer does not admit, or whose call failed or whose
-    driver ended, goes back to be released again or pushed by its author. The author holds each
-    record in custody until the neighbour's admission of it or its return is heard, and asks the
-    answers of those a neighbour's push admitted by counter and seed rather than push them again
-    (mutations/admission.yaml, Asked), so it pays for custody's records a counter and a seed.
+    Records cross a stream only in the account scope, whose members are the devices its account
+    log names (Scope), so a record never crosses principals (`lean/Embedded/RoomStore.lean`,
+    `carry_principal`, `audience_carries_none`), and only by custody: while an end's lane to the
+    deployment is down, each record it queued, in counter order up to the first with files,
+    uploads or held fields, whose call and fence are its author's device's
+    (mutations/admission.yaml, Carried), goes once to one linked device of its account that takes
+    records, the one it already hands them to or else the least author. An end takes them while
+    its own lane is up, telling each link so (`lane`) as it opens and on each change; a later link
+    to the same device takes over from an earlier one, which may be half open, and a record handed
+    over a link that ends, or to an end whose lane fell, is handed again. Its host pushes the
+    records it takes as carried batches under the replica and root their author pushes them as,
+    one call on the wire at a time, each author's as one run in counter order, each carrying as
+    `y` the room frames its author signed in its commit as this end's scopes hold them, its frame
+    having reached the end by the stream before the record, and each only once the deployment
+    admitted every record this end itself queued before taking it, since its author may have
+    written it over what this end's frames showed; a refusal is applied as the author's own
+    verdict would be. Once its lane rises the author hands no more and pushes its queue
+    itself, and a record a device of its account already pushed is answered from its receipt,
+    writing nothing (mutations/admission.yaml, Resend): nothing is lost, the duplicate push is
+    custody's one cost, and with every lane up no record crosses, so the account scope costs the
+    deployment what the plain path does.
   from:
     [
-      Return,
-      Link,
       Scope,
       Room,
-      fields/log.Lowered,
-      mutations/admission.Asked,
+      mutations/admission.Carried,
+      mutations/admission.Resend,
       principles.Cost,
       principles.Events,
       principles.NoLoss,
@@ -1112,13 +1066,6 @@ Indexed:
     the deployment's fold applies what it names as the member that pushes it shows it, a child
     under a refused node unseen on both.
   from: [Placed, Released, fields/ids.Named, principles.OnePath, principles.Events]
-
-Held:
-  rule: >-
-    Placing a row fires the hold the watch makes after every answer, naming the placed row's
-    fingerprint, so the deployment's answer after it carries no body and no tail for that row
-    (sync/pages.yaml, Unchanged).
-  from: [Placed, sync/pages.Unchanged, sync/pages.Cost, principles.Cost]
 
 Ahead:
   rule: >-
@@ -1418,7 +1365,10 @@ Scope:
     rule: which rows a record projects into it (Projected), and whether
     records cross it by custody or need, which only the account scope, whose members are one
     principal, allows (Carried). The `peers` report's `rooms`, which an application reads as
-    `client.peers()`, lists the audience scopes alone (Observed).
+    `client.peers()`, lists the audience scopes alone (Observed). The last `Session` handle's close
+    unseats the account scope as a room the logs no longer seat closes (Room): its cells render as
+    the deployment last answered them under this device's own writes, and only the session's close
+    ends a wait on them.
   from: [sync/keys.Keyring, principles.OnePath, principles.Authorization, principles.NoLoss]
 
 Homes:

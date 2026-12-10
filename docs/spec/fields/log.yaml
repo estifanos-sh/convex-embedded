@@ -1174,7 +1174,7 @@ Spent:
     answers the row refused as a feed's refusal does, save that the log holds no row there: where
     it is its writer's last row the field holds, what the field knows and its document last
     rendered of that writer fall to the writer's row before it, as a dropped frame's do
-    (sync/peers.Closed), so no later write names a row the log never holds (Stated, Unrendered);
+    (sync/peers.Scope), so no later write names a row the log never holds (Stated, Unrendered);
     where a later row of the writer stands in the field, both stay. Either way the row is kept
     beside the field's state with the writer's row before it, so a later fall of that writer passes
     it, and every refused row before it, to the row before them all (`lean/Embedded/Snapshot.lean`,
@@ -2272,7 +2272,7 @@ Unrendered:
     unrendered as a page's rows do and renders with the row's last page. A record that leaves the
     folds meanwhile (another member's the deployment decided with no row logged, Spent; an own
     record a push answer refuses; another member's dropped at its session's close,
-    sync/peers.yaml, Closed) leaves every field of the row it wrote at once: the frontier a
+    sync/peers.yaml, Scope) leaves every field of the row it wrote at once: the frontier a
     field's document last rendered falls, for the record's writer, to its row before the record,
     as the known rows do, and a field with rows the round holds back renders at that frontier
     with the device's own rows, every other field at its fold's head, so the record shows in

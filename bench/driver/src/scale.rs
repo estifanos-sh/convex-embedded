@@ -1,7 +1,7 @@
 //! The replication driver's gates, each counted at `n` and `10n` and printed as the `gate` lines
 //! `packages/embedded/bench/run.ts --race scale` reads: the driver's sessions, scopes and owners
 //! (`driver.rs`) and the turns, pages and pushes beside it, a field's cost under what the device
-//! holds (`fielded.rs`, `exited.rs`, `fold.rs`, `peered.rs`), the counter's limit (`counter.rs`), and
+//! holds (`fielded.rs`, `exited.rs`, `fold.rs`), the counter's limit (`counter.rs`), and
 //! a held list of ids written after its inserts settled (`listed.rs`).
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,8 +14,6 @@ pub mod batches;
 pub mod behind;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blind;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod cleared;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod commits;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,8 +40,6 @@ pub mod late;
 pub mod launch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listed;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod peered;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod printed;
 #[cfg(not(target_arch = "wasm32"))]

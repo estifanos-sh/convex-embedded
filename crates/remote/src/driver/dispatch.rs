@@ -200,19 +200,6 @@ struct Mints {
 }
 
 impl Mints {
-    /// Whether `envelope` goes now: its held fields keyed ([`Self::keys`]) and its frame stamped.
-    fn ready(
-        &self,
-        store: &EmbeddedStore,
-        held: &mut Held,
-        envelope: &PushEnvelope,
-    ) -> RemoteResult<bool> {
-        let framed = store
-            .session()
-            .framed(envelope.commit_seq, envelope.counter)?;
-        Ok(self.keys(store, held, envelope)? && store.session().stamped(framed, true)?)
-    }
-
     /// `envelope` goes pushed: the rows it inserts are the call's.
     fn bear(&mut self, envelope: &PushEnvelope) {
         for insert in &envelope.inserts {
@@ -384,12 +371,10 @@ enum Next {
     Drained,
     /// The queued mutations the next call carries, oldest first, and whether Convex's bounds on
     /// one call (its arguments' bytes, an array's items) held back records that could go now.
-    /// `held` is the call's held member when it carries a held record; `behind` whether any
-    /// mutation stays queued after the call's last.
+    /// `held` is the call's held member when it carries a held record.
     Send {
         ready: Vec<Ready>,
         cut: bool,
-        behind: bool,
         held: Option<(HeldCall, Vec<u64>)>,
     },
 }
@@ -1599,20 +1584,6 @@ impl PushLane {
         tick.hosted.push(trace);
         call.room = room;
         call.landed = landed;
-        // docs/spec/fields/conflicts.yaml, Front: a record settled by this commit or before it
-        // registered the store at or before it.
-        let registers = answers.iter().zip(&call.went).any(|(answer, &entry)| {
-            State::Wire(entry, Wire::Answered(answer.outcome))
-                .step(Event::Deliver { gap: false })
-                .1
-                .iter()
-                .any(|effect| effect == Effect::Register)
-        });
-        if registers && let Some(ts) = committed_at.and_then(|at| u64::try_from(at.nanos()).ok()) {
-            session
-                .store
-                .read(|store| Ok(store.session().registered(ts)?))?;
-        }
         call.reply = Reply::Read {
             answers: answers.into(),
             at: committed_at,
@@ -1770,10 +1741,6 @@ impl PushLane {
         Ok(true)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one call's frame measured, its records chosen and its arguments sent in one turn"
-    )]
     pub(crate) fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if self.call.is_some() || self.unbound || session.refused() || self.waits().is_some() {
@@ -1817,8 +1784,6 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: acknowledged,
-            low: Some(sequence::SAFE),
-            from: Some(sequence::SAFE),
             retired: &sealing,
             held: Some(&bound),
             asked: Some(Vec::new()),
@@ -1826,7 +1791,7 @@ impl PushLane {
             waited,
         }
         .measure();
-        let (ready, cut, behind, member) = match session.store.write(|store| {
+        let (ready, cut, member) = match session.store.write(|store| {
             Self::next(
                 store,
                 (writer, batch, held),
@@ -1837,23 +1802,17 @@ impl PushLane {
             )
         })? {
             Next::Hold => return Ok(tick),
-            Next::Drained if !sealing.is_empty() => (Vec::new(), false, false, None),
+            Next::Drained if !sealing.is_empty() => (Vec::new(), false, None),
             Next::Drained => {
                 self.drained();
                 return Ok(tick);
             }
-            Next::Send {
-                ready,
-                cut,
-                behind,
-                held,
-            } => {
+            Next::Send { ready, cut, held } => {
                 let held = held.map(|call| member(&self.watch, call, self.committed_at));
-                (ready, cut, behind, held)
+                (ready, cut, held)
             }
         };
         Self::arm(session, !sealing.is_empty())?;
-        let low = low(session, &ready, behind)?;
         self.remainder = cut;
         tick.push_attempted += ready.len();
         let asked = ready.iter().any(Ready::asked);
@@ -1865,11 +1824,6 @@ impl PushLane {
             root: &root,
             runtime: &session.config.runtime,
             acked: acknowledged,
-            low,
-            from: (!retired)
-                .then(|| succeeded(session, &ready))
-                .transpose()?
-                .flatten(),
             retired: &sealing,
             held: member.as_ref(),
             asked: asked.then(|| Ready::entries(&ready, true)),
@@ -2021,7 +1975,6 @@ impl PushLane {
             }
             #[cfg(feature = "counters")]
             drop(bound);
-            envelope.chain = store.outbox().chain(&envelope.mutation_id)?;
             if limit
                 .through
                 .is_some_and(|through| envelope.counter > through)
@@ -2035,14 +1988,11 @@ impl PushLane {
             let Some(went) = failed.state(&envelope).step(event).0.entry() else {
                 break;
             };
-            // docs/spec/sync/peers.yaml, Stamp: a frame waiting on its gate holds its record,
-            // and every one after it, until a landing opens the gate, its fields' chunks asked
-            // for meanwhile; the push that registers the store stamps as it goes.
             let mut unkeyed = false;
             let entries = match went {
                 Entry::Asked => Vec::new(),
                 Entry::Pushed | Entry::Stub | Entry::Oversize => {
-                    if !minting.ready(store, held, &envelope)? {
+                    if !minting.keys(store, held, &envelope)? {
                         Mints::behind(store, held)?;
                         break;
                     }
@@ -2090,12 +2040,9 @@ impl PushLane {
                 queued = queue.after(Some(last))?;
             }
         }
-        held.gate(store.session().gate()?);
-        let Some(last) = ready.last() else {
+        if ready.is_empty() {
             return Ok(Next::Hold);
-        };
-        let behind =
-            cut || queue.follows((last.envelope.commit_seq, last.envelope.mutation_id.as_str()))?;
+        }
         let held = if minting.entries.is_empty() {
             // docs/spec/fields/log.yaml, Prepared: a call naming only unfolded fields still names
             // its writer, whose `S` its check reads.
@@ -2120,12 +2067,7 @@ impl PushLane {
             }
             Some((carried(&call), call.forget))
         };
-        Ok(Next::Send {
-            ready,
-            cut,
-            behind,
-            held,
-        })
+        Ok(Next::Send { ready, cut, held })
     }
 }
 
@@ -2420,34 +2362,6 @@ fn held_verdicts(
                 .unwrap_or_else(|| default.clone())
         })
         .collect()
-}
-
-/// docs/spec/fields/conflicts.yaml, Front: the low a call of `ready` states, one less than the
-/// least stamp among the frames it carries not yet admitted, the clock when it carries none and
-/// none is queued behind it; none for a store with no session, or a call framing nothing with a
-/// mutation queued behind it, whose frame may be stamped below the clock.
-fn low(session: &Session, ready: &[Ready], behind: bool) -> RemoteResult<Option<u64>> {
-    let least = ready
-        .iter()
-        .filter(|ready| !ready.asked())
-        .flat_map(|ready| ready.envelope.held.iter())
-        .map(|entry| entry.stamp)
-        .filter(|stamp| (1..sequence::SAFE).contains(stamp))
-        .min();
-    Ok(match least {
-        Some(least) => Some(least.saturating_sub(1)),
-        None if behind => None,
-        None => session.store.read(|store| Ok(store.session().stamp()?))?,
-    })
-}
-
-/// docs/spec/sync/peers.yaml, Moved: what a batch carrying the replica's push 0 states of the
-/// retired writer's push it took over.
-fn succeeded(session: &Session, ready: &[Ready]) -> RemoteResult<Option<u64>> {
-    if !ready.iter().any(|ready| ready.envelope.counter == 0) {
-        return Ok(None);
-    }
-    session.store.read(|store| Ok(store.fields().succeeded()?))
 }
 
 /// The held member `call` carries: its writer, and the placed authors' writers whose indexes its

@@ -200,7 +200,6 @@ impl Txn<'_> {
             tailed: Vec::new(),
             flipped: Vec::new(),
             filed: Vec::new(),
-            placed: Vec::new(),
         };
         self.fields_page_tails(&pull.tails, &mut written)?;
         Ok(written)
@@ -384,11 +383,8 @@ impl Txn<'_> {
             if !self.remote_doc_has(table, &local_id)? {
                 return Err(desync("projection head"));
             }
-            if !self.doc_has(table, &local_id)?
-                && !self.row_has_pending_edit(table, &local_id)?
-                && !self.session_deleted(table, &local_id)?
-            {
-                return Err(desync("document, pending edit or session delete"));
+            if !self.doc_has(table, &local_id)? && !self.row_has_pending_edit(table, &local_id)? {
+                return Err(desync("document or pending edit"));
             }
         }
         Ok(unmapped)

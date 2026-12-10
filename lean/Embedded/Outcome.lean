@@ -174,8 +174,6 @@ inductive Effect where
   | apply (v : Verdict)
   /-- Kept as a `rejected` revision with its code (mutations/revisions.yaml, Archive). -/
   | archive (c : Code)
-  /-- Its settle registers the store at the call's commit (fields/conflicts.yaml, Front). -/
-  | register
   /-- The replica is reclaimed through the answer's `readyThrough`. -/
   | reclaim
   /-- The replica rotates before it goes again, the record and every later one moved to the
@@ -240,16 +238,14 @@ def Ran.answer : Ran → Answer
   | .oversized | .limit => .refused .inadmissible
 
 /-- docs/spec/sync/push.yaml, Settles; mutations/admission.yaml, Unbound, Asked;
-sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed, Taken: an asked record registers nothing
-and an answer that does not admit it pushes it whole from then on; a record the deployment did not
+sync/reset.md, Forgotten; sync/reclaim.yaml, Reclaimed, Taken: an answer that does not admit an
+asked record pushes it whole from then on; a record the deployment did not
 settle goes again, and every later one with it (`resend`), a record whose counter holds another's
 under a fresh writer (`remint`). -/
 def delivered (gap : Bool) : Entry → Answer → State × List Effect
-  | .asked, .applied v => (.applied v, [.apply v])
-  | _, .applied v => (.applied v, [.register, .apply v])
+  | _, .applied v => (.applied v, [.apply v])
   | _, .refused .reclaimed | _, .acked => (.refused .reclaimed, [.archive .reclaimed, .reclaim])
-  | .asked, .refused c => (.refused c, [.archive c])
-  | _, .refused c => (.refused c, [.register, .archive c])
+  | _, .refused c => (.refused c, [.archive c])
   | .asked, .outOfOrder | .asked, .clock | .asked, .unbound => (.queued, [.unask, .resend])
   | _, .outOfOrder => match gap with
     | true => (.forgotten, [.forget])

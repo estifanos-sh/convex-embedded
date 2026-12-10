@@ -1,5 +1,6 @@
 /** docs/spec/sync/peers.yaml, Room */
 import { compare } from "../../lib/compare";
+import { Hex } from "../../lib/digest";
 import type { Reader } from "../../lib/reader";
 import type { Writer } from "../../lib/writer";
 
@@ -11,6 +12,13 @@ export function decodeScope(input: Reader): Scope {
   return input.tag(2) === 0
     ? { kind: "account", root: input.take(32).slice() }
     : { kind: "audience", audience: input.str() };
+}
+
+/** The scope a room's name names (`crates/remote/src/link/room/mod.rs`, `named`): an account
+ * scope's is its root in hex, an audience's its row id, which is never 64 hex digits. */
+export function decodeNamed(room: string): Scope {
+  const root = /^[0-9a-f]{64}$/.test(room) ? Hex.decode(room) : undefined;
+  return root === undefined ? { kind: "audience", audience: room } : { kind: "account", root };
 }
 
 export function encodeScope(out: Writer, scope: Scope): void {

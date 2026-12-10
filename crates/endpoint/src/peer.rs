@@ -24,10 +24,6 @@ pub enum Connected {
     Unproven,
     /// The short offer: another schema.
     Short,
-    /// A resumed dial's early bytes discarded.
-    Discarded,
-    /// A resumed dial's early stream discarded with nothing written to it, the key proven.
-    Rewound(Key),
     Proven(Key),
 }
 
@@ -88,23 +84,49 @@ pub enum Event {
 pub enum State<L> {
     Handshake {
         dialed: Option<Key>,
-        early: bool,
         kept: L,
     },
     /// A dialer on the short offer, refused once its handshake is confirmed.
-    Withheld { dialed: Key, kept: L },
+    Withheld {
+        dialed: Key,
+        kept: L,
+    },
     /// The endpoint opened it; the core's session has not taken it.
-    Opened { side: Side, peer: Key, kept: L },
+    Opened {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// This end closed or refused it before the session counted it, or no longer counts it.
-    Refused { side: Side, peer: Key, kept: L },
+    Refused {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// A member's, counted, its `hello` sent.
-    Linked { side: Side, peer: Key, kept: L },
+    Linked {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// The far end's `hello` held.
-    Greeted { side: Side, peer: Key, kept: L },
+    Greeted {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// Counted, and this end refused or closed it.
-    Departed { side: Side, peer: Key, kept: L },
+    Departed {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// Its session closed.
-    Orphan { side: Side, peer: Key, kept: L },
+    Orphan {
+        side: Side,
+        peer: Key,
+        kept: L,
+    },
     /// Its end given.
     Ended,
     /// An acceptor's link refused before it opened, which gives no end.
@@ -115,10 +137,6 @@ pub enum State<L> {
 pub enum Effect {
     /// The link closes under the refusal's code.
     Refuse(Refusal),
-    /// The link closes lost.
-    Lose,
-    /// The dialer's early stream is opened again.
-    Rewind,
     /// The endpoint gives the link's open, with the key its handshake proved.
     Open(Key),
     /// The endpoint gives the link's end.
@@ -384,15 +402,6 @@ fn handshake<L>(dialed: Option<Key>, kept: L, connected: Connected) -> (State<L>
         (None, Connected::Short) => (
             State::Dropped,
             Effects::of([Effect::Refuse(Refusal::Schema)]),
-        ),
-        (Some(_), Connected::Discarded) => (
-            State::Ended,
-            Effects::of([Effect::Lose, Effect::Ended(Ended::Lost), Effect::Undial]),
-        ),
-        (None, Connected::Discarded) => (State::Dropped, Effects::of([Effect::Lose])),
-        (_, Connected::Rewound(peer)) => (
-            State::Opened { side, peer, kept },
-            Effects::of([Effect::Rewind, Effect::Open(peer)]),
         ),
         (_, Connected::Proven(peer)) => (
             State::Opened { side, peer, kept },

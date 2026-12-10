@@ -18,14 +18,46 @@ use crate::error::StorageError;
 use crate::fields::Kinds;
 use crate::held::{Field, Mutation, Phase, SHOWN, Unkeyed};
 use crate::keyspace::fields::{FieldPlace, Place};
-use crate::keyspace::session::Turn;
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
-use crate::store::session::{LeftHeld, PlacedHeld, Rendered};
 use crate::types::{
     CommitChanges, CommitOptions, CommitResult, CommitSource, DeleteIn, FieldWrite, MergeFieldDef,
     OriginKind, Rejection, RetainedRevision, RowKey, WriteBatch,
 };
+
+/// A held record a room's render placed: its field's reference, its author, its dot in the field
+/// (its writer's slot and its counter), the writer and record its author pushes it in, and its
+/// frame's counter under that writer (docs/spec/sync/peers.yaml, Ranked).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedHeld {
+    pub field: String,
+    pub author: u32,
+    pub dot: crate::held::Dot,
+    pub writer: sequence::Writer,
+    pub record: u64,
+    pub frame: u64,
+}
+
+/// docs/spec/sync/peers.yaml, Ranked: a room record its room decided at its held field's cell:
+/// its field's reference and its dot, and whether a landing's marks decided it, or a switched row
+/// held it out, so it leaves once the field's chunks read at or past that landing land, or a
+/// verdict, a `Remove`, a conviction or a cut took it back, so it left at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftHeld {
+    pub field: String,
+    pub dot: crate::held::Dot,
+    pub landed: bool,
+}
+
+/// docs/spec/sync/peers.yaml, Released, Ranked: what a room's render of a row did: whether the
+/// row moved, the room records it placed in held fields and those it saw leave, which the
+/// driver's held state takes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rendered {
+    pub moved: bool,
+    pub placed: Vec<PlacedHeld>,
+    pub left: Vec<LeftHeld>,
+}
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -613,21 +645,19 @@ impl Txn<'_> {
     /// its value plainly: its field's first state is the seed of that value on both sides, so the
     /// insert records nothing (`arch/writers/wcutover-wire.md`, Inserts), its document holding the
     /// value as that seed renders it, each item it names no `_id` of under the one the seed
-    /// gives it (docs/spec/fields/merge.yaml, Assigned). Each record takes
-    /// `stamp`, its frame's, which ranks it as the frame does (docs/spec/sync/peers.yaml, Stamp).
+    /// gives it (docs/spec/fields/merge.yaml, Assigned).
     pub(super) fn held_commit(
         &self,
         batch: &mut WriteBatch<'_>,
         writes: Vec<FieldWrite>,
         mutation: Option<&Mutation>,
-        (handed, stamp): (Option<u64>, u64),
+        handed: Option<u64>,
         args: &Value,
         declared: &[(String, String)],
     ) -> Result<Vec<HeldRow>, StorageError> {
         let mut rows = Vec::with_capacity(writes.len());
         let mut rendered = Vec::new();
-        let session = self.session_member()?;
-        let (principal, own) = self.held_frames()?;
+        let principal = principal(&self.identity_key.read());
         let replica = (*self.store().replica_id.lock()).map(|id| own_writer(&id));
         let mut holds = self.holds()?;
         let mut before = BTreeMap::new();
@@ -661,8 +691,8 @@ impl Txn<'_> {
                 holds.unwrite(&written)?;
                 return Err(super::fields::pending(&table, &document_id, &field));
             }
-            held.name(session)?;
-            held.frame_as(principal, own, stamp);
+            held.name(None)?;
+            held.frame_as(principal, None, 0);
             if let Some(replica) = replica {
                 held.write_as(replica)?;
             }
@@ -1497,70 +1527,6 @@ impl Txn<'_> {
         Ok(framed)
     }
 
-    /// docs/spec/sync/peers.yaml, Placed: member `author`'s frame `frame`, sent with `stamp` and
-    /// chained `chain`, its held writes `held` as `(table, row, field, counter, rows)`, placed in their fields over
-    /// each view, a field this device holds no state of seeded from its row as it stands. Answers
-    /// the commits that showed the views it moved, and each record placed as `(field, counter)`.
-    pub(super) fn held_place(
-        &self,
-        me: u32,
-        (author, writer): (u32, sequence::Writer),
-        (frame, push, stamp, chain): (u64, u64, u64, crate::keyspace::session::Chain),
-        held: &[(String, String, String, i64, Vec<u8>)],
-    ) -> Result<Placement, StorageError> {
-        let mut names = Vec::with_capacity(held.len());
-        {
-            let mut holds = self.holds()?;
-            for (table, row, field, _, _) in held {
-                let name = super::reference(table, row, field);
-                holds.touch(&name);
-                if !holds.fields.contains_key(&name) {
-                    let kind = self.fields_kind(table, field)?;
-                    if !self::holds(&kind) {
-                        continue;
-                    }
-                    let seed = self
-                        .doc_before(table, row)?
-                        .and_then(|mut doc| doc.remove(field));
-                    holds
-                        .fields
-                        .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
-                    holds.places.insert(
-                        name.clone(),
-                        HeldPlace {
-                            table: table.clone(),
-                            row: row.clone(),
-                            name: field.clone(),
-                        },
-                    );
-                }
-                names.push(name);
-            }
-        }
-        let mut placed = Vec::with_capacity(held.len());
-        let (principal, own) = self.held_frames()?;
-        let written = self.held_with(&names, &mut |holds| {
-            for (name, (_, _, _, counter, rows)) in names.iter().zip(held) {
-                let Some(field) = holds.fields.get_mut(name) else {
-                    continue;
-                };
-                field.name(Some(me))?;
-                field.frame_as(principal, own, 0);
-                if let Some(dot) = field.place(
-                    (author, writer),
-                    *counter,
-                    (stamp, frame, push, chain),
-                    rows,
-                    principal,
-                )? {
-                    placed.push((name.clone(), dot));
-                }
-            }
-            Ok(())
-        })?;
-        Ok((written.committed, placed))
-    }
-
     /// docs/spec/sync/peers.yaml, Ranked: [`super::views::rooms::Rooms::ranked`].
     pub(super) fn held_room_ranked(
         &self,
@@ -1710,116 +1676,6 @@ impl Txn<'_> {
         Ok(!written.committed.is_empty())
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the writer a frame carrying `held` names, the one its
-    /// records push under, as the store holds it now; none for a frame with none.
-    pub(super) fn held_writer(
-        &self,
-        held: &[crate::push::HeldWrite],
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        if held.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(own_writer(&self.replica_id()?).0.to_vec()))
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Peered: the writer the current one succeeded at its store's
-    /// open, which the frame of its first record, push `counter` 0, names; none for any later
-    /// record, or where the store retired none (`lean/Embedded/Cut.lean`, `Peers.write`). A writer
-    /// a rotation retired framed under the current draw, and none succeeded it at an open.
-    pub(super) fn held_succeeds(&self, counter: u64) -> Result<Option<Vec<u8>>, StorageError> {
-        if counter != 0 {
-            return Ok(None);
-        }
-        let draw = self.fields_replica()?.draw;
-        Ok(self
-            .replica_record()?
-            .retired
-            .iter()
-            .rev()
-            .find(|retired| retired.draw != draw)
-            .map(|retired| own_writer(&retired.id).0.to_vec()))
-    }
-
-    /// docs/spec/fields/conflicts.yaml, Framed: the principal this device's records rank under,
-    /// and the writer its own records push under while a session frames them.
-    fn held_frames(
-        &self,
-    ) -> Result<
-        (
-            [u8; sequence::chunk::rank::PRINCIPAL],
-            Option<sequence::Writer>,
-        ),
-        StorageError,
-    > {
-        let principal = principal(&self.identity_key.read());
-        let own = match self.session_member()? {
-            Some(_) => Some(own_writer(&self.replica_id()?)),
-            None => None,
-        };
-        Ok((principal, own))
-    }
-
-    /// docs/spec/sync/peers.yaml, Waited: the least placed record, `(author, counter)`, a held
-    /// record of `held` stands on, one the deployment has not admitted.
-    pub(crate) fn held_resting(
-        &self,
-        held: &[HeldRow],
-    ) -> Result<Option<(u32, Turn)>, StorageError> {
-        let mut holds = self.holds()?;
-        let identity = self.identity_key.read();
-        let mut least = None;
-        for row in held {
-            if let Some(field) = holds.fields.get_mut(&row.field)
-                && let Some((author, writer, frame, _)) = field.resting(row.counter)?
-            {
-                let draw = self
-                    .driver
-                    .keys(&mut |keys| keys.session_author(&identity, &writer))?
-                    .map_or_default(|(_, draw, _)| draw);
-                let dot = (author, Turn::new(draw, frame));
-                least = Some(least.map_or(dot, |held: (u32, Turn)| held.min(dot)));
-            }
-        }
-        Ok(least)
-    }
-
-    /// docs/spec/sync/peers.yaml, Chain: this member's own records `held` as `(table, row, field,
-    /// counter)` went out in a frame chained `chain`, which their ranks take, each folded again at
-    /// it (`Containers::chained`).
-    pub(super) fn held_chained(
-        &self,
-        held: &[(String, String, String, i64, Vec<u8>)],
-        chain: crate::keyspace::session::Chain,
-    ) -> Result<(), StorageError> {
-        let mut holds = self.holds()?;
-        let names = by_field(held);
-        for (name, counters) in &names {
-            holds.touch(name);
-            if let Some(field) = holds.fields.get_mut(name) {
-                field.chained(counters, chain)?;
-            }
-        }
-        self.held_flush(&mut holds, names.keys())
-    }
-
-    /// docs/spec/sync/peers.yaml, Stamp: each own record of `held` took `stamp`, its frame's at
-    /// its first send.
-    pub(super) fn held_restamped(
-        &self,
-        held: &[(String, String, String, i64, Vec<u8>)],
-        stamp: u64,
-    ) -> Result<(), StorageError> {
-        let mut holds = self.holds()?;
-        let names = by_field(held);
-        for (name, counters) in &names {
-            holds.touch(name);
-            if let Some(field) = holds.fields.get_mut(name) {
-                field.restamp(counters, stamp)?;
-            }
-        }
-        self.held_flush(&mut holds, names.keys())
-    }
-
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in
     /// one store transaction that writes what it moved.
     pub(crate) fn held_minted<T>(
@@ -1842,15 +1698,12 @@ impl Txn<'_> {
         names: impl IntoIterator<Item = &'n String>,
     ) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
-        let principal = principal(&identity);
         let Holds { fields, places, .. } = holds;
-        let mut absorbed = 0;
         for reference in names {
             let (Some(field), Some(place)) = (fields.get_mut(reference), places.get(reference))
             else {
                 continue;
             };
-            absorbed = absorbed.max(field.absorbed(principal));
             if field.flushed() {
                 continue;
             }
@@ -1863,7 +1716,7 @@ impl Txn<'_> {
             };
             self.driver.keys(&mut |keys| keys.held_write(at, &flush))?;
         }
-        self.session_absorb(absorbed)
+        Ok(())
     }
 
     /// docs/spec/fields/base.yaml, Trailed: whether the stored row `row` of `table` shows a value
@@ -1934,9 +1787,6 @@ impl Txn<'_> {
     }
 }
 
-/// The rows a placement's views moved, and each record it placed as `(field, counter)`.
-type Placement = (Vec<CommitResult>, Vec<(String, crate::held::Dot)>);
-
 /// A room record that left its held field's cell: its writer and counter.
 type Left = (sequence::Writer, i64);
 
@@ -1952,19 +1802,6 @@ fn principal(identity: &str) -> [u8; sequence::chunk::rank::PRINCIPAL] {
         .and_then(value::Hex::decode)
         .unwrap_or_default();
     sequence::chunk::rank::Rank::principal(&digest)
-}
-
-/// The own records of a frame's held rows `held` as `(table, row, field, counter, rows)`, by the
-/// held field each is a record of, in frame order.
-fn by_field(held: &[(String, String, String, i64, Vec<u8>)]) -> BTreeMap<String, Vec<i64>> {
-    let mut fields: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-    for (table, row, field, counter, _) in held {
-        fields
-            .entry(super::reference(table, row, field))
-            .or_default()
-            .push(*counter);
-    }
-    fields
 }
 
 /// docs/spec/sync/reclaim.yaml, Rotate: `field` takes `own` over from the writers `sealed`

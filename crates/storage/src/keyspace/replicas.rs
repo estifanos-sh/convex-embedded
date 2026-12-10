@@ -64,19 +64,6 @@ impl ReplicaRecord {
             .find(|retired| commit_seq <= retired.through)
     }
 
-    /// The writer whose frames went under `draw`, the current one's while it is `current`: each
-    /// fresh writer frames under a draw past its predecessor's (docs/spec/sync/peers.yaml, Stamp).
-    pub(crate) fn drew(&self, draw: u64, current: u64) -> [u8; 16] {
-        if draw == current {
-            return self.id;
-        }
-        self.retired
-            .iter()
-            .rev()
-            .find(|retired| retired.draw == draw)
-            .map_or(self.id, |retired| retired.id)
-    }
-
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEAD + RETIRED * self.retired.len());
         out.extend_from_slice(&self.id);

@@ -54,12 +54,11 @@ export class PeersTab implements Tab {
             section(
               "Members",
               peers.members.length === 0
-                ? empty("No member of this principal is listed in the directory.")
+                ? empty("No other device of this account is named by its keyring.")
                 : table(
-                    ["Key", "Author", "Relay", "Addresses", "Link", "Dialed", "State"],
+                    ["Key", "Relay", "Addresses", "Link", "Dialed", "State"],
                     peers.members.map((member) => [
                       short(member.key),
-                      String(member.index),
                       member.relay ?? "",
                       `${member.v4} v4 · ${member.v6} v6`,
                       member.link === undefined ? "" : String(member.link.link),
@@ -87,16 +86,15 @@ export class PeersTab implements Tab {
               peers.routes.length === 0
                 ? empty("No author's frames are routed yet.")
                 : table(
-                    ["Author", "Upstream link", "Leaving", "Held through"],
+                    ["Scope", "Author", "Upstream link", "Held through"],
                     peers.routes.map((route) => [
-                      String(route.author),
+                      route.room,
+                      `${route.member.account}.${route.member.device}`,
                       route.link === undefined ? "" : String(route.link),
-                      route.leaving ? "yes" : "",
                       String(route.held),
                     ]),
                   ),
             ),
-            frames(peers),
           ),
     );
   }
@@ -124,8 +122,6 @@ function endpoint(peers: Peers): HTMLElement {
         ),
         el("span", { text: "Key" }),
         el("span", { text: peers.key === undefined ? "" : Hex.encode(peers.key) }),
-        el("span", { text: "Author index" }),
-        el("span", { text: peers.index === undefined ? "unassigned" : String(peers.index) }),
         el("span", { text: "Relay" }),
         el(
           "span",
@@ -157,33 +153,6 @@ function endpoint(peers: Peers): HTMLElement {
           { label: "Direct paths", value: counts.direct },
           { label: "Rounds", value: counts.rounds },
           { label: "Reflexive", value: counts.reflexive },
-        ]),
-  );
-}
-
-function frames({ frames }: Peers): HTMLElement {
-  return section(
-    "Frames",
-    frames === undefined
-      ? empty("No session runs: nothing is framed.")
-      : metrics([
-          { label: "Frames sent", value: frames.frames },
-          { label: "Frame bytes", value: frames.frameBytes },
-          { label: "Duplicates", value: frames.duplicates },
-          { label: "Coalesced", value: frames.coalesced },
-          { label: "Waiting", value: frames.waiting, warn: frames.waiting > 0 },
-          { label: "Held back", value: frames.held },
-          { label: "Verdicts", value: frames.verdicts },
-          { label: "Unheld verdicts", value: frames.unheld },
-          { label: "Pending", value: frames.pending },
-          { label: "Carried", value: frames.carried },
-          { label: "Carried bytes", value: frames.carriedBytes },
-          { label: "Refused", value: frames.refused, alarm: frames.refused > 0 },
-          { label: "Forged", value: frames.forged, alarm: frames.forged > 0 },
-          { label: "Exiled", value: frames.exiled, warn: frames.exiled > 0 },
-          { label: "Strangers", value: frames.strangers, warn: frames.strangers > 0 },
-          { label: "Keyring tips", value: frames.tips },
-          { label: "Key records", value: frames.keys },
         ]),
   );
 }

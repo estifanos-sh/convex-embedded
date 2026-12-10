@@ -300,15 +300,11 @@ impl Txn<'_> {
                             .as_ref()
                             .is_some_and(|head| head.held && head.server_base.is_some());
                     let mut row = record.to_mut().row.take();
-                    let overlaid = self.session_landed(&record.table, &local_id, &mut row)?;
-                    if let Some(row) = row.as_mut().filter(|_| !overlaid) {
+                    if let Some(row) = row.as_mut() {
                         self.fields_overlay(&record.table, &local_id, row)?;
                     }
                     let mut batch =
                         adopt_batch(&table, &record, row, &local_id, &stale_document_ids)?;
-                    if overlaid {
-                        batch.doc_writes.clear();
-                    }
                     committed.push(self.commit(
                         &mut batch,
                         &CommitOptions {

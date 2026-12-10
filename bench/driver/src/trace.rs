@@ -142,7 +142,6 @@ fn effect_json(effect: Effect) -> Json {
         Effect::Asks => json!("ask"),
         Effect::Admitted => json!("admitted"),
         Effect::Receipt => json!("receipt"),
-        Effect::Register => json!("register"),
         Effect::Reclaim => json!("reclaim"),
         Effect::Remint => json!("remint"),
         Effect::Reclock => json!("reclock"),

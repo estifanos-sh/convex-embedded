@@ -299,7 +299,6 @@ dependencies = [
  "bench-trace",
  "heap",
  "remote",
- "seal",
  "sequence",
  "serde_json",
  "storage",
@@ -2147,7 +2146,6 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "binding",
- "endpoint",
  "pack",
  "remote",
  "runtime",
@@ -3266,8 +3264,6 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "endpoint",
- "rustc-hash",
  "seal",
  "sequence",
  "serde",

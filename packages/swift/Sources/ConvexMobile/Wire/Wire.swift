@@ -583,15 +583,13 @@ extension Wire {
 
   struct PeersMember {
     var key: [UInt8]
-    var index: UInt32
     var relay: String?
     var v4: UInt32
     var v6: UInt32
     var link: PeersLink?
 
-    init(key: [UInt8], index: UInt32, relay: String? = nil, v4: UInt32, v6: UInt32, link: PeersLink? = nil) {
+    init(key: [UInt8], relay: String? = nil, v4: UInt32, v6: UInt32, link: PeersLink? = nil) {
       self.key = key
-      self.index = index
       self.relay = relay
       self.v4 = v4
       self.v6 = v6
@@ -610,18 +608,14 @@ extension Wire {
   }
 
   struct PeersRoute {
-    var author: UInt32
     var link: UInt32?
-    var leaving: Bool
     var held: Int64
     var heard: Int64
-    var room: String?
-    var member: PeersPlace?
+    var room: String
+    var member: PeersPlace
 
-    init(author: UInt32, link: UInt32? = nil, leaving: Bool, held: Int64, heard: Int64, room: String? = nil, member: PeersPlace? = nil) {
-      self.author = author
+    init(link: UInt32? = nil, held: Int64, heard: Int64, room: String, member: PeersPlace) {
       self.link = link
-      self.leaving = leaving
       self.held = held
       self.heard = heard
       self.room = room
@@ -681,51 +675,10 @@ extension Wire {
     }
   }
 
-  struct PeersFrames {
-    var frames: Int64
-    var frameBytes: Int64
-    var duplicates: Int64
-    var coalesced: Int64
-    var carried: Int64
-    var carriedBytes: Int64
-    var verdicts: Int64
-    var unheld: Int64
-    var pending: Int64
-    var refused: Int64
-    var forged: Int64
-    var exiled: Int64
-    var strangers: Int64
-    var tips: Int64
-    var keys: Int64
-    var waiting: UInt32
-    var held: UInt32
-
-    init(frames: Int64, frameBytes: Int64, duplicates: Int64, coalesced: Int64, carried: Int64, carriedBytes: Int64, verdicts: Int64, unheld: Int64, pending: Int64, refused: Int64, forged: Int64, exiled: Int64, strangers: Int64, tips: Int64, keys: Int64, waiting: UInt32, held: UInt32) {
-      self.frames = frames
-      self.frameBytes = frameBytes
-      self.duplicates = duplicates
-      self.coalesced = coalesced
-      self.carried = carried
-      self.carriedBytes = carriedBytes
-      self.verdicts = verdicts
-      self.unheld = unheld
-      self.pending = pending
-      self.refused = refused
-      self.forged = forged
-      self.exiled = exiled
-      self.strangers = strangers
-      self.tips = tips
-      self.keys = keys
-      self.waiting = waiting
-      self.held = held
-    }
-  }
-
   struct PeersReport {
     var open: Bool
     var endpoint: Bool
     var key: [UInt8]?
-    var index: UInt32?
     var relay: String?
     var relayed: Bool
     var down: String?
@@ -734,15 +687,13 @@ extension Wire {
     var members: [PeersMember]
     var strangers: [PeersLink]
     var routes: [PeersRoute]
-    var frames: PeersFrames?
     var removals: [PeersRemoval]
     var rooms: [PeersRoom]
 
-    init(open: Bool, endpoint: Bool, key: [UInt8]? = nil, index: UInt32? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink], routes: [PeersRoute], frames: PeersFrames? = nil, removals: [PeersRemoval], rooms: [PeersRoom]) {
+    init(open: Bool, endpoint: Bool, key: [UInt8]? = nil, relay: String? = nil, relayed: Bool, down: String? = nil, links: UInt32, refused: String? = nil, members: [PeersMember], strangers: [PeersLink], routes: [PeersRoute], removals: [PeersRemoval], rooms: [PeersRoom]) {
       self.open = open
       self.endpoint = endpoint
       self.key = key
-      self.index = index
       self.relay = relay
       self.relayed = relayed
       self.down = down
@@ -751,7 +702,6 @@ extension Wire {
       self.members = members
       self.strangers = strangers
       self.routes = routes
-      self.frames = frames
       self.removals = removals
       self.rooms = rooms
     }
@@ -2244,7 +2194,6 @@ extension Wire {
 
   static func writePeersMember(_ out: Writer, _ value: PeersMember) throws {
     out.bytes(value.key)
-    out.u32(value.index)
     try out.option(value.relay) { o0 in out.str(o0) }
     out.u32(value.v4)
     out.u32(value.v6)
@@ -2253,12 +2202,11 @@ extension Wire {
 
   static func readPeersMember(_ input: Reader) throws -> PeersMember {
     let f_key = try input.bytes()
-    let f_index = try input.u32()
     let f_relay = try input.option { try input.str() }
     let f_v4 = try input.u32()
     let f_v6 = try input.u32()
     let f_link = try input.option { try Wire.readPeersLink(input) }
-    return PeersMember(key: f_key, index: f_index, relay: f_relay, v4: f_v4, v6: f_v6, link: f_link)
+    return PeersMember(key: f_key, relay: f_relay, v4: f_v4, v6: f_v6, link: f_link)
   }
 
   static func writePeersPlace(_ out: Writer, _ value: PeersPlace) throws {
@@ -2273,24 +2221,20 @@ extension Wire {
   }
 
   static func writePeersRoute(_ out: Writer, _ value: PeersRoute) throws {
-    out.u32(value.author)
     try out.option(value.link) { o0 in out.u32(o0) }
-    out.bool(value.leaving)
     out.i64(value.held)
     out.i64(value.heard)
-    try out.option(value.room) { o0 in out.str(o0) }
-    try out.option(value.member) { o0 in try Wire.writePeersPlace(out, o0) }
+    out.str(value.room)
+    try Wire.writePeersPlace(out, value.member)
   }
 
   static func readPeersRoute(_ input: Reader) throws -> PeersRoute {
-    let f_author = try input.u32()
     let f_link = try input.option { try input.u32() }
-    let f_leaving = try input.bool()
     let f_held = try input.i64()
     let f_heard = try input.i64()
-    let f_room = try input.option { try input.str() }
-    let f_member = try input.option { try Wire.readPeersPlace(input) }
-    return PeersRoute(author: f_author, link: f_link, leaving: f_leaving, held: f_held, heard: f_heard, room: f_room, member: f_member)
+    let f_room = try input.str()
+    let f_member = try Wire.readPeersPlace(input)
+    return PeersRoute(link: f_link, held: f_held, heard: f_heard, room: f_room, member: f_member)
   }
 
   static func writePeersRemoval(_ out: Writer, _ value: PeersRemoval) throws {
@@ -2349,52 +2293,10 @@ extension Wire {
     return PeersRoom(audience: f_audience, members: f_members, deepest: f_deepest, convicted: f_convicted)
   }
 
-  static func writePeersFrames(_ out: Writer, _ value: PeersFrames) throws {
-    out.i64(value.frames)
-    out.i64(value.frameBytes)
-    out.i64(value.duplicates)
-    out.i64(value.coalesced)
-    out.i64(value.carried)
-    out.i64(value.carriedBytes)
-    out.i64(value.verdicts)
-    out.i64(value.unheld)
-    out.i64(value.pending)
-    out.i64(value.refused)
-    out.i64(value.forged)
-    out.i64(value.exiled)
-    out.i64(value.strangers)
-    out.i64(value.tips)
-    out.i64(value.keys)
-    out.u32(value.waiting)
-    out.u32(value.held)
-  }
-
-  static func readPeersFrames(_ input: Reader) throws -> PeersFrames {
-    let f_frames = try input.i64()
-    let f_frameBytes = try input.i64()
-    let f_duplicates = try input.i64()
-    let f_coalesced = try input.i64()
-    let f_carried = try input.i64()
-    let f_carriedBytes = try input.i64()
-    let f_verdicts = try input.i64()
-    let f_unheld = try input.i64()
-    let f_pending = try input.i64()
-    let f_refused = try input.i64()
-    let f_forged = try input.i64()
-    let f_exiled = try input.i64()
-    let f_strangers = try input.i64()
-    let f_tips = try input.i64()
-    let f_keys = try input.i64()
-    let f_waiting = try input.u32()
-    let f_held = try input.u32()
-    return PeersFrames(frames: f_frames, frameBytes: f_frameBytes, duplicates: f_duplicates, coalesced: f_coalesced, carried: f_carried, carriedBytes: f_carriedBytes, verdicts: f_verdicts, unheld: f_unheld, pending: f_pending, refused: f_refused, forged: f_forged, exiled: f_exiled, strangers: f_strangers, tips: f_tips, keys: f_keys, waiting: f_waiting, held: f_held)
-  }
-
   static func writePeersReport(_ out: Writer, _ value: PeersReport) throws {
     out.bool(value.open)
     out.bool(value.endpoint)
     try out.option(value.key) { o0 in out.bytes(o0) }
-    try out.option(value.index) { o0 in out.u32(o0) }
     try out.option(value.relay) { o0 in out.str(o0) }
     out.bool(value.relayed)
     try out.option(value.down) { o0 in out.str(o0) }
@@ -2403,7 +2305,6 @@ extension Wire {
     try out.list(value.members) { v0 in try Wire.writePeersMember(out, v0) }
     try out.list(value.strangers) { v0 in try Wire.writePeersLink(out, v0) }
     try out.list(value.routes) { v0 in try Wire.writePeersRoute(out, v0) }
-    try out.option(value.frames) { o0 in try Wire.writePeersFrames(out, o0) }
     try out.list(value.removals) { v0 in try Wire.writePeersRemoval(out, v0) }
     try out.list(value.rooms) { v0 in try Wire.writePeersRoom(out, v0) }
   }
@@ -2412,7 +2313,6 @@ extension Wire {
     let f_open = try input.bool()
     let f_endpoint = try input.bool()
     let f_key = try input.option { try input.bytes() }
-    let f_index = try input.option { try input.u32() }
     let f_relay = try input.option { try input.str() }
     let f_relayed = try input.bool()
     let f_down = try input.option { try input.str() }
@@ -2421,10 +2321,9 @@ extension Wire {
     let f_members = try input.list { try Wire.readPeersMember(input) }
     let f_strangers = try input.list { try Wire.readPeersLink(input) }
     let f_routes = try input.list { try Wire.readPeersRoute(input) }
-    let f_frames = try input.option { try Wire.readPeersFrames(input) }
     let f_removals = try input.list { try Wire.readPeersRemoval(input) }
     let f_rooms = try input.list { try Wire.readPeersRoom(input) }
-    return PeersReport(open: f_open, endpoint: f_endpoint, key: f_key, index: f_index, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, frames: f_frames, removals: f_removals, rooms: f_rooms)
+    return PeersReport(open: f_open, endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, removals: f_removals, rooms: f_rooms)
   }
 
   static func writeKeysDevice(_ out: Writer, _ value: KeysDevice) throws {

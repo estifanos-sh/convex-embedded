@@ -656,14 +656,6 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Echo: rows of other members a link's verdict named the hosted
-    /// ids of, `(table, minted)`, which the pull lane asks the deployment in its next resolve.
-    pub fn resolve(&mut self, now: value::Time, inserts: Vec<(String, String)>) {
-        if self.pulls.peered(inserts) {
-            self.event(now, Event::Listed);
-        }
-    }
-
     /// The resolves the pull lane sent and the rows they named (docs/spec/sync/pages.yaml, Echo).
     #[cfg(feature = "counters")]
     #[must_use]
@@ -1802,7 +1794,7 @@ impl RemoteDriver {
             Waiter::Seed { open } => {
                 self.pulls.feeds.opened(&mut self.session, open, result)?;
             }
-            Waiter::Resolve => self.pulls.answered_resolve(&self.session, result, tick)?,
+            Waiter::Resolve => self.pulls.answered_resolve(result, tick)?,
             Waiter::Upload => {
                 let next = !self.replay.fenced();
                 tick.merge(self.uploads.answered(&mut self.session, result, next)?);
@@ -2316,9 +2308,7 @@ impl RemoteDriver {
         if !self.replay.fenced() {
             tick.merge(self.pushes.dispatch(&mut self.session)?);
         }
-        let (unlogged, placed) = self.unlogged.turn(&mut self.session)?;
-        self.pushes.place(placed);
-        tick.merge(unlogged);
+        tick.merge(self.unlogged.turn(&mut self.session)?);
         let reached = self.rows.reaches(&self.session);
         self.owed.turn(&mut self.session, reached)
     }
@@ -2422,7 +2412,6 @@ impl RemoteDriver {
         pull_changes: usize,
     ) -> RemoteResult<(RemoteTick, bool, bool)> {
         let downloads = written.downloads;
-        self.pushes.place(std::mem::take(&mut written.placed));
         let fed = std::mem::take(&mut written.fed);
         let mut tick = PullLane::written(written, pull_changes);
         let mut landed = false;

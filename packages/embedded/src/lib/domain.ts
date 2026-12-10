@@ -90,10 +90,8 @@ export class Domain {
   static readonly AUTHOR = new Domain("convex-embedded/identity/author");
   /** What a device key signs for its directory row: its principal's partition key and the key. */
   static readonly DIRECTORY = new Domain("convex-embedded/sync/directory");
-  /** An author's running digest through its session frames: the last one's, then the frame. */
-  static readonly SESSION_CHAIN = new Domain("convex-embedded/sync/session-chain");
-  /** What a device key signs for each session frame it authors: the frame's bytes. */
-  static readonly SESSION_FRAME = new Domain("convex-embedded/sync/session-frame");
+  /** What a device key signs for a verdict it states of a frame: the statement's bytes. */
+  static readonly STATEMENT = new Domain("convex-embedded/sync/statement");
   /** An account's place on its room's ring: the room, the account's root, its admitting entry. */
   static readonly ROOM_RING = new Domain("convex-embedded/sync/room-ring");
   /** A room link's weight in its spanning forest: the room and the link's two keys, least first. */
@@ -166,8 +164,7 @@ export class Domain {
     ["BASE_PAGE", Domain.BASE_PAGE],
     ["AUTHOR", Domain.AUTHOR],
     ["DIRECTORY", Domain.DIRECTORY],
-    ["SESSION_CHAIN", Domain.SESSION_CHAIN],
-    ["SESSION_FRAME", Domain.SESSION_FRAME],
+    ["STATEMENT", Domain.STATEMENT],
     ["ROOM_RING", Domain.ROOM_RING],
     ["ROOM_WEIGHT", Domain.ROOM_WEIGHT],
     ["ROOM_WITNESS", Domain.ROOM_WITNESS],

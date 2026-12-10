@@ -82,7 +82,6 @@ impl Txn<'_> {
         mut replica: ReplicaRecord,
     ) -> Result<ReplicaRecord, StorageError> {
         let id = self.store().entropy.lock().uuid();
-        self.store().custody.lock().clear();
         let fresh = Writer::replica(&Hex::encode(&id));
         self.driver.keys(&mut |keys| {
             let through = keys.remote_seq_high(identity)?;

@@ -81,10 +81,8 @@ impl Domain {
     pub const AUTHOR: Self = Self::new(b"convex-embedded/identity/author\0");
     /// What a device key signs for its directory row: its principal's partition key and the key.
     pub const DIRECTORY: Self = Self::new(b"convex-embedded/sync/directory\0");
-    /// An author's running digest through its session frames: the last one's, then the frame.
-    pub const SESSION_CHAIN: Self = Self::new(b"convex-embedded/sync/session-chain\0");
-    /// What a device key signs for each session frame it authors: the frame's bytes.
-    pub const SESSION_FRAME: Self = Self::new(b"convex-embedded/sync/session-frame\0");
+    /// What a device key signs for a verdict it states of a frame: the statement's bytes.
+    pub const STATEMENT: Self = Self::new(b"convex-embedded/sync/statement\0");
     /// An account's place on its room's ring: the room, the account's root, its admitting entry.
     pub const ROOM_RING: Self = Self::new(b"convex-embedded/sync/room-ring\0");
     /// A room link's weight in its spanning forest: the room and the link's two keys, least first.
@@ -157,8 +155,7 @@ impl Domain {
         ("BASE_PAGE", Self::BASE_PAGE),
         ("AUTHOR", Self::AUTHOR),
         ("DIRECTORY", Self::DIRECTORY),
-        ("SESSION_CHAIN", Self::SESSION_CHAIN),
-        ("SESSION_FRAME", Self::SESSION_FRAME),
+        ("STATEMENT", Self::STATEMENT),
         ("ROOM_RING", Self::ROOM_RING),
         ("ROOM_WEIGHT", Self::ROOM_WEIGHT),
         ("ROOM_WITNESS", Self::ROOM_WITNESS),

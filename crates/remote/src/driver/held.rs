@@ -322,7 +322,6 @@ impl Watch {
         if let Some(taken) = self.take(session, held, paged, ts)? {
             super::dispatch::told(tick, taken);
         }
-        self.told(session, ts)?;
         self.hold(session, held, paged)
     }
 
@@ -617,35 +616,6 @@ impl Watch {
             .filter(|(writer, admitted)| *writer == current && admitted.ready >= heard)
             .map(|(_, admitted)| (admitted.ready, admitted.clock))
             .reduce(|(ready, clock), (other, minted)| (ready.max(other), clock.max(minted)))
-    }
-
-    /// docs/spec/fields/conflicts.yaml, Front: tells the store the held fields whose chunks the
-    /// query set at `ts` answered, only after the landing's commit, whose flush raised the clock
-    /// past what the chunks carry, so no stamp a gate opens for is drawn below them. A read the
-    /// deployment refused ends the gate's wait too, the frame going as it stands for the
-    /// deployment to judge, but only while the store stays open: no chunk raised the clock, so it
-    /// is kept nowhere (docs/spec/sync/peers.yaml, Stamp). An answer the transition took up is
-    /// still held, by its stamp.
-    fn told(&self, session: &mut Session, ts: u64) -> RemoteResult<()> {
-        let results = session.base.latest_results();
-        let answered = |refused: bool| {
-            self.open.iter().filter_map(move |(want, open)| match want {
-                Want::Chunks(name, ..)
-                    if self.refused(name) == refused
-                        && !self.withheld.contains(name)
-                        && results.stamp(&open.subscriber).is_some() =>
-                {
-                    Some(name.as_str())
-                }
-                _ => None,
-            })
-        };
-        let (mut current, mut refused) = (answered(false), answered(true));
-        session.store.read(|store| {
-            store.session().current(ts, &mut current)?;
-            Ok(store.session().refused(ts, &mut refused)?)
-        })?;
-        Ok(())
     }
 
     /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask

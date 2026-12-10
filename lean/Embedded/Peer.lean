@@ -9,8 +9,7 @@ session from the link's open, `crates/kernel/src/session.rs`) is.
 The endpoint decides the handshake (Gated, Dialed): a link whose far end proves no key, or
 another than the one dialed, is refused `identity`; one on another schema negotiates the short
 offer, which the acceptor refuses `schema` as its handshake completes and the dialer once its
-handshake is confirmed; a resumed dial whose early bytes the far end discarded is lost; any other
-opens. A dialer hears every end of its link; an acceptor hears none of a link it refused before
+handshake is confirmed; any other opens. A dialer hears every end of its link; an acceptor hears none of a link it refused before
 the link opened (Gated). The core's session takes the opened link (Members): a link no session
 stands for, or the second link to a member that the greater key dialed (of two one key dialed,
 the older), is closed; one to a key no member holds is refused `identity`; one to a member the
@@ -59,13 +58,10 @@ inductive Ended where
 deriving DecidableEq, Repr
 
 /-- What the handshake proved as it completed, in the order the endpoint decides (Gated, Dialed):
-no key, or another than the one dialed; the short offer, another schema; a resumed dial's early
-bytes discarded; its early stream discarded with nothing written; proven. -/
+no key, or another than the one dialed; the short offer, another schema; proven. -/
 inductive Connected where
   | unproven
   | short
-  | discarded
-  | rewound
   | proven
 deriving DecidableEq, Repr
 
@@ -140,10 +136,6 @@ deriving DecidableEq, Repr
 inductive Effect where
   /-- The link closes under the refusal's code. -/
   | refuse (r : Refusal)
-  /-- The link closes lost. -/
-  | lose
-  /-- The dialer's early stream is opened again. -/
-  | rewind
   /-- The endpoint gives the link's open. -/
   | open
   /-- The endpoint gives the link's end. -/
@@ -180,8 +172,6 @@ def connected : Side → Connected → State × List Effect
   | s, .unproven => let (t, fx) := gone s (.refused .identity); (t, .refuse .identity :: fx)
   | .dialed, .short => (.withheld, [])
   | .accepted, .short => (.dropped, [.refuse .schema])
-  | s, .discarded => let (t, fx) := gone s .lost; (t, .lose :: fx)
-  | s, .rewound => (.opened s, [.rewind, .open])
   | s, .proven => (.opened s, [.open])
 
 /-- docs/spec/sync/peers.yaml, Members. -/

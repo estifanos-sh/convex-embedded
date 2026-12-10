@@ -173,15 +173,10 @@ export const DIGEST_DECLARATION = {
     about:
       "What a device key signs for its directory row: its principal's partition key and the key.",
   },
-  sessionChain: {
-    path: "sync/session-chain",
+  statement: {
+    path: "sync/statement",
     hash: "sha256",
-    about: "An author's running digest through its session frames: the last one's, then the frame.",
-  },
-  sessionFrame: {
-    path: "sync/session-frame",
-    hash: "sha256",
-    about: "What a device key signs for each session frame it authors: the frame's bytes.",
+    about: "What a device key signs for a verdict it states of a frame: the statement's bytes.",
   },
   roomRing: {
     path: "sync/room-ring",

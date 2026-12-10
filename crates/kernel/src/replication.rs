@@ -460,13 +460,7 @@ impl Core {
     /// Return).
     fn shared(&mut self, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
-        let mapped = &settlement.mapped;
-        let decided = self
-            .peers
-            .settled(&self.store, settlement, rejected, mapped);
-        if let Err(error) = decided {
-            self.failure.get_or_insert_with(|| error.into());
-        }
+        self.peers.settled(settlement, rejected);
     }
 
     /// A row the deployment.s answer landed: the keys see it. Only a whole row's landing switches it (Released): a

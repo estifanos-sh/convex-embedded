@@ -293,7 +293,6 @@ impl Tls {
         client.resumption = rustls::client::Resumption::store(Arc::new(
             rustls::client::ClientSessionMemoryCache::new(TICKETS),
         ));
-        client.enable_early_data = true;
         client.enable_sni = false;
         client.alpn_protocols = offers.to_vec();
 
@@ -301,7 +300,6 @@ impl Tls {
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(Arc::new(ClientCheck(Arc::clone(&provider))))
             .with_cert_resolver(resolve);
-        server.max_early_data_size = u32::MAX;
         server.alpn_protocols = offers.to_vec();
 
         #[cfg(feature = "stream")]

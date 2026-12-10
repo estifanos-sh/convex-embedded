@@ -192,7 +192,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
-        streams: BTreeMap::new(),
+        late: None,
     };
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);

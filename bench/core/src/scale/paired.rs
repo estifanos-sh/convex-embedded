@@ -86,7 +86,6 @@ use super::device::{Driven, request};
 use super::driver::base64;
 use super::heavy::Socket;
 
-pub(super) mod count;
 pub(super) mod spaced;
 
 const RUN: &str = "paired";
@@ -100,6 +99,8 @@ const LIST: u32 = 1;
 const AUDIENCE: u32 = 2;
 /// The vault's membership rows, which a device holds before its call deletes one.
 const MEMBERS: u32 = 3;
+/// docs/spec/sync/peers.yaml, Scope: a plain sheet, a row of the account scope.
+const SHEET: u32 = 4;
 
 /// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
 /// subject the session, which Convex Auth's `getSession` answers is `user`'s.
@@ -147,7 +148,6 @@ struct Peer {
     traces: Vec<String>,
     /// The token the host answers the core's auth with.
     token: String,
-    frames: Option<binding::PeersFrames>,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
     /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
@@ -177,7 +177,6 @@ impl Peer {
             reach: String::new(),
             traces: Vec::new(),
             token: token(user),
-            frames: None,
             rooms: 0,
             seats: Vec::new(),
             vault: None,
@@ -267,8 +266,9 @@ struct World {
     transmitted: u64,
     /// The bytes each device's streams carried to each other device.
     sent: BTreeMap<(usize, usize), u64>,
-    /// [`Self::sent`] by whether the stream was the principal session's (channel 0) or a room's.
-    streams: BTreeMap<(usize, usize, bool), u64>,
+    /// The device whose pushes the deployment runs but answers late, with the answers it kept,
+    /// as a slow deployment's arrive.
+    late: Option<(usize, Vec<CoreInput<'static>>)>,
     /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records messages room streams carried,
     /// and their bytes.
     keyed: (u64, u64),
@@ -348,7 +348,15 @@ impl World {
                 }
                 peer.driven.wire = wire;
                 self.socket.seat(peer.session);
-                self.socket.answer(&mut peer.driven)?;
+                match &mut self.late {
+                    Some((slow, kept)) if *slow == at => kept.extend(
+                        self.socket
+                            .answering_late(&mut peer.driven, &|asked| asked == "batch")?,
+                    ),
+                    _ => {
+                        self.socket.answer(&mut peer.driven)?;
+                    }
+                }
             }
         }
         let token = peer.token.clone();
@@ -555,20 +563,16 @@ impl World {
                     bytes,
                 } => {
                     self.transmitted += bytes.len() as u64;
-                    if channel != 0 {
-                        let mut message = value::Reader::new(&bytes);
-                        if message.count().is_ok()
-                            && message.u64().ok() == Some(remote::link::room::KEYS)
-                        {
-                            self.keyed.0 += 1;
-                            self.keyed.1 += bytes.len() as u64;
-                        }
+                    let mut message = value::Reader::new(&bytes);
+                    if message.count().is_ok()
+                        && message.u64().ok() == Some(remote::link::room::KEYS)
+                    {
+                        self.keyed.0 += 1;
+                        self.keyed.1 += bytes.len() as u64;
                     }
                     inputs.push(CoreInput::Writable { link, channel });
                     if let Some((other, theirs)) = self.links.get(&(at, link)).copied() {
                         *self.sent.entry((at, other)).or_default() += bytes.len() as u64;
-                        *self.streams.entry((at, other, channel == 0)).or_default() +=
-                            bytes.len() as u64;
                         far.push((
                             other,
                             CoreInput::Received {
@@ -608,12 +612,7 @@ impl World {
                         report.down,
                         report.refused
                     );
-                    peer.rooms = report
-                        .routes
-                        .iter()
-                        .filter(|route| route.room.is_some())
-                        .count();
-                    peer.frames = report.frames;
+                    peer.rooms = report.routes.len();
                     peer.seats = report.rooms;
                 }
                 _ => {}
@@ -921,7 +920,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         transmitted: 0,
         keyed: (0, 0),
         sent: BTreeMap::new(),
-        streams: BTreeMap::new(),
+        late: None,
     };
     world.socket.heard = Some(Vec::new());
     for (user, session) in [("alice", 1), ("bob", 2)] {
@@ -1262,14 +1261,9 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         "online",
         framed >= written.len() && records >= written.len() as u64 && failed.is_empty() && rejected.is_empty() && agree && deployed.iter().eq(written.keys()) && traced.is_empty(),
         format!(
-            "{framed} frame(s) pushed as y, {records} room record(s) admitted, {units} unit(s), failed pushes {failed:?}, rejected {rejected:?}, traced {traced:?}; deployment {deployed:?}; alice shows {}, bob shows {}; frames {:?}",
+            "{framed} frame(s) pushed as y, {records} room record(s) admitted, {units} unit(s), failed pushes {failed:?}, rejected {rejected:?}, traced {traced:?}; deployment {deployed:?}; alice shows {}, bob shows {}",
             world.peers.first().map_or_else(String::new, shows),
             world.peers.get(1).map_or_else(String::new, shows),
-            world
-                .peers
-                .iter()
-                .map(|peer| peer.frames.as_ref().map(|frames| (frames.frames, frames.pending, frames.refused)))
-                .collect::<Vec<_>>()
         ),
     );
     let secret = world
@@ -1372,6 +1366,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     own_refused(&mut world, &vault, judged)?;
     carried(&mut world, pack, dir, &vault, judged)?;
+    accounted(&mut world, judged)?;
     halfopen(&mut world, &vault, judged)?;
     let unsent = world.call(
         1,
@@ -1594,6 +1589,95 @@ fn carried(
         ),
     );
     world.network(0, true)
+}
+
+/// docs/spec/sync/peers.yaml, Carried, Scope: a plain row, an account scope's, that alice's second
+/// device renamed online while the deployment answered it late, then alice renamed offline over
+/// what its frames showed her, holds alice's rename at the deployment once that device carried it,
+/// and after her own reconnect: the carried record never lands before what it read.
+fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    const RUN: &str = "accounted";
+    world.socket.write(
+        "structured:create",
+        &serde_json::json!({ "run": RUN, "name": "" }),
+    )?;
+    for at in [0, 2] {
+        let peer = world.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: SHEET,
+            provider,
+            request: request(
+                CallKind::Query,
+                "structured:held",
+                &object(&[("run", Value::String(RUN.to_owned()))]),
+            ),
+            hosted: true,
+        }])?;
+    }
+    world.settle()?;
+    let named = |world: &mut World| -> Result<Option<String>, String> {
+        Ok(world
+            .socket
+            .rows("sheets")?
+            .iter()
+            .find(|row| row["run"] == RUN)
+            .and_then(|row| row["name"].as_str().map(str::to_owned)))
+    };
+    let rename = |world: &mut World, at: usize, name: &str| {
+        world.call(
+            at,
+            CallKind::Mutation,
+            "structured:rename",
+            &object(&[
+                ("run", Value::String(RUN.to_owned())),
+                ("name", Value::String(name.to_owned())),
+            ]),
+        )
+    };
+    world.network(0, false)?;
+    world.late = Some((2, Vec::new()));
+    let mut typed = String::new();
+    let mut second = Ok(());
+    for _ in 0..3 {
+        typed.push('a');
+        second = second.and_then(|()| rename(world, 2, &typed).map(drop));
+    }
+    typed.push('b');
+    world.socket.heard = Some(Vec::new());
+    let wrote = second.and_then(|()| rename(world, 0, &typed));
+    if let Some((slow, kept)) = world.late.take() {
+        world
+            .peers
+            .get_mut(slow)
+            .ok_or("no such device")?
+            .driven
+            .drive(kept)?;
+    }
+    world.settle()?;
+    let heard = world.socket.heard.take().unwrap_or_default();
+    let carries = heard
+        .iter()
+        .filter_map(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .filter(|frame| {
+            frame["type"] == "Mutation"
+                && frame["udfPath"] == "embedded:push"
+                && frame["args"][0]["request"]["carried"] == true
+        })
+        .count();
+    let landed = named(world)?;
+    world.network(0, true)?;
+    let reconnected = named(world)?;
+    let want = Some(typed.clone());
+    judged.check(
+        "accounted",
+        wrote.is_ok() && carries > 0 && landed == want && reconnected == want,
+        format!(
+            "her second device renamed a plain sheet 3 times, answered late, then alice renamed it {typed:?} offline: {}; {carries} carried push(es); the deployment's name {landed:?} after the carry, {reconnected:?} after her reconnect ({want:?} is the law)",
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    Ok(())
 }
 
 fn halfopen(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {

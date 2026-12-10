@@ -39,6 +39,7 @@ use super::tree::Key;
 use super::wire::{self, Records, Tip};
 
 mod bytes;
+mod custody;
 mod deletes;
 mod links;
 mod members;
@@ -164,6 +165,8 @@ struct Far {
     /// docs/spec/sync/peers.yaml, Room
     ahead: BTreeSet<(u32, u32, Author, u32)>,
     inbound: Inbound,
+    /// docs/spec/sync/peers.yaml, Carried: the far end takes its account's records to push.
+    lane: bool,
 }
 
 /// docs/spec/sync/peers.yaml, Room: one room's stream.
@@ -214,6 +217,13 @@ pub struct Stream {
     pub counts: Counts,
     /// docs/spec/sync/peers.yaml, Released
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
+    /// docs/spec/sync/peers.yaml, Carried: this end takes records to push, its lane up; and the
+    /// records links handed it since its host last took them.
+    lane: bool,
+    carrying: Vec<(wire::Replica, Push)>,
+    /// The own records handed by custody, each by its counter, to the link that took it.
+    handed: BTreeMap<u64, u32>,
+    unhanded: bool,
 }
 
 #[cfg(feature = "counters")]
@@ -302,6 +312,10 @@ impl Stream {
             queued: 0,
             counts: Counts::default(),
             told: BTreeMap::new(),
+            lane: false,
+            carrying: Vec::new(),
+            handed: BTreeMap::new(),
+            unhanded: false,
         };
         stream.seat(me, members);
         stream

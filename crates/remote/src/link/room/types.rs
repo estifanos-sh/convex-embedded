@@ -182,6 +182,15 @@ pub enum Message {
     /// docs/spec/sync/peers.yaml, Released: this end holds the verdict of `author`'s frame at
     /// `turn` that the link brought, so the far end may count this device told.
     Holds { author: Author, turn: u32 },
+    /// docs/spec/sync/peers.yaml, Carried: whether this end takes its account's records to push,
+    /// told as the link opens and on each change.
+    Lane { up: bool },
+    /// docs/spec/sync/peers.yaml, Carried: a record of the sending end's to push by custody, as
+    /// the replica its author pushes it as.
+    Carried {
+        replica: crate::link::wire::Replica,
+        push: Box<storage::push::Push>,
+    },
 }
 
 /// docs/spec/sync/peers.yaml, Released: what an author's device key signs of its room frame

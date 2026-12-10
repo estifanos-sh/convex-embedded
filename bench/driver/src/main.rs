@@ -7,8 +7,8 @@
 use std::process::ExitCode;
 
 use bench_driver::scale::{
-    behind, cleared, counter, created, driver, edge, fielded, fold, lagged, listed, peered,
-    printed, read, stranded, turns, waited, written,
+    behind, counter, created, driver, edge, fielded, fold, lagged, listed, printed, read, stranded,
+    turns, waited, written,
 };
 use bench_driver::{pages, trace};
 use bench_trace::{stores, verdict};
@@ -21,7 +21,7 @@ fn main() -> ExitCode {
         Some((measure, rest)) if measure == "pages" => pages::run(rest),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
+                "usage: bench-driver scale fielded | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | bench-driver trace <trace.json> [plain] | bench-driver pages <trace.json> [plain]"
             );
             ExitCode::FAILURE
         }
@@ -32,9 +32,6 @@ fn scale(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {
         Some("fielded") => stores(args, &|dir| {
             verdict(fielded::run(dir), "a field gate is not held")
-        }),
-        Some("peered") => stores(args, &|dir| {
-            verdict(peered::run(dir), "a placed field row broke its rule")
         }),
         Some("fold") => fold::run(&args[1..]),
         Some("rich") => stores(args, &|dir| {
@@ -94,12 +91,6 @@ fn scale(args: &[String]) -> ExitCode {
                 "a held list's write named its rows apart from its view",
             )
         }),
-        Some("cleared") => stores(args, &|dir| {
-            verdict(
-                cleared::run(dir).map_err(storage::StorageError::Invariant),
-                "a cleared member framed a record at a turn it framed before",
-            )
-        }),
         Some("stranded") => stores(args, &|dir| {
             verdict(
                 stranded::run(dir).map_err(storage::StorageError::Invariant),
@@ -108,7 +99,7 @@ fn scale(args: &[String]) -> ExitCode {
         }),
         _ => {
             eprintln!(
-                "usage: bench-driver scale fielded | peered | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns | cleared"
+                "usage: bench-driver scale fielded | fold | rich | driver | resident | edge | counter | wire | printed | listed | lagged | waited | read | written | created | stranded | behind | turns"
             );
             ExitCode::FAILURE
         }

@@ -1,7 +1,5 @@
 import type { Framed } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Peered } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
-import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
 
 /**
  * A local mutation as its device queues it for its push: everything the replay sends, and nothing
@@ -38,19 +36,6 @@ import type { Effects, Stamp } from "../../../../docs/spec/sync/peers.yaml";
  * whole but for its images and `runtimeAt`. Every read of a push rebuilds each image whole
  * against its base, names its runtime's strings and its mutation id again and hashes its
  * fingerprint, and `unset` is empty.
- *
- * A `Frame` is what a session shares of the record instead of the call ({@link Effects}): the
- * queuing commit writes it beside the push while a session is open, with the same rows and its
- * images masked to the fields the run set, `unset` naming by place those it removed. `author` is
- * the member's index in its session, `draw` the writer its store drew it under, counted in draw
- * order, `counter` one past `push`, its record's counter under that writer ({@link Stamp}),
- * `stamp` is 0 until the commit that marks it sent assigns it
- * ({@link Stamp}), and `needs` names, by author, draw and counter, the record that inserted each
- * row the run read that a session placed. A held write names its row by the place of the image that
- * writes it, which every row a held write touches has, so the frame names each row once.
- * `writer` names the writer its held writes push under, and `succeeds`, on that writer's first
- * record (`push` 0), the writer it succeeded at its store's open, signed with the frame
- * ({@link Peered}).
  */
 export const PUSH_DECLARATION = {
   root: "Push",
@@ -102,27 +87,6 @@ export const PUSH_DECLARATION = {
         rowId: "id",
         revId: "str?",
         revision: "value?",
-      },
-    },
-    Need: { fields: { author: "u32", draw: "u64", counter: "u64" } },
-    HeldWrite: {
-      fields: { image: "u32", name: "str", counter: "i64", argument: "str?", rows: "bytes" },
-    },
-    Frame: {
-      fields: {
-        author: "u32",
-        draw: "u64",
-        counter: "u64",
-        push: "u64",
-        stamp: "u64",
-        needs: "Need[]",
-        inserts: "Insert[]",
-        fields: "FieldRow[]",
-        held: "HeldWrite[]",
-        writer: "bytes?",
-        succeeds: "bytes?",
-        images: "Image[]",
-        unset: "Unset[]",
       },
     },
     Push: {

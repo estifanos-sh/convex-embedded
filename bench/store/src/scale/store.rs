@@ -63,7 +63,6 @@ pub mod damage;
 pub mod ingest;
 pub mod kept;
 pub mod notes;
-pub mod stamp;
 pub use commit::commit;
 pub use corrupt::{Flaw, Recovery, corrupt};
 pub use cut::{cut_held, cut_sent, foreign, resumed};
@@ -77,7 +76,7 @@ use kept::{DRAFTS, keeper, keeping};
 #[cfg(feature = "device")]
 pub use notes::numbered_id;
 use notes::{Group, NOTES, counts, mutate, note, plans, queues, settle, upload};
-pub use notes::{bytes, convex_id, sessions, settles};
+pub use notes::{bytes, convex_id, settles};
 pub use notes::{files, held, held_row, notes};
 
 const ITEMS: &str = "items";
@@ -312,14 +311,12 @@ fn nested(dir: &Path, n: usize) -> Result<u64, StorageError> {
 
 /// Every gate group `store` runs, in its order.
 pub fn run(dir: &Path) -> Result<(), StorageError> {
-    let groups: [&Group<'_>; 9] = [
+    let groups: [&Group<'_>; 7] = [
         &plans,
         &counts,
         &settles,
         &queues,
         &bytes,
-        &sessions,
-        &stamp::stamps,
         &commit,
         &born::borns,
     ];

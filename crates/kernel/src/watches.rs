@@ -419,7 +419,7 @@ impl Watches {
         self.reach(change, outbox)
     }
 
-    /// docs/spec/sync/peers.yaml, Held: the session placed `rows`, which the watches reading
+    /// docs/spec/sync/peers.yaml, Released: the rooms rendered `rows`, which the watches reading
     /// them run again over.
     pub(crate) fn placed(&mut self, rows: &[(String, String)], outbox: &mut Outbox) {
         if rows.is_empty() {

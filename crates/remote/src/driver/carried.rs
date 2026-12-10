@@ -1,5 +1,5 @@
 //! docs/spec/mutations/admission.yaml, Carried: the records of another replica of this device's
-//! principal that the core's session released to push (docs/spec/sync/peers.yaml, Return), sent
+//! principal that the account scope released to push (docs/spec/sync/peers.yaml, Return), sent
 //! as carried batches under this device's partition. One call is on the wire at a time; the
 //! records released while it is take the next, each author's in counter order, so a carried run
 //! goes in the plain path's batches. Each wait ends on the call's answer, which the base client
@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use storage::QueuedPush;
 use storage::push::Push;
-use storage::{QueuedPush, Turn};
 use value::Limits;
 
 use super::dispatch::bind;
@@ -21,43 +21,28 @@ use crate::push::{Batch, Hosted, PushEnvelope, ReplicaId};
 use crate::sync::{FunctionResult, SerializedArgs};
 use crate::{RemoteResult, RemoteTick, protocol};
 
-/// A record the session released to push for its author, `author`'s record `push` framed as
-/// `frame`, as the replica `replica`, with the room frames its author signed in its commit as the
-/// rooms hold them (docs/spec/sync/peers.yaml, Carried).
+/// docs/spec/sync/peers.yaml, Carried: another device's record `push` as `replica`, the room frames
+/// its author signed as the account scope holds them, and `after`, this device's greatest queued
+/// commit sequence as it took the record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
-    pub author: u32,
-    pub frame: Turn,
     pub replica: Replica,
     pub push: Push,
     pub frames: Vec<storage::room::Pushed>,
+    pub after: i64,
 }
 
-impl Carry {
-    /// docs/spec/sync/peers.yaml, Stamp: the frame its replica's record `counter` took, which
-    /// counts past this record's frame as the replica's counters count past its push.
-    fn framed(&self, counter: u64) -> Turn {
-        Turn::new(
-            self.frame.draw,
-            self.frame
-                .counter
-                .saturating_sub(self.push.counter)
-                .saturating_add(counter),
-        )
-    }
-}
-
-/// How the deployment answered one carried record, `counter` its frame: `through` the frame
-/// its replica is admitted through when it answered one, the record `rejected` when its verdict
-/// spent the counter without its writes. One its author already pushed is answered from its receipt
-/// (docs/spec/mutations/admission.yaml, Resend), or `acked` or `reclaimed` once that receipt is
-/// retired or the claim is another's, and is admitted, writing nothing. A record admitted through
-/// nothing at or past its dot is returned, its author pushing it.
+/// How the deployment answered one carried record, its replica's `counter`: `through` the
+/// counter its replica is admitted through when it answered one, the record `rejected` when its
+/// verdict spent the counter without its writes. One its author already pushed is answered from
+/// its receipt (docs/spec/mutations/admission.yaml, Resend), or `acked` or `reclaimed` once that
+/// receipt is retired or the claim is another's, and is admitted, writing nothing. A record
+/// admitted through nothing at or past its counter is returned, its author pushing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarriedAnswer {
-    pub author: u32,
-    pub counter: Turn,
-    pub through: Option<Turn>,
+    pub replica: [u8; 16],
+    pub counter: u64,
+    pub through: Option<u64>,
     pub rejected: bool,
 }
 
@@ -70,7 +55,7 @@ struct Decoded {
 }
 
 struct Call {
-    author: u32,
+    author: [u8; 16],
     sent: Vec<Carry>,
 }
 
@@ -85,7 +70,7 @@ struct Taken {
 
 #[derive(Default)]
 pub(crate) struct Carries {
-    queued: BTreeMap<u32, VecDeque<Carry>>,
+    queued: BTreeMap<[u8; 16], VecDeque<Carry>>,
     call: Option<Call>,
     /// The records the last answer's transaction had room for past it.
     room: Option<usize>,
@@ -98,7 +83,7 @@ impl Carries {
         let moved = !records.is_empty();
         for record in records {
             self.queued
-                .entry(record.author)
+                .entry(record.replica.id)
                 .or_default()
                 .push_back(record);
         }
@@ -119,10 +104,17 @@ impl Carries {
         let Some(epoch) = session.epoch()? else {
             return Ok(());
         };
+        let (low, _) = session
+            .store
+            .read(|store| Ok(store.remote().envelope().span()?))?;
         let Some(author) = self
             .queued
             .iter()
-            .find(|(_, queued)| !queued.is_empty())
+            .find(|(_, queued)| {
+                queued
+                    .front()
+                    .is_some_and(|first| low.is_none_or(|low| low > first.after))
+            })
             .map(|(author, _)| *author)
         else {
             return Ok(());
@@ -132,7 +124,7 @@ impl Carries {
             .unwrap_or(Limits::ARRAY_ITEMS)
             .clamp(1, Limits::ARRAY_ITEMS);
         let queued = self.queued.entry(author).or_default();
-        let taken = Self::take(session, &epoch, queued, most)?;
+        let taken = Self::take(session, (&epoch, low), queued, most)?;
         self.returned(&taken.returned);
         let Some(args) = taken.args else {
             return Ok(());
@@ -160,7 +152,7 @@ impl Carries {
     /// another contract, goes back with every one behind it, which would answer out of order.
     fn take(
         session: &Session,
-        epoch: &storage::Epoch,
+        (epoch, low): (&storage::Epoch, Option<i64>),
         queued: &mut VecDeque<Carry>,
         most: usize,
     ) -> RemoteResult<Taken> {
@@ -185,8 +177,6 @@ impl Carries {
             root: &origin,
             runtime,
             acked: None,
-            low: None,
-            from: None,
             retired: &[],
             held: None,
             asked: None,
@@ -198,7 +188,9 @@ impl Carries {
         let mut used = 0;
         let mut entries: Vec<String> = Vec::new();
         while entries.len() < most {
-            let Some(record) = queued.front().filter(|record| record.replica == replica) else {
+            let Some(record) = queued.front().filter(|record| {
+                record.replica == replica && low.is_none_or(|low| low > record.after)
+            }) else {
                 break;
             };
             let bound = session.store.read(|store| {
@@ -213,7 +205,6 @@ impl Carries {
                     },
                 )?;
                 let bound = bind(store, &mut envelope)?;
-                envelope.chain = store.session().chain(record.author, record.frame)?;
                 Ok((envelope, bound))
             });
             let Ok((mut envelope, true)) = bound else {
@@ -272,11 +263,11 @@ impl Carries {
         tick.hosted.push(trace);
         let rest = sent.split_off(verdicts.len().min(sent.len()));
         for (record, (outcome, ready)) in sent.iter().zip(verdicts) {
-            let counter = record.frame;
-            let through = u64::try_from(ready).ok().map(|ready| record.framed(ready));
+            let counter = record.push.counter;
+            let through = u64::try_from(ready).ok();
             let admitted = through.is_some_and(|through| through >= counter);
             self.answers.push(CarriedAnswer {
-                author,
+                replica: author,
                 counter,
                 through,
                 rejected: admitted && matches!(outcome.as_str(), "rejected" | "limitExceeded"),
@@ -292,8 +283,8 @@ impl Carries {
     fn returned(&mut self, records: &[Carry]) {
         self.answers
             .extend(records.iter().map(|record| CarriedAnswer {
-                author: record.author,
-                counter: record.frame,
+                replica: record.replica.id,
+                counter: record.push.counter,
                 through: None,
                 rejected: false,
             }));

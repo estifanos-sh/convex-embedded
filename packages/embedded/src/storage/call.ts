@@ -292,7 +292,6 @@ export interface PeersLink {
 }
 export interface PeersMember {
   key: Uint8Array;
-  index: number;
   relay?: string;
   v4: number;
   v6: number;
@@ -303,13 +302,11 @@ export interface PeersPlace {
   device: number;
 }
 export interface PeersRoute {
-  author: number;
   link?: number;
-  leaving: boolean;
   held: number;
   heard: number;
-  room?: string;
-  member?: PeersPlace;
+  room: string;
+  member: PeersPlace;
 }
 export interface PeersRemoval {
   table: string;
@@ -333,30 +330,10 @@ export interface PeersRoom {
   deepest?: PeersDevice;
   convicted: PeersDevice[];
 }
-export interface PeersFrames {
-  frames: number;
-  frameBytes: number;
-  duplicates: number;
-  coalesced: number;
-  carried: number;
-  carriedBytes: number;
-  verdicts: number;
-  unheld: number;
-  pending: number;
-  refused: number;
-  forged: number;
-  exiled: number;
-  strangers: number;
-  tips: number;
-  keys: number;
-  waiting: number;
-  held: number;
-}
 export interface PeersReport {
   open: boolean;
   endpoint: boolean;
   key?: Uint8Array;
-  index?: number;
   relay?: string;
   relayed: boolean;
   down?: string;
@@ -365,7 +342,6 @@ export interface PeersReport {
   members: PeersMember[];
   strangers: PeersLink[];
   routes: PeersRoute[];
-  frames?: PeersFrames;
   removals: PeersRemoval[];
   rooms: PeersRoom[];
 }
@@ -1521,12 +1497,11 @@ function readPeersLink(input: Reader): PeersLink {
 }
 function readPeersMember(input: Reader): PeersMember {
   const $key = input.bytes();
-  const $index = input.u32();
   const $relay = input.bool() ? input.str() : undefined;
   const $v4 = input.u32();
   const $v6 = input.u32();
   const $link = input.bool() ? readPeersLink(input) : undefined;
-  const result: PeersMember = { key: $key, index: $index, v4: $v4, v6: $v6 };
+  const result: PeersMember = { key: $key, v4: $v4, v6: $v6 };
   if ($relay !== undefined) result.relay = $relay;
   if ($link !== undefined) result.link = $link;
   return result;
@@ -1538,17 +1513,13 @@ function readPeersPlace(input: Reader): PeersPlace {
   return result;
 }
 function readPeersRoute(input: Reader): PeersRoute {
-  const $author = input.u32();
   const $link = input.bool() ? input.u32() : undefined;
-  const $leaving = input.bool();
   const $held = input.i64();
   const $heard = input.i64();
-  const $room = input.bool() ? input.str() : undefined;
-  const $member = input.bool() ? readPeersPlace(input) : undefined;
-  const result: PeersRoute = { author: $author, leaving: $leaving, held: $held, heard: $heard };
+  const $room = input.str();
+  const $member = readPeersPlace(input);
+  const result: PeersRoute = { held: $held, heard: $heard, room: $room, member: $member };
   if ($link !== undefined) result.link = $link;
-  if ($room !== undefined) result.room = $room;
-  if ($member !== undefined) result.member = $member;
   return result;
 }
 function readPeersRemoval(input: Reader): PeersRemoval {
@@ -1583,50 +1554,10 @@ function readPeersRoom(input: Reader): PeersRoom {
   if ($deepest !== undefined) result.deepest = $deepest;
   return result;
 }
-function readPeersFrames(input: Reader): PeersFrames {
-  const $frames = input.i64();
-  const $frameBytes = input.i64();
-  const $duplicates = input.i64();
-  const $coalesced = input.i64();
-  const $carried = input.i64();
-  const $carriedBytes = input.i64();
-  const $verdicts = input.i64();
-  const $unheld = input.i64();
-  const $pending = input.i64();
-  const $refused = input.i64();
-  const $forged = input.i64();
-  const $exiled = input.i64();
-  const $strangers = input.i64();
-  const $tips = input.i64();
-  const $keys = input.i64();
-  const $waiting = input.u32();
-  const $held = input.u32();
-  const result: PeersFrames = {
-    frames: $frames,
-    frameBytes: $frameBytes,
-    duplicates: $duplicates,
-    coalesced: $coalesced,
-    carried: $carried,
-    carriedBytes: $carriedBytes,
-    verdicts: $verdicts,
-    unheld: $unheld,
-    pending: $pending,
-    refused: $refused,
-    forged: $forged,
-    exiled: $exiled,
-    strangers: $strangers,
-    tips: $tips,
-    keys: $keys,
-    waiting: $waiting,
-    held: $held,
-  };
-  return result;
-}
 function readPeersReport(input: Reader): PeersReport {
   const $open = input.bool();
   const $endpoint = input.bool();
   const $key = input.bool() ? input.bytes() : undefined;
-  const $index = input.bool() ? input.u32() : undefined;
   const $relay = input.bool() ? input.str() : undefined;
   const $relayed = input.bool();
   const $down = input.bool() ? input.str() : undefined;
@@ -1635,7 +1566,6 @@ function readPeersReport(input: Reader): PeersReport {
   const $members = input.list(() => readPeersMember(input));
   const $strangers = input.list(() => readPeersLink(input));
   const $routes = input.list(() => readPeersRoute(input));
-  const $frames = input.bool() ? readPeersFrames(input) : undefined;
   const $removals = input.list(() => readPeersRemoval(input));
   const $rooms = input.list(() => readPeersRoom(input));
   const result: PeersReport = {
@@ -1650,11 +1580,9 @@ function readPeersReport(input: Reader): PeersReport {
     rooms: $rooms,
   };
   if ($key !== undefined) result.key = $key;
-  if ($index !== undefined) result.index = $index;
   if ($relay !== undefined) result.relay = $relay;
   if ($down !== undefined) result.down = $down;
   if ($refused !== undefined) result.refused = $refused;
-  if ($frames !== undefined) result.frames = $frames;
   return result;
 }
 function readKeysDevice(input: Reader): KeysDevice {

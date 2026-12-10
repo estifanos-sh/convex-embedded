@@ -113,9 +113,6 @@ pub struct CommitPush {
     /// docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
     pub(crate) declared: Vec<(String, String)>,
-    /// The record's frame while a session is open, which the queuing commit completes with the
-    /// record's counter and rows (docs/spec/sync/peers.yaml, Effects).
-    pub(crate) framed: Option<Box<Framed>>,
     /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read and
     /// did not insert, by table and the row's id in the store.
     pub(crate) reads: Vec<(String, String)>,
@@ -124,14 +121,6 @@ pub struct CommitPush {
     pub(crate) written: Writes,
     /// docs/spec/sync/peers.yaml, Departed
     pub(crate) swaps: Vec<Swap>,
-}
-
-/// A record's frame, and what each row its images write held before the run of the fields it
-/// set, by image: none for a row it inserts or deletes.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Framed {
-    pub(crate) frame: super::push::Frame,
-    pub(crate) before: Vec<Option<value::Object>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
