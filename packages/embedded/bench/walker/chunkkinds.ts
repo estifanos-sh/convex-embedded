@@ -2,7 +2,8 @@
  * The TypeScript half of the kinds' parity through a field's render and diff
  * (`bench/merge/src/merge/chunk/kinds.rs` is the Rust half, the same harness): a deployment
  * holding one field of each kind as its containers (a root, and an object's nested text, rich text,
- * list and tree each a container of its own, docs/spec/fields/kinds.yaml, Composed), and writers
+ * list and tree each a container of its own, and each item's text and rich text in a list of texts
+ * and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers
  * that each round read the field's value, change it as an application would and write it whole:
  * `Fold.diff` against the round's views, rows read back from their bytes, then every container
  * folded in a shuffled commit order, the field rendered through each fold's view after every record
@@ -53,7 +54,7 @@ const ALPHABET = ["a", "b", "c", "é", "😀"] as const;
 
 const OBJECT: Kind = { kind: "map", fields: [] };
 
-type Name = "text" | "rich" | "list" | "values" | "tree" | "object";
+type Name = "text" | "rich" | "list" | "values" | "tree" | "object" | "texts" | "notes";
 
 const kindOf = (name: Name): Kind => {
   switch (name) {
@@ -89,6 +90,19 @@ const kindOf = (name: Name): Kind => {
           ["title", { kind: "text" }],
         ],
       };
+    case "texts":
+      return { kind: "list", item: { kind: "map", fields: [["t", { kind: "text" }]] } };
+    case "notes":
+      return {
+        kind: "tree",
+        item: {
+          kind: "map",
+          fields: [
+            ["body", { kind: "rich" }],
+            ["t", { kind: "text" }],
+          ],
+        },
+      };
   }
 };
 
@@ -98,7 +112,16 @@ interface Config {
   readonly rounds: number;
 }
 
-const NAMES: readonly Name[] = ["text", "rich", "list", "values", "tree", "object"];
+const NAMES: readonly Name[] = [
+  "text",
+  "rich",
+  "list",
+  "values",
+  "tree",
+  "object",
+  "texts",
+  "notes",
+];
 
 const CONFIGS: readonly Config[] = NAMES.flatMap((name) => [
   { name, writers: 1, rounds: 30 },
@@ -115,9 +138,19 @@ const encoded = (value: Value): Uint8Array => {
 const same = (a: Uint8Array, b: Uint8Array): boolean =>
   a.length === b.length && a.every((byte, at) => byte === b[at]);
 
+/** The kind at an address, an item's segment (`$` and its id) stepping into its list's or tree's
+ * item. */
 const kindAt = (kind: Kind, address: Address): Kind => {
   let at: Kind | undefined = kind;
-  for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
+  for (const key of address)
+    at =
+      at === undefined
+        ? undefined
+        : key.startsWith("$")
+          ? at.kind === "list" || at.kind === "tree"
+            ? at.item
+            : undefined
+          : Schema.field(at, key);
   if (at === undefined) throw new EmbeddedInvariantError("kinds: an address its kind lacks");
   return at;
 };
@@ -279,19 +312,59 @@ class Container {
   }
 }
 
-/** The field: a container an address. */
+const itemized = (address: Address): boolean => address.some((key) => key.startsWith("$"));
+
+/** The field: a container an address, in `Fold.addresses` order, then each item's containers in
+ * the order its list's or tree's renders made them; and an empty text and rich text, which an item
+ * put by a record not folded yet reads as its containers. */
 class Field implements Views {
-  readonly containers = new Map<string, Container>();
+  readonly containers = new Map<string, [Address, Container]>();
+  readonly #blank: readonly [Container, Container] = [
+    new Container({ kind: "text" }),
+    new Container({ kind: "rich" }),
+  ];
 
   constructor(readonly kind: Kind) {
     for (const address of Fold.addresses(kind))
-      this.containers.set(address.join("\u0000"), new Container(kindAt(kind, address)));
+      this.containers.set(address.join("\u0000"), [address, new Container(kindAt(kind, address))]);
   }
 
   view(address: Address): View {
-    const container = this.containers.get(address.join("\u0000"));
-    if (container === undefined) throw new EmbeddedInvariantError("kinds: a container it lacks");
-    return container.view();
+    const container = this.containers.get(address.join("\u0000"))?.[1];
+    if (container !== undefined) return container.view();
+    if (itemized(address)) {
+      const inner = kindAt(this.kind, address).kind;
+      if (inner === "text") return this.#blank[0].view();
+      if (inner === "rich") return this.#blank[1].view();
+    }
+    throw new EmbeddedInvariantError("kinds: a container it lacks");
+  }
+
+  /** Each standing item's containers held, in its list's or tree's render order, and every
+   * dropped item's let go (docs/spec/fields/kinds.yaml, Composed). */
+  sync(): void {
+    const now = this.render();
+    const wanted: Address[] = [];
+    for (const address of Fold.addresses(this.kind)) {
+      const at = kindAt(this.kind, address);
+      if (at.kind !== "list" && at.kind !== "tree") continue;
+      const contained = Fold.contained(at.item);
+      if (contained.length === 0) continue;
+      for (const each of Values.items(Fold.reached(now, address))) {
+        const id = Values.get(each, "_id");
+        if (typeof id !== "string")
+          throw new EmbeddedInvariantError("kinds: an item rendered without its _id");
+        for (const path of contained) wanted.push([...address, `$${id}`, ...path]);
+      }
+    }
+    const keys = new Set(wanted.map((address) => address.join("\u0000")));
+    for (const [key, [address]] of this.containers)
+      if (itemized(address) && !keys.has(key)) this.containers.delete(key);
+    for (const address of wanted) {
+      const key = address.join("\u0000");
+      if (!this.containers.has(key))
+        this.containers.set(key, [address, new Container(kindAt(this.kind, address))]);
+    }
   }
 
   render(): Value {
@@ -503,6 +576,10 @@ const write = (name: Name, random: Random, value: Value, fresh: () => number): V
       return treed(random, value, LEVELS, fresh);
     case "object":
       return changed(random, value, fresh);
+    case "texts":
+      return texted(random, value);
+    case "notes":
+      return noted(random, value);
   }
 };
 
@@ -535,6 +612,53 @@ const painted = (value: Value): Value => {
   return { marks, text };
 };
 
+/** A list of texts with one item put, dropped, moved or its text edited. */
+const texted = (random: Random, value: Value | undefined): Value => {
+  const out = [...Values.items(value)];
+  const r = random.next();
+  if (out.length === 0 || r < 0.3) {
+    const at = random.below(out.length + 1);
+    out.splice(at, 0, { t: edited(random, "") });
+  } else if (r < 0.45) out.splice(random.below(out.length), 1);
+  else if (r < 0.6) {
+    const [moved] = out.splice(random.below(out.length), 1);
+    out.splice(random.below(out.length + 1), 0, moved ?? null);
+  } else {
+    const at = random.below(out.length);
+    const item = fields(out[at]);
+    out[at] = { ...item, t: edited(random, Values.text(item.t)) };
+  }
+  return out;
+};
+
+/** A tree of notes with one node put, dropped, moved, or its text or rich body edited. */
+const noted = (random: Random, value: Value | undefined): Value => {
+  const roots = Values.items(Nested.outline(copy(value ?? []))).slice();
+  const all = paths(roots, [], []);
+  const r = random.next();
+  if (all.length === 0 || r < 0.3) {
+    const t = edited(random, "");
+    const body = enriched(random, undefined);
+    hung(random, roots, { body, children: [], t }, LEVELS);
+    return Nested.flat(roots);
+  }
+  const path = all[random.below(all.length)] ?? [];
+  const under = siblings(roots, path.slice(0, -1));
+  const at = path[path.length - 1] ?? 0;
+  if (r < 0.45) under.splice(at, 1);
+  else if (r < 0.6) {
+    const [node] = under.splice(at, 1);
+    hung(random, roots, node ?? null, LEVELS);
+  } else if (under[at] !== undefined) {
+    const node = fields(under[at]);
+    under[at] =
+      r < 0.8
+        ? { ...node, t: edited(random, Values.text(node.t)) }
+        : { ...node, body: enriched(random, node.body) };
+  }
+  return Nested.flat(roots);
+};
+
 /** A value as it must render back: its rich texts painted and every `_id` aside. */
 const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
   if (value === undefined) return undefined;
@@ -549,13 +673,21 @@ const shown = (kind: Kind, value: Value | undefined): Value | undefined => {
     return out;
   }
   if (kind.kind === "list" || kind.kind === "tree") {
-    const strip = (item: Value): Value => {
-      const object = Values.object(item);
-      if (object === undefined) return item;
+    const item = kind.item;
+    const strip = (each: Value): Value => {
+      const object = Values.object(each);
+      if (object === undefined) return each;
       const out: Record<string, Value> = {};
-      for (const [key, held] of Object.entries(object))
-        if (held !== undefined && key !== "_id")
-          out[key] = key === "children" ? Values.items(held).map(strip) : held;
+      for (const [key, held] of Object.entries(object)) {
+        if (held === undefined || key === "_id") continue;
+        const inner = Schema.field(item, key);
+        out[key] =
+          key === "children"
+            ? Values.items(held).map(strip)
+            : inner === undefined
+              ? held
+              : (shown(inner, held) ?? held);
+      }
       return out;
     };
     return Values.items(kind.kind === "tree" ? Nested.outline(value) : value).map(strip);
@@ -592,30 +724,36 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
           const swap = random.below(at + 1);
           [order[at], order[swap]] = [order[swap] ?? 0, order[at] ?? 0];
         }
-        for (const [key, container] of field.containers) {
-          const folded: [number, Op[]][] = [];
-          for (const at of order) {
-            const [own, edited] = records[at] ?? [0, []];
-            for (const each of edited) {
-              if (each.address.join("\u0000") !== key) continue;
-              const bytes = new Row(each.ops).encode(Row.OWN, TIE);
-              hash.value = fnv(hash.value, bytes);
-              rows += bytes.length;
-              const again = Row.decode(bytes, Row.OWN, TIE);
-              if (!same(again.encode(Row.OWN, TIE), bytes))
-                throw new EmbeddedInvariantError("a row read apart");
-              ops += again.ops.length;
-              folded.push([own, [...again.ops]]);
+        const fold = (items: boolean): void => {
+          for (const [key, [address, container]] of field.containers) {
+            if (itemized(address) !== items) continue;
+            const folded: [number, Op[]][] = [];
+            for (const at of order) {
+              const [own, edited] = records[at] ?? [0, []];
+              for (const each of edited) {
+                if (each.address.join("\u0000") !== key) continue;
+                const bytes = new Row(each.ops).encode(Row.OWN, TIE);
+                hash.value = fnv(hash.value, bytes);
+                rows += bytes.length;
+                const again = Row.decode(bytes, Row.OWN, TIE);
+                if (!same(again.encode(Row.OWN, TIE), bytes))
+                  throw new EmbeddedInvariantError("a row read apart");
+                ops += again.ops.length;
+                folded.push([own, [...again.ops]]);
+              }
             }
+            const last = container.fold(folded, (view) => {
+              const bytes = encoded(field.through(key, view));
+              hash.value = fnv(hash.value, bytes);
+              return bytes;
+            });
+            if (last !== undefined && !same(last, encoded(field.render())))
+              throw new EmbeddedInvariantError("a fold's view rendered apart from its finish");
           }
-          const last = container.fold(folded, (view) => {
-            const bytes = encoded(field.through(key, view));
-            hash.value = fnv(hash.value, bytes);
-            return bytes;
-          });
-          if (last !== undefined && !same(last, encoded(field.render())))
-            throw new EmbeddedInvariantError("a fold's view rendered apart from its finish");
-        }
+        };
+        fold(false);
+        field.sync();
+        fold(true);
         const now = field.render();
         const bytes = encoded(now);
         rendered += bytes.length;
@@ -635,7 +773,7 @@ const search = (config: Config, seeds: number): Record<string, unknown> => {
       first ??= `seed ${seed}: ${errorMessage(error)}`;
       continue;
     }
-    for (const container of field.containers.values()) {
+    for (const [, container] of field.containers.values()) {
       chunks += container.digest(hash);
       refused += container.refused;
     }

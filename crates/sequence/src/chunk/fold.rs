@@ -1370,8 +1370,7 @@ impl<'a> Inner<'a> {
         for path in &self.contained {
             let inner = kind_at(self.declared, path)?;
             let value = value_of(inner, &self.at(item.id, path), views)?;
-            let shown = inner.empty().as_ref() != Some(&value);
-            lodge(&mut out, path, value, shown)?;
+            lodge(&mut out, path, value, true)?;
         }
         let Value::Object(fields) = &mut out else {
             return Err(Error::mismatch("an object item rendered as no object"));

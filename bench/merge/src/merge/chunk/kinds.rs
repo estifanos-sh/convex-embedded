@@ -1,8 +1,8 @@
 //! The kinds' parity through a field's render and diff (`fold::render`, `fold::diff`;
 //! `packages/embedded/bench/walker/chunkkinds.ts` is the TypeScript half, the same harness): a
 //! deployment holding one field of each kind as its containers (a root, and an object's nested
-//! text, rich text, list and tree each a container of its own, docs/spec/fields/kinds.yaml,
-//! Composed), and writers that each round read the field's value, change it as an application
+//! text, rich text, list and tree each a container of its own, and each item's text and rich text in a list of
+//! texts and a tree of notes, docs/spec/fields/kinds.yaml, Composed), and writers that each round read the field's value, change it as an application
 //! would and write it whole: `fold::diff` against the round's views, rows read back from their
 //! bytes, then every container folded in a shuffled commit order, the field rendered through each
 //! fold's view after every record (`Fold::view`), the last such render the one after its finish. A
@@ -51,6 +51,8 @@ enum Name {
     Values,
     Tree,
     Object,
+    Texts,
+    Notes,
 }
 
 impl Name {
@@ -62,6 +64,8 @@ impl Name {
             Self::Values => "values",
             Self::Tree => "tree",
             Self::Object => "object",
+            Self::Texts => "texts",
+            Self::Notes => "notes",
         }
     }
 
@@ -88,17 +92,24 @@ impl Name {
                 ("tags".to_owned(), Kind::Set),
                 ("title".to_owned(), Kind::Text),
             ]),
+            Self::Texts => Kind::List(Box::new(Kind::Map(vec![("t".to_owned(), Kind::Text)]))),
+            Self::Notes => Kind::Tree(Box::new(Kind::Map(vec![
+                ("body".to_owned(), Kind::Rich),
+                ("t".to_owned(), Kind::Text),
+            ]))),
         }
     }
 }
 
-const NAMES: [Name; 6] = [
+const NAMES: [Name; 8] = [
     Name::Text,
     Name::Rich,
     Name::List,
     Name::Values,
     Name::Tree,
     Name::Object,
+    Name::Texts,
+    Name::Notes,
 ];
 
 const SHAPES: [(usize, usize); 3] = [(1, 30), (4, 20), (16, 8)];
@@ -148,11 +159,23 @@ fn fields(value: Option<&Value>) -> Object {
     }
 }
 
+/// The kind at an address, an item's segment (`$` and its id) stepping into its list's or tree's
+/// item.
 fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Out<&'a Kind> {
     address
         .iter()
-        .try_fold(kind, |at, key| at.field(key))
+        .try_fold(kind, |at, key| {
+            if key.starts_with('$') {
+                at.item()
+            } else {
+                at.field(key)
+            }
+        })
         .ok_or_else(|| "kinds: an address its kind lacks".to_owned())
+}
+
+fn itemized(address: &[String]) -> bool {
+    address.iter().any(|key| key.starts_with('$'))
 }
 
 #[derive(Default)]
@@ -421,10 +444,44 @@ fn fnv(hash: &mut u32, bytes: &[u8]) {
     }
 }
 
-/// The field: a container an address, in `fold::addresses` order.
+/// The field: a container an address, in `fold::addresses` order, then each item's containers in
+/// the order its list's or tree's renders made them; and an empty text and rich text, which an
+/// item put by a record not folded yet reads as its containers.
 struct Field {
     kind: Kind,
     containers: Vec<(Vec<String>, Container)>,
+    blank: [Container; 2],
+}
+
+/// The containers a render reads, an item's the field holds none of yet read empty.
+struct Through<'a> {
+    kind: &'a Kind,
+    held: Vec<(Vec<String>, View<'a>)>,
+    blank: [View<'a>; 2],
+}
+
+impl fold::Views for Through<'_> {
+    fn view(&self, address: &[String]) -> Result<View<'_>, sequence::Error> {
+        if let Some((_, view)) = self.held.iter().find(|(at, _)| at.as_slice() == address) {
+            return Ok(*view);
+        }
+        match kind_at(self.kind, address) {
+            Ok(Kind::Text) if itemized(address) => Ok(self.blank[0]),
+            Ok(Kind::Rich) if itemized(address) => Ok(self.blank[1]),
+            _ => Err(sequence::Error::mismatch("kinds: a container it lacks")),
+        }
+    }
+}
+
+fn viewed<'a>(held: &'a Held<'a>) -> View<'a> {
+    View {
+        router: held.router,
+        maps: held.maps,
+        chunks: &held.chunks,
+        ids: &held.ids,
+        slots: &held.slots,
+        values: &held.values,
+    }
 }
 
 impl Field {
@@ -434,17 +491,39 @@ impl Field {
             let inner = kind_at(&kind, &address)?.clone();
             containers.push((address, Container::new(inner)?));
         }
-        Ok(Self { kind, containers })
+        Ok(Self {
+            kind,
+            containers,
+            blank: [Container::new(Kind::Text)?, Container::new(Kind::Rich)?],
+        })
     }
 
-    fn render(&self) -> Out<Value> {
+    /// The field rendered, the container at `at` read through `view` when one is given.
+    fn through(&self, at: Option<(&[String], View<'_>)>) -> Out<Value> {
         let held: Vec<(Vec<String>, Held<'_>)> = self
             .containers
             .iter()
             .map(|(address, container)| (address.clone(), container.held()))
             .collect();
-        let views = views(&held);
-        fold::render(&self.kind, &views).map_err(fault)
+        let blank = [self.blank[0].held(), self.blank[1].held()];
+        let mut views: Vec<(Vec<String>, View<'_>)> = held
+            .iter()
+            .filter(|(address, _)| at.is_none_or(|(key, _)| key != address.as_slice()))
+            .map(|(address, each)| (address.clone(), viewed(each)))
+            .collect();
+        if let Some((key, view)) = at {
+            views.push((key.to_vec(), view));
+        }
+        let through = Through {
+            kind: &self.kind,
+            held: views,
+            blank: [viewed(&blank[0]), viewed(&blank[1])],
+        };
+        fold::render(&self.kind, &through).map_err(fault)
+    }
+
+    fn render(&self) -> Out<Value> {
+        self.through(None)
     }
 
     fn diff(&self, written: &Value, author: (Author, Tie), counter: &mut i64) -> Out<Vec<Edited>> {
@@ -455,6 +534,43 @@ impl Field {
             .collect();
         let views = views(&held);
         fold::diff(&self.kind, &views, written, author, counter, false).map_err(fault)
+    }
+
+    /// Each standing item's containers held, in its list's or tree's render order, and every
+    /// dropped item's let go (docs/spec/fields/kinds.yaml, Composed).
+    fn sync(&mut self) -> Out<()> {
+        let now = self.render()?;
+        let mut wanted = Vec::new();
+        for address in fold::addresses(&self.kind) {
+            let (Kind::List(item) | Kind::Tree(item)) = kind_at(&self.kind, &address)? else {
+                continue;
+            };
+            let contained = fold::contained(item);
+            if contained.is_empty() {
+                continue;
+            }
+            let at = address.iter().try_fold(&now, |at, key| at.get(key));
+            for each in items(at) {
+                let Some(Value::String(id)) = each.get("_id") else {
+                    return Err("kinds: an item rendered without its _id".to_owned());
+                };
+                for path in &contained {
+                    let mut out = address.clone();
+                    out.push(format!("${id}"));
+                    out.extend(path.iter().cloned());
+                    wanted.push(out);
+                }
+            }
+        }
+        self.containers
+            .retain(|(address, _)| !itemized(address) || wanted.contains(address));
+        for address in wanted {
+            if !self.containers.iter().any(|(at, _)| *at == address) {
+                let inner = kind_at(&self.kind, &address)?.clone();
+                self.containers.push((address, Container::new(inner)?));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -798,6 +914,73 @@ fn changed(random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> 
     Ok(Value::Object(out))
 }
 
+/// A list of texts with one item put, dropped, moved or its text edited.
+fn texted(random: &mut Random, value: Option<&Value>) -> Value {
+    let mut out = items(value);
+    let r = random.next();
+    if out.is_empty() || r < 0.3 {
+        let at = random.below(out.len() + 1);
+        let t = edited(random, "");
+        out.insert(at, object(vec![("t", Value::String(t))]));
+    } else if r < 0.45 {
+        out.remove(random.below(out.len()));
+    } else if r < 0.6 {
+        let moved = out.remove(random.below(out.len()));
+        out.insert(random.below(out.len() + 1), moved);
+    } else {
+        let at = random.below(out.len());
+        if let Some(item) = out.get_mut(at) {
+            let t = edited(random, &text(item.get("t")));
+            let mut fields = fields(Some(item));
+            fields.insert("t", Value::String(t));
+            *item = Value::Object(fields);
+        }
+    }
+    Value::Array(out)
+}
+
+/// A tree of notes with one node put, dropped, moved, or its text or rich body edited.
+fn noted(random: &mut Random, value: Option<&Value>) -> Out<Value> {
+    let mut roots = items(value.map(crate::nested::nested).as_ref());
+    let mut all = Vec::new();
+    paths(&roots, &[], &mut all);
+    let r = random.next();
+    if all.is_empty() || r < 0.3 {
+        let t = edited(random, "");
+        let body = enriched(random, None);
+        let node = object(vec![
+            ("body", body),
+            ("children", Value::Array(Vec::new())),
+            ("t", Value::String(t)),
+        ]);
+        hung(random, &mut roots, node, LEVELS)?;
+        return Ok(crate::nested::flat(&Value::Array(roots)));
+    }
+    let path = all
+        .get(random.below(all.len()))
+        .cloned()
+        .unwrap_or_default();
+    let (at, parent) = path.split_last().ok_or("kinds: a node's path")?;
+    let under = siblings(&mut roots, parent)?;
+    if r < 0.45 {
+        under.remove(*at);
+    } else if r < 0.6 {
+        let node = under.remove(*at);
+        hung(random, &mut roots, node, LEVELS)?;
+    } else if let Some(node) = under.get_mut(*at) {
+        let mut fields = fields(Some(node));
+        if r < 0.8 {
+            let t = edited(random, &text(fields.get("t")));
+            fields.insert("t", Value::String(t));
+        } else {
+            let body = enriched(random, fields.get("body"));
+            fields.insert("body", body);
+        }
+        *node = Value::Object(fields);
+    }
+    Ok(crate::nested::flat(&Value::Array(roots)))
+}
+
 fn write(name: Name, random: &mut Random, value: &Value, fresh: &mut usize) -> Out<Value> {
     Ok(match name {
         Name::Text => Value::String(edited(random, &text(Some(value)))),
@@ -806,6 +989,8 @@ fn write(name: Name, random: &mut Random, value: &Value, fresh: &mut usize) -> O
         Name::Values => valued(random, Some(value)),
         Name::Tree => treed(random, Some(value), LEVELS, fresh)?,
         Name::Object => changed(random, value, fresh)?,
+        Name::Texts => texted(random, Some(value)),
+        Name::Notes => noted(random, Some(value))?,
     })
 }
 
@@ -863,9 +1048,11 @@ fn painted(value: &Value) -> Value {
     ])
 }
 
-fn strip(item: &Value) -> Value {
-    let Value::Object(fields) = item else {
-        return item.clone();
+/// An item as it must render back: its `_id` aside, its children's the same, and each declared
+/// key's value as [`shown`] gives it.
+fn item_shown(item: &Kind, value: &Value) -> Value {
+    let Value::Object(fields) = value else {
+        return value.clone();
     };
     let mut out = Object::new();
     for (key, held) in fields.iter() {
@@ -873,9 +1060,15 @@ fn strip(item: &Value) -> Value {
             continue;
         }
         let held = if key == "children" {
-            Value::Array(items(Some(held)).iter().map(strip).collect())
+            Value::Array(
+                items(Some(held))
+                    .iter()
+                    .map(|each| item_shown(item, each))
+                    .collect(),
+            )
         } else {
-            held.clone()
+            item.field(key)
+                .map_or_else(|| held.clone(), |inner| shown(inner, held))
         };
         out.insert(key, held);
     }
@@ -896,15 +1089,80 @@ fn shown(kind: &Kind, value: &Value) -> Value {
             }
             Value::Object(out)
         }
-        Kind::List(_) => Value::Array(items(Some(value)).iter().map(strip).collect()),
-        Kind::Tree(_) => Value::Array(
+        Kind::List(item) => Value::Array(
+            items(Some(value))
+                .iter()
+                .map(|each| item_shown(item, each))
+                .collect(),
+        ),
+        Kind::Tree(item) => Value::Array(
             items(Some(&crate::nested::nested(value)))
                 .iter()
-                .map(strip)
+                .map(|each| item_shown(item, each))
                 .collect(),
         ),
         _ => value.clone(),
     }
+}
+
+/// Folds each record's ops of every container, the field's own when `items` is false and its
+/// items' when true, in `order`, the field rendered through each fold's view after every record.
+fn fold_all(
+    field: &mut Field,
+    records: &[(u32, Vec<Edited>, Value)],
+    order: &[usize],
+    tally: &mut Tally,
+    items: bool,
+) -> Out<()> {
+    let mut at = 0;
+    while at < field.containers.len() {
+        if field
+            .containers
+            .get(at)
+            .is_none_or(|(address, _)| itemized(address) != items)
+        {
+            at += 1;
+            continue;
+        }
+        let (address, mut container) = field.containers.remove(at);
+        let mut folded = Vec::new();
+        for each in order {
+            let Some((own, edited, _)) = records.get(*each) else {
+                continue;
+            };
+            for each in edited.iter().filter(|each| each.address == address) {
+                let bytes = Row {
+                    ops: each.ops.clone(),
+                }
+                .encode(Row::OWN, Some(TIE))
+                .map_err(fault)?;
+                fnv(&mut tally.hash, &bytes);
+                tally.rows += bytes.len();
+                let again =
+                    Row::decode(&bytes, Row::OWN, Some(TIE)).map_err(|error| error.to_string())?;
+                if again.encode(Row::OWN, Some(TIE)).map_err(fault)? != bytes {
+                    return Err("a row read apart".to_owned());
+                }
+                tally.ops += again.ops.len();
+                folded.push((*own, again.ops));
+            }
+        }
+        let hash = &mut tally.hash;
+        let shown = &*field;
+        let last = container.fold(&folded, &mut |view| {
+            let bytes = shown.through(Some((&address, view)))?.encode();
+            fnv(hash, &bytes);
+            Ok(bytes)
+        });
+        field.containers.insert(at, (address, container));
+        if let Some(last) = last?
+            && last != field.render()?.encode()
+        {
+            return Err("a fold's view rendered apart from its finish".to_owned());
+        }
+        at += 1;
+    }
+    Ok(())
 }
 
 /// One seed's rounds: a lone writer's render apart from its write, when one is.
@@ -938,52 +1196,9 @@ fn rounds(
             let swap = random.below(at + 1);
             order.swap(at, swap);
         }
-        for at in 0..field.containers.len() {
-            let (before, rest) = field.containers.split_at_mut(at);
-            let Some(((address, container), after)) = rest.split_first_mut() else {
-                continue;
-            };
-            let mut folded = Vec::new();
-            for at in &order {
-                let Some((own, edited, _)) = records.get(*at) else {
-                    continue;
-                };
-                for each in edited.iter().filter(|each| each.address == *address) {
-                    let bytes = Row {
-                        ops: each.ops.clone(),
-                    }
-                    .encode(Row::OWN, Some(TIE))
-                    .map_err(fault)?;
-                    fnv(&mut tally.hash, &bytes);
-                    tally.rows += bytes.len();
-                    let again = Row::decode(&bytes, Row::OWN, Some(TIE))
-                        .map_err(|error| error.to_string())?;
-                    if again.encode(Row::OWN, Some(TIE)).map_err(fault)? != bytes {
-                        return Err("a row read apart".to_owned());
-                    }
-                    tally.ops += again.ops.len();
-                    folded.push((*own, again.ops));
-                }
-            }
-            let others: Vec<(Vec<String>, Held<'_>)> = before
-                .iter()
-                .chain(after.iter())
-                .map(|(address, container)| (address.clone(), container.held()))
-                .collect();
-            let hash = &mut tally.hash;
-            let last = container.fold(&folded, &mut |view| {
-                let mut all = views(&others);
-                all.push((address.clone(), view));
-                let bytes = fold::render(&kind, &all).map_err(fault)?.encode();
-                fnv(hash, &bytes);
-                Ok(bytes)
-            })?;
-            if let Some(last) = last
-                && last != field.render()?.encode()
-            {
-                return Err("a fold's view rendered apart from its finish".to_owned());
-            }
-        }
+        fold_all(field, &records, &order, tally, false)?;
+        field.sync()?;
+        fold_all(field, &records, &order, tally, true)?;
         let now = field.render()?;
         let bytes = now.encode();
         tally.rendered += bytes.len();

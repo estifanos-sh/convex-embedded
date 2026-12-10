@@ -2050,7 +2050,7 @@ class Inner {
       const inner = Fold.at(this.declared, path);
       const address = this.at(item.id, path);
       const value = Fold.value(inner, views.view(address), [address, views]);
-      out = Fold.lodged(out, path, value, !Values.equal(value, Schema.empty(inner)));
+      out = Fold.lodged(out, path, value, true);
     }
     return out;
   }
