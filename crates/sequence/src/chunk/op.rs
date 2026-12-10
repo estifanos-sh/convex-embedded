@@ -35,6 +35,7 @@ use super::fold::Edited;
 use super::items::{Item, ItemId};
 use super::key::Tie;
 use super::keyed::Edit;
+use super::rank::{PRINCIPAL, Rank};
 use super::router::{Entry, Router};
 use super::text::Span;
 
@@ -441,6 +442,73 @@ impl Addressed {
         }
         reader.finish()?;
         Ok(Self { edits })
+    }
+}
+
+/// docs/spec/fields/log.yaml, Follow: a kept fold as a follow answers it, its records in the
+/// order it applied them, `records = uv(n) (lp(writer) uv(index) zig(counter) lp(addressed)
+/// opt(rank))*`, and its fronts, `fronts = uv(n) (raw(principal 8) u64(stamp))*`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Followed {
+    pub records: Vec<Landed>,
+    pub fronts: Vec<([u8; PRINCIPAL], u64)>,
+}
+
+/// A record a fold applied: its writer, the writer's index in the field's dictionary, its
+/// counter, its ops as applied, a correction after its own, and the rank it folded at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landed {
+    pub writer: crate::Writer,
+    pub index: u32,
+    pub counter: i64,
+    pub edits: Vec<Edited>,
+    pub rank: Option<Rank>,
+}
+
+impl Followed {
+    /// The records of each of a fold's parts in order, then its fronts.
+    pub fn decode(parts: &[&[u8]], fronts: Option<&[u8]>) -> Result<Self, Refusal> {
+        let mut out = Self::default();
+        for bytes in parts {
+            let mut reader = Reader::new(bytes);
+            let n = reader.count()?;
+            out.records.reserve(n.min(bytes.len()));
+            for _ in 0..n {
+                let at = reader.at();
+                let writer = <[u8; crate::WRITER]>::try_from(reader.slice()?)
+                    .map(crate::Writer)
+                    .map_err(|_| reader.refusal_at(at, "a writer"))?;
+                let at = reader.at();
+                let index = u32::try_from(reader.count()?)
+                    .map_err(|_| reader.refusal_at(at, "an index"))?;
+                let counter = reader.i64()?;
+                let edits = Addressed::decode(reader.slice()?, writer.tie())?.edits;
+                let rank = if reader.bool()? {
+                    Some(Rank::read(&mut reader)?)
+                } else {
+                    None
+                };
+                out.records.push(Landed {
+                    writer,
+                    index,
+                    counter,
+                    edits,
+                    rank,
+                });
+            }
+            reader.finish()?;
+        }
+        if let Some(bytes) = fronts {
+            let mut reader = Reader::new(bytes);
+            let n = reader.count()?;
+            out.fronts.reserve(n.min(bytes.len()));
+            for _ in 0..n {
+                let principal = reader.array::<PRINCIPAL>()?;
+                out.fronts.push((principal, reader.u64()?));
+            }
+            reader.finish()?;
+        }
+        Ok(out)
     }
 }
 

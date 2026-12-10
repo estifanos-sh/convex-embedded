@@ -21,7 +21,7 @@ use sequence::chunk::items::{Ids, Index};
 use sequence::chunk::key::{Inc, Run};
 use sequence::chunk::keyed::{Directory, Slots};
 use sequence::chunk::map::Map;
-use sequence::chunk::op::Op;
+use sequence::chunk::op::{Followed, Op};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
@@ -80,6 +80,15 @@ pub enum Chunks {
         /// none where the deployment admitted none of its pushes, and on a push's own answer, whose
         /// push it is.
         admitted: Option<Box<Admitted>>,
+        landing: Delivery,
+    },
+}
+
+/// What a started answer lands: the documents past the device's version, or the folds that
+/// wrote them (docs/spec/fields/log.yaml, Follow).
+#[derive(Clone, Debug)]
+pub enum Delivery {
+    Chunks {
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
@@ -87,6 +96,16 @@ pub enum Chunks {
         /// (docs/spec/fields/log.yaml, Raw).
         raw: Option<Box<Value>>,
     },
+    Folds(Vec<Kept>),
+}
+
+/// A fold the deployment kept: its version's counter, the incarnation counter it numbered new
+/// chunks from, and the records it applied in order with its fronts.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub counter: u32,
+    pub next: Inc,
+    pub followed: Followed,
 }
 
 /// What a member writer a push named answers on the chunks' own snapshot, as a status read of it
@@ -2482,10 +2501,7 @@ fn land(
             page,
             writer,
             own,
-            containers,
-            docs,
-            maps,
-            raw,
+            landing,
             ..
         } => {
             let foreign = field.foreign(seed);
@@ -2499,17 +2515,32 @@ fn land(
                 field.named_as(writer, index)?;
             }
             let own = asked.filter(|_| !retired).or_else(|| field.own());
-            if raw.is_none() {
-                match field {
-                    Field::Text(chars) => {
-                        land_text(chars, own, (containers, &docs), maps, foreign)?;
-                    }
-                    Field::Kinds(held) => {
-                        unkeyed =
-                            land_containers(held, own, (containers, docs), maps, (seed, foreign))?;
-                    }
+            let raw = match landing {
+                Delivery::Chunks { raw: Some(raw), .. } => Some(raw),
+                Delivery::Chunks {
+                    containers,
+                    docs,
+                    maps,
+                    raw: None,
+                } => {
+                    unkeyed = match field {
+                        Field::Text(chars) => {
+                            land_text(chars, own, (containers, &docs), maps, foreign)?;
+                            Vec::new()
+                        }
+                        Field::Kinds(held) => {
+                            land_containers(held, own, (containers, docs), maps, (seed, foreign))?
+                        }
+                    };
+                    None
                 }
-            }
+                Delivery::Folds(folds) => {
+                    for kept in folds {
+                        unkeyed.extend(follow(field, own, &kept, (seed, foreign))?);
+                    }
+                    None
+                }
+            };
             if retired {
                 field.whole();
             }
@@ -2653,6 +2684,49 @@ fn bare(
         Field::Kinds(containers) => containers.reborn(&left, name, (own, bare))?,
     };
     Ok((settled, unkeyed))
+}
+
+/// docs/spec/fields/log.yaml, Follow: a kept fold lands as the chunks it wrote, the device's own
+/// fold of its records over the head writing them.
+fn follow(
+    field: &mut Field,
+    own: Option<u32>,
+    kept: &Kept,
+    (seed, foreign): (u128, bool),
+) -> Out<Vec<Unkeyed>> {
+    let mut next = kept.next;
+    let records = &kept.followed.records;
+    let unkeyed = match field {
+        Field::Text(chars) => {
+            let (router, chunks, maps) = chars.replay(records, (&mut next, kept.counter))?;
+            if foreign {
+                chars.realign(&router, &chunks)?;
+            }
+            if next != kept.next {
+                return Err(broken("a followed fold that numbered a document"));
+            }
+            lay_text(chars, own, router, &chunks, maps)?;
+            Vec::new()
+        }
+        Field::Kinds(containers) => {
+            let heads =
+                containers.replay(records, &kept.followed.fronts, (&mut next, kept.counter))?;
+            if next != kept.next {
+                return Err(broken("a followed fold that numbered a document"));
+            }
+            if containers.seeded()
+                || containers
+                    .origin
+                    .is_some_and(|origin| origin.digest != seed)
+            {
+                containers.reseed(heads, own, foreign)?
+            } else {
+                containers.jump(heads, own)?;
+                Vec::new()
+            }
+        }
+    };
+    Ok(unkeyed)
 }
 
 /// Lands a chunk answer read at `ts` in the transition or answer `at`: the device's records its

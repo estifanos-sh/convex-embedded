@@ -29,6 +29,7 @@ import { Log, type Past } from "../sequenced/log";
 import { Field, type Judged, type Stored, type Written } from "./field";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
+import { Folds, type Landed } from "./folds";
 import { type Fields, type Store, stored } from "./store";
 import { type Cursor, FIRST, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
@@ -184,6 +185,7 @@ export class Folder {
   /** Each writer's index, or none where the dictionary has none, read once a fold however many of
    * its rows the slice holds. */
   readonly #named = new Map<string, number | undefined>();
+  readonly #landed: Landed[] = [];
 
   /** `rooms` is the room order of a room row's field, and `room` the room its row is in, none
    * for any other row's. */
@@ -280,6 +282,7 @@ export class Folder {
         await this.store.delete("chunkNames", doc._id);
       for (const doc of await this.store.adoptions(asked.field))
         await this.store.delete("chunkAdoptions", doc._id);
+      if (control.kept !== undefined) await new Folds(this.store).clear(asked.field);
       await this.store.delete("chunkHeads", control._id);
     }
     const rows = await this.store.rows(asked.field, UNFOLDED, this.store.snapshot, ROWS);
@@ -437,14 +440,18 @@ export class Folder {
           if (judged.held) flip = "held";
           else if (judged.bytes > bound) flip = "bound";
           else {
-            const refused = await field.apply(
-              ops,
-              own,
-              judged,
-              rooms?.get(record.counter) ?? Folder.#rank(row, record),
-            );
+            const rank = rooms?.get(record.counter) ?? Folder.#rank(row, record);
+            const refused = await field.apply(ops, own, judged, rank);
             if (refused !== undefined)
               flip = refused instanceof ConvexError ? "collected" : "limit";
+            else
+              this.#landed.push({
+                writer: row.writer,
+                index: own,
+                counter: record.counter,
+                ops,
+                ...(rank === undefined ? {} : { rank }),
+              });
           }
         }
         if (flip !== undefined && refused === undefined) Folder.#refuse(flip);
@@ -481,10 +488,8 @@ export class Folder {
     }
     const value = await field.value(from);
     const drained = !more && !ordered;
-    const folded = await field.finish(
-      counter,
-      drained ? await this.#fronts([...rows, ...own]) : [],
-    );
+    const fronts = drained ? await this.#fronts([...rows, ...own]) : [];
+    const folded = await field.finish(counter, fronts);
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
     const digested = field.digest(value);
@@ -492,6 +497,18 @@ export class Folder {
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
+    const folds = new Folds(this.store);
+    const followed =
+      stored !== null && chain.length === 0 && !field.raw && field.next === control.next;
+    const kept = followed
+      ? await folds.write(
+          asked.field,
+          { from: control.version, version, next: control.next },
+          this.#landed,
+          fronts,
+          { kept: control.kept ?? 0, bytes: field.bytes },
+        )
+      : control.kept;
     const patch = {
       version,
       ...(shown ? { row: version } : {}),
@@ -504,6 +521,7 @@ export class Folder {
       bytes: field.bytes,
       cursor,
       adopted: undefined,
+      kept,
     };
     const id =
       stored === null
@@ -539,16 +557,19 @@ export class Folder {
       const judged = await field.judge(ops, own);
       if (judged.held) throw new ConvexError({ code: FLIPS.held });
       if (judged.bytes > bound) throw new ConvexError({ code: FLIPS.bound });
-      const refused = await field.apply(
-        ops,
-        own,
-        judged,
-        rooms?.get(record.counter) ?? Folder.#rank(row, record),
-      );
+      const rank = rooms?.get(record.counter) ?? Folder.#rank(row, record);
+      const refused = await field.apply(ops, own, judged, rank);
       if (refused !== undefined)
         throw new ConvexError({
           code: refused instanceof ConvexError ? FLIPS.collected : FLIPS.limit,
         });
+      this.#landed.push({
+        writer: row.writer,
+        index: own,
+        counter: record.counter,
+        ops,
+        ...(rank === undefined ? {} : { rank }),
+      });
     }
   }
 

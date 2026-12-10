@@ -10,9 +10,10 @@ use std::cmp::Ordering;
 use std::hash::Hasher;
 use std::rc::Rc;
 
+use sequence::chunk::codec::Chunk;
 use sequence::chunk::key::{El, Inc, Key, Run};
 use sequence::chunk::router::Router;
-use sequence::chunk::text::{Chars, Seg, byte};
+use sequence::chunk::text::{Chars, Seg, Text, byte, count};
 use sequence::shared::Shared;
 use sequence::tree::{At, Total, Tree, Unit, Write};
 
@@ -1047,6 +1048,25 @@ impl View {
             index += u64::from(piece.len - item);
         }
         Ok(out)
+    }
+
+    /// The chunk of `inc` as the head holds it.
+    pub fn chunk(&mut self, inc: Inc) -> Result<Chunk, StorageError> {
+        let mut segs: Vec<Seg> = Vec::new();
+        for (handle, run, off, len) in self.of(inc)? {
+            if self.piece(handle)?.0.state() != State::Head {
+                continue;
+            }
+            let text = self.text(handle, len);
+            match segs.last_mut() {
+                Some(seg) if seg.run == run && seg.off + count(seg.len) == off => {
+                    seg.text.push_str(&text);
+                    seg.len += usize::try_from(len).map_err(|_| lost("length"))?;
+                }
+                _ => segs.push(Seg::new(Run::clone(&run), off, text)),
+            }
+        }
+        Ok(Chunk::new(inc, Text::new(segs)))
     }
 
     /// Re-keys the `len` cells from `handle` to `run`, `off`.

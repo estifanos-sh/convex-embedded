@@ -7,7 +7,7 @@
 //! a count the sum of the items.
 
 use remote::held::{
-    Admission, Answer, Chunks, Code, Fields, Held, Marker, Page, Settled, Shape, Status,
+    Admission, Answer, Chunks, Code, Delivery, Fields, Held, Marker, Page, Settled, Shape, Status,
     Transition, Verdict, Version,
 };
 use sequence::Kind;
@@ -1362,18 +1362,20 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
         members: Vec::new(),
         status,
         admitted: None,
-        containers: vec![Shape {
-            address: Vec::new(),
-            router: docs.router.clone(),
-            shelves: Some(shelves.finish()),
-        }],
-        docs: docs
-            .slots
-            .values()
-            .map(|slots| (slots.number, slots.encode()))
-            .collect(),
-        maps: Vec::new(),
-        raw: None,
+        landing: Delivery::Chunks {
+            containers: vec![Shape {
+                address: Vec::new(),
+                router: docs.router.clone(),
+                shelves: Some(shelves.finish()),
+            }],
+            docs: docs
+                .slots
+                .values()
+                .map(|slots| (slots.number, slots.encode()))
+                .collect(),
+            maps: Vec::new(),
+            raw: None,
+        },
     })
 }
 
@@ -1598,7 +1600,7 @@ fn rawed() -> Out<Value> {
             own,
             members,
             status,
-            containers,
+            landing: Delivery::Chunks { containers, .. },
             ..
         } = answered(&stale, status, counter)?
         else {
@@ -1613,10 +1615,12 @@ fn rawed() -> Out<Value> {
             members,
             status,
             admitted: None,
-            containers,
-            docs: Vec::new(),
-            maps: Vec::new(),
-            raw: Some(Box::new(oops.clone())),
+            landing: Delivery::Chunks {
+                containers,
+                docs: Vec::new(),
+                maps: Vec::new(),
+                raw: Some(Box::new(oops.clone())),
+            },
         })
     };
     let read = |fields: &mut Fields| -> Out<value::Value> {
@@ -2382,14 +2386,16 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
         members: Vec::new(),
         status: None,
         admitted: None,
-        containers: vec![Shape {
-            address: Vec::new(),
-            router: docs.router.clone(),
-            shelves: Some(shelves.finish()),
-        }],
-        docs: encoded,
-        maps: Vec::new(),
-        raw: None,
+        landing: Delivery::Chunks {
+            containers: vec![Shape {
+                address: Vec::new(),
+                router: docs.router.clone(),
+                shelves: Some(shelves.finish()),
+            }],
+            docs: encoded,
+            maps: Vec::new(),
+            raw: None,
+        },
     })
 }
 

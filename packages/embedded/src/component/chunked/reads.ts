@@ -118,6 +118,27 @@ export class ConvexReads implements Reads {
       .first();
   }
 
+  folds(field: string, after: number): Promise<Doc<"chunkFolds">[]> {
+    return this.ctx.db
+      .query("chunkFolds")
+      .withIndex("by_counter", (q) => q.eq("field", field).gt("counter", after))
+      .collect();
+  }
+
+  fold(field: string, counter: number): Promise<Doc<"chunkFolds">[]> {
+    return this.ctx.db
+      .query("chunkFolds")
+      .withIndex("by_counter", (q) => q.eq("field", field).eq("counter", counter))
+      .collect();
+  }
+
+  oldestFold(field: string): Promise<Doc<"chunkFolds"> | null> {
+    return this.ctx.db
+      .query("chunkFolds")
+      .withIndex("by_counter", (q) => q.eq("field", field))
+      .first();
+  }
+
   parts(field: string, incs: readonly number[]): Promise<Doc<"chunkBodies">[][]> {
     return Promise.all(
       incs.map((inc) =>

@@ -53,6 +53,7 @@ import { nextValidator, statusAnswerValidator, statusValidator } from "./status"
 import type {
   Adopted,
   Behind,
+  Follow,
   Hold,
   Hosted as HostedLaw,
   Isolated,
@@ -195,6 +196,23 @@ const shippedValidator = () =>
     status: v.union(v.null(), statusValidator()),
     raw: v.optional(v.any()),
   });
+
+/** {@link Follow} */
+const followedValidator = () =>
+  shippedValidator()
+    .omit("kind", "router", "directory", "nested", "chunks", "maps", "raw")
+    .extend({
+      kind: v.literal("followed"),
+      folds: v.array(
+        v.object({
+          counter: v.number(),
+          nonce: v.string(),
+          next: v.number(),
+          records: v.bytes(),
+          fronts: v.optional(v.bytes()),
+        }),
+      ),
+    });
 
 /** An answer's documents as the wire carries them. */
 const shipped = (
@@ -865,6 +883,7 @@ export const chunks = query({
     return v.union(
       v.object({ kind: v.literal("unstarted") }),
       shippedValidator().extend({ adopted: v.boolean() }),
+      followedValidator(),
     );
   },
   handler: async (ctx, args) => {
@@ -878,6 +897,19 @@ export const chunks = query({
       args.writer,
     );
     if (answer.kind === "unstarted") return answer;
+    if (answer.kind === "followed")
+      return {
+        ...answer,
+        members: answer.members === undefined ? undefined : [...answer.members],
+        status: answer.status ?? null,
+        folds: answer.folds.map((fold) => ({
+          counter: fold.counter,
+          nonce: fold.nonce,
+          next: fold.next,
+          records: stored(fold.records),
+          ...(fold.fronts === undefined ? {} : { fronts: stored(fold.fronts) }),
+        })),
+      };
     return { ...shipped(answer), adopted: answer.adopted };
   },
 });

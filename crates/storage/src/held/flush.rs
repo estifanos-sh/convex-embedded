@@ -8,11 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rustc_hash::FxHashMap;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::items::Index;
-use sequence::chunk::key::{Inc, Run};
+use sequence::chunk::key::Inc;
 use sequence::chunk::keyed::{Directory, Shelf};
 use sequence::chunk::map::{Map, Maps};
 use sequence::chunk::router::Router;
-use sequence::chunk::text::{Seg, Text, count};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::Chars;
@@ -20,7 +19,7 @@ use super::owners::Owners;
 use super::record::Dot;
 use super::saved::{Kept, Remnant, Saved};
 use super::session::Members;
-use super::view::{State, lost};
+use super::view::lost;
 use crate::error::StorageError;
 
 /// A document of a held field the store keeps by its number.
@@ -423,25 +422,6 @@ impl Chars {
         .encode()
     }
 
-    /// The chunk of `inc` as the view's head holds it.
-    fn chunk_of(&mut self, inc: Inc) -> Result<Chunk, StorageError> {
-        let mut segs: Vec<Seg> = Vec::new();
-        for (handle, run, off, len) in self.view.of(inc)? {
-            if self.view.piece(handle)?.0.state() != State::Head {
-                continue;
-            }
-            let text = self.view.text(handle, len);
-            match segs.last_mut() {
-                Some(seg) if seg.run == run && seg.off + count(seg.len) == off => {
-                    seg.text.push_str(&text);
-                    seg.len += usize::try_from(len).map_err(|_| lost("length"))?;
-                }
-                _ => segs.push(Seg::new(Run::clone(&run), off, text)),
-            }
-        }
-        Ok(Chunk::new(inc, Text::new(segs)))
-    }
-
     /// Whether its store holds it as it stands.
     #[must_use]
     pub fn flushed(&self) -> bool {
@@ -481,7 +461,7 @@ impl Chars {
             let bytes = if self.view.router.holds(inc) {
                 let chunk = match chunk {
                     Some(chunk) => chunk,
-                    None => self.chunk_of(inc)?,
+                    None => self.view.chunk(inc)?,
                 };
                 Some(chunk.store().map_err(crate::fields::engine)?)
             } else {

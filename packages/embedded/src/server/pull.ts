@@ -19,7 +19,12 @@ import { homeValidator, listedValidator } from "../component/listed";
 import { statusAnswerValidator } from "../component/status";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
-import { contractValidator, startedValidator, unstartedValidator } from "./batch";
+import {
+  contractValidator,
+  followedValidator,
+  startedValidator,
+  unstartedValidator,
+} from "./batch";
 import { placeArgs } from "./folds";
 import { entryOf, valueOf } from "./settles";
 import { HeldKind } from "./held";
@@ -180,6 +185,7 @@ const pullReturnsValidator = () =>
     readValidator(),
     unstartedValidator(),
     startedValidator(),
+    followedValidator(),
     statusAnswerValidator(),
     v.object({
       markers: v.array(
@@ -376,6 +382,16 @@ export class Pull {
       digest: digest(value),
     };
     if (answer.kind === "unstarted") return { kind: "unstarted", row: version };
+    if (answer.kind === "followed")
+      return {
+        kind: "followed",
+        control: answer.control,
+        seed: answer.seed,
+        row: answer.row,
+        ...(answer.own === undefined ? {} : { own: answer.own }),
+        status: answer.status,
+        folds: answer.folds,
+      };
     return {
       kind: "started",
       control: answer.control,

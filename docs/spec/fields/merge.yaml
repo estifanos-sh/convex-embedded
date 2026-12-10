@@ -314,7 +314,19 @@ Floor:
     across the latest frontiers of the field's writers. A row at or below it is seen by every later
     row, so a reader starting from a snapshot at the floor spends every counter it names before
     folding a row above it.
-  from: [Frontier, Ready]
+
+    A held field's floor is the version its oldest kept fold folded past: each fold that moves a
+    started field's version keeps the records it applied (fields/log.yaml, Follow) unless they
+    alone outweigh the field, then deletes its oldest kept folds while those kept outweigh it, so
+    what a field keeps for its followers never outweighs the field, and a follower further behind
+    is answered the documents written past its version, which never do either. A fold that adopts an outside write,
+    holds the field raw or numbers a document (a split or a re-key, fields/log.yaml, Repointed)
+    keeps nothing, so no follow reaches past it and the floor collects the folds before it as it
+    passes them; a field started again keeps none. Deleting a fold
+    leaves the chunks at every version at or past the new floor as they were
+    (`lean/Embedded/Held.lean`, `collect_same`), and a follower below it is answered the documents
+    written past its version.
+  from: [Frontier, Ready, principles.Cost]
 
 Purged:
   rule: >-

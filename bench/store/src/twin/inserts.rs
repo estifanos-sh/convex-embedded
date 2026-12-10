@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use remote::held::{Answer, Call, Chunks, Verdict};
+use remote::held::{Answer, Call, Chunks, Delivery, Verdict};
 use storage::held::Mutation;
 use value::{Object, Value};
 
@@ -191,7 +191,11 @@ impl Rekeyed {
 /// Whether `chunks` carries a map of an incarnation made and retired since `since`: one another
 /// map of the answer made, both made past the device's version.
 fn chained(chunks: &Chunks, since: Option<u32>) -> bool {
-    let Chunks::Started { maps, .. } = chunks else {
+    let Chunks::Started {
+        landing: Delivery::Chunks { maps, .. },
+        ..
+    } = chunks
+    else {
         return false;
     };
     let fresh = |at: u32| since.is_none_or(|since| at > since);

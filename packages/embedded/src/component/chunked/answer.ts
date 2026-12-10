@@ -12,7 +12,7 @@
  */
 import type { Value } from "convex/values";
 
-import type { Raw, Repointed, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Follow, Raw, Repointed, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 
@@ -20,21 +20,35 @@ import type { Kind } from "../../sequence/schema";
 import { Field, type Stored } from "./field";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Doc } from "../server";
+import { type Folded, Folds } from "./folds";
+import type { ConvexReads } from "./reads";
 import { Records } from "./records";
-import type { Reads } from "./store";
 import { type Version, sameVersion } from "./version";
+
+interface Named {
+  readonly control: Version;
+  /**
+   * The digest of the value the field's first state was born from, by which a device whose
+   * seed was taken from another value refuses the records keyed on it ({@link Unlanded}).
+   */
+  readonly seed: string;
+  readonly row: { readonly version?: Version; readonly digest: string };
+  /** The asking writer's index in the field's dictionary, once a fold gave it one. */
+  readonly own?: number;
+  /** What each member writer the asker named answers on the chunks' own snapshot, as its
+   * status query does: its status, the push its admission is decided through and its index
+   * in the field's dictionary ({@link Indexed}). */
+  readonly members?: readonly Member[];
+  /** The asking writer's status on the chunks' own snapshot, null where every row of its is
+   * folded into them: the device forgets a pending record by it on landing the chunks. */
+  readonly status?: Status | null;
+}
 
 export type Chunks =
   | { readonly kind: "unstarted" }
-  | {
+  | (Named & { readonly kind: "followed"; readonly folds: readonly Folded[] })
+  | (Named & {
       readonly kind: "started";
-      readonly control: Version;
-      /**
-       * The digest of the value the field's first state was born from, by which a device whose
-       * seed was taken from another value refuses the records keyed on it ({@link Unlanded}).
-       */
-      readonly seed: string;
-      readonly row: { readonly version?: Version; readonly digest: string };
       readonly router: Uint8Array;
       /** The root's id index or directory, beside its router. */
       readonly directory?: Uint8Array;
@@ -45,20 +59,11 @@ export type Chunks =
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
       /** The re-key maps of incarnations the router no longer holds, for a device past them. */
       readonly maps: readonly Uint8Array[];
-      /** The asking writer's index in the field's dictionary, once a fold gave it one. */
-      readonly own?: number;
-      /** What each member writer the asker named answers on the chunks' own snapshot, as its
-       * status query does: its status, the push its admission is decided through and its index
-       * in the field's dictionary ({@link Indexed}). */
-      readonly members?: readonly Member[];
-      /** The asking writer's status on the chunks' own snapshot, null where every row of its is
-       * folded into them: the device forgets a pending record by it on landing the chunks. */
-      readonly status?: Status | null;
       /** Whether the answer adopted an outside write. */
       readonly adopted: boolean;
       /** The row's value a field marked raw holds, in place of its chunks ({@link Raw}). */
       readonly raw?: Value;
-    };
+    });
 
 export interface Member {
   readonly writer: string;
@@ -85,13 +90,13 @@ export interface Status {
 }
 
 export class Answers {
-  constructor(private readonly reads: Reads) {}
+  constructor(private readonly reads: ConvexReads) {}
 
   /** `version`: the device's control version, absent for a device holding at most the field's
    * seed, whose records keyed against it take every re-key map; a device at a version takes the
    * maps of the folds past it, as it takes their chunks ({@link Repointed}). A version is an
    * identity, so a device whose counter is not behind the control's takes every chunk. `read`:
-   * the control as the caller's transaction wrote it, read here when not given. */
+   * the control as the caller's transaction wrote it, read here when not given ({@link Follow}). */
   async chunks(
     field: string,
     kind: Kind,
@@ -107,6 +112,16 @@ export class Answers {
     const control = held.control;
     const adopted = (await held.adopted(value)).length > 0;
     const raw = held.raw;
+    const folds =
+      version === undefined || raw || adopted || sameVersion(version, control.version)
+        ? undefined
+        : Folds.reached(await this.reads.folds(field, version.counter), version, control.version);
+    if (folds !== undefined)
+      return {
+        kind: "followed",
+        ...(await this.#named(field, held.digest(value), control, entry, writer, members)),
+        folds,
+      };
     const since =
       version === undefined || adopted || version.counter >= control.version.counter
         ? -1
@@ -160,6 +175,27 @@ export class Answers {
         : (await this.reads.maps(field, since))
             .filter(({ inc }) => !routed.has(inc))
             .map(({ map }) => new Uint8Array(map));
+    return {
+      kind: "started",
+      ...(await this.#named(field, held.digest(value), control, entry, writer, members)),
+      maps,
+      router: Field.router(held.router),
+      ...(directory === undefined ? {} : { directory }),
+      nested,
+      chunks,
+      adopted,
+      ...(raw ? { raw: value } : {}),
+    };
+  }
+
+  async #named(
+    field: string,
+    digest: string,
+    control: { readonly version: Version; readonly seed: string },
+    entry: Version | undefined,
+    writer: string | undefined,
+    members: readonly Asked[],
+  ): Promise<Named> {
     const own = writer === undefined ? undefined : (await this.reads.name(field, writer))?.index;
     const named: Member[] = [];
     for (const { writer: member, ready } of members) {
@@ -173,20 +209,12 @@ export class Answers {
     }
     const status = writer === undefined ? undefined : ((await this.status(writer, field)) ?? null);
     return {
-      kind: "started",
       control: control.version,
       seed: control.seed,
-      maps,
       ...(own === undefined ? {} : { own }),
       ...(named.length === 0 ? {} : { members: named }),
       ...(status === undefined ? {} : { status }),
-      row: { ...(entry === undefined ? {} : { version: entry }), digest: held.digest(value) },
-      router: Field.router(held.router),
-      ...(directory === undefined ? {} : { directory }),
-      nested,
-      chunks,
-      adopted,
-      ...(raw ? { raw: value } : {}),
+      row: { ...(entry === undefined ? {} : { version: entry }), digest },
     };
   }
 

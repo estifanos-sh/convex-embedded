@@ -2622,3 +2622,20 @@ Stage:
       Answered: { Mint: Minted, Send: Sent, Settle: Answered, Release: Local }
       Minted: { Mint: Minted, Send: Sent, Settle: Minted, Release: Local }
       Sent: { Mint: Minted, Send: Sent, Settle: Sent, Release: Local }
+
+Follow:
+  rule: >-
+    A held field lands by its follow: the device asks for the field at the control version it
+    holds, and the deployment answers, on the transition's one snapshot, every fold that took that
+    version to the control's, in order, each with the records it applied as it applied them, its
+    correction after a record's own ops and nothing of a record it flipped or a retracted one, each
+    record's writer, index and rank, the fold's fronts and the incarnation its finish numbers
+    from, which a kept fold leaves as it found it (fields/merge.yaml, Floor); where its kept folds no longer reach the device's version, or the device names
+    none, it answers the documents written past that version, as a first follow's. The device folds
+    each fold's records over the chunks it holds by the fold the deployment's chunks are, then
+    finishes them at the fold's counter, so either answer lands the chunks at the version it read
+    (`lean/Embedded/Held.lean`, `follow_same`), a remote write landing at the size of its record.
+    A row's held fields are asked in one query set and answered in one transition, which Convex
+    computes on one snapshot, and land together (fields/merge.yaml, Holds; `follow_row`). The
+    follow is asked only for rows a held query returned (fields/disclosure.yaml, Capability).
+  from: [fields/merge.Holds, fields/merge.Floor, sync/driver.Follow, principles.OnePath]

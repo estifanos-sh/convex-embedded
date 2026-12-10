@@ -41,6 +41,7 @@ import type {
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Born,
+  Follow,
   Hold,
   Lowered,
   Reads,
@@ -599,6 +600,23 @@ export const startedValidator = () =>
     status: v.union(v.null(), statusValidator()),
     raw: v.optional(v.any()),
   });
+
+/** {@link Follow} */
+export const followedValidator = () =>
+  startedValidator()
+    .omit("kind", "router", "directory", "nested", "chunks", "maps", "raw")
+    .extend({
+      kind: v.literal("followed"),
+      folds: v.array(
+        v.object({
+          counter: v.number(),
+          nonce: v.string(),
+          next: v.number(),
+          records: v.bytes(),
+          fronts: v.optional(v.bytes()),
+        }),
+      ),
+    });
 
 /** A held field holding no control: its row's version entry and its value's digest, the value a
  * first state would be born from ({@link Unlanded}); on a push's answer of a field it held bare,

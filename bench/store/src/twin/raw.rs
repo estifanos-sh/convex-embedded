@@ -10,7 +10,7 @@
 //! that moved that version past the head's would leave the cut chunk's parts and maps unsent, the
 //! device's view not the row.
 
-use remote::held::{Chunks, Code, Transition};
+use remote::held::{Chunks, Code, Delivery, Transition};
 use value::Value;
 
 use super::deployment::Deployment;
@@ -122,8 +122,11 @@ fn run(case: &Case, dir: &std::path::Path, fresh: bool) -> Out<String> {
     deployment.outside(&mut |_| case.grown.clone())?;
     let cut = deployment.incarnations();
     let maps = match deployment.chunks(device.writer, 1, Some(held))? {
-        Chunks::Started { maps, .. } => maps.len(),
-        Chunks::Unstarted { .. } => 0,
+        Chunks::Started {
+            landing: Delivery::Chunks { maps, .. },
+            ..
+        } => maps.len(),
+        Chunks::Started { .. } | Chunks::Unstarted { .. } => 0,
     };
     if cut <= before || maps == 0 {
         return Err(format!(

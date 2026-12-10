@@ -53,6 +53,7 @@ use crate::held::view::{inc_of, lost};
 
 mod cut;
 mod folds;
+mod follow;
 mod named;
 mod peer;
 mod read;
@@ -62,6 +63,7 @@ mod send;
 mod stored;
 mod write;
 
+pub use follow::Written;
 pub use write::Unkeyed;
 pub(crate) use write::again;
 

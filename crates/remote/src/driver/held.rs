@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::Writer;
 use sequence::chunk::map::Map;
+use sequence::chunk::op::Followed;
 use sequence::chunk::router::Router;
 use value::{Domain, Hasher, Hex, Reader};
 
@@ -18,8 +19,8 @@ use crate::{
     codec::Object,
     fields::Spans,
     held::{
-        Admission, Admitted, Chunks, Code, Held, Marker, Named, Next, Page, Settled, Shape, Status,
-        Transition, Version, Wants,
+        Admission, Admitted, Chunks, Code, Delivery, Held, Kept, Marker, Named, Next, Page,
+        Settled, Shape, Status, Transition, Version, Wants,
     },
     pull,
     sync::{FunctionResult, QueryId, SubscriberId, Value},
@@ -890,6 +891,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "own",
             "status",
             "raw",
+            "folds",
         ],
     )?;
     let page = page(wire.required("row")?)?;
@@ -897,8 +899,20 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
         .optional_count("own")?
         .map(|own| u32::try_from(own).map_err(|_| undecoded("own")))
         .transpose()?;
-    match wire.string("kind")?.as_str() {
+    let kind = wire.string("kind")?;
+    match kind.as_str() {
         "unstarted" => Ok(Chunks::Unstarted { page, own }),
+        "followed" => Ok(Chunks::Started {
+            control: version(wire.required("control")?)?,
+            seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
+            page,
+            writer,
+            own,
+            members: members(&wire)?,
+            status: counted(wire.required("status")?)?,
+            admitted: admitted.map(Box::new),
+            landing: Delivery::Folds(folds(&wire)?),
+        }),
         "started" => {
             let control = version(wire.required("control")?)?;
             let seed =
@@ -939,16 +953,48 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
                 members,
                 status,
                 admitted,
-                containers,
-                docs,
-                maps,
-                raw,
+                landing: Delivery::Chunks {
+                    containers,
+                    docs,
+                    maps,
+                    raw,
+                },
             })
         }
         _ => Err(RemoteError::protocol(
-            "embedded:pull chunks answered neither unstarted nor started",
+            "embedded:pull chunks answered neither unstarted, started nor followed",
         )),
     }
+}
+
+/// docs/spec/fields/log.yaml, Follow: a followed answer's folds, in order, each fold's parts as
+/// one.
+fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
+    let mut folds: Vec<Kept> = Vec::new();
+    for fold in wire.array("folds")? {
+        let fold = Spans::exact(
+            fold,
+            "fold",
+            &["counter", "nonce", "next", "records", "fronts"],
+        )?;
+        let counter = u32::try_from(fold.count("counter")?).map_err(|_| undecoded("counter"))?;
+        let records = fold.bytes("records")?;
+        let fronts = fold.present("fronts").map(shelves).transpose()?;
+        let followed = Followed::decode(&[records.as_slice()], fronts.as_deref())
+            .map_err(|_| undecoded("records"))?;
+        match folds.last_mut() {
+            Some(last) if last.counter == counter => {
+                last.followed.records.extend(followed.records);
+                last.followed.fronts.extend(followed.fronts);
+            }
+            _ => folds.push(Kept {
+                counter,
+                next: u32::try_from(fold.count("next")?).map_err(|_| undecoded("next"))?,
+                followed,
+            }),
+        }
+    }
+    Ok(folds)
 }
 
 /// The containers a started chunks answer carries, the root's first.

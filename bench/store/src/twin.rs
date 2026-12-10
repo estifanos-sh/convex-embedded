@@ -83,7 +83,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use remote::held::{
-    Answer, Chunks, Code, Fields, Held, Page, Resumed, Settled, Transition, Verdict,
+    Answer, Chunks, Code, Delivery, Fields, Held, Page, Resumed, Settled, Transition, Verdict,
 };
 use sequence::Writer;
 use serde_json::Value as Json;
@@ -950,6 +950,9 @@ struct Aligned {
     /// The landings of a started answer that re-keyed nothing, and their allocations, bytes and
     /// answers' bytes: what the same answer costs landed as a clean jump.
     plain: [u64; 4],
+    /// The kept folds answers carried, which the devices folded as the deployment did
+    /// (docs/spec/fields/log.yaml, Follow).
+    followed: u64,
 }
 
 impl Aligned {
@@ -965,6 +968,7 @@ impl Aligned {
         self.blocks += other.blocks;
         self.bytes += other.bytes;
         self.answers += other.answers;
+        self.followed += other.followed;
         for (held, other) in self.plain.iter_mut().zip(other.plain) {
             *held += other;
         }
@@ -1003,12 +1007,31 @@ impl Aligned {
         self.foreign += u64::from(foreign);
     }
 
+    /// The kept folds `chunks` carries.
+    fn folds(chunks: &Chunks) -> u64 {
+        match chunks {
+            Chunks::Started {
+                landing: Delivery::Folds(folds),
+                ..
+            } => folds.len() as u64,
+            Chunks::Started { .. } | Chunks::Unstarted { .. } => 0,
+        }
+    }
+
     /// The bytes of `chunks`' documents and shelves.
     fn answer(chunks: &Chunks) -> u64 {
         match chunks {
-            Chunks::Unstarted { .. } => 0,
+            Chunks::Unstarted { .. }
+            | Chunks::Started {
+                landing: Delivery::Folds(_),
+                ..
+            } => 0,
             Chunks::Started {
-                containers, docs, ..
+                landing:
+                    Delivery::Chunks {
+                        containers, docs, ..
+                    },
+                ..
             } => {
                 let shelves: usize = containers
                     .iter()
@@ -1039,10 +1062,11 @@ impl Aligned {
             let [n, blocks, bytes, answers] = self.plain;
             let each = |count: u64| count.checked_div(n).unwrap_or(0);
             format!(
-                "; {n} landings of a started answer that re-key nothing, {} allocations {} B each, of a {} B answer",
+                "; {n} landings of a started answer that re-key nothing, {} allocations {} B each, of a {} B answer; {} kept folds followed",
                 each(blocks),
                 each(bytes),
-                each(answers)
+                each(answers),
+                self.followed
             )
         }
     }
@@ -1503,7 +1527,13 @@ impl<'a> System<'a> {
         let page = self.deployment.page();
         let version = self.deployment.version;
         let device = self.devices.get_mut(d).ok_or("no device")?;
-        let chunks = self.deployment.chunks(device.writer, device.index, None)?;
+        let since = device
+            .held
+            .wants(NAME)
+            .chunks
+            .flatten()
+            .and_then(|control| u32::try_from(control.counter).ok());
+        let chunks = self.deployment.chunks(device.writer, device.index, since)?;
         let rows = if page.row.is_none() {
             vec![(NAME.to_owned(), page.digest, self.deployment.value.clone())]
         } else {
@@ -1532,6 +1562,11 @@ impl<'a> System<'a> {
             .iter()
             .map(|(_, chunks)| Aligned::answer(chunks))
             .sum();
+        self.aligned.followed += transition
+            .chunks
+            .iter()
+            .map(|(_, chunks)| Aligned::folds(chunks))
+            .sum::<u64>();
         bench_trace::phases::clear();
         device.held.heard = Some(device.front());
         let probe = growth::Probe::now(device.store.as_ref());
@@ -2355,6 +2390,7 @@ impl<'a> System<'a> {
         let foreign = device.foreign(flight.first)?;
         let was = device.rekeyed();
         let answer = Aligned::answer(&flight.chunks);
+        self.aligned.followed += Aligned::folds(&flight.chunks);
         let verdicts = flight.verdicts.clone();
         bench_trace::phases::clear();
         growth::wire(flight.ops as u64, answer);

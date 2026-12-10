@@ -127,6 +127,38 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             seed: string;
             status: null | { counter: number; through?: number };
+          }
+        | {
+            control: { counter: number; nonce: string };
+            folds: Array<{
+              counter: number;
+              fronts?: ArrayBuffer;
+              next: number;
+              nonce: string;
+              records: ArrayBuffer;
+            }>;
+            kind: "followed";
+            members?: Array<{
+              index?: number;
+              next?: {
+                from: number;
+                index?: number;
+                ready?: number;
+                status: null | { counter: number; through?: number };
+                writer: string;
+              };
+              ready?: number;
+              sealed?: true;
+              status: null | { counter: number; through?: number };
+              writer: string;
+            }>;
+            own?: number;
+            row: {
+              digest: string;
+              version?: { counter: number; nonce: string };
+            };
+            seed: string;
+            status: null | { counter: number; through?: number };
           },
         Name
       >;

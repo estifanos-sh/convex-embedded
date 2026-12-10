@@ -465,9 +465,21 @@ export default defineSchema({
     /** How many adoptions the window logged at `version` (`chunkAdoptions`), absent for none: a
      * reader reads the log only where it counts one (docs/spec/fields/log.yaml, Adopted). */
     adopted: v.optional(v.number()),
+    kept: v.optional(v.number()),
   })
     .index("by_field", ["field"])
     .index("by_row", ["rowId", "field"]),
+  /** docs/spec/fields/log.yaml, Follow; docs/spec/fields/merge.yaml, Floor */
+  chunkFolds: defineTable({
+    field: v.string(),
+    counter: v.number(),
+    part: v.number(),
+    nonce: v.string(),
+    from: versionValidator(),
+    next: v.number(),
+    records: v.bytes(),
+    fronts: v.optional(v.bytes()),
+  }).index("by_counter", ["field", "counter", "part"]),
   /** A document of a field's containers by its number, its first part without `part` and the
    * rest in order after it (docs/spec/fields/log.yaml, Parted). */
   chunkBodies: defineTable({

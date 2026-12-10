@@ -13,6 +13,7 @@ mod containers;
 mod field;
 mod fine;
 mod flush;
+mod follow;
 mod image;
 mod owners;
 pub(crate) mod paged;
@@ -42,7 +43,7 @@ use sequence::chunk::text::{Seg, Span, Text};
 #[cfg(feature = "counters")]
 pub use call::Controls;
 pub use call::{ROW_BOUND, Sweep};
-pub use containers::{Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed};
+pub use containers::{Containers, Docs, Draft, Folds, Head, Roomed, Unkeyed, Written};
 #[cfg(feature = "counters")]
 pub use containers::{Room, Tables};
 pub use field::{Field, Recorded, Texts, digest};
