@@ -2,16 +2,12 @@
 //! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
 //! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
-//! written after a rename of its writer, `twin/followed.rs`; `twin sealed`: a retired writer sealed
-//! while a field log owes its row, `twin/sealed.rs`; `twin declared`: the argument a push names
+//! written after a rename of its writer, `twin/followed.rs`; `twin declared`: the argument a push names
 //! for each field a call declaring one wrote, `twin/declared.rs`; `twin settled`: a held field
 //! refiled with its row when the row's insert settles, `twin/settled.rs`; `twin archived`: a refused
-//! held record's archive, `twin/archived.rs`; `twin shown [from] [count]`: each seed's drawn
-//! field-log case alone, `twin/shown.rs`, which every history also runs; `twin paged [from] [count]`:
-//! each seed's field landing over several feed pages with local writes between them alone,
-//! `twin/paged.rs`, which every history also runs; `twin paged growth [writes] [backlog]`: a
-//! write's fold work while that backlog waits unrendered, at it and ten times it; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
-//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin unlanded [from] [count]`: each seed's own record answered over another writer's unlanded records, `twin/unlanded.rs`, which every history also runs; `twin row [from] [count]`: each seed's row of two fields landing through separate feed pages, one state after each, `twin/row.rs`, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
+//! held record's archive, `twin/archived.rs`; `twin restart [from] [count]`: a held field written
+//! after its store reopens, `twin/restart.rs`; `twin drain [keystrokes] [prefill] [seed]`: the product check `drain-text`
+//! hand built in `twin/drain.rs`; `twin inserts [inserts]`: the product check `inserts` over a list or tree nested in an object and a list of objects, `twin/inserts.rs`; `twin rekeyed [from] [count]`: each seed's drawn case of it alone, which every history also runs; `twin rooms [from] [count]`, `twin rooms probes [probe]`: two principals' devices sharing one audience over simulated peer links, each end held to plain Convex, `twin/rooms.rs`, whose seeds and probes every run also runs under the device's own room rule). A history (`twin/history.rs`, the TypeScript oracle's draw
 //! and replay JSON, `packages/embedded/bench/oracle`) runs against the device's real held state:
 //! each device a held field of `crates/storage` (`storage::held::Field`: seeded from the row,
 //! written whole, keyed, landed, re-keyed) stored in its own store under
@@ -52,7 +48,6 @@
 //! write's handler drawn plain, then steps by halves.
 
 mod archived;
-mod burst;
 mod declared;
 mod deployment;
 mod drain;
@@ -62,20 +57,16 @@ mod history;
 mod ids;
 mod inserts;
 mod model;
-mod paged;
+mod note;
 mod pairs;
 mod raw;
 mod read;
 mod removed;
+mod restart;
 mod rooms;
-mod row;
-mod sealed;
 mod settled;
-mod shown;
 mod spread;
-mod unlanded;
 mod values;
-mod window;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -2983,234 +2974,20 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         };
     }
-    if args.first().map(String::as_str) == Some("sealed") {
-        return if sealed::sealed() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("paged")
-        && args.get(1).map(String::as_str) == Some("growth")
-    {
-        let number = |at: usize, or: usize| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        return if paged::growth(number(2, 20), number(3, 100)) {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("paged") {
+    if args.first().map(String::as_str) == Some("restart") {
         let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
         let (from, count) = (number(1, 1), number(2, 1));
-        let mut counted = paged::Paged::default();
+        let mut counted = restart::Restarted::default();
         let mut failed = 0;
         for seed in from..from.saturating_add(count) {
-            let (case, failure) = paged::paged(seed);
+            let (case, failure) = restart::restart(seed);
             counted.add(&case);
             if let Some(failure) = failure {
                 failed += 1;
                 println!("seed {seed}: {failure}");
             }
         }
-        println!("paged: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("burst") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let (mut logged, mut failed) = (burst::Burst::default(), 0);
-        for seed in from..from.saturating_add(count) {
-            let (counted, failure) = burst::burst(seed);
-            logged.add(&counted);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("burst: {}; {failed} failed", logged.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("window") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let (mut counted, mut failed) = (window::Windowed::default(), 0);
-        for seed in from..from.saturating_add(count) {
-            let (case, failures) = window::window(seed);
-            counted.add(&case);
-            for failure in failures {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("window: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("shown") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let mut logged = shown::Shown::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (counted, failure) = shown::shown(seed);
-            logged.add(&counted);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!(
-            "shown: {}; {failed} failed; {} after-images kept, {} beside a retired writer's pending row",
-            logged.line(),
-            storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
-            storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
-        );
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("unlanded") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let (mut cases, mut failed) = (unlanded::Queued::default(), 0);
-        for seed in from..from.saturating_add(count) {
-            let (counted, failure) = unlanded::pending(seed);
-            cases.cases += counted.cases;
-            cases.retired += counted.retired;
-            cases.retired_writes += counted.retired_writes;
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!(
-            "pending: {} case(s); {} retired ({} writes checked) (log.yaml, Stated); {failed} \
-             failed",
-            cases.cases, cases.retired, cases.retired_writes
-        );
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("rounds") {
-        let number = |at: usize, or: f64| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let rate = number(1, 1.0);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "small counts"
-        )]
-        let (pages, seeds, reads) = (
-            [number(2, 2.0) as usize, number(3, 4.0) as usize],
-            number(4, 10.0) as u32,
-            number(5, 200.0) as usize,
-        );
-        let mut failed = 0;
-        let mut total = row::Burst::default();
-        for seed in 1..=seeds {
-            let (case, failure) = row::burst(seed, rate, pages, reads);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-            total.reads += case.reads;
-            total.records += case.records;
-            total.rounds += case.rounds;
-            total.round_reads += case.round_reads;
-            total.most_reads = total.most_reads.max(case.most_reads);
-            total.backlog += case.backlog;
-            total.most_backlog = total.most_backlog.max(case.most_backlog);
-            total.most_needed = total.most_needed.max(case.most_needed);
-            total.over_needed += case.over_needed;
-            total.past += case.past;
-            total.most_past = total.most_past.max(case.most_past);
-            total.renders += case.renders;
-            total.unended += case.unended;
-        }
-        println!("{}; {failed} failed", total.line(rate, pages));
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("row")
-        && args.get(1).map(String::as_str) == Some("held")
-        && args.get(2).map(String::as_str) == Some("older")
-    {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(3, 1), number(4, 1));
-        let mut counted = row::Held::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (case, failure) = row::older(seed);
-            counted.add(&case);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("row held older: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("row")
-        && args.get(1).map(String::as_str) == Some("held")
-    {
-        let reopened = args.get(2).map(String::as_str) == Some("reopened");
-        let at = 2 + usize::from(reopened);
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(at, 1), number(at + 1, 1));
-        let mut counted = row::Held::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (case, failure) = row::held(seed, reopened);
-            counted.add(&case);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("row held: {}; {failed} failed", counted.line());
-        return if failed == 0 {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
-    }
-    if args.first().map(String::as_str) == Some("row") {
-        let number = |at: usize, or: u32| args.get(at).and_then(|n| n.parse().ok()).unwrap_or(or);
-        let (from, count) = (number(1, 1), number(2, 1));
-        let mut counted = row::Rowed::default();
-        let mut failed = 0;
-        for seed in from..from.saturating_add(count) {
-            let (case, failure) = row::row(seed);
-            counted.add(&case);
-            if let Some(failure) = failure {
-                failed += 1;
-                println!("seed {seed}: {failure}");
-            }
-        }
-        println!("row: {}; {failed} failed", counted.line());
+        println!("restart: {}; {failed} failed", counted.line());
         return if failed == 0 {
             ExitCode::SUCCESS
         } else {
@@ -3364,10 +3141,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut phased = Phased::default();
     let mut first = None;
     let mut frames = [0u64; 13];
-    let mut logged = shown::Shown::default();
     let mut rekeyed = inserts::Rekeyed::default();
-    let mut landed = paged::Paged::default();
-    let mut rowed = row::Rowed::default();
     let Some(listed) = Classes::decode(growth::REDS, false) else {
         println!("twin: RED bench/oracle/reds.json does not decode");
         return ExitCode::FAILURE;
@@ -3399,13 +3173,6 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[6] += ran.marks;
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
-        let (counted, failed) = shown::shown(seed);
-        logged.add(&counted);
-        let failed = failed.map(|message| Failure {
-            step: 0,
-            check: "shown",
-            message,
-        });
         let (counted, cut) = inserts::rekeyed(seed);
         rekeyed.add(&counted);
         let cut = cut.map(|message| Failure {
@@ -3413,27 +3180,7 @@ pub fn run(args: &[String]) -> ExitCode {
             check: "rekeyed",
             message,
         });
-        let (counted, lost) = paged::paged(seed);
-        landed.add(&counted);
-        let lost = lost.map(|message| Failure {
-            step: 0,
-            check: "paged",
-            message,
-        });
-        let (_, own) = unlanded::pending(seed);
-        let own = own.map(|message| Failure {
-            step: 0,
-            check: "unlanded",
-            message,
-        });
-        let (counted, torn) = row::row(seed);
-        rowed.add(&counted);
-        let torn = torn.map(|message| Failure {
-            step: 0,
-            check: "row",
-            message,
-        });
-        let Some(failure) = ran.failure.or(failed).or(cut).or(lost).or(own).or(torn) else {
+        let Some(failure) = ran.failure.or(cut) else {
             continue;
         };
         let key = failure.shape(history.unstarted);
@@ -3510,10 +3257,7 @@ pub fn run(args: &[String]) -> ExitCode {
         storage::WAS_KEPT[0].load(std::sync::atomic::Ordering::Relaxed),
         storage::WAS_KEPT[1].load(std::sync::atomic::Ordering::Relaxed)
     );
-    println!("twin: {}", logged.line());
     println!("twin: {}", rekeyed.line());
-    println!("twin: {}", landed.line());
-    println!("twin: {}", rowed.line());
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     println!(
