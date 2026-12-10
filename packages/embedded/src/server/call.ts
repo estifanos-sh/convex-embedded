@@ -1029,7 +1029,18 @@ export class Call {
   #judging(pushed: Entry): boolean {
     if (this.#heads === undefined) return false;
     if (this.#touched.has(pushed.counter)) return true;
-    return this.#unborn(pushed).length > 0;
+    const held = this.#unborn(pushed);
+    if (held.length === 0) return false;
+    if (
+      this.#unjudged.has(pushed.counter) ||
+      Inserts.decode(pushed.inserts).length > 0 ||
+      held.some((place) => this.#tried.has(Call.#at(place)))
+    )
+      return true;
+    return (
+      new Set([...pushed.fields, ...held].map(({ table, rowId }) => Call.#at({ table, rowId })))
+        .size > 1
+    );
   }
 
   /** {@link Hold}: the trials `pushed`'s run alone makes: of the rows it tries that no run of
