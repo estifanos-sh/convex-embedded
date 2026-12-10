@@ -5,6 +5,7 @@ namespace Spec.storage.lifecycle.Turns
 inductive State where
   | Open
   | Fenced
+  | Ended
   | Closed
   deriving DecidableEq, Repr
 
@@ -14,6 +15,7 @@ inductive Input where
   | Close
   | Stepped
   | Failed
+  | End
   deriving DecidableEq, Repr
 
 inductive Step : State → Input → State → Prop where
@@ -23,6 +25,8 @@ inductive Step : State → Input → State → Prop where
       Step .Open .Turn .Open
   | Open_Close_Fenced :
       Step .Open .Close .Fenced
+  | Open_End_Ended :
+      Step .Open .End .Ended
   | Fenced_Queue_Fenced :
       Step .Fenced .Queue .Fenced
   | Fenced_Turn_Fenced :
@@ -33,6 +37,16 @@ inductive Step : State → Input → State → Prop where
       Step .Fenced .Stepped .Closed
   | Fenced_Failed_Fenced :
       Step .Fenced .Failed .Fenced
+  | Fenced_End_Fenced :
+      Step .Fenced .End .Fenced
+  | Ended_Queue_Ended :
+      Step .Ended .Queue .Ended
+  | Ended_Turn_Ended :
+      Step .Ended .Turn .Ended
+  | Ended_End_Ended :
+      Step .Ended .End .Ended
+  | Ended_Close_Fenced :
+      Step .Ended .Close .Fenced
   | Closed_Close_Closed :
       Step .Closed .Close .Closed
 

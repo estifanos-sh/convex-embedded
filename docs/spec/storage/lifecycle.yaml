@@ -191,19 +191,24 @@ Leaders:
 
 Turns:
   rule: >-
-    A host's loop over the core is open, holding whether a turn is queued; a close fences it,
-    holding the same and what a second close awaits, while the core's close runs its turns; then
-    closed, running none. A failed close step leaves it fenced.
+    A host's loop over the core is open, holding its turn: idle, queued, or armed with the one
+    timer at the wake the core named; a close fences it, holding the same and what a second close
+    awaits, while the core's close runs its turns; then closed, running none. The core's end under
+    its host ends an open loop, holding the error every later call reads, and lets its timer go; a
+    close then fences it. A failed close step leaves it fenced.
   from: [Handle, runtime/thread.Start]
   machine:
     states:
       Open: { holds: { turn: opaque } }
       Fenced: { holds: { turn: opaque, done: opaque } }
+      Ended: { holds: { error: opaque } }
       Closed: {}
-    inputs: { Queue: {}, Turn: {}, Close: {}, Stepped: {}, Failed: {} }
+    inputs: { Queue: {}, Turn: {}, Close: {}, Stepped: {}, Failed: {}, End: {} }
     transitions:
-      Open: { Queue: Open, Turn: Open, Close: Fenced }
-      Fenced: { Queue: Fenced, Turn: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced }
+      Open: { Queue: Open, Turn: Open, Close: Fenced, End: Ended }
+      Fenced:
+        { Queue: Fenced, Turn: Fenced, Close: Fenced, Stepped: Closed, Failed: Fenced, End: Fenced }
+      Ended: { Queue: Ended, Turn: Ended, End: Ended, Close: Fenced }
       Closed: { Close: Closed }
 
 End:

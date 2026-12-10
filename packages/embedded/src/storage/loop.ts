@@ -70,9 +70,12 @@ class Channel implements Queue {
 type Phase =
   | { kind: "open"; turn: Turn }
   | { kind: "fenced"; turn: Turn; done: Promise<void> }
+  | { kind: "ended"; error: Error }
   | { kind: "closed" };
 
-type Turn = "idle" | "queued";
+type Timer = ReturnType<typeof setTimeout> & { unref?(): void };
+
+type Turn = { kind: "idle" } | { kind: "queued" } | { kind: "armed"; wake: Timer };
 
 /**
  * A queued turn continues only after the open, an input, a store call, or a busy maintenance unit:
@@ -82,7 +85,7 @@ export class Loop implements Transport {
   readonly client: Performer;
   /** The turn's inputs, one writer and its buffer kept across turns. */
   private readonly inputs: Writer;
-  private phase: Phase = { kind: "open", turn: "idle" };
+  private phase: Phase = { kind: "open", turn: { kind: "idle" } };
   /**
    * The inputs that carry a seed ({@link Slot}), written last in their turn so no later write moves
    * the buffer and leaves a copy behind, and wiped with the buffer once the core read them.
@@ -90,7 +93,6 @@ export class Loop implements Transport {
   private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
   private readonly peer: Peer;
-  private wake: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
 
   constructor(
     private readonly addon: CoreAddon,
@@ -104,11 +106,12 @@ export class Loop implements Transport {
       typeof setImmediate === "function"
         ? new Immediate()
         : new Channel(() => weak.deref()?.turn());
-    host.ended(() => weak.deref()?.release());
+    host.ended((error) => weak.deref()?.end(error));
     this.schedule();
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
+    if (this.phase.kind === "ended") throw this.phase.error;
     if (this.client.state.kind === "closed") throw this.client.state.error;
     const reply = this.addon.call(getTimerTime(), getWallTime(), request, tail);
     this.schedule();
@@ -124,7 +127,8 @@ export class Loop implements Transport {
     if (phase.kind === "fenced") return phase.done;
     if (phase.kind === "closed") return Promise.resolve();
     const done = Promise.withResolvers<void>();
-    this.phase = { kind: "fenced", turn: phase.turn, done: done.promise };
+    const turn: Turn = phase.kind === "ended" ? { kind: "idle" } : phase.turn;
+    this.phase = { kind: "fenced", turn, done: done.promise };
     this.shutdown()
       .then(() => {
         this.phase = { kind: "closed" };
@@ -134,7 +138,8 @@ export class Loop implements Transport {
   }
 
   give(input: CoreInput): void {
-    if (this.phase.kind === "closed" || this.client.state.kind === "closed") {
+    const { phase } = this;
+    if (phase.kind === "ended" || phase.kind === "closed" || this.client.state.kind === "closed") {
       if (input.kind === "slotted") input.secret?.fill(0);
       return;
     }
@@ -164,16 +169,17 @@ export class Loop implements Transport {
 
   private schedule(): void {
     const { phase } = this;
-    if (phase.kind === "closed" || phase.turn !== "idle" || this.client.state.kind === "closed")
-      return;
-    this.phase = { ...phase, turn: "queued" };
+    if (phase.kind === "ended" || phase.kind === "closed" || phase.turn.kind === "queued") return;
+    if (this.client.state.kind === "closed") return;
+    if (phase.turn.kind === "armed") clearTimeout(phase.turn.wake);
+    this.phase = { ...phase, turn: { kind: "queued" } };
     this.queue.post(() => this.turn());
   }
 
   private turn(): void {
     const { phase } = this;
-    if (phase.kind === "closed" || phase.turn !== "queued") return;
-    this.phase = { ...phase, turn: "idle" };
+    if (phase.kind === "ended" || phase.kind === "closed" || phase.turn.kind !== "queued") return;
+    this.phase = { ...phase, turn: { kind: "idle" } };
     if (this.client.state.kind === "closed") return;
     const sealed = this.sealed;
     this.sealed = [];
@@ -208,26 +214,39 @@ export class Loop implements Transport {
    * its clocks: it posts the turn that fires what came due, and each idle turn names the next.
    */
   private arm(at: number | undefined): void {
-    if (this.wake !== undefined) clearTimeout(this.wake);
-    this.wake = undefined;
-    if (at === undefined) return;
+    const { phase } = this;
+    if (at === undefined || phase.kind === "ended" || phase.kind === "closed") return;
+    if (phase.turn.kind !== "idle") return;
     const weak = new WeakRef(this);
-    this.wake = setTimeout(
-      () => {
-        const loop = weak.deref();
-        if (loop === undefined) return;
-        loop.wake = undefined;
-        loop.schedule();
-      },
+    const wake: Timer = setTimeout(
+      () => weak.deref()?.woke(wake),
       Math.min(Math.max(0, Math.ceil(at - getTimerTime())), MAX_WAKE_MS),
     );
-    this.wake.unref?.();
+    wake.unref?.();
+    this.phase = { ...phase, turn: { kind: "armed", wake } };
+  }
+
+  private woke(wake: Timer): void {
+    const { phase } = this;
+    if (phase.kind === "ended" || phase.kind === "closed") return;
+    if (phase.turn.kind !== "armed" || phase.turn.wake !== wake) return;
+    this.phase = { ...phase, turn: { kind: "idle" } };
+    this.schedule();
+  }
+
+  /** {@link Turns} */
+  private end(error: Error): void {
+    this.release();
+    if (this.phase.kind === "open") this.phase = { kind: "ended", error };
   }
 
   private release(): void {
     this.peer.close();
-    if (this.wake !== undefined) clearTimeout(this.wake);
-    this.wake = undefined;
+    const { phase } = this;
+    if ((phase.kind === "open" || phase.kind === "fenced") && phase.turn.kind === "armed") {
+      clearTimeout(phase.turn.wake);
+      this.phase = { ...phase, turn: { kind: "idle" } };
+    }
     this.queue.close();
   }
 

@@ -58,6 +58,12 @@ export interface Port {
   postMessage(message: WorkerRequest): void;
 }
 
+export type LinkState =
+  | { kind: "unsent" }
+  | { kind: "sent" }
+  | { kind: "ended"; error: Error }
+  | { kind: "promoted"; error: Error; next: Link };
+
 /** One worker generation as the page holds it: its port, its runner id, and its open. */
 export interface Link {
   /**
@@ -65,12 +71,7 @@ export interface Link {
    * tell it of, which the page's next frame to it carries.
    */
   acknowledged?: string[];
-  /** What ended the generation, once it is disposed. */
-  ended?: Error;
-  /** The generation a promotion replaced this one with, which a caller awaiting it follows. */
-  promoted?: Link;
-  /** Its init is posted: a frame posted from now runs behind it. */
-  sent?: boolean;
+  state: LinkState;
   ready: Promise<void>;
   readonly runnerId: string;
   readonly port: Port;
@@ -80,7 +81,7 @@ interface PendingRequest {
   reject(error: unknown, carried?: boolean): void;
   link: Link | undefined;
   /** {@link Suspended} */
-  kept: boolean;
+  readonly kept: boolean;
   mutationId: string | undefined;
   posted: boolean;
   request: WorkerRequest;
@@ -264,7 +265,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         this.forget(refused);
         reject(error);
       });
-      const link = state.kind === "live" && state.link.ended === undefined ? state.link : undefined;
+      const link =
+        state.kind === "live" && this.ended(state.link) === undefined ? state.link : undefined;
       const pending: PendingRequest = {
         kept: true,
         link,
@@ -281,9 +283,13 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   protected get serving(): L | undefined {
     const { state } = this;
-    return state.kind === "live" && state.link.sent === true && state.link.ended === undefined
-      ? state.link
-      : undefined;
+    return state.kind === "live" && state.link.state.kind === "sent" ? state.link : undefined;
+  }
+
+  /** What ended `link`, once it is disposed. */
+  protected ended(link: Link): Error | undefined {
+    const { state } = link;
+    return state.kind === "ended" || state.kind === "promoted" ? state.error : undefined;
   }
 
   protected get link(): L | undefined {
@@ -449,7 +455,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   protected request(link: L, frame: Frame, queued = false): Promise<unknown> {
-    if (link.ended) return Promise.reject(link.ended);
+    const ended = this.ended(link);
+    if (ended !== undefined) return Promise.reject(ended);
     return new Promise((resolve, reject) => {
       const request: WorkerRequest = { ...frame, id: this.nextId++ };
       const pending: PendingRequest = {
@@ -462,7 +469,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         resolve,
       };
       this.pending.set(request.id, pending);
-      if (!queued || link.sent === true) this.post(pending);
+      if (!queued || link.state.kind === "sent") this.post(pending);
     });
   }
 
@@ -492,10 +499,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         await each.ready;
         return each;
       } catch (error) {
-        const next = each.promoted;
-        if (next === undefined || this.state.kind === "fenced" || this.state.kind === "closed")
+        const { state } = each;
+        if (
+          state.kind !== "promoted" ||
+          this.state.kind === "fenced" ||
+          this.state.kind === "closed"
+        )
           throw error;
-        each = next as L;
+        each = state.next as L;
       }
     }
   }
@@ -533,7 +544,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
    * ({@link Suspended}).
    */
   private dispose(link: L, error: Error, carry: boolean, moved: boolean): void {
-    link.ended = error;
+    link.state = { kind: "ended", error };
     this.behind = this.behind.filter((each) => each.link !== link);
     this.release(link, error);
     for (const pending of this.pending.values()) {
@@ -573,7 +584,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   protected adopt(link: L): void {
     for (const pending of this.pending.values())
-      if (pending.link === undefined || pending.link.ended !== undefined) pending.link = link;
+      if (pending.link === undefined || this.ended(pending.link) !== undefined) pending.link = link;
   }
 
   /** {@link Suspended} */
@@ -602,7 +613,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       const install = this.reinstall(link, fresh);
       if (install !== undefined) this.post(install);
     }
-    link.sent = true;
+    if (link.state.kind === "unsent") link.state = { kind: "sent" };
     for (const pending of this.pending.values())
       if (pending.link === link && !pending.posted) this.post(pending);
   }
@@ -699,7 +710,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     for (const pending of this.pending.values())
       if (
         pending.request.id < before &&
-        (pending.link === undefined || pending.link.ended !== undefined)
+        (pending.link === undefined || this.ended(pending.link) !== undefined)
       )
         this.reject(pending, error, carried);
     if (before === Number.POSITIVE_INFINITY) {

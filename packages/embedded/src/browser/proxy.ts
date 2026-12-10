@@ -489,7 +489,7 @@ export class WorkerRunner extends PortRunner<Link> {
   async reset(): Promise<void> {
     await this.prune();
     const link = this.live;
-    if (link !== undefined && link.ended === undefined)
+    if (link !== undefined && this.ended(link) === undefined)
       return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
   }
@@ -688,6 +688,7 @@ export class WorkerRunner extends PortRunner<Link> {
       posted: Promise.withResolvers<void>(),
       queued: new AbortController(),
       ready: Promise.resolve(),
+      state: { kind: "unsent" },
       released: Promise.withResolvers<void>(),
       runnerId,
       stop: () => undefined,
@@ -697,7 +698,8 @@ export class WorkerRunner extends PortRunner<Link> {
     const generation = ++this.generation;
     link.ready = Promise.all([link.claim.promise, this.hold(identity)]).then(
       async ([storageOwner]) => {
-        if (link.ended !== undefined) throw link.ended;
+        const ended = this.ended(link);
+        if (ended !== undefined) throw ended;
         this.connect(link, storageOwner ? this.worker() : this.inline());
         link.owner = storageOwner;
         const compiling = storageOwner ? this.program() : undefined;
@@ -814,7 +816,7 @@ export class WorkerRunner extends PortRunner<Link> {
     }
     const name = storageOwnerLockName(identity);
     const hold = async (): Promise<void> => {
-      if (link.ended) return;
+      if (this.ended(link) !== undefined) return;
       link.claim.resolve(true);
       let holder: Link;
       try {
@@ -834,7 +836,7 @@ export class WorkerRunner extends PortRunner<Link> {
         link.claim.resolve(false);
       })
       .then(() => {
-        if (link.ended || link.owner) return;
+        if (this.ended(link) !== undefined || link.owner) return;
         return locks.request(name, { signal: link.queued.signal }, hold);
       })
       .catch((error: unknown) => {
@@ -882,7 +884,7 @@ export class WorkerRunner extends PortRunner<Link> {
 
   /** Posts the compiled module, or none when the compile failed; the worker answers nothing. */
   private hand(link: Link, module: WebAssembly.Module | undefined): void {
-    if (link.ended) return;
+    if (this.ended(link) !== undefined) return;
     link.port.postMessage({
       id: this.nextId++,
       op: "program",
@@ -909,7 +911,8 @@ export class WorkerRunner extends PortRunner<Link> {
       true,
     );
     const next = this.spawn(true);
-    link.promoted = next;
+    const { state } = link;
+    if (state.kind === "ended") link.state = { kind: "promoted", error: state.error, next };
     this.state = { kind: "live", link: next, forgone };
     for (const [watchId, watch] of this.watches) this.startWatch(next, watchId, watch);
     if (this.networkOnline !== undefined) this.hint(this.networkOnline);

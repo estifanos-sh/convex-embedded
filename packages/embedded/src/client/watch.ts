@@ -114,9 +114,12 @@ class Publication {
  */
 type Hold = { kind: "empty" } | { kind: "value" } | { kind: "unheld" } | { kind: "closed" };
 
-/** One subscriber of a watch: the core knows it by `id`, and hands it every answer in order. */
+/**
+ * One subscriber of a watch: the core knows it by `id`, none until `watch.open` numbered it, and
+ * hands it every answer in order.
+ */
 class Subscriber implements WatchHandler {
-  id = 0;
+  id: number | undefined;
   hold: Hold = { kind: "empty" };
   last: Publication | Promise<Publication> | undefined;
 
@@ -179,7 +182,7 @@ export class Watch {
     options: RunOptions = {},
   ): Stop {
     const subscriber = new Subscriber(this, callback, onError, options.patched === true);
-    subscriber.id = this.core.store.watch.open(
+    const id = this.core.store.watch.open(
       subscriber,
       options.provider ?? 0,
       this.request(ref, Value.object(args, 1), options),
@@ -187,12 +190,13 @@ export class Watch {
         (this.core.remoteEnabled &&
           this.core.functions.placement(Functions.address(ref)) !== "local"),
     );
+    subscriber.id = id;
     this.subscribers += 1;
     return () => {
       if (subscriber.hold.kind === "closed") return;
       subscriber.hold = { kind: "closed" };
       this.subscribers -= 1;
-      this.core.store.watch.close(subscriber.id);
+      this.core.store.watch.close(id);
     };
   }
 
@@ -331,7 +335,8 @@ export class Watch {
       publication.delivered(false);
       if (subscriber.hold.kind === "unheld") return;
       subscriber.hold = { kind: "unheld" };
-      return this.core.store.watch.unheld(subscriber.id);
+      if (subscriber.id !== undefined) this.core.store.watch.unheld(subscriber.id);
+      return;
     }
     const whole = subscriber.hold.kind !== "value";
     const { shown, transition } = publication;
@@ -346,6 +351,7 @@ export class Watch {
       const value = shown.kind === "value" ? shown.value : undefined;
       callSafely(() => subscriber.callback(value, { transition }));
     }
-    if (owed !== undefined) this.core.store.watch.shown(subscriber.id, owed);
+    if (owed !== undefined && subscriber.id !== undefined)
+      this.core.store.watch.shown(subscriber.id, owed);
   }
 }

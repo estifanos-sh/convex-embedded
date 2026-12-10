@@ -84,7 +84,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
    */
   reset(): Promise<void> {
     const link = this.live;
-    if (link !== undefined && link.ended === undefined)
+    if (link !== undefined && this.ended(link) === undefined)
       return this.request(link, { op: "reset" }, true).then(() => undefined);
     return this.erase(this.nextId);
   }
@@ -206,6 +206,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       port: thread,
       ready: Promise.resolve(),
       runnerId,
+      state: { kind: "unsent" },
       stop: () => {
         thread.off("message", onMessage);
         thread.off("error", onError);

@@ -93,6 +93,7 @@ export class Carrier extends PortRunner<Link> {
       port: worker,
       ready: Promise.resolve(),
       runnerId,
+      state: { kind: "unsent" },
       stop: () => {
         worker.removeEventListener("message", onMessage);
         worker.removeEventListener("error", onError);
@@ -127,7 +128,7 @@ export class Carrier extends PortRunner<Link> {
     if (state.kind === "fenced") return state.done;
     if (state.kind === "closed") return Promise.resolve();
     const link = this.link;
-    if (link === undefined || link.ended !== undefined) {
+    if (link === undefined || this.ended(link) !== undefined) {
       this.state = { kind: "closed" };
       this.abandon(new EmbeddedClosedError());
       return Promise.resolve();
@@ -148,7 +149,7 @@ export class Carrier extends PortRunner<Link> {
   /** {@link Carried}: names what the stage still holds of the client, whose receipts stay. */
   private finish(): Promise<void> {
     const link = this.link;
-    if (link !== undefined && link.ended === undefined) {
+    if (link !== undefined && this.ended(link) === undefined) {
       const left = this.init.stage.scan().clients.get(this.client)?.frames ?? [];
       link.port.postMessage({
         id: this.nextId++,

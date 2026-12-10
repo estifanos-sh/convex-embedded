@@ -67,7 +67,7 @@ class Page extends PortRunner {
   async open(): Promise<void> {
     const link: Link = {
       ready: Promise.resolve(),
-      sent: true,
+      state: { kind: "sent" },
       runnerId: "page",
       port: {
         postMessage: (request) => {

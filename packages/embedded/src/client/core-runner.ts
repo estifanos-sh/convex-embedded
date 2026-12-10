@@ -180,7 +180,11 @@ export class CoreRunner implements Runner {
 
   private arrive(): Promise<number> {
     const provider = this.partition().arrive(this.core.remoteEnabled);
-    this.arrival = { kind: "asked", provider };
+    const arrival: Arrival = { kind: "asked", provider };
+    this.arrival = arrival;
+    provider.catch(() => {
+      if (this.arrival === arrival) this.arrival = { kind: "unarrived" };
+    });
     return provider;
   }
 
