@@ -5,7 +5,7 @@
 use rustc_hash::FxHashMap;
 
 use super::{StorageError, Txn};
-use crate::arena::{Arenas, CHUNK, Cleaner, Phase, Relocation, Runs};
+use crate::arena::{Arenas, CHUNK, Phase, Relocation, Runs};
 use crate::keyspace::content::{Body, Content, Tally};
 
 /// A content a write is streaming in: the hash and size of the pieces so far, the arena its
@@ -285,37 +285,39 @@ impl Txn<'_> {
     /// whether cleaning is still under way. Runs outside any transaction, as a store job.
     pub(crate) fn arenas_step(&self, budget: usize) -> Result<(usize, bool), StorageError> {
         let arenas = self.driver.arenas();
-        let mut state = std::mem::take(&mut *arenas.cleaning.lock());
-        state.hand = crate::arena::Hand::Rest;
-        let stepped = if state.due() {
-            self.clean(&mut state, budget as u64)
+        let (mut phase, due) = {
+            let mut cleaning = arenas.cleaning.lock();
+            let Some(phase) = cleaning.take() else {
+                return Err(StorageError::Invariant(
+                    "a cleaning step ran beside another".to_owned(),
+                ));
+            };
+            let due = cleaning.check || matches!(phase, Phase::Sealed { .. });
+            (phase, due)
+        };
+        let stepped = if due {
+            self.clean(&mut phase, budget as u64)
         } else {
             Ok(0)
         };
-        let mut cleaning = arenas.cleaning.lock();
-        let check = cleaning.check;
-        *cleaning = state;
-        cleaning.check |= check;
-        stepped.map(|work| {
-            let under_way = matches!(cleaning.phase, Phase::Sealed { .. });
-            (usize::try_from(work).unwrap_or(usize::MAX), under_way)
-        })
+        let under_way = matches!(phase, Phase::Sealed { .. });
+        arenas.cleaning.lock().ran(phase);
+        stepped.map(|work| (usize::try_from(work).unwrap_or(usize::MAX), under_way))
     }
 
-    /// [`Self::arenas_step`] on `state`, taken out of the arenas so no commit it makes wakes the
-    /// machine into it.
-    fn clean(&self, state: &mut Cleaner, budget: u64) -> Result<u64, StorageError> {
+    /// [`Self::arenas_step`] on the phase it took.
+    fn clean(&self, phase: &mut Phase, budget: u64) -> Result<u64, StorageError> {
         let mut work = 0u64;
         loop {
             let tally = self.driver.keys(&mut |keys| keys.tally_read())?;
-            let go = match &mut state.phase {
+            let go = match phase {
                 Phase::Sealed {
                     moving: Some(_), ..
-                } => work < budget && self.clean_copy(state, tally, &mut work)?,
+                } => work < budget && self.clean_copy(phase, tally, &mut work)?,
                 Phase::Sealed { moving: None, .. } => {
-                    work < budget && self.clean_next(state, tally, budget, &mut work)?
+                    work < budget && self.clean_next(phase, tally, budget, &mut work)?
                 }
-                Phase::Rest => self.clean_look(state, tally)?,
+                Phase::Rest => self.clean_look(phase, tally)?,
             };
             if !go {
                 return Ok(work);
@@ -327,11 +329,11 @@ impl Txn<'_> {
     /// the copies in place of the body they had, or hands them to their stage.
     fn clean_copy(
         &self,
-        state: &mut Cleaner,
+        phase: &mut Phase,
         tally: Tally,
         work: &mut u64,
     ) -> Result<bool, StorageError> {
-        let Phase::Sealed { after, moving } = &mut state.phase else {
+        let Phase::Sealed { after, moving } = phase else {
             return Ok(false);
         };
         let Some(Relocation {
@@ -418,12 +420,12 @@ impl Txn<'_> {
     /// naming its records durable.
     fn clean_next(
         &self,
-        state: &mut Cleaner,
+        phase: &mut Phase,
         tally: Tally,
         budget: u64,
         work: &mut u64,
     ) -> Result<bool, StorageError> {
-        let Phase::Sealed { after, moving } = &mut state.phase else {
+        let Phase::Sealed { after, moving } = &mut *phase else {
             return Ok(false);
         };
         let sealed = 1 - tally.active;
@@ -465,7 +467,7 @@ impl Txn<'_> {
         arenas.order(tally.active).map_err(failed)?;
         self.driver.fence(true)?;
         arenas.truncate(sealed).map_err(failed)?;
-        state.phase = Phase::Rest;
+        *phase = Phase::Rest;
         Ok(false)
     }
 
@@ -473,11 +475,11 @@ impl Txn<'_> {
     /// stages hold, all of which cleaning copies, seals it and makes the other active. A sealed arena
     /// that still holds bytes, as an open finds one whose cleaning a crash cut short, is cleaned
     /// first.
-    fn clean_look(&self, state: &mut Cleaner, tally: Tally) -> Result<bool, StorageError> {
+    fn clean_look(&self, phase: &mut Phase, tally: Tally) -> Result<bool, StorageError> {
         let arenas = self.driver.arenas();
         let (active, sealed) = (tally.active, 1 - tally.active);
         if arenas.end(sealed) == 0 {
-            if !std::mem::take(&mut state.check) {
+            if !std::mem::take(&mut arenas.cleaning.lock().check) {
                 return Ok(false);
             }
             let staged: u64 = self
@@ -504,7 +506,7 @@ impl Txn<'_> {
                 })
             })?;
         }
-        state.phase = Phase::Sealed {
+        *phase = Phase::Sealed {
             after: 0,
             moving: None,
         };

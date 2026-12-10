@@ -657,14 +657,8 @@ impl Driver {
         if self.outbox.lock().reserving() {
             return Ok(Some((RESERVE as u64).div_ceil(FRAME)));
         }
-        let mut cleaning = self.arenas.cleaning.lock();
-        if !cleaning.due()
-            || (cleaning.hand == crate::arena::Hand::Handed && wake == lsm::Wake::Commit)
-        {
-            return Ok(None);
-        }
-        cleaning.hand = crate::arena::Hand::Handed;
-        Ok(Some((lsm::STEP as u64).div_ceil(FRAME).max(1)))
+        let handed = self.arenas.cleaning.lock().hand(wake);
+        Ok(handed.then_some((lsm::STEP as u64).div_ceil(FRAME).max(1)))
     }
 
     /// The arenas a file's bytes lie in.

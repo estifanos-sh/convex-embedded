@@ -97,10 +97,8 @@ pub(crate) struct Relocation {
 }
 
 /// Where cleaning stands.
-#[derive(Default)]
 pub(crate) enum Phase {
     /// The sealed arena is empty.
-    #[default]
     Rest,
     /// The sealed arena still holds bytes: cleaning copies each content it holds past `after`,
     /// then the records of each stage still appending to it.
@@ -111,27 +109,47 @@ pub(crate) enum Phase {
 }
 
 /// docs/spec/storage/maintenance.md, Machine
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Hand {
-    #[default]
-    Rest,
-    Handed,
+enum Hand {
+    Rest(Phase),
+    Handed(Phase),
+    /// A step runs and holds the phase, so no commit it makes wakes the machine into it.
+    Taken,
 }
 
 /// Cleaning's state machine, and what wakes it.
-#[derive(Default)]
 pub(crate) struct Cleaner {
     /// Whether the active arena may have dead bytes to weigh: something was let go or dropped
     /// since the last look.
     pub(crate) check: bool,
-    pub(crate) hand: Hand,
-    pub(crate) phase: Phase,
+    hand: Hand,
 }
 
 impl Cleaner {
-    /// Whether a step has work: a look to take, or cleaning under way.
-    pub(crate) const fn due(&self) -> bool {
-        self.check || matches!(self.phase, Phase::Sealed { .. })
+    /// docs/spec/storage/maintenance.md, Machine
+    pub(crate) fn hand(&mut self, wake: lsm::Wake) -> bool {
+        let check = self.check;
+        let due = |phase: &Phase| check || matches!(phase, Phase::Sealed { .. });
+        match &mut self.hand {
+            Hand::Rest(phase) if due(phase) => {
+                let phase = std::mem::replace(phase, Phase::Rest);
+                self.hand = Hand::Handed(phase);
+                true
+            }
+            Hand::Handed(phase) => wake == lsm::Wake::Idle && due(phase),
+            Hand::Rest(_) | Hand::Taken => false,
+        }
+    }
+
+    /// The phase, taken by the step that runs it, or nothing while another step holds it.
+    pub(crate) fn take(&mut self) -> Option<Phase> {
+        match std::mem::replace(&mut self.hand, Hand::Taken) {
+            Hand::Rest(phase) | Hand::Handed(phase) => Some(phase),
+            Hand::Taken => None,
+        }
+    }
+
+    pub(crate) fn ran(&mut self, phase: Phase) {
+        self.hand = Hand::Rest(phase);
     }
 }
 
@@ -167,7 +185,7 @@ impl Arenas {
             cipher: Arc::clone(cipher),
             cleaning: Guarded::new(Cleaner {
                 check: true,
-                ..Cleaner::default()
+                hand: Hand::Rest(Phase::Rest),
             }),
         })
     }
