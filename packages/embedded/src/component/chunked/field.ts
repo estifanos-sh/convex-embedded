@@ -736,8 +736,8 @@ export class Field {
   }
 
   /** `value`'s {@link digest}, hashed only where it is not the value this field last digested. */
-  digest(value: Value): string {
-    if (this.#digested?.value !== value) this.#digested = { value, digest: digest(value) };
+  digest(value: Value, known?: string): string {
+    if (this.#digested?.value !== value) this.#digested = { value, digest: known ?? digest(value) };
     return this.#digested.digest;
   }
 

@@ -363,6 +363,7 @@ export class LargeCost {
           kind,
           own: { writer: "1".repeat(32), records: new ArrayBuffer(0) },
           read: body(at),
+          digest: digest(body(at)),
           ...(seat === undefined
             ? {}
             : {

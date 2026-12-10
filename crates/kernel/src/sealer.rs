@@ -12,7 +12,7 @@ mod unsent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, Failure, KeysDevice, KeysReport};
+use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use seal::Entropy;
 use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
@@ -279,6 +279,9 @@ fn keyless() -> Failure {
 }
 
 const INVARIANT: &str = "EMBEDDED_INVARIANT";
+const UNHELD: &str = "EMBEDDED_UNHELD";
+/// docs/spec/sync/keys.yaml, Observed
+const REPLICATION: &str = "EMBEDDED_REPLICATION";
 
 /// Keys a store's logs and the slot's seed could not be loaded from: the seed is no device key, an
 /// assumption the slot's own check holds (docs/spec/errors/codes.yaml, Invariant).
@@ -296,7 +299,7 @@ fn unloaded(error: &seal::SealError) -> Failure {
 #[optimize(size)]
 #[inline(never)]
 fn unheld(message: &str) -> Failure {
-    Failure::coded("EMBEDDED_UNHELD", message)
+    Failure::coded(UNHELD, message)
 }
 
 impl Sealer {
@@ -1385,16 +1388,19 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Observed: the device's state, its account's devices, each
-    /// keyring held, and the sealed reads waiting and refused; never a code.
+    /// docs/spec/sync/keys.yaml, Observed
     #[inline(never)]
     pub(crate) fn report(&mut self) -> KeysReport {
         let state = match self.status() {
-            Err(_) if !self.sealing() => "keyless",
-            Err(_) => "pending",
-            Ok(None) => "loading",
-            Ok(Some(status)) if status.unlocked => "unlocked",
-            Ok(Some(_)) => "locked",
+            Err(_) if !self.sealing() => KeysState::Keyless,
+            Err(failure) if failure.code.as_deref() == Some(UNHELD) => KeysState::Pending,
+            Err(failure) => KeysState::Refused {
+                code: failure.code.unwrap_or_else(|| REPLICATION.to_owned()),
+                refusal: failure.refusal,
+            },
+            Ok(None) => KeysState::Loading,
+            Ok(Some(status)) if status.unlocked => KeysState::Unlocked,
+            Ok(Some(_)) => KeysState::Locked,
         };
         let devices = match self.devices() {
             Ok(Some(listed)) => listed
@@ -1409,7 +1415,7 @@ impl Sealer {
         };
         let count = |count: u64| i64::try_from(count).unwrap_or(i64::MAX);
         KeysReport {
-            state: state.to_owned(),
+            state,
             devices,
             keyrings: self.held.keys().map_or_default(Keys::rings),
             waiting: u32::try_from(self.waiting.len()).unwrap_or(u32::MAX),

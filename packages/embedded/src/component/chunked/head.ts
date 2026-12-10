@@ -101,6 +101,7 @@ export class Head {
     const place = { field: asked.field, table: "", rowId: "", name: "" };
     const field =
       stored ?? Field.seeded(reads, Field.first(place, kind, value, asked.digest), kind, value);
+    field.digest(value, asked.digest);
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? (asked.born === true ? Fold.reserve(kind, value) + 1 : PENDING);
     let adopted = value;

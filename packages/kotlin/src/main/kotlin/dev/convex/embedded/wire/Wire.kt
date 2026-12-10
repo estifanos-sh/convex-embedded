@@ -244,11 +244,20 @@ data class PeersRoom(val audience: String, val members: List<dev.convex.embedded
 
 data class PeersReport(val open: Boolean, val endpoint: Boolean, val relayed: Boolean, val links: Long, val members: List<dev.convex.embedded.wire.PeersMember>, val strangers: List<dev.convex.embedded.wire.PeersLink>, val routes: List<dev.convex.embedded.wire.PeersRoute>, val removals: List<dev.convex.embedded.wire.PeersRemoval>, val rooms: List<dev.convex.embedded.wire.PeersRoom>, val key: ByteArray? = null, val relay: String? = null, val down: String? = null, val refused: String? = null)
 
+sealed interface KeysState {
+  data object Keyless : KeysState
+  data object Loading : KeysState
+  data object Pending : KeysState
+  data class Refused(val code: String, val refusal: String? = null) : KeysState
+  data object Locked : KeysState
+  data object Unlocked : KeysState
+}
+
 data class KeysDevice(val key: ByteArray, val label: String, val current: Boolean)
 
 data class KeysRing(val principal: String, val length: Long, val generations: Long, val members: Long, val sealers: Long, val senders: Long, val split: Boolean, val newest: Boolean, val table: String? = null, val tip: ByteArray? = null)
 
-data class KeysReport(val state: String, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val pending: Long)
+data class KeysReport(val state: dev.convex.embedded.wire.KeysState, val devices: List<dev.convex.embedded.wire.KeysDevice>, val keyrings: List<dev.convex.embedded.wire.KeysRing>, val waiting: Long, val withheld: Long, val forged: Long, val shape: Long, val pending: Long)
 
 sealed interface SpanValue {
   data class Text(val value: String) : SpanValue
@@ -1678,6 +1687,56 @@ internal fun readPeersReport(input: Reader): PeersReport {
   return PeersReport(open = f_open, endpoint = f_endpoint, key = f_key, relay = f_relay, relayed = f_relayed, down = f_down, links = f_links, refused = f_refused, members = f_members, strangers = f_strangers, routes = f_routes, removals = f_removals, rooms = f_rooms)
 }
 
+internal fun writeKeysState(out: Writer, value: KeysState) {
+  when (value) {
+    is KeysState.Keyless -> {
+      out.u32(0L)
+    }
+    is KeysState.Loading -> {
+      out.u32(1L)
+    }
+    is KeysState.Pending -> {
+      out.u32(2L)
+    }
+    is KeysState.Refused -> {
+      out.u32(3L)
+      out.str(value.code)
+      out.option(value.refusal) { o0 -> out.str(o0) }
+    }
+    is KeysState.Locked -> {
+      out.u32(4L)
+    }
+    is KeysState.Unlocked -> {
+      out.u32(5L)
+    }
+  }
+}
+
+internal fun readKeysState(input: Reader): KeysState {
+  return when (input.tag(6)) {
+    0 -> {
+      KeysState.Keyless
+    }
+    1 -> {
+      KeysState.Loading
+    }
+    2 -> {
+      KeysState.Pending
+    }
+    3 -> {
+      val f_code = input.str()
+      val f_refusal = input.option { input.str() }
+      KeysState.Refused(code = f_code, refusal = f_refusal)
+    }
+    4 -> {
+      KeysState.Locked
+    }
+    else -> {
+      KeysState.Unlocked
+    }
+  }
+}
+
 internal fun writeKeysDevice(out: Writer, value: KeysDevice) {
   out.bytes(value.key)
   out.str(value.label)
@@ -1719,7 +1778,7 @@ internal fun readKeysRing(input: Reader): KeysRing {
 }
 
 internal fun writeKeysReport(out: Writer, value: KeysReport) {
-  out.str(value.state)
+  writeKeysState(out, value.state)
   out.list(value.devices) { v0 -> writeKeysDevice(out, v0) }
   out.list(value.keyrings) { v0 -> writeKeysRing(out, v0) }
   out.u32(value.waiting)
@@ -1730,7 +1789,7 @@ internal fun writeKeysReport(out: Writer, value: KeysReport) {
 }
 
 internal fun readKeysReport(input: Reader): KeysReport {
-  val f_state = input.str()
+  val f_state = readKeysState(input)
   val f_devices = input.list { readKeysDevice(input) }
   val f_keyrings = input.list { readKeysRing(input) }
   val f_waiting = input.u32()

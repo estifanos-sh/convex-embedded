@@ -1239,11 +1239,13 @@ Retained:
 Observed:
   rule: >-
     The core reports the device's keys to its host only while the host observes them, as the
-    `peers` report is (sync/peers.yaml, Observed): the device's state (keyless, loading, pending,
-    locked or unlocked), its account's devices, each keyring held (its principal, log length and
-    tip, generations, member, sealer and sender record counts, whether it is split and whether this
-    device holds its newest generation) and the counts of sealed reads waiting and refused. It
-    never carries a code, a key or a sealed value (fields/sealed.yaml, Recorded).
+    `peers` report is (sync/peers.yaml, Observed): the device's state (keyless, loading, pending
+    while `keys.state` refuses `EMBEDDED_UNHELD`, refused with the code and refusal of any other
+    refusal `keys.state` answers, `EMBEDDED_REPLICATION` where it carries none, locked or unlocked),
+    its account's devices, each keyring held (its principal, log length and tip, generations,
+    member, sealer and sender record counts, whether it is split and whether this device holds its
+    newest generation) and the counts of sealed reads waiting and refused. It never carries an
+    unlock or recovery code, a key or a sealed value (fields/sealed.yaml, Recorded).
   from: [sync/peers.Observed, Unlocked, Split, Codes, fields/sealed.Recorded]
 
 Join:

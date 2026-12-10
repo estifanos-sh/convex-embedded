@@ -475,7 +475,7 @@ impl World {
                     eprintln!("ended {}: {}", peer.user, failure.message);
                 }
                 CoreEffect::Keys { report } => {
-                    peer.state = report.state;
+                    peer.state = super::keysload::stated(report.state);
                     peer.vault = report
                         .keyrings
                         .iter()

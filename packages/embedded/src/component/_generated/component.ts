@@ -213,6 +213,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writer: string;
               };
               cuts?: Array<number>;
+              digest?: string;
               entry?: { counter: number; nonce: string };
               field: string;
               framed?: {

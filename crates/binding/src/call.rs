@@ -2412,6 +2412,63 @@ impl PeersReport {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum KeysState {
+    Keyless,
+    Loading,
+    Pending,
+    Refused {
+        code: String,
+        refusal: Option<String>,
+    },
+    Locked,
+    Unlocked,
+}
+
+impl KeysState {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Keyless => out.u64(0),
+            Self::Loading => out.u64(1),
+            Self::Pending => out.u64(2),
+            Self::Refused { .. } => self.encode_refused(out),
+            Self::Locked => out.u64(4),
+            Self::Unlocked => out.u64(5),
+        }
+    }
+
+    #[inline(never)]
+    fn encode_refused(&self, out: &mut Writer) {
+        let Self::Refused { code, refusal } = self else {
+            return;
+        };
+        out.u64(3);
+        out.str(code);
+        out.option(refusal.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(6)? {
+            0 => Self::Keyless,
+            1 => Self::Loading,
+            2 => Self::Pending,
+            3 => Self::decode_refused(input)?,
+            4 => Self::Locked,
+            _ => Self::Unlocked,
+        })
+    }
+
+    #[inline(never)]
+    fn decode_refused(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self::Refused {
+            code: input.str()?,
+            refusal: input.option(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeysDevice {
     pub key: Vec<u8>,
     pub label: String,
@@ -2484,7 +2541,7 @@ impl KeysRing {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeysReport {
-    pub state: String,
+    pub state: KeysState,
     pub devices: Vec<KeysDevice>,
     pub keyrings: Vec<KeysRing>,
     pub waiting: u32,
@@ -2496,7 +2553,7 @@ pub struct KeysReport {
 
 impl KeysReport {
     pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.state);
+        self.state.encode(out);
         out.list(&self.devices, &mut |out, v0| {
             v0.encode(out);
         });
@@ -2512,7 +2569,7 @@ impl KeysReport {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            state: input.str()?,
+            state: KeysState::decode(input)?,
             devices: input.list(&mut |input| KeysDevice::decode(input))?,
             keyrings: input.list(&mut |input| KeysRing::decode(input))?,
             waiting: input.u32()?,
@@ -6788,6 +6845,18 @@ impl PeersReport {
     }
 }
 
+impl KeysState {
+    pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
+        if input.tag(6)? == 3 {
+            input.slice()?;
+            if input.bool()? {
+                input.slice()?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl KeysDevice {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         input.slice()?;
@@ -6819,7 +6888,7 @@ impl KeysRing {
 
 impl KeysReport {
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
-        input.slice()?;
+        KeysState::skip(input)?;
         for _ in 0..input.count()? {
             KeysDevice::skip(input)?;
         }

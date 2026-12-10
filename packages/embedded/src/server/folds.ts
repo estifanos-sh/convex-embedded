@@ -70,6 +70,8 @@ interface Holds {
   unstarted?: true;
   named?: { writer: string; index: number; version: Version };
   read: Value;
+  /** {@link Hold} */
+  digest: string;
   viewed?: number;
   /** {@link Hold} */
   leaves?: string;
@@ -730,6 +732,7 @@ export class Folds {
       unstarted,
       named,
       read: judged,
+      digest: seen,
       viewed,
       leaves,
       value,
@@ -743,7 +746,8 @@ export class Folds {
       ...place,
       kind,
       value,
-      ...(judged === value || digest(judged) === digest(value)
+      digest: seen,
+      ...(judged === value || seen === digest(value)
         ? {}
         : {
             read: judged,

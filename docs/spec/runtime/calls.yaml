@@ -183,10 +183,12 @@ Peers:
 
 Keys:
   rule: >-
-    `KeysDevice`: The `keys` report (sync/keys.yaml, Observed), never a code: the device's state
-    (`keyless`, `loading`, `pending`, `locked` or `unlocked`), its account's devices, each keyring
-    held (an account's, `principal` its user, or an audience's, `table` and `principal` its row),
-    and the sealed reads waiting on an answer and refused since the store opened.
+    `KeysState`, `KeysDevice`: The `keys` report (sync/keys.yaml, Observed), never an unlock or
+    recovery code: the device's state (`keyless`, `loading`, `pending` while refused
+    `EMBEDDED_UNHELD`, `refused` with any other refusal's code and refusal, `locked` or
+    `unlocked`), its account's devices, each keyring held (an account's, `principal` its user, or an
+    audience's, `table` and `principal` its row), and the sealed reads waiting on an answer and
+    refused since the store opened.
   from: [sync/keys.Observed]
 
 Phase:

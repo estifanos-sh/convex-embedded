@@ -1001,13 +1001,19 @@ export class Rust {
     if (shape.kind === "struct") {
       body = shape.fields.map(([, e]) => `        ${this.skip(e)}\n`).join("");
     } else if (shape.kind === "union") {
-      const arms = Rust.grouped(
-        shape.variants.map(([, fields]) => {
-          const skips = fields.map(([, e]) => `                ${this.skip(e)}\n`).join("");
-          return skips === "" ? "{}" : `{\n${skips}            }`;
-        }),
+      const skips = shape.variants.map(([, fields]) =>
+        fields.map(([, e]) => `                ${this.skip(e)}\n`).join(""),
       );
-      body = `        match input.tag(${shape.variants.length})? {\n${arms}        }\n`;
+      const carrying = skips.flatMap((each, at) => (each === "" ? [] : [at]));
+      const [only] = carrying;
+      if (carrying.length === 1 && only !== undefined)
+        body = `        if input.tag(${shape.variants.length})? == ${only} {\n${(skips[only] ?? "").replaceAll("                ", "            ")}        }\n`;
+      else {
+        const arms = Rust.grouped(
+          skips.map((each) => (each === "" ? "{}" : `{\n${each}            }`)),
+        );
+        body = `        match input.tag(${shape.variants.length})? {\n${arms}        }\n`;
+      }
     } else {
       body = `        input.tag(${shape.values.length})?;\n`;
     }

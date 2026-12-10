@@ -707,6 +707,15 @@ extension Wire {
     }
   }
 
+  enum KeysState {
+    case keyless
+    case loading
+    case pending
+    case refused(code: String, refusal: String? = nil)
+    case locked
+    case unlocked
+  }
+
   struct KeysDevice {
     var key: [UInt8]
     var label: String
@@ -746,7 +755,7 @@ extension Wire {
   }
 
   struct KeysReport {
-    var state: String
+    var state: KeysState
     var devices: [KeysDevice]
     var keyrings: [KeysRing]
     var waiting: UInt32
@@ -755,7 +764,7 @@ extension Wire {
     var shape: Int64
     var pending: Int64
 
-    init(state: String, devices: [KeysDevice], keyrings: [KeysRing], waiting: UInt32, withheld: UInt32, forged: Int64, shape: Int64, pending: Int64) {
+    init(state: KeysState, devices: [KeysDevice], keyrings: [KeysRing], waiting: UInt32, withheld: UInt32, forged: Int64, shape: Int64, pending: Int64) {
       self.state = state
       self.devices = devices
       self.keyrings = keyrings
@@ -2326,6 +2335,44 @@ extension Wire {
     return PeersReport(open: f_open, endpoint: f_endpoint, key: f_key, relay: f_relay, relayed: f_relayed, down: f_down, links: f_links, refused: f_refused, members: f_members, strangers: f_strangers, routes: f_routes, removals: f_removals, rooms: f_rooms)
   }
 
+  static func writeKeysState(_ out: Writer, _ value: KeysState) throws {
+    switch value {
+      case .keyless:
+      out.u32(0)
+      case .loading:
+      out.u32(1)
+      case .pending:
+      out.u32(2)
+      case .refused(let f_code, let f_refusal):
+      out.u32(3)
+      out.str(f_code)
+      try out.option(f_refusal) { o0 in out.str(o0) }
+      case .locked:
+      out.u32(4)
+      case .unlocked:
+      out.u32(5)
+    }
+  }
+
+  static func readKeysState(_ input: Reader) throws -> KeysState {
+    switch try input.tag(6) {
+      case 0:
+      return .keyless
+      case 1:
+      return .loading
+      case 2:
+      return .pending
+      case 3:
+      let f_code = try input.str()
+      let f_refusal = try input.option { try input.str() }
+      return .refused(code: f_code, refusal: f_refusal)
+      case 4:
+      return .locked
+      default:
+      return .unlocked
+    }
+  }
+
   static func writeKeysDevice(_ out: Writer, _ value: KeysDevice) throws {
     out.bytes(value.key)
     out.str(value.label)
@@ -2367,7 +2414,7 @@ extension Wire {
   }
 
   static func writeKeysReport(_ out: Writer, _ value: KeysReport) throws {
-    out.str(value.state)
+    try Wire.writeKeysState(out, value.state)
     try out.list(value.devices) { v0 in try Wire.writeKeysDevice(out, v0) }
     try out.list(value.keyrings) { v0 in try Wire.writeKeysRing(out, v0) }
     out.u32(value.waiting)
@@ -2378,7 +2425,7 @@ extension Wire {
   }
 
   static func readKeysReport(_ input: Reader) throws -> KeysReport {
-    let f_state = try input.str()
+    let f_state = try Wire.readKeysState(input)
     let f_devices = try input.list { try Wire.readKeysDevice(input) }
     let f_keyrings = try input.list { try Wire.readKeysRing(input) }
     let f_waiting = try input.u32()

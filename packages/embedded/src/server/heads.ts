@@ -1683,6 +1683,7 @@ export class Heads {
         ? { named: { writer: this.call.writer, ...holding.head.indexed } }
         : {}),
       read: holding.checked.value,
+      digest: Heads.#digest(holding, holding.checked.value),
       ...(holding.started ? { viewed: holding.head.field.control.version.counter } : {}),
       ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
       logged: Log.bytes(this.call.writer, row),

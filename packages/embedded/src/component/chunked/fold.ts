@@ -106,6 +106,8 @@ export interface Asked {
    * ({@link Hold}). */
   readonly read?: Value;
   /** {@link Hold} */
+  readonly digest?: string;
+  /** {@link Hold} */
   readonly viewed?: number;
   /** {@link Hold} */
   readonly moved?: true;
@@ -291,8 +293,9 @@ export class Folder {
     asked: Asked,
     value: Value,
     bodies: Bodies,
+    seed?: string,
   ): Promise<{ control: Fields<"chunkHeads">; field: Field }> {
-    const first = Field.first(asked, asked.kind, value);
+    const first = Field.first(asked, asked.kind, value, seed);
     const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
     for (const body of first.bodies) bodies.write(body.inc, body.chunk);
     for (const { inc, map } of first.maps)
@@ -337,7 +340,7 @@ export class Folder {
           : asked.slice.rows.length === 0)
       )
         return { kind: "idle" };
-      opened = await this.#start(asked, asked.read ?? asked.value, bodies);
+      opened = await this.#start(asked, asked.read ?? asked.value, bodies, asked.digest);
       this.#born = true;
     } else
       opened = {
@@ -354,6 +357,7 @@ export class Folder {
       (stored === null || asked.viewed === undefined || asked.viewed === control.version.counter)
         ? asked.read
         : asked.value;
+    if (from === (asked.read ?? asked.value)) field.digest(from, asked.digest);
     await field.adopted(from);
     const chain = field.chain;
     for (const adoption of chain)

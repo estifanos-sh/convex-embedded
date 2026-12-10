@@ -946,7 +946,10 @@ Hold:
     answers no field's chunks: its answer stamps and refuses (fields/merge.yaml, Answered), the
     device's own record shows pending, as authored, until the field's chunks read answers the
     transition holding it, and the row renders it there with its other fields (fields/merge.yaml,
-    Holds, Cut), so the hold reads no chunk, map or status range for an answer.
+    Holds, Cut), so the hold reads no chunk, map or status range for an answer. The check hashes
+    the value it judged once and hands that digest with the field, which the fold takes as that
+    value's digest, its seed where it starts the field, never hashing the value again
+    (principles.Cost).
   from:
     [
       Deferred,

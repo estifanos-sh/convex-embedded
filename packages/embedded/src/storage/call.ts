@@ -345,6 +345,13 @@ export interface PeersReport {
   removals: PeersRemoval[];
   rooms: PeersRoom[];
 }
+export type KeysState =
+  | { kind: "keyless" }
+  | { kind: "loading" }
+  | { kind: "pending" }
+  | { kind: "refused"; code: string; refusal?: string }
+  | { kind: "locked" }
+  | { kind: "unlocked" };
 export interface KeysDevice {
   key: Uint8Array;
   label: string;
@@ -363,7 +370,7 @@ export interface KeysRing {
   newest: boolean;
 }
 export interface KeysReport {
-  state: string;
+  state: KeysState;
   devices: KeysDevice[];
   keyrings: KeysRing[];
   waiting: number;
@@ -1585,6 +1592,37 @@ function readPeersReport(input: Reader): PeersReport {
   if ($refused !== undefined) result.refused = $refused;
   return result;
 }
+function readKeysState(input: Reader): KeysState {
+  switch (input.tag(6)) {
+    case 0: {
+      const result: Extract<KeysState, { kind: "keyless" }> = { kind: "keyless" };
+      return result;
+    }
+    case 1: {
+      const result: Extract<KeysState, { kind: "loading" }> = { kind: "loading" };
+      return result;
+    }
+    case 2: {
+      const result: Extract<KeysState, { kind: "pending" }> = { kind: "pending" };
+      return result;
+    }
+    case 3: {
+      const $code = input.str();
+      const $refusal = input.bool() ? input.str() : undefined;
+      const result: Extract<KeysState, { kind: "refused" }> = { kind: "refused", code: $code };
+      if ($refusal !== undefined) result.refusal = $refusal;
+      return result;
+    }
+    case 4: {
+      const result: Extract<KeysState, { kind: "locked" }> = { kind: "locked" };
+      return result;
+    }
+    default: {
+      const result: Extract<KeysState, { kind: "unlocked" }> = { kind: "unlocked" };
+      return result;
+    }
+  }
+}
 function readKeysDevice(input: Reader): KeysDevice {
   const $key = input.bytes();
   const $label = input.str();
@@ -1618,7 +1656,7 @@ function readKeysRing(input: Reader): KeysRing {
   return result;
 }
 function readKeysReport(input: Reader): KeysReport {
-  const $state = input.str();
+  const $state = readKeysState(input);
   const $devices = input.list(() => readKeysDevice(input));
   const $keyrings = input.list(() => readKeysRing(input));
   const $waiting = input.u32();

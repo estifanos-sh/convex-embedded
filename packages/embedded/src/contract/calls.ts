@@ -351,6 +351,17 @@ export const BINDING_DECLARATION = {
       },
     },
     // docs/spec/runtime/calls.yaml, Keys
+    KeysState: {
+      tag: "kind",
+      variants: {
+        keyless: {},
+        loading: {},
+        pending: {},
+        refused: { code: "str", refusal: "str?" },
+        locked: {},
+        unlocked: {},
+      },
+    },
     KeysDevice: { fields: { key: "bytes", label: "str", current: "bool" } },
     KeysRing: {
       fields: {
@@ -368,7 +379,7 @@ export const BINDING_DECLARATION = {
     },
     KeysReport: {
       fields: {
-        state: "str",
+        state: "KeysState",
         devices: "KeysDevice[]",
         keyrings: "KeysRing[]",
         waiting: "u32",

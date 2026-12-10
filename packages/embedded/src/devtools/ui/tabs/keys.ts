@@ -2,16 +2,16 @@
 
 import { handle } from "../../../client/handle";
 import { Hex } from "../../../lib/digest";
-import type { KeysReport } from "../../../storage/call";
+import type { KeysReport, KeysState } from "../../../storage/call";
 import type { PanelClient } from "../../panel";
 import { badge, el, empty, metrics, replace, section, table } from "../dom";
 import type { Tab } from "../app";
 import type { Observed } from "../../../../../../docs/spec/sync/keys.yaml";
 
 /**
- * The device's keys as the core's `keys` report states them: the state, the account's devices,
- * each keyring held, and the sealed reads waiting and refused; never a code or a key's secret
- * ({@link Observed}). The report is observed only while this tab is shown.
+ * The device's keys as the core's `keys` report states them: the state, a refusal with its code,
+ * the account's devices, each keyring held, and the sealed reads waiting and refused; never an
+ * unlock or recovery code or a key's secret ({@link Observed}). The report is observed only while this tab is shown.
  */
 export class KeysTab implements Tab {
   readonly id = "keys";
@@ -54,7 +54,12 @@ function report(keys: KeysReport): HTMLElement {
     "div",
     {},
     metrics([
-      { label: "State", value: keys.state, warn: keys.state !== "unlocked" },
+      {
+        label: "State",
+        value: stated(keys.state),
+        warn: keys.state.kind !== "unlocked" && keys.state.kind !== "refused",
+        alarm: keys.state.kind === "refused",
+      },
       { label: "Devices", value: keys.devices.length },
       { label: "Keyrings", value: keys.keyrings.length },
       { label: "Reads waiting", value: keys.waiting, warn: keys.waiting > 0 },
@@ -108,4 +113,12 @@ function report(keys: KeysReport): HTMLElement {
           ),
     ),
   );
+}
+
+/** {@link Observed} */
+function stated(state: KeysState): string {
+  if (state.kind !== "refused") return state.kind;
+  return state.refusal === undefined
+    ? `refused ${state.code}`
+    : `refused ${state.code} ${state.refusal}`;
 }

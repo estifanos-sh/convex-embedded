@@ -32,7 +32,9 @@
 //!
 //! Held: signed out, the keys end `pending`; once signed in, either way, they reach the recovery
 //! slot and never report `pending` on the way; each refused session's `_embedded/keys:state`
-//! answers its typed failure, never loading; unread, the keys still send the account root's append.
+//! answers its typed failure, never loading, and the `keys` report ends `refused` with that code,
+//! never `pending` (docs/spec/sync/keys.yaml, Observed); unread, the keys still send the account
+//! root's append.
 //!
 //! Counted: the sessions, the `find` reads the deployment answered, the slots the core asked and
 //! whether one was asked after the first `find` answer (the recovery slot), and each state the
@@ -42,7 +44,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput, KeysState};
 use serde_json::Value as Json;
 use value::{Object, Value};
 
@@ -306,8 +308,11 @@ impl Device {
                         token: self.token.clone(),
                         failure: None,
                     }),
-                    CoreEffect::Keys { report } if self.states.last() != Some(&report.state) => {
-                        self.states.push(report.state);
+                    CoreEffect::Keys { report } => {
+                        let state = stated(report.state);
+                        if self.states.last() != Some(&state) {
+                            self.states.push(state);
+                        }
                     }
                     _ => {}
                 }
@@ -446,6 +451,32 @@ fn first_session(
     })
 }
 
+/// A reported state as one text: a refusal as `refused` and its code and refusal, as
+/// `keys.state`'s answer is counted.
+pub(super) fn stated(state: KeysState) -> String {
+    match state {
+        KeysState::Keyless => "keyless".to_owned(),
+        KeysState::Loading => "loading".to_owned(),
+        KeysState::Pending => "pending".to_owned(),
+        KeysState::Refused { code, refusal } => match refusal {
+            Some(refusal) => format!("refused {code} {refusal}"),
+            None => format!("refused {code}"),
+        },
+        KeysState::Locked => "locked".to_owned(),
+        KeysState::Unlocked => "unlocked".to_owned(),
+    }
+}
+
+/// Whether the last state the keys reported is `refused` with the code `keys.state` answered.
+fn reported(counted: &Counted) -> bool {
+    counted
+        .before
+        .iter()
+        .chain(&counted.states)
+        .next_back()
+        .is_some_and(|state| *state == format!("refused {}", counted.answered))
+}
+
 pub(super) fn run(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale keysload <pack> [dir]");
@@ -526,12 +557,13 @@ pub(super) fn run(args: &[String]) -> ExitCode {
                 && typed(&find, "EMBEDDED_INVALID_ARGUMENT")
                 && root.roots > 0
                 && typed(&root, "EMBEDDED_INVALID_ARGUMENT")
+                && [&long, &find, &root].into_iter().all(reported)
                 && unread.minted
                 && unread.appends > 0;
             println!(
                 "gate {}",
                 serde_json::json!({
-                    "gate": "keys load: a session mints its slots once signed in, reports pending signed out, and refuses a principal past its bound, a find and a root typed",
+                    "gate": "keys load: a session mints its slots once signed in, reports pending signed out, and refuses a principal past its bound, a find and a root typed, reported refused with the code",
                     "pass": pass,
                 })
             );
