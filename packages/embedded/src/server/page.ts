@@ -44,6 +44,7 @@ import type {
 } from "../../../../docs/spec/sync/pages.yaml";
 import type { Grown, Pass, Spent } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Refused as Reset } from "../../../../docs/spec/sync/reset.md";
+import type { Scope } from "../../../../docs/spec/sync/peers.yaml";
 
 /** {@link Watch} */
 export const openValidator = () =>
@@ -71,6 +72,8 @@ const spanFields = () => {
   return fields;
 };
 
+const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
+
 /** A held page run again over the span the device holds it at ({@link Watch}, {@link Stateless}). */
 export const rerunValidator = () =>
   v.object({
@@ -78,9 +81,9 @@ export const rerunValidator = () =>
     ...spanFields(),
     /** {@link Fingerprint}: the rows the device holds of the page, 8 bytes each, whose bodies stay. */
     known: v.bytes(),
+    /** {@link Scope} */
+    scoped: v.optional(v.array(rowValidator())),
   });
-
-const rowValidator = () => v.object({ table: v.string(), rowId: v.string() });
 
 /**
  * The handler threw: the page holds no rows, and what it read before the throw stays held. An
@@ -122,6 +125,8 @@ export const rowsRequestValidator = () =>
     known: v.bytes(),
     /** {@link Withholds} */
     withholds: v.optional(v.bytes()),
+    /** {@link Scope} */
+    scoped: v.optional(v.array(rowValidator())),
     result: v.optional(v.string()),
     since: v.optional(v.int64()),
     follows: v.optional(
@@ -387,8 +392,7 @@ export class Page {
 
   /** {@link Stateless}, {@link Withheld}, {@link Reset}: any throw but a typed refusal fails the query. */
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
-    const bounds = new Bounds(ctx, this.installation.component.rows.page);
-    await bounds.read();
+    const { bounds, scoped } = await this.keys(ctx, request.kind === "rerun" ? request.scoped : []);
     let pieces: Piece[];
     let pages: PageResult[];
     if (request.kind === "open") {
@@ -402,7 +406,7 @@ export class Page {
       }
     } else {
       const covered = Page.covered(await bounds.open(request));
-      const ask = { known: request.known, whole: true };
+      const ask = { known: request.known, whole: true, ...scoped };
       pieces = await this.tile(ctx, bounds, covered, request.rows, ask, request.pin);
       pages = await this.answers(ctx, bounds, pieces, ask);
     }
@@ -576,18 +580,33 @@ export class Page {
    * under read the stamp ({@link Reset}).
    */
   async rows(ctx: Reader, request: RowsRequest): Promise<RowsAnswered> {
-    const bounds = new Bounds(ctx, this.installation.component.rows.page);
-    let answered: RowsAnswered | undefined;
-    try {
-      answered = await this.answered(ctx, bounds, request);
-      return answered;
-    } finally {
-      if (answered === undefined) await bounds.read();
-    }
+    const { bounds, scoped } = await this.keys(ctx, request.scoped);
+    return await this.answered(ctx, bounds, request, scoped);
   }
 
-  private async answered(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<RowsAnswered> {
-    const answer = Pages.answer(await this.found(ctx, bounds, request));
+  /** {@link Sealed}, {@link Scope} */
+  private async keys(
+    ctx: Reader,
+    rows: readonly { table: string; rowId: string }[] = [],
+  ): Promise<{ bounds: Bounds; scoped: Pick<Ask, "scoped"> }> {
+    const { page } = this.installation.component.rows;
+    const { units, ...ring } = await ctx.runQuery(
+      page,
+      rows.length === 0 ? {} : { rows: [...rows] },
+    );
+    return {
+      bounds: new Bounds(ctx, page, ring),
+      scoped: units === undefined || units.length === 0 ? {} : { scoped: units },
+    };
+  }
+
+  private async answered(
+    ctx: Reader,
+    bounds: Bounds,
+    request: RowsRequest,
+    scoped: Pick<Ask, "scoped">,
+  ): Promise<RowsAnswered> {
+    const answer = Pages.answer(await this.found(ctx, bounds, request, scoped));
     switch (answer.kind) {
       case "split":
         return { split: true };
@@ -612,8 +631,13 @@ export class Page {
   }
 
   /** {@link Watch}: what the span's read carries past what `request` names. */
-  private async found(ctx: Reader, bounds: Bounds, request: RowsRequest): Promise<Found> {
-    const spanned = await this.spanned(ctx, bounds, request);
+  private async found(
+    ctx: Reader,
+    bounds: Bounds,
+    request: RowsRequest,
+    scoped: Pick<Ask, "scoped">,
+  ): Promise<Found> {
+    const spanned = await this.spanned(ctx, bounds, request, scoped);
     switch (spanned.kind) {
       case "ran":
         break;
@@ -715,12 +739,14 @@ export class Page {
     ctx: Reader,
     bounds: Bounds,
     request: RowsRequest,
+    scoped: Pick<Ask, "scoped">,
   ): Promise<
     | Exclude<Found, { kind: "same" | "rows" | "whole" }>
     | { kind: "ran"; answered: Answered; bytes: number }
   > {
     const covered = Page.covered(await bounds.open(request));
     const ask = {
+      ...scoped,
       known: request.known,
       ...(request.withholds === undefined ? {} : { withholds: request.withholds }),
       whole: false,

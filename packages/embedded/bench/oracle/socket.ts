@@ -50,8 +50,8 @@
  * documents (`{"frames": [], "settles": [{name, calls, components, reads, read, written,
  * tabled}]}`); `{"pulls": true}` each query's runs
  * so far by its request's kind (`{"frames": [], "pulls": {kind: {runs, ranges, gets, read,
- * invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that answered
- * it, `handed` the bytes of the values each seated session was handed);
+ * components, invalidated, diverged}}, "handed": {seat: {kind: bytes}}}`, `diverged` the runs that
+ * answered it, `handed` the bytes of the values each seated session was handed);
  * `{"rows": table}` the documents the table holds (`{"frames": [], "rows": [doc]}`);
  * `{"written": true}` the bytes every
  * committed mutation wrote so far, by table (`{"frames": [], "written": {table: bytes}}`);
@@ -312,7 +312,8 @@ class Socket {
   readonly #pushes: (Counted & { session: Session; at: number; since: number | undefined })[] = [];
   /** Each scheduled job run, in commit order, with what it spent. */
   readonly settles: Ran[] = [];
-  /** Each pull kind's runs and the index ranges and point reads they spent. */
+  /** Each pull kind's runs, the index ranges and point reads they spent and their component
+   * calls. */
   readonly pulls = new Map<
     string,
     {
@@ -320,6 +321,7 @@ class Socket {
       ranges: number;
       gets: number;
       read: number;
+      components: number;
       invalidated: number;
       diverged: number;
     }
@@ -415,6 +417,7 @@ class Socket {
     const request: unknown = Reflect.get(Object(query.args), "request");
     const kind = String(Reflect.get(Object(request), "kind") ?? query.udfPath);
     const before = { ...this.#store.counted };
+    const called = new Map(this.#registry.called);
     const invalidated =
       query.read !== undefined &&
       this.#store.overlap(query.read.reads, this.#store.since(query.read.at)).length > 0;
@@ -446,10 +449,12 @@ class Socket {
         ranges: 0,
         gets: 0,
         read: 0,
+        components: 0,
         invalidated: 0,
         diverged: 0,
       };
       held.runs += 1;
+      for (const calls of Object.values(this.#components(called))) held.components += calls;
       if (invalidated) held.invalidated += 1;
       if (diverged) held.diverged += 1;
       held.ranges += this.#store.counted.ranges - before.ranges;

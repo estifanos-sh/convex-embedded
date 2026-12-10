@@ -1579,6 +1579,16 @@ impl RowsLane {
             .read(|store| Ok(store.remote().held().prints(&key)?))
     }
 
+    /// docs/spec/sync/peers.yaml, Scope
+    fn projected(
+        session: &Session,
+        prints: &[storage::RemotePrint],
+    ) -> RemoteResult<Vec<storage::RemotePrint>> {
+        session
+            .store
+            .read(|store| Ok(store.rooms().projected(prints)?))
+    }
+
     fn unmark(&mut self, page_id: &Arc<str>, held: &HeldPage) {
         let entry = (held.scope.clone(), held.position.clone());
         if self
@@ -2655,14 +2665,19 @@ impl RowsLane {
         let Some(page_id) = work.rerun.take() else {
             return Ok(None);
         };
-        let Some((Some(Value::Object(span)), known)) = self
+        let Some((Some(Value::Object(span)), known, prints)) = self
             .pages
             .get(&page_id)
-            .map(|held| (held.seam.clone(), held.printed()))
+            .map(|held| (held.seam.clone(), held.printed(), Arc::clone(&held.prints)))
         else {
             return Err(RemoteError::protocol("a re-run page names no span"));
         };
-        let request = PageRequest::Rerun { span, known };
+        let scoped = Self::projected(session, &prints)?;
+        let request = PageRequest::Rerun {
+            span,
+            known,
+            scoped,
+        };
         self.request(session, &request, Then::Rerun { page_id })?;
         Ok(Some(work))
     }
@@ -3650,6 +3665,7 @@ impl RowsLane {
         let follows = self.tails.follows(session, &page_id, &page.prints)?;
         page.followed = true;
         let page = &**page;
+        let scoped = Self::projected(session, &page.prints)?;
         let Some(Value::Object(seam)) = &page.seam else {
             return Ok(());
         };
@@ -3663,6 +3679,7 @@ impl RowsLane {
             ),
             &follows,
             Span::withholds(&page.prints),
+            &scoped,
         );
         let watch = Box::new(PageWatch {
             subscriber_id: session.pull(args)?,

@@ -2570,7 +2570,36 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    rooms: {
+    rows: {
+      page: FunctionReference<
+        "query",
+        "internal",
+        { rows?: Array<{ rowId: string; table: string }> },
+        {
+          caps: ArrayBuffer;
+          key: ArrayBuffer;
+          mac: ArrayBuffer;
+          units?: Array<{
+            rowId: string;
+            table: string;
+            units: Array<{
+              cells: Array<{ cell: string; source: number }>;
+              epoch?: ArrayBuffer;
+              marks: ArrayBuffer;
+              sources: ArrayBuffer;
+              unit: string;
+            }>;
+          }>;
+        },
+        Name
+      >;
+      span: FunctionReference<
+        "query",
+        "internal",
+        {},
+        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
+        Name
+      >;
       units: FunctionReference<
         "query",
         "internal",
@@ -2586,22 +2615,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             unit: string;
           }>;
         }>,
-        Name
-      >;
-    };
-    rows: {
-      page: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
-        Name
-      >;
-      span: FunctionReference<
-        "query",
-        "internal",
-        {},
-        { caps: ArrayBuffer; key: ArrayBuffer; mac: ArrayBuffer },
         Name
       >;
     };

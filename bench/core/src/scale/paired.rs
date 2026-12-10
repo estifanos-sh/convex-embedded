@@ -86,6 +86,7 @@ use super::device::{Driven, request};
 use super::driver::base64;
 use super::heavy::Socket;
 
+pub(super) mod answers;
 pub(super) mod spaced;
 
 const RUN: &str = "paired";

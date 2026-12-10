@@ -10,6 +10,7 @@ import { Value } from "../client/value";
 import { Writer } from "../lib/writer";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
+import { unitsValidator } from "../component/pages";
 import { Lineage } from "../component/sequenced/lineage";
 import { Domain } from "../lib/domain";
 import { hashValue } from "../lib/hash";
@@ -124,6 +125,8 @@ export const askValidator = () =>
     follows: v.optional(v.array(v.string())),
     /** {@link Withholds}: the count and sum of the withheld rows the device holds. */
     withholds: v.optional(v.bytes()),
+    /** {@link Scope} */
+    scoped: v.optional(unitsValidator()),
   });
 export type Ask = Infer<ReturnType<typeof askValidator>>;
 
@@ -323,30 +326,39 @@ export class Answer {
         rows.map(({ table, rowId }) => ({ table, rowId })),
       );
     await Answer.#files(ctx, sent, stored, sized);
-    await Answer.#roomed(ctx, installation, rows, sized);
+    await Answer.#roomed(ctx, installation, rows, ask.scoped ?? [], sized);
     return sized.answered;
   }
 
   /**
-   * {@link Ranked}, {@link Scope}: every answer returning a scope's rows, a row of a table with an
-   * audience, sealed or keyless, or a plain row its account scope's frames rendered, carries each
-   * such row's fold units, whether or not its part moved, so a moved mark always reaches the
-   * device, one component read for them all.
+   * {@link Ranked}, {@link Scope}: every answer returning a room's rows, a row of a table with an
+   * audience, sealed or keyless, carries each such row's fold units, whether or not its part moved,
+   * so a moved mark always reaches the device, one component read for them all. An answer of no
+   * room row carries none and costs nothing more.
    */
   static async #roomed(
     this: void,
     ctx: Reader,
     installation: Installation,
     rows: readonly QueryRow[],
+    scoped: NonNullable<Ask["scoped"]>,
     sized: Sized,
   ): Promise<void> {
-    if (rows.length === 0) return;
-    const units = await ctx.runQuery(installation.component.rooms.units, {
-      rows: rows.map(({ table, rowId }) => ({ table, rowId })),
+    const roomed = rows.filter(({ table }) => installation.roomed(table));
+    const named = new Map(scoped.map((held) => [memberKey(held.table, held.rowId), held]));
+    const plain = rows.flatMap(({ table, rowId }) => {
+      const held = installation.roomed(table) ? undefined : named.get(memberKey(table, rowId));
+      return held === undefined ? [] : [held];
     });
-    if (units.length === 0 && !rows.some(({ table }) => installation.roomed(table))) return;
+    if (roomed.length === 0 && plain.length === 0) return;
+    const units =
+      roomed.length === 0
+        ? []
+        : await ctx.runQuery(installation.component.rows.units, {
+            rows: roomed.map(({ table, rowId }) => ({ table, rowId })),
+          });
     // The encoding's own bytes: `Answer.rooms` answers a view of a buffer with room to spare.
-    await sized.set("rooms", Answer.rooms(units).slice().buffer);
+    await sized.set("rooms", Answer.rooms([...units, ...plain]).slice().buffer);
   }
 
   static #change(this: void, { row, files, text }: Sent): Answered["changes"][number] {

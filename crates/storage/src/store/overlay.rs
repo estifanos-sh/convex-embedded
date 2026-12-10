@@ -316,6 +316,21 @@ impl Txn<'_> {
         Ok(self.origin_standing(table, id)?.rowed.is_some())
     }
 
+    /// docs/spec/sync/peers.yaml, Scope
+    pub(super) fn room_projected(
+        &self,
+        rows: &[crate::RemotePrint],
+    ) -> Result<Vec<crate::RemotePrint>, StorageError> {
+        let mut projected = Vec::new();
+        for row in rows {
+            let (standing, units) = self.origin_room(&row.table, &row.id)?;
+            if standing.stands() || !units.is_empty() {
+                projected.push(row.clone());
+            }
+        }
+        Ok(projected)
+    }
+
     /// Whether a room's render stands on any row of the partition: the partition's count of them
     /// read once a stay, then set by the first render that stands on one. A rolled back render
     /// leaves it set, which costs only the reads it spares.

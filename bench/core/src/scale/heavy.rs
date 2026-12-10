@@ -193,6 +193,19 @@ impl Socket {
             .collect())
     }
 
+    /// The runs of the core's subscriptions of `kind` so far, the documents they read, the index
+    /// ranges they spent and the component calls they made.
+    pub(super) fn pulled(&mut self, kind: &str) -> Result<[u64; 4], String> {
+        let answer = self.line(r#"{"pulls":true}"#)?;
+        let count = |key: &str| answer["pulls"][kind][key].as_u64().unwrap_or(0);
+        Ok([
+            count("runs"),
+            count("read"),
+            count("ranges"),
+            count("components"),
+        ])
+    }
+
     /// The runs of the core's `embedded:pull` `identity` subscription so far that answered
     /// `diverged` (docs/spec/sync/drift.yaml, Diverged).
     pub(super) fn diverged(&mut self) -> Result<u64, String> {

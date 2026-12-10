@@ -69,7 +69,6 @@ import type * as reset from "../reset.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as room from "../room.js";
-import type * as rooms from "../rooms.js";
 import type * as rows from "../rows.js";
 import type * as sequenced_absorbed from "../sequenced/absorbed.js";
 import type * as sequenced_admissions from "../sequenced/admissions.js";
@@ -197,7 +196,6 @@ const fullApi: ApiFromModules<{
   rev: typeof rev;
   revision: typeof revision;
   room: typeof room;
-  rooms: typeof rooms;
   rows: typeof rows;
   "sequenced/absorbed": typeof sequenced_absorbed;
   "sequenced/admissions": typeof sequenced_admissions;

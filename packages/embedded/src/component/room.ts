@@ -14,7 +14,7 @@ import { type Author, type Era, Rank } from "../sequence/room/rank";
 import { Reference } from "../sequence/room/reference";
 import { decodeNamed, decodeScope, encodeScope, type Scope } from "../sequence/room/scope";
 import { Replicas } from "./sequenced/replicas";
-import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
+import type { Doc, Id, MutationCtx } from "./server";
 import type {
   Departed,
   Ranked,
@@ -114,15 +114,6 @@ export interface RenderedFrame {
   readonly scope: Scope;
   readonly reference: Reference;
   readonly arrives: boolean;
-}
-
-/** A fold unit as the answer carries it with its row's cells. */
-export interface Unit {
-  readonly unit: string;
-  readonly marks: ArrayBuffer;
-  readonly sources: ArrayBuffer;
-  readonly cells: { cell: string; source: number }[];
-  readonly epoch?: ArrayBuffer;
 }
 
 const SIGNATURE = 64;
@@ -583,35 +574,6 @@ export class Room {
       era,
       depth + 1n,
     );
-  }
-
-  /** {@link Ranked}: the fold units of `rows`, each with its marks and its cells' sources, and the
-   * plain unit with the row's epoch ({@link Departed}). */
-  static async units(
-    this: void,
-    db: QueryCtx["db"],
-    rows: readonly { table: string; rowId: string }[],
-  ): Promise<{ table: string; rowId: string; units: Unit[] }[]> {
-    const out = [];
-    for (const { table, rowId } of rows) {
-      const units = await db
-        .query("roomUnits")
-        .withIndex("by_unit", (q) => q.eq("table", table).eq("rowId", rowId))
-        .collect();
-      if (units.length === 0) continue;
-      out.push({
-        table,
-        rowId,
-        units: units.map(({ unit, marks, sources, cells, epoch }) => ({
-          unit,
-          marks,
-          sources,
-          cells,
-          ...(epoch === undefined ? {} : { epoch }),
-        })),
-      });
-    }
-    return out;
   }
 
   /** {@link Ranked} */

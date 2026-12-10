@@ -54,6 +54,8 @@ pub enum PageRequest {
         /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, whose
         /// bodies the answer leaves out.
         known: Vec<u8>,
+        /// docs/spec/sync/peers.yaml, Scope
+        scoped: Vec<storage::RemotePrint>,
     },
 }
 
@@ -63,8 +65,15 @@ impl PageRequest {
     pub fn args(&self) -> ConvexArgs {
         let (request, kind) = match self {
             Self::Open { open } => (Object::of(open.clone()), "open"),
-            Self::Rerun { span, known } => (
-                Object::of(span.clone()).value("known", Value::Bytes(known.clone())),
+            Self::Rerun {
+                span,
+                known,
+                scoped,
+            } => (
+                Span::scoped(
+                    Object::of(span.clone()).value("known", Value::Bytes(known.clone())),
+                    scoped,
+                ),
                 "rerun",
             ),
         };
@@ -206,10 +215,14 @@ impl Span {
         (result, owed, since): (Option<&str>, bool, Option<i64>),
         follows: &[Follows],
         withholds: Option<[u8; 12]>,
+        scoped: &[storage::RemotePrint],
     ) -> ConvexArgs {
-        let mut rows = Object::of(seam.clone())
-            .text("kind", "rows")
-            .value("known", Value::Bytes(known));
+        let mut rows = Self::scoped(
+            Object::of(seam.clone())
+                .text("kind", "rows")
+                .value("known", Value::Bytes(known)),
+            scoped,
+        );
         if let Some(withholds) = withholds {
             rows = rows.value("withholds", Value::Bytes(withholds.to_vec()));
         }
@@ -278,6 +291,23 @@ impl Span {
             page_id: page_id.to_owned(),
             page,
         })))
+    }
+
+    /// docs/spec/sync/peers.yaml, Scope
+    fn scoped(request: Object, scoped: &[storage::RemotePrint]) -> Object {
+        if scoped.is_empty() {
+            return request;
+        }
+        let rows = scoped
+            .iter()
+            .map(|row| {
+                Object::default()
+                    .text("table", &row.table)
+                    .text("rowId", &row.id)
+                    .finish()
+            })
+            .collect();
+        request.value("scoped", Value::Array(rows))
     }
 
     /// docs/spec/sync/pages.yaml, Withholds: the count of the withheld rows `held` holds and the

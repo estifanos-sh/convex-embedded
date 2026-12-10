@@ -108,6 +108,14 @@ impl Rooms<'_> {
         })
     }
 
+    /// docs/spec/sync/peers.yaml, Scope
+    pub fn projected(
+        &self,
+        rows: &[crate::RemotePrint],
+    ) -> Result<Vec<crate::RemotePrint>, StorageError> {
+        self.store.read(|txn| txn.room_projected(rows))
+    }
+
     /// What the store holds of each row of `rows`, by table and whichever id names it: the id it
     /// files the row under, whether the row shows this device's own writes alone, and its value;
     /// none for a row it files under no id (docs/spec/sync/peers.yaml, Released).
