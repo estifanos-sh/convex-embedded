@@ -63,39 +63,7 @@ typedef void (*CemHand)(void*);
 typedef void (*CemReleased)(void*, bool);
 
 #if defined(__ANDROID__)
-typedef struct CemHeader {
-  struct CemSlice name;
-  struct CemSlice value;
-} CemHeader;
-#endif
-
-#if defined(__ANDROID__)
 typedef void (*CemAndroidSettled)(void*, bool, struct CemSlice, double);
-#endif
-
-#if defined(__ANDROID__)
-typedef struct CemFetchRequest {
-  struct CemSlice url;
-  struct CemSlice method;
-  const struct CemHeader *headers;
-  uintptr_t headers_len;
-  struct CemSlice body;
-} CemFetchRequest;
-#endif
-
-#if defined(__ANDROID__)
-typedef struct CemFetchReply {
-  uint32_t status;
-  struct CemSlice status_text;
-  const struct CemHeader *headers;
-  uintptr_t headers_len;
-  struct CemSlice body;
-  struct CemSlice url;
-} CemFetchReply;
-#endif
-
-#if defined(__ANDROID__)
-typedef void (*CemAndroidFetched)(void*, struct CemSlice, const struct CemFetchReply*);
 #endif
 
 #ifdef __cplusplus
@@ -181,6 +149,10 @@ bool cem_value_walk(const uint8_t *value,
 void cem_tally(uint64_t (*out)[8]);
 #endif
 
+#if defined(CONVEX_EMBEDDED_DIAGNOSTICS)
+void cem_gate(bool closed);
+#endif
+
 uint64_t cem_hold_open(void);
 
 void cem_hold_close(uint64_t hold);
@@ -212,45 +184,22 @@ bool cem_android_assets(void **out, struct CemBuffer *error);
 #endif
 
 #if defined(__ANDROID__)
-bool cem_android_opened(uint64_t handle, struct CemBuffer *error);
+bool cem_android_key(struct CemSlice store,
+                     void *context,
+                     CemAndroidSettled settled,
+                     struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_opened(uint64_t handle, struct CemSlice store, struct CemBuffer *error);
+#endif
+
+#if defined(__ANDROID__)
+bool cem_android_perform(uint64_t handle, struct CemSlice effects, struct CemBuffer *error);
 #endif
 
 #if defined(__ANDROID__)
 bool cem_android_closing(uint64_t handle, struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_socket_open(uint64_t handle,
-                             uint32_t socket,
-                             struct CemSlice url,
-                             const struct CemHeader *headers,
-                             uintptr_t count,
-                             void *context,
-                             CemAndroidSettled settled,
-                             struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_socket_gone(uint64_t handle,
-                             uint32_t socket,
-                             void *context,
-                             CemAndroidSettled settled,
-                             struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_socket_send(uint64_t handle,
-                             uint32_t socket,
-                             struct CemSlice message,
-                             struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_socket_close(uint64_t handle,
-                              uint32_t socket,
-                              int32_t code,
-                              struct CemSlice reason,
-                              struct CemBuffer *error);
 #endif
 
 #if defined(__ANDROID__)
@@ -289,107 +238,14 @@ bool cem_android_export_blob(uint64_t handle,
 #endif
 
 #if defined(__ANDROID__)
-bool cem_android_upload(uint64_t handle,
-                        struct CemSlice url,
-                        struct CemSlice content_type,
-                        uint32_t op,
-                        uint64_t size,
-                        void *context,
-                        CemAndroidSettled settled,
-                        struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_download(uint64_t handle,
-                          struct CemSlice url,
-                          uint32_t op,
-                          uint32_t chunk,
-                          void *context,
-                          CemAndroidSettled settled,
-                          struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_cancel_download(uint64_t handle, uint32_t op, struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_advertise(uint64_t handle,
-                           struct CemSlice key,
-                           uint32_t port,
-                           struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_browse(uint64_t handle,
-                        struct CemSlice add,
-                        struct CemSlice drop,
-                        struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_unadvertise(uint64_t handle, struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_slot_read(struct CemSlice store,
-                           struct CemSlice name,
-                           bool synced,
-                           const uint32_t *count,
-                           void *context,
-                           CemAndroidSettled settled,
-                           struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_slot_fill(struct CemSlice store,
-                           struct CemSlice name,
-                           bool synced,
-                           struct CemSlice secret,
-                           const uint32_t *count,
-                           void *context,
-                           CemAndroidSettled settled,
-                           struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_slot_mark(struct CemSlice store,
-                           struct CemSlice name,
-                           uint32_t count,
-                           void *context,
-                           CemAndroidSettled settled,
-                           struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
-bool cem_android_slot_empty(struct CemSlice store,
-                            struct CemSlice name,
-                            bool synced,
-                            void *context,
-                            CemAndroidSettled settled,
-                            struct CemBuffer *error);
-#endif
-
-#if defined(__ANDROID__)
 bool cem_android_slot_clear(struct CemSlice store,
                             void *context,
                             CemAndroidSettled settled,
                             struct CemBuffer *error);
 #endif
 
-#if defined(__ANDROID__)
-bool cem_android_fetch(const struct CemFetchRequest *request,
-                       void *context,
-                       CemAndroidFetched fetched,
-                       struct CemBuffer *error);
-#endif
-
 #if (defined(__ANDROID__) && defined(CONVEX_EMBEDDED_DIAGNOSTICS))
 bool cem_android_memory(double *out, struct CemBuffer *error);
-#endif
-
-#if (defined(__ANDROID__) && defined(CONVEX_EMBEDDED_DIAGNOSTICS))
-bool cem_android_hold(bool closed, struct CemBuffer *error);
 #endif
 
 #ifdef __cplusplus
