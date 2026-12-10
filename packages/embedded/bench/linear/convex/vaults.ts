@@ -1,4 +1,5 @@
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated } from "./_embedded/vaults";
@@ -121,6 +122,16 @@ export const list = replicated.query({
       .query("secrets")
       .withIndex("by_vault", (q) => q.eq("vault", vault))
       .collect(),
+});
+
+/** The rows of `vault` in `n` order, a page at a time. */
+export const page = replicated.query({
+  args: { vault: v.id("vaults"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { vault, paginationOpts }) =>
+    await ctx.db
+      .query("secrets")
+      .withIndex("by_vault", (q) => q.eq("vault", vault))
+      .paginate(paginationOpts),
 });
 
 /** The vault `vault`, which a member's device holds before it writes into it. */

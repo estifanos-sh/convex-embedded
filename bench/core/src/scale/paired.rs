@@ -52,6 +52,10 @@
 //!   the deployment's own write prunes that node, so Bob's push, as he returns, is rejected
 //!   (`NOT_FOUND`): his settle decides his room frame and signs the verdict, which reaches Alice
 //!   offline, who shows the tree as she last landed it (docs/spec/sync/peers.yaml, Released).
+//! - `approved`: that second device, approved after the vault's room exists and holding the vault
+//!   row alone (`vaults:vault`), none of its sealed rows, is seated in the vault's room: its keys
+//!   learn the audience from the deployment's answer of the audience row (docs/spec/sync/peers.yaml,
+//!   Keyrings, Room).
 //! - `carried`: a second device of Alice's, approved by its request, takes her first device's
 //!   offline write by custody and pushes it carried, its room frame as `y`, which is admitted
 //!   (docs/spec/sync/peers.yaml, Carried).
@@ -60,6 +64,10 @@
 //!   the dialer dials again and the acceptor takes the new link over the one it still counts, so
 //!   the world quiets with one link between them and Alice's offline write reaches the
 //!   deployment through her second device (docs/spec/sync/peers.yaml, Members, Dialed).
+//! - `reset`: the deployment resets Bob's socket and refuses the next while his network stays up,
+//!   and Alice writes online: her frame crosses the link, and Bob's list, answering from his store
+//!   as a device whose socket is lost does, shows her row (docs/spec/sync/status.yaml, States;
+//!   docs/spec/queries/watches.yaml, Connected).
 //! - `removed`: Bob, offline, writes while still seated; Alice removes him (`vaults:remove`) and
 //!   writes offline: no byte crosses to Bob, whose view lacks the row.
 //! - `learns`: Bob returns; his log read is refused naming the `Remove`, which his keys verify
@@ -110,6 +118,8 @@ const AUDIENCE: u32 = 2;
 const MEMBERS: u32 = 3;
 /// docs/spec/sync/peers.yaml, Scope: a plain sheet, a row of the account scope.
 const SHEET: u32 = 4;
+/// The vault's rows a page at a time (`vaults:page`), as an application's paginated list reads them.
+const PAGED: u32 = 5;
 
 /// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
 /// subject the session, which Convex Auth's `getSession` answers is `user`'s.
@@ -155,6 +165,9 @@ struct Peer {
     /// The marker writes that failed, each its slot's name.
     failed: Vec<String>,
     online: bool,
+    /// The deployment refuses the device's every socket while its network stays up, as a proxy
+    /// that resets each connection does: no `offline` reaches the core.
+    refused: bool,
     socket: Option<u32>,
     endpoint: bool,
     key: Option<[u8; 32]>,
@@ -190,6 +203,7 @@ impl Peer {
             unmarked: 0,
             failed: Vec::new(),
             online: true,
+            refused: false,
             socket: None,
             endpoint: false,
             key: None,
@@ -404,7 +418,17 @@ impl World {
         let wire = std::mem::take(&mut peer.driven.wire);
         if !wire.is_empty() {
             busy = true;
-            if peer.online {
+            if peer.refused {
+                for effect in &wire {
+                    if let CoreEffect::Connect { socket, .. } = effect {
+                        inputs.push(CoreInput::Closed {
+                            socket: *socket,
+                            reason: "refused".to_owned(),
+                            code: None,
+                        });
+                    }
+                }
+            } else if peer.online {
                 for effect in &wire {
                     if let CoreEffect::Connect { socket, .. } = effect {
                         peer.socket = Some(*socket);
@@ -752,6 +776,24 @@ impl World {
         self.settle()
     }
 
+    /// Device `at`'s watch of the vault row alone, the audience row, as an application's list of
+    /// its spaces holds each space's row.
+    fn hold(&mut self, at: usize, vault: &Value) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        let provider = peer.provider;
+        peer.driven.drive(vec![CoreInput::Watch {
+            watch: AUDIENCE,
+            provider,
+            request: request(
+                CallKind::Query,
+                "vaults:vault",
+                &object(&[("vault", vault.clone())]),
+            ),
+            hosted: true,
+        }])?;
+        self.settle()
+    }
+
     /// Device `at`'s core ends and a fresh one opens its store, `online` or not: its endpoint went
     /// with it, so every link it held ends at the far end.
     /// `between` is handed the store's path while no core holds it.
@@ -781,6 +823,22 @@ impl World {
         peer.driven.relaunch_between(true, between)?;
         peer.online = online;
         peer.boot()?;
+        self.settle()
+    }
+
+    /// The deployment refuses device `at`'s sockets, its open one ended, or takes them again,
+    /// while its network stays up.
+    fn refuse(&mut self, at: usize, refused: bool) -> Result<(), String> {
+        let peer = self.peers.get_mut(at).ok_or("no such device")?;
+        peer.refused = refused;
+        peer.online = !refused;
+        if refused && let Some(socket) = peer.socket.take() {
+            peer.driven.drive(vec![CoreInput::Closed {
+                socket,
+                reason: "reset".to_owned(),
+                code: None,
+            }])?;
+        }
         self.settle()
     }
 
@@ -1435,6 +1493,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     carried(&mut world, pack, dir, &vault, judged)?;
     accounted(&mut world, judged)?;
     halfopen(&mut world, &vault, judged)?;
+    reset(&mut world, &vault, judged)?;
     let unsent = world.call(
         1,
         CallKind::Mutation,
@@ -1726,7 +1785,25 @@ fn carried(
             )
             .map(drop)
     });
-    let watched = approved.and_then(|()| world.watch(2, vault));
+    let held = approved.and_then(|()| world.hold(2, vault));
+    let id = vault.as_str().unwrap_or_default();
+    let second = world.peers.get(2);
+    judged.check(
+        "approved",
+        held.is_ok()
+            && second.is_some_and(|second| second.seats.iter().any(|room| room.audience == id)),
+        format!(
+            "the second device, approved after the vault existed and holding its row alone ({}): keys {}, rooms {:?}",
+            held.as_ref().map_or_else(Clone::clone, |()| "held".to_owned()),
+            second.map_or("", |second| second.state.as_str()),
+            second.map_or_else(Vec::new, |second| second
+                .seats
+                .iter()
+                .map(|room| room.audience.clone())
+                .collect()),
+        ),
+    );
+    let watched = held.and_then(|()| world.watch(2, vault));
     let linked = world.links.keys().any(|(near, _)| *near == 2);
     let records = world.socket.documents("roomRecords")?;
     let failed = world.socket.failed.len();
@@ -1857,6 +1934,106 @@ fn accounted(world: &mut World, judged: &mut Judged) -> Result<(), String> {
         ),
     );
     Ok(())
+}
+
+/// `reset`: the deployment refuses Bob's sockets while his network stays up, and Alice writes
+/// online: her frame crosses the link and Bob's list shows her row, for a device whose socket is
+/// lost answers from its store (docs/spec/sync/status.yaml, States; docs/spec/queries/watches.yaml,
+/// Connected, Online; docs/spec/sync/peers.yaml, Room).
+fn reset(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    world.network(0, true)?;
+    world.network(1, true)?;
+    let peer = world.peers.get_mut(1).ok_or("no bob")?;
+    let provider = peer.provider;
+    peer.driven.published = Some(Vec::new());
+    peer.driven.drive(vec![CoreInput::Watch {
+        watch: PAGED,
+        provider,
+        request: request(
+            CallKind::Query,
+            "vaults:page",
+            &object(&[
+                ("vault", vault.clone()),
+                (
+                    "paginationOpts",
+                    object(&[("numItems", Value::Float64(64.0)), ("cursor", Value::Null)]),
+                ),
+            ]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    // The core numbers its own watches: the one this host's `PAGED` subscribes to.
+    let own = world
+        .peers
+        .get(1)
+        .and_then(|bob| bob.driven.published.as_ref())
+        .and_then(|published| {
+            published
+                .iter()
+                .find(|publication| publication.subscribers.contains(&PAGED))
+                .map(|publication| publication.watch)
+        })
+        .ok_or("bob's page was never published")?;
+    // The last publication, a loading one among them: `shown` keeps the last value through it.
+    let paged = |world: &World| -> Option<Vec<u64>> {
+        let last = world
+            .peers
+            .get(1)?
+            .driven
+            .published
+            .as_ref()?
+            .iter()
+            .rev()
+            .find(|publication| publication.watch == own)?;
+        let Some(CoreAnswer::Returned { value }) = &last.answer else {
+            return None;
+        };
+        let shown = Value::decode(value).ok()?;
+        let Some(Value::Array(rows)) = shown.get("page") else {
+            return None;
+        };
+        Some(
+            rows.iter()
+                .filter_map(|row| match row.get("n") {
+                    Some(Value::Float64(n)) => Some(*n as u64),
+                    _ => None,
+                })
+                .collect(),
+        )
+    };
+    let before = world.peers.get(1).map_or_else(String::new, shows);
+    let paged_before = paged(world);
+    world.refuse(1, true)?;
+    let paged_cut = paged(world);
+    let cut = world.peers.get(1).map_or_else(String::new, shows);
+    let sent = world.sent.get(&(0, 1)).copied().unwrap_or(0);
+    let wrote = world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:write",
+        &row(vault, 7.0, "alice"),
+    );
+    let crossed = world.sent.get(&(0, 1)).copied().unwrap_or(0) - sent;
+    let paged_after = paged(world);
+    let bob = world.peers.get(1).ok_or("no bob")?;
+    let shown = bob.shown();
+    judged.check(
+        "reset",
+        wrote.is_ok()
+            && crossed > 0
+            && shown.as_ref().is_some_and(|rows| rows.contains_key(&7))
+            && paged_after.as_ref().is_some_and(|rows| rows.contains(&7)),
+        format!(
+            "bob showed {before} online and {cut} once the deployment reset his socket and refused the next, his page {paged_before:?} then {paged_cut:?}; alice wrote 7 online: {}; {crossed} byte(s) crossed to bob, who shows {} and his page {paged_after:?} (refused {}, page refused {})",
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            shows(bob),
+            bob.driven.refused(LIST).unwrap_or("nothing"),
+            bob.driven.refused(own).unwrap_or("nothing"),
+        ),
+    );
+    world.refuse(1, false)?;
+    world.network(1, false)
 }
 
 fn halfopen(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {

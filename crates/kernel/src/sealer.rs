@@ -789,6 +789,14 @@ impl Sealer {
     /// its user a member makes sealing to that audience wait for the `Remove`.
     pub(crate) fn changed(&mut self, store: &EmbeddedStore, row: &remote::ChangedRow) {
         let (table, id) = (row.table.as_str(), row.id.as_str());
+        // docs/spec/sync/peers.yaml, Keyrings
+        if !row.deleted
+            && self.audience(table)
+            && let Some(held) = hosted(store, table, id)
+            && let Some(keys) = self.held.keys_mut()
+        {
+            self.keyed |= keys.met(table, &held);
+        }
         let Some(readers) = self.readers.get(table) else {
             return;
         };
@@ -1021,6 +1029,16 @@ impl Sealer {
             moved = true;
         }
         Ok(moved)
+    }
+
+    /// docs/spec/sync/peers.yaml, Keyrings
+    fn audience(&self, table: &str) -> bool {
+        self.readers.values().any(|readers| readers.table == table)
+            || self
+                .fields
+                .values()
+                .flatten()
+                .any(|field| field.table == table)
     }
 
     /// Whether `table` holds memberships, whose inserts the deployment never decides.

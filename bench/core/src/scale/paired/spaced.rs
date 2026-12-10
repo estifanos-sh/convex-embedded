@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreInput};
+use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
 use super::{Driven, Peer, Socket, URL, World, object, request, signed};
@@ -50,6 +50,7 @@ const PAGE: u32 = 12;
 const BLOCKS: u32 = 13;
 const OUTLINE: u32 = 14;
 const MEMBERS: u32 = 15;
+const LISTED: u32 = 16;
 /// What `blocks:type` (`demos/notes/convex/blocks.ts`) reads and writes run as a plain Convex
 /// mutation, as Convex counts it: the block (`open`), the caller's `members` row and the page's
 /// `meta` row (`live`), and the block again under its patch, which writes it.
@@ -73,6 +74,7 @@ const FOLLOWS: &str = "F1: the bytes a follower is handed a remote keystroke int
 const DOCUMENTS: &str = "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)";
 const CONFLICTS: &str = "two members' pushes and their settles meet no write conflict at depths 1, 19 and 1000 (fields/log.yaml, Root, Spelled; owner rulings 11-03, 11-14)";
 const CALLS: &str = "a push and a settle each make exactly one component call (mutations/replay.yaml, Admitted; owner ruling 11-09)";
+const CUT: &str = "F3: a member whose socket the deployment refuses while its network stays up shows a co-member's new page in its watched page list, from its store (sync/status.yaml, States; queries/watches.yaml, Connected)";
 const LANDED: &str = "every keystroke of both members lands at depths 1, 19 and 1000";
 
 /// One depth's pushes and settles, summed.
@@ -548,6 +550,202 @@ fn follows(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     Ok(matches!(measured.as_slice(), [one, ten] if *ten <= 1.6 * *one))
 }
 
+/// F3, in a fresh world: Alice's second device, approved by its request, watches the page list
+/// (`pages:list`, a page at a time, as the demo's sidebar does) of a private space her first device
+/// made after, whose titles are sealed; the deployment resets the second device's socket and
+/// refuses the next while its network stays up, and the first, online, creates a page: its frame
+/// crosses the link and the second device's list, answering from its store as a device whose
+/// socket is lost does, shows it, never a loading or refused list (sync/status.yaml, States;
+/// queries/watches.yaml, Connected, Online; sync/peers.yaml, Room).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: the approval, the space, the cut and its checks"
+)]
+fn cut(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
+    let dir = dir.join("cut");
+    let mut world = World {
+        socket: Socket::serving(program, "notes")?,
+        peers: Vec::new(),
+        links: BTreeMap::new(),
+        dialers: BTreeSet::new(),
+        next: 1,
+        dials: 0,
+        dialed: BTreeMap::new(),
+        unlinked: 0,
+        transmitted: 0,
+        keyed: (0, 0),
+        sent: BTreeMap::new(),
+        late: None,
+    };
+    for (name, session) in [("first", 1), ("second", 3)] {
+        let mut peer = Peer::new("alice", session, Driven::apart(pack, &dir.join(name))?);
+        peer.token = signed(ISSUER, "alice");
+        peer.boot()?;
+        world.peers.push(peer);
+        world.settle()?;
+    }
+    let state = world.call(1, CallKind::Query, "_embedded/keys:state", &object(&[]))?;
+    let asked = state
+        .get("request")
+        .and_then(Value::as_str)
+        .ok_or("the second device shows no request")?
+        .to_owned();
+    world.call(
+        0,
+        CallKind::Mutation,
+        "_embedded/keys:unlock",
+        &object(&[("value", Value::String(asked))]),
+    )?;
+    let created = world.call(
+        0,
+        CallKind::Mutation,
+        "spaces:create",
+        &object(&[
+            ("kind", Value::String("private".to_owned())),
+            ("title", Value::String(String::new())),
+        ]),
+    )?;
+    if created.get("space").is_none() {
+        return Err("spaces:create answered no space".to_owned());
+    }
+    let space = id(&mut world.socket, "spaces", 0)?;
+    let first = world.peers.first_mut().ok_or("no such device")?;
+    let provider = first.provider;
+    first.driven.drive(vec![CoreInput::Watch {
+        watch: SPACE,
+        provider,
+        request: request(
+            CallKind::Query,
+            "spaces:get",
+            &object(&[("id", space.clone())]),
+        ),
+        hosted: true,
+    }])?;
+    world.settle()?;
+    let page = |world: &mut World, title: &str| {
+        world.call(
+            0,
+            CallKind::Mutation,
+            "pages:create",
+            &object(&[
+                ("space", space.clone()),
+                ("parent", Value::Null),
+                ("after", Value::Null),
+                ("title", Value::String(String::new())),
+                ("sealed", Value::String(title.to_owned())),
+            ]),
+        )
+    };
+    page(&mut world, "First")?;
+    let second = world.peers.get_mut(1).ok_or("no such device")?;
+    let provider = second.provider;
+    second.driven.published = Some(Vec::new());
+    second.driven.drive(vec![
+        CoreInput::Watch {
+            watch: SPACE,
+            provider,
+            request: request(
+                CallKind::Query,
+                "spaces:get",
+                &object(&[("id", space.clone())]),
+            ),
+            hosted: true,
+        },
+        CoreInput::Watch {
+            watch: LISTED,
+            provider,
+            request: request(
+                CallKind::Query,
+                "pages:list",
+                &object(&[
+                    ("space", space.clone()),
+                    (
+                        "paginationOpts",
+                        object(&[("numItems", Value::Float64(64.0)), ("cursor", Value::Null)]),
+                    ),
+                ]),
+            ),
+            hosted: true,
+        },
+    ])?;
+    world.settle()?;
+    // The core numbers its own watches: the one this host's `LISTED` subscribes to.
+    let own = world
+        .peers
+        .get(1)
+        .and_then(|second| second.driven.published.as_ref())
+        .and_then(|published| {
+            published
+                .iter()
+                .find(|publication| publication.subscribers.contains(&LISTED))
+                .map(|publication| publication.watch)
+        })
+        .ok_or("the second device's list was never published")?;
+    // The last publication, a loading or refused one among them: what the list shows now.
+    let titles = |world: &World| -> Result<Vec<String>, String> {
+        let last = world
+            .peers
+            .get(1)
+            .and_then(|second| second.driven.published.as_ref())
+            .and_then(|published| {
+                published
+                    .iter()
+                    .rev()
+                    .find(|publication| publication.watch == own)
+            })
+            .ok_or("unpublished")?;
+        let shown = match &last.answer {
+            Some(CoreAnswer::Returned { value }) => {
+                Value::decode(value).map_err(|_| "undecodable".to_owned())?
+            }
+            Some(CoreAnswer::Failed { failure } | CoreAnswer::Threw { failure }) => {
+                return Err(format!(
+                    "{} {}",
+                    failure.code.as_deref().unwrap_or("uncoded"),
+                    failure.message
+                ));
+            }
+            _ => return Err("loading".to_owned()),
+        };
+        let Some(Value::Array(page)) = shown.get("page") else {
+            return Err("no page".to_owned());
+        };
+        Ok(page
+            .iter()
+            .map(|row| {
+                row.get("sealed")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?")
+                    .to_owned()
+            })
+            .collect())
+    };
+    let before = titles(&world);
+    let seated = world.peers.get(1).map_or(0, |second| second.seats.len());
+    world.refuse(1, true)?;
+    let sent = world.sent.get(&(0, 1)).copied().unwrap_or(0);
+    let wrote = page(&mut world, "Next");
+    let crossed = world.sent.get(&(0, 1)).copied().unwrap_or(0) - sent;
+    let after = titles(&world);
+    let held = wrote.is_ok()
+        && crossed > 0
+        && after
+            .as_ref()
+            .is_ok_and(|titles| titles.iter().any(|title| title == "Next"));
+    println!(
+        "cut {}",
+        serde_json::json!({
+            "online": before,
+            "rooms seated": seated,
+            "created": wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+            "bytes crossed": crossed,
+            "second shows": after,
+            "its reach": world.peers.get(1).map_or("", |second| second.reach.as_str()),
+        })
+    );
+    Ok(held)
+}
+
 pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
     let (Some(pack), Some(program)) = (args.first(), args.get(1)) else {
         eprintln!("usage: bench-core scale spaced <notes pack> <socket.mjs> [dir]");
@@ -571,6 +769,13 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         Ok(flat) => flat,
         Err(error) => {
             eprintln!("followed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let shown = match cut(pack, program, &dir) {
+        Ok(shown) => shown,
+        Err(error) => {
+            eprintln!("cut: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -626,10 +831,11 @@ pub(in crate::scale) fn run(args: &[String]) -> ExitCode {
         (CALLS, calls),
         (LANDED, landed),
         (FOLLOWS, follows_flat),
+        (CUT, shown),
     ] {
         println!("gate {}", serde_json::json!({ "gate": gate, "pass": pass }));
     }
-    if documents && conflicts && calls && landed {
+    if documents && conflicts && calls && landed && shown {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

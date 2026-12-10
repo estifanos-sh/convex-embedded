@@ -109,6 +109,16 @@ impl Keys {
         reads
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    pub(crate) fn met(&mut self, table: &str, row: &str) -> bool {
+        let name = (table.to_owned(), row.to_owned());
+        if self.audiences.contains_key(&name) {
+            return false;
+        }
+        self.audiences.insert(name, Audience::new());
+        true
+    }
+
     /// An audience log's entries, this account's wrap of it and its members' account logs.
     pub(super) fn read_log(
         &self,

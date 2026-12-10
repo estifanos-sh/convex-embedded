@@ -5071,7 +5071,7 @@ fn local_place(place: &FieldPlace) -> FieldPlace {
 }
 
 /// What a field's fold renders with no rows.
-fn empty(kind: &Kind) -> Result<Value, StorageError> {
+pub(super) fn empty(kind: &Kind) -> Result<Value, StorageError> {
     Fold::new(kind.clone(), Fold::TOP)
         .value(None)
         .map_err(engine)

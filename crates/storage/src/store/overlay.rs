@@ -209,11 +209,12 @@ impl Txn<'_> {
         };
         let present = (landed.is_some() || image.is_some()) && hidden.is_none();
         let kinds = &runtime.def.merge_fields;
-        if let Some((now, _)) = &held {
-            for def in kinds {
-                put(&mut fields, &def.field, now.get(&def.field).cloned());
-            }
-        }
+        collaborative(
+            &mut fields,
+            &runtime,
+            held.as_ref().map(|(now, _)| now),
+            inserted,
+        )?;
         for (field, shown) in plain {
             let kind = kinds
                 .iter()
@@ -447,6 +448,32 @@ fn origin_row(key: &[u8]) -> Option<(String, String)> {
     let table = reader.str().ok()?;
     let id = reader.str().ok()?;
     Some((table, id))
+}
+
+/// docs/spec/mutations/admission.yaml, Empty
+fn collaborative(
+    fields: &mut Object,
+    runtime: &super::documents::TableRuntime,
+    held: Option<&Object>,
+    inserted: bool,
+) -> Result<(), StorageError> {
+    let kinds = &runtime.def.merge_fields;
+    match held {
+        Some(now) => {
+            for def in kinds {
+                put(fields, &def.field, now.get(&def.field).cloned());
+            }
+        }
+        None if inserted => {
+            for (def, kind) in kinds.iter().zip(&runtime.kinds) {
+                if !def.optional && !fields.contains_key(&def.field) {
+                    fields.insert(def.field.as_str(), super::fields::empty(kind)?);
+                }
+            }
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 /// An insert's image as a row: its fields but the system ones, and the creation time it carries,
