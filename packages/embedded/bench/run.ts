@@ -1448,13 +1448,19 @@ const main = async (): Promise<void> => {
       cwd: workspace.package,
     });
     const oracle = join(workspace.package, "node_modules/.cache/oracle-build/oracle.mjs");
+    const failed: string[] = [];
+    const judge = (name: string, code: number): void => {
+      if (code === 0) return;
+      failed.push(`${name} (exit ${code})`);
+      process.exitCode = code;
+    };
     if (side !== "device") {
       const code = await workspace.run(
         "node",
         ["--no-warnings", "--enable-source-maps", oracle, String(n), String(seed), "all"],
         { cwd: workspace.package },
       );
-      if (code !== 0) process.exitCode = code;
+      judge("deployment oracle", code);
     }
     if (side !== "deployment") {
       await workspace.must("lake", ["build", "oracle"], { cwd: join(workspace.root, "lean") });
@@ -1463,7 +1469,7 @@ const main = async (): Promise<void> => {
       const code = await workspace.run(harness, ["twin", String(n), String(seed), "all"], {
         cwd: workspace.root,
       });
-      if (code !== 0) process.exitCode = code;
+      judge("twin", code);
       // The room order's two ports (bench/oracle/rooms.ts) over the same seeds.
       const parity = `${out("oracle")}.rooms.jsonl`;
       await workspace.must(harness, ["twin", "rooms", "parity", parity, String(seed), String(n)], {
@@ -1472,7 +1478,7 @@ const main = async (): Promise<void> => {
       const parted = await workspace.run("node", ["--no-warnings", oracle, "rooms", parity], {
         cwd: workspace.package,
       });
-      if (parted !== 0) process.exitCode = parted;
+      judge("rooms parity", parted);
       // One room's streams as bytes between real device keys and a real store
       // (`bench/peer/src/rooms.rs`), and its overlay's degree, heads and routes (`fingers.rs`).
       await workspace.cargo("-p", "bench-peer", "--profile", "trace");
@@ -1482,7 +1488,7 @@ const main = async (): Promise<void> => {
         ["fingers"],
       ]) {
         const code = await workspace.run(peer, args, { cwd: workspace.root });
-        if (code !== 0) process.exitCode = code;
+        judge(`bench-peer ${args[0] ?? ""}`, code);
       }
       // Two principals' real cores sharing a room over the deployment's own code in process
       // (`bench/core/src/scale/paired.rs`): the bench application's pack and the socket.
@@ -1507,7 +1513,7 @@ const main = async (): Promise<void> => {
         ],
         { cwd: workspace.package },
       );
-      if (paired !== 0) process.exitCode = paired;
+      judge("paired", paired);
       // A join's results through the device's decode and rebuild (`bench/core/src/scale/joins.rs`).
       const joins = await workspace.run(
         join(workspace.target, "trace/bench-core"),
@@ -1520,15 +1526,18 @@ const main = async (): Promise<void> => {
         ],
         { cwd: workspace.package },
       );
-      if (joins !== 0) process.exitCode = joins;
+      judge("joins", joins);
       // The sealer's rooms (`bench/core/src/scale/sealer.rs`): an honest member, a phished
       // invite, a forwarded one, a forged log, a stolen device's add and an offline removal.
       const sealed = await workspace.run(join(workspace.target, "trace/bench-core"), [
         "scale",
         "rooms",
       ]);
-      if (sealed !== 0) process.exitCode = sealed;
+      judge("sealer rooms", sealed);
     }
+    process.stdout.write(
+      `oracle race: ${failed.length === 0 ? "every process exited 0" : `FAILED ${failed.join(", ")}`}\n`,
+    );
     return;
   }
   if (values.race === "slot") {

@@ -166,8 +166,7 @@ export interface Reruns {
 /** How the rows a wide record names stand before it: holding no chunk (`unstarted`), started by a
  * call before it that named every field and held it (`started`), inserted by the record's own run
  * (`born`), so the hold keeps no chunk document of theirs (docs/spec/fields/log.yaml, Born), or
- * inserted and deleted by it (`gone`); or unstarted rows the push leaves alone (`deferred`), so it
- * logs every field for its settle. `reborn` counts the first later write: a call before the record
+ * inserted and deleted by it (`gone`). `reborn` counts the first later write: a call before the record
  * inserted each row and held its field bare, so the record's call finds it unstarted holding the
  * render. `kept` and `member` count the first later write of a row a plain write filled with items
  * naming `_id`s, `kept` under indices the dictionary gives, which the start keeps, `member` one
@@ -180,7 +179,6 @@ export type Stand =
   | "started"
   | "born"
   | "gone"
-  | "deferred"
   | "reborn"
   | "kept"
   | "member"
@@ -230,8 +228,7 @@ export interface Wide {
   readonly predicted: number;
   /** The fields left unfolded after the call, logged for the settle or holding no control: none
    * where its hold folded every field; of `born` and `gone` rows, every one logged or keeping a
-   * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born);
-   * of `deferred` rows, every one not logged, none where the log wrote each. */
+   * control, none where the hold kept them bare or dropped them (docs/spec/fields/log.yaml, Born). */
   readonly unfolded: number;
   /** The fields the call left logged for the settle: every one where its hold rolled back past
    * Convex's limits (docs/spec/fields/log.yaml, Hold), none where it folded each. */
@@ -842,10 +839,8 @@ export class Carry {
       predicted: born ? 0 : (reserved.documentsWritten ?? 0),
       unfolded: born
         ? store.count("chunkRows") + store.count("chunkHeads")
-        : stand === "deferred"
-          ? this.fields * this.rows - store.count("chunkRows")
-          : store.count("chunkRows") +
-            Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
+        : store.count("chunkRows") +
+          Math.max(0, this.fields * this.rows - store.count("chunkHeads")),
       logged: store.count("chunkRows"),
       moved:
         stand === "kept" || stand === "replaced"
