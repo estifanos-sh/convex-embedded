@@ -2,9 +2,9 @@
 //! (docs/spec/sync/peers.yaml, Released, Ranked, Departed; docs/spec/fields/disclosure.yaml,
 //! Withheld). Two accounts' room streams (`remote::link::room`) exchange real wire frames, each
 //! signed by its device key; the reading end holds a real store whose rows its room renders into
-//! (`Stream::shown`, `storage` `rooms().show`, as the core's `Rooms::show` writes them each turn),
-//! and every check reads the row as a query's `get` reads it (`doc().image`), and a withheld row as
-//! its run finds it (`remote().doc().unstored`). The checks, in one history:
+//! in each event's own commit, and every check reads the row as a query's `get` reads it
+//! (`doc().image`) right after the event, and a withheld row as its run finds it
+//! (`remote().doc().unstored`). The checks, in one history:
 //!
 //! - **shown**: a co-member's offline edit shows in the reading end's row;
 //! - **switched**: the row's answer landing online shows the answer under the reading end's own
@@ -592,9 +592,10 @@ impl Room {
         }
     }
 
-    /// The reading end's renders written into its store's rows, `again` rendered whole and
-    /// `switched` showing the reading end's own writes alone, as the core writes them each turn:
-    /// the rows and cells rendered.
+    /// The turn's step the core takes beside the events, which render in their own commits:
+    /// `again` (rows an answer landed under or a reopen left) rendered whole, and the rows that
+    /// left `switched` showing the room's frames again (`Rooms::show`); the rows and cells the
+    /// events rendered since the last call.
     fn show(
         &mut self,
         again: &BTreeSet<(String, String)>,
@@ -835,12 +836,10 @@ fn audience(dir: &Path) -> Ran<Vec<String>> {
     store.migration().prepare(&schema()).map_err(held)?;
     let mut room = Room::new(store, 2);
     let failed = &mut Vec::new();
-    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
     let space = bench_trace::fixture::minted(SPACES, 0);
     page_of(store, SPACES, &[(&space, "s0")], 1)?;
     store.rooms().landed(SPACES, &space, false).map_err(held)?;
     room.write(1, vec![edit_of(SPACES, &space, "s1")]);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "audience shown",
@@ -849,7 +848,6 @@ fn audience(dir: &Path) -> Ran<Vec<String>> {
     );
     let (record, written) = queued_in(store, (SPACES, &space), ("tag", "a1"), "own-audience")?;
     room.committed(0, (&record, &written));
-    room.show(&none, &switched)?;
     expect(
         failed,
         "audience own",
@@ -879,7 +877,6 @@ fn inserted(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>) ->
     room.show(&none, &switched)?;
     expect(failed, "inserted", title(store, &w)?.as_deref(), Some("n1"));
     room.write(1, vec![edit(&w, "n2")]);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "inserted edited",
@@ -965,7 +962,6 @@ fn count(store: &EmbeddedStore, id: &str) -> Ran<Option<String>> {
 /// A co-member's `+2` to the count `n` of row `id`, framed as the sum of its differences, then
 /// rejected.
 fn summed(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>, id: &str) -> Ran<()> {
-    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
     let add = sequence::fold::Row {
         writer: sequence::Writer([9; sequence::WRITER]),
         counter: 1,
@@ -988,11 +984,9 @@ fn summed(store: &EmbeddedStore, room: &mut Room, failed: &mut Vec<String>, id: 
         expected: None,
     });
     room.framed(1, &record);
-    room.show(&none, &switched)?;
     let want = format!("{:?}", Value::Float64(2.0));
     expect(failed, "summed", count(store, id)?.as_deref(), Some(&want));
     room.reject(1, 13);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "summed rejected",
@@ -1048,7 +1042,6 @@ fn render(notes: &[Note], rows: &[sequence::fold::Row], order: [usize; 2]) -> Ra
         let record = fielded(note, row, room.counter);
         room.framed(end + 1, &record);
     }
-    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     Ok(room)
 }
 
@@ -1084,7 +1077,6 @@ fn logged(dir: &Path, shape: Shape, edits: [Value; 2]) -> Ran<Logged> {
         .ok_or_else(|| "queried: no reading end".to_owned())?;
     let read = one.value()?;
     room.reject(1, 0);
-    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let asked = one.store.fields().asking(16).map_err(held)?.len();
     render(&second, &rows, [1, 0])?;
     let two = second
@@ -1158,7 +1150,6 @@ fn hidden(
     y: &str,
     z: &str,
 ) -> Ran<()> {
-    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
     room.write(
         1,
         vec![Image::Deleted {
@@ -1166,10 +1157,8 @@ fn hidden(
             row_id: y.to_owned(),
         }],
     );
-    room.show(&none, &switched)?;
     expect(failed, "deleted", title(store, y)?.as_deref(), None);
     room.reject(1, 3);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "deleted rejected",
@@ -1178,7 +1167,6 @@ fn hidden(
     );
 
     room.write(1, vec![edit(z, "z1")]);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "moved before",
@@ -1189,7 +1177,6 @@ fn hidden(
         left.insert(z.to_owned());
     }
     room.write(1, vec![edit(z, "z2")]);
-    room.show(&none, &switched)?;
     expect(
         failed,
         "withheld held until landed",
@@ -1211,7 +1198,6 @@ fn hidden(
     if let Some(end) = room.ends.first_mut() {
         end.land(&[(NOTES, z, &[(String::new(), marks, Vec::new(), None)])]);
     }
-    room.show(&none, &switched)?;
     expect(failed, "withheld", title(store, z)?.as_deref(), None);
     let unstored = store.remote().doc().unstored(NOTES, z).map_err(held)?;
     expect(
@@ -1381,17 +1367,14 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     )?;
     let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
-    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
 
     let (first, wrote) = queued(&store, &settled, ("tag", "t6"), "first")?;
     room.committed(0, (&first, &wrote));
     room.write(1, vec![set(&settled, TITLE, "f5")]);
-    room.show(&none, &switched)?;
     let (applied, wrote) = queued(&store, &settled, ("tag", "t7"), "applied")?;
     room.committed(0, (&applied, &wrote));
     let (later, wrote) = queued(&store, &settled, ("tag", "t8"), "later")?;
     room.committed(0, (&later, &wrote));
-    room.show(&none, &switched)?;
     for push in [&first, &applied] {
         settle(
             &store,
@@ -1407,7 +1390,6 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
         )?;
     }
     room.reject(1, 0);
-    room.show(&none, &switched)?;
     settle(
         &store,
         &later,
@@ -1422,7 +1404,6 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
             projections: Vec::new(),
         },
     )?;
-    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "settled foreign",
@@ -1434,7 +1415,6 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     let (patch, wrote) = queued(&store, &patched, (TITLE, "pa"), "patch")?;
     let framed = room.committed(0, (&patch, &wrote));
     println!("queried patch framed {framed} write(s) of the row's 2 plain fields");
-    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "patch claims",
@@ -1449,12 +1429,9 @@ fn written(dir: &Path) -> Ran<Vec<String>> {
     );
 
     room.write(1, vec![set(&equal, TITLE, "e5")]);
-    room.show(&none, &switched)?;
     let (same, wrote) = queued(&store, &equal, (TITLE, "e5"), "equal")?;
     room.committed(0, (&same, &wrote));
-    room.show(&none, &switched)?;
     room.reject(1, 2);
-    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "own equal",
@@ -1483,10 +1460,8 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
     land(&store, &[(&own, "q0"), (&foreign, "p0")], 1)?;
     let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
-    let none = BTreeSet::new();
     let (push, wrote) = queued(&store, &own, (TITLE, "q1"), "refused-own")?;
     room.committed(0, (&push, &wrote));
-    room.show(&none, &room.switched.clone())?;
     refuse(&store, &push, &own, true)?;
     room.reject(0, 0);
     let again = BTreeSet::from([(NOTES.to_owned(), own.clone())]);
@@ -1507,7 +1482,6 @@ fn refused(dir: &Path) -> Ran<Vec<String>> {
         Some("q0"),
     );
     room.write(1, vec![edit(&foreign, "f1")]);
-    room.show(&none, &room.switched.clone())?;
     room.reject(1, 0);
     land(&store, &[(&foreign, "p0")], 4)?;
     room.switched.insert(foreign.clone());
@@ -1645,18 +1619,15 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
     };
     let mut room = Room::of(&store, &[author(1), author(2), sibling]);
     let mut failed = Vec::new();
-    let (none, switched) = (BTreeSet::new(), BTreeSet::new());
+    let switched = BTreeSet::new();
 
     room.write(1, vec![set(&order, TITLE, "f5")]);
-    room.show(&none, &switched)?;
     let (first, wrote) = queued(&store, &order, ("tag", "t1"), "order-first")?;
     room.committed(0, (&first, &wrote));
     let (later, wrote) = queued(&store, &order, ("tag", "t2"), "order-later")?;
     room.committed(0, (&later, &wrote));
-    room.show(&none, &switched)?;
     apply(&store, &first)?;
     room.reject(1, 0);
-    room.show(&none, &switched)?;
     refuse(&store, &later, &order, false)?;
     let again = BTreeSet::from([(NOTES.to_owned(), order.clone())]);
     room.show(&again, &switched)?;
@@ -1668,11 +1639,9 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
     );
 
     room.write(1, vec![set(&kept, "tag", "rb")]);
-    room.show(&none, &switched)?;
     let (own, wrote) = queued(&store, &kept, (TITLE, "r7"), "archive")?;
     room.committed(0, (&own, &wrote));
     room.write(1, vec![set(&kept, TITLE, "r5")]);
-    room.show(&none, &switched)?;
     refuse(&store, &own, &kept, true)?;
     room.reject(0, 2);
     let again = BTreeSet::from([(NOTES.to_owned(), kept.clone())]);
@@ -1701,9 +1670,7 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
         row_id: gone.clone(),
     };
     room.write(1, vec![deleted()]);
-    room.show(&none, &switched)?;
     room.write(2, vec![deleted()]);
-    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "delete over delete",
@@ -1711,7 +1678,6 @@ fn view(dir: &Path) -> Ran<Vec<String>> {
         None,
     );
     room.reject(1, 3);
-    room.show(&none, &switched)?;
     expect(
         &mut failed,
         "delete over delete rejected",
@@ -1734,9 +1700,7 @@ fn crashed(dir: &Path) -> Ran<Vec<String>> {
     land(&store, &[(&id, "c0")], 1)?;
     let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
-    let none = BTreeSet::new();
     room.write(1, vec![edit(&id, "c1")]);
-    room.show(&none, &BTreeSet::new())?;
     room.write(1, vec![edit(&id, "c2")]);
     if let Some(reader) = room.ends.first_mut() {
         reader.fault().map_err(held)?;
@@ -1767,9 +1731,7 @@ fn remarked(dir: &Path) -> Ran<Vec<String>> {
     land(&store, &[(&id, "m0")], 1)?;
     let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
-    let none = BTreeSet::new();
     room.write(1, vec![edit(&id, "m1")]);
-    room.show(&none, &BTreeSet::new())?;
     expect(
         &mut failed,
         "remarked placed",
@@ -1835,7 +1797,6 @@ fn partial(dir: &Path) -> Ran<Vec<String>> {
     let mut room = Room::new(&store, 2);
     let mut failed = Vec::new();
     room.write(1, vec![edit(&a, "a1"), edit(&b, "b1")]);
-    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let author = room.author(1);
     let reference = room.ends.first_mut().and_then(|end| {
         end.room(|room| room.header(author, 0).map(|(header, _)| header.reference()))
@@ -2237,7 +2198,6 @@ fn committed(dir: &Path, rows: usize) -> Ran<((u64, u64), usize)> {
     };
     room.framed_only(1, (&record, &written, &[]));
     let reader = room.pump_counted();
-    room.show(&BTreeSet::new(), &BTreeSet::new())?;
     let commits = reader;
     let mut moved = 0;
     for id in &ids {
