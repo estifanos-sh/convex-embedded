@@ -297,14 +297,14 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:205 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 37,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes._id read at src/server/capture.ts:476 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:495 by _embedded/transport/notes:remove in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 37,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
@@ -388,7 +388,7 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_creation_time[] read at src/server/hosted.ts:194 by notes:count in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes.by_creation_time[] read at src/server/hosted.ts:190 by notes:count in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 117,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
@@ -416,42 +416,42 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:205 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes._id read at src/server/capture.ts:367 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:386 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes._id read at src/server/capture.ts:556 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:575 by _embedded/transport/notes:nested in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:205 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes._id read at src/server/capture.ts:367 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:386 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes._id read at src/server/capture.ts:556 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes._id read at src/server/capture.ts:575 by _embedded/transport/notes:write in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 118,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
@@ -493,7 +493,7 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:205 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/_settle:fold in _embedded/transport/_settle:run",
     "seed": 119,
     "owner": "wfollow",
     "cause": "OCC: a push and a settle beside it meet on what the other wrote and one retries (owner 12-10, cost is correctness; 11-03, 11-14: no OCC)"
@@ -514,7 +514,7 @@
   },
   {
     "side": "deployment",
-    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:209 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/notes:edit in embedded:push",
+    "class": "calls cost conflict | notes.by_key[key eq] read at src/server/hosted.ts:205 by _embedded/transport/notes:edit in embedded:push, written by _embedded/transport/notes:edit in embedded:push",
     "seed": 170,
     "owner": "wfollow",
     "cause": "OCC: a push retries on another writer's push that committed past its snapshot; docs/spec/fields/log.yaml (Base) says two writers' pushes never conflict"

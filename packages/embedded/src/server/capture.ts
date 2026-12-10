@@ -169,53 +169,60 @@ export class Capture implements HostedWriter {
   #seek:
     | { kind: "idle" }
     | { kind: "asked"; boundary: Boundary }
-    | { kind: "started"; start: Start } = { kind: "idle" };
+    | { kind: "started"; start: Start };
   /** The boundary a page's end is pinned past, whose rows the run's paginated read counts, until
    * it does, then what it counted up to that boundary. */
   #measure:
     | { kind: "idle" }
     | { kind: "asked"; boundary: Boundary }
-    | { kind: "measured"; measured: Measured } = { kind: "idle" };
+    | { kind: "measured"; measured: Measured };
   /** {@link Grown} */
-  room: number | undefined;
-  tails = false;
+  readonly room: number | undefined;
+  readonly tails: boolean;
   bounds: Bounds;
   minted: Minted[] = [];
   /**
    * Whether the run spent its call's one Convex `paginate` (a search, which no index range seeks):
    * the call runs no other page after it.
    */
-  journaled = false;
-  get seek(): Boundary | undefined {
-    return this.#seek.kind === "asked" ? this.#seek.boundary : undefined;
+  #journaled = false;
+
+  seek(): Boundary | undefined {
+    if (this.#seek.kind !== "asked") return undefined;
+    const { boundary } = this.#seek;
+    this.#seek = { kind: "idle" };
+    return boundary;
   }
 
-  set seek(boundary: Boundary | undefined) {
-    this.#seek = boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary };
-  }
-
-  get start(): Start | undefined {
-    return this.#seek.kind === "started" ? this.#seek.start : undefined;
-  }
-
-  set start(start: Start) {
+  start(start: Start): void {
     this.#seek = { kind: "started", start };
   }
 
-  get measure(): Boundary | undefined {
-    return this.#measure.kind === "asked" ? this.#measure.boundary : undefined;
+  get started(): Start | undefined {
+    return this.#seek.kind === "started" ? this.#seek.start : undefined;
   }
 
-  set measure(boundary: Boundary | undefined) {
-    this.#measure = boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary };
+  measure(): Boundary | undefined {
+    if (this.#measure.kind !== "asked") return undefined;
+    const { boundary } = this.#measure;
+    this.#measure = { kind: "idle" };
+    return boundary;
+  }
+
+  count(measured: Measured): void {
+    this.#measure = { kind: "measured", measured };
   }
 
   get measured(): Measured | undefined {
     return this.#measure.kind === "measured" ? this.#measure.measured : undefined;
   }
 
-  set measured(measured: Measured) {
-    this.#measure = { kind: "measured", measured };
+  journal(): void {
+    this.#journaled = true;
+  }
+
+  get journaled(): boolean {
+    return this.#journaled;
   }
 
   /** Whether the run read a page, itself or through a query it called. */
@@ -233,7 +240,19 @@ export class Capture implements HostedWriter {
     keys?: Keyring,
     /** A hosted run's reads of its held fields ({@link Views}). */
     readonly views?: Views,
+    asked: {
+      boundary?: Boundary;
+      measure?: Boundary;
+      room?: number;
+      tails: boolean;
+    } = { tails: false },
   ) {
+    this.#seek =
+      asked.boundary === undefined ? { kind: "idle" } : { kind: "asked", boundary: asked.boundary };
+    this.#measure =
+      asked.measure === undefined ? { kind: "idle" } : { kind: "asked", boundary: asked.measure };
+    this.room = asked.room;
+    this.tails = asked.tails;
     this.real = ctx.db;
     this.meter = new Meter(ctx);
     this.bounds = new Bounds(ctx, installation.component.rows.span, keys);

@@ -156,8 +156,7 @@ export class ProjectedQuery implements HostedQuery {
   async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
     const refusal = Scan.refusal(options);
     if (refusal !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refusal);
-    const boundary = this.capture.seek;
-    this.capture.seek = undefined;
+    const boundary = this.capture.seek();
     const { index, range, order, predicates } = this.source;
     const filtered = predicates.length > 0;
     const page =
@@ -166,11 +165,8 @@ export class ProjectedQuery implements HostedQuery {
             async () => await this.capture.paginated(() => this.inner.paginate(options)),
           )
         : await this.capture.turn.after(() => this.sought(boundary, options));
-    const measure = this.capture.measure;
-    if (measure !== undefined) {
-      this.capture.measure = undefined;
-      this.capture.measured = await this.measured(page, measure);
-    }
+    const measure = this.capture.measure();
+    if (measure !== undefined) this.capture.count(await this.measured(page, measure));
     this.capture.reads?.range(this.table, index, range, {
       order,
       rows: page.page,
@@ -257,11 +253,11 @@ export class ProjectedQuery implements HostedQuery {
     const first = options.cursor === null;
     const rebuild = this.rebuild;
     if (rebuild === null) {
-      this.capture.journaled = true;
+      this.capture.journal();
       if (boundary === undefined || !first)
         return await this.capture.paginated(() => this.inner.paginate(options));
       const { fields, near } = await this.position(boundary);
-      this.capture.start = { cursor: null, near: near.slice().buffer };
+      this.capture.start({ cursor: null, near: near.slice().buffer });
       return await this.capture.paginated(async () => {
         const skip = await this.before(this.make(), fields, near);
         const read = await this.inner.paginate({ ...options, numItems: options.numItems + skip });
@@ -277,7 +273,7 @@ export class ProjectedQuery implements HostedQuery {
     else {
       // Only a page's first run starts at its boundary; a later one's start is its predecessor's.
       const { near, key, exact } = await this.position(boundary);
-      this.capture.start = { cursor: null, near: near.slice().buffer };
+      this.capture.start({ cursor: null, near: near.slice().buffer });
       at = new Position(key, exact);
     }
     const end =

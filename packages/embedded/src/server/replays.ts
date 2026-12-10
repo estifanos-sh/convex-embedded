@@ -179,6 +179,7 @@ export class Replays {
           : undefined;
     const opened: Opened = {
       count: "replay" in transport ? 1 : 0,
+      state: { kind: "open" },
       ...(room === undefined ? {} : { room }),
     };
     const guarded = Transport.ctx(

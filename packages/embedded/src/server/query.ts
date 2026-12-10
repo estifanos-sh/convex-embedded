@@ -260,11 +260,14 @@ export class QueryRun {
       undefined,
       transport !== undefined,
       transport?.keys,
+      undefined,
+      {
+        ...(transport?.boundary === undefined ? {} : { boundary: transport.boundary }),
+        ...(transport?.measure === undefined ? {} : { measure: transport.measure }),
+        ...(transport?.ask?.bytes === undefined ? {} : { room: transport.ask.bytes }),
+        tails: transport?.ask?.follows !== undefined,
+      },
     );
-    if (transport?.boundary !== undefined) capture.seek = transport.boundary;
-    if (transport?.measure !== undefined) capture.measure = transport.measure;
-    capture.room = transport?.ask?.bytes;
-    capture.tails = transport?.ask?.follows !== undefined;
     const appCtx = {
       ...ctx,
       db: capture,
@@ -304,7 +307,7 @@ export class QueryRun {
               if (nested.embeddedResult === "answered")
                 throw hostedError("EMBEDDED_INVARIANT", "A nested query answered a page's read.");
               capture.reads?.add(nested.reads);
-              if (nested.journaled === true) capture.journaled = true;
+              if (nested.journaled === true) capture.journal();
               if (nested.embeddedResult === "refused") throw nestedRefusal(nested);
               if (nested.reads.length > 0) capture.page();
               capture.add(nested.rows);

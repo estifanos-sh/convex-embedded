@@ -127,7 +127,7 @@ export class Queried {
         continueCursor: typeof result?.continueCursor === "string" ? result.continueCursor : null,
         isDone: result?.isDone !== false,
         reads: capture.reads?.list() ?? [],
-        ...(capture.start === undefined ? {} : { start: capture.start }),
+        ...(capture.started === undefined ? {} : { start: capture.started }),
         ...(capture.measured === undefined ? {} : { measured: capture.measured }),
         ...(capture.journaled ? { journaled: true as const } : {}),
       };
@@ -137,7 +137,7 @@ export class Queried {
       result: ran.value,
       rows: capture.read(ran.value),
       reads: capture.reads?.list() ?? [],
-      ...(capture.start === undefined ? {} : { start: capture.start }),
+      ...(capture.started === undefined ? {} : { start: capture.started }),
       ...(capture.measured === undefined ? {} : { measured: capture.measured }),
       ...(capture.journaled ? { journaled: true as const } : {}),
       ...(capture.minted.length === 0 ? {} : { minted: capture.minted }),

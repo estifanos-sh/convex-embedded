@@ -103,7 +103,11 @@ export class Runs {
   }: RunRequest): Promise<Ran> {
     const trying = trial === undefined ? undefined : Folds.crossed(trial, rows);
     const room = common.room === undefined || trial === undefined ? common.room : common.room - 1;
-    const opened: Opened = { count: 1, ...(lone === true || room === undefined ? {} : { room }) };
+    const opened: Opened = {
+      count: 1,
+      state: { kind: "open" },
+      ...(lone === true || room === undefined ? {} : { room }),
+    };
     const first =
       records[0] === undefined ? undefined : this.replaying.get(records[0].functionName);
     const settles =

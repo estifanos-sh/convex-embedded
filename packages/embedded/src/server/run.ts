@@ -84,9 +84,7 @@ export class Run {
    * it does not insert, which no record of its call before it wrote. */
   readonly #holds: readonly { table: string; rowId: string }[];
   /** {@link Serial} */
-  #state: { kind: "open" } | { kind: "settled" } | { kind: "failed"; error: Error } = {
-    kind: "open",
-  };
+  #state: { kind: "open" } | { kind: "settled" } = { kind: "open" };
   #joined = false;
   /** {@link Made} */
   readonly #checkpoints: Checkpoints;
@@ -104,7 +102,7 @@ export class Run {
     private readonly installation: Installation,
     private readonly replayed: Replayed | undefined,
     joining?: Join,
-    private readonly opened: Opened = { count: 0 },
+    private readonly opened: Opened = { count: 0, state: { kind: "open" } },
   ) {
     this.#carried = replayed?.replay.carried === true || joining?.carried === true;
     const joined = joining?.replay;
@@ -268,8 +266,13 @@ export class Run {
 
   /** {@link Serial}: a nested call the handler made once its run began to settle fails the run. */
   #refuse(): void {
-    if (this.#state.kind === "failed") throw this.#state.error;
-    if (this.opened.past !== undefined) throw this.opened.past;
+    if (this.opened.state.kind === "failed") throw this.opened.state.error;
+  }
+
+  /** {@link Serial} */
+  #fail(error: Error): Error {
+    if (this.opened.state.kind === "open") this.opened.state = { kind: "failed", error };
+    return this.opened.state.error;
   }
 
   /** {@link Deferred} */
@@ -462,14 +465,13 @@ export class Run {
     const application = applicationName(reference);
     const key = application === undefined ? undefined : this.#count(Frames.function(application));
     if (this.#state.kind === "settled")
-      this.#state = {
-        kind: "failed",
-        error: hostedError(
+      this.#fail(
+        hostedError(
           "EMBEDDED_UNSUPPORTED",
           `ctx.runMutation(${getFunctionName(reference)}) was called after the mutation's handler returned and its nested calls settled.`,
         ),
-      };
-    if (this.#state.kind === "failed") return Promise.reject(this.#state.error);
+      );
+    if (this.opened.state.kind === "failed") return Promise.reject(this.opened.state.error);
     const entropy = application === undefined ? undefined : this.#stream?.word();
     try {
       assertReplicated(this.installation.manifest, reference, "mutation");
@@ -528,14 +530,8 @@ export class Run {
       }),
     };
     const size = DocumentSize.value([carried]);
-    if (size > LIMITS.functionArgumentBytes) {
-      if (this.#state.kind !== "failed")
-        this.#state = {
-          kind: "failed",
-          error: inadmissible("limitExceeded", Limit.arguments(name, size)),
-        };
-      throw this.#state.error;
-    }
+    if (size > LIMITS.functionArgumentBytes)
+      throw this.#fail(inadmissible("limitExceeded", Limit.arguments(name, size)));
     let joined: Joined;
     try {
       joined = Crossed.decode(
@@ -546,7 +542,8 @@ export class Run {
       );
     } catch (error) {
       this.capture.clearMaterialized();
-      this.opened.past ??= Meter.past(error);
+      const past = Meter.past(error);
+      if (past !== undefined) this.#fail(past);
       throw error;
     }
     const {

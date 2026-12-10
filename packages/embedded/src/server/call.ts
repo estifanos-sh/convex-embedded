@@ -148,7 +148,7 @@ export class Call {
   readonly #meter: Meter;
   readonly #marks = new Marks();
   readonly #calling: number;
-  readonly #opened: Opened = { count: 0 };
+  readonly #opened: Opened = { count: 0, state: { kind: "open" } };
   readonly #guarded: Ctx;
   readonly #writer: ArrayBuffer;
   readonly #marked: { carried?: true };

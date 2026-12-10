@@ -78,7 +78,9 @@ export interface Opened {
   count: number;
   /** The contexts the push handed a record's replay, its transport among them; none for a call's first record. */
   room?: number;
-  past?: Error;
+  /** {@link Room}: failed by a context past the room, or by the run's own refusal, which fails
+   * the record's run whole whatever a handler caught. */
+  state: { kind: "open" } | { kind: "failed"; error: Error };
   /** {@link Guarded}: the modules a handler's check covered, each for the one call it checked. */
   covered?: Set<string>;
 }
@@ -645,12 +647,15 @@ export class Meter {
   /** {@link Room} */
   static #open(this: void, opened: Opened | undefined): void {
     if (opened === undefined) return;
-    if (opened.room !== undefined && opened.count >= opened.room)
-      throw (opened.past ??= new ConvexError({
+    if (opened.room !== undefined && opened.count >= opened.room) {
+      const error = new ConvexError({
         code: "EMBEDDED_INADMISSIBLE",
         refusal: "limitExceeded",
         message: Limit.contexts(),
-      }));
+      });
+      if (opened.state.kind === "open") opened.state = { kind: "failed", error };
+      throw error;
+    }
     opened.count += 1;
   }
 
