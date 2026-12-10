@@ -975,13 +975,19 @@ impl Documents<'_, '_> {
         id_field(self.keys.copy(prefix).tag(ROWS), self.table, id)
     }
 
-    fn order_key(&self, prefix: &Key, creation_time: f64, id: &str) -> Key {
-        let key = self
-            .keys
+    /// docs/spec/storage/ids.md, Decoded
+    fn spelled<'k>(prefix: &Key, row: &'k Key) -> &'k [u8] {
+        row.as_bytes()
+            .get(prefix.as_bytes().len() + 1..)
+            .unwrap_or_default()
+    }
+
+    fn order_key(&self, prefix: &Key, creation_time: f64, id: &[u8]) -> Key {
+        self.keys
             .copy(prefix)
             .tag(ORDER)
-            .fixed(&time(creation_time));
-        id_field(key, self.table, id)
+            .fixed(&time(creation_time))
+            .fixed(id)
     }
 
     /// The prefix of `index`'s entries; `None` when it has none and `create` is not set.
@@ -1006,13 +1012,13 @@ impl Documents<'_, '_> {
         Ok(ordinal?.map(|ordinal| self.keys.copy(prefix).tag(INDEX).ordinal(ordinal)))
     }
 
-    /// The key of `index`'s entry for the row `id` that `doc` holds.
-    fn index_key(&self, base: Key, index: &Index, id: &str, doc: &Doc) -> Key {
+    /// The key of `index`'s entry for the row `id` spells that `doc` holds.
+    fn index_key(base: Key, index: &Index, id: &[u8], doc: &Doc) -> Key {
         let mut key = base;
         for source in &index.columns {
             key = match source {
                 Source::CreationTime => key.fixed(&time(doc.creation_time())),
-                Source::Id => id_field(key, self.table, id),
+                Source::Id => key.fixed(id),
                 Source::Column(at) => key.bytes(doc.col(*at)),
             };
         }
@@ -1119,6 +1125,7 @@ impl Documents<'_, '_> {
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
         let row = self.row_key(&prefix, id);
+        let spelled = Self::spelled(&prefix, &row);
         let mut kept = Vec::new();
         let mut terms = Vec::new();
         let old = if insert {
@@ -1139,8 +1146,8 @@ impl Documents<'_, '_> {
                 .ok_or_else(|| decoded("an index"))?;
             let stale = old
                 .as_ref()
-                .map(|old| self.index_key(self.keys.copy(&base), index, id, old));
-            let entry = self.index_key(base, index, id, &doc);
+                .map(|old| Self::index_key(self.keys.copy(&base), index, spelled, old));
+            let entry = Self::index_key(base, index, spelled, &doc);
             match stale {
                 Some(stale) if stale == entry => {
                     self.keys.done(stale.into());
@@ -1156,11 +1163,11 @@ impl Documents<'_, '_> {
         match old.as_ref().map(Doc::creation_time) {
             Some(held) if held.to_bits() == creation_time.to_bits() => {}
             Some(held) => {
-                let stale = self.order_key(&prefix, held, id);
+                let stale = self.order_key(&prefix, held, spelled);
                 self.keys.delete(stale);
-                self.write_order(&prefix, id, creation_time);
+                self.write_order(&prefix, spelled, creation_time);
             }
-            None => self.write_order(&prefix, id, creation_time),
+            None => self.write_order(&prefix, spelled, creation_time),
         }
         let number = if let Some(old) = &old {
             old.number
@@ -1181,7 +1188,7 @@ impl Documents<'_, '_> {
         Ok(())
     }
 
-    fn write_order(&mut self, prefix: &Key, id: &str, creation_time: f64) {
+    fn write_order(&mut self, prefix: &Key, id: &[u8], creation_time: f64) {
         let key = self.order_key(prefix, creation_time, id);
         self.keys.write(key, Vec::new());
     }
@@ -1192,13 +1199,15 @@ impl Documents<'_, '_> {
         let prefix = self
             .partition(true)?
             .ok_or_else(|| decoded("a partition"))?;
+        let row = self.row_key(&prefix, id);
         for index in &self.layout.indexes {
             let base = self
                 .index_prefix(&prefix, index, true)?
                 .ok_or_else(|| decoded("an index"))?;
-            let entry = self.index_key(base, index, id, doc);
+            let entry = Self::index_key(base, index, Self::spelled(&prefix, &row), doc);
             self.keys.write(entry, Vec::new());
         }
+        self.keys.done(row.into());
         let terms = self.layout.held(doc.creation_time(), doc.data(), &[])?;
         let written = Written {
             number: self.number(&prefix, id)?,
@@ -1253,9 +1262,10 @@ impl Documents<'_, '_> {
         else {
             return Ok(false);
         };
+        let spelled = Self::spelled(&prefix, &row);
         for index in &self.layout.indexes {
             if let Some(base) = self.index_prefix(&prefix, index, false)? {
-                let entry = self.index_key(base, index, id, &old);
+                let entry = Self::index_key(base, index, spelled, &old);
                 self.keys.delete(entry);
             }
         }
@@ -1267,7 +1277,7 @@ impl Documents<'_, '_> {
             insert: false,
         };
         self.search_write(&prefix, id, &written)?;
-        let order = self.order_key(&prefix, old.creation_time(), id);
+        let order = self.order_key(&prefix, old.creation_time(), spelled);
         self.keys.delete(order);
         self.keys.delete(row);
         self.keys.done(prefix.into());

@@ -5,6 +5,11 @@
 //! log, docs/spec/storage/outbox.md, Batch) and the segments and manifests took, the syncs, and
 //! the frames of fold and merge work the commits owed, which one commit's pacing share keeps at
 //! none below the backlog (docs/spec/storage/maintenance.md, Debt).
+//!
+//! Beside them, the bench's two write tiers (`packages/embedded/bench/SPEC.md`, "Transaction
+//! boundaries" and "Durability"): the load, 500 rows a mutation at `10n` and `100n` rows, where
+//! the log passes its backlog and folds, counted in the bytes every file took a row; and strict
+//! writes, one row a mutation each fenced, counted in syncs a write.
 
 use std::path::Path;
 
@@ -19,6 +24,19 @@ use crate::fixture::fresh;
 enum Shape {
     One,
     Many,
+    Load,
+    Strict,
+}
+
+impl Shape {
+    /// Rows a mutation of a run of `n`.
+    const fn rows(self, n: usize) -> usize {
+        match self {
+            Self::One => n,
+            Self::Many | Self::Strict => 1,
+            Self::Load => 500,
+        }
+    }
 }
 
 /// What an ingest cost, summed over its rows.
@@ -56,6 +74,8 @@ fn ingest(dir: &Path, shape: Shape, n: usize) -> Result<Ingest, StorageError> {
     let label = match shape {
         Shape::One => "one",
         Shape::Many => "many",
+        Shape::Load => "load",
+        Shape::Strict => "strict",
     };
     let path = fresh(dir, &format!("scale-ingest-{label}-{n}"));
     let inputs = crate::fixture::inputs::Inputs::open(&path)?;
@@ -73,22 +93,16 @@ fn ingest(dir: &Path, shape: Shape, n: usize) -> Result<Ingest, StorageError> {
     let before = storage::FILES.read();
     let mut frames = 0;
     let (usage, ran) = HEAP.measure(|| -> Result<(), StorageError> {
-        match shape {
-            Shape::One => {
-                start(&store)?;
-                for at in 0..n {
-                    insert(&store, at)?;
-                }
-                finish(&store)?;
-                frames += paid(&store)?;
+        let rows = shape.rows(n);
+        for first in (0..n).step_by(rows) {
+            start(&store)?;
+            for at in first..n.min(first + rows) {
+                insert(&store, at)?;
             }
-            Shape::Many => {
-                for at in 0..n {
-                    start(&store)?;
-                    insert(&store, at)?;
-                    finish(&store)?;
-                    frames += paid(&store)?;
-                }
+            finish(&store)?;
+            frames += paid(&store)?;
+            if matches!(shape, Shape::Strict) {
+                store.replica().fence()?;
             }
         }
         store.replica().fence()
@@ -121,28 +135,52 @@ const N: usize = 1_000;
 
 pub fn run(dir: &Path) -> Result<(), StorageError> {
     let mut pass = true;
-    for (shape, label, gate, floor) in [
+    for (shape, n, label, gate, floor) in [
         (
             Shape::One,
+            N,
             "one mutation",
             "ingest one mutation, allocations a row (1.6x its floor)",
             7,
         ),
         (
             Shape::Many,
+            N,
             "a mutation a row",
             "ingest one mutation a row, allocations a row (1.6x its floor)",
             9,
         ),
+        (
+            Shape::Load,
+            10 * N,
+            "a load",
+            "ingest a load, allocations a row (1.6x its floor)",
+            7,
+        ),
+        (
+            Shape::Strict,
+            N,
+            "strict writes",
+            "ingest strict writes, allocations a row (1.6x its floor)",
+            9,
+        ),
     ] {
-        let (small, large) = (ingest(dir, shape, N)?, ingest(dir, shape, 10 * N)?);
+        let (small, large) = (ingest(dir, shape, n)?, ingest(dir, shape, 10 * n)?);
         let per = |count: u64, cost: &Ingest| count / cost.commits.max(1);
+        let written = |cost: &Ingest| cost.outbox.bytes + cost.segment.bytes + cost.manifest.bytes;
+        let files = match shape {
+            // The load's log passes its backlog between its two sizes and folds: what each row
+            // costs the files is their bytes together, which a fold moves from one to another.
+            Shape::Load => vec![("bytes written", written(&small), written(&large))],
+            Shape::One | Shape::Many | Shape::Strict => vec![
+                ("segment bytes", small.segment.bytes, large.segment.bytes),
+                ("manifest bytes", small.manifest.bytes, large.manifest.bytes),
+            ],
+        };
         for (unit, at, at_m) in [
             ("allocations", small.blocks, large.blocks),
             ("bytes allocated", small.allocated, large.allocated),
             ("outbox bytes", small.outbox.bytes, large.outbox.bytes),
-            ("segment bytes", small.segment.bytes, large.segment.bytes),
-            ("manifest bytes", small.manifest.bytes, large.manifest.bytes),
             (
                 "outbox writes x1000",
                 1000 * small.outbox.writes,
@@ -150,7 +188,8 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
             ),
         ]
         .into_iter()
-        .chain(matches!(shape, Shape::Many).then_some((
+        .chain(files)
+        .chain(matches!(shape, Shape::Many | Shape::Strict).then_some((
             "maintenance frames x1000",
             1000 * small.frames,
             1000 * large.frames,
@@ -159,7 +198,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
                 "P1",
                 &format!("ingest {label}, {unit} a row"),
                 unit,
-                N as u64,
+                n as u64,
                 per(at, &small),
                 per(at_m, &large),
             );
@@ -168,20 +207,22 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
             "P1",
             gate,
             "allocations",
-            N as u64,
+            n as u64,
             floor * 8 / 5,
             per(small.blocks, &small),
             per(large.blocks, &large),
         );
-        pass &= bench_trace::within(
-            "P1",
-            &format!("ingest {label}, syncs a run (one fence)"),
-            "syncs",
-            N as u64,
-            1,
-            small.syncs,
-            large.syncs,
-        );
+        let (syncs, whole) = match shape {
+            Shape::Strict => (
+                format!("ingest {label}, syncs a write (one fence each)"),
+                (per(small.syncs, &small), per(large.syncs, &large)),
+            ),
+            Shape::One | Shape::Many | Shape::Load => (
+                format!("ingest {label}, syncs a run (one fence)"),
+                (small.syncs, large.syncs),
+            ),
+        };
+        pass &= bench_trace::within("P1", &syncs, "syncs", n as u64, 1, whole.0, whole.1);
     }
     if pass {
         Ok(())
