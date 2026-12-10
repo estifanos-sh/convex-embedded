@@ -1183,18 +1183,9 @@ export class Call {
   async #finish(): Promise<BatchAnswer> {
     const { request } = this;
     const logging = this.#marks.now();
-    const folded = new Set(
-      [...this.#written.values(), ...this.#tried.values(), ...this.#deferred.values()].map((row) =>
-        Call.#at(this.#hosted(row)),
-      ),
-    );
     const landed = [
       ...this.#bare.values(),
-      ...((await this.#heads?.log(
-        (place) => folded.has(Call.#at(this.#hosted(place))),
-        this.#identity,
-        this.#born.size > 0 ? this.#births : {},
-      )) ?? []),
+      ...((await this.#heads?.log(this.#identity, this.#born.size > 0 ? this.#births : {})) ?? []),
     ];
     this.#marks.add("log", logging);
     if (this.#born.size > 0) {

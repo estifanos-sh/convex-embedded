@@ -164,20 +164,6 @@
   },
   {
     "side": "deployment",
-    "class": "cost conflict | chunkHeads.by_field[field eq] read at src/component/chunked/store.ts:119 by fold in fold, written by chunks:log in push",
-    "seed": 8,
-    "owner": "wfollow",
-    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
-  },
-  {
-    "side": "deployment",
-    "class": "cost conflict | chunkHeads._id read at src/component/chunked/store.ts:160 by fold in fold, written by chunks:log in push",
-    "seed": 8,
-    "owner": "wfollow",
-    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
-  },
-  {
-    "side": "deployment",
     "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkHeads",
     "seed": 15,
     "owner": "wfollow",
@@ -206,31 +192,10 @@
   },
   {
     "side": "deployment",
-    "class": "cost conflict | chunkRows.by_cursor[field eq, ts gte] read at src/component/chunked/reads.ts:221 by fold in fold, written by chunks:log in push",
-    "seed": 58,
-    "owner": "wfollow",
-    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
-  },
-  {
-    "side": "deployment",
-    "class": "cost conflict | chunkAdoptions.by_index[field eq] read at src/component/chunked/reads.ts:303 by fold in fold, written by chunks:log in push",
-    "seed": 93,
-    "owner": "wfollow",
-    "cause": "OCC in the twin: a fold that began beside a push reads what the push's log writes and retries; docs/spec/fields/log.yaml (Root, Control) says a fold conflicts with no push"
-  },
-  {
-    "side": "deployment",
     "class": "calls cost touched | push read receipts",
     "seed": 117,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "named read | the row after a settle | key d: m# shown, m# last written",
-    "seed": 255,
-    "owner": "wfollow",
-    "cause": "a value class the fold-beside-push interleaving found (the twin's settle folding first on the snapshot before the push): the row after the settle differs from the model; mechanism not read yet"
   },
   {
     "side": "deployment",

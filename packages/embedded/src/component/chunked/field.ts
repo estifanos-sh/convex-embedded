@@ -749,7 +749,7 @@ export class Field {
    * gives each writer its index in that order. A value its kind does not take, or whose ops its
    * fold refuses, is adopted whole, the chunks left as they stand ({@link Raw}); one of its kind
    * ends that. */
-  async adopted(value: Value): Promise<Edited[]> {
+  async adopted(value: Value, index?: number): Promise<Edited[]> {
     const held = this.digest(value);
     if (this.#reached === held) return [];
     if (!this.adopts(held)) return [];
@@ -782,7 +782,7 @@ export class Field {
       this.#adopted ||= out.length > 0;
       return out;
     }
-    const own = this.control.writers + this.#chain.length;
+    const own = index ?? this.control.writers + this.#chain.length;
     const derived = await this.#derive(value, held, own);
     this.#reached = held;
     const adoption =

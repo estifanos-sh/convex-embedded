@@ -70,6 +70,9 @@ interface Holds {
   unstarted?: true;
   named?: { writer: string; index: number; version: Version };
   read: Value;
+  viewed?: number;
+  /** {@link Hold} */
+  leaves?: string;
   seat?: Seated;
   logged: number;
   /** For a trial of a run, the own records it keeps where the run commits its first `k + 1`
@@ -727,6 +730,8 @@ export class Folds {
       unstarted,
       named,
       read: judged,
+      viewed,
+      leaves,
       value,
       rest,
       entries,
@@ -738,7 +743,13 @@ export class Folds {
       ...place,
       kind,
       value,
-      ...(judged === value || digest(judged) === digest(value) ? {} : { read: judged }),
+      ...(judged === value || digest(judged) === digest(value)
+        ? {}
+        : {
+            read: judged,
+            ...(viewed === undefined ? {} : { viewed }),
+            ...(leaves === undefined || digest(value) === leaves ? {} : { moved: true as const }),
+          }),
       rest,
       ...(entry === undefined ? {} : { entry }),
       own: [own],

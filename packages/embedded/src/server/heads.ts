@@ -147,6 +147,8 @@ interface Held {
   row: string;
   /** {@link SeatedLaw}: the digest of what the row holds, where the call knows it. */
   physical?: string;
+  /** {@link Hold} */
+  wrote?: true;
   /** {@link SeatedLaw}: a run's seat of the field the call's hold stores over, `checked.value`
    * standing for what the row held before it; with the row as that run left it, until a later run
    * writes the row. */
@@ -359,10 +361,6 @@ export class Heads {
    * start), and the field keeps no document, reads and writes nothing of the row, logs and wakes
    * nothing, its first later write starting it from the row's value; the push answers it unstarted
    * with that value's digest. */
-  #bare(place: Place, holds: (place: Place) => boolean): boolean {
-    return this.#born(place) && holds(place);
-  }
-
   /** Whether `place`'s row is one a record of the call inserts. */
   #born(place: Place): boolean {
     return this.born.has(`${place.table}\u0000${place.rowId}`);
@@ -1477,6 +1475,7 @@ export class Heads {
       for (const field of this.#rows.get(`${table}\u0000${rowId}`) ?? []) {
         const holding = this.#fields.get(field);
         if (holding === undefined) continue;
+        holding.wrote = true;
         if (answered.has(Heads.#at(table, rowId, holding.place.name))) continue;
         holding.physical = undefined;
         if (holding.seat !== undefined) delete holding.seat.row;
@@ -1491,25 +1490,20 @@ export class Heads {
     return respelled ? "respelled" : "other";
   }
 
-  /** The call's rows, one a field it logged, and the markers its fence made durable. A field whose
-   * row the call's transaction writes (`holds`) folds in it first ({@link Hold}), its rows
-   * applied there and never logged, and answers each its check read unstarted as it stays bare, on
-   * the call's own snapshot, but no field's chunks: a device lands those by its chunks read, at the
+  /** The call's rows, one a field it logged, and the markers its fence made durable. Every held
+   * field the call's records name folds in its transaction first ({@link Hold}), its rows applied
+   * there and never logged, and answers each its check read unstarted as it stays bare, on the
+   * call's own snapshot, but no field's chunks: a device lands those by its chunks read, at the
    * transition that read answers, with the rest of the row ({@link Holds}); the log writes the
-   * rest, each naming the call's one wake of their rows ({@link Woken}), and counts the held fields' records as logged
-   * ({@link Behind}). A call that trusted its view and refused a held record logs with no row, so
-   * its view is checked again. A row whose view adopted an outside write names the control version
-   * it stood on and how many of the window's adoptions, and carries the one its view derived past
-   * the window's log, which the hold or the log writes ({@link Adopted}). The hold writes what the
-   * log writes whatever it folds, and leaves the transaction room for the log's rows of the fields
-   * it does not hold, each as the log writes it, and `after`, what the call writes past its log,
-   * or logs every field it would have held; a log past a limit then refuses the call typed
-   * ({@link Replay}). */
-  async log(
-    holds: (place: Place) => boolean,
-    identity?: string,
-    after: Partial<Usage> = {},
-  ): Promise<Landed[]> {
+   * fields the hold leaves, each naming the call's one wake of their rows ({@link Woken}), and
+   * counts the held fields' records as logged ({@link Behind}). A call that trusted its view and
+   * refused a held record logs with no row, so its view is checked again. A row whose view adopted
+   * an outside write names the control version it stood on and how many of the window's
+   * adoptions, and carries the one its view derived past the window's log, which the hold or the
+   * log writes ({@link Adopted}). The hold writes what the log writes whatever it folds, and
+   * leaves the transaction room for `after`, what the call writes past its log, or logs every
+   * field it would have held; a log past a limit then refuses the call typed ({@link Replay}). */
+  async log(identity?: string, after: Partial<Usage> = {}): Promise<Landed[]> {
     const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;
     for (const holding of this.#fields.values()) {
@@ -1518,15 +1512,11 @@ export class Heads {
       const first = holding.logged[0];
       if (last === undefined || first === undefined) continue;
       deployed = Math.max(deployed ?? 0, holding.head.counter);
-      const kept =
-        holding.pending.length === 0 && !holds(holding.place) ? holding.head.kept : undefined;
-      const row = this.#line(holding, holding.logged, identity, kept);
+      const row = this.#line(holding, holding.logged, identity);
       logged.push({ holding, last: last.counter, row });
     }
     const handed = new Set(
-      logged.flatMap(({ holding }) =>
-        holds(holding.place) && !this.#bare(holding.place, holds) ? [holding] : [],
-      ),
+      logged.flatMap(({ holding }) => (this.#born(holding.place) ? [] : [holding])),
     );
     for (const holding of this.#fields.values())
       if (holding.seat !== undefined && !handed.has(holding))
@@ -1541,7 +1531,7 @@ export class Heads {
       !(this.#refused && this.#trusted !== undefined)
     )
       return [];
-    const bare = logged.filter(({ holding }) => this.#bare(holding.place, holds));
+    const bare = logged.filter(({ holding }) => this.#born(holding.place));
     const { writer } = this.call;
     const unhanded = logged.filter(({ holding }) => !handed.has(holding));
     let last: number | undefined;
@@ -1627,12 +1617,7 @@ export class Heads {
   }
 
   /** The log's row of `holding`'s `logged` records. */
-  #line(
-    holding: Held,
-    logged: Held["logged"],
-    identity: string | undefined,
-    kept?: Held["head"]["kept"],
-  ): Omit<Line, "wake"> {
+  #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {
     const { field } = holding.head;
     const fresh = holding.started ? field.fresh : undefined;
     const level = field.chain.length;
@@ -1646,7 +1631,6 @@ export class Heads {
       ...(identity === undefined ? {} : { principal: identity }),
       ...(holding.pair === undefined ? {} : { pair: holding.pair }),
       ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
-      ...(kept === undefined ? {} : { kept }),
       ...(holding.started && field.adopting
         ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
         : {}),
@@ -1693,6 +1677,8 @@ export class Heads {
         ? { named: { writer: this.call.writer, ...holding.head.indexed } }
         : {}),
       read: holding.checked.value,
+      ...(holding.started ? { viewed: holding.head.field.control.version.counter } : {}),
+      ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
       logged: Log.bytes(this.call.writer, row),
     };
   }

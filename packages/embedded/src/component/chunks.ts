@@ -446,6 +446,8 @@ const holdArgs = () => ({
         v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
       ),
       read: v.optional(v.any()),
+      viewed: v.optional(v.number()),
+      moved: v.optional(v.literal(true)),
       left: v.optional(v.string()),
       framed: v.optional(
         v.object({

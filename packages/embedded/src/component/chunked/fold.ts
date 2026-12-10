@@ -105,6 +105,10 @@ export interface Asked {
    * it, the seed its rows digest, and nothing those runs wrote is adopted as an outside write
    * ({@link Hold}). */
   readonly read?: Value;
+  /** {@link Hold} */
+  readonly viewed?: number;
+  /** {@link Hold} */
+  readonly moved?: true;
   /** {@link Hold}: the pushing writer's dictionary index as the push's check read it on a
    * control at `version`, which the fold takes unread while the control stands there: only a fold
    * that moves the version writes an entry, and only a collection, which deletes the control,
@@ -345,7 +349,11 @@ export class Folder {
     if (asked.value === undefined) return await this.#orphans(asked, stored);
     const given: Given = { n: control.writers, floored: false };
     const counter = control.version.counter + 1;
-    const from = asked.read ?? asked.value;
+    const from =
+      asked.read !== undefined &&
+      (stored === null || asked.viewed === undefined || asked.viewed === control.version.counter)
+        ? asked.read
+        : asked.value;
     await field.adopted(from);
     const chain = field.chain;
     for (const adoption of chain)
@@ -462,8 +470,22 @@ export class Folder {
       }
     }
     await reapply(again.length);
+    let row = from;
     if (!more && own.length > 0 && !(await this.store.narrowed(asked.table, asked.rowId))) {
-      for (const row of own) await this.#own(field, row, given, bound, control.seed);
+      const past =
+        asked.moved !== true
+          ? []
+          : from === asked.value
+            ? again
+            : await this.#past(field, asked.value, given);
+      for (const owned of own) await this.#own(field, owned, given, bound, control.seed);
+      for (const { index, ops } of past) {
+        if (ops.length === 0) continue;
+        await field.need(ops, index);
+        if ((await field.apply(ops, index, await field.judge(ops, index))) !== undefined)
+          throw new EmbeddedInvariantError("chunked: an adoption's ops refused again");
+      }
+      if (past.length > 0 && from !== asked.value) row = asked.value;
       changed = true;
       this.#held = true;
     }
@@ -475,7 +497,7 @@ export class Folder {
       }
       return { kind: "idle" };
     }
-    const value = await field.value(from);
+    const value = await field.value(row);
     const folded = await field.finish(counter);
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
@@ -518,6 +540,23 @@ export class Folder {
     for (const doc of field.logs) await this.store.delete("chunkAdoptions", doc._id);
     this.#wrote = { control: { ...control, ...patch, _id: id }, handed };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
+  }
+
+  /** {@link Hold} */
+  async #past(
+    field: Field,
+    value: Value,
+    given: Given,
+  ): Promise<{ readonly index: number; readonly ops: Edited[] }[]> {
+    const late = field.chain.length;
+    await field.adopted(value, given.n);
+    const out = [];
+    for (const adoption of field.chain.slice(late)) {
+      if ((await this.#index(field, adoption.writer.hex, given, true)) !== adoption.index)
+        throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
+      out.push({ index: adoption.index, ops: Folder.#ordered(field.kind, adoption.edits) });
+    }
+    return out;
   }
 
   /** {@link Hold}: a row of the push this fold runs in, applied after the slice, the cursor left

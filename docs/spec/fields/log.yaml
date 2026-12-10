@@ -127,8 +127,8 @@ Deferred:
     row the same way. A push reads a row it defers on the snapshot, and the fence of a row a `get`
     handed it (Fence), so it holds the row against the settle that renders it only by a range that
     passed over the row and did not hand it, and what a call of deferred records spends is flat in
-    how many it carries. For a held field, rendering is folding: a record whose transaction holds
-    the row folds in that transaction (Hold).
+    how many it carries. For a held field, rendering is folding: every record naming one folds in
+    its push (Hold).
   from: [principles.Convex, principles.Cost, principles.NoLoss]
   source:
     - name: convex-backend writes_overlap_by_index
@@ -821,9 +821,15 @@ Born:
 
 Hold:
   rule: >-
-    A push whose transaction writes a row (Deferred: a plain write, an insert or delete, a seat, a get
-    the stale snapshot did not answer, a query that handed it) folds each collaborative field of that
-    row its call wrote in that write, as a settle would, so a write updates the row once. It runs the
+    A push folds every held field its call's records name in its transaction, as a settle would,
+    whether or not its runs write the row (Deferred), and writes the row once with what it folded.
+    The fold starts from the row as the call's check read it while the field's control stands at
+    the version that check saw, and from the row as the transaction holds it once a fold moved the
+    control past it. Where no run of the call wrote the row and it holds other than what the call
+    knows it holds, or else what its records left, an outside write moved it past the check's
+    view: the fold adopts it before the records and applies the adoption's ordered ops again after
+    them, so the push's effect stands before that write, as its stale snapshot places it (Adopted).
+    It runs the
     settle's fold of the field's rows at or below its snapshot (Control), and when that fold reaches
     the log's end there and stops at no row not yet shown (Slice), it applies the call's own records
     after them, which no other transaction can read before the call commits (Born). It folds them on

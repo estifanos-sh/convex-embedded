@@ -32,7 +32,7 @@
     "packages/embedded/src/runtime": 1222,
     "packages/embedded/src/schema": 508,
     "packages/embedded/src/sequence": 1829,
-    "packages/embedded/src/server": 2687,
+    "packages/embedded/src/server": 2686,
     "packages/embedded/src/storage": 596,
     "packages/embedded/src/worker": 325,
     "packages/kotlin": 961,

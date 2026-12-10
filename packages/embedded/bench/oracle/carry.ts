@@ -502,7 +502,7 @@ export class Carry {
           () => undefined,
         );
       }
-      await heads.log(() => false);
+      await heads.log();
       return { entries, bytes, most, calls: deployment.calls, again };
     });
   }
@@ -732,7 +732,7 @@ export class Carry {
           await receipts.close();
         }
         const admitted = spent();
-        const landed = await heads.log(() => stand !== "deferred");
+        const landed = await heads.log();
         answered = landed.flatMap(({ field, chunks }) =>
           chunks.kind === "unstarted"
             ? [
@@ -940,7 +940,7 @@ export class Carry {
         () => undefined,
         () => undefined,
       );
-      await heads.log(() => true);
+      await heads.log();
       return {
         rows: second.length,
         viewed,
@@ -1092,7 +1092,7 @@ export class Carry {
           () => undefined,
           () => undefined,
         );
-        await heads.log(() => true);
+        await heads.log();
       });
       return store.footprint;
     };

@@ -113,6 +113,9 @@ interface Kept {
   pair: Pair;
   /** The version whose commit logged it. */
   logged?: number;
+  /** Its push's hold folded it, so the commit at `logged` lands it (docs/spec/fields/log.yaml,
+   * Hold). */
+  held?: true;
   /** A refusal's code, typed or not. */
   code?: string;
   /** Refused by the fold after it logged, a marker naming it (docs/spec/fields/merge.yaml, Row),
@@ -232,6 +235,10 @@ export class System {
   /** The version a push that logged began on, while the step after it has not run: a settle
    * next folds first on that snapshot, as a fold that began beside the push. */
   #beside: number | undefined;
+  /** The row a push's hold stored, its field's value and version entry: the application's row
+   * lives in {@link System.#rows} alone, so the hold's patch of it is taken here and committed as
+   * the push's row (docs/spec/fields/log.yaml, Hold). */
+  #stored: Row | undefined;
   readonly #tokens: Tokens;
   readonly #rows: Row[] = [];
   readonly #models: Model[] = [];
@@ -277,6 +284,13 @@ export class System {
       records: [],
     }));
     if (log) this.#log = [];
+  }
+
+  /** The row a push's hold stored since the last look, taken. */
+  #taken(): Row | undefined {
+    const row = this.#stored;
+    this.#stored = undefined;
+    return row;
   }
 
   /** The application's row at `version`, as the deployment's reads of its table find it. */
@@ -691,7 +705,10 @@ export class System {
         record.code === undefined &&
         (record.logged === undefined ||
           !this.#settled.some(
-            (settled, at) => settled && at > (record.logged ?? 0) && at <= version,
+            (settled, at) =>
+              settled &&
+              (at > (record.logged ?? 0) || (record.held === true && at === record.logged)) &&
+              at <= version,
           )),
     );
   }
@@ -852,6 +869,7 @@ export class System {
     this.#store.op = "push";
     for (;;)
       try {
+        this.#taken();
         outcomes = await this.#store.write(
           async (ctx) => await this.#call(ctx, device, sending, checked, now, whole, seed, ended),
         );
@@ -894,11 +912,30 @@ export class System {
       this.#change((model) => model.ahead(effect, ahead), record);
     }
     device.answered = this.#store.now;
-    if (logged) this.#beside = now;
+    const held = this.#taken();
+    if (
+      logged &&
+      (await this.#store.read(
+        this.#store.now,
+        async (ctx) => (await ctx.db.query("chunkRows").first()) !== null,
+      ))
+    )
+      this.#beside = now;
     // A moved record's correction is keyed on the head its call seeded from the row at `now`,
     // which its answer's chunks land on the device (docs/spec/fields/log.yaml, Unlanded).
     if (outcomes.some((outcome) => "moved" in outcome)) device.at = now;
-    this.#commit(before, !logged && this.#settled[this.#settled.length - 1] === true);
+    this.#commit(
+      held ?? before,
+      (held !== undefined || !logged) && this.#settled[this.#settled.length - 1] === true,
+    );
+    if (held !== undefined) {
+      for (const outcome of outcomes) if (!("code" in outcome)) outcome.record.held = true;
+      const shown = Tokens.observe(this.history.kind, held.value);
+      this.#change((model) => {
+        model.adopt();
+        model.base(shown);
+      });
+    }
     this.#say(
       `d${d + 1} pushed ${sending.length}${whole ? " whole" : ""} (checked at v${checked} of v${this.#store.now - 1}): ${outcomes
         .map((outcome) =>
@@ -988,8 +1025,24 @@ export class System {
       ...(device.answered > 0 ? { after: Versions.ts(device.answered) } : {}),
     };
     const fields = sending.map((record) => System.#held(record, tie));
+    const { db } = ctx;
     const heads: Heads = Reflect.construct(Heads, [
-      this.#deployment.ctx(ctx, stale),
+      {
+        ...this.#deployment.ctx(ctx, stale),
+        db: {
+          ...db,
+          patch: async (table: string, id: string, patch: Record<string, Value>) => {
+            if (table !== PLACE.table) return await db.patch(table, id, patch);
+            const before = this.#stored ?? this.#row;
+            const entry = entryOf({ embedded: patch.embedded ?? null }, PLACE.name) ?? before.entry;
+            const value = patch[PLACE.name];
+            this.#stored = {
+              value: value === undefined ? before.value : Registry.value(value),
+              ...(entry === undefined ? {} : { entry }),
+            };
+          },
+        },
+      },
       this.#deployment.installation,
       call,
       [{ field: FIELD, ...PLACE }],
@@ -1092,7 +1145,7 @@ export class System {
         outcome: "merge",
       });
     await receipts.close();
-    await heads.log(() => false);
+    await heads.log();
     return outcomes;
   }
 
