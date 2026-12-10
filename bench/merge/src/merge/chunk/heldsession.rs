@@ -368,7 +368,7 @@ fn reopened(containers: &mut Containers, kind: Kind, name: &str) -> Out<(Contain
         .map_err(held)?
         .ok_or("no held field stored")?;
     let bytes = stored.records.iter().map(|(_, bytes)| bytes.len()).sum();
-    let mut opened = Containers::open(kind, &stored).map_err(held)?;
+    let mut opened = Containers::open(kind, &stored, PRINCIPAL).map_err(held)?;
     opened.name(session).map_err(held)?;
     store.close().map_err(held)?;
     std::fs::remove_dir_all(&dir).ok();
@@ -405,7 +405,7 @@ fn reopened_twice(
             .read(at)
             .map_err(held)?
             .ok_or("no held field stored")?;
-        let mut opened = Containers::open(kind.clone(), &stored).map_err(held)?;
+        let mut opened = Containers::open(kind.clone(), &stored, PRINCIPAL).map_err(held)?;
         opened.name(session).map_err(held)?;
         store.close().map_err(held)?;
         both.push(opened);

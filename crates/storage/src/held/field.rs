@@ -130,11 +130,16 @@ impl Field {
     }
 
     /// The field of `kind` its store's entries hold.
-    pub fn open(kind: &Kind, stored: &Stored) -> Result<Self, StorageError> {
+    pub fn open(
+        kind: &Kind,
+        stored: &Stored,
+        principal: [u8; sequence::chunk::rank::PRINCIPAL],
+    ) -> Result<Self, StorageError> {
         if Tip::decode(&stored.head)?.containers {
             return Ok(Self::Kinds(Box::new(Containers::open(
                 kind.clone(),
                 stored,
+                principal,
             )?)));
         }
         Ok(Self::Text(Box::new(Chars::open(&Saved::decode(stored)?)?)))

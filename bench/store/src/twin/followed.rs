@@ -111,7 +111,7 @@ fn renamed(
                 .read(at())
                 .map_err(held)?
                 .ok_or("none stored")?;
-            let mut field = Field::open(&kind, &stored).map_err(held)?;
+            let mut field = Field::open(&kind, &stored, super::PRINCIPAL).map_err(held)?;
             field.write_as(fresh).map_err(held)?;
             field
         }

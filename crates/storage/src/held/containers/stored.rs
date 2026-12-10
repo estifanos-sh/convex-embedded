@@ -12,6 +12,7 @@ use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::Content;
 use sequence::chunk::key::{Inc, Tie};
 use sequence::chunk::keyed::Slots;
+use sequence::chunk::rank::PRINCIPAL;
 use sequence::chunk::values::{Valued, Values};
 use sequence::{Kind, Writer};
 use std::collections::BTreeSet;
@@ -497,10 +498,14 @@ impl Containers {
 
     /// The field its store's entries hold, of `kind`: the head's docs as stored, the records
     /// pending, none on the wire. It folds the view on its first read.
-    pub fn open(kind: Kind, stored: &Stored) -> Result<Self, StorageError> {
+    pub fn open(
+        kind: Kind,
+        stored: &Stored,
+        principal: [u8; PRINCIPAL],
+    ) -> Result<Self, StorageError> {
         let writing = Tip::decode(&stored.head)?;
         let mut field = Self::empty(kind)?;
-        field.own = writing.own;
+        (field.own, field.frames.principal) = (writing.own, Some(principal));
         field.writes(&writing.owners, writing.members);
         (field.counter, field.offs) = (writing.counter, writing.offs);
         field.sequence = writing.sequence;

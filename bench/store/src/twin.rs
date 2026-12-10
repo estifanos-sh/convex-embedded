@@ -827,7 +827,7 @@ impl Device {
             .read(at())
             .map_err(held)?
             .ok_or("no held field stored")?;
-        let mut field = Field::open(kind, &stored).map_err(held)?;
+        let mut field = Field::open(kind, &stored, PRINCIPAL).map_err(held)?;
         field.name(self.session).map_err(held)?;
         field.write_as(self.writer).map_err(held)?;
         let mut resumed = Vec::new();
@@ -2082,7 +2082,7 @@ impl<'a> System<'a> {
             .read(at())
             .map_err(held)?
             .ok_or("no held field stored")?;
-        let mut shadow = Field::open(&kind, &stored).map_err(held)?;
+        let mut shadow = Field::open(&kind, &stored, PRINCIPAL).map_err(held)?;
         shadow.write_as(device.writer).map_err(held)?;
         shadow.name(device.session).map_err(held)?;
         let opened = shadow.read().map_err(held)?;

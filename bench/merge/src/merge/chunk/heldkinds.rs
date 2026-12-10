@@ -787,7 +787,8 @@ fn row(name: &str, writes: usize, period: usize) -> Out<Value> {
         .read(at)
         .map_err(held)?
         .ok_or("no held field stored")?;
-    let (usage, opened) = crate::HEAP.measure(|| Containers::open(kind_of(name), &stored));
+    let (usage, opened) = crate::HEAP
+        .measure(|| Containers::open(kind_of(name), &stored, super::heldsession::PRINCIPAL));
     let mut opened = opened.map_err(held)?;
     let reread = opened.read().map_err(held)?;
     let same = reread == live
@@ -1683,7 +1684,7 @@ fn rawed() -> Out<Value> {
         store.close().map_err(held)?;
         fields.insert(
             NAME.to_owned(),
-            Field::open(&Kind::Count, &stored).map_err(held)?,
+            Field::open(&Kind::Count, &stored, super::heldsession::PRINCIPAL).map_err(held)?,
         );
         Ok(())
     };

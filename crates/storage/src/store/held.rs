@@ -1333,7 +1333,11 @@ impl Txn<'_> {
         let Some(stored) = self.driver.keys(&mut |keys| keys.held_read(at))? else {
             return Ok(None);
         };
-        let mut field = Field::open(&self.fields_kind(&place.table, &place.name)?, &stored)?;
+        let mut field = Field::open(
+            &self.fields_kind(&place.table, &place.name)?,
+            &stored,
+            principal(identity),
+        )?;
         let sent: Vec<(i64, String)> = field
             .recorded()
             .filter(|record| record.stage.phase() != Phase::Local)
