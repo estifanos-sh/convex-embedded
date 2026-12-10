@@ -161,12 +161,11 @@ const cursorPast = (row: Doc<"chunkRows">): Cursor => ({
 });
 
 /** {@link Ranked}: the ranks a row of `room`'s records fold their held ops at, by counter, for
- * the records of `writer` from `low` through `high` a frame of `room` made. */
+ * the records of `writer` at `counters` a frame of `room` made. */
 export interface Roomed {
   ranks(
     writer: string,
-    low: number,
-    high: number,
+    counters: readonly number[],
     room: string,
   ): Promise<ReadonlyMap<number, Rank>>;
 }
@@ -602,19 +601,17 @@ export class Folder {
   }
 
   /** {@link Ranked}: on a room row, the rank each of `records` of `writer`'s a room frame made
-   * folds at, one range a row; a record none made folds at its session's ({@link Framed}). */
+   * folds at; a record none made folds at its session's ({@link Framed}). */
   async #rooms(
     writer: string,
     records: readonly Logged[],
   ): Promise<ReadonlyMap<number, Rank> | undefined> {
     if (this.rooms === undefined || records.length === 0) return undefined;
-    let low = Number.POSITIVE_INFINITY;
-    let high = Number.NEGATIVE_INFINITY;
-    for (const { counter } of records) {
-      low = Math.min(low, counter);
-      high = Math.max(high, counter);
-    }
-    return await this.rooms.order.ranks(writer, low, high, this.rooms.room);
+    return await this.rooms.order.ranks(
+      writer,
+      records.map(({ counter }) => counter),
+      this.rooms.room,
+    );
   }
 
   /** {@link Framed}: the rank of `record` of `row`, a framed record its principal's device logged;

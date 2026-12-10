@@ -136,6 +136,7 @@ const REFERENCE = 60;
  */
 export class Room {
   readonly #keys = new Map<string, { key: CryptoKey; era: Era } | null>();
+  readonly #frames = new Map<string, ReadonlyMap<string, Reference>>();
 
   constructor(private readonly ctx: MutationCtx) {}
 
@@ -389,65 +390,58 @@ export class Room {
   /**
    * {@link Ranked}: the room references of `taken`, records a render of a row of `room` took in in
    * its order, each beside its writer and counter, a record framing two rooms by its frame of
-   * `room`; one range a writer, a record no frame of `room` made named by its writer and counter
-   * alone.
+   * `room`; a record no frame of `room` made named by its writer and counter alone.
    */
   async references(
     taken: readonly { writer: string; counter: number }[],
     room: string,
   ): Promise<Rendered[]> {
-    const spans = new Map<string, { low: number; high: number }>();
-    for (const { writer, counter } of taken) {
-      const span = spans.get(writer);
-      spans.set(writer, {
-        low: Math.min(span?.low ?? counter, counter),
-        high: Math.max(span?.high ?? counter, counter),
-      });
-    }
-    const held = new Map<string, Reference>();
-    for (const [writer, { low, high }] of spans)
-      for (const { counter, reference, room: framed } of await this.ctx.db
-        .query("roomRecords")
-        .withIndex("by_record", (q) =>
-          q.eq("writer", writer).gte("counter", low).lte("counter", high),
-        )
-        .collect())
-        if (framed === room)
-          held.set(`${writer}:${counter}`, Reference.decode(new Reader(new Uint8Array(reference))));
     const scope: Scope = { kind: "audience", audience: room };
-    return taken.map(({ writer, counter }) => {
-      const reference = held.get(`${writer}:${counter}`);
-      return {
+    const out: Rendered[] = [];
+    for (const { writer, counter } of taken) {
+      const reference = (await this.#framed(writer, counter)).get(room);
+      out.push({
         writer,
         counter,
         ...(reference === undefined ? {} : { frame: { scope, reference, arrives: false } }),
-      };
-    });
+      });
+    }
+    return out;
   }
 
   /**
-   * {@link Ranked}: the rank each record of `writer` from `low` through `high` folds its held ops
-   * at on a row of `room`: its frame of that room's order under the room's principal, a record
-   * framing two rooms ranking in each by its own frame there; none for a record no frame of
-   * `room` made.
+   * {@link Ranked}: the rank each of `counters` of `writer` folds its held ops at on a row of
+   * `room`: its frame of that room's order under the room's principal, a record framing two rooms
+   * ranking in each by its own frame there; none for a record no frame of `room` made.
    */
-  async ranks(writer: string, low: number, high: number, room: string): Promise<Map<number, Held>> {
+  async ranks(
+    writer: string,
+    counters: readonly number[],
+    room: string,
+  ): Promise<Map<number, Held>> {
     const ranks = new Map<number, Held>();
-    for (const { counter, room: framed, reference } of await this.ctx.db
-      .query("roomRecords")
-      .withIndex("by_record", (q) =>
-        q.eq("writer", writer).gte("counter", low).lte("counter", high),
-      )
-      .collect())
-      if (framed === room)
-        ranks.set(
-          counter,
-          Held.room(
-            Held.roomed(framed),
-            Reference.decode(new Reader(new Uint8Array(reference))).rank(0),
-          ),
-        );
+    for (const counter of counters) {
+      const reference = (await this.#framed(writer, counter)).get(room);
+      if (reference !== undefined)
+        ranks.set(counter, Held.room(Held.roomed(room), reference.rank(0)));
+    }
     return ranks;
+  }
+
+  /** {@link Ranked}: the frames of `writer`'s record `counter` by room, read once a transaction
+   * whatever fields of the record's rows fold it. */
+  async #framed(writer: string, counter: number): Promise<ReadonlyMap<string, Reference>> {
+    const key = `${writer}:${counter}`;
+    const known = this.#frames.get(key);
+    if (known !== undefined) return known;
+    const frames = new Map<string, Reference>();
+    for (const { room, reference } of await this.ctx.db
+      .query("roomRecords")
+      .withIndex("by_record", (q) => q.eq("writer", writer).eq("counter", counter))
+      .collect())
+      frames.set(room, Reference.decode(new Reader(new Uint8Array(reference))));
+    this.#frames.set(key, frames);
+    return frames;
   }
 
   /**
