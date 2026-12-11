@@ -4,9 +4,10 @@ import { Signal, type Source } from "../lib/signal";
 import { Subscription } from "../lib/subscription";
 import type { Span as CoreSpan, SpanAttribute } from "../storage/call";
 import type { Emitted } from "../../../../docs/spec/sync/status.yaml";
+import type { Traced } from "../../../../docs/spec/runtime/client.yaml";
 import { Change, type Commit } from "./change";
 
-/** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
+/** {@link Traced} */
 export type AttributeValue =
   | string
   | number
@@ -17,19 +18,15 @@ export type AttributeValue =
 
 export type Attributes = Readonly<Record<string, AttributeValue | undefined>>;
 
-/** A timed point inside a span. */
+/** {@link Traced} */
 export interface SpanEvent {
   readonly name: string;
-  /** Epoch milliseconds. */
+  /** {@link Traced} */
   readonly at: number;
   readonly attributes?: Attributes;
 }
 
-/**
- * One unit of traced work. A span is published to listeners twice: when it opens, with no `end`,
- * and again when it closes. Times are epoch milliseconds so a span crossing a worker boundary
- * keeps its place on the page's timeline.
- */
+/** {@link Traced} */
 export interface Span {
   readonly id: string;
   readonly parent?: string;
@@ -43,7 +40,7 @@ export interface Span {
 
 type SpanListener = (span: Span) => void;
 
-/** An open span's mutable side, handed to the work it measures. */
+/** {@link Traced} */
 export interface Live {
   readonly id: string;
   set(attributes: Attributes): void;
@@ -87,10 +84,7 @@ class OpenSpan implements Live {
   }
 }
 
-/**
- * The span work runs under while nothing receives spans: it records nothing, and a span it opens
- * is published to no one, so none is built.
- */
+/** {@link Traced} */
 const UNOBSERVED: Live = Object.freeze({
   id: "",
   set: () => undefined,
@@ -98,23 +92,18 @@ const UNOBSERVED: Live = Object.freeze({
 });
 
 interface TraceOptions {
-  /** Receives every span ahead of the listeners; a worker forwards its spans to the page here. */
+  /** {@link Traced} */
   upstream?: SpanListener;
-  /** Whether the upstream currently has anyone behind it. */
+  /** {@link Traced} */
   observed?: () => boolean;
-  /** Hears each transition of whether any listener is attached. */
+  /** {@link Traced} */
   observe?: (observed: boolean) => void;
 }
 
-/**
- * The spans of one runtime: the core's ({@link Emitted}), relayed, and the few of the host's own
- * life no core sees.
- *
- * @param scope Prefix for span ids, so spans from different runtimes never collide on one page.
- */
+/** {@link Traced} {@link Emitted} */
 export class Trace {
   private readonly spans = new Signal<Span | undefined>(undefined);
-  /** Whether anything receives spans, written each time that moves: the core is told it. */
+  /** {@link Traced} */
   readonly heard = new Signal<boolean>(false);
   private readonly live = new Map<string, OpenSpan>();
   private next = 1;
@@ -124,16 +113,13 @@ export class Trace {
     private readonly options: TraceOptions = {},
   ) {}
 
-  /** Whether anything receives spans. Producers skip expensive attribute work when false. */
+  /** {@link Traced} */
   get observed(): boolean {
     const { upstream, observed } = this.options;
     return this.spans.observed || (upstream !== undefined && (observed?.() ?? true));
   }
 
-  /**
-   * Opens a span the caller closes with `close`. While nothing receives spans the span is
-   * `UNOBSERVED`: a listener that joins later hears the spans opened from then on.
-   */
+  /** {@link Traced} */
   open(name: string, attributes: Attributes, parent?: string): Live {
     if (!this.observed) return UNOBSERVED;
     const live = new OpenSpan(
@@ -158,7 +144,7 @@ export class Trace {
     this.publish(span.snapshot());
   }
 
-  /** Runs `run` inside a span named `name`; the span closes with `run`'s outcome. */
+  /** {@link Traced} */
   async span<T>(
     name: string,
     attributes: Attributes,
@@ -176,13 +162,13 @@ export class Trace {
     }
   }
 
-  /** Whether anything receives spans moved: a listener, or what the upstream has behind it. */
+  /** {@link Traced} */
   moved(): void {
     const observed = this.observed;
     if (observed !== this.heard.get()) this.heard.write(observed);
   }
 
-  /** Publishes one of the core's spans ({@link Emitted}). */
+  /** {@link Emitted} */
   relay(span: CoreSpan): void {
     const { phase } = span;
     const ended =
@@ -214,7 +200,7 @@ export class Trace {
     return out;
   }
 
-  /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
+  /** {@link Traced} */
   publish(span: Span): void {
     const { upstream } = this.options;
     try {
@@ -223,7 +209,7 @@ export class Trace {
     this.spans.write(span);
   }
 
-  /** The store commit a closed `store.commit` span describes, or `undefined`. */
+  /** {@link Traced} */
   static commit(span: Span): Commit | undefined {
     if (span.name !== "store.commit" || span.end === undefined) return undefined;
     const { source, tables } = span.attributes;
@@ -234,7 +220,7 @@ export class Trace {
     return { change: Change.wholesale(keys), source };
   }
 
-  /** What another runtime committed, read from the `store.commit` spans it published here. */
+  /** {@link Traced} */
   readonly commits: Source<Commit> = {
     subscribe: (listener) =>
       this.subscribe((span) => {

@@ -1,13 +1,8 @@
 import type { BlobUrlSurface, FileMetadata } from "../storage/types";
 import type { Urls } from "../../../../docs/spec/queries/watches.yaml";
+import type { Minted } from "../../../../docs/spec/runtime/client.yaml";
 
-/**
- * The local URLs `getUrl` handed out, by the local file each names. A URL keeps a whole copy of
- * the file (an object URL its Blob, a mobile one its file) until it is given up. A URL a watch's
- * answer names is held while the core holds it ({@link Urls}); one handed to a caller with no
- * lifetime (a one-off query, a mutation, an action) is kept until its file or partition goes. The
- * URL itself is minted and given up by the host's port (`BlobUrlSurface`).
- */
+/** {@link Minted} {@link Urls} */
 export class Objects {
   private readonly urls = new Map<string, string>();
   private readonly locals = new Map<string, string>();
@@ -17,11 +12,7 @@ export class Objects {
 
   constructor(private readonly minted: BlobUrlSurface) {}
 
-  /**
-   * The URL of the stored `file`, minted once however many callers ask at once, kept for good
-   * when `pinned`, else while the core holds it. `undefined` when the store holds no bytes or the
-   * host has no local URL to give.
-   */
+  /** {@link Minted} */
   async open(file: FileMetadata, pinned: boolean): Promise<string | undefined> {
     const local = file.storageId;
     if (pinned) this.pinned.add(local);
@@ -32,7 +23,7 @@ export class Objects {
       minting = this.minted.write(file).then((url) => {
         this.minting.delete(local);
         if (url === undefined) return undefined;
-        // Every holder let go, or the file went, while it was minted: no one would give it up.
+        // docs/spec/runtime/client.yaml, Minted
         if (!this.pinned.has(local) && !this.holders.has(local)) {
           this.minted.delete(url);
           return undefined;
@@ -50,12 +41,12 @@ export class Objects {
     return this.locals.get(url);
   }
 
-  /** Counts one more holder of each of `locals`. */
+  /** {@link Minted} */
   hold(locals: Iterable<string>): void {
     for (const local of locals) this.holders.set(local, (this.holders.get(local) ?? 0) + 1);
   }
 
-  /** Counts one holder fewer of each of `locals`, giving up each URL no holder or pin keeps. */
+  /** {@link Minted} */
   release(locals: Iterable<string>): void {
     for (const local of locals) {
       const held = (this.holders.get(local) ?? 0) - 1;
@@ -68,16 +59,13 @@ export class Objects {
     }
   }
 
-  /** Gives up the URL of `local`, whoever holds it: its file is gone. */
+  /** {@link Minted} */
   delete(local: string): void {
     this.giveUp(local);
     this.pinned.delete(local);
   }
 
-  /**
-   * Gives up every URL: the partition they were handed out in was left. The core's holds stay,
-   * so a held file's URL is minted again when an answer names it.
-   */
+  /** {@link Minted} */
   clear(): void {
     for (const url of this.urls.values()) this.minted.delete(url);
     this.urls.clear();

@@ -1,6 +1,7 @@
 import type { Spot } from "../lib/reader";
+import type { Minted } from "../../../../docs/spec/runtime/client.yaml";
 
-/** A value the core returned, with where each file URL it names stands in it. */
+/** {@link Minted} */
 export class Decoded {
   constructor(
     readonly value: unknown,

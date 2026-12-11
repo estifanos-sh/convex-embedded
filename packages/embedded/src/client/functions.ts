@@ -11,6 +11,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import type { GenericId } from "convex/values";
+import type { Any } from "../../../../docs/spec/mutations/scheduler.yaml";
 
 export type FunctionPlacement = "replicated" | "remote" | "local";
 
@@ -44,7 +45,7 @@ export interface MutationCtx<DM extends GenericDataModel> {
   storage: Record<string, unknown>;
 }
 
-/** `ctx.scheduler` in an action or a local mutation: Convex's, over the runtime's references. */
+/** {@link Any} */
 export interface ActionScheduler {
   runAfter(
     delayMs: number,

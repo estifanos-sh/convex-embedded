@@ -3,16 +3,13 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
+import type { Identity } from "../../../../docs/spec/runtime/client.yaml";
 
 declare const __EMBEDDED_PACKAGE_VERSION__: string | undefined;
 const PACKAGE_VERSION =
   typeof __EMBEDDED_PACKAGE_VERSION__ === "string" ? __EMBEDDED_PACKAGE_VERSION__ : "0.0.0";
 
-/**
- * What the bundler stamped into this build. The Vite or unplugin adapter hands it to the entry,
- * which hands it to the client and the worker; every runtime identity this bundle presents
- * derives from it.
- */
+/** {@link Identity} */
 export class BundleIdentity {
   constructor(
     readonly moduleGraphHash: string,
@@ -28,12 +25,12 @@ export class BundleIdentity {
       : new BundleIdentity(moduleGraphHash, schemaHash);
   }
 
-  /** Admits a runtime identity another realm presents, or refuses it by the fields that differ. */
+  /** {@link Identity} */
   admit(identity: RuntimeIdentity): void {
     assertSameRuntimeIdentity(identity, this.runtime(identity.storageId), bundleIdentityFields);
   }
 
-  /** The identity a runtime of this bundle presents for one storage id. */
+  /** {@link Identity} */
   runtime(storageId: string): RuntimeIdentity {
     return {
       moduleGraphHash: this.moduleGraphHash,

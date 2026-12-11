@@ -5,10 +5,11 @@ import { text, type Spans } from "../../spans";
 import { badge, button, el, empty, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
+import type { Panel } from "../../../../../../docs/spec/runtime/client.yaml";
 
 const KINDS = ["all", "query", "mutation", "action", "upload", "other"];
 
-/** The application's calls and the runtime work under them: every retained span but the streams. */
+/** {@link Panel} */
 export class ActivityTab implements Tab {
   readonly id = "activity";
   readonly label = "Activity";
@@ -136,7 +137,7 @@ export class ActivityTab implements Tab {
   }
 }
 
-/** `client.<kind>` spans are the application's calls; everything else is runtime work. */
+/** {@link Panel} */
 function category(span: Span): string {
   return span.name.startsWith("client.") ? span.name.slice("client.".length) : "other";
 }

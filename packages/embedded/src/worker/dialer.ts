@@ -1,4 +1,5 @@
 import type { Dialer, Line, LineEvents } from "../storage/socket";
+import type { Dialed } from "../../../../docs/spec/runtime/client.yaml";
 import type { Early as EarlyLaw } from "../../../../docs/spec/sync/driver.yaml";
 
 type Said =
@@ -12,7 +13,7 @@ type EarlyState =
   | { kind: "adopted"; events: LineEvents }
   | { kind: "gone" };
 
-/** A socket dialed before the store opened, holding what it says until a dial adopts it. */
+/** {@link Dialed} {@link EarlyLaw} */
 class Early implements LineEvents {
   readonly line: Line;
   private state: EarlyState = { kind: "buffered", said: [] };
@@ -71,7 +72,7 @@ class Early implements LineEvents {
   }
 }
 
-/** The worker's sockets over its host's `dialer`, the first of which may be dialed early ({@link EarlyLaw}). */
+/** {@link Dialed} {@link EarlyLaw} */
 export class PrimedDialer implements Dialer {
   private state: { kind: "unprimed" } | { kind: "primed"; early: Early } | { kind: "released" } = {
     kind: "unprimed",

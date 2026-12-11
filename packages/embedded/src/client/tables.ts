@@ -2,8 +2,9 @@ import type { StoreSchema, TableDef } from "../storage/types";
 import { Walk } from "../schema/id";
 import type { Kind } from "../sequence/schema";
 import { Kinds } from "../server/kinds";
+import type { Walked } from "../../../../docs/spec/runtime/schema.yaml";
 
-/** A table as the runtime holds it: its definition, and the id walk its document compiles to. */
+/** {@link Walked} */
 export type Table = TableDef & { readonly walk: Walk };
 
 export type Schema = Map<string, Table>;

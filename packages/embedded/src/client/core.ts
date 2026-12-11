@@ -6,6 +6,8 @@ import { getWallTime } from "../lib/time";
 import type { Functions } from "./described";
 import { tables, type Schema } from "./tables";
 import { Trace } from "./trace";
+import type { Port } from "../../../../docs/spec/runtime/client.yaml";
+import type { Time } from "../../../../docs/engineering/shape.yaml";
 
 export type InvalidationKey = string;
 export type Stop = () => void;
@@ -23,10 +25,7 @@ export interface CoreOptions {
   trace?: Trace;
 }
 
-/**
- * What the host's runner shares: the store, the schema, the application's functions as the
- * core's engine holds them, and diagnostics. Built once by the runner and handed to each part.
- */
+/** {@link Port} */
 export class Core {
   readonly functions: Functions;
   readonly remoteEnabled: boolean;
@@ -67,12 +66,12 @@ export class Core {
     return this.#layout;
   }
 
-  /** The wall clock the core is handed with every exchange. */
+  /** {@link Time} */
   now(): number {
     return Math.trunc(getWallTime());
   }
 
-  /** What a call made as the token provider `provider` needs of the store: its identity admitted. */
+  /** {@link Port} */
   stand(provider: number | undefined): Stand {
     return provider === undefined ? { kind: "any" } : { kind: "provider", provider };
   }

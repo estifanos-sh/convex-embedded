@@ -8,16 +8,12 @@ import type { RemoteInit, WorkerFrame } from "./protocol";
 import type { PrimedDialer } from "./dialer";
 import type { Primed, Worker } from "./runtime";
 import type { Derived } from "../../../../docs/spec/sync/status.yaml";
+import type { Dialed, Relayed, Uploaded } from "../../../../docs/spec/runtime/client.yaml";
+import type { Term } from "../../../../docs/spec/runtime/tabs.yaml";
 
-/** The driver reading this socket's frames has ended, so nothing reads them any more. */
+/** {@link Dialed} */
 
-/**
- * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
- * the rejection of the connect awaiting it; `open` holds a live one. Every socket event checks
- * that its socket is still the one held, so a superseded or discarded socket cannot speak for the
- * remote. The core decides when a socket goes: on the network going down, and when it has been
- * silent too long.
- */
+/** {@link Dialed} */
 export type RemoteSocketState =
   | { kind: "idle" }
   | { kind: "dialed"; id: number; attempt: Attempt; opened: boolean }
@@ -29,22 +25,13 @@ interface Attempt {
   readonly reject: (error: Error) => void;
 }
 
-/**
- * The worker's side of hosted replication: the socket the core's client runs over, and the relay
- * of what the core reports to every page. The core owns the session itself: it attaches, pulls,
- * starts again after a failure, judges which page's provider it takes its tokens from, stops once
- * no page replicates, and derives the one status the pages show ({@link Derived}).
- */
+/** {@link Dialed} {@link Derived} */
 export class WorkerRemote {
   socket: RemoteSocketState = { kind: "idle" };
-  /** The last replication frame, replayed to a runner that attaches later. */
+  /** {@link Relayed} */
   frame?: WorkerFrame;
   private key?: string;
-  /**
-   * The downloads in flight, which the core cancels: a transfer ends by its answer or that
-   * event, never by how long it takes, so a large file on a slow link still lands. An upload is
-   * never aborted: its answer settles its upload whichever client is running then.
-   */
+  /** {@link Dialed} */
   private readonly downloads = new Map<number, AbortController>();
 
   private readonly dialer: PrimedDialer;
@@ -61,7 +48,7 @@ export class WorkerRemote {
     host.runner.connection?.subscribe((frame) => this.relay(frame));
   }
 
-  /** Adopts `init` as the configuration; `false` when a different one is already adopted. */
+  /** {@link Dialed} */
   adopt(init: RemoteInit): boolean {
     const key = JSON.stringify({
       moduleGraphHash: init.moduleGraphHash,
@@ -74,7 +61,7 @@ export class WorkerRemote {
     return true;
   }
 
-  /** Replicates for `init`, answered once the core took it. */
+  /** {@link Dialed} */
   async ensure(init: RemoteInit): Promise<void> {
     if (!this.adopt(init)) {
       throw new EmbeddedError(
@@ -93,7 +80,7 @@ export class WorkerRemote {
     });
   }
 
-  /** Ends replication; `closeRemote: false` leaves the store's remote, which is gone, alone. */
+  /** {@link Dialed} */
   async close(closeRemote = true): Promise<void> {
     this.key = undefined;
     if (closeRemote) await this.host.store.remote.close().catch(() => undefined);
@@ -101,17 +88,14 @@ export class WorkerRemote {
     this.dialer.close();
   }
 
-  /**
-   * The device's network hint, which the core follows: down lets go of the socket and holds a
-   * start until up, which ends every wait on the reconnect clock at once.
-   */
+  /** {@link Dialed} */
   readonly network = {
     write: (online: boolean): void => {
       void this.host.store.remote.network(online).catch(() => undefined);
     },
   };
 
-  /** Hands every page what the core reported, fenced by this leader's term. */
+  /** {@link Relayed} {@link Term} */
   private relay(frame: ConnectionFrame): void {
     const { host } = this;
     const fenced: WorkerFrame = {
@@ -122,7 +106,7 @@ export class WorkerRemote {
     host.page?.frame(fenced);
   }
 
-  /** The socket as the driver drives it; every verb lands on the one socket state held here. */
+  /** {@link Dialed} */
   readonly transport: RemoteTransportHost = {
     close: async ({ socket }): Promise<void> => {
       if (this.current !== socket) return;
@@ -141,15 +125,12 @@ export class WorkerRemote {
       this.downloads.get(op)?.abort(new EmbeddedError("EMBEDDED_REPLICATION", "download canceled")),
   };
 
-  /** The driver's number for the socket held, if one is. */
+  /** {@link Dialed} */
   private get current(): number | undefined {
     return this.socket.kind === "idle" ? undefined : this.socket.id;
   }
 
-  /**
-   * Dials the host's socket. Every close and wake a superseded socket handed the driver reaches it
-   * first, so nothing that socket said lands after the client resets its channel.
-   */
+  /** {@link Dialed} */
   private async connect(id: number, url: string, convexClientHeader: string): Promise<void> {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
     return new Promise<void>((resolve, reject) => {
@@ -197,7 +178,7 @@ export class WorkerRemote {
     });
   }
 
-  /** The socket is gone: a connect awaiting it rejects. */
+  /** {@link Dialed} */
   private gone(attempt: Attempt, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.attempt !== attempt) return;
@@ -205,7 +186,7 @@ export class WorkerRemote {
     if (previous.kind !== "open") attempt.reject(error);
   }
 
-  // Lets go of the held socket, if any, settling a connect still awaiting it with `error`.
+  // docs/spec/runtime/client.yaml, Dialed
   private drop(error: Error, code?: number, reason?: string): void {
     const previous = this.socket;
     if (previous.kind === "idle") return;
@@ -213,14 +194,14 @@ export class WorkerRemote {
     if (previous.kind !== "dialed") this.discard(previous.socket, code, reason);
   }
 
-  /** Lets go of `socket`: none of its events reaches this remote again. */
+  /** {@link Dialed} */
   private discard(socket: Line, code?: number, reason?: string): void {
     try {
       socket.close(code, reason);
     } catch {}
   }
 
-  /** An embedded upload URL hands the file's Blob to the runner, answering as the deployment would. */
+  /** {@link Uploaded} {@link Dialed} */
   private async upload(upload: Outbound): Promise<{ status: number; body: string }> {
     const { transfer } = this.host.store;
     if (UploadToken.decode(upload.uploadUrl) !== undefined) {

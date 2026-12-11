@@ -1,19 +1,16 @@
 import type { Watch } from "convex/react";
 
 import { reportListenerError } from "../lib/error";
+import type { Watched } from "../../../../docs/spec/runtime/client.yaml";
 
-/** What `onUpdate` returns, as Convex's `ConvexClient`'s `Unsubscribe`. */
+/** {@link Watched} */
 export type Unsubscribe<T> = {
   (): void;
   unsubscribe(): void;
   getCurrentValue(): T | undefined;
 };
 
-/**
- * One `onUpdate` listener of Convex's `ConvexClient` over a {@link Watch}: it hears every result
- * the watch lands, and a result already landed when it began, once, as Convex's does, when the
- * client is ready to read from. A query still loading is not heard.
- */
+/** {@link Watched} */
 export class Update<Result> {
   private state: { kind: "unheard" } | { kind: "heard" } | { kind: "ended" } = { kind: "unheard" };
   private readonly stop: () => void;

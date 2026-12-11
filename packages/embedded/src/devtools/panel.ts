@@ -5,11 +5,12 @@ import type { EmbeddedClient } from "../client/client";
 import type { handle } from "../client/handle";
 import { Spans } from "./spans";
 import type { Frame } from "./ui/app";
+import type { Internal, Panel as PanelLaw } from "../../../../docs/spec/runtime/client.yaml";
 
-/** What the panel reads from a client: its trace, and the store window with its connection cell. */
+/** {@link PanelLaw} {@link Internal} */
 export type PanelClient = Pick<EmbeddedClient, "trace" | "reset" | typeof handle>;
 
-/** Loads the app class lazily, so the shell stays light until the panel is first shown. */
+/** {@link PanelLaw} */
 export type AppLoader = () => Promise<new (client: PanelClient, spans: Spans) => Frame>;
 
 interface Shown {
@@ -21,7 +22,7 @@ interface Shown {
 
 type PanelState = { kind: "hidden" } | Shown | { kind: "closed" };
 
-/** The TanStack plugin over one client. Spans are retained only while the panel is shown. */
+/** {@link PanelLaw} */
 export class Panel {
   private state: PanelState = { kind: "hidden" };
   readonly plugin: TanStackDevtoolsPlugin = {
@@ -51,7 +52,7 @@ export class Panel {
     this.show(host);
   }
 
-  /** A shown panel moving to a new host keeps its spans and remounts only the app. */
+  /** {@link PanelLaw} */
   private show(host: HTMLElement): void {
     const previous = this.state.kind === "shown" ? this.state : undefined;
     const spans = previous?.spans ?? new Spans(this.client.trace);

@@ -3,20 +3,17 @@ import { convexToJson, type JSONValue, type Value } from "convex/values";
 import { Expression, FilterBuilder } from "../runtime/context/expression";
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
 import { Value as RuntimeValue } from "./value";
+import type { Filter as FilterLaw } from "../../../../docs/engineering/shape.yaml";
 
-/**
- * The expression a `filter` callback builds, as convex-js serializes it
- * (`server/impl/filter_builder_impl.ts`), so the device store and the deployment evaluate the one
- * expression Convex defines.
- */
+/** {@link FilterLaw} */
 export class Filter {
-  /** The expression `predicate` builds, a Convex `filter` callback typed by its builder `B`. */
+  /** {@link FilterLaw} */
   static encode<B>(predicate: (q: B) => unknown): JSONValue {
-    // The callback is typed by Convex's own filter builder; `FilterBuilder` answers the same calls.
+    // docs/engineering/shape.yaml, Filter
     return Filter.term(predicate(new FilterBuilder(Filter.term) as unknown as B));
   }
 
-  /** convex-js `serializeExpression`: a value that is no term is its literal. */
+  /** {@link FilterLaw} */
   private static term(this: void, value: unknown): JSONValue {
     if (value instanceof Expression) return value.tree;
     if (value === undefined) return { $literal: { $undefined: null } };

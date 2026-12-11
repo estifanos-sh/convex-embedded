@@ -7,12 +7,9 @@ import type { PanelClient } from "../../panel";
 import { badge, el, empty, metrics, replace, section, table } from "../dom";
 import type { Tab } from "../app";
 import type { Observed } from "../../../../../../docs/spec/sync/keys.yaml";
+import type { Reports } from "../../../../../../docs/spec/runtime/client.yaml";
 
-/**
- * The device's keys as the core's `keys` report states them: the state, a refusal with its code,
- * the account's devices, each keyring held, and the sealed reads waiting and refused; never an
- * unlock or recovery code or a key's secret ({@link Observed}). The report is observed only while this tab is shown.
- */
+/** {@link Reports} {@link Observed} */
 export class KeysTab implements Tab {
   readonly id = "keys";
   readonly label = "Keys";
@@ -29,7 +26,7 @@ export class KeysTab implements Tab {
     this.show(false);
   }
 
-  /** Observes the report only while the tab is shown. */
+  /** {@link Reports} */
   show(active: boolean): void {
     if (active) {
       this.stop ??= this.client[handle].keys.subscribe(() => this.render());

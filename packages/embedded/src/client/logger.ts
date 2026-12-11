@@ -1,15 +1,12 @@
 import type { BaseConvexClientOptions } from "convex/browser";
 
 import { getWallTime } from "../lib/time";
+import type { Console } from "../../../../docs/spec/runtime/client.yaml";
 
-/** Convex's client `Logger`: four methods taking what `console.log` takes. */
+/** {@link Console} */
 export type ConvexLogger = Exclude<NonNullable<BaseConvexClientOptions["logger"]>, boolean>;
 
-/**
- * The client's logger as Convex's client resolves its `logger` and `verbose` options
- * (convex-js `react/client.ts`, `browser/logging.ts`): the application's own, none for `false`,
- * and otherwise the console, with `logVerbose` printing only under `verbose`.
- */
+/** {@link Console} */
 export class Logger implements ConvexLogger {
   private constructor(
     private readonly sink: Console | undefined,

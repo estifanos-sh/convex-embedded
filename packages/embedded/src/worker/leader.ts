@@ -23,9 +23,28 @@ import type { Peer } from "../browser/coordinator/peer";
 import type { Message } from "../browser/coordinator/protocol";
 import type { Transition } from "../lib/transition";
 import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
-import type { Receipt, Runner, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Carried as CarriedLaw,
+  Judge,
+  Leader as LeaderLaw,
+  Leave,
+  Receipt,
+  Request,
+  Runner,
+  Superseded,
+  Term as TermLaw,
+} from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Leaders } from "../../../../docs/spec/storage/lifecycle.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
+import type {
+  Dialed,
+  Relayed,
+  Reports,
+  Signed,
+  Traced,
+} from "../../../../docs/spec/runtime/client.yaml";
+import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
+import type { Replays } from "../../../../docs/spec/runtime/calls.yaml";
 
 /** {@link Superseded} {@link Runner} */
 type Attachment =
@@ -34,35 +53,32 @@ type Attachment =
   | { kind: "attached"; provider: number; gone: AbortController }
   | { kind: "gone"; gone: AbortController };
 
-/** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
+/** {@link Runner} */
 export interface RunnerState {
   readonly id: string;
   readonly client: string;
   readonly generation: number;
   attach: Attachment;
-  /** Whether the page behind this runner asked for spans. */
+  /** {@link Traced} */
   observed: boolean;
-  /** The page is hidden, which the core is told once the runner attached ({@link Shown}). */
+  /** {@link Shown} */
   hidden: boolean;
   peer?: Peer;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
-  /** The page's watches by the page's number, each one subscriber of the core's. */
+  /** {@link Relayed} */
   watches: Map<number, RunnerWatch>;
-  /** The answers of each transition still landing, posted together at its end. */
+  /** {@link Relayed} {@link TransitionLaw} */
   landing: Map<Transition, WatchAnswer[]>;
-  /**
-   * What each transition still ending posts to the page, in order: its answers, the landings and
-   * results of the calls it told and the mutations it took, all in one message at its close.
-   */
+  /** {@link Relayed} {@link TransitionLaw} */
   framing: Map<Transition, WorkerResponse[]>;
-  /** The session handles the page holds open, each closed for it when the page is gone. */
+  /** {@link Relayed} */
   sessions: number;
-  /** The readers of each report the page holds, each ended for it when the page is gone. */
+  /** {@link Reports} */
   observers: Record<Report, number>;
 }
 
-/** One watch a page opened, which the leader subscribes to the core as that page's. */
+/** {@link Relayed} */
 export interface RunnerWatch {
   args: Record<string, unknown>;
   name: string;
@@ -81,27 +97,21 @@ export interface LeaderHost {
 
 type Attach = Extract<Message, { op: "attach" }>;
 
-/**
- * The worker that owns the store for its scope: it carries every runner's requests to the
- * runtime as the token provider the core numbered for its page, subscribes each page's watches to
- * the core, which shares one watch per query across them, and relays the token reads the core
- * asks of each page. What each carried request's fate is, which answers stay as receipts and when
- * they go, whose term stands: the core decides (`crates/kernel/src/scope.rs`); the leader performs.
- */
+/** {@link Relayed} {@link Judge} */
 export class Leader {
   readonly identity: RuntimeIdentity;
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
   private readonly clients = new Map<string, RunnerState>();
-  /** Each page's runner by the core's number for its provider. */
+  /** {@link Relayed} */
   private readonly providers = new Map<number, RunnerState>();
-  /** The token requests a page has yet to answer, by id. */
+  /** {@link Signed} */
   private readonly tokens = new Map<
     number,
     { reject(error: unknown): void; resolve(token: string | null): void; runner: RunnerState }
   >();
   private tokenRequests = 0;
-  /** The runner whose page's provider the replication session takes its tokens from. */
+  /** {@link Relayed} */
   private owner: string | undefined;
   private life: Life = { kind: "open" };
 
@@ -134,14 +144,7 @@ export class Leader {
     });
   }
 
-  /**
-   * `runner` attaches to this term carrying `held`, every request it has not settled: the core
-   * numbers its page's provider and judges each one, `attached` is told once it has, and each is
-   * then run, answered or settled as its fate says, before anything that reached the leader since.
-   * An older worker of its client hands the core nothing more ({@link Superseded}). A hidden
-   * page's provider is told hidden before any request it carried runs, so its carried source
-   * never ranks as a visible page's ({@link Shown}).
-   */
+  /** {@link Receipt} {@link Superseded} {@link Shown} */
   async attach(
     runner: RunnerState,
     held: readonly Held[],
@@ -199,7 +202,7 @@ export class Leader {
     for (const run of asked.queued) run();
   }
 
-  /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
+  /** {@link LeaderLaw} {@link Runner} */
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
     if (message.storagePath !== this.storagePath) {
@@ -234,7 +237,7 @@ export class Leader {
     };
   }
 
-  /** One request of `runner`, handed the core after everything before it. */
+  /** {@link Relayed} */
   handle(runner: RunnerState, request: WorkerRequest): void {
     if (runner.attach.kind === "asked") runner.attach.queued.push(() => this.run(runner, request));
     else this.run(runner, request);
@@ -261,13 +264,7 @@ export class Leader {
     }
   }
 
-  /**
-   * Hands `request` the core at once: a call's input is given before this returns, so nothing
-   * the runner asked after it, its departure least of all, reaches the core before it. A call's
-   * result, and a query's landing ahead of it, is posted in the transition of the turn that told
-   * it, with that turn's answers ({@link Transition}), once: a call that settles in no turn's
-   * transition is posted as it settles.
-   */
+  /** {@link Relayed} {@link TransitionLaw} */
   private run(runner: RunnerState, request: WorkerRequest): void {
     if (request.acknowledged !== undefined) this.took(runner, request.acknowledged);
     let posted = false;
@@ -337,14 +334,14 @@ export class Leader {
     }
   }
 
-  /** The core's number for the provider of `runner`'s page. */
+  /** {@link Relayed} */
   private provider(runner: RunnerState): number {
     if (runner.attach.kind !== "attached")
       throw new EmbeddedInvariantError("A page's runner asked before it attached.");
     return runner.attach.provider;
   }
 
-  /** The page's provider as the core reads its tokens and reports `onChange`. */
+  /** {@link Signed} */
   private source(runner: RunnerState): AuthSource {
     return {
       token: (forceRefreshToken) =>
@@ -358,7 +355,7 @@ export class Leader {
     };
   }
 
-  /** A page answered a token request: with its token, or its provider's failure. */
+  /** {@link Signed} */
   private relayed(request: Extract<WorkerRequest, { op: "auth" }>): void {
     const pending = this.tokens.get(request.authRequestId);
     if (pending === undefined) return;
@@ -367,10 +364,7 @@ export class Leader {
     else pending.resolve(request.token ?? null);
   }
 
-  /**
-   * A call made as the provider of its page; a mutation names its client, whose receipt keeps its
-   * answer where the core says it may be replayed.
-   */
+  /** {@link Receipt} */
   private call(
     runner: RunnerState,
     request: Extract<WorkerRequest, { op: "call" }>,
@@ -416,23 +410,23 @@ export class Leader {
     return Promise.resolve(walk(this.runtime.runner, path, args));
   }
 
-  /** The remote snapshot for a runner that configured replication. */
+  /** {@link Relayed} */
   private snapshot(runner: RunnerState): void {
-    // A page that attaches after a claim learns the session's page as one that was attached did.
+    // docs/spec/runtime/client.yaml, Relayed
     runner.post({ op: "owner", runner: this.owner });
     const frame = this.runtime.remote.frame;
     if (!runner.remoteConfigured || frame === undefined) return;
     runner.post({ frame, op: "connection" });
   }
 
-  /** Records `owner` as the runner the session takes its tokens from, and tells every page. */
+  /** {@link Relayed} */
   private own(owner: string | undefined): void {
     if (owner === this.owner) return;
     this.owner = owner;
     for (const runner of this.runners.values()) runner.post({ op: "owner", runner: owner });
   }
 
-  /** Replicates for `remote`; a page that started offline says so before the session may dial. */
+  /** {@link Dialed} */
   ensureRemote(remote: RemoteInit): void {
     if (remote.offline === true) this.runtime.remote.network.write(false);
     void Promise.resolve()
@@ -440,7 +434,7 @@ export class Leader {
       .catch(() => undefined);
   }
 
-  /** The page of `runner` is gone, after every request it made. */
+  /** {@link Leave} */
   disconnect(runner: RunnerState): void {
     const { attach } = runner;
     if (attach.kind === "asked") {
@@ -480,7 +474,7 @@ export class Leader {
     if (!this.runtime.abandoned) this.runtime.store.scope.ended(client);
   }
 
-  /** {@link Receipt}: the page of `worker` took these mutations' answers, so their receipts go. */
+  /** {@link Receipt} */
   acknowledge(worker: string, mutationIds: readonly string[]): void {
     const runner = this.runners.get(worker);
     if (runner !== undefined) this.took(runner, mutationIds);
@@ -490,17 +484,14 @@ export class Leader {
     if (!this.runtime.abandoned) this.runtime.store.scope.ack(runner.client, mutationIds);
   }
 
-  /**
-   * The receipts of `client` that stay, the runner's own client's unless it names another: only a
-   * page holding an ended client's lock does, having found none of its frames left.
-   */
+  /** {@link Receipt} {@link CarriedLaw} */
   keep(worker: string, mutationIds: readonly string[], client?: string): void {
     const runner = this.runners.get(worker);
     if (runner !== undefined && !this.runtime.abandoned)
       this.runtime.store.scope.keep(client ?? runner.client, mutationIds);
   }
 
-  /** The leader heard the term `term`, which the core judges against its own. */
+  /** {@link TermLaw} */
   heard(term: Term): void {
     this.runtime.store.scope.heard(term.fence, term.leaderId);
   }
@@ -523,7 +514,7 @@ export class Leader {
     return this.close();
   }
 
-  /** The runtime's close ends its watches: a closing store unwatches nothing. */
+  /** {@link Relayed} */
   private async shutdown(): Promise<void> {
     for (const pending of this.tokens.values())
       pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
@@ -565,7 +556,7 @@ export class Leader {
     });
   }
 
-  /** Posts `answer` with the rest of its transition's answers to the page, at the transition's end. */
+  /** {@link Relayed} {@link TransitionLaw} */
   private land(runner: RunnerState, answer: WatchAnswer, transition: Transition | undefined): void {
     if (transition === undefined) return runner.post({ answers: [answer], op: "watches" });
     const { landed } = transition;
@@ -586,10 +577,7 @@ export class Leader {
     });
   }
 
-  /**
-   * Posts `response` to `runner`'s page at `transition`'s close, in one message with everything
-   * else the transition posts it ({@link Transition}); at once when it closed.
-   */
+  /** {@link Relayed} {@link TransitionLaw} */
   private send(runner: RunnerState, transition: Transition, response: WorkerResponse): void {
     const framing = runner.framing.get(transition);
     if (framing !== undefined) {
@@ -618,10 +606,7 @@ export class Leader {
     }
   }
 
-  /**
-   * Replication frames reach only clients that configured replication. The console output of an
-   * answer reaches only the page of the provider whose call it answers ({@link Logs}).
-   */
+  /** {@link Relayed} {@link Logs} */
   private frame({ logs, ...frame }: WorkerFrame): void {
     for (const { provider, logged } of logs ?? []) {
       const runner = provider === undefined ? undefined : this.providers.get(provider);
@@ -641,7 +626,7 @@ export class Leader {
   }
 }
 
-/** What `request` replays as when a worker carries it to a new term, the core's to judge. */
+/** {@link Judge} {@link Replays} */
 function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
   switch (request.op) {
     case "call": {
@@ -658,7 +643,7 @@ function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
       return { kind: "install", sent, ...(request.fresh ? { fresh: true } : {}) };
     case "reset":
       return { kind: "reset", sent };
-    // A token answer belongs to the leader that asked.
+    // docs/spec/runtime/client.yaml, Signed
     case "auth":
       return { kind: "unsafe", sent };
     default:
@@ -666,10 +651,10 @@ function carry(request: WorkerRequest, sent: boolean): Omit<Carried, "owner"> {
   }
 }
 
-/** The paths whose outcome the runner tells in the transition that told it. */
+/** {@link Relayed} {@link TransitionLaw} */
 const SETTLED: ReadonlySet<RunnerPath> = new Set<RunnerPath>(["query", "mutation", "action"]);
 
-/** The paths whose options name the provider a call is made as. */
+/** {@link Relayed} */
 const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "query",
   "mutation",
@@ -681,10 +666,7 @@ const MADE_AS: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "rows.clear",
 ]);
 
-/**
- * The paths whose call that has not begun ends when its page is gone. A mutation is not one, for
- * a write the app made runs and commits with its answer dropped.
- */
+/** {@link Request} */
 const ABANDONABLE: ReadonlySet<RunnerPath> = new Set<RunnerPath>(["query", "action", "rows.read"]);
 
 function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {

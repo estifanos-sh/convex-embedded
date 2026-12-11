@@ -13,31 +13,30 @@ import type { Turn } from "../../../../docs/spec/storage/end.md";
 import type { Written } from "../../../../docs/spec/storage/opfs.md";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 import type { Runtime } from "../../../../docs/spec/storage/lifecycle.yaml";
+import type { Dialed, Instance, Relayed, Traced } from "../../../../docs/spec/runtime/client.yaml";
+import type { Term } from "../../../../docs/spec/runtime/tabs.yaml";
 
-/** What the application's bundle gives the runtime: its functions and its schema. */
+/** {@link Instance} */
 export interface WorkerBundle {
-  /**
-   * Where the host placed the application's installed pack: its manifest's path, or its name in
-   * the origin-private file system in a browser.
-   */
+  /** {@link Instance} */
   root: string;
-  /** On Node and Bun, the package's ICU data file, which no pack's directory holds. */
+  /** {@link Instance} */
   icu?: string;
-  /** The public key the build signed the pack with, which the core verifies it under. */
+  /** {@link Instance} */
   key?: string;
   moduleGraphHash?: string;
   storeSchema: () => Promise<StoreSchema>;
 }
 
-/** The page side of the worker: where spans and connection frames go. */
+/** {@link Traced} */
 export interface WorkerPage {
   span(span: Span): void;
   frame(frame: WorkerFrame): void;
-  /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
+  /** {@link Traced} */
   observed(): boolean;
 }
 
-/** How the host moves bytes to the deployment: its sockets, and its file transfers. */
+/** {@link Dialed} */
 export interface Performers {
   readonly dialer: Dialer;
   readonly transfer: Transfer;
@@ -45,17 +44,10 @@ export interface Performers {
 
 export type Primed = Performers & { readonly dialer: PrimedDialer };
 
-/**
- * The worker's runtime over one opened store, on every host that runs the device in a worker (the
- * browser's dedicated worker, Node's and Bun's `worker_threads` Worker): its runner, its trace,
- * its page, and its remote. Each host opens its store its own way and hands it here with
- * `release`, which lets go of what the host holds beside the store (OPFS handles). The leader
- * attaches its page after the store opens, so the trace reads `page` at each span rather than
- * holding one.
- */
+/** {@link Instance} {@link Runtime} */
 export class Worker {
   private state: Life = { kind: "open" };
-  /** The leader term that fences every replication frame this runtime produces. */
+  /** {@link Relayed} {@link Term} */
   term?: { leader: string; incarnation: string };
   readonly remote: WorkerRemote;
 
@@ -78,18 +70,12 @@ export class Worker {
     this.trace.moved();
   }
 
-  /**
-   * Calls `abandon` once the store's core ends under its host, on every host alike: a turn threw,
-   * or the browser module trapped ({@link Turn}).
-   */
+  /** {@link Instance} {@link Turn} */
   supervise(abandon: (error: Error) => void): void {
     this.store.host.ended(abandon);
   }
 
-  /**
-   * The runner over an opened store: the application's functions, whose install sets the store up
-   * for the bundle's schema, reporting each unit of a migration through `progress`.
-   */
+  /** {@link Instance} */
   static async runner(
     store: NativeStore,
     bundle: WorkerBundle,
@@ -122,17 +108,12 @@ export class Worker {
     return this.state.kind === "abandoned";
   }
 
-  /** Marks the store instance dead: nothing is awaited on it again, and `close` skips it. */
+  /** {@link Instance} */
   abandon(): void {
     if (this.state.kind === "open") this.state = { kind: "abandoned" };
   }
 
-  /**
-   * Fences, abandons the store and lets go of what the host holds beside it now, in this task: the
-   * files' handles close before anything after it runs. Every acknowledged commit is already in its
-   * file ({@link Written}) and the fence syncs it ({@link Edges}), so nothing is lost without the
-   * store's close.
-   */
+  /** {@link Instance} {@link Written} {@link Edges} */
   drop(): void {
     if (this.state.kind === "open") this.store.fence();
     this.abandon();

@@ -1,0 +1,535 @@
+# Client: the package's client, the shell over the core's runs, its worker runtime and its devtools
+# panel, as an application and the package's own adapters reach them.
+
+Surface:
+  rule: >-
+    `EmbeddedClient` is a drop-in for Convex's `ConvexReactClient`: `ConvexProvider`, the
+    `convex/react` hooks and `ConvexQueryClient` take it as they take Convex's, and every public
+    member of Convex's `ConvexClient` it carries has the same type on both, so code written against
+    either runs unchanged; it does not carry `client` (Convex's sync engine), `closed` (private to
+    `ConvexReactClient`), `disabled` (an option the device refuses) or
+    `onPaginatedUpdate_experimental`. Every call runs over the device's runtime and its replication
+    session. A call made before `open()` opens the client, as Convex's client connects on first use;
+    after `close()` every call, `flush()` included, throws `EMBEDDED_CLOSED`, and a subscription
+    returns an unsubscriber that subscribed nothing. A client with no deployment has no `url`, and
+    reading it is `EMBEDDED_OFFLINE`.
+  from: [storage/lifecycle.Client, errors/unsupported.Socket, principles.Convex]
+
+Console:
+  rule: >-
+    The client's `logger` and `verbose` options resolve as Convex's client resolves them (convex-js
+    `react/client.ts`, `browser/logging.ts`): the application's logger, none for `false`, else the
+    console, `logVerbose` printing only under `verbose`. A replicated write the deployment settled
+    without applying it (a `rejected` revision) is logged as Convex's client logs a failed mutation
+    (convex-js `RequestManager.onResponse`, `logForFunction`), its call having resolved at its local
+    commit (mutations/settlement.yaml, Logged), and the console output of a deployment's answer is
+    printed as Convex's is (sync/hosted.yaml, Logs).
+  from: [mutations/settlement.Logged, sync/hosted.Logs, principles.Convex]
+
+Opened:
+  rule: >-
+    `open()` is optional and repeated calls share one open: it resolves once the durable store and
+    the local runtime are ready, before replication connects, so a device opens offline; it rejects
+    `EMBEDDED_STORE_INCOMPATIBLE` for an outbox this version cannot read, `EMBEDDED_UNSUPPORTED` in a
+    browser without OPFS, `EMBEDDED_STORAGE` or `EMBEDDED_RUNTIME` when the store or runtime cannot
+    start, and `EMBEDDED_CLOSED` after `close()`. The client subscribes to its runner's connection
+    frames before the runner opens, since a runtime reports each state once as it moves. A runner
+    another owner built is opened by the client and closed with it, and after a failed open it is
+    asked to reset the local store before it opens again; one whose open failed was never adopted,
+    so only the client's close reaches it.
+  from: [Surface, storage/lifecycle.Client, errors/unsupported.Opfs]
+
+Signed:
+  rule: >-
+    `setAuth` sets the source the token provider reads, as Convex's: the core numbers the provider,
+    reads its token, admits the identity it names, decides which provider the replication session
+    takes its tokens from and reports `onChange` once, `true` once an identity is admitted, `false`
+    when the provider names no one or the deployment refuses its token; every call and watch made
+    after waits for that, and what the client ran as is withdrawn the moment it is called. A token
+    naming the user the store already holds is admitted offline at once; any other waits for the
+    deployment. The core fetches a token when the deployment asks for one and never pauses the
+    session to refresh it, so `onRefreshChange` is never told it is refreshing. `clearAuth` signs out
+    at once, without the deployment, and does not call `onChange`. Until the application first calls
+    either, the client runs as the identity the store last accepted, and a runtime launched later is
+    handed the source set before it, so a new store has been told none. A token answer reaches the
+    provider that asked, from the source set now: a request the core made of a replaced source is
+    answered from the new one, each request once by its id. A report the core made before it took
+    a source belongs to the one it replaced and is dropped. `getAuth` answers the token the provider
+    last returned and its claims read without verifying it, as Convex's, `undefined` until the core
+    fetched one for the provider set now and after `clearAuth`, a provider that returned none or a
+    token the deployment refused. Each identity has its own partition, so switching users leaves
+    the other's rows and unsent writes in place.
+  from:
+    [sync/auth/partitions.Clear, runtime/tabs.Tokens, principles.Convex, principles.Authorization]
+
+Queried:
+  rule: >-
+    A query call runs in the core: a replicated or local query answers from the store, a replicated
+    one, while the session is online, once the deployment's copy of what it reads has landed
+    (queries/watches.yaml, Online); a collaborative field it reads that the device holds only as a
+    manifest is waited for while the deployment is reachable and refused `EMBEDDED_UNHELD` offline,
+    as is a file a held row names whose bytes have not arrived (fields/disclosure.yaml, Manifest); a
+    plain Convex query waits for the deployment's answer and is `EMBEDDED_OFFLINE` on a client with
+    no `url`. The handler's own errors are rethrown as Convex's client rethrows them.
+  from: [Surface, queries/watches.Online, fields/disclosure.Manifest, files/reads.Uninstalled]
+
+Mutated:
+  rule: >-
+    A replicated or local mutation resolves once it has committed to the store, online or offline,
+    with its record to push in the same transaction, so it survives a reload or a killed process,
+    and a power cut once a later `flush` resolves (Flushed); the deployment's run of a replicated one
+    settles later, and a refusal there (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
+    `EMBEDDED_REPLAY_RECLAIMED`) does not reject the call: it is logged (Console) and kept as a
+    `rejected` revision. It rejects `EMBEDDED_INADMISSIBLE` when a write would cross a Convex limit
+    or a record's bound, writing nothing, and `EMBEDDED_UNHELD` when it writes a collaborative field
+    not yet on the device. A plain Convex mutation waits in memory for the session, is sent once and
+    resolves with the deployment's result, as Convex's, `EMBEDDED_OFFLINE` with no `url`; its
+    `optimisticUpdate` lies over the client's queries until it returns, while a device mutation's is
+    not run, its commit answering the watches itself (mutations/optimistic.yaml, Device). Each
+    accepted mutation stays in the client's in-flight set until it settles locally or is handed to
+    the deployment, which `close` waits on.
+  from:
+    [
+      mutations/settlement.Logged,
+      mutations/optimistic.Device,
+      mutations/admission.Verdict,
+      sync/hosted.Indeterminate,
+      principles.NoLoss,
+    ]
+
+Acted:
+  rule: >-
+    An action runs on the device when it is a local action, online or offline, and otherwise on the
+    deployment, sent once on the core's replication session as Convex's client sends it and never
+    queued; with no deployment, or none reachable, it is `EMBEDDED_OFFLINE`. An action is no
+    transaction, so no new owner of the store replays it.
+  from: [sync/hosted.Action, runtime/tabs.Judge]
+
+Watched:
+  rule: >-
+    The client keeps its queries as Convex's client keeps its query set (convex-js
+    `browser/sync/local_state.ts`, `optimistic_updates_impl.ts`), keyed by Convex's query token (the
+    function's name and its arguments' Convex JSON): one subscription per query however many watches
+    listen, its latest result readable by any watch of it while one listens, and the optimistic
+    updates of the mutations still in flight laid over the results and run again in order whenever a
+    result lands, each reading only the results it asks for, so an answer costs what the updates
+    touch. A result lands at its transition's end, every query the transition reached taking its own
+    before any listener hears and the updates running once for all (queries/watches.yaml,
+    Transition); a result handed with no transition, the store's end, supersedes what a transition
+    still landing staged. An update reads a query's error as loading. `watchQuery`, `onUpdate`
+    (which hears a result already landed once, as Convex's, and never a query still loading) and
+    `prewarmQuery` (held until its first answer, errors/unsupported.yaml, Prewarm) read through the
+    set and open the client. The device keeps no query journal, a page's end being pinned by the
+    core while its query is subscribed (queries/pagination.yaml, Journal), and no log lines of a
+    query's run. The paginated watch of `usePaginatedQuery_experimental` is not built
+    (queries/pagination.yaml, Experimental).
+  from:
+    [
+      queries/watches.Transition,
+      queries/watches.Fan,
+      queries/pagination.Journal,
+      errors/unsupported.Prewarm,
+      principles.Convex,
+      principles.Cost,
+    ]
+
+Detached:
+  rule: >-
+    A query's subscription outlives the runner it was made on: before a runner closes for a reset or
+    reopen, each subscription is taken off it with its listeners kept, and is subscribed again on the
+    runner the client reopened, reading as loading until that runner answers, so nothing the runner
+    it left delivered, an error among it, is handed out. Each subscription publishes under its own
+    generation, so a closing runner cannot deliver into the subscription that replaced it. A
+    subscription made while the store is held by an ended worker reads as loading until the
+    application's next call or the page's next wake reopens it. As the client closes, delivery ends
+    and the subscription is left to the runner's close, which ends it with the store, since an
+    unsubscribe would reach the core as the application dropping the query and release its pages
+    (sync/pages.yaml, Held).
+  from: [Watched, Revived, sync/pages.Held, queries/watches.Online]
+
+Revived:
+  rule: >-
+    A runner tells its client when a failure that ended or kept from opening its store may have
+    passed (its `woken` event; `held` when it failed on files an ended worker held); the client then
+    opens again, as it does when the application calls it while the runner's store is held, and every
+    watch resubscribes on the store it opens. A reset in flight is waited for, and a wake while one
+    runs joins it. No wait for this ends on elapsed time.
+  from: [Opened, runtime/tabs.Suspended, principles.Events]
+
+Closed:
+  rule: >-
+    `close()` closes the local runtime, the replication transport, field handles and watchers:
+    mutations already accepted commit first and the store is synced as by `flush`; a plain Convex
+    mutation or action a socket took and the deployment has not answered rejects
+    `EMBEDDED_HOSTED_INDETERMINATE` and one not yet sent `EMBEDDED_CLOSED`. It resolves once owned
+    runtime resources stopped, or rejects with the failure that kept one from stopping cleanly (a
+    store's failed shutdown sync), and repeated calls share that result. A reset in flight replaces
+    the started store, so the store it closes is the one the reset leaves open.
+  from: [storage/lifecycle.Client, storage/close.Settled, sync/hosted.Indeterminate, Mutated]
+
+Flushed:
+  rule: >-
+    `flush()` makes every write the client committed before the call durable: the store's log is
+    synced, in the browser by the tab that leads the store, so a power cut after it resolves drops
+    none of them, and a store with nothing appended since its last sync syncs nothing. A failed sync
+    is `EMBEDDED_COMMIT_INDETERMINATE` and ends the store instance; after `close()` it is
+    `EMBEDDED_CLOSED`, and once its store has ended `EMBEDDED_STORE_ENDED`.
+  from: [storage/durability.Edges, principles.NoLoss]
+
+Erased:
+  rule: >-
+    `reset()` deletes the client's whole local store with its outbox, then the key it was sealed
+    under and, where its host keeps it beside the store, this device's key for it, and opens it again
+    empty under fresh keys with the same options: unsynced writes, local tables, revisions only this
+    device holds and files not yet uploaded are gone. It is for a store whose outbox the client cannot
+    read (`EMBEDDED_STORE_INCOMPATIBLE`) or whose key no read takes whole (`EMBEDDED_STORAGE` at every
+    open); a store of another layout or key needs none, since open empties it and replays its outbox.
+    It works whenever called, concurrent calls share one reset, and calls made while it runs wait for
+    the fresh store. Before it deletes, the client lets go of the store: a runner another owner built
+    is only no longer listened to, and a store the client opened is closed, none of its runtimes
+    holding it; a live worker runner resets with every tab of its scope and reopens the store itself,
+    its calls and watches waiting there. `clear()` empties only the signed-in user's partition and
+    loses no write (sync/auth/partitions.yaml, Clear).
+  from: [Opened, Closed, sync/auth/partitions.Clear, storage/outbox.Incompatible]
+
+Sides:
+  rule: >-
+    The device's connection is two independent states: the local runtime's (opening, ready, or
+    `failed` holding the error that stopped local execution) and replication's as the core derives it
+    (sync/status.yaml, States), so local reads and writes go on while replication is offline or in a
+    recoverable error. A failure carries a code for recovery decisions and a message for diagnosis
+    only. Applications read Convex's `ConnectionState`, written whenever one of its facts moves, built
+    from the session's facts the core reports (sync/status.yaml, Facts), before the first report
+    nothing connected and nothing in flight, with every committed and unsettled device write counted
+    in flight (sync/status.yaml, Inflight); beside it the wire contract (sync/status.yaml, Protocol)
+    and the failure replication ended by (sync/status.yaml, Failed), each published current value
+    first.
+  from:
+    [
+      sync/status.Convex,
+      sync/status.States,
+      sync/status.Facts,
+      sync/status.Inflight,
+      sync/status.Failed,
+    ]
+
+Reports:
+  rule: >-
+    The `peers` and `keys` reports reach a reader only while it observes them (sync/peers.yaml,
+    Observed): the client tells its runner when a report gains its first listener and loses its last,
+    a runner counts its readers and tells the core only at those edges, a leader ends the readers of a
+    page that is gone, and each is framed alone and read `undefined` until the core first reports it.
+    The public `peers()` answer is the rooms of the report: each room's audience row, its members by
+    the user id their verified keyring log names, never the deployment's word, how far each member's
+    edits reached this device and through whom, the device the deepest unheld reference blames as
+    evidence (sync/peers.yaml, Checked) and the devices a fork proof convicts (sync/peers.yaml,
+    Forked). A devtools tab observes its report only while it is shown.
+  from:
+    [
+      sync/peers.Observed,
+      sync/keys.Observed,
+      sync/peers.Checked,
+      sync/peers.Forked,
+      principles.Cost,
+    ]
+
+Presented:
+  rule: >-
+    Every client of a store is framed each invite the core mints (sync/keys.yaml, Invited), in the
+    run of the `keys.invite` call that drew its seed and before the deployment answers it; a client
+    presents a link only for its own call: one met while a `keys.invite` call of the client is
+    outstanding is presented at once, one met after that call answered its token is presented then,
+    and any other is let go, so a client that made no such call presents none, and each link at most
+    once. A platform with a share sheet presents it within the user activation that made the call;
+    Node and Bun, which have none, hand it to the client's internal handle. A link is a secret, as
+    the codes are.
+  from: [sync/keys.Invited, principles.Authorization]
+
+Internal:
+  rule: >-
+    What only the package's own adapters reach (the upload path `UploadFetch` fulfils, the device's
+    own connection state, the reports, the invite links and the store window the devtools panel edits)
+    sits under one registered symbol, `Symbol.for("convex-embedded…")`, so every bundled copy of the
+    package names the same key, and no entrypoint exports it. Every store read and write through it
+    waits for the local runtime to be ready, so a panel mounted before `open()` settles once it does.
+  from: [Surface, principles.OnePath]
+
+Traced:
+  rule: >-
+    The client's trace publishes its own spans and every runtime span relayed through it: the core's
+    (sync/status.yaml, Emitted) and the few of the host's own life no core sees, each to every
+    `trace.subscribe` listener once as it opens, without `end`, and again as it closes with its final
+    attributes, events and error. Times are epoch milliseconds, so a span crossing a worker keeps its
+    place on the page's timeline, and span ids carry their runtime's prefix so runtimes never collide.
+    Attributes are OpenTelemetry's: primitives and homogeneous primitive arrays. While nothing
+    receives spans no span is built and a producer skips its attribute work; a listener that joins
+    later hears the spans opened from then on. A worker posts its spans only while its page observes
+    them, so a client forwards its runner's spans only while its own trace has a listener, and the
+    core is told each time whether anything receives them. Another runtime's commits are read from
+    the closed `store.commit` spans it published.
+  from: [sync/status.Spans, sync/status.Emitted, principles.Cost]
+
+Mirrored:
+  rule: >-
+    A client handed the application's `@opentelemetry/api` module mirrors every span into a tracer
+    named `convex-embedded`; the module is typed structurally, so the application passes the one it
+    already depends on and the package depends on none.
+  from: [Traced]
+
+Checked:
+  rule: >-
+    A value crossing the client is checked as a Convex value with Convex's own rules and words
+    (convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`,
+    `crates/common/src/document.rs`; convex-js `src/values/value.ts`, `validateObjectField`,
+    `convexToJson`, `stringifyValueForError`): a plain object or array, field names and counts,
+    nesting (a function's arguments standing at level one inside their array, refused on building
+    the 65th level), a document's size but its `_id` (runtime/limits/documents.yaml, Measured), and
+    strings whose surrogates pair, checked by code units on every host since Hermes has no
+    `isWellFormed`. A refusal names the path of the first value refused; the path is written out only
+    then, since building it for every value costs more than the check. Every object key arrives as an
+    own data property, a `__proto__` key included, never through an assignment that would replace the
+    object's prototype, and Convex JSON is decoded the same way, only tagged leaves going through
+    Convex's decoder.
+  from: [runtime/limits/documents.Measured, runtime/value.Names, principles.Convex]
+
+Copied:
+  rule: >-
+    A checking walk answers a copy of every array and object, a copy frozen as it is built, or the
+    value itself, copied only where an object must leave an absent field out, Convex holding none.
+    A subtree already frozen throughout and free of binary data and observed views is shared as it
+    is, since no one can change it, so a result of stored rows costs no copy of every row; an
+    observed view's proxy must stay inside its handler. A page's call arguments are checked and
+    shared as they are, the worker's structured clone being the copy its handler runs on; where the
+    handler runs in the caller's realm (Realm) it runs on a frozen copy no caller holds.
+  from: [Checked, principles.Cost]
+
+Sorted:
+  rule: >-
+    Values compare in the order an index sorts them, convex-backend's (`crates/value/src/sorting.rs`,
+    `Ord for ConvexValue`), and so the store's keys and `.filter`'s: a missing value, null, integers,
+    floats in IEEE total order (-0 below 0, every NaN the positive one the codec writes), booleans,
+    strings by their UTF-8 bytes (code point order, surrogates lifted above U+E000..U+FFFF), bytes,
+    arrays and objects element by element, a prefix first. A pending commit timestamp orders as the
+    largest integer (`crates/value/src/pending.rs`, `MAX_COMMIT_TS`) but equals only another, as the
+    backend's `PendingValue` does; equality walks both only to their first difference and copies
+    neither.
+  from: [runtime/value.Canonical, principles.Convex]
+
+Validated:
+  rule: >-
+    A value is refused unless it matches its declared validator, as convex-backend validates it,
+    naming its path as Convex's `Path:` does and building that path only for a refusal: a `v.id`
+    holds an id minted for its table, or a hosted id the store says names one of its rows, else
+    `TableNamesDoNotMatch`; a function handle parses as convex-backend parses one
+    (errors/codes.yaml, Handle); a pending commit timestamp is checked as the `Int64(i64::MAX)` it
+    orders as (`check_pending_args`, `to_document_with_max_commit_ts`). Object keys are read without
+    allocating a key array, which Hermes would make for every object a write checks.
+  from: [Checked, Sorted, errors/codes.Handle, principles.Convex]
+
+Scanned:
+  rule: >-
+    A page counts the rows it reads as Convex's `queryPage` does, on the device and the deployment
+    alike (convex-backend `crates/database/src/query/index_range.rs` `start_next`,
+    `split_cursor_position`, `crates/isolate/src/environment/udf/async_syscall.rs`
+    `read_page_from_query`; `pageStatus` from convex-js `src/server/pagination.ts`):
+    `maximumRowsRead` counts the rows the index yields before any filter and `maximumBytesRead` their
+    bytes, each checked before the next row so a page reads at least one, the byte limit before the
+    range is found exhausted and the row limit after; each must be a positive integer, else
+    `queryPage`'s own refusal. A page pinned at an end reads its whole range. A page a limit cut ends
+    after its last row read and is `SplitRequired`; one past three quarters of a limit, or of 8,192
+    rows (Convex's array limit), is `SplitRecommended`; its split cursor stands after the middle row
+    read, once it read more than two.
+  from: [queries/pagination.Answered, queries/pagination.Pin, principles.Convex]
+
+Patched:
+  rule: >-
+    A host lands a publication's edits (queries/watches.yaml, Shared) over the answer its subscriber
+    was handed last, each edit a value set or a key removed at a path, or an array or string window
+    replaced: every container no edit reaches is shared, the splices of one array, addressed left to
+    right each in the positions the ones before leave, build that array once, and a new key is placed
+    in UTF-8 order among the keys (queries/watches.yaml, Ordered), array indexes first as engines
+    enumerate them. A container is written in place only while no recipient that keeps the value was
+    handed the answer it belongs to, and once one answer is landed over a publication none is landed
+    over it again; else it is copied. A subscriber that reads the edits alone, as a worker's leader
+    does, keeps no value. A subscriber holds a value to land over, none before its first answer or
+    after an error or loading, or tells the core it holds none, and an edit that misses its path keeps
+    the last answer and asks the core again (queries/watches.yaml, Unheld).
+  from: [queries/watches.Shared, queries/watches.Ordered, queries/watches.Unheld, principles.Cost]
+
+Delivered:
+  rule: >-
+    The core keeps which commit reaches which watch, shares one watch among a query's subscribers,
+    runs it and releases its answers in commit order (queries/watches.yaml, Publish); the host decodes
+    each released answer once for every subscriber it reaches and swaps its file URLs once, and hands
+    each subscriber every answer in the order released: an answer naming files reaches it once their
+    local URLs are minted, every later answer and the settlements behind it waiting. Each change the
+    host itself makes to the store is reported to the core, which reruns the watches it reaches, and
+    is published to the runtime's own change listeners.
+  from: [queries/watches.Publish, queries/watches.Urls, queries/watches.Fan, Patched]
+
+Minted:
+  rule: >-
+    Every file URL a handler is handed names a path under `/__convex_embedded/file/` that the host
+    swaps for a local URL minted from the file's bytes (files/reads.yaml, Local), all looked up in one
+    read and set where each stands in the answer, which nothing else holds, so a swap costs the files
+    named, not the answer. A URL keeps a whole copy of its file until it is given up: minted once
+    however many ask at once, held while the core holds it for a watch's answer
+    (queries/watches.yaml, Urls), kept for good when handed to a caller with no lifetime (a one-off
+    query, a mutation, an action) until its file or partition goes, and given up once no holder or pin
+    keeps it, also when every holder let go while it was being minted. Leaving a partition gives up
+    every URL; the core's holds stay, so a held file's URL is minted again when an answer names it. A
+    deployment's failure names its source as Convex's client does.
+  from: [files/reads.Local, queries/watches.Urls, principles.Cost]
+
+Uploaded:
+  rule: >-
+    `UploadFetch` is the application's upload boundary: a replicated mutation's
+    `ctx.storage.generateUploadUrl()` answers a device-local URL on the device, online or offline,
+    carried below one path on the page's own origin (a placeholder host where there is no location),
+    and a POST to it is fulfilled through the client instead of the network, answering `200` with
+    `{ storageId }` as Convex's upload flow does, so the id names the file at once; any other request
+    is forwarded to the global fetch as given. It never throws for a recognized upload: a method other
+    than POST is `405`, and a file the client could not store `404` with `{ error }`. A Blob body is
+    taken as it is, never read into memory. The URL's token is spent first, in the partition the
+    store stands in; the bytes stream into a stage the core lends a chunk at a time, and the file is
+    published with its metadata in one commit. The device uploads it to the deployment before any
+    write naming it is pushed (files/upload.yaml, Order).
+  from: [files/upload.Order, files/upload.Answer, principles.Convex]
+
+Placed:
+  rule: >-
+    The application's functions are known as the core's engine holds them (`__script.describe`, the
+    build's manifest): where each runs, the device or the deployment, a function the pack does not
+    place on the device being the deployment's or refused by the core (`Handlers::absent`). A
+    component's function reference is not one the core runs; its proxy answers its symbol on read,
+    not on `in`. A device-only query not yet registered has no subscription name. Whether a function
+    is the deployment's is unknown until the runner has loaded the application.
+  from: [sync/hosted.Unnamed, principles.OnePath]
+
+Port:
+  rule: >-
+    A client drives one port, its runner: the local runtime below it or a page's proxy to a worker's.
+    Every promise-answering receiver of the port crosses a transport as `invoke(path, args)` under its
+    own path, typed by this build, answered by the worker's runner and settled by its answer or its
+    worker's end however long that takes; subscriptions, lifecycle and the values a proxy holds itself
+    cross as the transport's own few frames. A call carries the provider it is made as, whose identity
+    the store must admit first, the client whose receipt may replay it under its id, the landing of
+    the answers its page was last handed (fields/base.yaml, Device), its parent span, its scheduled
+    job, and whether it may name an internal function. A new owner may run again only a mutation by
+    its id and receipt, a query, a flush and the identity reads and writes (runtime/tabs.yaml, Judge);
+    the rest have side effects nothing fences. The devtools window, uploads and the reports run as a
+    call's provider, in that identity's partition. An error crosses with its code, refusal, name,
+    message and stack and is rebuilt as the same typed error; an application's `ConvexError` crosses
+    with its `data`, as does a rejected write's (mutations/revisions.yaml, Denial), and an error
+    without a code, the application's own thrown by its function, is rebuilt as the plain `Error` it
+    was.
+  from: [principles.OnePath, runtime/tabs.Judge, runtime/tabs.Receipt, fields/base.Device]
+
+Subscribed:
+  rule: >-
+    A page's subscription across its worker is one of the core's subscribers: unopened until its open
+    is posted, asked until the worker answers it, opened from then, and stopped once its subscriber
+    lets go; only an opened one's unsubscriber closes it, and an asked one is closed by the answer
+    that ends its wait. The page keeps only the answer it was handed last, which the next one's edits
+    apply to, and lands each transition's answers together, each watch hearing only its last
+    (queries/watches.yaml, Transition), behind any mutation no turn is known to have taken
+    (queries/watches.yaml, Taken).
+  from: [queries/watches.Transition, queries/watches.Taken, Patched, principles.Explicit]
+
+Relayed:
+  rule: >-
+    A store's leader performs and the core decides (`crates/kernel/src/scope.rs`): which request is
+    carried and how it is judged, which answers stay as receipts, whose term stands. The leader
+    hands each page's requests to the core in order, a call's input given before the next request
+    reaches it, so a page's departure reaches the core behind everything it asked; it runs every
+    call as the provider the core numbered for its page, subscribes each page's watches as that
+    page's, relays the token reads the core asks of each page, and posts what each transition tells a
+    page (its answers, the landings and results of the calls it told, the mutations it took) in one
+    message at the transition's close, a call that settles in no transition as it settles. A page that
+    attaches learns which page's provider holds the session. Replication frames reach only clients
+    that configured replication, fenced by the leader's term, the last replayed to a page that
+    attaches later; a deployment answer's console output reaches only the page whose call it answers.
+    A call that has not begun ends when its page is gone, but a mutation, which runs and commits with
+    its answer dropped (runtime/tabs.yaml, Request); the runtime's close ends its watches.
+  from:
+    [
+      runtime/tabs.Judge,
+      runtime/tabs.Request,
+      runtime/tabs.Receipt,
+      queries/watches.Transition,
+      sync/hosted.Logs,
+    ]
+
+Instance:
+  rule: >-
+    A worker's runtime runs over one opened store on every host that runs the device in a worker (the
+    browser's dedicated worker, Node's and Bun's `worker_threads`): its runner, its trace, its page
+    and its remote. Each host opens its store its own way and hands what it holds beside the store
+    (OPFS handles) for release; the runner installs the application's pack, verified under the key
+    its build signed it with, which sets the store up for the bundle's schema, reporting each unit of
+    a migration. The runtime gives its store up once the core ends under its host, a turn threw or the
+    browser module trapped (storage/end.md, Turn), and nothing is awaited on that instance again.
+    Dropping the store fences, abandons it and releases what the host holds beside it in that task,
+    the file handles closing before anything after runs: every acknowledged commit is already in its
+    file (storage/opfs.md, Written) and the fence syncs it (storage/durability.md, Edges), so nothing
+    is lost without the store's close. When the store moves to another partition, what the runtime
+    scoped to the one it left is let go and every watch reads against the new one.
+  from:
+    [storage/lifecycle.Runtime, storage/end.Turn, storage/opfs.Written, storage/durability.Edges]
+
+Dialed:
+  rule: >-
+    A worker's remote holds one socket at a time for the core's replication client: idle with none,
+    connecting with one not yet open and the connect awaiting it, open with a live one; every socket
+    event is checked against the socket held, so a superseded or discarded one cannot speak for the
+    remote, and every close and wake such a socket handed the driver reaches it before anything after
+    the client resets its channel. The core owns the session: it attaches, pulls, starts again after a
+    failure, chooses the provider whose tokens it takes, stops once no page replicates, lets go of a
+    socket when the network goes down or it has been silent too long, and derives the one status every
+    page shows (sync/status.yaml, Derived). The device's network hint is the core's to follow: down
+    lets go of the socket and holds a start until up, which ends every wait on the reconnect clock at
+    once; a page that started offline says so before the session may dial. A download ends by its
+    answer or the core's cancel, never by its length, and an upload is never aborted, its answer
+    settling it whichever client runs then; a POST to a local upload URL is answered by the runner as
+    the deployment would.
+  from: [sync/status.Derived, sync/driver.Early, files/upload.Answer, principles.Events]
+
+Identity:
+  rule: >-
+    Every runtime identity a bundle presents derives from what the bundler stamped into the build,
+    handed by the entry to the client and the worker; a runtime presenting another realm's identity is
+    admitted only when it matches, and refused by the fields that differ.
+  from: [sync/contracts.Identities, principles.NoCompat]
+
+Realm:
+  rule: >-
+    A host that runs the store in the application's own realm (Expo, until its handlers move into the
+    core's thread) has a client that opens the store and its runner there and replicates in that
+    realm; a page's, Node's or Bun's client reaches its store through a worker's runner instead, so
+    none of that host's code is in their module graphs. A store names where the application's pack is
+    placed and is deleted only while none of it is open.
+  from: [Instance, Copied]
+
+Panel:
+  rule: >-
+    The devtools panel is a TanStack plugin over one client's trace and internal handle, whose app
+    loads on first show and retains spans only while shown, in arrival order, a closed span replacing
+    its open copy; moving to a new host keeps its spans. A tab opens on first selection and stays
+    mounted, hidden and rendering nothing, once opened. Times show in UTC from the spans' epoch
+    milliseconds, so rows compare across a worker. A replication tick that carried no progress and no
+    failure is noise. Documents show as Convex's JSON, so what the editor shows parses back to the
+    value stored. The data tab reads the runtime's tables once it is ready and shows a failed open's
+    error with the reset, reads a table again when shown if a commit changed it while hidden, defers a
+    commit's refresh while a document is edited, and pages on as the table's end comes into view.
+  from: [Traced, Reports, Window]
+
+Window:
+  rule: >-
+    The devtools window into a store pages any table in its store order past a key, an application
+    table, a system table, every table's id mappings, or the files in id order (every file mapped from
+    the moment it is stored, an upload still held included), reading one past a page to know whether
+    more follow; it replaces a device table's document fields, a dropped field gone rather than
+    merged, erases one, or wipes the store, each as one of the runtime's own mutations the core runs as
+    it runs the application's, in the partition of the call's provider. A replicated row's edit is
+    refused (errors/unsupported.yaml, Devtools).
+  from: [errors/unsupported.Devtools, Port]

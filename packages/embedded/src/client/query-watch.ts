@@ -7,6 +7,7 @@ import type { FunctionReference } from "./functions";
 import type { QuerySource } from "./queries";
 import type { StopOnUpdate } from "./watch";
 import type { Held } from "../../../../docs/spec/sync/pages.yaml";
+import type { Detached, Watched } from "../../../../docs/spec/runtime/client.yaml";
 import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 
 export type Args = Record<string, Value | undefined>;
@@ -16,10 +17,7 @@ type WatchState =
   | { kind: "subscribed"; subscription: Promise<StopOnUpdate> }
   | { kind: "detached" };
 
-/**
- * One query's subscription on the runner or the hosted session while anyone listens, and the
- * latest value or error it delivered.
- */
+/** {@link Watched} */
 export class QueryWatch {
   private value: unknown;
   private error: unknown;
@@ -40,7 +38,7 @@ export class QueryWatch {
     return this.callbacks.size === 0;
   }
 
-  /** The value it last delivered, which an optimistic update reads; an error reads as loading. */
+  /** {@link Watched} */
   get settled(): unknown {
     return this.error === undefined ? this.value : undefined;
   }
@@ -59,10 +57,7 @@ export class QueryWatch {
     return this.value;
   }
 
-  /**
-   * Takes the subscription off the runner that is about to close, keeping its listeners. Nothing
-   * is delivered until `attach` subscribes it on the runner the client reopened.
-   */
+  /** {@link Detached} */
   async detach(): Promise<void> {
     if (this.state.kind !== "subscribed") return;
     const { subscription } = this.state;
@@ -71,10 +66,7 @@ export class QueryWatch {
     await subscription.then((stop) => stop()).catch(() => undefined);
   }
 
-  /**
-   * Subscribes a detached watch on the client's current runner. It reads as loading until that
-   * runner answers: what the runner it left delivered, an error among it, is never handed out.
-   */
+  /** {@link Detached} */
   attach(): void {
     if (this.state.kind !== "detached") return;
     this.state = { kind: "idle" };
@@ -84,8 +76,7 @@ export class QueryWatch {
     this.state = { kind: "subscribed", subscription: this.open() };
   }
 
-  // Each subscription publishes under its own generation, so a runner that is closing cannot
-  // deliver a late result into the subscription that replaced it.
+  // docs/spec/runtime/client.yaml, Detached
   private open(): Promise<StopOnUpdate> {
     const generation = ++this.generation;
     const publish = (value: unknown, error: unknown, transition: Transition | undefined) => {
@@ -97,18 +88,14 @@ export class QueryWatch {
     });
   }
 
-  /**
-   * Ends delivery as the client closes, leaving the subscription to the runner's close, which ends
-   * it with the store: an unsubscribe would reach the core first as the app dropping the query,
-   * and release its pages ({@link Held}).
-   */
+  /** {@link Detached} {@link Held} */
   end(): void {
     if (this.state.kind === "subscribed") this.state = { kind: "idle" };
     this.generation += 1;
     this.callbacks.clear();
   }
 
-  /** Ends the subscription; a value that lands afterwards is not delivered. */
+  /** {@link Detached} */
   stop(): void {
     const { state } = this;
     if (state.kind === "subscribed") this.state = { kind: "idle" };
@@ -117,12 +104,7 @@ export class QueryWatch {
     if (state.kind === "subscribed") void state.subscription.then((stop) => stop());
   }
 
-  /**
-   * Lands the result in the query set at its transition's end, where every query the transition
-   * reached takes its own before any listener hears ({@link TransitionLaw}): until then a read
-   * answers the result before it, though a later transition's answer arrived meanwhile. A result
-   * handed with no transition, the store's end, supersedes what is still staged.
-   */
+  /** {@link Watched} {@link TransitionLaw} */
   private publish(value: unknown, error: unknown, transition: Transition | undefined): void {
     if (this.state.kind !== "subscribed") return;
     if (transition === undefined) {

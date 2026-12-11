@@ -1,9 +1,7 @@
 import type { Span } from "./trace";
+import type { Mirrored } from "../../../../docs/spec/runtime/client.yaml";
 
-/**
- * The slice of `@opentelemetry/api` the client mirrors its trace into. Structural, so an
- * application passes the module it already depends on and this package depends on nothing.
- */
+/** {@link Mirrored} */
 export interface OpenTelemetry {
   readonly trace: {
     getTracer(name: string): OtelTracer;
@@ -35,7 +33,7 @@ export interface OtelSpan {
 
 const STATUS_ERROR = 2;
 
-/** Replays each span of a trace into an OpenTelemetry tracer named `convex-embedded`. */
+/** {@link Mirrored} */
 export class OtelMirror {
   private readonly tracer: OtelTracer;
   private readonly live = new Map<string, OtelSpan>();

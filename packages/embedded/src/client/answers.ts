@@ -5,24 +5,22 @@ import { CoreCalls } from "../storage/calls";
 import { Decoded } from "./decoded";
 import type { WatchEdit as PatchEdit, WatchPatch } from "./patch";
 import type { Core } from "./core";
+import type { Minted } from "../../../../docs/spec/runtime/client.yaml";
 
-/** The path a file URL the core hands a handler names, which the host swaps for a local URL. */
+/** {@link Minted} */
 const FILE = "/__convex_embedded/file/";
 
-/** What a call's answer is to the application that made it. */
+/** {@link Minted} */
 export class Answers {
   constructor(private readonly core: Core) {}
 
-  /** The value a call returned, or the error it ended with. */
+  /** {@link Minted} */
   async value(answer: CoreAnswer, source?: HostedSource): Promise<unknown> {
     const decoded = this.plain(answer, source);
     return decoded.spots.length === 0 ? decoded.value : await this.swapped(decoded, true);
   }
 
-  /**
-   * The value a call returned before its file URLs are swapped, or the error it ended with; a
-   * failure of the deployment's names `source` as Convex's client does.
-   */
+  /** {@link Minted} */
   plain(answer: CoreAnswer, source?: HostedSource): Decoded {
     switch (answer.kind) {
       case "returned":
@@ -88,12 +86,7 @@ export class Answers {
     return spot.text.slice(spot.text.indexOf(FILE) + FILE.length);
   }
 
-  /**
-   * Every file URL the handler was handed is a local URL the host mints from the file's bytes,
-   * kept for good when `pinned`, all looked up in one read. The decoded value is
-   * the answer's own, which nothing else holds, so each URL is set where it stands: the swap costs
-   * the files the answer names, not the answer.
-   */
+  /** {@link Minted} */
   async swapped({ value, spots }: Decoded, pinned: boolean): Promise<unknown> {
     const ids = [...new Set(spots.map(Answers.file))];
     const files = await this.core.store.file.readMany(ids);

@@ -1,43 +1,33 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import { Value } from "./value";
 import type { Ordered, Shared } from "../../../../docs/spec/queries/watches.yaml";
+import type { Patched } from "../../../../docs/spec/runtime/client.yaml";
+import type { Edits } from "../../../../docs/spec/runtime/calls.yaml";
 
-/**
- * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
- * or a key removed there, or the window `[at, at + cut)` of the array or string there replaced by
- * `insert`.
- */
+/** {@link Edits} */
 export type WatchEdit =
   | { path: Array<string | number>; value: unknown }
   | { path: Array<string | number>; remove: true }
   | { at: number; cut: number; insert: string | unknown[]; path: Array<string | number> };
 
-/** The edits that turn the answer a subscriber last received into the new one. */
+/** {@link Patched} */
 export interface WatchPatch {
   edits: WatchEdit[];
 }
 
-/**
- * An array this patch splices, built left to right: the items of `source` before `next` are
- * placed, and the rest follow what is built, unchanged.
- */
+/** {@link Patched} */
 interface Cursor {
   readonly source: readonly unknown[];
   next: number;
 }
 
-/** A watch answer as the edits from the value a subscriber last received ({@link Shared}). */
+/** {@link Patched} {@link Shared} */
 export class Patch {
   private readonly cursors = new Map<unknown[], Cursor>();
 
   private constructor(private readonly fresh: WeakSet<object>) {}
 
-  /**
-   * `value` with `patch` applied, sharing every container no edit reaches. The core addresses the
-   * splices of one array left to right, each in the positions the ones before it leave, so the
-   * array is built once across all of them. `owned` holds the containers of `value` it may write
-   * in place, and gains every one it makes; by default it writes none.
-   */
+  /** {@link Patched} */
   static apply(value: unknown, patch: WatchPatch, owned = new WeakSet<object>()): unknown {
     const landing = new Patch(owned);
     let root = value;
@@ -68,7 +58,7 @@ export class Patch {
     return copy;
   }
 
-  /** `node` with `[at, at + cut)` replaced by `insert`, built on from where the last splice left it. */
+  /** {@link Patched} */
   private splice(node: unknown[], at: number, cut: number, insert: unknown[]): unknown[] {
     let built = node;
     let cursor = this.cursors.get(node);
@@ -90,13 +80,13 @@ export class Patch {
     return built;
   }
 
-  /** Places the items of `built`'s source until it holds `index`, or the source is spent. */
+  /** {@link Patched} */
   private reach(built: unknown[], cursor: Cursor, index: number): void {
     const { source } = cursor;
     while (built.length <= index && cursor.next < source.length) built.push(source[cursor.next++]);
   }
 
-  /** The container as this patch may write it at `key`: itself once made here, else a copy. */
+  /** {@link Patched} */
   private writable(node: unknown, key: string | number | undefined): object | undefined {
     const cursor = Array.isArray(node) ? this.cursors.get(node) : undefined;
     if (cursor === undefined || !Array.isArray(node)) return this.copy(node);
@@ -105,7 +95,7 @@ export class Patch {
     return node;
   }
 
-  /** `fields` with the new field `key` placed among them ({@link Ordered}). */
+  /** {@link Patched} {@link Ordered} */
   private placed(fields: object, key: string, value: unknown): object {
     const held = Object.entries(fields);
     const at = held.findIndex(
@@ -117,13 +107,13 @@ export class Patch {
     return placed;
   }
 
-  /** The array index `name` spells; engines enumerate these first, whatever the insertion order. */
+  /** {@link Patched} */
   private static index(name: string): number | undefined {
     const index = /^(?:0|[1-9]\d*)$/.test(name) ? Number(name) : Number.NaN;
     return index < 2 ** 32 - 1 ? index : undefined;
   }
 
-  /** The container as this patch may write it: itself once copied, else a shallow copy. */
+  /** {@link Patched} */
   private copy(node: unknown): object | undefined {
     if (Array.isArray(node)) {
       if (this.fresh.has(node)) return node;

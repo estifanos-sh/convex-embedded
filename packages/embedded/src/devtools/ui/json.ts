@@ -9,8 +9,9 @@ import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
 import { Minted } from "../../lib/minted";
 import { button, el } from "./dom";
+import type { Panel } from "../../../../../docs/spec/runtime/client.yaml";
 
-/** A CodeMirror JSON editor with a diagnostic line under it. */
+/** {@link Panel} */
 export class JsonEditor {
   readonly element: HTMLElement;
   private readonly view: EditorView;
@@ -123,10 +124,7 @@ export function jsonViewer(value: unknown): HTMLElement {
   );
 }
 
-/**
- * Convex's own JSON: a bigint is `{"$integer": …}` and bytes are `{"$bytes": …}`, so what the
- * editor shows parses back to the value the store holds.
- */
+/** {@link Panel} */
 export function stringify(value: unknown, indent = 2): string {
   try {
     return JSON.stringify(convexToJson(Value.check(value)), null, indent);

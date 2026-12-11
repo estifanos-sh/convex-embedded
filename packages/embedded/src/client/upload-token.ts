@@ -1,13 +1,11 @@
 import { record, text } from "../lib/record";
+import type { Uploaded } from "../../../../docs/spec/runtime/client.yaml";
 
 const PATH = "/__convex_embedded/upload/";
 
-/**
- * The token behind a local upload URL: minted by a mutation, carried below one path on the page's
- * own origin, and fulfilled by the client-side upload bridge instead of the network.
- */
+/** {@link Uploaded} */
 export class UploadToken {
-  /** The upload token when the request targets the embedded upload path. @internal */
+  /** {@link Uploaded} */
   static decode(input: RequestInfo | URL): string | undefined {
     const url = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
     let parsed: URL;
@@ -21,7 +19,7 @@ export class UploadToken {
   }
 }
 
-// A page's own origin; a worker or Node has no location and gets a placeholder host.
+// docs/spec/runtime/client.yaml, Uploaded
 function origin(): string {
   return text(record(record(globalThis)?.location)?.origin) ?? "http://convex-embedded.local";
 }

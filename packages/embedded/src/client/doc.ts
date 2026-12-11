@@ -1,8 +1,9 @@
 import { PENDING_COMMIT_TS, type ColValue } from "../storage/types";
 import { commitTsPlaceholder } from "../lib/commit";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
+import type { Sorted } from "../../../../docs/spec/runtime/client.yaml";
 
-/** A value as a column holds it; `what` names the value in the refusal. */
+/** {@link Sorted} */
 export function column(value: unknown, what = "indexed column value"): ColValue {
   if (value === undefined || value === null) return value;
   if (value === commitTsPlaceholder || value === PENDING_COMMIT_TS) return PENDING_COMMIT_TS;

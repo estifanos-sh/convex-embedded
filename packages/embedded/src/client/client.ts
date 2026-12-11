@@ -60,96 +60,107 @@ import {
 } from "./connection";
 import type { Peers, Shared } from "../storage/peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
-import { Trace, type Attributes, type Span, type SpanEvent } from "./trace";
-import { KEYS } from "../runtime/keys";
-import { Invites } from "./invites";
-import { Subscription } from "../lib/subscription";
-import { UnsavedPrompt } from "./unsaved";
 import type { Experimental } from "../../../../docs/spec/queries/pagination.yaml";
 import type { Online } from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/mutations/optimistic.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Logged } from "../../../../docs/spec/mutations/settlement.yaml";
-import type { Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
+import type {
+  Convex,
+  Facts,
+  Failed,
+  Inflight,
+  Protocol,
+} from "../../../../docs/spec/sync/status.yaml";
 import type { Waits } from "../../../../docs/spec/storage/opfs.md";
-import type { Inflight } from "../../../../docs/spec/sync/status.yaml";
-import type { Manifest } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Clear } from "../../../../docs/spec/sync/auth/partitions.yaml";
 import type { Client } from "../../../../docs/spec/storage/lifecycle.yaml";
+import type {
+  Acted,
+  Closed,
+  Console,
+  Copied,
+  Detached,
+  Erased,
+  Flushed,
+  Internal,
+  Mirrored,
+  Mutated,
+  Opened,
+  Presented,
+  Queried,
+  Reports,
+  Revived,
+  Sides,
+  Signed,
+  Surface,
+  Traced,
+  Uploaded,
+  Watched,
+} from "../../../../docs/spec/runtime/client.yaml";
+import type { Prewarm, Socket } from "../../../../docs/spec/errors/unsupported.yaml";
+import { Trace, type Attributes, type Span, type SpanEvent } from "./trace";
+import { KEYS } from "../runtime/keys";
+import { Invites } from "./invites";
+import { Subscription } from "../lib/subscription";
+import { UnsavedPrompt } from "./unsaved";
 
-/** The `_embedded/keys` mutation whose answer's token names the invite this client presents. */
+/** {@link Presented} */
 const INVITE = `${KEYS}:invite`;
 
-/**
- * One traced unit of client or runtime work.
- *
- * @remarks A span reaches `trace.subscribe` listeners twice: when it opens, without `end`, and
- * again when it closes with its final attributes, events, and error.
- */
+/** {@link Traced} */
 export type EmbeddedSpan = Span;
 
-/** A timed point inside an {@link EmbeddedSpan}. */
+/** {@link Traced} */
 export type EmbeddedSpanEvent = SpanEvent;
 
-/** Span attributes: primitives and homogeneous primitive arrays, as OpenTelemetry admits them. */
+/** {@link Traced} */
 export type EmbeddedSpanAttributes = Attributes;
 
 export type { Watch };
 
-/** @internal */
+/** {@link Surface} */
 export interface ConvexEmbeddedRemoteOptions {
-  /** Value sent in the Convex-Client request header. */
+  /** {@link Surface} */
   convexClientHeader?: string;
   url: string;
 }
 
-/**
- * A runner another owner built: the client opens it, closes it with the client, and, after a failed
- * open, asks it to reset the local store before opening again.
- * @internal
- */
+/** {@link Opened} */
 export interface EmbeddedRunner extends Runner {
   open?(): Promise<void>;
   reset?(): Promise<void>;
-  /** Fires on an event after which an open that failed may succeed if asked again. */
+  /** {@link Revived} */
   readonly woken?: Source<void>;
-  /** Whether it failed on store files an ended worker held, which a later open may find closed. */
+  /** {@link Revived} */
   readonly held?: boolean;
   forgo?(): void;
 }
 
-/** @internal */
+/** {@link Surface} */
 export interface EmbeddedClientOptions {
-  /** Convex's client options, as the application passed them to its host's client. */
+  /** {@link Surface} {@link Console} */
   convex?: ConvexOptions;
-  /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
+  /** {@link Mirrored} */
   otel?: OpenTelemetry;
   hosted?: ConvexEmbeddedRemoteOptions;
   runner?: EmbeddedRunner;
 }
 
-/** A launched runtime: the runner the client calls, and how its owner lets go of it. @internal */
+/** {@link Opened} */
 export interface ClientState {
   close: () => Promise<void>;
-  /**
-   * Lets go of the store before a reset deletes it: a runner another owner built is only no
-   * longer listened to, and a store the client opened is closed.
-   */
+  /** {@link Erased} */
   release: () => Promise<void>;
   runner: Runner;
 }
 
 type FunctionKind = "query" | "mutation" | "action";
-/** A reference to a function of `Kind`, either kind Convex's client takes. */
+/** {@link Surface} */
 type Ref<Kind extends FunctionKind> = FunctionReference<Kind> | FunctionReference_future<Kind>;
 type QueryReference = Ref<"query">;
 
-/**
- * Convex's client options a device's client cannot honour, each with why: the replication
- * session's socket is opened by the host where the store runs (a page's worker, Node's and Bun's
- * worker thread, the native host), and its tokens are read by the core, which waits on events
- * and keeps no clock for a token (Principle 3).
- */
+/** {@link Socket} */
 const REFUSED = {
   webSocketConstructor:
     "the replication socket is opened where the store runs, which a socket made here cannot reach",
@@ -161,45 +172,25 @@ const REFUSED = {
   initialAuthTokenReuse: "the core fetches a token for every connection it authenticates",
 } as const satisfies Partial<Record<keyof BaseConvexClientOptions, string>>;
 
-/**
- * Convex's client options the device's client takes: those a device cannot honour are not in the
- * type, and a caller that passes one anyway is refused at construction.
- */
+/** {@link Socket} */
 export type ConvexOptions = Omit<BaseConvexClientOptions, keyof typeof REFUSED>;
 
-/**
- * The platform-neutral Convex Embedded client, a drop-in for Convex's `ConvexReactClient`:
- * `ConvexProvider`, the `convex/react` hooks and `ConvexQueryClient` take it as they take
- * Convex's, and every call runs over this client's device runtime and its replication session.
- *
- * Platform entrypoints provide the durable store or the runner over it. A call made before
- * `open()` opens the client, as Convex's client connects on first use; every call after `close()`
- * but `flush()` throws `EMBEDDED_CLOSED`. See `/guide/client`.
- */
-// The merge declares this class a `ConvexReactClient`, whose private fields make that type
-// nominal; the class implements every public member Convex's declares.
-// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
+/** {@link Surface} */
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- docs/spec/runtime/client.yaml, Surface
 export interface EmbeddedClient extends ConvexReactClient {}
-// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging -- docs/spec/runtime/client.yaml, Surface
 export class EmbeddedClient implements QuerySource {
   private life: Life = { kind: "unopened" };
-  // Mutations accepted while open and not yet settled locally or handed to the deployment;
-  // `close` lets them commit before the store goes.
+  // docs/spec/runtime/client.yaml, Mutated; docs/spec/runtime/client.yaml, Closed
   private readonly inflight = new Set<Promise<void>>();
   private readonly watches = new Set<QueryWatch>();
   protected readonly settings: EmbeddedClientOptions;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
-  /**
-   * What the application last set the token provider to read from, none for `clearAuth`; unset
-   * until it first calls either, when the client runs as the identity the store last accepted.
-   */
+  /** {@link Signed} */
   private installed: { source: AuthSource | undefined } | undefined;
-  /**
-   * The source whose `onChange` the core's reports reach: one the runner has taken. A report the
-   * core made before it took the source belongs to the one it replaced, and is dropped.
-   */
+  /** {@link Signed} */
   private reporting: AuthSource | undefined;
-  /** The runner has been handed every install up to the latest. */
+  /** {@link Signed} */
   private installing: Promise<void> = Promise.resolve();
   private readonly state = new Signal<EmbeddedConnectionState>(
     Object.freeze({
@@ -211,58 +202,37 @@ export class EmbeddedClient implements QuerySource {
     }),
     true,
   );
-  /** Convex's view of the connection, written whenever one of its facts moves. */
+  /** {@link Sides} {@link Convex} */
   private readonly convex = new Signal<ConnectionState>(convexState(IDLE_SESSION), true);
   private readonly shared = new Signal<Shared>({ open: false, links: 0 });
-  /** The observed reports, as the runner last framed them ({@link Observed}). */
+  /** {@link Reports} {@link Observed} */
   private readonly reported = new Signal<Peers | undefined>(undefined);
   private readonly rooms = new Signal<readonly PeerRoom[] | undefined>(undefined);
   private readonly keys = new Signal<KeysReport | undefined>(undefined);
-  /** The invite links this client's own calls minted, which the host's share presents. */
+  /** {@link Presented} */
   private readonly invites = new Invites();
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
   private readonly protocolState = new Signal<ProtocolState>("current", true);
   private readonly failureState = new Signal<EmbeddedConnectionError | null>(null, true);
-  /** The token the provider set now last returned, as `getAuth` reads it. */
+  /** {@link Signed} */
   private held: string | undefined;
   private readonly queries = new Queries(this);
   private readonly unsaved: UnsavedPrompt;
   private readonly log: ConvexLogger;
   private readonly lines: Lines;
   private restart: Restart = { kind: "idle" };
-  /**
-   * The client's own spans and every runtime span published through it. The runner's spans are
-   * forwarded only while this trace has a listener: a worker runtime posts each span it produces
-   * while observed, so an unwatched client must leave its runner unobserved.
-   */
+  /** {@link Traced} */
   protected readonly tracer: Trace = new Trace("client", {
     observe: (observed) => this.forward(observed),
   });
   private forwarding: { runner: EmbeddedRunner; stop: (() => void) | undefined } | undefined;
 
-  /**
-   * Observes every diagnostic span this client and its runtime produce: each span reaches a
-   * listener when it opens and again when it closes. A runtime in a worker posts its spans only
-   * while at least one listener is subscribed. Returns the unsubscriber.
-   */
+  /** {@link Traced} */
   readonly trace: { subscribe(listener: (span: Span) => void): () => void } = {
     subscribe: (listener) => this.tracer.subscribe(listener),
   };
 
-  /**
-   * Sets the token provider calls and the replication session authenticate with, as Convex's
-   * `setAuth`: the core reads its token, admits the identity it names and reports `onChange`
-   * once; every call and watch made after waits for that. The core fetches a token when the
-   * deployment asks for one and never pauses the session to refresh one, so `onRefreshChange` is
-   * never told it is refreshing.
-   *
-   * A token naming the user the store already holds is admitted offline at once; any other waits
-   * for the deployment. `onChange` is `true` once an identity is admitted, `false` when the
-   * provider names no one or the deployment refuses its token. Each identity has its own partition
-   * of the store, so switching users leaves the other user's rows and unsent writes in place.
-   *
-   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
-   */
+  /** {@link Signed} */
   setAuth(
     fetchToken: AuthTokenFetcher,
     onChange?: (isAuthenticated: boolean) => void,
@@ -272,100 +242,70 @@ export class EmbeddedClient implements QuerySource {
     this.install(fetchToken, onChange);
   }
 
-  /**
-   * Clears the token provider, as Convex's `clearAuth`: the client signs out at once, without
-   * waiting for the deployment, and calls run unauthenticated after it. `onChange` is not called.
-   */
+  /** {@link Signed} */
   clearAuth(): void {
     this.ensureNotClosed();
     this.install(undefined, undefined);
   }
 
-  /**
-   * The token the provider last returned and its claims, as `ConvexClient.getAuth`; `undefined`
-   * until the core has fetched one for the provider set now, and after `clearAuth`, a provider that
-   * returned no token, or a token the deployment refused. The claims are read from the token without
-   * verifying it, as Convex's are.
-   */
+  /** {@link Signed} */
   getAuth(): { token: string; decoded: Record<string, unknown> } | undefined {
     const token = this.held;
     return token === undefined ? undefined : { token, decoded: Claims.decode(token) ?? {} };
   }
 
-  /**
-   * Convex's `ConnectionState` of this client: the replication session's socket as the core
-   * reports it, with every write the device committed and has not yet settled with the
-   * deployment counted as a mutation in flight from its commit ({@link Inflight}).
-   */
+  /** {@link Sides} {@link Inflight} */
   connectionState(): ConnectionState {
     return this.convex.get();
   }
 
-  /**
-   * Calls `cb` with the next `ConnectionState` each time one of its facts moves, as Convex's.
-   *
-   * @returns The unsubscriber; after `close()` a no-op that subscribes nothing.
-   */
+  /** {@link Sides} {@link Surface} */
   subscribeToConnectionState(cb: (connectionState: ConnectionState) => void): () => void {
     return this.ended ? () => undefined : this.convex.subscribe(cb);
   }
 
-  /** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
+  /** {@link Protocol} */
   protocol(): ProtocolState {
     return this.protocolState.get();
   }
 
-  /** Calls `cb` with each next {@link ProtocolState}; returns the unsubscriber. */
+  /** {@link Protocol} */
   subscribeToProtocol(cb: (protocol: ProtocolState) => void): () => void {
     return this.ended ? () => undefined : this.protocolState.subscribe(cb);
   }
 
-  /**
-   * The failure replication ended by, or `null`: its typed code (`EMBEDDED_INVARIANT` for a fault
-   * of the driver's own, `EMBEDDED_REPLICATION` for an answer of the deployment's the device cannot
-   * take) and its words. It holds until the event that starts replication again, the network
-   * coming back up or the host's next start ({@link Failed}); `connectionState()` keeps Convex's
-   * shape, and local reads and writes go on meanwhile.
-   */
+  /** {@link Sides} {@link Failed} */
   failure(): EmbeddedConnectionError | null {
     return this.failureState.get();
   }
 
-  /** Calls `cb` with each next {@link failure}; returns the unsubscriber. */
+  /** {@link Failed} */
   subscribeToFailure(cb: (failure: EmbeddedConnectionError | null) => void): () => void {
     return this.ended ? () => undefined : this.failureState.subscribe(cb);
   }
 
-  /**
-   * The rooms this device is seated in and how far each member's edits have reached it
-   * ({@link Observed}), `undefined` until the core first reports them: the core reports them only
-   * while a listener of {@link subscribeToPeers} is subscribed.
-   */
+  /** {@link Reports} {@link Observed} */
   peers(): readonly PeerRoom[] | undefined {
     return this.rooms.get();
   }
 
-  /** Calls `cb` with each next {@link peers}; returns the unsubscriber. */
+  /** {@link Reports} */
   subscribeToPeers(cb: (peers: readonly PeerRoom[] | undefined) => void): () => void {
     return this.ended ? () => undefined : this.observe("peers", this.rooms.subscribe(cb));
   }
 
-  /** The deployment's URL; a device-only client has none and refuses `EMBEDDED_OFFLINE`. */
+  /** {@link Surface} */
   get url(): string {
     if (this.hosted === undefined) throw new EmbeddedOfflineError();
     return this.hosted.url;
   }
 
-  /** The logger the client's `logger` and `verbose` options name, as Convex's client resolves it. */
+  /** {@link Console} */
   get logger(): ConvexLogger {
     return this.log;
   }
 
-  /**
-   * What only the package's own adapters reach: the upload path, the device's own connection
-   * state, and the store as the devtools panel sees it. Every store read and write waits for the
-   * local runtime to be ready, so a panel mounted before `client.open()` settles once it does.
-   */
+  /** {@link Internal} */
   readonly [handle] = {
     connection: {
       get: (): EmbeddedConnectionState => this.state.get(),
@@ -389,10 +329,7 @@ export class EmbeddedClient implements QuerySource {
       subscribe: (listener: (shared: Shared) => void): (() => void) =>
         this.shared.subscribe(listener),
     },
-    /**
-     * The `peers` and `keys` reports, `undefined` until the core first sends one: the core walks
-     * a report only while a listener here is subscribed to it ({@link Observed}).
-     */
+    // docs/spec/runtime/client.yaml, Reports
     peers: {
       get: (): Peers | undefined => this.reported.get(),
       subscribe: (listener: (peers: Peers | undefined) => void): (() => void) =>
@@ -403,10 +340,7 @@ export class EmbeddedClient implements QuerySource {
       subscribe: (listener: (keys: KeysReport | undefined) => void): (() => void) =>
         this.observe("keys", this.keys.subscribe(listener)),
     },
-    /**
-     * Each invite link the host's share is handed, a secret as the codes are: a platform with a
-     * share sheet presents it, and on Node and Bun, which have none, this is where it goes.
-     */
+    // docs/spec/runtime/client.yaml, Presented
     invites: {
       get: (): string | undefined => this.invites.links.get(),
       subscribe: (listener: (link: string | undefined) => void): (() => void) =>
@@ -414,10 +348,7 @@ export class EmbeddedClient implements QuerySource {
     },
   };
 
-  /**
-   * A listener of `report` subscribed, which `stop` unsubscribes: the runner is told when the
-   * report gains its first listener here and when it loses its last.
-   */
+  /** {@link Reports} */
   private observe(report: Report, stop: () => void): () => void {
     if (this.ended) {
       stop();
@@ -473,17 +404,7 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  /**
-   * Opens the local runtime and, when configured, starts hosted replication. Calling it is
-   * optional: the first call or watch opens the client. Repeated calls share one open.
-   *
-   * @returns Resolves after durable storage and the local runtime are ready, before replication
-   * has connected: a device opens offline.
-   * @throws {@link EmbeddedError} `EMBEDDED_STORE_INCOMPATIBLE` when the store holds an outbox this
-   * version cannot read (recover with {@link EmbeddedClient.reset}); `EMBEDDED_UNSUPPORTED` in a
-   * browser without OPFS; `EMBEDDED_STORAGE` or `EMBEDDED_RUNTIME` when the store or runtime cannot
-   * start; `EMBEDDED_CLOSED` after `close()`.
-   */
+  /** {@link Opened} */
   open(): Promise<void> {
     return this.start();
   }
@@ -534,22 +455,7 @@ export class EmbeddedClient implements QuerySource {
     return this.restart.kind === "idle" ? undefined : this.restart.done.catch(() => undefined);
   }
 
-  /**
-   * Runs a query in the core, which answers the device's from the store and the deployment's with
-   * its subscription's first result; a collaborative field it reads that the device holds only as
-   * a manifest is waited for while the deployment is reachable ({@link Manifest}).
-   *
-   * @typeParam Query Query reference or public local query declaration.
-   * @param query Callable query reference.
-   * @param args Query arguments when required by `query`.
-   * @returns The query's result. A replicated or local query answers from the store; while the
-   * session is online a replicated one first waits until the deployment's copy of what it reads has
-   * landed. A plain Convex query waits for the deployment's answer.
-   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` for a plain Convex query on a client with no
-   * `url`; `EMBEDDED_UNHELD` when, offline, it reads a collaborative field the device holds
-   * only as a manifest, or a file a held row names whose bytes have not arrived; `EMBEDDED_CLOSED`
-   * after `close()`. The handler's own errors are rethrown as Convex's client rethrows them.
-   */
+  /** {@link Queried} */
   query<Query extends Ref<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
@@ -560,30 +466,7 @@ export class EmbeddedClient implements QuerySource {
     return await runner.query(target, this.args(args[0]));
   }
 
-  /**
-   * Runs a mutation in the core: the device's commits locally, the deployment's is sent on the
-   * replication session.
-   *
-   * A replicated or local mutation resolves once it has committed to the store, online or offline,
-   * with its record to push in the same transaction: it survives a reload or a killed process, and
-   * a power cut once a later {@link EmbeddedClient.flush} resolves. The deployment's run of a
-   * replicated one settles later; a refusal there (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
-   * `EMBEDDED_REPLAY_RECLAIMED`) does not reject this call: it is logged through `logger` and kept
-   * as a `rejected` revision (`/features/revisions`). A plain Convex mutation waits in memory for
-   * the session, is sent once, and resolves with the deployment's result, as Convex's; its
-   * `optimisticUpdate` applies, while a replicated or local one's is not run.
-   *
-   * @typeParam Mutation Mutation reference or public local mutation declaration.
-   * @param mutation Callable mutation reference.
-   * @param args Mutation arguments when required by `mutation`.
-   * @returns The mutation's result after local commit or hosted completion.
-   * @throws {@link EmbeddedError} `EMBEDDED_INADMISSIBLE` when a replicated write would cross a
-   * Convex limit or a record's bound (nothing is written); `EMBEDDED_UNHELD` when it writes
-   * a collaborative field not yet on the device; `EMBEDDED_OFFLINE` for a plain Convex mutation on
-   * a client with no `url`; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a socket
-   * took a plain Convex mutation and before its answer; `EMBEDDED_CLOSED` after `close()`, or when
-   * it closes before one was sent.
-   */
+  /** {@link Mutated} */
   mutation<Mutation extends Ref<"mutation">>(
     mutation: Mutation,
     ...argsAndOptions: ArgsAndOptions<Mutation, MutationOptions<FunctionArgs<Mutation>>>
@@ -606,11 +489,7 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  /**
-   * A mutation the deployment runs lays its optimistic update over the client's queries until it
-   * returns, as Convex's client does; one the device commits answers its watches with the commit
-   * itself, so its update is not run ({@link Device}).
-   */
+  /** {@link Mutated} {@link Device} */
   private async mutate(
     mutation: Ref<"mutation">,
     arg: Record<string, Value> | undefined,
@@ -647,20 +526,7 @@ export class EmbeddedClient implements QuerySource {
     }
   }
 
-  /**
-   * Executes a local action on the device, otherwise a Convex action on the hosted deployment,
-   * sent once on the core's replication session as Convex's client sends it.
-   *
-   * @typeParam Action Hosted action reference or public local action declaration.
-   * @param action Callable action reference.
-   * @param args Action arguments when required by `action`.
-   * @returns The action's result. A local action runs online or offline; a hosted one is never
-   * queued.
-   * @throws {@link EmbeddedError} `EMBEDDED_OFFLINE` when a hosted action has no deployment, or
-   * none reachable, to run on; `EMBEDDED_HOSTED_INDETERMINATE` when the client closes after a
-   * socket took it and before its answer; `EMBEDDED_CLOSED` after `close()`, or when it closes
-   * before one was sent.
-   */
+  /** {@link Acted} */
   action<Action extends Ref<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
@@ -671,27 +537,13 @@ export class EmbeddedClient implements QuerySource {
     return await runner.action(target, this.args(args[0]));
   }
 
-  /** Stores a blob behind a local upload URL a mutation minted with `generateUploadUrl`. */
+  /** {@link Uploaded} */
   private async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.runner();
     return runner.upload(url, blob);
   }
 
-  /**
-   * Convex's `watchQuery`: a stateless watch of a query. The client subscribes the query once
-   * however many watches listen, and any watch of the same query reads its latest result while
-   * one listens: online the deployment's copy once it landed, offline the store's
-   * ({@link Online}). Watching opens the client if it was not opened.
-   *
-   * @typeParam Query Query reference or public local query declaration.
-   * @param query Callable query reference.
-   * @param argsAndOptions Query arguments when required by `query`, then Convex's
-   * `WatchQueryOptions`, whose `journal` the device has no use for: the core pins a page's end for
-   * as long as its query is subscribed.
-   * @returns A watch whose listeners are called after each new result. `localQueryResult()` is
-   * `undefined` while the query loads and throws the query's error.
-   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
-   */
+  /** {@link Watched} {@link Online} */
   watchQuery<Query extends Ref<"query">>(
     query: Query,
     ...argsAndOptions: ArgsAndOptions<Query, WatchQueryOptions>
@@ -704,17 +556,7 @@ export class EmbeddedClient implements QuerySource {
     return this.queries.watch(query, argsAndOptions[0] ?? {});
   }
 
-  /**
-   * Convex's `ConvexClient.onUpdate`: calls `callback` with the query's result each time one
-   * lands, the one already landed included, as {@link EmbeddedClient.watchQuery} reads it, and
-   * `onError` (else an unhandled rejection) with the error it throws. A query still loading is not
-   * called. Opens the client if it was not opened.
-   *
-   * @returns Convex's `Unsubscribe`: a function that stops the calls, with `unsubscribe` the same
-   * and `getCurrentValue()` the latest result, `undefined` while it loads, throwing the query's
-   * error.
-   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
-   */
+  /** {@link Watched} */
   onUpdate<Query extends Ref<"query">>(
     query: Query,
     args: FunctionArgs<Query>,
@@ -724,12 +566,7 @@ export class EmbeddedClient implements QuerySource {
     return new Update(this.watchQuery(query, args), () => this.current(), callback, onError).handle;
   }
 
-  /**
-   * Convex's `prewarmQuery`: subscribes the query so a component that reads it next finds its
-   * result. The subscription ends on the query's first answer, not after Convex's five seconds:
-   * no wait here ends on elapsed time (Principle 3), so `extendSubscriptionFor` is typed `never` and
-   * refused where passed anyway.
-   */
+  /** {@link Watched} {@link Prewarm} */
   prewarmQuery<Query extends Ref<"query">>(
     queryOptions: QueryOptions<Query> & { extendSubscriptionFor?: never },
   ): void {
@@ -747,29 +584,14 @@ export class EmbeddedClient implements QuerySource {
     });
   }
 
-  /**
-   * The paginated watch Convex's `usePaginatedQuery_experimental` reads, which splits and merges
-   * pages in Convex's client; the device's pages are the core's ({@link Experimental}), read
-   * through `usePaginatedQuery`.
-   * @internal
-   */
+  /** {@link Watched} {@link Experimental} */
   watchPaginatedQuery(): never {
     throw new EmbeddedUnsupportedError(
       "usePaginatedQuery_experimental is unsupported by Convex Embedded; use usePaginatedQuery.",
     );
   }
 
-  /**
-   * Closes the local runtime, replication transport, field handles, and active watchers. Mutations
-   * already accepted commit first, and the store is synced as by {@link EmbeddedClient.flush}; a
-   * plain Convex mutation or action a socket took and the deployment has not answered rejects
-   * `EMBEDDED_HOSTED_INDETERMINATE`; one not yet sent rejects `EMBEDDED_CLOSED`. Every call after
-   * it, `flush()` included, throws `EMBEDDED_CLOSED`.
-   *
-   * @returns Resolves after owned runtime resources have stopped, or rejects with the failure that
-   * kept one from stopping cleanly, such as a store's failed shutdown sync. Repeated calls share
-   * this result.
-   */
+  /** {@link Closed} */
   close(): Promise<void> {
     const { life } = this;
     if (life.kind === "fenced") return life.done;
@@ -796,16 +618,7 @@ export class EmbeddedClient implements QuerySource {
     return done.promise;
   }
 
-  /**
-   * Makes every write the client committed before the call durable: the store's log is synced,
-   * in the browser by the tab that leads the store, so a power cut after it resolves drops none
-   * of them. A store with nothing appended since its last sync syncs nothing.
-   *
-   * @returns Resolves once those writes are synced.
-   * @throws {@link EmbeddedError} `EMBEDDED_COMMIT_INDETERMINATE` when the sync fails, which ends
-   * the store instance, `EMBEDDED_CLOSED` once the client closed, and `EMBEDDED_STORE_ENDED` once
-   * its store has ended.
-   */
+  /** {@link Flushed} */
   async flush(): Promise<void> {
     if (this.ended) throw new EmbeddedClosedError();
     if (!this.opened) return;
@@ -814,11 +627,11 @@ export class EmbeddedClient implements QuerySource {
   }
 
   private drain(started: Promise<ClientState> | undefined): Promise<void> {
-    // A runner whose open failed was never adopted, so nothing but this close reaches it.
+    // docs/spec/runtime/client.yaml, Opened
     const { runner } = this.settings;
     return (
       started !== undefined
-        ? // A reset in flight replaces `started`; the store to close is the one it leaves open.
+        ? // docs/spec/runtime/client.yaml, Closed
           (this.restarted ?? Promise.resolve())
             .then(() => this.started)
             .then(
@@ -837,10 +650,7 @@ export class EmbeddedClient implements QuerySource {
     await this.close();
   }
 
-  /**
-   * Subscribes `watch` on the runner; the unsubscriber is what it returns. @internal
-   * See {@link Waits}.
-   */
+  /** {@link Detached} {@link Waits} */
   subscribe(
     watch: QueryWatch,
     query: QueryReference,
@@ -866,9 +676,7 @@ export class EmbeddedClient implements QuerySource {
         };
       },
       (error: unknown) => {
-        // A store an ended worker held reopens on the application's next call or the page's next
-        // wake, which resubscribes this watch; until then it reads as loading
-        //.
+        // docs/spec/runtime/client.yaml, Detached
         if (StoreHeldError.decode(error) !== undefined) return () => this.watches.delete(watch);
         this.watches.delete(watch);
         throw error;
@@ -876,35 +684,13 @@ export class EmbeddedClient implements QuerySource {
     );
   }
 
-  /**
-   * Drops the signed-in user's stored rows, as {@link Clear} states: every table, field copy and id
-   * the user's partition holds, and a new replica for it. Writes not yet sent stay in the outbox
-   * and sync, so nothing is lost; other users' partitions are untouched. Call it once
-   * `connectionState().inflightMutations` is 0 to leave nothing of the user on the device. Unlike
-   * {@link EmbeddedClient.reset}, which erases the whole store and its outbox, it loses no write.
-   * Watches reread the emptied partition.
-   *
-   * @returns Resolves once the partition is empty.
-   * @throws {@link EmbeddedError} `EMBEDDED_CLOSED` after `close()`.
-   */
+  /** {@link Erased} {@link Clear} */
   async clear(): Promise<void> {
     const runner = await this.runner();
     await runner.rows.clear();
   }
 
-  /**
-   * Deletes this client's whole local store, its outbox of unsent writes with it, then the key it
-   * was sealed under and, where its host keeps it beside the store, this device's key for it, and
-   * opens it again empty under fresh keys with the same options: every
-   * write not yet synced, every local table, every revision only this device holds, and every file
-   * not yet uploaded is gone. Meant for a store whose outbox the client cannot read
-   * (`EMBEDDED_STORE_INCOMPATIBLE`), or whose key or device key no read takes whole
-   * (`EMBEDDED_STORAGE` at every open); a store of another layout or key needs none, since open empties it and replays its
-   * outbox. It works whenever it is called; calls made while it runs wait for the fresh store.
-   *
-   * @returns Resolves once the empty store is open. Concurrent calls share one reset.
-   * @throws {@link EmbeddedClosedError} after `close`.
-   */
+  /** {@link Erased} */
   reset(): Promise<void> {
     if (this.restart.kind === "reset") return this.restart.done;
     const { runner } = this.settings;
@@ -930,8 +716,7 @@ export class EmbeddedClient implements QuerySource {
     const { runner } = this.settings;
     const wasOpen = this.opened;
     if (runner?.reset !== undefined && wasOpen) {
-      // A live runner resets with every tab of its scope and reopens the store itself; the calls
-      // and watches it holds wait for the fresh store there.
+      // docs/spec/runtime/client.yaml, Erased
       const live = await this.started.then(
         () => true,
         () => false,
@@ -954,12 +739,7 @@ export class EmbeddedClient implements QuerySource {
     await this.relaunch(watches);
   }
 
-  /**
-   * Opens the client again once its runner says the failure that ended its store may have passed,
-   * whether its open failed or a later generation did, or once the application calls it while its
-   * runner's store is held: every watch resubscribes on the store it opens. A reset in flight waits
-   * for it, and a wake while it runs joins it.
-   */
+  /** {@link Revived} */
   private revive(): void {
     if (this.ended || !this.opened || this.restart.kind !== "idle") return;
     const watches = Array.from(this.watches);
@@ -996,18 +776,14 @@ export class EmbeddedClient implements QuerySource {
     for (const watch of watches) watch.attach();
   }
 
-  /** The client's state once any reset in flight has finished. */
+  /** {@link Erased} */
   private async current(): Promise<ClientState> {
     if (this.settings.runner?.held === true) this.revive();
     await this.restarted;
     return await this.started;
   }
 
-  /**
-   * A call's arguments as this client hands them on: checked, every absent field left out. A page
-   * posts them to its worker, whose structured clone is the copy the handler runs on, so they are
-   * shared as they are.
-   */
+  /** {@link Copied} */
   protected args(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
     return RuntimeValue.object(args ?? {}, 1, "share");
   }
@@ -1019,7 +795,7 @@ export class EmbeddedClient implements QuerySource {
     return this.adopt(runner);
   }
 
-  /** Deletes the local store, which no runtime of this client holds. */
+  /** {@link Erased} */
   protected async delete(): Promise<void> {
     const { runner } = this.settings;
     if (runner?.reset === undefined)
@@ -1040,8 +816,7 @@ export class EmbeddedClient implements QuerySource {
     };
     try {
       if (this.ended) throw new EmbeddedClosedError();
-      // Subscribed before the open: the runtime reports a state once, as it moves, so a frame it
-      // reports while it opens would otherwise never reach this client.
+      // docs/spec/runtime/client.yaml, Opened
       await runner.open?.();
       return {
         close: async () => {
@@ -1068,12 +843,7 @@ export class EmbeddedClient implements QuerySource {
     forwarding.stop ??= forwarding.runner.trace.subscribe((span) => this.tracer.publish(span));
   }
 
-  /**
-   * Applies one ordered connection frame; a closed client accepts only its closing frame. A write
-   * the deployment refused is logged as Convex's client logs a failed mutation (convex-js
-   * `RequestManager.onResponse`, `logForFunction`): its call resolved at its local commit
-   * ({@link Logged}), so the log is where its caller learns of it.
-   */
+  /** {@link Console} {@link Logged} */
   protected apply(frame: ConnectionFrame): void {
     for (const { functionName, code, message, mutationId } of frame.refused ?? [])
       this.log.error(`[CONVEX M(${functionName})] ${code}: ${message} (mutation ${mutationId})`);
@@ -1119,7 +889,7 @@ export class EmbeddedClient implements QuerySource {
     this.apply({ replication: { error, status: "blocked" } });
   }
 
-  /** The runner once the client is open; a call made before `open` opens it, as Convex's client connects on first use. */
+  /** {@link Surface} {@link Opened} */
   private async runner(): Promise<Runner> {
     this.ensureNotClosed();
     if (!this.opened) this.start().catch(() => undefined);
@@ -1142,7 +912,7 @@ export class EmbeddedClient implements QuerySource {
     if (this.ended) throw new EmbeddedClosedError();
   }
 
-  /** Writes Convex's view of the connection where one of its facts moved. */
+  /** {@link Sides} */
   private converge(): void {
     const { session, protocol, failure } = this.state.get();
     const next = convexState(session);
@@ -1151,12 +921,7 @@ export class EmbeddedClient implements QuerySource {
     if (!RuntimeValue.equal(failure, this.failureState.get())) this.failureState.write(failure);
   }
 
-  /**
-   * Sets the source the client's token provider reads (Convex's `setAuth`), or none
-   * (`clearAuth`). The core reads its token, admits the identity it names and reports `onChange`
-   * once; every call and watch made after waits for that. What the client ran as is withdrawn the
-   * moment this is called.
-   */
+  /** {@link Signed} */
   private install(
     fetchToken: AuthTokenFetcher | undefined,
     change: ((authenticated: boolean) => void) | undefined,
@@ -1198,10 +963,7 @@ export class EmbeddedClient implements QuerySource {
     this.installing = installed;
   }
 
-  /**
-   * Hands the runtime it launched the source the application set before it launched: a new store
-   * has been told none.
-   */
+  /** {@link Signed} */
   protected async reinstall(runner: Runner): Promise<void> {
     if (this.installed === undefined) return;
     await this.hand(runner, this.installed.source);
@@ -1225,7 +987,7 @@ type Restart =
   | { kind: "reset"; done: Promise<void> }
   | { kind: "revive"; done: Promise<void> };
 
-/** Convex's `ConnectionState` of the replication session, which carries every call of the client's. */
+/** {@link Sides} {@link Facts} */
 function convexState(session: SessionState): ConnectionState {
   const oldest = session.timeOfOldestInflightRequest;
   return {

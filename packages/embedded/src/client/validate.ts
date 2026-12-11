@@ -5,19 +5,17 @@ import { Value } from "./value";
 import { Minted } from "../lib/minted";
 import { TableNumber } from "../lib/table";
 import type { Handle } from "../../../../docs/spec/errors/codes.yaml";
+import type { Sorted, Validated } from "../../../../docs/spec/runtime/client.yaml";
 
-/** convex-backend `MAX_COMMIT_TS` (`crates/value/src/pending.rs`). */
+/** {@link Sorted} */
 const MAX_COMMIT_TS = 2n ** 63n - 1n;
 
-/** Whether a hosted id names a row of a table, as Convex's schema judges a `v.id`. */
+/** {@link Validated} */
 export interface HostedIds {
   holds(table: string, id: string): boolean;
 }
 
-/**
- * Refuses `value` unless it matches the declared validator; `path` names it in the refusal. A
- * `v.id` holds an id minted for its table, or a hosted id `ids` says names one of its rows.
- */
+/** {@link Validated} */
 export function validateJson(
   value: unknown,
   validator: ValidatorJSON,
@@ -28,10 +26,7 @@ export function validateJson(
   if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
-/**
- * The path a check stands at: its root and the steps to it, a field's name or an item's index,
- * written out only into a refusal, so a value that passes names no path.
- */
+/** {@link Validated} */
 class Trail {
   readonly steps: (string | number)[] = [];
 
@@ -44,14 +39,14 @@ class Trail {
     return this.root + this.path;
   }
 
-  /** The steps from the root, as Convex's `Path:` names them. */
+  /** {@link Validated} */
   get path(): string {
     let path = "";
     for (const step of this.steps) path += typeof step === "number" ? `[${step}]` : `.${step}`;
     return path;
   }
 
-  /** What `check` answers for `value` one `step` down. */
+  /** {@link Validated} */
   under(step: string | number, value: unknown, validator: ValidatorJSON): string | undefined {
     this.steps.push(step);
     const message = check(value, validator, this);
@@ -78,8 +73,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       return typeof value === "number"
         ? undefined
         : `${path.at} must be a number${received(value)}`;
-    // A pending commit timestamp is checked as the `Int64(i64::MAX)` it orders as, which
-    // convex-backend validates in its place (`check_pending_args`, `to_document_with_max_commit_ts`).
+    // docs/spec/runtime/client.yaml, Validated
     case "bigint":
       return typeof value === "bigint" || value === commitTsPlaceholder
         ? undefined
@@ -106,7 +100,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
       const minted = Minted.owner(value);
       if (minted === validator.tableName) return undefined;
-      // convex-backend `ValidationError::TableNamesDoNotMatch`.
+      // docs/spec/runtime/client.yaml, Validated
       if (minted !== undefined) {
         const context = path.path === "" ? "" : `Path: ${path.path}`;
         return `Found ID ${JSON.stringify(value)} from table \`${minted}\`, which does not match the table name in validator \`v.id(${JSON.stringify(validator.tableName)})\`.${context}`;
@@ -133,8 +127,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
     case "object": {
       const fields = Value.plain(value);
       if (fields === undefined) return `${path.at} must be an object${received(value)}`;
-      // `for...in` reads a plain object's own keys without the array `Object.keys` makes, which
-      // Hermes allocates for every object a write checks.
+      // docs/spec/runtime/client.yaml, Validated
       for (const key in fields) {
         if (!Object.hasOwn(validator.value, key))
           return `${path.at}.${key} is not a declared field`;
@@ -167,7 +160,7 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
   }
 }
 
-/** Whether `text` is a function handle as convex-backend parses one: {@link Handle}. */
+/** {@link Handle} */
 function handle(text: string): boolean {
   if (!text.startsWith("function://")) return false;
   const [id = ""] = text.slice("function://".length).split("#", 1);

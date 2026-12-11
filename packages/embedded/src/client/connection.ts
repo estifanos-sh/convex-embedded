@@ -10,13 +10,17 @@ import type { KeysReport, Logged, Status } from "../storage/call";
 import type { Peers, Shared } from "../storage/peer";
 import type { Checked, Forked, Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
-import type { Facts, Failed, Protocol } from "../../../../docs/spec/sync/status.yaml";
+import type {
+  Derived,
+  Facts,
+  Failed,
+  Protocol,
+  States,
+} from "../../../../docs/spec/sync/status.yaml";
+import type { Console, Presented, Reports, Sides } from "../../../../docs/spec/runtime/client.yaml";
+import type { Logs } from "../../../../docs/spec/sync/hosted.yaml";
 
-/**
- * Current state of the device-local runtime and durable store.
- *
- * @remarks `failed` retains the error that prevented local execution from continuing.
- */
+/** {@link Sides} */
 export type EmbeddedLocalConnectionState =
   | { readonly status: "idle" }
   | { readonly status: "unopened" }
@@ -24,12 +28,7 @@ export type EmbeddedLocalConnectionState =
   | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/**
- * Current state of replication with the optional hosted deployment.
- *
- * @remarks `online` distinguishes pending local replication from an idle frontier. `blocked`
- * means the runtime cannot safely continue replication until the reported cause is resolved.
- */
+/** {@link Sides} {@link States} */
 export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "unopened" }
@@ -39,12 +38,7 @@ export type EmbeddedReplicationConnectionState =
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };
 
-/**
- * A snapshot of local-runtime and hosted-replication connectivity.
- *
- * @remarks The local and replication state machines are independent: local work can remain
- * available while hosted replication is offline or has a recoverable error.
- */
+/** {@link Sides} */
 export interface EmbeddedConnectionState {
   readonly local: EmbeddedLocalConnectionState;
   readonly replication: EmbeddedReplicationConnectionState;
@@ -53,17 +47,10 @@ export interface EmbeddedConnectionState {
   readonly failure: EmbeddedConnectionError | null;
 }
 
-/** Whether the deployment speaks this build's wire contract ({@link Protocol}). */
+/** {@link Protocol} */
 export type ProtocolState = "current" | "mismatched";
 
-/**
- * A room this device is seated in ({@link Observed}): its audience row's id, and each member
- * account but this device alone, by the user id its verified keyring log names, never the
- * deployment's word; `deepest`, the device the room's unheld reference of greatest depth blames
- * ({@link Checked}), evidence and never proof, `null` while none is held; and `convicted`, each
- * device a fork proof this device holds convicts ({@link Forked}). A device is named by its user
- * and its key, as `keys.devices()` lists it.
- */
+/** {@link Reports} {@link Observed} {@link Checked} {@link Forked} */
 export interface PeerRoom {
   readonly audience: string;
   readonly members: readonly PeerMember[];
@@ -71,11 +58,7 @@ export interface PeerRoom {
   readonly convicted: readonly { readonly user: string; readonly device: string }[];
 }
 
-/**
- * How far a member's edits have reached this device: the turns of its devices this device holds
- * and those it has heard of, and `via`, the user whose device carries them to this one (the member
- * itself when linked directly), `null` while no link does.
- */
+/** {@link Reports} */
 export interface PeerMember {
   readonly user: string;
   readonly held: number;
@@ -83,7 +66,7 @@ export interface PeerMember {
   readonly via: string | null;
 }
 
-/** The public rooms of the core's `peers` report. */
+/** {@link Reports} */
 export function peerRooms(report: Peers): readonly PeerRoom[] {
   return Object.freeze(
     report.rooms.map(({ audience, members, deepest, convicted }) =>
@@ -101,11 +84,7 @@ export function peerRooms(report: Peers): readonly PeerRoom[] {
   );
 }
 
-/**
- * Convex's `ConnectionState` facts of the replication session, as the core reports them
- * (`BaseConvexClient.connectionState`, {@link Facts}): the oldest request's wall time
- * in milliseconds, or `null` with none in flight.
- */
+/** {@link Sides} {@link Facts} */
 export interface SessionState {
   readonly hasInflightRequests: boolean;
   readonly isWebSocketConnected: boolean;
@@ -117,7 +96,7 @@ export interface SessionState {
   readonly inflightActions: number;
 }
 
-/** The session before the core first reports one: nothing connected, nothing in flight. */
+/** {@link Sides} */
 export const IDLE_SESSION: SessionState = Object.freeze({
   hasInflightRequests: false,
   isWebSocketConnected: false,
@@ -129,21 +108,16 @@ export const IDLE_SESSION: SessionState = Object.freeze({
   inflightActions: 0,
 });
 
-/** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
+/** {@link Sides} {@link Failed} */
 export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
 
-/**
- * Failure details attached to a connection state.
- *
- * @remarks `code` is suitable for recovery decisions. `message` is diagnostic context and should
- * not be used as a stable programmatic contract.
- */
+/** {@link Sides} */
 export interface EmbeddedConnectionError {
   readonly code: EmbeddedConnectionErrorCode;
   readonly message: string;
 }
 
-/** A replicated write the deployment settled without applying it, kept as a `rejected` revision. */
+/** {@link Console} */
 export interface Refused {
   readonly mutationId: string;
   readonly functionName: string;
@@ -151,17 +125,13 @@ export interface Refused {
   readonly message: string;
 }
 
-/** The console output of a deployment answer, and the provider whose call it answers. */
+/** {@link Logs} */
 export interface Heard {
   readonly provider?: number;
   readonly logged: Logged;
 }
 
-/**
- * One runtime-produced connection transition; a frame names only the halves that moved, and the
- * writes a turn settled refused, which every client logs as Convex's logs a failed mutation, and
- * the console output of the deployment's answers, which every client prints as Convex's does.
- */
+/** {@link Console} {@link Sides} */
 export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
@@ -171,19 +141,19 @@ export interface ConnectionFrame {
   readonly refused?: readonly Refused[];
   readonly logs?: readonly Heard[];
   readonly shared?: Shared;
-  /** The observed reports, framed alone and only while a reader observes them ({@link Observed}). */
+  /** {@link Reports} */
   readonly peers?: Peers;
   readonly keys?: KeysReport;
-  /** An invite's share the core handed the host, framed once to every client ({@link Invited}). */
+  /** {@link Presented} {@link Invited} */
   readonly invite?: Invite;
 }
 
-/** The frame that reports the local runtime failed with `error`. */
+/** {@link Sides} */
 export function failed(error: unknown): ConnectionFrame {
   return { local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" } };
 }
 
-/** The replication state the core's `status` reports, which every host shows as it is. */
+/** {@link Derived} {@link States} */
 export function replicationState(status: Status): EmbeddedReplicationConnectionState {
   switch (status.phase) {
     case "online":
@@ -205,7 +175,7 @@ export function replicationState(status: Status): EmbeddedReplicationConnectionS
   }
 }
 
-/** The session facts the core's `status` reports. */
+/** {@link Facts} */
 export function sessionState(status: Status): SessionState {
   return Object.freeze({
     hasInflightRequests: status.hasInflightRequests,
@@ -219,14 +189,12 @@ export function sessionState(status: Status): SessionState {
   });
 }
 
-/** The deployment's {@link ProtocolState} the core's `status` reports. */
+/** {@link Protocol} */
 export function protocolState(status: Status): ProtocolState {
   return status.mismatched ? "mismatched" : "current";
 }
 
-/** The failure replication ended by, until the event that clears it ({@link Failed}); a code the
- * core narrows to none of the connection's is an invariant of the failure alone, never of the
- * status beside it. */
+/** {@link Failed} */
 export function failureState(status: Status): EmbeddedConnectionError | null {
   const { ended } = status;
   if (ended === undefined) return null;

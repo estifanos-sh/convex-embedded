@@ -19,26 +19,34 @@ import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
 import type { Outcome, Report, Runner, RunMutationOptions, RunOptions } from "./runner";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Device } from "../../../../docs/spec/fields/base.yaml";
+import type {
+  Console,
+  Instance,
+  Minted,
+  Port,
+  Reports,
+  Signed,
+  Traced,
+} from "../../../../docs/spec/runtime/client.yaml";
+import type {
+  Online,
+  Transition as TransitionLaw,
+} from "../../../../docs/spec/queries/watches.yaml";
 import type { Decoded } from "./decoded";
 import type { HostedSource } from "../lib/error";
 import type { Transition } from "../lib/transition";
 import { Rows } from "./rows";
 import type { Trace } from "./trace";
 import { Watch } from "./watch";
-import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
-  /** Where the host placed the application's installed pack. */
+  /** {@link Instance} */
   pack: Placed;
 }
 
-/**
- * The runner over a store whose core runs the application's functions (`crates/kernel`): each
- * call is one input the core answers once its handler ended, wherever the core runs it, and each
- * watch is a query the core runs and answers, online from the deployment's copy of what it reads;
- * what stays here is the devtools' window into the store.
- */
+/** {@link Port} {@link Online} */
 type Arrival =
   | { kind: "unarrived" }
   | { kind: "asked"; provider: Promise<number> }
@@ -56,12 +64,9 @@ export class CoreRunner implements Runner {
   private readonly answers: Answers;
   private readonly uploads: Uploads;
   private readonly stops: Array<() => void>;
-  /**
-   * The provider the core numbered for this runner's own client, at its first `set`: a leader's
-   * runners each arrive their own and name it in `options.provider` instead.
-   */
+  /** {@link Signed} */
   private arrival: Arrival = { kind: "unarrived" };
-  /** How many readers observe each report ({@link Observed}). */
+  /** {@link Reports} {@link Observed} */
   private readonly observers: Record<Report, number> = { peers: 0, keys: 0 };
 
   private constructor(
@@ -125,7 +130,7 @@ export class CoreRunner implements Runner {
     ];
   }
 
-  /** Installs the application's pack in the store's core and reads the functions it registers. */
+  /** {@link Instance} */
   static async open(
     store: StorePort,
     schema: () => Promise<StoreSchema>,
@@ -140,15 +145,12 @@ export class CoreRunner implements Runner {
     return runner;
   }
 
-  /**
-   * The store stands in another partition: what the runtime scoped to the partition it left is
-   * let go, and every watch, which the core runs again, reads against this one.
-   */
+  /** {@link Instance} */
   private enter(): void {
     this.core.objects.clear();
   }
 
-  /** A replication turn: the writes it settled refused reach every client. */
+  /** {@link Console} */
   private turn(tick: RemoteTick): void {
     const refused = tick.events.flatMap((event) =>
       event.kind === "settlement" && event.settlement.outcome === "rejected"
@@ -200,13 +202,13 @@ export class CoreRunner implements Runner {
     return this.store.session.share(open);
   }
 
-  /** What the core's host observes: each report while it has a reader, and its spans while anything receives them ({@link Observed}). */
+  /** {@link Reports} {@link Traced} {@link Observed} */
   private tell(): void {
     const { observers, store, core } = this;
     store.session.observe(observers.peers > 0, observers.keys > 0, core.trace.heard.get());
   }
 
-  /** The core is told only when a report gains its first reader or loses its last. */
+  /** {@link Reports} */
   report(report: Report, on: boolean): Promise<void> {
     const before = this.observers.peers > 0 || this.observers.keys > 0;
     const was = this.observers[report] > 0;
@@ -236,7 +238,7 @@ export class CoreRunner implements Runner {
     return this.core.functions.hosted(name);
   }
 
-  /** The request a call of `ref` is: its arguments' encoding, and what the store must stand as. */
+  /** {@link Port} */
   private request(
     kind: CallRequest["kind"],
     ref: FunctionReference,
@@ -259,7 +261,7 @@ export class CoreRunner implements Runner {
     return request;
   }
 
-  /** {@link Device}: the answer's landing is the one the caller's next mutation names. */
+  /** {@link Device} */
   query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
     return this.answered(() => this.request("query", ref, args, options), options, options.signal);
   }
@@ -290,11 +292,7 @@ export class CoreRunner implements Runner {
     );
   }
 
-  /**
-   * The value the call `request` builds returned, its file URLs swapped. `options.settled` hears
-   * its outcome once: in the transition of the turn that told its answer when its value names no
-   * file, so it reaches a page with that turn's answers, else once its URLs are swapped.
-   */
+  /** {@link Minted} {@link TransitionLaw} */
   private async answered(
     request: () => CallRequest,
     options: RunMutationOptions,

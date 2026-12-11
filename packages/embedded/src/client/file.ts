@@ -2,14 +2,11 @@ import { localStorageId } from "../storage/file";
 import type { Core } from "./core";
 import { UploadToken } from "./upload-token";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
+import type { Uploaded } from "../../../../docs/spec/runtime/client.yaml";
 
 export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 
-/**
- * A file the application posted to a local upload URL: its bytes streamed into a stage the core
- * lends a chunk at a time by the host's `Blob`, then published with the file's metadata in one
- * commit. The URL's token is spent first, in the partition the store stands in.
- */
+/** {@link Uploaded} */
 export class Uploads {
   constructor(private readonly core: Core) {}
 

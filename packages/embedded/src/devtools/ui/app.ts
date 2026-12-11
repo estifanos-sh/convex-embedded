@@ -8,10 +8,11 @@ import { DataTab } from "./tabs/data";
 import { KeysTab } from "./tabs/keys";
 import { PeersTab } from "./tabs/peers";
 import { ReplicationTab } from "./tabs/replication";
+import type { Panel } from "../../../../../docs/spec/runtime/client.yaml";
 
 const ACTIVE_KEY = "convex-embedded-devtools-tab";
 
-/** A unit of the panel that renders into a host element it does not own. */
+/** {@link Panel} */
 export interface Frame {
   open(host: HTMLElement): void;
   close(): void;
@@ -20,11 +21,11 @@ export interface Frame {
 export interface Tab extends Frame {
   readonly id: string;
   readonly label: string;
-  /** Whether the tab is the one shown; a hidden tab keeps its state and renders nothing. */
+  /** {@link Panel} */
   show(active: boolean): void;
 }
 
-/** The embedded devtools application inside the TanStack panel: a tab strip over one client. */
+/** {@link Panel} */
 export class App implements Frame {
   readonly tabs: readonly Tab[];
   private readonly opened = new Set<Tab>();
@@ -73,7 +74,7 @@ export class App implements Frame {
     this.host = undefined;
   }
 
-  /** A tab opens on first selection and stays mounted, hidden, once opened. */
+  /** {@link Panel} */
   select(id: string): void {
     localStorage.setItem(ACTIVE_KEY, id);
     for (const { tab, button, section } of this.slots) {

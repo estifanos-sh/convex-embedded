@@ -1,9 +1,10 @@
 import { Signal } from "../lib/signal";
 import type { Attributes, Span } from "../client/trace";
+import type { Panel } from "../../../../docs/spec/runtime/client.yaml";
 
 const RETAINED = 500;
 
-/** The spans a shown panel retains, in arrival order; a span that closes replaces its open copy. */
+/** {@link Panel} */
 export class Spans {
   readonly signal = new Signal<readonly Span[]>([], true);
   private readonly byId = new Map<string, Span>();
@@ -67,7 +68,7 @@ export function tick(span: Span): boolean {
   return span.name === "remote.tick";
 }
 
-/** A tick that carried no progress and no failure is noise; both halves of trouble count here. */
+/** {@link Panel} */
 export function troubled(span: Span): boolean {
   if (span.error !== undefined) return true;
   if (!tick(span)) return false;
@@ -93,7 +94,7 @@ export function retainedRevisions(span: Span): RetainedRevision[] {
   });
 }
 
-/** Newest event first. */
+/** {@link Panel} */
 export function alerts(events: readonly Span[]): Alert[] {
   const found: Alert[] = [];
   const ticks = events.filter(tick);

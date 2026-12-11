@@ -1,3 +1,4 @@
+import type { Panel } from "../../../../../docs/spec/runtime/client.yaml";
 /// <reference lib="dom" />
 
 export type Child = HTMLElement | Text | string | number | false | null | undefined;
@@ -72,7 +73,7 @@ export function segmented(
   );
 }
 
-/** A strip of labelled counters, each flagged `warn` or `alarm` where its value calls for it. */
+/** {@link Panel} */
 export function metrics(
   items: ReadonlyArray<{ label: string; value: string | number; warn?: boolean; alarm?: boolean }>,
 ): HTMLElement {
@@ -90,7 +91,7 @@ export function metrics(
   );
 }
 
-/** A table of `rows` under `headings`, each cell a child or its text. */
+/** {@link Panel} */
 export function table(
   headings: readonly string[],
   rows: ReadonlyArray<readonly Child[]>,
@@ -107,12 +108,12 @@ export function table(
   );
 }
 
-/** A titled section of the panel. */
+/** {@link Panel} */
 export function section(title: string, ...children: Child[]): HTMLElement {
   return el("div", { className: "ce-section" }, el("h3", { text: title }), ...children);
 }
 
-/** Spans carry epoch milliseconds; the UTC clock keeps rows comparable across a worker boundary. */
+/** {@link Panel} */
 export function time(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value)) return "";
   return new Date(value).toISOString().slice(11, 23);

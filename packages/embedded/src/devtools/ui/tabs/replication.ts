@@ -16,11 +16,12 @@ import {
 import { badge, button, el, empty, replace, segmented, time } from "../dom";
 import { jsonViewer } from "../json";
 import type { Tab } from "../app";
+import type { Panel } from "../../../../../../docs/spec/runtime/client.yaml";
 
 const FILTERS = ["all", "ticks", "errors"];
 const RETAINED = 200;
 
-/** The `remote.tick` counters the totals sum; each is a number attribute on the span. */
+/** {@link Panel} */
 const COUNTERS: Array<[label: string, key: string]> = [
   ["Push attempted", "push.attempted"],
   ["Push accepted", "push.accepted"],
@@ -35,7 +36,7 @@ const COUNTERS: Array<[label: string, key: string]> = [
   ["Push RTT max ms", "hosted.push_ms_max"],
 ];
 
-/** The hosted replication loop as its closed `remote.*` spans and the connection cell tell it. */
+/** {@link Panel} */
 export class ReplicationTab implements Tab {
   readonly id = "replication";
   readonly label = "Replication";

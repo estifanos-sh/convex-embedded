@@ -1,4 +1,5 @@
 import type { Devtools } from "../../../../docs/spec/errors/unsupported.yaml";
+import type { Window } from "../../../../docs/spec/runtime/client.yaml";
 import { Cursor } from "../lib/cursor";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
@@ -12,7 +13,7 @@ import type { Core } from "./core";
 import { STORAGE_TABLES } from "./file";
 import type { Watch } from "./watch";
 
-/** One page of a listing: its rows, and the key past its last one when more follow. */
+/** {@link Window} */
 interface Listed<Row extends object = object> {
   next: readonly unknown[] | undefined;
   rows: Row[];
@@ -26,7 +27,7 @@ export interface RowPage {
 export const SYSTEM_TABLES = [...STORAGE_TABLES, "_scheduled_jobs"];
 const PAGE = 100;
 
-/** Devtools' window into one store: a page of any table, one document written or erased, one wipe. */
+/** {@link Window} */
 export class Rows {
   constructor(
     private readonly core: Core,
@@ -58,7 +59,7 @@ export class Rows {
     });
   }
 
-  /** A page of an application table in its store order, past the key `after` names. */
+  /** {@link Window} */
   private async table(
     table: string,
     after: unknown[] | undefined,
@@ -72,10 +73,7 @@ export class Rows {
     return { next: page.next ?? undefined, rows: page.docs };
   }
 
-  /**
-   * Replaces a device table's document fields; a field the editor dropped is gone, not kept by a
-   * merge. A replicated row's edit is refused ({@link Devtools}).
-   */
+  /** {@link Window} {@link Devtools} */
   async write(
     table: string,
     id: string,
@@ -98,7 +96,7 @@ export class Rows {
     watch.invalidate(Change.wholesale(layout.tables));
   }
 
-  /** One of the runtime's own mutations, which the core runs as it runs the application's. */
+  /** {@link Window} */
   private async edit(name: string, stand: Stand, args: Record<string, unknown>): Promise<void> {
     const answer = await this.core.store.calls.call({
       kind: "mutation",
@@ -110,10 +108,7 @@ export class Rows {
     await this.answers.value(answer);
   }
 
-  /**
-   * A page of a system table, read through the store a page at a time: each table in its store
-   * key order, past the key `after` names.
-   */
+  /** {@link Window} */
   private async system(table: string, after: unknown[] | undefined): Promise<Listed> {
     const service = this.core.store;
     const [first, second] = after ?? [];
@@ -144,14 +139,14 @@ export class Rows {
     }
   }
 
-  /** A cursor's text value; a cursor this listing minted holds nothing else there. */
+  /** {@link Window} */
   private static text(value: unknown): string {
     if (typeof value !== "string")
       throw new EmbeddedInvalidArgumentError("invalid pagination cursor");
     return value;
   }
 
-  /** A page of `items` read one past it: the page, and the key of its last item when more follow. */
+  /** {@link Window} */
   private static cut<T extends object>(
     items: readonly T[],
     key: (item: T) => unknown[],
@@ -161,7 +156,7 @@ export class Rows {
     return { next: items.length > PAGE && last !== undefined ? key(last) : undefined, rows };
   }
 
-  /** The mappings of every table in turn, past the table and local id `mark` names. */
+  /** {@link Window} */
   private async mappings(mark: [string, string] | undefined): Promise<Listed> {
     const service = this.core.store;
     const tables = [...(await this.core.layout).replicated, "_storage"];
@@ -178,10 +173,7 @@ export class Rows {
     return Rows.cut(rows, (mapping) => [mapping.table, mapping.localId]);
   }
 
-  /**
-   * Files a page at a time, in id order past `after`: every file the device holds is mapped from
-   * the moment it is stored, an upload still held included, each read for its metadata.
-   */
+  /** {@link Window} */
   private async files(after: string | null): Promise<Listed> {
     const service = this.core.store;
     const page = Rows.cut(await service.id.page.read("_storage", after, PAGE + 1), (mapping) => [

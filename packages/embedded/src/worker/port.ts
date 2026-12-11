@@ -28,17 +28,31 @@ import { Signal } from "../lib/signal";
 import { Transition } from "../lib/transition";
 import { Trace } from "../client/trace";
 import { Patch, type WatchPatch } from "../client/patch";
-import type { Taken, Unheld } from "../../../../docs/spec/queries/watches.yaml";
+import type {
+  Taken,
+  Transition as TransitionLaw,
+  Unheld,
+} from "../../../../docs/spec/queries/watches.yaml";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type {
   Carried,
+  Failover,
+  Handoff,
+  Leave,
+  Page,
   Receipt,
   Stranded,
   Suspended,
   Tokens,
-  Failover,
-  Page,
 } from "../../../../docs/spec/runtime/tabs.yaml";
+import type {
+  Patched,
+  Port as PortLaw,
+  Relayed,
+  Signed,
+  Subscribed,
+  Traced,
+} from "../../../../docs/spec/runtime/client.yaml";
 import { randomId } from "../lib/random";
 import {
   deserializeError,
@@ -50,10 +64,10 @@ import {
   type WorkerResponse,
 } from "./protocol";
 
-/** What the worker posts that the page lands in its watches and names in its mutations. */
+/** {@link Subscribed} */
 type Heard = Extract<WorkerResponse, { op: "landed" | "watches" }>;
 
-/** Where a page posts its frames: the worker it runs over. */
+/** {@link PortLaw} */
 export interface Port {
   postMessage(message: WorkerRequest): void;
 }
@@ -64,12 +78,9 @@ export type LinkState =
   | { kind: "ended"; error: Error }
   | { kind: "promoted"; error: Error; next: Link };
 
-/** One worker generation as the page holds it: its port, its runner id, and its open. */
+/** {@link Page} */
 export interface Link {
-  /**
-   * {@link Receipt}: the mutations whose answers the page took from this worker and has yet to
-   * tell it of, which the page's next frame to it carries.
-   */
+  /** {@link Receipt} */
   acknowledged?: string[];
   state: LinkState;
   ready: Promise<void>;
@@ -88,11 +99,7 @@ interface PendingRequest {
   resolve(value: unknown): void;
 }
 
-/**
- * One subscription of the page's across its worker. The core shares one watch among every
- * subscriber of a query and hands each one its answers in commit order, so the page keeps only
- * the answer it was handed last, which the next one's edits apply to.
- */
+/** {@link Subscribed} */
 export interface Watch {
   args: Record<string, unknown>;
   callback: OnUpdateCallback;
@@ -100,11 +107,7 @@ export interface Watch {
   name: string;
   onError: OnUpdateErrorCallback;
   options: RunOptions;
-  /**
-   * Unopened until its `watch.open` is posted, asked until the worker answers it, opened from
-   * then, and stopped once its subscriber lets go: only an opened watch's unsubscriber closes it,
-   * and an asked one is closed by the answer that ends its wait.
-   */
+  /** {@link Subscribed} */
   state: "unopened" | "asked" | "opened" | "stopped";
 }
 
@@ -123,42 +126,29 @@ export type Frame = WorkerRequest extends infer R
     : never
   : never;
 
-/**
- * The runner a page holds over the worker that runs its store, on every host that runs the device
- * in a worker (a browser page, Node's or Bun's main thread): every method crosses as
- * `invoke(path, args)` under its own path, each subscription is one of the core's subscribers, and
- * the worker's token requests are answered from `auth`. How a generation starts and ends is the
- * host's: its subclass spawns links and lets go of them.
- */
+/** {@link PortLaw} {@link Relayed} */
 export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunner {
   protected state: RunnerState<L> = { kind: "unopened" };
   readonly local = { configured: false };
   protected nextId = 1;
-  /** A page's client, until a page that lost its lock while it lived takes another. */
+  /** {@link Carried} */
   protected client = randomId("client");
   private nextWatchId = 1;
   protected observed = false;
   private readonly pending = new Map<number, PendingRequest>();
-  /** {@link Taken}: the page's posted mutations no turn of the core is known to have taken. */
+  /** {@link Taken} */
   private readonly untaken = new Set<PendingRequest>();
-  /** {@link Taken}: what the worker posted while one of them was untaken, in order. */
+  /** {@link Taken} */
   private behind: { link: L; message: Heard }[] = [];
   protected readonly watches = new Map<number, Watch>();
-  /** The landing of the last answers this page was handed, which its mutations name ({@link Device}). */
+  /** {@link Device} */
   private landed: number | undefined;
-  /**
-   * The token source the page set last, none for a clear, which answers the worker's token
-   * requests and which a worker that replaces the one it told is told; unset before the first.
-   */
+  /** {@link Signed} {@link Suspended} */
   private installed: { source: AuthSource | undefined; taken: boolean } | undefined;
-  /** What `identity.set` awaits while no worker can take its source: the next init's answer. */
+  /** {@link Signed} */
   private reinstalled: PromiseWithResolvers<void> | undefined;
 
-  /**
-   * One port call, answered by the worker's runner. The frame around the result crossed the
-   * worker boundary typed by this build; the value inside is the port's own. It settles by its
-   * answer or by its worker's end, however long it takes.
-   */
+  /** {@link PortLaw} */
   async invoke<P extends RunnerPath>(
     path: P,
     args: RunnerCall<P>["args"],
@@ -217,10 +207,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     );
   }
 
-  /**
-   * {@link Stranded}: the host keeps the call's frame from its call until the call is decided, and
-   * refuses a call whose frame it cannot keep: at once by throwing, or by `refuse` before it posts.
-   */
+  /** {@link Stranded} */
   protected stage(
     _mutationId: string,
     _path: string,
@@ -230,10 +217,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   protected unstage(_mutationId: string): void {}
 
-  /**
-   * Keeps a mutation that may already have run, as an ended page's frame carried under its
-   * client's receipt: it reaches the next worker sent ({@link Suspended}).
-   */
+  /** {@link Suspended} */
   protected replay(
     mutationId: string,
     path: string,
@@ -286,7 +270,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return state.kind === "live" && state.link.state.kind === "sent" ? state.link : undefined;
   }
 
-  /** What ended `link`, once it is disposed. */
+  /** {@link Page} */
   protected ended(link: Link): Error | undefined {
     const { state } = link;
     return state.kind === "ended" || state.kind === "promoted" ? state.error : undefined;
@@ -334,7 +318,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     clear: () => this.invoke("rows.clear", [{}]),
   };
 
-  /** One trace across worker generations; the worker forwards its spans while anyone listens. */
+  /** {@link Traced} */
   readonly trace = new Trace("page", {
     observe: (observed) => {
       this.observed = observed;
@@ -385,13 +369,10 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return this.close();
   }
 
-  /** Lets go of the generation's worker, once its frames reach this runner no more. */
+  /** {@link Leave} */
   protected abstract release(link: L, error: Error): void;
 
-  /**
-   * Ends the current generation at once, without a closing handshake: a frozen or hidden page,
-   * or a generation that already failed.
-   */
+  /** {@link Leave} */
   protected terminate(error: Error, next: RunnerState<L>, moved = false): void {
     const link = this.link;
     const carry = !this.forgone && (moved || this.carries(error, next));
@@ -437,7 +418,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       });
   }
 
-  /** The worker answered the watch's open on `link`: a watch stopped meanwhile is closed now. */
+  /** {@link Subscribed} */
   private answered(link: L, watchId: number, watch: Watch): void {
     if (this.link !== link) return;
     if (watch.state === "stopped") this.closeWatch(link, watchId);
@@ -484,14 +465,14 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /** {@link Taken}: a request no answer will come for leaves what holds the page's answers. */
+  /** {@link Taken} */
   private forget(pending: PendingRequest): void {
     this.pending.delete(pending.request.id);
     this.untaken.delete(pending);
     if (pending.link !== undefined) this.catchUp(pending.link);
   }
 
-  /** Resolves with the generation that opened, following a promotion that replaced `link` first. */
+  /** {@link Failover} */
   protected async opened(link: L): Promise<L> {
     let each = link;
     for (;;) {
@@ -525,7 +506,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       throw new EmbeddedClosedError();
   }
 
-  /** The generation died: it is let go of, and every watch hears why. */
+  /** {@link Page} */
   protected fail(link: L, error: Error): void {
     const { state } = this;
     if (state.kind === "fenced" && state.link === link)
@@ -538,11 +519,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.watches.clear();
   }
 
-  /**
-   * Ends the generation: every request still waiting on it settles, a posted mutation as
-   * indeterminate, since the worker may have run it, unless the next generation takes it
-   * ({@link Suspended}).
-   */
+  /** {@link Handoff} {@link Suspended} */
   private dispose(link: L, error: Error, carry: boolean, moved: boolean): void {
     link.state = { kind: "ended", error };
     this.behind = this.behind.filter((each) => each.link !== link);
@@ -559,10 +536,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /**
-   * A rejection decides nothing but an unposted call the page's own close settles: a posted one
-   * may have run, so its frame stays for whoever next holds its client ({@link Stranded}).
-   */
+  /** {@link Stranded} */
   private reject(pending: PendingRequest, error: Error, carried: boolean): void {
     this.forget(pending);
     if (
@@ -606,7 +580,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return held;
   }
 
-  /** The init is posted: the install an init did not carry (`fresh` given), then all queued. */
+  /** {@link Signed} */
   protected sent(link: L, fresh?: boolean): void {
     if (fresh !== undefined) {
       this.adopt(link);
@@ -669,10 +643,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     else parked.promise.then(waiting.resolve, waiting.reject);
   }
 
-  /**
-   * Takes another client for this page, its old one's mutations leaving its runner: whoever carries
-   * the old client answers them, each settled by the outcome here ({@link Carried}).
-   */
+  /** {@link Carried} */
   protected rotate(): Map<string, { resolve(value: unknown): void; reject(error: unknown): void }> {
     const old = `${this.client}:`;
     this.client = randomId("client");
@@ -704,7 +675,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.abandon(new EmbeddedClosedError());
   }
 
-  /** Settles every request no worker holds, asked before `before` when it is given. */
+  /** {@link Handoff} */
   protected abandon(error: Error, before = Number.POSITIVE_INFINITY): void {
     const carried = !this.forgone && this.carries(error, this.state);
     for (const pending of this.pending.values())
@@ -719,50 +690,44 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /** The runner whose page's provider holds the replication session, if any does. */
+  /** {@link Relayed} */
   protected owned(_runner: string | undefined): void {}
 
   protected get acknowledges(): boolean {
     return false;
   }
 
-  /** The worker attached to a term. */
+  /** {@link Receipt} */
   protected attached(): void {}
 
-  /** The page set `source`, none to sign out: the calls after it run as whom it yields. */
+  /** {@link Signed} */
   protected installing(_source: AuthSource | undefined): void {}
 
-  /** The installed source yielded `token`, which the worker is handed in this task. */
+  /** {@link Signed} */
   protected tokened(_token: string | null): void {}
 
-  /** The token source the page set last. */
+  /** {@link Signed} */
   protected get source(): AuthSource | undefined {
     return this.installed?.source;
   }
 
-  /** A coordinator of this page heard a term fenced at `fence`. */
+  /** {@link Failover} */
   protected fenced(_fence: string): void {}
 
-  /** The core asks this page to tell it once `client` ended, its frames carried. */
+  /** {@link Carried} */
   protected attend(_client: string): void {}
 
-  /** The worker holds its own lock from now until it dies, where a lock tells its death. */
+  /** {@link Leave} */
   protected leased(_link: L): void {}
 
-  /**
-   * Posts `request` to `link`'s worker carrying the mutations the page acknowledges to it
-   * ({@link Receipt}): no frame of its own tells the worker of an answer taken.
-   */
+  /** {@link Receipt} */
   protected deliver(link: Link, request: WorkerRequest): void {
     const { acknowledged } = link;
     link.acknowledged = undefined;
     link.port.postMessage(acknowledged === undefined ? request : { ...request, acknowledged });
   }
 
-  /**
-   * Lands what the worker posted, a transition's frames in their order; each mutation they decided
-   * is acknowledged by the page's next frame to that worker ({@link Receipt}).
-   */
+  /** {@link Receipt} {@link TransitionLaw} */
   protected receive(link: L, message: WorkerResponse): void {
     switch (message.op) {
       case "frames":
@@ -807,11 +772,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /**
-   * An answer that decides its call (its result, or its run's own error) removes its frame, and only
-   * then is acknowledged, its mutation's id answered; one that decides nothing (closed,
-   * indeterminate, a runtime's or a store's failure) keeps both ({@link Stranded}).
-   */
+  /** {@link Stranded} {@link Receipt} */
   private settle(
     link: L,
     id: number,
@@ -847,7 +808,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     );
   }
 
-  /** {@link Receipt}: the mutations whose receipts must stay, which `keep` names. */
+  /** {@link Receipt} */
   protected awaited(): string[] {
     const mutationIds: string[] = [];
     for (const { mutationId } of this.pending.values())
@@ -855,19 +816,19 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     return mutationIds;
   }
 
-  /** A `keep` names every receipt that stays, so it acknowledges whatever answers the page took. */
+  /** {@link Receipt} */
   private sweep(link: L): void {
     link.acknowledged = undefined;
     link.port.postMessage({ id: this.nextId++, mutationIds: this.awaited(), op: "keep" });
   }
 
-  /** {@link Taken}: whether a mutation `link` carries may be missing from what it posts now. */
+  /** {@link Taken} */
   private awaits(link: Link): boolean {
     for (const pending of this.untaken) if (pending.link === link) return true;
     return false;
   }
 
-  /** {@link Taken}: hands the page what `link` posted while it held, once nothing it carries is untaken. */
+  /** {@link Taken} */
   private catchUp(link: Link): void {
     if (this.behind.length === 0 || this.awaits(link)) return;
     const caught = this.behind.filter((each) => each.link === link);
@@ -875,7 +836,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.heard(caught.map(({ message }) => message));
   }
 
-  /** Lands what the worker posted: the landing the page names next, and its watches' answers. */
+  /** {@link Subscribed} {@link Device} */
   private heard(messages: readonly Heard[]): void {
     const answers: WatchAnswer[] = [];
     for (const message of messages) {
@@ -885,10 +846,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     if (answers.length > 0) this.land(answers);
   }
 
-  /**
-   * Lands transitions' answers in their watches, which hear them once all have landed, each its
-   * last: held transitions land together, and a watch hears none of the answers before its last.
-   */
+  /** {@link Subscribed} {@link TransitionLaw} */
   private land(answers: readonly WatchAnswer[]): void {
     const transition = new Transition();
     const info: WatchUpdateInfo = { transition };
@@ -915,10 +873,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     this.watches.delete(watchId);
   }
 
-  /**
-   * A patch that misses its path keeps the last answer and opens the watch again for a whole one
-   * ({@link Unheld}), answering whether it landed.
-   */
+  /** {@link Patched} {@link Unheld} */
   private patch(watchId: number, watch: Watch, patch: WatchPatch): boolean {
     try {
       watch.lastValue = Patch.apply(watch.lastValue, patch);
@@ -931,11 +886,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     }
   }
 
-  /**
-   * Answers a token request from the source the page set now. A request the core made of a
-   * source since replaced is answered from the new one, which the core lets go of unread. Each
-   * request is answered once, by its id: with the token, or the source's failure.
-   */
+  /** {@link Signed} */
   private answerAuth(link: L, request: Extract<WorkerResponse, { op: "auth" }>): void {
     const { authRequestId, forceRefreshToken } = request;
     const answer = (frame: Frame) =>

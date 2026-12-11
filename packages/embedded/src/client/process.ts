@@ -7,31 +7,26 @@ import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./
 import { CoreRunner } from "./core-runner";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
+import type { Copied, Erased, Identity, Realm } from "../../../../docs/spec/runtime/client.yaml";
 
-/** A store the client builds its local runtime over; `place` and `open` are the platform's I/O. @internal */
+/** {@link Realm} */
 export interface EmbeddedStore {
-  /** Places the application's pack where the core maps it, or names what the core places. */
+  /** {@link Realm} */
   place(): Promise<Placed>;
   schema: StoreSchema;
   open(): Promise<StorePort>;
-  /** Deletes the store `open` opens; called only while no store of it is open. */
+  /** {@link Realm} {@link Erased} */
   delete(): Promise<void>;
 }
 
-/** @internal */
+/** {@link Realm} */
 export interface ProcessClientOptions extends EmbeddedClientOptions {
-  /** The module graph local registrations are stamped with. */
+  /** {@link Identity} */
   moduleGraphHash: string;
   store: EmbeddedStore;
 }
 
-/**
- * The client of a host that runs the store in the application's own realm (Expo, until its
- * handlers move into the core's thread): it opens the store and its runner here and replicates
- * in this realm. A page's, Node's or Bun's client reaches its store through a worker's runner
- * instead, so nothing here is in their module graphs.
- * @internal
- */
+/** {@link Realm} */
 export class ProcessClient extends EmbeddedClient {
   private readonly source: EmbeddedStore;
   private readonly moduleGraphHash: string;
@@ -42,7 +37,7 @@ export class ProcessClient extends EmbeddedClient {
     this.moduleGraphHash = options.moduleGraphHash;
   }
 
-  /** The handler runs in this realm, so it runs on a frozen copy no caller holds. */
+  /** {@link Copied} */
   protected override args(
     args: Record<string, Value> | undefined,
   ): Record<string, Value | undefined> {

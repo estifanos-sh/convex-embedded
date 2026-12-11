@@ -17,8 +17,10 @@ import { type Args, QueryWatch } from "./query-watch";
 import type { StopOnUpdate } from "./watch";
 import type { Transition } from "../lib/transition";
 import type { Journal } from "../../../../docs/spec/queries/pagination.yaml";
+import type { Mutated, Placed, Watched } from "../../../../docs/spec/runtime/client.yaml";
+import type { Transition as TransitionLaw } from "../../../../docs/spec/queries/watches.yaml";
 
-/** What subscribes a query on the client's runner or its hosted session. */
+/** {@link Watched} */
 export interface QuerySource {
   subscribe(
     watch: QueryWatch,
@@ -30,40 +32,33 @@ export interface QuerySource {
 
 type QueryRef = ConvexReference<"query"> | FunctionReference_future<"query">;
 
-/** A query's result as an optimistic update reads and writes it; `undefined` reads as loading. */
+/** {@link Watched} */
 interface Result {
   readonly name: string;
   readonly args: Args;
   readonly value: unknown;
 }
 
-/**
- * The client's queries by name and arguments, as Convex's client keeps its query set
- * (convex-js `browser/sync/local_state.ts`, `optimistic_updates_impl.ts`): one subscription per
- * query however many watches listen, its latest result readable by any watch of the same query
- * while one listens, and the optimistic updates of the mutations still in flight laid over the
- * results, run again in order whenever a result lands. An update reads the results it asks for
- * and nothing else: an answer costs what the updates touch, however many queries are watched.
- */
+/** {@link Watched} */
 export class Queries {
   private readonly entries = new Map<string, QueryWatch>();
-  /** The same watches under their function's name, which `getAllQueries` reads. */
+  /** {@link Watched} */
   private readonly names = new Map<string, Map<string, QueryWatch>>();
   private readonly updates: Array<{ id: number; run: (store: OptimisticLocalStore) => void }> = [];
-  /** The results the updates set, by key: what each watch reads instead of its own. */
+  /** {@link Watched} */
   private overlay = new Map<string, Result>();
-  /** The queries each transition still landing reached, told together at its end. */
+  /** {@link Watched} {@link TransitionLaw} */
   private readonly landing = new Map<Transition, Set<string>>();
   private nextUpdate = 0;
 
   constructor(private readonly source: QuerySource) {}
 
-  /** A stateless watch of `query` at `args`: what it reads is the query set's. */
+  /** {@link Watched} */
   watch(query: FunctionReference, args: Args): Watch<unknown> {
     return new QueryHandle(this, query, RuntimeValue.object(args, 1, "freeze"));
   }
 
-  /** Adds `callback` to the query's listeners, subscribing it first if none listened. */
+  /** {@link Watched} */
   listen(query: FunctionReference, args: Args, callback: () => void): () => void {
     const key = Queries.key(query, args);
     let entry = this.entries.get(key);
@@ -92,7 +87,7 @@ export class Queries {
     };
   }
 
-  /** The query's result with the updates in flight laid over it; it throws the query's error. */
+  /** {@link Watched} */
   result(query: FunctionReference, args: Record<string, unknown>): unknown {
     const key = Queries.key(query, args);
     const laid = this.overlay.get(key);
@@ -100,10 +95,7 @@ export class Queries {
     return this.entries.get(key)?.localQueryResult();
   }
 
-  /**
-   * Lays `update` over the results until the returned function takes it off, as Convex's client
-   * does for a mutation until its result reaches the queries.
-   */
+  /** {@link Watched} {@link Mutated} */
   apply(update: OptimisticUpdate<Record<string, Value>>, args: Record<string, Value>): () => void {
     const id = ++this.nextUpdate;
     this.updates.push({ id, run: (store) => update(store, args) });
@@ -116,12 +108,7 @@ export class Queries {
     };
   }
 
-  /**
-   * Tells the listeners of the query `key` names that its result landed: at once without a
-   * transition, else at its end with every other query it reached, the updates run once for all.
-   * A result with no transition, the store's end, supersedes what a transition still landing
-   * staged for the query, whose end then tells it nothing more.
-   */
+  /** {@link Watched} {@link TransitionLaw} */
   private landed(key: string, transition: Transition | undefined): void {
     if (transition === undefined) {
       for (const keys of this.landing.values()) keys.delete(key);
@@ -145,10 +132,7 @@ export class Queries {
     else for (const key of keys) this.entries.get(key)?.notify();
   }
 
-  /**
-   * Runs every update in order over the results as they landed and notifies each query whose
-   * overlaid result moved, and those `landed` names, whose own results did.
-   */
+  /** {@link Watched} */
   private lay(landed: Iterable<string> = []): void {
     const set = new Map<string, Result>();
     const store = new LocalStore(this.entries, this.names, set);
@@ -169,12 +153,12 @@ export class Queries {
     for (const key of moved) this.entries.get(key)?.notify();
   }
 
-  /** Convex's query token: the function's name and its arguments' Convex JSON. */
+  /** {@link Watched} */
   static key(query: FunctionReference, args: Record<string, unknown>): string {
     return JSON.stringify([Queries.name(query), RuntimeValue.json(args)]);
   }
 
-  /** The name a query is subscribed under; a device-only one not yet registered has none. */
+  /** {@link Placed} */
   static name(query: FunctionReference): string {
     try {
       return functionName(query);
@@ -184,7 +168,7 @@ export class Queries {
   }
 }
 
-/** Convex's `Watch`: it holds nothing, and reads and listens through the query set. */
+/** {@link Watched} */
 class QueryHandle implements Watch<unknown> {
   constructor(
     private readonly queries: Queries,
@@ -200,21 +184,18 @@ class QueryHandle implements Watch<unknown> {
     return this.queries.result(this.query, this.args);
   }
 
-  /** The device keeps no log lines of a query's run, so none are read back. */
+  /** {@link Watched} */
   localQueryLogs(): string[] | undefined {
     return undefined;
   }
 
-  /**
-   * The device keeps no query journal: a page watch's end is pinned by the core for as long as
-   * its query is subscribed ({@link Journal}), which is what Convex's journal carries.
-   */
+  /** {@link Watched} {@link Journal} */
   journal(): undefined {
     return undefined;
   }
 }
 
-/** Convex's `OptimisticLocalStore` over the results as they landed and the ones updates set. */
+/** {@link Watched} */
 class LocalStore implements OptimisticLocalStore {
   constructor(
     private readonly entries: ReadonlyMap<string, QueryWatch>,

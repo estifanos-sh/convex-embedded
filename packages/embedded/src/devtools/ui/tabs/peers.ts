@@ -8,12 +8,9 @@ import type { PanelClient } from "../../panel";
 import { badge, el, empty, metrics, replace, section, table } from "../dom";
 import type { Tab } from "../app";
 import type { Observed } from "../../../../../../docs/spec/sync/peers.yaml";
+import type { Panel, Reports } from "../../../../../../docs/spec/runtime/client.yaml";
 
-/**
- * The store's session as the core's `peers` report states it: the endpoint, the members wanted
- * and their links, the routes the tree chose and what the link machine counted. The report is
- * observed only while this tab is shown ({@link Observed}).
- */
+/** {@link Reports} {@link Observed} */
 export class PeersTab implements Tab {
   readonly id = "peers";
   readonly label = "Peers";
@@ -30,7 +27,7 @@ export class PeersTab implements Tab {
     this.show(false);
   }
 
-  /** Observes the report only while the tab is shown. */
+  /** {@link Reports} */
   show(active: boolean): void {
     if (active) {
       this.stop ??= this.client[handle].peers.subscribe(() => this.render());
@@ -162,7 +159,7 @@ function state(link: PeersLink): HTMLElement {
   return badge(link.state, counted ? "success" : link.state === "refused" ? "error" : "pending");
 }
 
-/** A key's first 8 hex characters, as the `peer.link` span names it. */
+/** {@link Panel} */
 function short(key: Uint8Array): string {
   return Hex.encode(key).slice(0, 8);
 }

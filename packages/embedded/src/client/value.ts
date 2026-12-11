@@ -12,20 +12,19 @@ import {
 import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
+import type { Names } from "../../../../docs/spec/runtime/value.yaml";
+import type { Checked, Copied, Sorted } from "../../../../docs/spec/runtime/client.yaml";
+import type { Fits } from "../../../../docs/spec/runtime/limits/fields.yaml";
+import type { Measured } from "../../../../docs/spec/runtime/limits/documents.yaml";
 
-// convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
-// and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
+// docs/spec/runtime/client.yaml, Checked
 const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
-/** A high surrogate no low one follows, or a low one no high one precedes, as code units. */
+/** {@link Checked} */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
-/**
- * What a checking walk answers: a copy of every array and object (`copy`), a copy frozen as it is
- * built (`freeze`), or the value itself, copied only where an object must leave an absent field
- * out (`share`), for a value that is copied on its way anyway.
- */
+/** {@link Copied} */
 export type Copy = "copy" | "freeze" | "share";
 
 export interface Frozen {
@@ -33,25 +32,22 @@ export interface Frozen {
   shareable: boolean;
 }
 
-/** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
+/** {@link Checked} */
 export class Value {
-  /**
-   * Whether `text` pairs every surrogate, checked by the code units themselves on every host:
-   * Hermes has no `String.prototype.isWellFormed`, and the device refuses what the deployment does.
-   */
+  /** {@link Checked} */
   static wellFormed(text: string): boolean {
     return !LONE_SURROGATE.test(text);
   }
 
   static readonly view = Symbol("value.view");
 
-  /** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
+  /** {@link Checked} */
   static parse(text: string): JSONValue {
     const parsed: JSONValue = JSON.parse(text);
     return parsed;
   }
 
-  /** The value's Convex JSON; the walk that produces it is the check. */
+  /** {@link Checked} */
   static json(value: unknown): JSONValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk();
@@ -59,11 +55,7 @@ export class Value {
     return Value.convexJson(value);
   }
 
-  /**
-   * Convex JSON as a value. Convex's own decoder assigns each object key, so a `__proto__` key
-   * would replace the object's prototype instead of arriving as data; objects are rebuilt here
-   * with every key an own property, and only tagged leaves go through Convex.
-   */
+  /** {@link Checked} */
   static convex(json: JSONValue): ConvexValue {
     if (Array.isArray(json)) return json.map((entry) => Value.convex(entry));
     if (json === null || typeof json !== "object") return jsonToConvex(json);
@@ -82,7 +74,7 @@ export class Value {
     return out;
   }
 
-  /** A value's Convex JSON, every object key an own property of the result; see {@link convex}. */
+  /** {@link Checked} */
   static convexJson(value: unknown): JSONValue {
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.convexJson(entry));
     const fields = Value.plain(value);
@@ -96,16 +88,13 @@ export class Value {
     return out;
   }
 
-  /** Whether `value` is a Convex value; the first thing that is not one is named in the throw. */
+  /** {@link Checked} */
   static verify(value: unknown, path: string): void {
     const walk: Walk = new Walk();
     walk.verify(value, path, 0);
   }
 
-  /**
-   * A frozen binary-free tree can be shared unless it contains an observed view: its proxy must
-   * stay inside the handler, while the returned snapshot must still pass through its read traps.
-   */
+  /** {@link Copied} */
   static check(value: unknown, settled?: string, level = 0, copying: Copy = "copy"): ConvexValue {
     if (value === undefined) return null;
     const walk: Walk = new Walk(undefined, copying);
@@ -117,13 +106,10 @@ export class Value {
     return copied;
   }
 
-  /**
-   * A stored document's size but its `_id`, and its nesting, as Convex measures them, for one
-   * whose values are already Convex values.
-   */
+  /** {@link Measured} */
   static measure(fields: Record<string, unknown>): {
     readonly bytes: number;
-    /** The value's own size, as {@link DocumentSize.value} measures it. */
+    /** {@link Measured} */
     readonly own: number;
     readonly nesting: number;
   } {
@@ -133,17 +119,14 @@ export class Value {
     return { bytes: size.document, own: size.bytes, nesting: walk.nesting };
   }
 
-  /** Convex's refusal of a document nested `nesting` levels deep, or `undefined` when within. */
+  /** {@link Checked} */
   static nested(nesting: number): string | undefined {
     return nesting > LIMITS.documentNesting
       ? `Document is too nested (nested ${nesting} levels deep > maximum nesting ${LIMITS.documentNesting})`
       : undefined;
   }
 
-  /**
-   * `value` checked as a Convex object; `level` is the nesting it stands at, 1 for a function's
-   * arguments, which travel inside one array; `copying` says what it answers of it.
-   */
+  /** {@link Checked} {@link Copied} */
   static object(
     value: unknown,
     level = 0,
@@ -162,10 +145,7 @@ export class Value {
     return checked;
   }
 
-  /**
-   * Stores `entry` under `key` as an own data property. A key read from a document is data, so an
-   * assignment must never reach the `__proto__` accessor and replace the object's prototype.
-   */
+  /** {@link Checked} */
   static put(target: Record<string, unknown>, key: string, entry: unknown): void {
     if (key !== "__proto__") {
       target[key] = entry;
@@ -187,8 +167,7 @@ export class Value {
     if (Array.isArray(value)) return value.map((entry: unknown) => Value.clone(entry));
     const fields = Value.plain(value);
     if (fields === undefined) return value;
-    // A spread copies a row of one shape at once, an own `__proto__` key as data; only what it
-    // shares by reference or holds undefined is visited again.
+    // docs/spec/runtime/client.yaml, Copied
     const out: Record<string, unknown> = { ...fields };
     for (const key in out) {
       const entry = out[key];
@@ -198,16 +177,13 @@ export class Value {
     return out;
   }
 
-  /**
-   * Freezes every object in the tree; the estimate is what caching it costs, and `depth` how many
-   * levels of objects it holds, itself among them.
-   */
+  /** {@link Copied} */
   static freeze(value: unknown): Frozen & { readonly depth: number } {
     const walk = new Walk();
     return { bytes: walk.freeze(value, 0), shareable: !walk.binary, depth: walk.deepest };
   }
 
-  /** Whether the tree holds a pending commit timestamp anywhere. */
+  /** {@link Sorted} */
   static pending(value: unknown): boolean {
     if (value === commitTsPlaceholder) return true;
     if (value === null || typeof value !== "object") return false;
@@ -226,11 +202,7 @@ export class Value {
     );
   }
 
-  /**
-   * Whether `a` and `b` are one value, walking both only as far as their first difference and
-   * copying neither. A pending commit timestamp equals only another, as convex-backend's
-   * `PendingValue` does, though {@link compare} orders it as the largest integer.
-   */
+  /** {@link Sorted} */
   static equal(a: unknown, b: unknown): boolean {
     if (a === b) return a !== 0 || Object.is(a, b);
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null)
@@ -262,14 +234,7 @@ export class Value {
     return keys === 0;
   }
 
-  /**
-   * The order an index sorts values in, convex-backend's (`crates/value/src/sorting.rs`, `Ord for
-   * ConvexValue`, which it holds equal to its sort keys), and so the store's keys and `.filter`'s:
-   * a missing value, null, integers, floats in IEEE total order, booleans, strings by their UTF-8
-   * bytes, bytes, arrays and objects element by element, a prefix first. A pending commit
-   * timestamp is the largest integer, as the backend's pre-commit view holds it
-   * (`crates/value/src/pending.rs`, `MAX_COMMIT_TS`), and every NaN the one a stored value holds.
-   */
+  /** {@link Sorted} */
   static compare(a: unknown, b: unknown): number {
     const ranks = rank(a) - rank(b);
     if (ranks !== 0) return ranks < 0 ? -1 : 1;
@@ -312,7 +277,7 @@ export class Value {
     return Math.sign(left.length - right.length);
   }
 
-  /** The value as a plain object, or `undefined` for anything with another prototype. */
+  /** {@link Checked} */
   static plain(value: unknown): Record<string, unknown> | undefined {
     const fields = record(value);
     if (fields === undefined) return undefined;
@@ -325,29 +290,23 @@ export class Value {
   }
 }
 
-/** One traversal of a tree: what it found decides whether the tree can be shared as it is. */
+/** {@link Copied} */
 class Walk {
   aliasable = true;
   binary = false;
   pending = false;
   views = false;
   deepest = 0;
-  /** The nesting of what {@link visit} walked, as Convex counts it: one for each array or object. */
+  /** {@link Checked} */
   nesting = 0;
-  /**
-   * The keys and indexes from the walk's root to the value it visits, which name its path only
-   * when a check refuses it: building the path of every value it passes costs more than the check.
-   */
+  /** {@link Checked} */
   readonly #trail: (string | number)[] = [];
   #root = "";
 
-  /** How many collaborative values the walk stands inside, whose counts `fits` bounds instead. */
+  /** {@link Fits} */
   #fitted = 0;
 
-  /**
-   * Measures every node the walk visits with `size`, when given. `copying` says what a copying
-   * visit answers; see {@link Copy}.
-   */
+  /** {@link Copied} */
 
   constructor(
     private readonly size?: DocumentSize,
@@ -355,14 +314,14 @@ class Walk {
     private readonly merged?: ReadonlySet<string>,
   ) {}
 
-  /** The path of the value the walk visits, as Convex's refusals print it. */
+  /** {@link Checked} */
   #path(): string {
     let path = this.#root;
     for (const step of this.#trail) path += typeof step === "number" ? `[${step}]` : `.${step}`;
     return path;
   }
 
-  /** Convex's refusal of an object holding `count` fields. */
+  /** {@link Checked} */
   static crowded(count: number): never {
     throw new EmbeddedInadmissibleError("limitExceeded", {
       message: `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
@@ -370,7 +329,7 @@ class Walk {
     });
   }
 
-  /** Convex's refusal of a value nested past `valueNesting`, which it meets building the 65th level. */
+  /** {@link Checked} */
   private static nested(path: string): never {
     throw new EmbeddedInadmissibleError("limitExceeded", {
       message: `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
@@ -378,7 +337,7 @@ class Walk {
     });
   }
 
-  /** Convex's refusal of an object that is not a plain one, as `convexToJson` words it. */
+  /** {@link Checked} */
   private static unsupported(value: unknown, path: string): never {
     const prototype: { constructor?: { name?: string } } | null = Object.getPrototypeOf(value);
     const type = prototype?.constructor?.name;
@@ -391,7 +350,7 @@ class Walk {
     );
   }
 
-  /** convex-js `stringifyValueForError`. */
+  /** {@link Checked} */
   private static shown(value: unknown): string {
     const text =
       JSON.stringify(value, (_key, entry: unknown) =>
@@ -416,21 +375,14 @@ class Walk {
     this.visit(value, path, depth, false);
   }
 
-  /**
-   * Checks the tree at `path` and, when `copy` is set, returns what a caller may hold; see
-   * {@link #visit}.
-   */
+  /** {@link Checked} {@link Copied} */
   visit(value: unknown, path: string, depth: number, copy: boolean): unknown {
     this.#root = path;
     this.#trail.length = 0;
     return this.#visit(value, depth, copy);
   }
 
-  /**
-   * Checks the tree and, when `copy` is set, returns what a caller may hold: every subtree frozen
-   * throughout and free of binary and views as it is, since no one can change it, and a copy of
-   * the rest. Sharing is what keeps a result of stored rows from costing a copy of every row.
-   */
+  /** {@link Copied} */
   #visit(value: unknown, depth: number, copy: boolean): unknown {
     this.size?.node(value);
     if (value === null) return value;
@@ -516,7 +468,7 @@ class Walk {
       if (key === undefined) continue;
       const entry = fields[key];
       if (entry === undefined) {
-        // Convex holds no absent field: an object shared as it is leaves one out by copying.
+        // docs/spec/runtime/client.yaml, Copied
         if (copy) out ??= this.prefix(fields, keys, index);
         continue;
       }
@@ -542,10 +494,10 @@ class Walk {
     return out ?? value;
   }
 
-  /** What {@link visit} returned is a Convex value: the walk that built it checked every node. */
+  /** {@link Checked} */
   visited(_value: unknown): asserts _value is ConvexValue {}
 
-  /** A fresh object holding the fields before `end`, as a shared object held them. */
+  /** {@link Copied} */
   private prefix(
     fields: Record<string, unknown>,
     keys: readonly string[],
@@ -599,7 +551,7 @@ function pending(value: unknown): boolean {
   return value === commitTsPlaceholder || pendingColumn(value) !== undefined;
 }
 
-/** A value's place among Convex's types, as convex-backend's `type_tag` numbers them. */
+/** {@link Sorted} */
 function rank(value: unknown): number {
   switch (typeof value) {
     case "undefined":
@@ -620,7 +572,7 @@ function rank(value: unknown): number {
   return 10;
 }
 
-/** IEEE total order, -0 below 0, with every NaN the positive one the codec writes. */
+/** {@link Sorted} */
 function float(a: number, b: number): number {
   if (a < b) return -1;
   if (a > b) return 1;
@@ -628,10 +580,7 @@ function float(a: number, b: number): number {
   return Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1) : -1;
 }
 
-/**
- * Two strings in UTF-8 byte order, which is code point order. Code units order as code points
- * except where a surrogate meets U+E000..U+FFFF, so `utf8` lifts surrogates above that range.
- */
+/** {@link Sorted} */
 function text(a: string, b: string): number {
   const length = Math.min(a.length, b.length);
   for (let at = 0; at < length; at += 1) {
@@ -646,7 +595,7 @@ function utf8(unit: number): number {
   return unit < 0xd800 ? unit : unit < 0xe000 ? unit + 0x2000 : unit - 0x800;
 }
 
-/** An object's fields but absent ones, in the order of their names. */
+/** {@link Sorted} */
 function entries(value: unknown): [string, unknown][] | undefined {
   const fields = record(value);
   if (fields === undefined) return undefined;
@@ -658,10 +607,7 @@ function entries(value: unknown): [string, unknown][] | undefined {
   return out.sort(([left], [right]) => text(left, right));
 }
 
-/**
- * convex-js `validateObjectField`: the rules every object key holds, a document's own included;
- * what `key` breaks, or `undefined`.
- */
+/** {@link Names} */
 function fieldRefusal(key: string): string | undefined {
   if (key.startsWith("$")) return `Field name ${key} starts with a '$', which is reserved.`;
   for (let i = 0; i < key.length; i += 1) {

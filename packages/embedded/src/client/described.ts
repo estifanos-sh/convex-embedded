@@ -3,11 +3,9 @@ import { record } from "../lib/record";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { functionName } from "./service";
+import type { Placed } from "../../../../docs/spec/runtime/client.yaml";
 
-/**
- * The application's functions as the core's engine holds them (`__script.describe`): where each
- * runs.
- */
+/** {@link Placed} */
 export class Functions {
   private readonly placements = new Map<string, FunctionPlacement>();
 
@@ -22,22 +20,22 @@ export class Functions {
     }
   }
 
-  /** Whether the pack holds a device-only function. */
+  /** {@link Placed} */
   get local(): boolean {
     return [...this.placements.values()].some((placement) => placement === "local");
   }
 
-  /** Whether the pack registers the function `name` calls. */
+  /** {@link Placed} */
   has(name: string): boolean {
     return this.placements.has(Functions.named(name));
   }
 
-  /** Whether `name` is not the device's: the deployment runs it, or the core refuses it (`Handlers::absent`). */
+  /** {@link Placed} */
   hosted(name: string): boolean {
     return !name.startsWith(LOCAL_FUNCTION_PREFIX) && !this.has(name);
   }
 
-  /** The functions a build's manifest places on the device, named as its pack registers them. */
+  /** {@link Placed} */
   static decode(manifest: unknown): Functions | undefined {
     const modules = record(manifest);
     if (modules === undefined) return undefined;
@@ -57,7 +55,7 @@ export class Functions {
     return new Functions(described);
   }
 
-  /** Where the pack runs the function `name`, as the core's registry places it, if it registers it. */
+  /** {@link Placed} */
   placement(name: string): FunctionPlacement | undefined {
     return this.placements.get(Functions.named(name));
   }
@@ -66,7 +64,7 @@ export class Functions {
     return name.endsWith(":default") ? name.slice(0, -8) : name;
   }
 
-  /** The name a reference calls; a component's function is not one the core runs. */
+  /** {@link Placed} */
   static address(ref: FunctionReference): string {
     const path = Functions.path(ref);
     if (path !== null)
@@ -74,7 +72,7 @@ export class Functions {
     return functionName(ref);
   }
 
-  // Convex's component references are proxies that answer the symbol on read, not on `in`.
+  // docs/spec/runtime/client.yaml, Placed
   static path(ref: FunctionReference): string | null {
     if (typeof ref !== "object") return null;
     const value: unknown = Reflect.get(ref, TO_REFERENCE_PATH);

@@ -11,20 +11,28 @@ import type { Released, WatchHandler } from "../storage/types";
 import type { FunctionReference } from "./functions";
 import { Functions } from "./described";
 import { Patch, type WatchPatch } from "./patch";
-import type { Shared, Unheld, Urls } from "../../../../docs/spec/queries/watches.yaml";
+import type {
+  Fan,
+  Publish,
+  Shared,
+  Transition as TransitionLaw,
+  Unheld,
+  Urls,
+} from "../../../../docs/spec/queries/watches.yaml";
+import type { Delivered, Patched } from "../../../../docs/spec/runtime/client.yaml";
 import type { Transition } from "../lib/transition";
 
-/** The turn an answer was published in: its holder lands it now and tells its listeners at its end. */
+/** {@link TransitionLaw} */
 export interface WatchUpdateInfo {
   patch?: undefined;
   transition?: Transition;
 }
-/** What a patched subscriber is handed in place of an answer: the edits that turn the one it was handed last into this one. */
+/** {@link Patched} {@link Shared} */
 export interface PatchedUpdateInfo {
   patch: WatchPatch;
   transition?: Transition;
 }
-/** A patched subscriber's delivery holds a patch and its value is `undefined`. */
+/** {@link Patched} */
 export type OnUpdateCallback = (value: unknown, info: WatchUpdateInfo | PatchedUpdateInfo) => void;
 export type OnUpdateErrorCallback = (
   error: unknown,
@@ -38,22 +46,14 @@ type Shown =
   | { kind: "error"; error: unknown }
   | { kind: "unlanded" };
 
-/**
- * Whether an answer landed over a publication may write its containers in place
- * ({@link Shared}): `owned` while no recipient that keeps the value was handed it, `shared` once
- * one was or for a whole answer, `landed` once an answer is landed over it, which takes the
- * containers it owns, and `spent` once none may be; none is landed over it again.
- */
+/** {@link Patched} {@link Shared} */
 type Base =
   | { kind: "owned"; owned: WeakSet<object> }
   | { kind: "shared" }
   | { kind: "landed"; owned: WeakSet<object> }
   | { kind: "spent" };
 
-/**
- * One answer the core released, decoded and its file URLs swapped once for every subscriber it
- * reaches; the core holds the URLs it names ({@link Urls}).
- */
+/** {@link Delivered} {@link Urls} */
 class Publication {
   private undelivered: number;
 
@@ -64,18 +64,18 @@ class Publication {
     recipients: number,
     public held?: { value: unknown },
     public base: Base = { kind: "shared" },
-    /** Every recipient reads the patch alone, so none keeps its value once handed it. */
+    /** {@link Patched} */
     private readonly forwarded = false,
   ) {
     this.undelivered = recipients;
   }
 
-  /** Every recipient was handed it. */
+  /** {@link Patched} */
   get handed(): boolean {
     return this.undelivered === 0;
   }
 
-  /** One recipient was handed it, keeping its value when `kept`. */
+  /** {@link Patched} */
   delivered(kept: boolean): void {
     this.undelivered -= 1;
     if (kept && this.base.kind === "owned") this.base = { kind: "shared" };
@@ -84,7 +84,7 @@ class Publication {
       this.shown = { kind: "value", value: undefined };
   }
 
-  /** An answer is landed over it: whether one may be. */
+  /** {@link Patched} */
   land(): boolean {
     switch (this.base.kind) {
       case "owned":
@@ -99,7 +99,7 @@ class Publication {
     }
   }
 
-  /** The containers the answer landed over it may write in place, which it owns no more. */
+  /** {@link Patched} */
   take(): WeakSet<object> {
     const owned =
       this.handed && this.base.kind === "landed" ? this.base.owned : new WeakSet<object>();
@@ -108,16 +108,10 @@ class Publication {
   }
 }
 
-/**
- * Whether a subscriber holds a value the next edits land over: `empty` before its first or after
- * an error or loading, `unheld` once it told the core it holds none ({@link Unheld}).
- */
+/** {@link Patched} {@link Unheld} */
 type Hold = { kind: "empty" } | { kind: "value" } | { kind: "unheld" } | { kind: "closed" };
 
-/**
- * One subscriber of a watch: the core knows it by `id`, none until `watch.open` numbered it, and
- * hands it every answer in order.
- */
+/** {@link Delivered} */
 class Subscriber implements WatchHandler {
   id: number | undefined;
   hold: Hold = { kind: "empty" };
@@ -127,7 +121,7 @@ class Subscriber implements WatchHandler {
     private readonly watch: Watch,
     readonly callback: OnUpdateCallback,
     readonly onError: OnUpdateErrorCallback | undefined,
-    /** It reads an answer handed with its patch as the patch alone ({@link RunOptions}). */
+    /** {@link Patched} */
     readonly patched: boolean,
   ) {}
 
@@ -140,19 +134,12 @@ class Subscriber implements WatchHandler {
   }
 }
 
-/**
- * The watched queries of the host. The core keeps which commit reaches which watch, shares one
- * watch among the subscribers of a query, runs it, decides what it answers (online from the
- * deployment's copy of what it read, offline from the store) and releases each answer to its
- * subscribers in commit order, with the edits from the answer they hold; the host decodes it
- * once and hands it to each. Every change handed to `invalidate` is published on `changes` and
- * reported to the core, which has the watches it reaches run again.
- */
+/** {@link Delivered} {@link Fan} */
 export class Watch {
-  /** Every change that reached the store, with its source; local mechanics, never public. */
+  /** {@link Delivered} */
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
   private subscribers = 0;
-  /** The answer the core released last, decoded, which each of its subscribers is handed. */
+  /** {@link Delivered} */
   private current:
     | {
         released: Released;
@@ -161,7 +148,7 @@ export class Watch {
         handed: number;
       }
     | undefined;
-  /** The deliveries waiting on a decode, in the order the core released them. */
+  /** {@link Delivered} */
   private queue: Promise<void> | undefined;
 
   constructor(
@@ -200,7 +187,7 @@ export class Watch {
     };
   }
 
-  /** Reports a change the host made to the store to the core, which runs the watches it reaches. */
+  /** {@link Delivered} */
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
     this.changes.write({ change, source });
@@ -208,22 +195,14 @@ export class Watch {
     void this.core.store.watch.commit(change.wire()).catch(() => undefined);
   }
 
-  /**
-   * Hands `subscriber` the answer `released`. An answer naming files reaches it once their local
-   * URLs are minted, and every answer after it waits behind it, so each subscriber is handed
-   * every answer in the order the core released them; the settlements released behind it wait
-   * for the promise answered.
-   */
+  /** {@link Delivered} {@link Publish} */
   publish(subscriber: Subscriber, released: Released): Promise<void> | undefined {
     const publication = this.decoded(released, subscriber.last);
     subscriber.last = publication;
     return this.hand(subscriber, publication, released.owed);
   }
 
-  /**
-   * Hands `subscriber` `publication` behind every delivery still waiting on a decode, telling the
-   * core it shows it when `owed` ({@link Urls}).
-   */
+  /** {@link Delivered} {@link Urls} */
   hand(
     subscriber: Subscriber,
     publication: Publication | Promise<Publication>,
@@ -243,7 +222,7 @@ export class Watch {
     return queued;
   }
 
-  /** `released` decoded once for every subscriber it reaches ({@link Shared}, {@link Unheld}). */
+  /** {@link Delivered} {@link Shared} {@link Unheld} */
   private decoded(
     released: Released,
     base: Publication | Promise<Publication> | undefined,
@@ -268,10 +247,7 @@ export class Watch {
     return publication;
   }
 
-  /**
-   * `released` as its recipients are handed it: one whose recipients all read the patch alone is
-   * landed over no value ({@link Shared}).
-   */
+  /** {@link Patched} {@link Shared} */
   private decode(
     { answer, edits, patched, puts, transition }: Released,
     base: Publication | undefined,

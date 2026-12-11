@@ -10,6 +10,7 @@ import { strings } from "../../spans";
 import { button, el, empty, replace, rowId, setStatus } from "../dom";
 import { JsonEditor, jsonViewer, parseObject, stringify } from "../json";
 import type { Tab } from "../app";
+import type { Panel, Window } from "../../../../../../docs/spec/runtime/client.yaml";
 
 const CELL_MAX = 80;
 
@@ -22,14 +23,14 @@ interface Loaded {
   table: string;
 }
 
-/** The rows table as drawn: its columns, its body, and each row's line by id. */
+/** {@link Panel} */
 interface Grid {
   fields: string[];
   body: HTMLTableSectionElement;
   lines: Map<string, HTMLTableRowElement>;
 }
 
-/** The store's tables, one page at a time, with one document open to read, edit, or erase. */
+/** {@link Panel} {@link Window} */
 export class DataTab implements Tab {
   readonly id = "data";
   readonly label = "Data";
@@ -79,13 +80,13 @@ export class DataTab implements Tab {
     this.stops = [];
   }
 
-  /** A table whose rows a commit changed while the tab was hidden is read again when it shows. */
+  /** {@link Panel} */
   show(active: boolean): void {
     this.active = active;
     if (active && this.loaded?.stale) this.refresh();
   }
 
-  /** The runtime's tables are read once it is ready; a failed open shows its error and the reset. */
+  /** {@link Panel} */
   private connected(state: EmbeddedConnectionState): void {
     if (state.local.status === "ready" && this.tables === undefined) {
       const generation = this.generation;
@@ -115,10 +116,7 @@ export class DataTab implements Tab {
     this.refresh();
   }
 
-  /**
-   * Every way out of edit mode: a commit that reached the table while it was edited deferred its
-   * refresh, which runs now.
-   */
+  /** {@link Panel} */
   private leave(): void {
     this.editing = false;
     this.editError = "";
@@ -133,7 +131,7 @@ export class DataTab implements Tab {
     void this.load(loaded.table);
   }
 
-  /** A next page appends its rows to the table drawn; anything else draws the tab again. */
+  /** {@link Panel} */
   private async load(table: string, cursor: string | null = null): Promise<void> {
     const generation = this.generation;
     const previous = this.loaded;
@@ -172,7 +170,7 @@ export class DataTab implements Tab {
     if (loaded.stale) this.refresh();
   }
 
-  /** Appends a page's rows to the table, drawing it again only when they bring a new column. */
+  /** {@link Panel} */
   private append(rows: Record<string, unknown>[]): void {
     const { grid, loaded } = this;
     if (grid === undefined || loaded === undefined) return;
@@ -185,10 +183,7 @@ export class DataTab implements Tab {
     this.observe(loaded);
   }
 
-  /**
-   * Watches the sentinel below the table while another page follows; a fresh observation reports
-   * at once, so a page too short to scroll still loads the next.
-   */
+  /** {@link Panel} */
   private observe(loaded: Loaded): void {
     this.sentinels.disconnect();
     if (loaded.cursor === null || loaded.error !== null) {

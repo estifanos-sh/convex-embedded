@@ -1,5 +1,6 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Unsaved } from "../../../../docs/spec/sync/status.yaml";
 
 interface UnloadEvent {
   preventDefault(): void;
@@ -18,11 +19,7 @@ interface Scope {
 
 const CONFIRMATION = "Are you sure you want to leave? Your changes may not be saved.";
 
-/**
- * Convex's `unsavedChangesWarning` (convex-js `browser/sync/client.ts`): on by default where the
- * page has a `window`, it asks the browser to confirm leaving while `unsaved` says a mutation has no
- * answer, or one the device committed has not settled with the deployment ({@link Stranded}).
- */
+/** {@link Unsaved} {@link Stranded} */
 export class UnsavedPrompt {
   private readonly page: Partial<Page> | undefined;
 

@@ -1,15 +1,16 @@
 import type { WatchChange } from "../storage/call";
 import type { InvalidationKey } from "./core";
+import type { Delivered } from "../../../../docs/spec/runtime/client.yaml";
 
 export type CommitSource = "local" | "remote";
 
-/** One change that reached the store, with where it came from. */
+/** {@link Delivered} */
 export interface Commit {
   readonly change: Change;
   readonly source: CommitSource;
 }
 
-/** What one commit changed: the tables it changed wholesale. */
+/** {@link Delivered} */
 export class Change {
   readonly tables = new Set<InvalidationKey>();
 
@@ -19,7 +20,7 @@ export class Change {
     return change;
   }
 
-  /** The change as the core takes it. */
+  /** {@link Delivered} */
   wire(): WatchChange {
     return { tables: [...this.tables], rows: [] };
   }
