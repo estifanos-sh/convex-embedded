@@ -27,7 +27,7 @@ import { ShellContext, type Inspector, type Shell, type Toast } from "./shell";
 import { Sidebar } from "./sidebar";
 import { SignIn, useSession } from "./sign-in";
 import { Trash } from "./trash";
-import { decodeFailure, Region } from "./ui";
+import { decodeFailure, Region, said } from "./ui";
 
 /** The signed-out screen, or the workspace once a name is signed in. */
 export function App(props: { viewport: Viewport }): ReactElement {
@@ -74,15 +74,24 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
   const [overlay, setOverlay] = useState<Overlay>(none);
   const [inspector, setInspector] = useState<Inspector>(null);
   const toast = useCallback((next: Toast) => {
-    const action =
-      next.action === undefined
+    const action = {
+      ...(next.action === undefined
         ? {}
-        : { action: { label: next.action.label, onClick: next.action.run } };
+        : { action: { label: next.action.label, onClick: next.action.run } }),
+      ...(next.detail === undefined ? {} : { description: next.detail }),
+    };
     if (next.tone === "refused") notify.error(next.text, action);
     else notify(next.text, action);
   }, []);
   const report = useCallback(
-    (error: unknown) => toast({ text: decodeFailure(error).message, tone: "refused" }),
+    (error: unknown) => {
+      const failure = decodeFailure(error);
+      toast({
+        text: said(failure),
+        tone: "refused",
+        ...(failure.kind === "unsaid" ? { detail: failure.code ?? "No code" } : {}),
+      });
+    },
     [toast],
   );
   const shell = useMemo<Shell>(

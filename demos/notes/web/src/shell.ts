@@ -6,6 +6,8 @@ import type { Id } from "~convex/_generated/dataModel";
 export type Toast = {
   readonly text: string;
   readonly tone: "plain" | "refused";
+  /** An unsaid refusal's typed code, in small type under its line. */
+  readonly detail?: string;
   readonly action?: { readonly label: string; readonly run: () => void };
 };
 

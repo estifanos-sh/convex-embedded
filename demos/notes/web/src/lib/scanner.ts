@@ -22,7 +22,7 @@ export type ScannerState =
       readonly frame: { id: number };
     }
   | { readonly kind: "unsupported" }
-  | { readonly kind: "denied"; readonly message: string };
+  | { readonly kind: "denied" };
 
 /**
  * The camera reading QR codes, through `BarcodeDetector` where the browser has it: each video
@@ -59,12 +59,8 @@ export class Scanner {
         video: { facingMode: "environment" },
         audio: false,
       });
-    } catch (error) {
-      if (this.#state.kind === "asked")
-        this.#write({
-          kind: "denied",
-          message: error instanceof Error ? error.message : String(error),
-        });
+    } catch {
+      if (this.#state.kind === "asked") this.#write({ kind: "denied" });
       return;
     }
     if (this.#state.kind !== "asked") {

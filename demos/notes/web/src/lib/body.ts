@@ -1,4 +1,4 @@
-import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
 import { ConvexError, type Value } from "convex/values";
 
 import { api } from "~convex/_generated/api";
@@ -31,7 +31,8 @@ export type EditorStatus =
   | { readonly kind: "unsaved" }
   | { readonly kind: "failed"; readonly error: Failure };
 
-type Failure = { code?: string; message: string };
+/** A refused write by its typed code; the screen says it, never the library's message. */
+type Failure = { code?: string };
 
 /**
  * The keys an intent from the keyboard holds. `asked` ends on its turn's answer, `answered` on
@@ -89,16 +90,16 @@ export const PAGE = 64;
 const saved: EditorStatus = { kind: "saved" };
 const none: ReadonlySet<BlockId> = new Set();
 
-function failure(error: unknown): { code?: string; message: string } {
-  const message = error instanceof Error ? error.message : String(error);
+function failure(error: unknown): Failure {
+  if (error instanceof EmbeddedError) return { code: error.code };
   if (error instanceof ConvexError) {
     const data: unknown = error.data;
     if (typeof data === "object" && data !== null && "code" in data) {
       const code = data.code;
-      if (typeof code === "string") return { code, message: `${code}: ${message}` };
+      if (typeof code === "string") return { code };
     }
   }
-  return { message };
+  return {};
 }
 
 /**

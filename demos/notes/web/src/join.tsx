@@ -44,11 +44,16 @@ function refusal(error: unknown): Failure {
   const failure = decodeFailure(error);
   switch (failure.code) {
     case "EMBEDDED_UNHELD":
-      return { ...failure, message: "You're offline. Join once you're back online." };
+      return {
+        kind: "said",
+        code: failure.code,
+        message: "You're offline. Join once you're back online.",
+      };
     case "EMBEDDED_INVALID_ARGUMENT":
     case "NOT_FOUND":
       return {
-        ...failure,
+        kind: "said",
+        code: failure.code,
         message: "Someone else joined with this link, or it was turned off. Ask for a new one.",
       };
     default:
@@ -57,6 +62,7 @@ function refusal(error: unknown): Failure {
 }
 
 const NOT_AN_INVITE: Failure = {
+  kind: "said",
   code: undefined,
   message: "This isn't an invite link. Open the whole link you were sent.",
 };

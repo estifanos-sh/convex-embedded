@@ -14,8 +14,22 @@ import {
 } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 
-/** What a failure shows: its typed code where it carries one, and its message. */
-export type Failure = { readonly code: string | undefined; readonly message: string };
+/**
+ * What a failure shows: the app's own copy for a refusal it names (`said`), or, for any other
+ * refusal, "That didn't work" with its typed code under Details (`unsaid`). A library's message
+ * is for developers and never reaches the screen.
+ */
+export type Failure =
+  | { readonly kind: "said"; readonly code: string | undefined; readonly message: string }
+  | { readonly kind: "unsaid"; readonly code: string | undefined };
+
+/** What an unsaid failure reads as. */
+const UNSAID = "That didn't work";
+
+/** The line a failure shows. */
+export function said(failure: Failure): string {
+  return failure.kind === "said" ? failure.message : UNSAID;
+}
 
 /** A submit: not run, running, or refused with its failure. */
 export type Attempt =
@@ -23,22 +37,33 @@ export type Attempt =
   | { readonly kind: "running" }
   | { readonly kind: "failed"; readonly failure: Failure };
 
-/** A thrown value as its typed code and message: an `EmbeddedError`'s code, or a `ConvexError`'s. */
+/**
+ * A thrown value as its failure: the demo's own `ConvexError` codes said in its copy, a
+ * `ConvexError` the handlers threw with a sentence said as written, and anything else unsaid
+ * with the typed code it carries.
+ */
 export function decodeFailure(error: unknown): Failure {
-  if (error instanceof EmbeddedError) return { code: error.code, message: error.message };
+  if (error instanceof EmbeddedError) return { kind: "unsaid", code: error.code };
   if (error instanceof ConvexError) {
     const data: unknown = error.data;
+    if (typeof data === "string") return { kind: "said", code: undefined, message: data };
     const code =
       typeof data === "object" && data !== null && "code" in data && typeof data.code === "string"
         ? data.code
         : undefined;
-    return { code, message: code === undefined ? error.message : sentence(code) };
+    return refused(code);
   }
-  return { code: undefined, message: error instanceof Error ? error.message : String(error) };
+  return { kind: "unsaid", code: undefined };
+}
+
+/** A typed code as its failure: said where the demo has copy for it, unsaid otherwise. */
+export function refused(code: string | undefined): Failure {
+  const message = code === undefined ? undefined : sentence(code);
+  return message === undefined ? { kind: "unsaid", code } : { kind: "said", code, message };
 }
 
 /** The demo's own refusal codes, said as the person would read them. */
-function sentence(code: string): string {
+function sentence(code: string): string | undefined {
   switch (code) {
     case "LOCKED":
       return "This page is locked.";
@@ -59,7 +84,7 @@ function sentence(code: string): string {
     case "INVALID_CODE":
       return "That link couldn't be made. Try again.";
     default:
-      return code.toLowerCase().replaceAll("_", " ");
+      return undefined;
   }
 }
 
@@ -98,7 +123,10 @@ export function Banner(props: {
   return (
     <Alert variant="destructive" className="my-3">
       <TriangleAlert />
-      <AlertDescription>{props.failure.message}</AlertDescription>
+      <AlertDescription>
+        {said(props.failure)}
+        {props.failure.kind === "unsaid" ? <Details code={props.failure.code} /> : null}
+      </AlertDescription>
       {props.action === undefined ? null : (
         <AlertAction>
           <Button variant="outline" size="sm" onClick={props.action.run}>
@@ -107,6 +135,16 @@ export function Banner(props: {
         </AlertAction>
       )}
     </Alert>
+  );
+}
+
+/** An unsaid failure's typed code, behind a disclosure. */
+export function Details(props: { code: string | undefined }): ReactElement {
+  return (
+    <details className="text-xs text-muted-foreground">
+      <summary className="cursor-default">Details</summary>
+      <code className="font-mono">{props.code ?? "No code"}</code>
+    </details>
   );
 }
 

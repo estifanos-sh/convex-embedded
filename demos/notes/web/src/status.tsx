@@ -25,7 +25,8 @@ export type Sync = {
   readonly unsent: number;
   readonly links: number;
   readonly waiting: boolean;
-  readonly message: string | null;
+  /** The typed code of what stopped sync. */
+  readonly code: string | null;
 };
 
 /**
@@ -55,7 +56,7 @@ export function useSync(): Sync {
     unsent: connection.inflightMutations,
     links: session.kind === "open" ? session.links : 0,
     waiting,
-    message: failure?.message ?? null,
+    code: failure?.code ?? null,
   };
 }
 

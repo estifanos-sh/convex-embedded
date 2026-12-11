@@ -224,7 +224,7 @@ export function UploadView(props: { upload: Upload }): ReactElement {
             ) : (
               <>
                 <Icon name="refused" size={16} />
-                <span>{state.message}</span>
+                <span>This file wasn't saved.</span>
                 <button
                   className={styles.uploadButton}
                   type="button"

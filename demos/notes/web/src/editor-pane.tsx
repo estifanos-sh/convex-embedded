@@ -28,6 +28,7 @@ import { SealedBlocks } from "./lib/sealed";
 import type { Signal } from "../../lib/signal";
 import { useSignal } from "./lib/signal";
 import type { Upload } from "./lib/upload";
+import { Details } from "./ui";
 
 export interface EditorPaneHandle {
   close: () => Promise<void>;
@@ -215,7 +216,7 @@ const EditorPane = memo(
       return (
         <div className="editorLoadError" role="alert">
           <strong>This document could not be opened.</strong>
-          <span>{failure.message}</span>
+          <Details code={failure.code} />
           <button className="textButton" type="button" onClick={() => setRetry((at) => at + 1)}>
             Retry opening
           </button>

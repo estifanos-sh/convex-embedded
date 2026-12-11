@@ -62,10 +62,15 @@ function refusal(error: unknown): Failure {
   const failure = decodeFailure(error);
   switch (failure.code) {
     case "EMBEDDED_UNHELD":
-      return { ...failure, message: "You're offline. Share a link once you're back online." };
+      return {
+        kind: "said",
+        code: failure.code,
+        message: "You're offline. Share a link once you're back online.",
+      };
     case "EMBEDDED_INVALID_ARGUMENT":
       return {
-        ...failure,
+        kind: "said",
+        code: failure.code,
         message:
           "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can.",
       };

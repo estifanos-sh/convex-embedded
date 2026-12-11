@@ -4,7 +4,7 @@ import { Signal } from "../../../lib/signal";
 import type { Blocks } from "./blocks";
 
 /** Where an upload stands: storing its bytes on the device, or refused with why. */
-export type UploadState = { kind: "unstored" } | { kind: "failed"; message: string };
+export type UploadState = { kind: "unstored" } | { kind: "failed" };
 
 /** Where the editor's file route serves an attachment, by its token. */
 export const filePath = "/__convex_embedded/file/";
@@ -54,11 +54,8 @@ export class Upload {
         width: this.width,
         height: this.height,
       });
-    } catch (error) {
-      this.state.write({
-        kind: "failed",
-        message: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      this.state.write({ kind: "failed" });
       return undefined;
     }
   }

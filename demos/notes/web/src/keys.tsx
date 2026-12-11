@@ -58,6 +58,21 @@ function grouped(text: string, size: number, separator: string): string {
 }
 
 /**
+ * A refused code as the person reads it: `keys.unlock` refuses a value that is no code of this
+ * account with `EMBEDDED_INVALID_ARGUMENT`.
+ */
+function unlocking(error: unknown): Failure {
+  const failure = decodeFailure(error);
+  return failure.code === "EMBEDDED_INVALID_ARGUMENT"
+    ? {
+        kind: "said",
+        code: failure.code,
+        message: "That code isn't for this account. Check it and try again.",
+      }
+    : failure;
+}
+
+/**
  * One way in for every code: the camera reads it, or the person types it. Either is the same
  * `keys.unlock({ value })`, which decodes the text by its kind (docs/spec/sync/keys.yaml, Unlock):
  * a link code or a recovery code on a locked device, a request, a recovery code or a fingerprint
@@ -88,7 +103,7 @@ export function CodeEntry(props: {
       setAttempt({ kind: "idle" });
       props.onDone?.();
     } catch (error) {
-      setAttempt({ kind: "failed", failure: decodeFailure(error) });
+      setAttempt({ kind: "failed", failure: unlocking(error) });
     }
   };
   const scanned = decodeScanned(draft);
@@ -160,7 +175,7 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
       {current.kind === "live" ? null : (
         <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-white">
           {current.kind === "denied" ? (
-            <p>{current.message}</p>
+            <p>The camera is blocked. Allow it for this site, or type the code instead.</p>
           ) : current.kind === "asked" || props.busy ? (
             <Spinner />
           ) : (
