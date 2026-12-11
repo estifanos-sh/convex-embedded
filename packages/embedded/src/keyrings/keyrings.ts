@@ -18,13 +18,9 @@ import {
 } from "../component/keyring";
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
-import type { Appended, Invited, Retained } from "../../../../docs/spec/sync/keys.yaml";
+import type { Appended, Invited, Retained, Module } from "../../../../docs/spec/sync/keys.yaml";
 
-/**
- * `_embedded/keyrings`, the module the bundler generates: a keyring's appends and reads, each one
- * call into the component under the caller's principal, the user its session belongs to
- * ({@link Appended}). The deployment authorizes and orders; members' devices verify.
- */
+/** {@link Module} */
 export class Keyrings {
   constructor(private readonly component: ComponentApi<string | undefined>) {}
 
@@ -170,7 +166,7 @@ export class Keyrings {
       }),
   });
 
-  /** The name an account root gives the caller: its user, or its token's identifier. */
+  /** {@link Module} */
   static async #principal(
     this: void,
     ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth" | "runQuery">,

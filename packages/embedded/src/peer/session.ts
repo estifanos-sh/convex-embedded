@@ -2,15 +2,12 @@ import type { EmbeddedClient } from "../client/client";
 import { handle } from "../client/handle";
 import type { Shared } from "../storage/peer";
 import { Signal } from "../lib/signal";
-import type { Gated, Scope } from "../../../../docs/spec/sync/peers.yaml";
+import type { Gated, Scope, Handle, Stance } from "../../../../docs/spec/sync/peers.yaml";
 
-/** Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason ({@link Gated}). */
+/** {@link Stance}, {@link Gated} */
 export type PeerRefusal = "contract" | "schema" | "identity" | "limit";
 
-/**
- * Where a {@link Session} stands: open, with the member links whose handshake completed and the
- * reason the latest link was refused until a link opens, `null` for none; or closed.
- */
+/** {@link Stance} */
 export type SessionState =
   | { readonly kind: "open"; readonly links: number; readonly refused: PeerRefusal | null }
   | { readonly kind: "closed" };
@@ -19,7 +16,7 @@ type Handle = { readonly kind: "open"; readonly stop: () => void } | { readonly 
 
 const CLOSED: SessionState = Object.freeze({ kind: "closed" });
 
-/** The state of an open session the store's `shared` report names. */
+/** {@link Stance} */
 function opened({ links, refused }: Shared): SessionState {
   return Object.freeze({ kind: "open", links, refused: decodeRefusal(refused) });
 }
@@ -36,13 +33,7 @@ function decodeRefusal(reason: string | undefined): PeerRefusal | null {
   }
 }
 
-/**
- * A session this device shares with its principal's other signed-in devices, the devices its
- * account's keyring names ({@link Scope}): while any session of the store is open, each
- * write of this device reaches the members it links to as it lands, and theirs reach it, before
- * the deployment answers; every link is found and dialed by the device itself, and nothing a
- * member does changes what the deployment decides.
- */
+/** {@link Handle}, {@link Scope} */
 export class Session {
   private readonly current: Signal<SessionState>;
   private handle: Handle;
@@ -58,12 +49,7 @@ export class Session {
     this.handle = { kind: "open", stop };
   }
 
-  /**
-   * Opens a session of `client`'s store, resolved once its core holds the handle; it never waits
-   * on a peer, the network or sign-in. From then on, once its account's keyring names this device,
-   * each write it makes is shared. A client already closed
-   * rejects `EMBEDDED_CLOSED`.
-   */
+  /** {@link Handle} */
   static async open(client: EmbeddedClient): Promise<Session> {
     await client[handle].session.share(true);
     return new Session(client, client[handle].session.get());
@@ -73,16 +59,12 @@ export class Session {
     return this.current.get();
   }
 
-  /** Hears every move of {@link Session.state}; answers the function that stops it. */
+  /** {@link Stance} */
   subscribeToState(cb: (state: SessionState) => void): () => void {
     return this.current.subscribe(cb);
   }
 
-  /**
-   * Closes this handle of the session, resolved once its core let it go; the
-   * last one's close drops every write of another member the deployment has not answered
-   * ({@link Scope}). A second close resolves at once.
-   */
+  /** {@link Handle} */
   async close(): Promise<void> {
     if (this.handle.kind === "closed") return;
     this.handle.stop();

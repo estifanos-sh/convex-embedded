@@ -1286,3 +1286,10 @@ Keyed:
       Unkeyed: { Linked: Keyed, Voided: Keyed, Reset: Reset }
       Keyed: { Linked: Keyed, Voided: Keyed, Reset: Reset }
       Reset: { Linked: Keyed, Voided: Keyed, Reset: Reset }
+
+Module:
+  rule: >-
+    `_embedded/keyrings`, the module the bundler generates, makes a keyring's appends and reads one
+    call each into the component, under the caller's principal: the user its session belongs to, or
+    its token's identifier where an account root names no user.
+  from: [Appended]

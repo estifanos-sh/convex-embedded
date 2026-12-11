@@ -2100,3 +2100,21 @@ Frame:
       Placed: { Settled: Placed, Landed: Header, Cut: Cut, Decided: Kept }
       Cut: { Landed: Header, Decided: Kept }
       Kept: { Landed: Header }
+
+Handle:
+  rule: >-
+    `Session.open` resolves once the client's core holds the handle, never waiting on a peer, the
+    network or sign-in, and rejects `EMBEDDED_CLOSED` on a closed client; from then on, once the
+    account's keyring names this device, each write it makes reaches the members it links to as it
+    lands, and theirs reach it, before the deployment answers, every link found and dialed by the
+    device itself, and nothing a member does changes what the deployment decides. `close` resolves
+    once the core let its handle go, a second close at once.
+  from: [Scope, principles.Events, principles.Authorization]
+
+Stance:
+  rule: >-
+    A session's state is open, with the member links whose handshake completed and the
+    `EMBEDDED_PEER_REFUSED` reason (`contract`, `schema`, `identity` or `limit`) the latest link was
+    refused for until a link opens, none for none; or closed. Its subscribers hear every move of
+    it.
+  from: [Gated, Observed]
