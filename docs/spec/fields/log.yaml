@@ -1376,20 +1376,16 @@ Hosted:
     device's records keyed on that seed among them, then the run's row, and the run stores the
     folded value and its version entry in the row; the run's read of the field before it wrote
     is that first state, its items' `_id`s those the start stamps, so its write keeps every item it
-    kept. A fold that would flip a record, or stops short of the log's end, rolls back in its
-    nested transaction, and the row is logged on that seed, the row keeping its value until the
-    settle the run wakes starts the field from it (fields/sequencer.yaml, Lag); a later hosted run
-    reads the hosted writer's rows on that seed over it, and a plain write that moves the row first
-    leaves them on a seed the fold does not start from, which flips them (Settled), as plain
-    Convex's later write replaces them. A started held field's row is folded in the run's
+    kept. A fold that flips the run's row refuses the run whole with the code its flip names, as Convex
+    refuses a mutation it cannot commit, and one that does not take the row refuses it
+    `EMBEDDED_INVARIANT`: nothing is logged. A started held field's row is folded in the run's
     transaction the same way, after the field's rows at or below its snapshot, and the run stores
     the folded value and its version entry in the row: a device's record its push replays after
     the run, whose `S` holds no other writer's unfolded row (Prepared), reads the run's write in
     `S` and in the row, as Convex's next mutation reads the last one's, where a row left logged
     would reach it only at the fold, beside a write the record placed by position over a view
-    without it. A fold that would flip a record, or stops short of the log's end, rolls back in its
-    nested transaction, and the row is logged for the settle the run wakes, the row keeping its
-    value until then (fields/sequencer.yaml, Lag). A run compiled on a stale snapshot that holds the field not
+    without it. A fold that flips or does not take the run's row
+    refuses the run whole the same way. A run compiled on a stale snapshot that holds the field not
     started compiles in its transaction where a push's hold started it since. So a device's records
     keyed on that seed apply, and nothing is adopted twice. A first value that is the kind's empty value compiles no row,
     and a device holding it lands on the empty log with no open (Unlanded). A removal of a field

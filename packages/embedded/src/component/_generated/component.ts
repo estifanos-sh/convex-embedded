@@ -320,14 +320,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rest: number;
           rowId: string;
           seen?: number;
-          seq?: number;
           table: string;
           value: any;
           written: any;
         },
         | "unchanged"
         | "reset"
-        | string
         | {
             folded:
               | { kind: "idle" }

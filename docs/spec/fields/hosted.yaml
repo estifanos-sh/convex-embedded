@@ -5,8 +5,8 @@ Write:
   rule: >-
     Each field it writes is a row of the field's hosted writer at head, compiled from what its
     reads of the field rendered, the row with the hosted writer's own unfolded rows (fields/log.yaml,
-    Hosted), in the mutation's own transaction, so later mutations read it, and queries once its
-    settle folds it (fields/sequencer.yaml, Lag).
+    Hosted), in the mutation's own transaction, folded there or the mutation refused whole, so later
+    mutations and queries read it.
   from: [principles.Convex, fields/log.Hosted]
   checked: [hosted]
 
@@ -45,18 +45,15 @@ Unnamed:
     A device's record whose replay writes a held field the record does not name (its device held no
     row of it, so its run wrote none) writes it as a run no device made does (Write): no op of the
     device's stands for it, so no head lands it, and Convex's run of the same handler writes it.
-    Its write is the hosted writer's row, on a field not started its first state, folded in the
-    replay's transaction by the fold that starts the field and rendered there, or logged and its
-    row's settle woken, which renders it (fields/log.yaml, Hosted), so the replay's seats stored
+    Its write is the hosted writer's row, on a field not started its first state, folded in the replay's transaction by the fold that starts the field and rendered there, or the
+    replay refused whole (fields/log.yaml, Hosted), so the replay's seats stored
     back (mutations/nested.yaml, Seated) lose no nested call's write of it. A field the replay
     leaves as the run found it (a field absent never as one holding null), as a nested write the
-    run then restored, is no write while the hosted writer holds no row of it no fold folded: its
+    run then restored, is no write: its
     compile holds no op (fields/log.yaml, Hosted), so the replay holds nothing of it and spends two
-    range reads: that writer's unfolded rows of the field and the field's control. Where that writer
-    holds such a row (a hosted write its fold did not take, logged only), the row's value lags what
-    the hosted runs wrote, and the field is written as any other. The reads are the replay
-    transaction's own, so a hosted row logged past its snapshot, and a fold of the field past it,
-    which every write of the field a fold takes commits, conflict with it, as Convex's patch
+    range reads: that writer's unfolded rows of the field and the field's control. The reads are the replay
+    transaction's own, so a fold of the field past its snapshot, which every write of the field a fold
+    takes commits, conflicts with it, as Convex's patch
     conflicts with the write it overwrites; the replay meets no other field's documents
     (fields/log.yaml, Behind).
   from: [Write, fields/log.Hosted, principles.Convex, principles.NoLoss]

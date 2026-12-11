@@ -10,16 +10,7 @@
  */
 import { getFunctionName, makeFunctionReference } from "convex/server";
 
-import {
-  bodies,
-  hold,
-  hosted,
-  hostedState,
-  log,
-  started,
-  status,
-  view,
-} from "../../src/component/chunks";
+import { bodies, hold, hosted, hostedState, log, status, view } from "../../src/component/chunks";
 import { Loads } from "../../src/component/loads";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { DocumentSize } from "../../src/lib/size";
@@ -118,7 +109,6 @@ export class Deployment {
     ] as const)
       this.#handlers.set(named(reference), registered(registration));
     this.#handlers.set("chunks:hostedState", registered(hostedState));
-    this.#handlers.set("chunks:started", registered(started));
     const pull: unknown = Reflect.construct(Pull, [this.installation]);
     this.#handlers.set("embedded:pull", registered(Reflect.get(Object(pull), "query")));
   }

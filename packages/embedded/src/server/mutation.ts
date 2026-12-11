@@ -25,7 +25,7 @@ import { Declared } from "./declared";
 import { Schema } from "../sequence/schema";
 import { Folds } from "./folds";
 import { EMBEDDED } from "../schema/table";
-import { entryOf, Settles, shows, valueOf, type Wake } from "./settles";
+import { entryOf, Settles, shows, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Remint } from "./remint";
 import { Transport } from "./transport";
@@ -201,8 +201,8 @@ export class Mutation {
   /**
    * {@link Write}: each held field of `writes` the run did not insert, written whole at head under
    * the hosted writer in the run's transaction and folded there by the field's fold, which starts a
-   * field not started ({@link Hosted}), whose value and version entry it answers to render now; its
-   * row's settle woken where that fold does not take it and the log does. A removal's write is
+   * field not started ({@link Hosted}), whose value and version entry it answers to render now, or
+   * that refuses the run whole. A removal's write is
    * diffed from what the row held before the run took its key, and its fold renders only where a
    * row beside it left a value ({@link Removed}). While a reset runs the row takes what the run
    * wrote, and the field reads it once the reset ends ({@link HostedReset}), its items minted as the
@@ -213,12 +213,10 @@ export class Mutation {
     capture: Capture,
     writes: readonly Entry[],
     handles?: Handles,
-    seq?: number,
   ): Promise<Render[]> {
     const { component } = this.installation;
     const renders: Render[] = [];
     const entries = new Map<string, { table: string; rowId: string; value: object }>();
-    const wakes = new Map<string, Wake>();
     for (const { table, rowId, field, ref, value, inserted, kind: declared } of writes) {
       const kind = HeldKind.decode(declared);
       if (inserted || kind === undefined) continue;
@@ -237,7 +235,6 @@ export class Mutation {
         ...(entry === undefined ? {} : { entry }),
         written,
         ...(seen === undefined ? {} : { seen }),
-        ...(seq === undefined ? {} : { seq }),
         ...(handles === undefined ? {} : { handles }),
       });
       const key = `${table}\u0000${rowId}`;
@@ -266,13 +263,10 @@ export class Mutation {
         };
         held.value = { ...held.value, [field]: folded.version };
         entries.set(key, held);
-      } else if (hosted !== "unchanged") {
-        wakes.set(key, { table, rowId });
       }
     }
     for (const { table, rowId, value } of entries.values())
       renders.push({ table, rowId, field: EMBEDDED, value });
-    await new Settles(ctx.scheduler).rows([...wakes.values()]);
     return renders;
   }
 

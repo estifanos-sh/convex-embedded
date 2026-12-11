@@ -782,9 +782,7 @@ export class Replays {
     },
     unheld: readonly Entry[] = [],
   ): Promise<ReadonlyMap<string, Seat>> {
-    await capture.render(
-      await this.mutation.hold(ctx, capture, unheld, undefined, replay.pushed.counter + 1),
-    );
+    await capture.render(await this.mutation.hold(ctx, capture, unheld));
     capture.leave(replay.heads ?? []);
     await capture.unseat();
     return capture.seats;

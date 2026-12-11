@@ -20,7 +20,7 @@
     "packages/embedded/src/bun": 30,
     "packages/embedded/src/bundler": 918,
     "packages/embedded/src/client": 1008,
-    "packages/embedded/src/component": 2922,
+    "packages/embedded/src/component": 2907,
     "packages/embedded/src/contract": 0,
     "packages/embedded/src/devtools": 51,
     "packages/embedded/src/keyrings": 0,

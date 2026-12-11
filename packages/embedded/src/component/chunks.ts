@@ -8,18 +8,10 @@
 import { ConvexError, type Infer, type ObjectType, v } from "convex/values";
 
 import { internal } from "./_generated/api";
-import { EmbeddedInvariantError, inadmissible } from "../lib/error";
+import { EmbeddedInvariantError, hostedError, inadmissible } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
-import {
-  type Id,
-  internalMutation,
-  internalQuery,
-  mutation,
-  type MutationCtx,
-  query,
-  type QueryCtx,
-} from "./server";
+import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { judged } from "./chunked/trial";
 import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
@@ -717,8 +709,8 @@ export const passed = query({
 /** A hosted (c) run's write of one field: `S` read stale inside (build3.md §6); `unchanged` when
  * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
  * starts a field not started, as a push's hold folds its own ({@link Hold}), and answers the
- * folded value for the run to render; where that fold does not take it the row is logged for the
- * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `reset` while a
+ * folded value for the run to render; a fold that refuses the row, or does not take it, refuses
+ * the run whole ({@link HostedLaw}). It reaches the state through the stamp alone: `reset` while a
  * reset runs, for the run to store what it wrote in its row ({@link HostedReset}), and once the
  * state is cleared the index the rows' items are minted again under, for the run to store its write
  * minted so (docs/spec/sync/reset.md, Minted). */
@@ -735,9 +727,6 @@ export const hosted = mutation({
       entry: v.optional(versionValidator()),
       written: v.any(),
       seen: v.optional(v.number()),
-      /** The counter of the push's record whose run wrote it plus one, where the row it logs keys
-       * (docs/spec/fields/log.yaml, Cursor). */
-      seq: v.optional(v.number()),
       handles: v.optional(handlesValidator()),
     };
   },
@@ -745,17 +734,14 @@ export const hosted = mutation({
     return v.union(
       v.literal("unchanged"),
       v.literal("reset"),
-      v.id("chunkRows"),
       v.object({ folded: heldValidator() }),
       v.object({ reminting: v.number() }),
     );
   },
   handler: async (
     ctx,
-    { rest, handles, seq, ...args },
-  ): Promise<
-    Id<"chunkRows"> | "unchanged" | "reset" | { folded: Held } | { reminting: number }
-  > => {
+    { rest, handles, ...args },
+  ): Promise<"unchanged" | "reset" | { folded: Held } | { reminting: number }> => {
     if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
       return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
@@ -769,45 +755,21 @@ export const hosted = mutation({
     const hosting = new Host(new ConvexStore(ctx));
     const written = await hosting.write(hosted, snap);
     if (typeof written === "string") return written;
-    const { field, table, rowId, name, kind, value, entry } = args;
-    const held = await ctx
-      .runMutation(internal.chunks.started, {
-        field,
-        table,
-        rowId,
-        name,
-        kind,
-        value,
-        rest,
-        ...(entry === undefined ? {} : { entry }),
-        own: [written.row],
-      })
-      .catch((error: unknown) => {
-        if (
-          error instanceof ConvexError &&
-          Reflect.get(Object(error.data), "embeddedUnread") === true
-        )
-          throw error;
-        return null;
-      });
-    return held ?? (await hosting.log(hosted, seq === undefined ? written : { ...written, seq }));
-  },
-});
-
-/** {@link HostedLaw}: a hosted run's row, folded by the field's fold, which starts a field not
- * started, in a nested transaction that throws, rolled back, where that fold does not take it, the
- * row then the log's. */
-export const started = internalMutation({
-  get args() {
-    return askedValidator();
-  },
-  get returns() {
-    return v.object({ folded: heldValidator() });
-  },
-  handler: async (ctx, args): Promise<{ folded: Held }> => {
-    const folding = new Folder(new ConvexStore(ctx, new Map([[args.field, args.rowId]])));
-    const folded = await folding.run({ ...args, kind: ensureKind(args.kind) });
-    if (!folding.held) throw new ConvexError({ embeddedUnheld: true });
+    const { field, table, rowId, name, value, entry } = args;
+    const folding = new Folder(new ConvexStore(ctx, new Map([[field, rowId]])));
+    const folded = await folding.run({
+      field,
+      table,
+      rowId,
+      name,
+      kind: hosted.kind,
+      value,
+      rest,
+      ...(entry === undefined ? {} : { entry }),
+      own: [written],
+    });
+    if (!folding.held)
+      throw hostedError("EMBEDDED_INVARIANT", "a hosted run's row its field's fold did not take");
     return {
       folded:
         folded.kind === "folded" && folded.shown && folding.unmoved()
