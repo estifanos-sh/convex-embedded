@@ -1,3 +1,4 @@
+import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Menu } from "@base-ui/react/menu";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
@@ -329,7 +330,13 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
           {sealed ? <Icon name="locked" size={16} className="muted" label="Private" /> : null}
         </button>
         <span className="rowActions">
-          <SpaceMenu space={id} />
+          <SpaceMenu
+            space={space}
+            onEnd={() => {
+              if (route.kind === "page" && (route.id === home || byId.has(route.id)))
+                router.go({ kind: "home" });
+            }}
+          />
           <button
             className="iconButton small"
             type="button"
@@ -366,23 +373,64 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   );
 }
 
-function SpaceMenu(props: { space: Id<"spaces"> }): ReactElement {
+/**
+ * A space's actions: share it, and end it for the caller, an owner deleting it for everyone and a
+ * member leaving it, each behind a confirmation that names it.
+ */
+function SpaceMenu(props: { space: Space; onEnd: () => void }): ReactElement {
   const shell = useShell();
+  const [ending, setEnding] = useState(false);
+  const remove = useMutation(api.spaces.remove);
+  const leave = useMutation(api.members.remove);
+  const { member, space } = props.space;
+  const owner = member.role === "owner";
+  const end = (): void => {
+    setEnding(false);
+    props.onEnd();
+    (owner ? remove({ id: space._id }) : leave({ id: member._id })).catch(shell.report);
+  };
   return (
-    <Menu.Root>
-      <Menu.Trigger className="iconButton small" aria-label="Space actions">
-        <Icon name="more" size={16} />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
-          <Menu.Popup className="popup menu">
-            <Menu.Item className="menuItem" onClick={() => shell.share(props.space)}>
-              Share space
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <>
+      <Menu.Root>
+        <Menu.Trigger className="iconButton small" aria-label="Space actions">
+          <Icon name="more" size={16} />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
+            <Menu.Popup className="popup menu">
+              <Menu.Item className="menuItem" onClick={() => shell.share(space._id)}>
+                Share space
+              </Menu.Item>
+              <Menu.Item className="menuItem danger" onClick={() => setEnding(true)}>
+                {owner ? "Delete space" : "Leave space"}
+              </Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+      <AlertDialog.Root open={ending} onOpenChange={setEnding}>
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="backdrop" />
+          <AlertDialog.Popup className="sheet confirm">
+            <AlertDialog.Title className="sheetTitle">
+              {owner ? "Delete" : "Leave"} “<SpaceName space={props.space} />
+              ”?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="sheetLede">
+              {owner
+                ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
+                : "Its pages leave your devices. An owner can invite you back."}
+            </AlertDialog.Description>
+            <div className="actions end">
+              <AlertDialog.Close className="button">Cancel</AlertDialog.Close>
+              <button className="button destructive" type="button" onClick={end}>
+                {owner ? "Delete" : "Leave"}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+    </>
   );
 }
 

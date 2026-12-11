@@ -29,7 +29,8 @@ export const pinned = local.query({
     const pages = [];
     for (const pin of pins.page) {
       const page = await ctx.db.get(pin.page);
-      if (page !== null && page.trashedAt === undefined) pages.push(page);
+      if (page === null || page.trashedAt !== undefined) continue;
+      if ((await ctx.db.get(page.space)) !== null) pages.push(page);
     }
     return { ...pins, page: pages };
   },

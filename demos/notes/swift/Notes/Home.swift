@@ -8,6 +8,7 @@ struct HomeScreen: View {
   let app: AppModel
   let workspace: Workspace
   @State private var search: Search?
+  @State private var ending: SpaceModel?
 
   var body: some View {
     Group {
@@ -45,6 +46,7 @@ struct HomeScreen: View {
     .onAppear {
       if search == nil { search = Search(workspace: workspace) }
     }
+    .endingSpace(workspace, asking: $ending)
   }
 
   private var list: some View {
@@ -135,7 +137,7 @@ struct HomeScreen: View {
       .paper()
     } else {
       ForEach(workspace.ordered) { space in
-        SpaceLine(workspace: workspace, space: space)
+        SpaceLine(workspace: workspace, space: space, ending: $ending)
       }
     }
   }
@@ -147,6 +149,7 @@ struct HomeScreen: View {
 private struct SpaceLine: View {
   let workspace: Workspace
   let space: SpaceModel
+  @Binding var ending: SpaceModel?
   @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
   @Environment(\.dynamicTypeSize) private var type
 
@@ -176,6 +179,11 @@ private struct SpaceLine: View {
     }
     .buttonStyle(.plain)
     .paper()
+    .contextMenu {
+      Button("Share", systemImage: Icon.shared.symbol) { workspace.sheet = .share(space.id) }
+      Divider()
+      Button(space.ending, systemImage: Icon.trash.symbol, role: .destructive) { ending = space }
+    }
   }
 
   private var detail: String {
@@ -230,6 +238,40 @@ private struct PageLine: View {
   }
 }
 
+/// Delete space for its owner, Leave space for anyone else, each asked first by a dialog naming the
+/// space; set `asking` to the space to ask.
+struct EndingSpace: ViewModifier {
+  let workspace: Workspace
+  @Binding var asking: SpaceModel?
+
+  func body(content: Content) -> some View {
+    let owner = asking?.role == .owner
+    content.confirmationDialog(
+      owner ? "Delete \(asking?.name ?? "")?" : "Leave \(asking?.name ?? "")?",
+      isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+      titleVisibility: .visible, presenting: asking
+    ) { space in
+      Button(owner ? "Delete space" : "Leave space", role: .destructive) { Task { await workspace.end(space) } }
+    } message: { _ in
+      Text(
+        owner
+          ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
+          : "Its pages leave your devices. An owner can invite you back.")
+    }
+  }
+}
+
+extension View {
+  func endingSpace(_ workspace: Workspace, asking: Binding<SpaceModel?>) -> some View {
+    modifier(EndingSpace(workspace: workspace, asking: asking))
+  }
+}
+
+extension SpaceModel {
+  /// What ending it is called for this account: Delete space for an owner, Leave space for anyone else.
+  var ending: String { role == .owner ? "Delete space" : "Leave space" }
+}
+
 /// Compose: a new page in a space this account edits, or a new space.
 struct ComposeMenu: View {
   let workspace: Workspace
@@ -261,6 +303,7 @@ struct ComposeMenu: View {
 struct SpaceScreen: View {
   let workspace: Workspace
   let space: SpaceModel
+  @State private var ending: SpaceModel?
 
   var body: some View {
     List {
@@ -281,9 +324,15 @@ struct SpaceScreen: View {
       ToolbarItem(placement: .topBarTrailing) {
         Button("Share", systemImage: "person.2") { workspace.sheet = .share(space.id) }
       }
+      ToolbarItem(placement: .topBarTrailing) {
+        Menu("More", systemImage: Icon.more.symbol) {
+          Button(space.ending, systemImage: Icon.trash.symbol, role: .destructive) { ending = space }
+        }
+      }
       ToolbarSpacer(.flexible, placement: .bottomBar)
       ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: space) }
     }
+    .endingSpace(workspace, asking: $ending)
   }
 
   @ViewBuilder private var content: some View {

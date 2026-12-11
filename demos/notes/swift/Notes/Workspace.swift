@@ -203,6 +203,26 @@ final class Workspace {
     await run("pages:trash", ["id": page])
   }
 
+  /// Deletes `space` for everyone in it when this account owns it (`spaces:remove`), or leaves it
+  /// (`members:remove` of its own membership), first closing whatever of it is shown.
+  func end(_ space: SpaceModel) async {
+    if sheet == .share(space.id) { sheet = nil }
+    let shown: (Route) -> Bool = { route in
+      switch route {
+      case .space(let id): id == space.id
+      case .page(let id): space.holds(id)
+      default: false
+      }
+    }
+    path.removeAll(where: shown)
+    if let detail, shown(detail) { self.detail = nil }
+    if space.role == .owner {
+      await run("spaces:remove", ["id": space.id])
+    } else {
+      await run("members:remove", ["id": space.membership.id])
+    }
+  }
+
   func restore(_ page: String) async { await run("pages:restore", ["id": page]) }
 
   func purge(_ page: String) async { await run("pages:purge", ["id": page]) }
@@ -319,7 +339,9 @@ final class SpaceModel: Identifiable {
   }
 
   var kind: SpaceKind { entry.space.kind }
-  var role: Role { (row.value?.member ?? entry.member).role }
+  /// This account's membership of the space.
+  var membership: MemberRow { row.value?.member ?? entry.member }
+  var role: Role { membership.role }
   var home: String? { entry.space.home }
   /// A shared space's name comes with `spaces:list`; a private one's sealed home title, which that
   /// list leaves out, comes with this space's `pages:list`, waiting for this space alone.

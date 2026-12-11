@@ -1,7 +1,8 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/spaces";
+import { internal } from "./_generated/api";
+import { replicated, revisions } from "./_embedded/spaces";
 import { caller, member, membership } from "./lib/access";
 import { memberRow, pageRow, spaceRow } from "./lib/rows";
 import { read as readTime } from "./time";
@@ -101,5 +102,71 @@ export const join = replicated.mutation({
     await ctx.db.insert("readers", { space: invite.space, user });
     await ctx.db.patch(invite._id, { joined: user });
     return invite.space;
+  },
+});
+
+const history = revisions("pages");
+
+/**
+ * Deletes a space, which only an owner may, at once and for good. Its `readers` go in this call:
+ * only a member's own device deletes a keyring's membership (docs/spec/sync/keys.yaml, Added), so
+ * the owner's run removes every member from the space's keyring. Its `members` and the space row
+ * go with them, so every access check refuses what is left; `sweep` deletes the rest a page a
+ * transaction, since a space's pages have no bound a transaction's limits hold.
+ */
+export const remove = replicated.mutation({
+  args: { id: v.id("spaces") },
+  returns: v.null(),
+  handler: async (ctx, { id }) => {
+    await member(ctx, id, "owner");
+    for await (const row of ctx.db
+      .query("readers")
+      .withIndex("by_space_and_user", (q) => q.eq("space", id)))
+      await ctx.db.delete(row._id);
+    for await (const row of ctx.db
+      .query("members")
+      .withIndex("by_space_and_user", (q) => q.eq("space", id)))
+      await ctx.db.delete(row._id);
+    await ctx.db.delete(id);
+    await ctx.scheduler.runAfter(0, internal.spaces.sweep, { space: id });
+    return null;
+  },
+});
+
+/**
+ * A removed space's next page, its tags and its savepoints' revisions, then itself for the rest;
+ * `pages.sweep` deletes the page's blocks, orders, files, comments and saved rows. Once no page is
+ * left, the space's invite rows.
+ */
+export const sweep = replicated.internalMutation({
+  args: { space: v.id("spaces") },
+  returns: v.null(),
+  handler: async (ctx, { space }) => {
+    const page = await ctx.db
+      .query("pages")
+      .withIndex("by_space_and_trashedAt_and_updatedAt", (q) => q.eq("space", space))
+      .first();
+    if (page === null) {
+      for await (const row of ctx.db
+        .query("invites")
+        .withIndex("by_space_and_joined", (q) => q.eq("space", space)))
+        await ctx.db.delete(row._id);
+      return null;
+    }
+    for await (const row of ctx.db
+      .query("meta")
+      .withIndex("by_page", (q) => q.eq("page", page._id)))
+      await ctx.db.delete(row._id);
+    let cursor: string | null = null;
+    for (let done = false; !done;) {
+      const listed = await history.list(ctx, page._id, { numItems: 64, cursor });
+      for (const revision of listed.page)
+        if (revision.status !== "active") await history.remove(ctx, page._id, revision.revId);
+      ({ continueCursor: cursor, isDone: done } = listed);
+    }
+    await ctx.db.delete(page._id);
+    await ctx.scheduler.runAfter(0, internal.pages.sweep, { pages: [page._id] });
+    await ctx.scheduler.runAfter(0, internal.spaces.sweep, { space });
+    return null;
   },
 });

@@ -21,6 +21,14 @@ export const { replicated, revisions } = new Module<typeof schema>({
   analysis,
   contexts,
   manifest: {
-    spaces: { create: "mutation", get: "query", join: "mutation", list: "query" },
+    pages: { sweep: "internal mutation" },
+    spaces: {
+      create: "mutation",
+      get: "query",
+      join: "mutation",
+      list: "query",
+      remove: "mutation",
+      sweep: "internal mutation",
+    },
   },
 });

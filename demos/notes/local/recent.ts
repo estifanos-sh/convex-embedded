@@ -30,7 +30,8 @@ export const list = local.query({
     const pages = [];
     for (const visit of visits.page) {
       const page = await ctx.db.get(visit.page);
-      if (page !== null && page.trashedAt === undefined) pages.push({ page, at: visit.at });
+      if (page === null || page.trashedAt !== undefined) continue;
+      if ((await ctx.db.get(page.space)) !== null) pages.push({ page, at: visit.at });
     }
     return { ...visits, page: pages };
   },

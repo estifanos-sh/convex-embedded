@@ -14,6 +14,7 @@ struct ShareSheet: View {
   @State private var members: Pages<MemberRow>?
   @State private var links: Pages<InviteRow>?
   @State private var verifying = false
+  @State private var ending: SpaceModel?
 
   var body: some View {
     NavigationStack {
@@ -35,8 +36,14 @@ struct ShareSheet: View {
         if space.role == .owner {
           Links(workspace: workspace, space: space, open: links)
         }
+        Section {
+          Button(space.ending, role: .destructive) { ending = space }
+            .foregroundStyle(Theme.contentError)
+        }
+        .paper()
       }
       .grouped()
+      .endingSpace(workspace, asking: $ending)
       .background(Theme.backgroundTertiary)
       .navigationTitle(space.name)
       .navigationBarTitleDisplayMode(.inline)
