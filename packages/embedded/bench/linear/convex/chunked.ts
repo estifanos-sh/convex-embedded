@@ -24,7 +24,7 @@ import { KINDS, type Named, decodeNamed } from "../chunkkinds";
 import schema from "./schema";
 import type { Further } from "../../../src/component/chunked/further";
 import { Head } from "../../../src/component/chunked/head";
-import { Heads } from "../../../src/server/heads";
+import { Push } from "../../../src/component/chunked/push";
 import { Paged } from "../../../src/server/paged";
 import { type Logged, Records, writerTie } from "../../../src/component/chunked/records";
 import { type Snap, Snapshot } from "../../../src/component/chunked/snapshot";
@@ -179,7 +179,7 @@ export const push = mutation({
       return { head, logged, verdicts };
     };
     const stale = await judge(false).catch((error: unknown) => {
-      if (Heads.unread(error)) return undefined;
+      if (Push.unread(error)) return undefined;
       throw error;
     });
     const { head, logged, verdicts } = stale ?? (await judge(true));

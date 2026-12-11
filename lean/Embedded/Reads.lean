@@ -39,7 +39,7 @@ def step (s : Nat → σ) (r : Rec σ) : Nat → σ :=
 /-- `S` past the call's records `rs`, from the head on the push's snapshot `s0`. -/
 def heads (s0 : Nat → σ) (rs : List (Rec σ)) : Nat → σ := rs.foldl step s0
 
-/-- What record `k` naming `f` reads of it: `render(S)` before its edit (`server/heads.ts`,
+/-- What record `k` naming `f` reads of it: `render(S)` before its edit (`component/chunked/push.ts`,
 `prepare`). -/
 def named (s0 : Nat → σ) (rs : List (Rec σ)) (k : Nat) (f : Nat) : σ := heads s0 (rs.take k) f
 

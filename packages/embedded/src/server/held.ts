@@ -2,7 +2,7 @@ import type { Kind } from "../sequence/schema";
 import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 
 /**
- * A field kind a device holds as chunks ({@link Holds}). Apart from `Heads`, whose push-call
+ * A field kind a device holds as chunks ({@link Holds}). Apart from `Push`, whose push-call
  * engine no replicated function's own module runs, so each module that only asks which fields are
  * held loads none of it.
  */

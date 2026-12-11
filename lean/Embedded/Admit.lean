@@ -4,7 +4,7 @@
 What becomes of one pushed record of held fields on the deployment from the moment its call reaches
 it until it is answered or refused typed: one state union (`State`) and
 one total step (`step`), the machine the deployment's port
-(`packages/embedded/src/component/chunked/admit.ts`, performed by `server/heads.ts`) is. The device
+(`packages/embedded/src/component/chunked/admit.ts`, performed by `component/chunked/push.ts`) is. The device
 decides no part of it: it sends a record once its field is keyed (`docs/spec/fields/log.yaml`,
 Unlanded) and takes up the verdicts it is answered.
 

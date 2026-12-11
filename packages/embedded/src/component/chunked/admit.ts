@@ -83,7 +83,7 @@ export const INADMISSIBLE = "EMBEDDED_INADMISSIBLE";
  * field at a time ({@link Prepared}, {@link Commands}, {@link Versioned}), judged
  * one held field at a time once it ran ({@link Turn}), and answered with its verdicts up to the
  * last not applied ({@link Verdicts}); a refusal of a record prepared ahead of its run is dropped,
- * to be prepared again in its turn. `server/heads.ts` performs what a step returns and decides
+ * to be prepared again in its turn. `component/chunked/push.ts` performs what a step returns and decides
  * nothing it decided. An event a state does not take changes nothing and does nothing.
  */
 export class Admit {

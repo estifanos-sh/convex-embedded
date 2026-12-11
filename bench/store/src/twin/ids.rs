@@ -2,7 +2,7 @@
 //! history cannot reach (docs/spec/storage/ids.md, Named). A device inserts `inserts`
 //! blocks, each writing the id it minted for the row into a plain-value list of a parent, and the
 //! deployment's handler files each row under another id, so every answer replaces the id the
-//! record wrote (`Ran::More`), as a held field's correction does (`server/heads.ts`). The device
+//! record wrote (`Ran::More`), as a held field's correction does (`component/chunked/push.ts`). The device
 //! pushes after every `every` inserts, and the last shape never pushes until all are written.
 //! Every device's view must be the deployment's list, naming each block by the hosted id and in
 //! the order written. Every write names each id as the view holds its row, as the store does

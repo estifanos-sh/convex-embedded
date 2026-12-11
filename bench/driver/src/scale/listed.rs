@@ -6,7 +6,7 @@
 //! and whose insert settled, so the store holds each block's lineage pair:
 //!
 //! - `corrected`: the deployment's held list names each block by its hosted id, as its run's
-//!   correction of each insert's record wrote it (`server/heads.ts`), and the paper lands holding
+//!   correction of each insert's record wrote it (`component/chunked/push.ts`), and the paper lands holding
 //!   that list, no record pending;
 //! - `own`: each insert appends its block to the paper's list as `papers:insert` does, by the
 //!   minted id, its record still pending once the insert settled.

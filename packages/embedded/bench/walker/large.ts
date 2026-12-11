@@ -5,7 +5,7 @@
  * Convex charges no transaction for, and their `S` in the transaction, as a call sent whole reads
  * it, the shared run (`Runs.run`), whose handler
  * reads every row, writes `WRITTEN` of them whole, then calls a nested mutation writing the first,
- * and the call's hold (`Folds.hold`) of each field the record wrote, as `Heads.log` hands it. Counts
+ * and the call's hold (`Folds.hold`) of each field the record wrote, as `Push.log` hands it. Counts
  * the documents and bytes each reads, by the line of `src/server` that read them, against the
  * reads plain Convex makes of the same handler: each `get`, and each `patch` reading its row
  * ({@link Replay}).

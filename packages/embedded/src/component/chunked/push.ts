@@ -8,10 +8,10 @@
  * of its settle.
  */
 import { ConvexError, type Value } from "convex/values";
-import type { FunctionArgs, GenericDataModel, GenericMutationCtx } from "convex/server";
+import type { FunctionArgs } from "convex/server";
 
-import { Addressed } from "../component/chunked/addressed";
-import { Lineage } from "../component/sequenced/lineage";
+import { Addressed } from "./addressed";
+import { Lineage } from "../sequenced/lineage";
 import {
   Admit,
   type Cause,
@@ -20,39 +20,38 @@ import {
   type Prep,
   type Stepped,
   type Wrote as Left,
-} from "../component/chunked/admit";
-import type { Kept } from "../component/chunked/applied";
-import type { Further } from "../component/chunked/further";
-import type { Doc } from "../component/server";
-import { Folds as Chunked } from "../component/chunked/folds";
-import { Head } from "../component/chunked/head";
-import { Judged } from "../component/sequenced/judged";
-import { Log, type Entry } from "../component/chunked/log";
-import { Meter } from "../component/meter";
-import { type Logged, Records, writerTie } from "../component/chunked/records";
-import { type Snap, Snapshot } from "../component/chunked/snapshot";
-import { FIRST, type Pair, type Version, digest } from "../component/chunked/version";
-import type { Edited } from "../sequence/chunk/fold";
-import { Row } from "../sequence/chunk/op";
-import { Values } from "../sequence/values";
-import type { Kind } from "../sequence/schema";
-import { hostedError, inadmissible } from "../lib/error";
-import { LIMITS } from "../lib/limits";
-import { Limit, type Usage } from "../lib/limit";
-import type { Bare, HeldVerdicts, Refused } from "../component/sequenced/answers";
-import { compare } from "../lib/compare";
-import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "./batch";
-import type { Landed } from "./batch";
-import { type Checked, Folds, type Place, type Stored } from "./folds";
-import { Settles, type Wake, valueOf } from "./settles";
-import { HeldKind } from "./held";
-import { Transport } from "./transport";
-import { record as recordOf } from "../lib/record";
-import { Unminted } from "./unminted";
-import { Respelled as Names } from "./respelled";
-import { Paged } from "./paged";
-import type { EmbeddedComponent } from "./define";
-import type { Installation } from "./installation";
+} from "./admit";
+import type { Kept } from "./applied";
+import type { Further } from "./further";
+import type { Doc } from "../server";
+import { Folds as Chunked } from "./folds";
+import { Head } from "./head";
+import { Judged } from "../sequenced/judged";
+import { Log, type Entry } from "./log";
+import { type Logged, Records, writerTie } from "./records";
+import { type Snap, Snapshot } from "./snapshot";
+import { FIRST, type Pair, type Version, digest } from "./version";
+import type { Edited } from "../../sequence/chunk/fold";
+import { Row } from "../../sequence/chunk/op";
+import { Values } from "../../sequence/values";
+import type { Kind } from "../../sequence/schema";
+import { hostedError, inadmissible } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import { Limit, type Usage } from "../../lib/limit";
+import type { Bare, HeldVerdicts, Refused } from "../sequenced/answers";
+import { compare } from "../../lib/compare";
+import type { HeldAnswer, HeldCall, HeldField, Pushed, Stood, Wrote } from "../../server/batch";
+import type { Landed } from "../../server/batch";
+import { type Checked, Folds, type Place, type Stored } from "../../server/folds";
+import { type Wake, valueOf } from "../../server/settles";
+import { HeldKind } from "../../server/held";
+import { Transport } from "../../server/transport";
+import { record as recordOf } from "../../lib/record";
+import { Unminted } from "../../server/unminted";
+import { Respelled as Names } from "../../server/respelled";
+import { Paged } from "../../server/paged";
+import type { EmbeddedComponent } from "../../server/define";
+import type { Source } from "./source";
 import type {
   Adopted,
   Applied,
@@ -68,20 +67,18 @@ import type {
   Removed,
   Unlanded,
   Woken,
-} from "../../../../docs/spec/fields/log.yaml";
-import type { Cut, Holds, Turn, Verdicts } from "../../../../docs/spec/fields/merge.yaml";
-import type { Resent } from "../../../../docs/spec/sync/reclaim.yaml";
-import type { Respelled } from "../../../../docs/spec/fields/lineage.yaml";
-import type { Commands } from "../../../../docs/spec/fields/kinds.yaml";
-import type { Seated as SeatedLaw } from "../../../../docs/spec/mutations/nested.yaml";
-import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
+} from "../../../../../docs/spec/fields/log.yaml";
+import type { Cut, Holds, Turn, Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
+import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
+import type { Commands } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Seated as SeatedLaw } from "../../../../../docs/spec/mutations/nested.yaml";
+import type { Runs as RunsLaw } from "../../../../../docs/spec/mutations/replay.yaml";
+import type { Patch } from "../../../../../docs/spec/mutations/revisions.yaml";
 import type {
   Replay,
   Viewed as ViewedLaw,
-} from "../../../../docs/spec/runtime/limits/transactions.yaml";
-
-type Ctx = GenericMutationCtx<GenericDataModel>;
+} from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 /** What a record's handler runs with for one held field it names: each value at most once, and
  * only where the handler reads it ({@link Carried}). */
@@ -122,8 +119,8 @@ export interface Prepared {
   readonly emptied?: true;
 }
 
-/** A record prepared, or refused: the call answers the refusal ({@link Heads.reject}) or, for a
- * record prepared ahead of its run, drops it ({@link Heads.drop}). */
+/** A record prepared, or refused: the call answers the refusal ({@link Push.reject}) or, for a
+ * record prepared ahead of its run, drops it ({@link Push.drop}). */
 export type Preparation =
   | { readonly kind: "ready"; readonly held: readonly Prepared[] }
   | { readonly kind: "refused" };
@@ -226,7 +223,7 @@ interface Taken {
   readonly respelled: boolean;
 }
 
-export class Heads {
+export class Push {
   readonly #fields = new Map<string, Held>();
   /** Each record's rows of a field, decoded once, by field and record counter. */
   readonly #edits = new Map<string, Edited[]>();
@@ -262,8 +259,7 @@ export class Heads {
   /** `places`: every held field the call's records carry; `held`: each record's entries; `born`:
    * each row a record the call runs inserts, by table and hosted id. */
   constructor(
-    private readonly ctx: Ctx,
-    private readonly installation: Installation,
+    private readonly source: Source,
     private readonly call: HeldCall,
     private readonly places: readonly Place[],
     held: readonly (readonly HeldField[])[],
@@ -276,7 +272,7 @@ export class Heads {
           address,
           ops: Row.decode(new Uint8Array(row), Row.OWN, own).ops,
         }));
-        this.#edits.set(Heads.#key(entry.field, entry.counter), edits);
+        this.#edits.set(Push.#key(entry.field, entry.counter), edits);
         const ops = this.#ops.get(entry.field) ?? [];
         ops.push(stored(Addressed.encode(edits, own)));
         this.#ops.set(entry.field, ops);
@@ -294,14 +290,14 @@ export class Heads {
   ): Place[] {
     const out = new Map<string, Place>();
     for (const place of named) {
-      const key = Heads.#at(place.table, place.rowId, place.name);
+      const key = Push.#at(place.table, place.rowId, place.name);
       if (!out.has(key)) out.set(key, place);
     }
     for (const { table, rowId, lineage } of new Map(
       rows.map((row) => [`${row.table}\u0000${row.rowId}`, row] as const),
     ).values())
       for (const [name, kind] of kinds.get(table) ?? []) {
-        const key = Heads.#at(table, rowId, name);
+        const key = Push.#at(table, rowId, name);
         if (HeldKind.decode(kind) !== undefined && !out.has(key))
           out.set(key, { field: Lineage.ref(table, lineage, name), table, rowId, name });
       }
@@ -343,11 +339,7 @@ export class Heads {
         `${field}\u0000${version.counter}\u0000${version.nonce}\u0000${inc}`;
       const unread = incs.filter((inc) => !this.#furthered.has(key(inc)));
       if (unread.length > 0) {
-        const docs = await this.ctx.runQuery(
-          Folds.FURTHER,
-          { field, incs: unread, version },
-          { useStaleSnapshot: true },
-        );
+        const docs = await this.source.bodies(field, unread, version);
         if (docs === null) return undefined;
         const parts = new Map<number, Doc<"chunkBodies">[]>(unread.map((inc) => [inc, []]));
         for (const doc of docs) parts.get(doc.inc)?.push(doc);
@@ -400,7 +392,7 @@ export class Heads {
       })),
     });
     const viewed = new Map<string, Viewed>();
-    const now = this.ctx.meta.getSnapshotTs();
+    const now = this.source.now;
     let writer: Snap | undefined;
     const take = (places: readonly Place[], checked: Checked): void => {
       writer = checked.writer;
@@ -438,21 +430,8 @@ export class Heads {
         const mine = own.map(({ place }) => place);
         const checked =
           first?.reserve === undefined
-            ? await Folds.check(
-                this.ctx,
-                this.installation,
-                asking(mine, unstarted),
-                false,
-                rowsOf(own),
-              )
-            : await Folds.check(
-                this.ctx,
-                this.installation,
-                asking(mine, unstarted),
-                false,
-                rowsOf(own),
-                first.reserve,
-              );
+            ? await this.source.check(asking(mine, unstarted), false, rowsOf(own))
+            : await this.source.check(asking(mine, unstarted), false, rowsOf(own), first.reserve);
         if (checked === undefined || checked.fields.length < mine.length)
           throw inadmissible("limitExceeded", Limit.text("databaseQueries"));
         take(mine, checked);
@@ -460,9 +439,7 @@ export class Heads {
       }
       if (rest.length === 0) return out;
       const theirs = rest.map(({ place }) => place);
-      const checked = await Folds.check(
-        this.ctx,
-        this.installation,
+      const checked = await this.source.check(
         asking(theirs, unstarted),
         false,
         rowsOf(rest),
@@ -494,10 +471,10 @@ export class Heads {
       await transacted(
         read,
         undefined,
-        read.length === 0 ? undefined : await Folds.stored(this.ctx, this.installation, read),
+        read.length === 0 ? undefined : await this.source.stored(read),
       );
     else {
-      const stale = await Folds.check(this.ctx, this.installation, asking(read), true);
+      const stale = await this.source.check(asking(read), true);
       const behind = read.filter((_, at) => stale.fields[at]?.snap.behind === true);
       const before = new Map(read.map((place, at) => [place.field, stale.fields[at]] as const));
       const unstarted = new Set(
@@ -536,7 +513,7 @@ export class Heads {
       } else await transacted(read, undefined, stored(stale, read));
     }
     for (const place of this.places) {
-      const kind = this.installation.kinds.get(place.table)?.get(place.name);
+      const kind = this.source.kind(place.table, place.name);
       if (writer === undefined || kind === undefined || !this.#born(place)) continue;
       const value = valueOf(null, place.name, kind);
       viewed.set(place.field, {
@@ -608,7 +585,7 @@ export class Heads {
     if (
       holding === undefined ||
       holding.logged.length > 0 ||
-      holding.pending.length !== Heads.#ahead(holding)
+      holding.pending.length !== Push.#ahead(holding)
     )
       return;
     const now = await value(holding.place);
@@ -629,7 +606,7 @@ export class Heads {
   ): Promise<Viewed | undefined> {
     const checked = viewed.get(place.field);
     if (checked === undefined || digest(written) === checked.digest) return checked;
-    const again = await Folds.check(this.ctx, this.installation, {
+    const again = await this.source.check({
       writer: this.call.writer,
       whole: this.call.whole,
       fields: [{ ...place, ops: this.#ops.get(place.field) ?? [] }],
@@ -640,7 +617,7 @@ export class Heads {
     const now = {
       ...field,
       snap: Snapshot.join(field.snap, again.writer),
-      current: again.at === this.ctx.meta.getSnapshotTs(),
+      current: again.at === this.source.now,
     };
     viewed.set(place.field, now);
     return now;
@@ -651,7 +628,7 @@ export class Heads {
    * record logged before it, so a rebuild applies only the records since. */
   async #rebuild(holding: Held, kept: Held["pending"] = []): Promise<void> {
     const head = await this.#reopened(holding);
-    for (const { ops } of kept) await Heads.#applied(head, ops);
+    for (const { ops } of kept) await Push.#applied(head, ops);
     holding.head = head;
     holding.shown = undefined;
     holding.pending.splice(0, holding.pending.length, ...kept);
@@ -666,9 +643,7 @@ export class Heads {
     written: Value,
     spelling: Names,
   ): Promise<boolean> {
-    const parts = await Folds.kept(
-      this.ctx,
-      this.installation,
+    const parts = await this.source.kept(
       holding.place.field,
       holding.pair?.control ?? FIRST,
       holding.pair?.control === undefined ? undefined : holding.pair.seed,
@@ -677,9 +652,9 @@ export class Heads {
     if (undone === undefined) return false;
     const head = await this.#reopened(holding);
     const read = await head.render();
-    if ((await Heads.#applied(head, ops)) !== undefined) return false;
+    if ((await Push.#applied(head, ops)) !== undefined) return false;
     for (const { index, edits } of undone)
-      if ((await Heads.#applied(head, edits, index)) !== undefined) return false;
+      if ((await Push.#applied(head, edits, index)) !== undefined) return false;
     const rendered = await head.render();
     return (
       Values.equal(spelling.written(rendered), written) ||
@@ -695,7 +670,7 @@ export class Heads {
         field: place.field,
         kind,
         writer: this.call.writer,
-        digest: Heads.#digest(holding, checked.value),
+        digest: Push.#digest(holding, checked.value),
         ops: [],
         ...(this.#born(place) ? { born: true } : {}),
       },
@@ -706,7 +681,7 @@ export class Heads {
     );
     head.carry(holding.head.counter);
     for (const logged of holding.logged.slice(base?.logged ?? 0))
-      await Heads.#applied(head, Records.folded(logged));
+      await Push.#applied(head, Records.folded(logged));
     return head;
   }
 
@@ -780,7 +755,7 @@ export class Heads {
 
   /** `S` without the records prepared ahead that did not run. */
   async #behind(holding: Held): Promise<void> {
-    const ahead = Heads.#ahead(holding);
+    const ahead = Push.#ahead(holding);
     if (ahead > 0)
       await this.#rebuild(holding, holding.pending.slice(0, holding.pending.length - ahead));
   }
@@ -791,9 +766,9 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       const next =
-        holding === undefined || Heads.#ahead(holding) === 0
+        holding === undefined || Push.#ahead(holding) === 0
           ? undefined
-          : holding.pending[holding.pending.length - Heads.#ahead(holding)];
+          : holding.pending[holding.pending.length - Push.#ahead(holding)];
       if (next?.counter !== held.counter) return undefined;
       out.push(next.prepared);
     }
@@ -822,7 +797,7 @@ export class Heads {
   static #commands(this: void, record: Pushed, edits: Map<string, Edited[]>): number {
     let commands = 0;
     for (const held of record.held ?? [])
-      for (const edited of edits.get(Heads.#key(held.field, held.counter)) ?? [])
+      for (const edited of edits.get(Push.#key(held.field, held.counter)) ?? [])
         commands += edited.ops.length;
     return commands;
   }
@@ -844,7 +819,7 @@ export class Heads {
   static #stored(this: void, holding: Held, read: Value): boolean {
     return (
       holding.stored === true &&
-      holding.physical === Heads.#digest(holding, holding.checked.value) &&
+      holding.physical === Push.#digest(holding, holding.checked.value) &&
       Values.equal(read, holding.checked.value)
     );
   }
@@ -856,10 +831,10 @@ export class Heads {
   }
 
   static async #read(this: void, holding: Held): Promise<Value | undefined> {
-    const ahead = Heads.#ahead(holding);
+    const ahead = Push.#ahead(holding);
     if (ahead > 0) return holding.pending[holding.pending.length - ahead]?.prepared.read;
-    const read = await Heads.#render(holding);
-    return Heads.#stored(holding, read) ? undefined : read;
+    const read = await Push.#render(holding);
+    return Push.#stored(holding, read) ? undefined : read;
   }
 
   /** {@link Carried}: what the next record reads of each held field it does not name of `rows`, the
@@ -903,7 +878,7 @@ export class Heads {
         reserve,
       );
       for (const place of this.places) {
-        const kind = HeldKind.decode(this.installation.kinds.get(place.table)?.get(place.name));
+        const kind = HeldKind.decode(this.source.kind(place.table, place.name));
         if (kind === undefined || !viewed.has(place.field) || this.#fields.has(place.field))
           continue;
         const holding = await this.#open(place, kind, value);
@@ -924,7 +899,7 @@ export class Heads {
       holding.moved = false;
       holding.handed = this.#run;
       this.#dirty.delete(holding);
-      const read = await Heads.#read(holding);
+      const read = await Push.#read(holding);
       if (fresh && read === undefined) return;
       const { table, rowId, name } = holding.place;
       out.push({
@@ -943,7 +918,7 @@ export class Heads {
         if (fresh && !unfolded.has(field)) continue;
         seen.add(holding);
         if (holding.wide === this.#run && !(fresh || holding.moved)) continue;
-        const stood = await Heads.#read(holding);
+        const stood = await Push.#read(holding);
         if (fresh && stood === undefined) continue;
         holding.moved = false;
         holding.handed = this.#run;
@@ -1042,7 +1017,7 @@ export class Heads {
     const prep: Prep =
       again !== undefined
         ? "again"
-        : Heads.#commands(record, this.#edits) > LIMITS.recordCommands
+        : Push.#commands(record, this.#edits) > LIMITS.recordCommands
           ? "over"
           : "fresh";
     const touched: Held[] = [];
@@ -1061,8 +1036,8 @@ export class Heads {
     const out: Prepared[] = [];
     const pending: [Held, Held["pending"][number]][] = [];
     for (const held of record.held ?? []) {
-      const kind = HeldKind.decode(this.installation.kinds.get(held.table)?.get(held.name));
-      const edits = this.#edits.get(Heads.#key(held.field, held.counter));
+      const kind = HeldKind.decode(this.source.kind(held.table, held.name));
+      const edits = this.#edits.get(Push.#key(held.field, held.counter));
       if (kind === undefined || edits === undefined) {
         const unheld = this.#step(record, { kind: "field", fielded: { kind: "unheld" } });
         return await this.#done(record, unheld, touched);
@@ -1093,9 +1068,9 @@ export class Heads {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
       }
-      if (holding.pending.length === 0) Heads.#base(holding);
+      if (holding.pending.length === 0) Push.#base(holding);
       const before = holding.pending.at(-1);
-      const read = await Heads.#render(holding);
+      const read = await Push.#render(holding);
       touched.push(holding);
       const fielded: Fielded = holding.head.moved(held.pair)
         ? { kind: "moved" }
@@ -1120,7 +1095,7 @@ export class Heads {
         table: held.table,
         rowId: held.rowId,
         name: held.name,
-        ...(Heads.#stored(holding, read) ? {} : { read }),
+        ...(Push.#stored(holding, read) ? {} : { read }),
         ...(held.argument === undefined ? {} : { argument: held.argument, expected }),
         digest: digest(expected),
         ...(unminted === undefined ? {} : { unminted: digest(unminted) }),
@@ -1320,7 +1295,7 @@ export class Heads {
     for (const held of record.held ?? []) {
       const holding = this.#fields.get(held.field);
       if (holding === undefined) throw hostedError("EMBEDDED_INVARIANT", "a held field unprepared");
-      if (holding.pending.length <= Heads.#ahead(holding))
+      if (holding.pending.length <= Push.#ahead(holding))
         throw hostedError(
           "EMBEDDED_INVARIANT",
           "a held record judged before it was prepared again",
@@ -1358,7 +1333,7 @@ export class Heads {
         (rewritten !== undefined ||
           (left?.written !== undefined &&
             Values.equal(spelling.written(prepared.expected), left.written)));
-      const each = Heads.#left(left, spelled, restored);
+      const each = Push.#left(left, spelled, restored);
       const found: Taken = {
         wrote: prepared.unkeyed ? Admit.unkeyed(each) : each,
         next: restored ? undefined : (left?.written ?? rewritten),
@@ -1392,7 +1367,7 @@ export class Heads {
                 ops: [],
                 retracted: true,
               });
-              kept = Heads.#ran(holding.pending, ran);
+              kept = Push.#ran(holding.pending, ran);
               holding.pending.splice(0);
               holding.stage = { kind: "applied" as const, ahead: 0 };
               answers.push({ verdict: "refused", code: effect.verdict.refused });
@@ -1417,7 +1392,7 @@ export class Heads {
                 });
                 if (holding.stage.kind === "applied") await this.#rebuild(holding);
                 else {
-                  kept = Heads.#ran(holding.pending, ran);
+                  kept = Push.#ran(holding.pending, ran);
                   holding.stage = { kind: "applied" as const, ahead: 0 };
                   holding.pending.splice(0);
                   holding.shown = undefined;
@@ -1445,11 +1420,11 @@ export class Heads {
             break;
           case "correct": {
             if (holding.stage.kind === "unapplied") {
-              kept = Heads.#ran(holding.pending, ran);
+              kept = Push.#ran(holding.pending, ran);
               holding.stage = { kind: "applied" as const, ahead: 0 };
               holding.pending.splice(0);
             } else if (holding.pending.length > 0) {
-              kept = respelled ? Heads.#ran(holding.pending, ran) : [];
+              kept = respelled ? Push.#ran(holding.pending, ran) : [];
               await this.#rebuild(holding);
               if ((await holding.head.admit(ops)).kind !== "taken")
                 throw hostedError(
@@ -1494,7 +1469,7 @@ export class Heads {
         const holding = this.#fields.get(field);
         if (holding === undefined) continue;
         holding.wrote = true;
-        if (answered.has(Heads.#at(table, rowId, holding.place.name))) continue;
+        if (answered.has(Push.#at(table, rowId, holding.place.name))) continue;
         holding.physical = undefined;
         if (holding.seat !== undefined) delete holding.seat.row;
       }
@@ -1526,7 +1501,7 @@ export class Heads {
     );
     for (const holding of this.#fields.values())
       if (holding.seat !== undefined && !handed.has(holding))
-        await Folds.unseat(this.ctx, holding.place, {
+        await this.source.unseat(holding.place, {
           base: holding.checked.value,
           digest: holding.seat.digest,
           ...(holding.seat.row === undefined ? {} : { row: holding.seat.row }),
@@ -1544,9 +1519,7 @@ export class Heads {
     for (const { holding, last: counter } of logged)
       if (handed.has(holding)) last = Math.max(last ?? counter, counter);
     const verdicts = Paged.encode(this.#kept(bare.map(({ holding }) => holding)));
-    const folded = await Folds.hold(
-      this.ctx,
-      this.installation,
+    const folded = await this.source.hold(
       logged.flatMap(({ holding, row }) =>
         handed.has(holding) ? [this.#holds(holding, row)] : [],
       ),
@@ -1589,7 +1562,7 @@ export class Heads {
       const key = `${table}\u0000${rowId}`;
       woken.set(key, { table, rowId });
     }
-    const wake = await new Settles(this.ctx.scheduler).rows([...woken.values()]);
+    const wake = await this.source.wake([...woken.values()]);
     const rows = left.map(({ row }) => {
       if (wake === undefined) throw hostedError("EMBEDDED_INVARIANT", "a logged field unwoken");
       return { ...row, wake };
@@ -1598,9 +1571,8 @@ export class Heads {
     for (const { holding, last } of logged)
       if (held.has(holding.place.field)) through = Math.max(through ?? last, last);
     if (folded.marked && rows.length === 0) return landed;
-    await this.ctx
-      .runMutation(
-        this.installation.component.chunks.log,
+    await this.source
+      .log(
         folded.marked
           ? { writer, rows: Paged.encode(rows), forget: [], marked: true }
           : {
@@ -1614,7 +1586,7 @@ export class Heads {
             },
       )
       .catch(async (error: unknown) => {
-        throw (await new Meter(this.ctx).refuse(error)) ?? error;
+        throw (await this.source.refuse(error)) ?? error;
       });
     return landed;
   }
@@ -1630,7 +1602,7 @@ export class Heads {
       seq: (logged[0]?.record ?? 0) + 1,
       ...(identity === undefined ? {} : { principal: identity }),
       ...(holding.pair === undefined ? {} : { pair: holding.pair }),
-      ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
+      ...(holding.started ? {} : { seed: Push.#digest(holding, holding.checked.value) }),
     };
   }
 
@@ -1662,7 +1634,7 @@ export class Heads {
         ? { named: { writer: this.call.writer, ...holding.head.indexed } }
         : {}),
       read: holding.checked.value,
-      digest: Heads.#digest(holding, holding.checked.value),
+      digest: Push.#digest(holding, holding.checked.value),
       ...(holding.started ? { viewed: holding.head.field.control.version.counter } : {}),
       ...(holding.wrote ? {} : { leaves: holding.physical ?? holding.row }),
       logged: Log.bytes(this.call.writer, row),
@@ -1698,7 +1670,7 @@ export class Heads {
         cuts: kept.map((count) => holding.logged.length + count),
       });
     }
-    return fields.length === 0 ? undefined : await Folds.trial(this.ctx, this.installation, fields);
+    return fields.length === 0 ? undefined : await this.source.trial(fields);
   }
 
   /** {@link Hold}: what the trial `args` found, every field held or not, and what it would
@@ -1706,7 +1678,7 @@ export class Heads {
   async tried(
     args: Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room">,
   ): Promise<{ held: boolean; refused?: Refused }> {
-    return await Folds.try(this.ctx, this.installation, args);
+    return await this.source.try(args);
   }
 
   /** What each record's receipt keeps of the call: its held verdicts, and each field the call

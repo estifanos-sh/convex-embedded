@@ -113,7 +113,7 @@ export const heldFieldValidator = () =>
   });
 export type HeldField = Infer<ReturnType<typeof heldFieldValidator>>;
 
-/** What a record's handler runs with for a field held as chunks (`heads.ts`, Prepared). */
+/** What a record's handler runs with for a field held as chunks (`component/chunked/push.ts`, Prepared). */
 export const headValidator = () =>
   v.object({
     table: v.string(),
@@ -145,7 +145,7 @@ export const headValidator = () =>
 /** A held field a record does not name, as the head on the push's snapshot and the call's records
  * before it left it, which the record's reads of it answer from it on; none where that is the
  * row's value; `named` where a record of the call named it, so every later record reads it,
- * whatever its rows (`heads.ts`, Prepared). */
+ * whatever its rows (`component/chunked/push.ts`, Prepared). */
 export const stoodValidator = () =>
   v.object({
     table: v.string(),

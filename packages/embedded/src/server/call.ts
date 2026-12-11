@@ -53,7 +53,8 @@ import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Bases } from "./bases";
 import { Chain } from "./chain";
-import { Heads, type Prepared, type Preparation } from "./heads";
+import { Push, type Prepared, type Preparation } from "../component/chunked/push";
+import { Installed } from "./source";
 import { Folds, type Place } from "./folds";
 import { Lineages } from "./lineage";
 import { type Miss, Missed } from "./missed";
@@ -195,7 +196,7 @@ export class Call {
   /** {@link Resent}: each field a resent record's call held bare, as its receipt answers it. */
   readonly #bare = new Map<string, Landed>();
   #identity: string | undefined;
-  #heads: Heads | undefined;
+  #heads: Push | undefined;
   /** The counter the replica is settled through, once a record of this call was reclaimed. */
   #reclaimed: number | undefined;
   /** {@link Admitted} */
@@ -353,7 +354,7 @@ export class Call {
 
   /** The call's held fields: every one its records name, each row its records name bound in one
    * lookup, with the rows its records run insert ({@link Born}). */
-  async #open(call: HeldCall): Promise<Heads> {
+  async #open(call: HeldCall): Promise<Push> {
     const { request, installation } = this;
     const held = request.records.flatMap(({ held }) => held ?? []);
     const named = [...held, ...request.records.flatMap(({ unfolded }) => unfolded ?? [])];
@@ -370,11 +371,10 @@ export class Call {
     const hosted = (at: number, rowId: string): string => bound[at]?.rowId ?? rowId;
     for (const { table, rowId } of bound.slice(rows.length))
       this.#inserted.add(`${table}\u0000${rowId}`);
-    return new Heads(
-      this.#guarded,
-      installation,
+    return new Push(
+      new Installed(this.#guarded, installation),
       call,
-      Heads.places(
+      Push.places(
         installation.kinds,
         named.flatMap((place, at) =>
           "name" in place
@@ -930,7 +930,7 @@ export class Call {
     failed: NonNullable<Ran["refused"]> | undefined,
     fields: readonly { table: string; rowId: string }[],
   ): Promise<number | "cut" | "end"> {
-    if (Heads.unread(error)) throw error;
+    if (Push.unread(error)) throw error;
     if (
       error instanceof ConvexError &&
       (recordOf(error.data)?.[Transport.REFUSED] !== undefined ||
@@ -1402,8 +1402,8 @@ export class Call {
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
   }
 
-  /** {@link Heads.reject}: the receipt of a record a held field refused. */
-  #rejected(record: Entry): ReturnType<Heads["reject"]> {
+  /** {@link Push.reject}: the receipt of a record a held field refused. */
+  #rejected(record: Entry): ReturnType<Push["reject"]> {
     if (this.#heads === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "a held record refused with no held fields");
     return this.#heads.reject(record);
@@ -1449,7 +1449,7 @@ export class Call {
 
   /** The record prepared, and what it reads of each held field it does not name of the rows it
    * names, `fields` its fields bound: every one where its replay begins a run (`whole`), past that
-   * what moved ({@link Heads.reads}); `reserve`, what the record holds back past its handler, which
+   * what moved ({@link Push.reads}); `reserve`, what the record holds back past its handler, which
    * the call's check of the fields of the records after it leaves with the line ({@link Viewed});
    * `checked`, what it holds back past its own fields' check, which that check runs under. */
   async #holding(
@@ -1697,7 +1697,7 @@ export class Call {
   }
 
   /** {@link Replay}: what the call holds back for its log and hold of the held fields its records
-   * ran so far, their rows' bytes as {@link Heads.hold} holds them. */
+   * ran so far, their rows' bytes as {@link Push.hold} holds them. */
   get #reserve(): Partial<Usage> {
     return Meter.plus(this.#folds, { bytesRead: this.#heads?.hold ?? 0 });
   }
@@ -1711,7 +1711,7 @@ export class Call {
    * reading what its start wrote ({@link Meter.RESUMED}); and
    * the documents each of its fields' holds writes past what the call's records before it were
    * predicted to leave them holding. Those of a row it inserts read nothing ({@link Born}). Its
-   * rows' bytes read are the most before it `ran`, and after, those {@link Heads.hold} holds. */
+   * rows' bytes read are the most before it `ran`, and after, those {@link Push.hold} holds. */
   #holds(pushed: Entry, ran = false): Partial<Usage> {
     const { read, born, once } = this.#terms(pushed, ran);
     return Meter.chunks(read, born, once);

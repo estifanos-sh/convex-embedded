@@ -51,7 +51,7 @@ const named = (reference: unknown): string => {
 };
 
 export class Deployment {
-  /** What `Heads` and `Folds` take of the installation: the component's functions they call, what
+  /** What `Push` and `Folds` take of the installation: the component's functions they call, what
    * each call holds back as it starts (a call's load, no context counted here), the held fields'
    * kind, and the room tables and a row's room, none here. */
   readonly installation: {

@@ -581,7 +581,7 @@ Spent:
     component schedules itself (a sequencer wake, a field's reap, a pass's run), a `fieldRef` or a
     marker's id at most. `uploadBytesRead`: the upload row read for each file a record's run stores,
     which the replay answers that file by (`component/uploads.ts`). `held*`, once a record writing
-    fields the device holds as chunks (`server/heads.ts`): the push's stale `_settle:rows` and
+    fields the device holds as chunks (`component/chunked/push.ts`): the push's stale `_settle:rows` and
     `_settle:checking` reads, the call's `chunks/log` and `chunks/hold`, the `_settle` module's load
     and the chunks component's (`callIndexRanges`), and what they read and write of the writer's
     once (its markers and admission row, the state's stamp, the receipt its verdicts are kept on,

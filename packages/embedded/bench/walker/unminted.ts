@@ -1,5 +1,5 @@
 /**
- * {@link Prepared}: a record that adds list items, judged as `server/heads.ts` prepares it and
+ * {@link Prepared}: a record that adds list items, judged as `component/chunked/push.ts` prepares it and
  * `server/replays.ts` judges it. A device's held list of objects (`parts.doc`'s shape) takes a
  * whole rewrite of `n` and `10n` items, then an append over them, its ops minted as the device
  * mints them and applied to the deployment's field over the oracle's versioned store; the replayed

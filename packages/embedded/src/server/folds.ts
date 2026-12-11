@@ -59,7 +59,7 @@ import type { Ranked } from "../../../../docs/spec/sync/peers.yaml";
 type Mutation = GenericMutationCtx<GenericDataModel>;
 
 /** A field a hold folds: its place and kind, the call's own rows of it, and what the call read. */
-interface Holds {
+export interface Holds {
   place: Place;
   kind: Kind;
   own: Owned;
@@ -95,7 +95,10 @@ interface Held extends Omit<Holds, "seat"> {
 type Query = GenericQueryCtx<GenericDataModel>;
 
 /** {@link Hold}: a trial as a call makes it, before the room and the run's cut it runs at. */
-type TrialArgs = Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room" | "through">;
+export type TrialArgs = Omit<
+  FunctionArgs<EmbeddedComponent["chunks"]["tried"]>,
+  "room" | "through"
+>;
 type Tried = TrialArgs["fields"][number][number];
 /** A row a call hands its run, as the run reads it ({@link Stale}). */
 interface HandedRow {
@@ -137,7 +140,7 @@ const checkArgs = () => ({
 });
 
 /** What a push's check asks: its writer, and each field it reads, the fields of a row together. */
-interface Ask {
+export interface Ask {
   readonly writer: string;
   readonly whole: boolean;
   readonly fields: readonly Infer<ReturnType<typeof askedArgs>>[];
