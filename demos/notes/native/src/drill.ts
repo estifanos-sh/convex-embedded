@@ -32,7 +32,8 @@ import { spaceName, title, type Space } from "../../lib/workspace";
  * `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
  * the space of that name, its one block `text`; `open:<title>` opens the shared page of that title;
  * `unlocked` waits for this device's keys unlocked, `idle` for the socket open and no write
- * unsettled, `offline` for the socket lost, `linked` for a link to another device; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
+ * unsettled, `offline` for the socket lost, `linked` for a link to another device and a room this one is
+ * seated in; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
  * first block of `mine` while it watches `theirs`' (`#exchange`), as the Swift app's does;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `enter:<page>:<text>`
@@ -131,6 +132,14 @@ export class Drill {
     }
     if (verb === "linked") {
       await until(this.linked.state, (state) => state.kind === "open" && state.links >= 1);
+      // docs/spec/sync/peers.yaml, Keyrings
+      await new Promise<void>((resolve) => {
+        const seated = (rooms: readonly unknown[] | undefined) => {
+          if ((rooms?.length ?? 0) > 0) resolve();
+        };
+        this.#held.push(this.client.subscribeToPeers(seated));
+        seated(this.client.peers());
+      });
       return;
     }
     if (verb === "made") {

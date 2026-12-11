@@ -165,7 +165,11 @@ object Drill {
             "unlocked" -> until { workspace.keys.value?.kind == "unlocked" }
             "idle" -> until { app.connection.link == Connection.Link.Online && app.connection.unsent == 0 }
             "offline" -> until { app.connection.link == Connection.Link.Offline }
-            "linked" -> until { ((app.session as? SessionState.Open)?.links ?: 0) >= 1 }
+            "linked" -> {
+                until { ((app.session as? SessionState.Open)?.links ?: 0) >= 1 }
+                // docs/spec/sync/peers.yaml, Keyrings
+                workspace.client.peersFlow.first { it.isNotEmpty() }
+            }
             "exchange" -> exchange(workspace, rest)
             "newspace" -> {
                 workspace.createSpace(private = false, title = rest)
