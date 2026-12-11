@@ -5,6 +5,7 @@ import { list as recentList } from "$local/recent";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { GlassView } from "expo-glass-effect";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, menus, navigator } from "./client";
@@ -200,7 +201,7 @@ function SealedSpace() {
           <Icon color={colors.content.primary} medium name="sealed" size={icon.md} />
         </View>
       }
-      title="Private space"
+      title="Sealed space"
     />
   );
 }
@@ -304,8 +305,8 @@ export function useCompose(wide: boolean): (() => void) | null {
 }
 
 /**
- * iOS's bottom controls, floating over the list on glass: Search, which opens the search screen,
- * and compose.
+ * iOS's bottom controls, floating over the list on the system's glass: Search, which opens the
+ * search screen, and compose.
  */
 export function GlassBar() {
   const colors = usePalette();
@@ -314,23 +315,27 @@ export function GlassBar() {
   const compose = useCompose(false);
   return (
     <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
-      <Pressable
-        accessibilityRole="search"
-        onPress={() => navigator.push({ kind: "search", query: "" })}
-        style={[styles.glass, styles.pill]}
-      >
-        <Icon color={colors.content.secondary} name="search" size={icon.md} />
-        <Text style={[text.body, styles.muted]}>Search</Text>
-      </Pressable>
-      {compose === null ? null : (
+      <GlassView isInteractive style={[styles.glass, styles.pill]}>
         <Pressable
-          accessibilityLabel="New page"
-          accessibilityRole="button"
-          onPress={compose}
-          style={[styles.glass, styles.round]}
+          accessibilityRole="search"
+          onPress={() => navigator.push({ kind: "search", query: "" })}
+          style={[styles.fill, styles.lead]}
         >
-          <Icon color={colors.content.primary} name="compose" size={icon.lg} />
+          <Icon color={colors.content.secondary} name="search" size={icon.md} />
+          <Text style={[text.body, styles.muted]}>Search</Text>
         </Pressable>
+      </GlassView>
+      {compose === null ? null : (
+        <GlassView isInteractive style={[styles.glass, styles.round]}>
+          <Pressable
+            accessibilityLabel="New page"
+            accessibilityRole="button"
+            onPress={compose}
+            style={styles.fill}
+          >
+            <Icon color={colors.content.primary} name="compose" size={icon.lg} />
+          </Pressable>
+        </GlassView>
       )}
     </View>
   );
@@ -522,21 +527,17 @@ function sheet(colors: Palette) {
       flexDirection: "row",
       gap: 10,
     },
-    glass: {
-      height: 48,
+    glass: { height: 48, borderRadius: 24, borderCurve: "continuous", overflow: "hidden" },
+    pill: { flex: 1 },
+    round: { width: 48 },
+    fill: {
+      flex: 1,
+      flexDirection: "row",
       alignItems: "center",
-      borderRadius: 24,
-      borderCurve: "continuous",
-      backgroundColor: `${colors.background.secondary}e0`,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line.standard,
-      shadowColor: colors.shadow.e2,
-      shadowOpacity: 1,
-      shadowRadius: 20,
-      shadowOffset: { width: 0, height: 6 },
+      justifyContent: "center",
+      gap: space.sm,
     },
-    pill: { flex: 1, flexDirection: "row", gap: space.sm, paddingHorizontal: space.lg },
-    round: { width: 48, justifyContent: "center" },
+    lead: { justifyContent: "flex-start", paddingHorizontal: space.lg },
     head: { backgroundColor: colors.background.secondary },
     headBar: {
       height: 64,

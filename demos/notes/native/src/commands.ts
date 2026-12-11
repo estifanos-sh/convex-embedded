@@ -31,13 +31,13 @@ export async function createPage(
 export function createSpace(): void {
   menus.show("New space", [
     { label: "Shared space", run: () => askName("shared") },
-    { label: "Private space", run: () => askName("private") },
+    { label: "Sealed space", run: () => askName("private") },
   ]);
 }
 
 function askName(kind: "shared" | "private"): void {
   menus.ask({
-    title: kind === "private" ? "New private space" : "New space",
+    title: kind === "private" ? "New sealed space" : "New space",
     message:
       kind === "private"
         ? "Its pages are sealed: only its members’ own devices can read them."

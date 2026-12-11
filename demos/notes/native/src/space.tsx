@@ -26,7 +26,7 @@ export function SpaceScreen({ screen, space }: { screen: string; space: Id<"spac
   return (
     <SpaceBoundary
       sealed={
-        <Pushed screen={screen} title="Private space">
+        <Pushed screen={screen} title="Sealed space">
           <Footnote>This space opens once one of your devices adds this one.</Footnote>
         </Pushed>
       }

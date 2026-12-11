@@ -15,6 +15,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { GlassView } from "expo-glass-effect";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ScreenStackHeaderRightView,
@@ -289,7 +290,7 @@ function Blocks({ body, held, wide }: { body: Body; held: Held; wide: boolean })
 
 /**
  * The tools while nothing is being typed: write at the end, add a photo, and a new page in this
- * space. iOS floats them on glass; Android sets them in a bottom app bar beside its small FAB.
+ * space. iOS floats them on the system's glass; Android sets them in a bottom app bar beside its small FAB.
  */
 function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) {
   const colors = usePalette();
@@ -331,14 +332,14 @@ function Tools({ body, held, wide }: { body: Body; held: Held; wide: boolean }) 
     );
   return (
     <View pointerEvents="box-none" style={[styles.glassBar, { bottom: insets.bottom + 4 }]}>
-      <View style={[styles.glass, styles.glassCluster]}>
+      <GlassView isInteractive style={[styles.glass, styles.glassCluster]}>
         {tools.map((tool) => (
           <IconButton glyph={tool.glyph} key={tool.label} label={tool.label} onPress={tool.run} />
         ))}
-      </View>
-      <View style={[styles.glass, styles.round]}>
+      </GlassView>
+      <GlassView isInteractive style={[styles.glass, styles.round]}>
         <IconButton glyph="compose" label="New page" onPress={compose} />
-      </View>
+      </GlassView>
     </View>
   );
 }
@@ -527,19 +528,7 @@ function sheet(colors: Palette) {
       flexDirection: "row",
       justifyContent: "space-between",
     },
-    glass: {
-      height: 48,
-      alignItems: "center",
-      borderRadius: 24,
-      borderCurve: "continuous",
-      backgroundColor: `${colors.background.secondary}e0`,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line.standard,
-      shadowColor: colors.shadow.e2,
-      shadowOpacity: 1,
-      shadowRadius: 20,
-      shadowOffset: { width: 0, height: 6 },
-    },
+    glass: { height: 48, alignItems: "center", borderRadius: 24, borderCurve: "continuous" },
     glassCluster: { flexDirection: "row", paddingHorizontal: space.sm, gap: space.sm },
     round: { width: 48, justifyContent: "center" },
     bottomBar: {
