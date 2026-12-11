@@ -30,7 +30,7 @@ class NotesActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { NotesScreen(app) }
-        drill(intent)
+        if (savedInstanceState == null) drill(intent)
         link(intent)
         // Reader mode turns this phone's own card emulation off, so it is on only on a phone
         // holding the keys, and never on one waiting to be added.
@@ -58,7 +58,7 @@ class NotesActivity : ComponentActivity() {
         get() = (application as NotesApplication).app
 
     private fun drill(intent: Intent) {
-        intent.getStringExtra("drill")?.let { steps -> lifecycleScope.launch { Drill.run(app, steps) } }
+        intent.getStringExtra("drill")?.let { steps -> app.scope.launch { Drill.run(app, steps) } }
     }
 
     /**
