@@ -192,25 +192,23 @@ const association = httpAction(async () => {
   });
 });
 
-const assetlinks = httpAction(async () =>
-  json(
-    env.ANDROID_PACKAGE === undefined || env.ANDROID_CERT_SHA256 === undefined
-      ? []
-      : [
-          {
-            relation: [
-              "delegate_permission/common.get_login_creds",
-              "delegate_permission/common.handle_all_urls",
-            ],
-            target: {
-              namespace: "android_app",
-              package_name: env.ANDROID_PACKAGE,
-              sha256_cert_fingerprints: env.ANDROID_CERT_SHA256.split(",").map((one) => one.trim()),
-            },
-          },
-        ],
-  ),
-);
+const assetlinks = httpAction(async () => {
+  const fingerprints = new Map<string, string[]>();
+  for (const pair of (env.ANDROID_APPS ?? "").split(",")) {
+    const [name, fingerprint] = pair.split("=").map((part) => part.trim());
+    if (name && fingerprint)
+      fingerprints.set(name, [...(fingerprints.get(name) ?? []), fingerprint]);
+  }
+  return json(
+    [...fingerprints].map(([name, held]) => ({
+      relation: [
+        "delegate_permission/common.get_login_creds",
+        "delegate_permission/common.handle_all_urls",
+      ],
+      target: { namespace: "android_app", package_name: name, sha256_cert_fingerprints: held },
+    })),
+  );
+});
 
 http.route({
   path: "/.well-known/apple-app-site-association",

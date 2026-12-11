@@ -11,15 +11,14 @@ username makes an account with a passkey on the device, a taken one asks for its
 browser offers its stored passkeys in the field. A passkey belongs to one domain for good, its
 relying party, which the deployment's environment names:
 
-| Variable              | Unset                   | Deployed                                                         |
-| --------------------- | ----------------------- | ---------------------------------------------------------------- |
-| `RP_ID`               | `localhost`             | `embedded.trestle.space`                                         |
-| `RP_ORIGINS`          | `http://localhost:5173` | `https://embedded.trestle.space`, comma-separated with the apps' |
-| `APPLE_TEAM_ID`       | no iOS app named        | the team that signs `TrestleInc.Embedded`                        |
-| `ANDROID_PACKAGE`     | no Android app named    | the Android app's package                                        |
-| `ANDROID_CERT_SHA256` | no Android app named    | its signing certificates' SHA-256, comma-separated               |
+| Variable        | Unset                   | Deployed                                                         |
+| --------------- | ----------------------- | ---------------------------------------------------------------- |
+| `RP_ID`         | `localhost`             | `embedded.trestle.space`                                         |
+| `RP_ORIGINS`    | `http://localhost:5173` | `https://embedded.trestle.space`, comma-separated with the apps' |
+| `APPLE_TEAM_ID` | no iOS app named        | the team that signs `TrestleInc.Embedded`                        |
+| `ANDROID_APPS`  | no Android app named    | `<package>=<SHA-256>` pairs, comma-separated                     |
 
-The last three are what `convex/http.ts` serves at `/.well-known/apple-app-site-association` and
+`APPLE_TEAM_ID` and `ANDROID_APPS` are what `convex/http.ts` serves at `/.well-known/apple-app-site-association` and
 `/.well-known/assetlinks.json`, so the passkey domain, pointed at the deployment as a custom
 domain, vouches for the apps with nothing else to host. `convex run seed:run '{"name":"robel"}'`
 seeds the sample workspace of a user who has signed up.

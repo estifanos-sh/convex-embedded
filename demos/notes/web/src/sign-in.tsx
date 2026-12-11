@@ -38,7 +38,7 @@ export function SignIn(): ReactElement {
           });
         }}
       >
-        <h1 className="largeTitle">Notes</h1>
+        <h1 className="largeTitle">Embedded</h1>
         <p className="lede">Your pages on every device, online or not.</p>
         <input
           className="input"

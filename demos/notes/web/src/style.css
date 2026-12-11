@@ -1694,18 +1694,20 @@
 
   /* Signing in */
 
+  /* The form sits a little above the middle, where a centered block reads as centered. */
   .signIn {
     display: grid;
     height: 100%;
     place-items: center;
     background: var(--background-secondary);
-    padding: var(--space-xxl);
+    padding: var(--space-xxl) var(--space-xxl) calc(var(--space-xxl) + 12vh);
   }
 
   .signInForm {
     display: grid;
     gap: var(--space-md);
     width: min(360px, 100%);
+    text-align: center;
   }
 
   .signInForm .lede {
@@ -1714,6 +1716,7 @@
 
   .signInForm .input {
     background: var(--background-primary);
+    text-align: start;
   }
 
   .fatalStartupError {

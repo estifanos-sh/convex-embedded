@@ -48,8 +48,9 @@ const app = defineApp({
     RP_ORIGINS: v.optional(v.string()),
     // The apps the passkeys' domain vouches for (`http.ts`, `/.well-known`).
     APPLE_TEAM_ID: v.optional(v.string()),
-    ANDROID_PACKAGE: v.optional(v.string()),
-    ANDROID_CERT_SHA256: v.optional(v.string()),
+    // `<package>=<SHA-256 fingerprint>` pairs, comma-separated: a package signed by several
+    // certificates is named once for each.
+    ANDROID_APPS: v.optional(v.string()),
   },
 });
 app.use(embedded);
