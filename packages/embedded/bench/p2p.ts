@@ -441,8 +441,8 @@ const done = (host: Host, step: string, since: number): Promise<Line> =>
     ]),
   );
 
-/** Per write `i` of `from`, the milliseconds until `to` first showed `i` letters of it. */
-const latencies = (from: Host, to: Host, since: number): number[] => {
+/** Per write `i` of `from`, the milliseconds until `to` first showed `i` letters of it, and when. */
+const latencies = (from: Host, to: Host, since: number): Array<{ ms: number; at: number }> => {
   const wrote = from.lines.all.slice(since).flatMap((line) => {
     const match = /^drill wrote (\d+)$/.exec(line.message);
     return match === null ? [] : [{ i: Number(match[1]), at: line.at }];
@@ -453,7 +453,7 @@ const latencies = (from: Host, to: Host, since: number): number[] => {
   });
   return wrote.flatMap(({ i, at }) => {
     const seen = saw.find(({ n }) => n >= i);
-    return seen === undefined ? [] : [Math.max(0, seen.at - at)];
+    return seen === undefined ? [] : [{ ms: Math.max(0, seen.at - at), at: seen.at }];
   });
 };
 
@@ -483,7 +483,7 @@ const dumped = (host: Host, since: number): Record<string, number> => {
     .findLast((one) => one.message.startsWith(`dump ${SPACE}: `));
   const pages: Record<string, number> = {};
   for (const page of (line?.message.slice(`dump ${SPACE}: `.length) ?? "").split(" || ")) {
-    const [title = "", texts = ""] = page.split(" => ");
+    const [title = "", texts = ""] = page.split(/ =>(?: |$)/);
     pages[title] = (texts.split(" / ")[0] ?? "").replace(/[^a-z]/g, "").length;
   }
   return pages;
@@ -593,10 +593,17 @@ try {
       const before = await relay.carried();
       cut(true);
       const cutAt = Date.now();
-      await Promise.all([
-        done(a, exchange(mine.a, mine.b), marks.a),
-        done(b, exchange(mine.b, mine.a), marks.b),
+      const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
+      // A write still unshown when the guard ends is waited for after the return, so a run tells
+      // one delayed until the deployment carries it from one lost (Principle 5).
+      const ended = await Promise.allSettled([
+        done(a, steps.a, marks.a),
+        done(b, steps.b, marks.b),
       ]);
+      const stalled = ended.flatMap((one) =>
+        one.status === "rejected" ? [String(one.reason)] : [],
+      );
+      if (stalled.length > 0) result.stalled = stalled;
       result.exchangeMs = Date.now() - cutAt;
       // A relayed write is at least one datagram of the writer's frame each way it crosses.
       const relayBytes = (await relay.carried()) - before;
@@ -604,12 +611,13 @@ try {
       result.path = relayBytes < 2 * writes * 64 ? "direct" : "relay";
       cut(false);
       const restored = Date.now();
+      await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
       // The idle after the exchange, never the one before the cut: counted from the exchange's end.
       const exchanged = (host: Host, step: string) =>
         host.lines.all.findIndex((line) => line.message === `drill ${step} done`) + 1;
       await Promise.all([
-        done(a, "idle", exchanged(a, exchange(mine.a, mine.b))),
-        done(b, "idle", exchanged(b, exchange(mine.b, mine.a))),
+        done(a, "idle", exchanged(a, steps.a)),
+        done(b, "idle", exchanged(b, steps.b)),
       ]);
       // Both idle: each one's writes landed, so a read of either answers all of both.
       // Counted from the last `idle done` of the exchange's tail, which the step above awaited.
@@ -625,8 +633,13 @@ try {
         }).length;
       const wentBack = { a: back(a), b: back(b) };
       result.wentBack = wentBack;
-      const ab = latencies(a, b, 0);
-      const ba = latencies(b, a, 0);
+      // Crossed while cut: shown before the deployment returned.
+      const ab = latencies(a, b, 0)
+        .filter((one) => one.at < restored)
+        .map((one) => one.ms);
+      const ba = latencies(b, a, 0)
+        .filter((one) => one.at < restored)
+        .map((one) => one.ms);
       result.aToB = { crossed: ab.length, p50: percentile(ab, 0.5), max: percentile(ab, 1) };
       result.bToA = { crossed: ba.length, p50: percentile(ba, 0.5), max: percentile(ba, 1) };
       const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
