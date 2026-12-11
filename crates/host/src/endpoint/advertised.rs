@@ -1,29 +1,26 @@
-//! What every platform's DNS-SD reads and writes of the advertisement (docs/spec/sync/peers.yaml,
-//! Advertised), and what it reports to the endpoint's owner.
+//! docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Station
 
 use std::ffi::CStr;
 use std::net::{IpAddr, SocketAddr};
 
 use super::Key;
 
-/// The service type, under `local.`.
+/// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Station
 pub(super) const SERVICE: &CStr = c"_convex-embedded._udp";
 
-/// What the local network told the endpoint's owner, in order.
+/// docs/spec/runtime/host.yaml, Station
 #[derive(Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// A browse started: every local address learned before it is stale.
+    /// docs/spec/runtime/host.yaml, Station
     Browsed,
-    /// Where `key` answers now, sorted; none when its last instance left.
+    /// docs/spec/runtime/host.yaml, Station
     Found {
         key: Key,
         addresses: Vec<SocketAddr>,
     },
 }
 
-/// The key a TXT record's `k` names: RFC 6763 6.1's length-prefixed strings, each `key=value`
-/// with the key matched without regard to case (6.4). The first `k` decides (6.4), so a `k`
-/// with no value or one that does not decode names no key; every other key is ignored.
+/// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Station
 pub(super) fn key(txt: &[u8]) -> Option<Key> {
     let mut rest = txt;
     while let Some((&len, tail)) = rest.split_first() {
@@ -43,7 +40,7 @@ pub(super) fn key(txt: &[u8]) -> Option<Key> {
     None
 }
 
-/// The advertisement's TXT record: `k=` and the key's label.
+/// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Station
 pub(super) fn record(key: &Key) -> Vec<u8> {
     let entry = format!("k={}", key.label());
     let mut txt = Vec::with_capacity(entry.len() + 1);
@@ -52,8 +49,7 @@ pub(super) fn record(key: &Key) -> Vec<u8> {
     txt
 }
 
-/// `ip` as a peer's address, `None` for one a dial cannot use: unspecified, multicast, or IPv6
-/// link-local, which needs a scope a socket address here does not carry.
+/// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Station
 pub(super) fn usable(ip: IpAddr) -> Option<IpAddr> {
     let ip = ip.to_canonical();
     (!ip.is_unspecified()

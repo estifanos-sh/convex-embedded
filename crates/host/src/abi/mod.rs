@@ -1,8 +1,4 @@
-//! The ABIs a platform calls its store's core through, each a thin shim over [`Host`]: the C ABI
-//! (`abi-c`, the iOS library and React Native's module) and JNI (`abi-jni`, the Android library
-//! and React Native Android's platform). A platform names its store by the handle its open
-//! answered; the caller never enters the store, and a wait for a reply keeps no lock the core
-//! needs.
+//! docs/spec/runtime/host.yaml, Shim
 
 pub mod c;
 #[cfg(feature = "abi-jni")]
@@ -45,9 +41,7 @@ impl From<Failure> for BridgeError {
     }
 }
 
-/// Admits a platform whose generated contracts are `bridge`, `wire` and `storage` only when this
-/// library was built from the same package: every platform refuses a mismatch alike,
-/// `EMBEDDED_RUNTIME` (docs/spec/sync/contracts.yaml, Admit).
+/// docs/spec/sync/contracts.yaml, Admit; docs/spec/runtime/host.yaml, Shim
 fn admit(bridge: &str, wire: &str, storage: &str) -> Result<(), Failure> {
     let parts = [
         ("bridge", bridge, storage::CURRENT_HOST_BRIDGE_CONTRACT_ID),
@@ -76,7 +70,7 @@ fn mismatched(part: &str) -> Failure {
     )
 }
 
-/// Opens the store at `path`, settling `opened` with the handle its platform names it by.
+/// docs/spec/runtime/host.yaml, Opened
 fn open(
     path: String,
     selector_key: Option<String>,
@@ -103,13 +97,12 @@ fn open(
     );
 }
 
-/// docs/spec/sync/driver.yaml, Early: the URL and header, a NUL between them.
+/// docs/spec/runtime/host.yaml, Shim
 fn dial(deployment: &str, header: String) -> Option<String> {
     kernel::dial(deployment, Some(header)).map(|(url, header)| format!("{url}\0{header}"))
 }
 
-/// The value encoding of the Convex value the Convex JSON `text` spells: how a native SDK's
-/// arguments, JSON text as Convex's own clients hand them over, reach a call.
+/// docs/spec/runtime/host.yaml, Shim
 fn json_read(text: &str) -> BridgeResult<Vec<u8>> {
     Ok(storage::json::value(text).map_err(Failure::from)?.encode())
 }

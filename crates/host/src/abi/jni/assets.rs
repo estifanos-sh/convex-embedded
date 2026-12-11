@@ -1,4 +1,4 @@
-//! An Android package's assets as a pack's origin, read through the NDK's asset manager.
+//! docs/spec/runtime/host.yaml, Placed
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io::Read;
@@ -15,7 +15,7 @@ struct AAsset {
     _opaque: [u8; 0],
 }
 
-/// `AASSET_MODE_STREAMING`: read in order, once, which a compressed asset allows.
+/// docs/spec/runtime/host.yaml, Placed
 const STREAMING: c_int = 2;
 
 #[link(name = "android")]
@@ -33,20 +33,18 @@ unsafe extern "C" {
     fn AAsset_close(asset: *mut AAsset);
 }
 
-/// The assets of an Android package under the directory `dir` (the root when empty), read
-/// through the NDK's asset manager, so an asset the build compressed streams like any other.
+/// docs/spec/runtime/host.yaml, Placed
 pub(crate) struct Assets {
     manager: *mut AAssetManager,
     dir: String,
 }
 
-// SAFETY: the NDK's asset manager may be used from any thread, and each asset this opens is
-// read and closed by the one thread that opened it.
+// SAFETY: docs/spec/runtime/host.yaml, Placed, Lent
 unsafe impl Send for Assets {}
 
 impl Assets {
     /// # Safety
-    /// `manager` is a valid asset manager that outlives this value.
+    /// docs/spec/runtime/host.yaml, Placed, Lent
     pub(crate) const unsafe fn new(manager: *mut AAssetManager, dir: String) -> Self {
         Self { manager, dir }
     }
@@ -61,7 +59,7 @@ impl Origin for Assets {
             format!("{}/{file}", self.dir)
         };
         let name = CString::new(name).map_err(|_| missing())?;
-        // SAFETY: `manager` is valid per `Assets::new`, and `name` is NUL-terminated.
+        // SAFETY: docs/spec/runtime/host.yaml, Placed, Lent
         let asset = unsafe { AAssetManager_open(self.manager, name.as_ptr(), STREAMING) };
         if asset.is_null() {
             return Err(missing());
@@ -70,12 +68,12 @@ impl Origin for Assets {
     }
 }
 
-/// One asset open for reading, closed when dropped.
+/// docs/spec/runtime/host.yaml, Placed
 struct Asset(*mut AAsset);
 
 impl Read for Asset {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        // SAFETY: the asset is open until this drops, and `buf` holds `buf.len()` bytes.
+        // SAFETY: docs/spec/runtime/host.yaml, Placed, Lent
         let read = unsafe { AAsset_read(self.0, buf.as_mut_ptr().cast(), buf.len()) };
         usize::try_from(read).map_err(|_| std::io::Error::other("the asset could not be read"))
     }
@@ -83,7 +81,7 @@ impl Read for Asset {
 
 impl Drop for Asset {
     fn drop(&mut self) {
-        // SAFETY: the asset was opened by `Assets::open` and is closed once, here.
+        // SAFETY: docs/spec/runtime/host.yaml, Placed, Lent
         unsafe { AAsset_close(self.0) };
     }
 }

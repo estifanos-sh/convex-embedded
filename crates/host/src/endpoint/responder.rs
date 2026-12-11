@@ -1,20 +1,4 @@
-//! The Multicast DNS (RFC 6762) the Linux endpoint answers and browses with
-//! (docs/spec/sync/peers.yaml, Advertised and Book), apart from its socket: what each packet from
-//! the network teaches it, and the packets `Discovery` (`mdns.rs`) sends back.
-//!
-//! Every packet comes from anyone on the link, so what one costs is bounded by the packet alone:
-//! reading a name walks at most 255 labels and pointers, a packet sends at most one packet of at
-//! most 9000 bytes, and what is held is, of each key this device wants to dial and each interface,
-//! the one instance last announced there whose TXT names that key, the hosts they name, and of
-//! each host, family and interface the addresses of the last packet that named that family on
-//! that interface. A key no open session names holds nothing, however many a packet names,
-//! and a device that wants no key asks nothing and reads no response.
-//!
-//! A question is asked only for a record the packet that named it did not carry: the TXT and SRV
-//! of an instance a PTR named alone, the SRV of a held instance with none, the addresses of a host
-//! an SRV named with none. A packet carrying what was asked never asks it again, so two
-//! responders cannot ask each other in turn, and what one costs is a reply to the packet that
-//! named it.
+//! docs/spec/runtime/host.yaml, Multicast, Bounded
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -22,13 +6,12 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use super::Key;
 use super::advertised::{SERVICE, Seen, key, record, usable};
 
-/// RFC 6762 17: the largest packet a responder sends, and so the largest it reads.
+/// docs/spec/runtime/host.yaml, Bounded
 pub(super) const LARGEST: usize = 9000;
-/// RFC 1035 3.1: a name's octets, its labels' lengths and the root's among them, and so the most
-/// labels it holds.
+/// docs/spec/runtime/host.yaml, Bounded
 const NAME: usize = 255;
 const LABELS: usize = 127;
-/// RFC 6762 10's lifetimes: 120 s for a record that names a host, 75 minutes for the rest.
+/// docs/spec/runtime/host.yaml, Multicast
 const HOST_TTL: u32 = 120;
 const OTHER_TTL: u32 = 4500;
 
@@ -39,30 +22,27 @@ const AAAA: u16 = 28;
 const SRV: u16 = 33;
 const ANY: u16 = 255;
 const IN: u16 = 1;
-/// A class's top bit: in a response the cache-flush bit (RFC 6762 10.2), in a question the
-/// unicast-response bit (5.4), which a multicast answer also satisfies.
+/// docs/spec/runtime/host.yaml, Bounded
 const FLUSH: u16 = 0x8000;
 const RESPONSE: u16 = 0x8000;
 const AUTHORITATIVE: u16 = 0x0400;
-/// RFC 6762 18.3 and 18.11: a packet whose opcode or response code is not zero is ignored.
+/// docs/spec/runtime/host.yaml, Bounded
 const OPCODE: u16 = 0x7800;
 const RCODE: u16 = 0x000F;
-/// The largest offset a compression pointer's 14 bits reach.
+/// docs/spec/runtime/host.yaml, Bounded
 const POINTER: u16 = 0x3FFF;
 
-/// A name in its uncompressed wire form, its labels lowercased: each label's length and octets,
-/// then the root's zero.
+/// docs/spec/runtime/host.yaml, Bounded
 type Name = Vec<u8>;
 
-/// One service instance whose TXT named a wanted key on one interface: the key, its SRV's host
-/// and port, as that interface's packets told them.
+/// docs/spec/runtime/host.yaml, Bounded
 struct Instance {
     key: Key,
     target: Option<Name>,
     port: u16,
 }
 
-/// What one record of a response says, by its type.
+/// docs/spec/runtime/host.yaml, Bounded
 enum Data<'p> {
     Ptr(Name),
     Srv { port: u16, target: Name },
@@ -77,7 +57,7 @@ struct Record<'p> {
     data: Data<'p>,
 }
 
-/// What one response carried of one instance.
+/// docs/spec/runtime/host.yaml, Bounded
 #[derive(Default)]
 struct Carried<'r> {
     srv: Option<(u16, &'r [u8])>,
@@ -85,30 +65,27 @@ struct Carried<'r> {
     gone: bool,
 }
 
-/// The advertisement and the browse, without the socket.
+/// docs/spec/runtime/host.yaml, Bounded
 pub struct Responder {
     own: Key,
-    /// The service, the instance and the host.
+    /// docs/spec/runtime/host.yaml, Bounded
     service: Name,
     instance: Name,
     host: Name,
     port: u16,
-    /// The host's addresses, which its A and AAAA records name.
+    /// docs/spec/runtime/host.yaml, Bounded
     addresses: Vec<IpAddr>,
-    /// The keys this device wants to dial, the only ones held.
+    /// docs/spec/runtime/host.yaml, Bounded
     wanted: BTreeSet<Key>,
-    /// Each interface's instances, by name.
+    /// docs/spec/runtime/host.yaml, Bounded
     instances: BTreeMap<u32, BTreeMap<Name, Instance>>,
-    /// The addresses of each host an instance names, each beside the interface the packet that
-    /// named it arrived on.
+    /// docs/spec/runtime/host.yaml, Bounded
     hosts: BTreeMap<Name, Vec<(u32, IpAddr)>>,
-    /// The one instance naming each key on each interface: the key is the identity, which TLS
-    /// proves, so an announcement of a key on an interface replaces the instance held for it there
-    /// (docs/spec/sync/peers.yaml, Advertised).
+    /// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Bounded
     keys: BTreeMap<(Key, u32), Name>,
-    /// The instances naming each host, each beside its interface.
+    /// docs/spec/runtime/host.yaml, Bounded
     targets: BTreeMap<Name, BTreeSet<(u32, Name)>>,
-    /// Where each key was last reported, so a packet that changes nothing reports nothing.
+    /// docs/spec/runtime/host.yaml, Bounded
     reported: BTreeMap<Key, Vec<SocketAddr>>,
     seen: Vec<Seen>,
     sent: Vec<Vec<u8>>,
@@ -137,18 +114,14 @@ impl Responder {
         }
     }
 
-    /// A browse starts at the host's `addresses`: the advertisement is announced and the
-    /// service's instances asked for.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn start(&mut self, addresses: Vec<IpAddr>) {
         self.addresses = addresses;
         self.announce(false);
         self.query();
     }
 
-    /// The keys this device wants to dial moved: each key of `drop` holds nothing more, its
-    /// addresses reported gone, and the instance of each key of `add` is asked for by its name, the
-    /// key's label (docs/spec/sync/peers.yaml, Advertised), its answer learned as any response is.
-    /// A set that was empty starts the browse instead, asking for the service's instances.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn browse(&mut self, add: &[Key], drop: &[Key]) {
         let mut dirty = BTreeSet::new();
         for key in drop {
@@ -187,7 +160,7 @@ impl Responder {
         }
     }
 
-    /// Asks for the TXT and SRV of each instance of `instances`, in as few packets as hold them.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn ask(&mut self, instances: &[Name]) {
         let mut packet = Packet::new(0);
         for instance in instances {
@@ -204,7 +177,7 @@ impl Responder {
         }
     }
 
-    /// Says goodbye to the advertisement and forgets every instance.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn stop(&mut self) {
         self.announce(true);
         self.forget();
@@ -218,8 +191,7 @@ impl Responder {
         self.reported.clear();
     }
 
-    /// Starts the browse: every address learned before it is stale. A browse for no key asks
-    /// nothing.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn query(&mut self) {
         self.seen.push(Seen::Browsed);
         if self.wanted.is_empty() {
@@ -231,19 +203,17 @@ impl Responder {
         self.sent.push(packet);
     }
 
-    /// What the last packets found, in order.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn seen(&mut self) -> std::vec::Drain<'_, Seen> {
         self.seen.drain(..)
     }
 
-    /// The packets to send to the group, in order.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn sent(&mut self) -> std::vec::Drain<'_, Vec<u8>> {
         self.sent.drain(..)
     }
 
-    /// Answers a question about the advertisement, or learns from a response that arrived on the
-    /// interface `interface` while some key is wanted; any other packet (another service's, one
-    /// that does not parse) is dropped where it stops parsing.
+    /// docs/spec/runtime/host.yaml, Bounded
     pub fn packet(&mut self, packet: &[u8], interface: u32) {
         let mut reader = Reader::new(packet);
         self.read(&mut reader, interface);
@@ -288,14 +258,14 @@ impl Responder {
         self.learned(&records, interface);
     }
 
-    /// Whether a question names a record of the advertisement.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn ours(&self, name: &[u8], kind: u16) -> bool {
         (*name == *self.service && matches!(kind, PTR | ANY))
             || (*name == *self.instance && matches!(kind, SRV | TXT | ANY))
             || (*name == *self.host && matches!(kind, A | AAAA | ANY))
     }
 
-    /// Whether `name` is an instance of the service: one label, then the service's name.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn instance_of(&self, name: &[u8]) -> bool {
         name.strip_suffix(self.service.as_slice())
             .is_some_and(|label| {
@@ -303,8 +273,7 @@ impl Responder {
             })
     }
 
-    /// Learns a response's instances, then the addresses of the hosts they name; asks for what
-    /// the response left out; reports every key whose addresses moved.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn learned(&mut self, records: &[Record<'_>], interface: u32) {
         let mut dirty = BTreeSet::new();
         let mut asks: Vec<(&[u8], u16)> = Vec::new();
@@ -363,7 +332,7 @@ impl Responder {
         }
     }
 
-    /// What a response carried of each instance of the service other than this endpoint's.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn carried<'r>(&self, records: &'r [Record<'_>]) -> BTreeMap<&'r [u8], Carried<'r>> {
         let mut carried: BTreeMap<&[u8], Carried<'_>> = BTreeMap::new();
         for record in records {
@@ -389,13 +358,7 @@ impl Responder {
         carried
     }
 
-    /// Learns a response's addresses of the hosts held, as it arrived on `interface`: a host's A
-    /// and AAAA records are unique records, so of each host and family those of this response
-    /// replace those held from that interface, and a record at TTL 0 removes its address there
-    /// (RFC 6762 10.2). The flush is per packet, not a second after the first packet of a set,
-    /// which needs a clock; a responder sends a set whole (10.2), and on each interface the
-    /// addresses of that interface's link (14), which each interface keeps. Answers the hosts it
-    /// named, whose keys are `dirty`.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn addressed<'r>(
         &mut self,
         records: &'r [Record<'_>],
@@ -439,7 +402,7 @@ impl Responder {
         addressed
     }
 
-    /// Sets a held `instance`'s host and port from its SRV on `interface`.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn target(
         &mut self,
         interface: u32,
@@ -471,8 +434,7 @@ impl Responder {
         self.hosts.entry(target.to_vec()).or_default();
     }
 
-    /// Holds `instance` as naming `key` on `interface`, from its TXT, in place of any other
-    /// instance held for `key` there.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn key(&mut self, interface: u32, instance: &[u8], key: Key, dirty: &mut BTreeSet<Key>) {
         let replaced = self.keys.insert((key, interface), instance.to_vec());
         if let Some(replaced) = replaced.filter(|replaced| *replaced != instance) {
@@ -496,7 +458,7 @@ impl Responder {
         dirty.insert(key);
     }
 
-    /// `instance` left `interface`, or its TXT there names no key wanted.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn remove(&mut self, interface: u32, instance: &[u8], dirty: &mut BTreeSet<Key>) {
         let Some(instances) = self.instances.get_mut(&interface) else {
             return;
@@ -534,8 +496,7 @@ impl Responder {
         }
     }
 
-    /// Reports where `key` answers now when that moved: of each interface's instance, every
-    /// address its host holds from that interface, at the instance's port, sorted.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn report(&mut self, key: Key) {
         let mut addresses = Vec::new();
         for (&(_, interface), instance) in self.keys.range((key, 0)..=(key, u32::MAX)) {
@@ -567,7 +528,7 @@ impl Responder {
         self.seen.push(Seen::Found { key, addresses });
     }
 
-    /// Queues the whole advertisement as one response, or its goodbye: every record at TTL 0.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn announce(&mut self, goodbye: bool) {
         let ttl = |ttl: u32| if goodbye { 0 } else { ttl };
         let mut packet = Packet::new(RESPONSE | AUTHORITATIVE);
@@ -596,8 +557,7 @@ impl Responder {
     }
 }
 
-/// `dotted`'s labels as a [`Name`]; each of the names it is given is the service's, or a key's
-/// label under it or under `local`.
+/// docs/spec/runtime/host.yaml, Bounded
 fn encoded(dotted: &str) -> Name {
     let mut name = Name::new();
     for label in dotted.split('.') {
@@ -608,12 +568,11 @@ fn encoded(dotted: &str) -> Name {
     name
 }
 
-/// A packet being written: its header, then its questions or its records, each name compressed
-/// against the names written before it (RFC 1035 4.1.4).
+/// docs/spec/runtime/host.yaml, Bounded
 struct Packet<'n> {
     bytes: Vec<u8>,
     count: u16,
-    /// Where each name written so far, and each of its suffixes, starts.
+    /// docs/spec/runtime/host.yaml, Bounded
     written: BTreeMap<&'n [u8], u16>,
 }
 
@@ -630,7 +589,7 @@ impl<'n> Packet<'n> {
         }
     }
 
-    /// Writes `name`, its longest suffix written before as a pointer to it.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn name(&mut self, name: &'n [u8]) {
         let mut at = 0;
         while let Some(&len) = name.get(at) {
@@ -656,8 +615,7 @@ impl<'n> Packet<'n> {
         self.bytes.push(0);
     }
 
-    /// Adds a question, or answers `false` when it would take the packet past [`LARGEST`]; the
-    /// packet is then finished without it, since what it wrote of it is dropped.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn question(&mut self, name: &'n [u8], kind: u16) -> bool {
         let before = self.bytes.len();
         self.name(name);
@@ -694,7 +652,7 @@ impl<'n> Packet<'n> {
         self.count += 1;
     }
 
-    /// The packet, its count written at byte `at` of the header: the questions' or the answers'.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn finish(mut self, at: usize) -> Vec<u8> {
         if let Some(slot) = self.bytes.get_mut(at..at + 2) {
             slot.copy_from_slice(&self.count.to_be_bytes());
@@ -703,7 +661,7 @@ impl<'n> Packet<'n> {
     }
 }
 
-/// A packet being read.
+/// docs/spec/runtime/host.yaml, Bounded
 struct Reader<'p> {
     packet: &'p [u8],
     at: usize,
@@ -728,7 +686,7 @@ impl<'p> Reader<'p> {
         Some(u32::from_be_bytes(self.bytes(4)?.try_into().ok()?))
     }
 
-    /// The header's id, flags and four counts.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn header(&mut self) -> Option<[u16; 6]> {
         Some([
             self.u16()?,
@@ -740,10 +698,7 @@ impl<'p> Reader<'p> {
         ])
     }
 
-    /// A [`Name`], its compression pointers followed (RFC 1035 4.1.4). Each pointer must point
-    /// before the labels it was reached from, so a packet's pointers cannot loop; a name past
-    /// [`NAME`] octets, or reached through more pointers than it can hold labels, is refused, so
-    /// one walks at most 255 labels and pointers.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn name(&mut self) -> Option<Name> {
         let mut name = Name::new();
         let mut at = self.at;
@@ -785,7 +740,7 @@ impl<'p> Reader<'p> {
         Some(name)
     }
 
-    /// A record; a PTR's or SRV's name must end where its data does.
+    /// docs/spec/runtime/host.yaml, Bounded
     fn record(&mut self) -> Option<Record<'p>> {
         let name = self.name()?;
         let kind = self.u16()?;

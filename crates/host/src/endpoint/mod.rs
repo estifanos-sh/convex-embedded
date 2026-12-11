@@ -1,7 +1,4 @@
-//! The iroh-compatible endpoint on the native loop (`crates/endpoint`, with its byte-stream relay
-//! carrier): the loop's UDP and relay sockets ([`Net`]) and the local network's DNS-SD, each an
-//! IO primitive the poll reads on its readiness, around the one sans-IO endpoint the browser
-//! module also runs.
+//! docs/spec/runtime/host.yaml, Station
 
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 mod advertised;

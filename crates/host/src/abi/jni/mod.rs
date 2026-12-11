@@ -26,8 +26,7 @@ pub use hold::*;
 use super::{BridgeError, dial, json_read, open};
 use crate::{Answer, Host, Once, Performer, Settled, Turn};
 
-/// Admits this library for a platform whose generated contracts are `bridge`, `wire` and
-/// `storage`; a library built from another package throws its `EMBEDDED_RUNTIME` failure.
+/// docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
     mut env: EnvUnowned<'local>,
@@ -53,8 +52,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_admit<'local>(
     });
 }
 
-/// The name of the secret slot the store at `path` keeps its key in, which the host reads or fills
-/// before `open` (docs/spec/storage/cipher.md, Key).
+/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Opened
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_storeSlot<'local>(
     mut env: EnvUnowned<'local>,
@@ -71,7 +69,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_storeSlot<'local>(
     })
 }
 
-/// docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal.
+/// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
     mut env: EnvUnowned<'local>,
@@ -95,7 +93,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_dial<'local>(
     })
 }
 
-/// The value encoding of the Convex value the Convex JSON `text` spells.
+/// docs/spec/runtime/host.yaml, Shim
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonRead<'local>(
     mut env: EnvUnowned<'local>,
@@ -115,7 +113,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_jsonRead<'local>(
     })
 }
 
-/// A store's handle carried in a `jlong` bit for bit.
+/// docs/spec/runtime/host.yaml, Named
 const fn store(handle: jlong) -> u64 {
     u64::from_ne_bytes(handle.to_ne_bytes())
 }
@@ -124,9 +122,7 @@ const fn java_handle(handle: u64) -> jlong {
     i64::from_ne_bytes(handle.to_ne_bytes())
 }
 
-/// The application's performer: every effect of a turn, in the turn's reply, handed to its
-/// `perform(turn)` in a direct buffer on the store's thread, which it attaches once; a failed
-/// reply once the store failed.
+/// docs/spec/runtime/host.yaml, Direct
 struct Kotlin {
     vm: jni::JavaVM,
     target: jni::refs::Global<JObject<'static>>,
@@ -150,8 +146,7 @@ impl Kotlin {
 }
 
 impl Performer for Kotlin {
-    /// docs/spec/sync/keys.yaml, Slot: the application copies a turn's reply out of the buffer it
-    /// was lent, so one that carried a seed is wiped once delivered.
+    /// docs/spec/runtime/host.yaml, Wiped
     fn perform(&mut self, turn: Turn) -> Result<(), Failure> {
         let sealed = turn.sealed();
         let Some(mut reply) = turn.reply() else {
@@ -164,8 +159,7 @@ impl Performer for Kotlin {
         delivered
     }
 
-    /// The failed reply is the last the application is handed: one it cannot take leaves nothing
-    /// to answer it with.
+    /// docs/spec/runtime/host.yaml, Performed, Direct
     fn failed(&mut self, failure: &Failure) {
         #[expect(
             clippy::unused_result_ok,
@@ -186,8 +180,7 @@ fn undelivered(error: &jni::errors::Error) -> Failure {
     )
 }
 
-/// A settle that calls `settled.settled(handle, error)` of the Java object `target` on whichever
-/// thread answers, once: `into` is the handle of a success, `error` the failure's text, else null.
+/// docs/spec/runtime/host.yaml, Direct
 fn settle_into<T: Send + 'static>(
     env: &Env<'_>,
     target: &JObject<'_>,
@@ -233,10 +226,7 @@ fn settle_into<T: Send + 'static>(
     ))
 }
 
-/// Opens the store at `path` under `key`, the store's 32-byte key its platform read from its
-/// secret slot (docs/spec/storage/cipher.md, Key), on a core thread of its own and returns at
-/// once: that thread calls `settled.settled(handle, null)`, or `settled.settled(0, error)`,
-/// exactly once. Each turn's effects reach `performer.perform(turn)` on that thread.
+/// docs/spec/runtime/host.yaml, Opened, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
     mut env: EnvUnowned<'local>,
@@ -289,8 +279,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_open<'local>(
     });
 }
 
-/// The bytes of the direct buffer `buffer`, its first `len` when given, else all it holds, read
-/// in place where the buffer holds them.
+/// docs/spec/runtime/host.yaml, Direct
 fn direct_bytes<'buffer>(
     env: &Env<'_>,
     buffer: &'buffer JByteBuffer<'_>,
@@ -310,14 +299,11 @@ fn direct_bytes<'buffer>(
     if len == 0 {
         return Ok(&[]);
     }
-    // SAFETY: the JVM answered `address` as the start of a direct buffer of `capacity` bytes,
-    // which the caller keeps alive for this synchronous call, and `len` is within it.
+    // SAFETY: docs/spec/runtime/host.yaml, Direct, Lent
     Ok(unsafe { std::slice::from_raw_parts(address, len) })
 }
 
-/// Posts the encoded call in the first `len` bytes of the direct buffer `request` to the core's
-/// thread and returns at once. The core thread calls `settle.settle(reply)` exactly once with the
-/// reply in a direct buffer the JVM owns.
+/// docs/spec/runtime/host.yaml, Numbered, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
     mut env: EnvUnowned<'local>,
@@ -362,9 +348,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_post<'local>(
     });
 }
 
-/// Queues the inputs encoded in the first `len` bytes of the direct buffer `inputs`, each a
-/// `CoreInput` in turn, for the core's next turn: the number the store gave the last call or watch
-/// they open under the number 0, else 0.
+/// docs/spec/runtime/host.yaml, Numbered, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
     mut env: EnvUnowned<'local>,
@@ -384,9 +368,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_give<'local>(
     })
 }
 
-/// Hands the replication driver one frame of `socket`, waiting until it took it on its credit:
-/// null once taken, else the core's reason it reads no more, which the platform closes the socket
-/// with. Only the socket's reader thread calls it.
+/// docs/spec/runtime/host.yaml, Framed
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
@@ -415,7 +397,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_frame<'local>(
     })
 }
 
-/// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
+/// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_exportFile<'local>(
     mut env: EnvUnowned<'local>,
@@ -440,8 +422,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_exportFile<'local>(
     })
 }
 
-/// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
-/// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes.
+/// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileImport<'local>(
     mut env: EnvUnowned<'local>,
@@ -488,9 +469,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileImport<'local>(
     });
 }
 
-/// Reads the `size` bytes the transfer `op` reads into `target`, which holds exactly that many, a
-/// chunk at a time; whether they were all there, a file deleted between two chunks reading as
-/// absent.
+/// docs/spec/runtime/host.yaml, Chunked
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileFill<'local>(
     mut env: EnvUnowned<'local>,
@@ -537,21 +516,21 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_fileFill<'local>(
 }
 
 const fn unsigned(bytes: &[jbyte]) -> &[u8] {
-    // SAFETY: `i8` and `u8` have one size and alignment, and every bit pattern is valid in both.
+    // SAFETY: docs/spec/runtime/host.yaml, Direct, Lent
     unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
 }
 
 const fn signed(bytes: &[u8]) -> &[jbyte] {
-    // SAFETY: as `unsigned`.
+    // SAFETY: docs/spec/runtime/host.yaml, Direct, Lent
     unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
 }
 
-/// `bytes` in a direct `ByteBuffer` the JVM owns: the reply's one copy on its way out.
+/// docs/spec/runtime/host.yaml, Direct
 fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JByteBuffer<'local>> {
     direct_with(env, bytes.len(), &mut |out| out.copy_from_slice(bytes))
 }
 
-/// A direct `ByteBuffer` the JVM owns, `len` bytes long, that `fill` writes whole.
+/// docs/spec/runtime/host.yaml, Direct
 fn direct_with<'local>(
     env: &mut Env<'local>,
     len: usize,
@@ -569,17 +548,13 @@ fn direct_with<'local>(
     let buffer = env.cast_local::<JByteBuffer>(buffer)?;
     if len > 0 {
         let address = env.get_direct_buffer_address(&buffer)?;
-        // SAFETY: `allocateDirect` answered a buffer of exactly `len` bytes at `address`, which
-        // nothing else holds yet.
+        // SAFETY: docs/spec/runtime/host.yaml, Direct, Lent
         fill(unsafe { std::slice::from_raw_parts_mut(address, len) });
     }
     Ok(buffer)
 }
 
-/// Reads the application's pack whose manifest is `root`, inside the application's package
-/// (`pack::INSIDE`), where the build stored it, on a thread of its own, and returns at once: that
-/// thread calls `placed.placed(graph, schema, store, null)` with the manifest's hashes and the
-/// store's encoded schema, or `placed.placed(null, null, null, error)`, exactly once.
+/// docs/spec/runtime/host.yaml, Placed, Direct
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_map<'local>(
@@ -600,8 +575,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_map<'local>(
     });
 }
 
-/// A settle that calls `placed.placed(graph, schema, store, error)` of the Java object `target` on
-/// whichever thread answers, once.
+/// docs/spec/runtime/host.yaml, Placed, Direct
 #[cfg(target_os = "android")]
 fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Placed>, BridgeError> {
     let vm = env
@@ -647,11 +621,7 @@ fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<crate::Pla
     ))
 }
 
-/// The `index`th chunk of what the POST `op` sends, in a direct buffer the JVM owns
-/// ready to read (position 0, limit its length), or null past the last or once `op` is no longer
-/// outstanding. The chunk is read on this
-/// thread and copied into `reuse` when it holds that many bytes, so a
-/// transfer allocates one buffer for its chunks of one size, else into a new buffer.
+/// docs/spec/runtime/host.yaml, Chunked, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_transferChunk<'local>(
     mut env: EnvUnowned<'local>,
@@ -681,7 +651,7 @@ fn transfer_op(op: jint) -> Result<u32, BridgeError> {
     u32::try_from(op).map_err(|_| BridgeError::Protocol(format!("{op} is no operation")))
 }
 
-/// `bytes` in `reuse` when it holds that many, else in a new direct buffer, ready to read.
+/// docs/spec/runtime/host.yaml, Chunked, Direct
 fn refill<'local>(
     env: &mut Env<'local>,
     reuse: &JByteBuffer<'local>,
@@ -692,8 +662,7 @@ fn refill<'local>(
         return direct(env, bytes).map(JByteBuffer::into_raw);
     }
     let address = env.get_direct_buffer_address(reuse)?;
-    // SAFETY: `reuse` is a direct buffer of at least `bytes.len()` bytes at `address`, which the
-    // caller hands back only between the reads of the chunks it holds.
+    // SAFETY: docs/spec/runtime/host.yaml, Direct, Lent
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
     let len =
         i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
@@ -712,8 +681,7 @@ fn refill<'local>(
     Ok(reuse.as_raw())
 }
 
-/// Appends the first `len` bytes of the direct buffer `piece`, one piece a download received, to
-/// the stage the read `op` fills; the caller refills the same buffer for the next.
+/// docs/spec/runtime/host.yaml, Chunked, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_transferAppend<'local>(
     mut env: EnvUnowned<'local>,
@@ -734,8 +702,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_transferAppend<'loca
     });
 }
 
-/// Closes the store without waiting: its core thread's last act calls `settled.settled(0, error)`,
-/// the error null on success, exactly once, after the store has released its files.
+/// docs/spec/runtime/host.yaml, Closed, Direct
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
     mut env: EnvUnowned<'local>,
@@ -750,9 +717,7 @@ pub extern "system" fn Java_dev_convex_embedded_host_Native_close<'local>(
     });
 }
 
-/// Hands React Native Android's module its platform (`ConvexEmbeddedPackage` makes it where React
-/// Native creates its packages) and the application's assets, which every `cem_android_*` call
-/// reaches from here.
+/// docs/spec/runtime/host.yaml, Attached
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
     mut env: EnvUnowned<'local>,
@@ -773,7 +738,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_attach<'local>(
     });
 }
 
-/// Ends the operation `token` names, once: `ok` with `text` and `number`, or its failure in `text`.
+/// docs/spec/runtime/host.yaml, Attached
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(
     mut env: EnvUnowned<'local>,
@@ -791,8 +756,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_settle<'local>(
     });
 }
 
-/// Ends the key read `token` names, once: `error` null with the key, else its failure. The copy
-/// of the key made here is wiped once settled (docs/spec/sync/keys.yaml, Slot).
+/// docs/spec/runtime/host.yaml, Attached, Wiped
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_rn_Native_slotted<'local>(
     mut env: EnvUnowned<'local>,
@@ -833,8 +797,7 @@ pub extern "system" fn Java_dev_convex_embedded_rn_Native_slotted<'local>(
     });
 }
 
-/// Runs a native method's body, turning its error or panic into an `IllegalStateException` and
-/// answering the JNI default (null, zero) so nothing unwinds into the JVM.
+/// docs/spec/runtime/host.yaml, Thrown
 fn bridge<'local, T: Default>(
     env: &mut EnvUnowned<'local>,
     what: &str,
@@ -871,8 +834,7 @@ fn java_string(
         .map_err(|error| BridgeError::Protocol(format!("{label} is invalid: {error}")))
 }
 
-/// Throws `message`, unless a Java call the body made left its own exception pending: that one
-/// reaches the caller, and JNI allows no throw over it.
+/// docs/spec/runtime/host.yaml, Thrown
 fn throw(env: &mut Env<'_>, message: &str) {
     if env.exception_check() {
         return;

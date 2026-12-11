@@ -2,7 +2,7 @@
   "prose": {
     "crates/binding": 0,
     "crates/endpoint": 339,
-    "crates/host": 1045,
+    "crates/host": 0,
     "crates/icu": 0,
     "crates/kernel": 4541,
     "crates/lsm": 0,
@@ -187,7 +187,6 @@
     "spec/storage/durability.md#Leader",
     "spec/storage/durability.md#Outbox",
     "spec/storage/end.md#Stopped",
-    "spec/storage/end.md#Unwind",
     "spec/storage/fields/cost.md#Blocks",
     "spec/storage/fields/cost.md#Hosted",
     "spec/storage/fields/cost.md#Log",

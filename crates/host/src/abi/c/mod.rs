@@ -17,7 +17,7 @@ pub use performer::CemPerformer;
 use super::{BridgeError, dial, json_read, open};
 use crate::{Answer, Host, Settled as Settle};
 
-/// Owned byte buffer returned across the C ABI.
+/// docs/spec/runtime/host.yaml, Lent
 #[repr(C)]
 pub struct CemBuffer {
     pub ptr: *mut u8,
@@ -44,14 +44,8 @@ impl CemBuffer {
     }
 }
 
-/// Admits this library for a platform whose generated contracts are the NUL-terminated `bridge`,
-/// `wire` and `storage`, answering whether it was built from the same package; a library that was
-/// not answers `false` and writes its `EMBEDDED_RUNTIME` failure into a non-null `error`.
-///
 /// # Safety
-///
-/// Each must be a valid NUL-terminated C string for this synchronous call. A non-null `error`
-/// must point to writable `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Shim, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_admit(
     bridge: *const c_char,
@@ -60,7 +54,7 @@ pub unsafe extern "C" fn cem_admit(
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let (bridge, wire, storage) = unsafe {
             (
                 required_string(bridge, "bridge")?,
@@ -73,19 +67,16 @@ pub unsafe extern "C" fn cem_admit(
     .is_some()
 }
 
-/// Where a posted call's reply goes: `settle(context, reply)`, called once by the core's thread,
-/// or by the caller when the input cannot be queued. The reply is the host's to free with
-/// `cem_buffer_free`.
+/// docs/spec/runtime/host.yaml, Settled
 pub type CemSettle = extern "C" fn(*mut c_void, CemBuffer);
 
-/// The host's context for one posted call, handed back to its `settle` on whichever thread
-/// answers.
+/// docs/spec/runtime/host.yaml, Settled
 struct Settled {
     context: *mut c_void,
     settle: CemSettle,
 }
 
-// SAFETY: `cem_call`'s contract requires `context` to be usable by `settle` on any thread.
+// SAFETY: docs/spec/runtime/host.yaml, Lent
 unsafe impl Send for Settled {}
 
 impl Settled {
@@ -108,10 +99,7 @@ impl Settled {
     }
 }
 
-/// Where an open's outcome goes: `settle(context, handle, error)`, called once from the core's own
-/// thread, or by the caller when the input is refused. `handle` is `0` and `error` holds a UTF-8
-/// error on failure; otherwise `error` is empty. The error is the host's to free with
-/// `cem_buffer_free`.
+/// docs/spec/runtime/host.yaml, Opened, Settled
 pub type CemOpened = extern "C" fn(*mut c_void, u64, CemBuffer);
 
 struct Opened {
@@ -119,7 +107,7 @@ struct Opened {
     settle: CemOpened,
 }
 
-// SAFETY: `cem_open_path`'s contract requires `context` to be usable by `settle` on any thread.
+// SAFETY: docs/spec/runtime/host.yaml, Lent
 unsafe impl Send for Opened {}
 
 impl Opened {
@@ -141,18 +129,8 @@ impl Opened {
     }
 }
 
-/// Opens a store without waiting: the core's own thread opens it and answers through
-/// `settle(context, handle, error)` exactly once. The store's effects go to `performer`, copied
-/// before this returns, whose `release` is called once the store has closed or failed to open.
-///
 /// # Safety
-///
-/// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
-/// valid NUL-terminated C string. `key` points to the store's 32-byte key, read from the platform's
-/// secret slot, which the caller wipes once this returns. They are copied before this returns.
-/// `performer` points to a
-/// filled `CemPerformer` whose functions accept its `context` on any thread. `settle` must accept
-/// `context` on any thread.
+/// docs/spec/runtime/host.yaml, Opened, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_open_path(
     path: *const c_char,
@@ -170,11 +148,11 @@ pub unsafe extern "C" fn cem_open_path(
         )
         .failure()));
     }
-    // SAFETY: the caller's contract above: `key` points to 32 readable bytes for this call.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     let key = unsafe { key.cast::<[u8; 32]>().read_unaligned() };
-    // SAFETY: the caller's contract above; the table is copied out once and owned from here.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     let performer = unsafe { performer.as_ref() }.map(|table| {
-        // SAFETY: as above: `table` is a valid `CemPerformer`, read once.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let table: Box<dyn crate::Performer> =
             Box::new(unsafe { std::ptr::from_ref(table).read() });
         table
@@ -192,12 +170,11 @@ pub unsafe extern "C" fn cem_open_path(
     )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
-            // SAFETY: this exported function's contract requires each non-null input to be a
-            // valid, NUL-terminated C string for the duration of this call.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             let path = unsafe { required_string(path, "path")? };
-            // SAFETY: same foreign-caller contract as above; null represents `None`.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             let selector_key = unsafe { optional_string(selector_key)? };
-            // SAFETY: same foreign-caller contract as above; null represents `None`.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             let default_identity_key = unsafe { optional_string(default_identity_key)? };
             Ok::<_, BridgeError>((path, selector_key, default_identity_key))
         })();
@@ -218,14 +195,8 @@ pub unsafe extern "C" fn cem_open_path(
     .ok();
 }
 
-/// Deletes the store at `path` without waiting, refused while any store holds it open. A thread
-/// the library owns answers through `settle(context, error)` exactly once; `error` is empty on
-/// success and holds a UTF-8 error otherwise.
-///
 /// # Safety
-///
-/// `path` must be a valid NUL-terminated C string, copied before this returns. `settle` must
-/// accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Apart, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_delete_path(
     path: *const c_char,
@@ -239,8 +210,7 @@ pub unsafe extern "C" fn cem_delete_path(
             crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
-        // SAFETY: this exported function's contract requires `path` to be a valid,
-        // NUL-terminated C string for the duration of this call.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         match unsafe { required_string(path, "path") } {
             Ok(path) => crate::delete(path, deleted),
             Err(error) => deleted.send(Err(error.failure())),
@@ -249,17 +219,14 @@ pub unsafe extern "C" fn cem_delete_path(
     .ok();
 }
 
-/// A file of a pack the build put in `cem_place`'s `origin` under a name of its own: `name` in the
-/// packer's output (`manifest`, `<digest>.sec`), `from` where the build put it.
+/// docs/spec/runtime/host.yaml, Placed
 #[repr(C)]
 pub struct CemFile {
     pub name: *const c_char,
     pub from: *const c_char,
 }
 
-/// What a placing answers beside its root, `<dir>/manifest`: the hashes of the application's
-/// module graph and schema the manifest records, and its store's schema as the core's binding
-/// encodes it, which the store's `setup` takes. Each is borrowed for the call alone.
+/// docs/spec/runtime/host.yaml, Placed
 #[repr(C)]
 pub struct CemPlacement {
     pub graph: CemSlice,
@@ -267,9 +234,7 @@ pub struct CemPlacement {
     pub store: CemSlice,
 }
 
-/// Where a placing's outcome goes: `settle(context, placement, error)`, called once from a thread
-/// the library owns. On success `placement` points to the placing and `error` is empty; on failure
-/// `placement` is null and `error` holds a UTF-8 error, the host's to free with `cem_buffer_free`.
+/// docs/spec/runtime/host.yaml, Placed, Settled
 pub type CemPlaced = extern "C" fn(*mut c_void, *const CemPlacement, CemBuffer);
 
 struct PlaceReply {
@@ -277,7 +242,7 @@ struct PlaceReply {
     settle: CemPlaced,
 }
 
-// SAFETY: `cem_place`'s contract requires `context` to be usable by `settle` on any thread.
+// SAFETY: docs/spec/runtime/host.yaml, Lent
 unsafe impl Send for PlaceReply {}
 
 impl PlaceReply {
@@ -304,18 +269,8 @@ impl PlaceReply {
     }
 }
 
-/// Places an application's pack in the directory `dir` without waiting, each section verified as
-/// it is copied, once: the build put its files in `origin`, those `files` renames (`count` of them)
-/// under names of their own and every other under its name in the packer's output, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
-/// directory of the package's assets (the root when empty). A thread the library owns answers through
-/// `settle(context, placement, error)` exactly once (`CemPlaced`); on success `<dir>/manifest` is
-/// the root to install.
-///
 /// # Safety
-///
-/// `dir` and `origin` must be valid NUL-terminated C strings, and `files` must point to `count`
-/// files whose `name` and `from` are such strings; all are copied before this returns. `assets` is null, or on Android an asset manager valid until `settle` is called.
-/// `settle` must accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Placed, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_place(
     dir: *const c_char,
@@ -334,8 +289,7 @@ pub unsafe extern "C" fn cem_place(
     )]
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
-            // SAFETY: this exported function's contract requires each to be a valid,
-            // NUL-terminated C string for the duration of this call.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             let (dir, origin) = unsafe {
                 (
                     required_string(dir, "dir")?,
@@ -343,9 +297,9 @@ pub unsafe extern "C" fn cem_place(
                 )
             };
             let mut renamed = Vec::with_capacity(count);
-            // SAFETY: the caller's contract above: `files` holds `count` files.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             for file in unsafe { listed(files, count)? } {
-                // SAFETY: as above, for each file's names.
+                // SAFETY: docs/spec/runtime/host.yaml, Lent
                 let (name, from) = unsafe {
                     (
                         required_string(file.name, "file name")?,
@@ -354,7 +308,7 @@ pub unsafe extern "C" fn cem_place(
                 };
                 renamed.push((name, from));
             }
-            // SAFETY: the caller's contract above for `assets`.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             let rest = unsafe { built(origin, assets) };
             Ok::<_, BridgeError>((
                 dir,
@@ -372,15 +326,8 @@ pub unsafe extern "C" fn cem_place(
     .ok();
 }
 
-/// Reads the application's pack whose manifest is `root` where the build put it, its sections
-/// mapped there and nothing copied, without waiting: a thread the library owns answers through
-/// `settle(context, placement, error)` exactly once (`CemPlaced`), and `root` is the root to
-/// install.
-///
 /// # Safety
-///
-/// `root` must be a valid NUL-terminated C string, copied before this returns. `settle` must
-/// accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Placed, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, settle: CemPlaced) {
     let placed = PlaceReply { context, settle }.once();
@@ -390,8 +337,7 @@ pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, sett
             crosses the C ABI"
     )]
     catch_unwind(AssertUnwindSafe(move || {
-        // SAFETY: this exported function's contract requires a valid, NUL-terminated C string
-        // for the duration of this call.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         match unsafe { required_string(root, "root") } {
             Ok(root) => crate::map(root, placed),
             Err(error) => placed.send(Err(error.failure())),
@@ -401,8 +347,7 @@ pub unsafe extern "C" fn cem_map(root: *const c_char, context: *mut c_void, sett
 }
 
 /// # Safety
-///
-/// `files` points to `count` initialized files for the duration of the call, or `count` is zero.
+/// docs/spec/runtime/host.yaml, Lent
 unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile], BridgeError> {
     if count == 0 {
         return Ok(&[]);
@@ -412,20 +357,17 @@ unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile
             "files are null with a non-zero count".to_owned(),
         ));
     }
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     Ok(unsafe { std::slice::from_raw_parts(files, count) })
 }
 
-/// Where the build put the files the caller does not carry.
-///
 /// # Safety
-///
-/// `assets` is null, or on Android an asset manager valid until the placing ends.
+/// docs/spec/runtime/host.yaml, Placed, Lent
 unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + Send> {
     cfg_select! {
         all(target_os = "android", feature = "abi-jni") => {
             if !assets.is_null() {
-                // SAFETY: the caller's contract above.
+                // SAFETY: docs/spec/runtime/host.yaml, Lent
                 return Box::new(unsafe { super::jni::Assets::new(assets.cast(), origin) });
             }
         }
@@ -436,13 +378,8 @@ unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + S
     Box::new(pack::Directory::new(origin))
 }
 
-/// Closes the store without waiting: the core thread's last act answers through
-/// `settle(context, error)` exactly once, after the store has released its files; `error` is empty
-/// on success and holds a UTF-8 error otherwise.
-///
 /// # Safety
-///
-/// `settle` must accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Closed, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: CemSettle) {
     let stopped = Settled { context, settle }.once();
@@ -454,14 +391,8 @@ pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: Ce
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).close(stopped))).ok();
 }
 
-/// Lets the store's lease go at the process's suspension without waiting, once the inputs given
-/// before it have run; the core's thread holds every later event until `cem_resume` or
-/// `cem_close` and answers through `settle(context, error)` exactly once, `error` empty on success
-/// (docs/spec/storage/owner.yaml, Suspended).
-///
 /// # Safety
-///
-/// `settle` must accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Leased, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_suspend(handle: u64, context: *mut c_void, settle: CemSettle) {
     let settled = Settled { context, settle }.once();
@@ -476,13 +407,8 @@ pub unsafe extern "C" fn cem_suspend(handle: u64, context: *mut c_void, settle: 
     .ok();
 }
 
-/// Takes the store's lease again without waiting on it here: the core's thread waits for any
-/// other holder, serves the events it held, and answers through `settle(context, error)` exactly
-/// once, `error` empty on success.
-///
 /// # Safety
-///
-/// `settle` must accept `context` on any thread.
+/// docs/spec/runtime/host.yaml, Leased, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_resume(handle: u64, context: *mut c_void, settle: CemSettle) {
     let resumed = Settled { context, settle }.once();
@@ -494,14 +420,8 @@ pub unsafe extern "C" fn cem_resume(handle: u64, context: *mut c_void, settle: C
     catch_unwind(AssertUnwindSafe(move || Host::find(handle).resume(resumed))).ok();
 }
 
-/// Dispatches one encoded call without waiting on its reply. The core owns its run and answers
-/// through `settle(context, reply)` exactly once; a call that cannot be queued answers here.
-///
 /// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; the input queue keeps its own copy. `settle` must accept
-/// `context` on any thread.
+/// docs/spec/runtime/host.yaml, Numbered, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_call(
     handle: u64,
@@ -510,12 +430,9 @@ pub unsafe extern "C" fn cem_call(
     context: *mut c_void,
     settle: CemSettle,
 ) {
-    // SAFETY: this exported function's contract requires `bytes` to describe `len` initialized
-    // bytes for this synchronous call, and the input queue copies them.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     let request = unsafe { borrowed(bytes, len) };
-    // `context` passes from the host to the library here and nowhere else: `answer` hands it back
-    // through `settle` exactly once, sent or dropped unsent (a panic, a store closed under the
-    // call).
+    // docs/spec/runtime/host.yaml, Settled
     let settled = Settled { context, settle };
     let answer = Answer::new(Box::new(move |reply| settled.send(reply.join())));
     #[expect(
@@ -530,16 +447,8 @@ pub unsafe extern "C" fn cem_call(
     .ok();
 }
 
-/// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core's next turn. A call
-/// or watch they open under the number 0 is numbered by the store, and the number the last of them
-/// was given is answered; 0 when none was.
-///
-/// On failure this answers 0 and writes a UTF-8 error into `error` when it is non-null.
-///
 /// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call. A non-null `error` must point to writable `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Numbered, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_give(
     handle: u64,
@@ -548,14 +457,13 @@ pub unsafe extern "C" fn cem_give(
     error: *mut CemBuffer,
 ) -> u32 {
     ffi_result(error, || {
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         Ok(Host::find(handle).give_encoded(unsafe { borrowed(bytes, len) }?)?)
     })
     .unwrap_or(0)
 }
 
-/// Hands the replication client the device's reachability. A store already closed ignores it, as
-/// a platform's reachability callback may outlive it by one call.
+/// docs/spec/runtime/host.yaml, Named
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_network(handle: u64, online: bool) {
     #[expect(
@@ -570,19 +478,8 @@ pub extern "C" fn cem_network(handle: u64, online: bool) {
     .ok();
 }
 
-/// Hands the replication driver one UTF-8 frame of `socket`, waiting until it took it on its
-/// credit, and answers whether it still reads frames; when it does not, the core's reason, which
-/// the platform closes the socket with, is written into a non-null `reason`, the platform's to free
-/// with `cem_buffer_free`. Only the socket's own receive thread calls it, never the core's owning
-/// thread.
-///
-/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
-///
 /// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; they are copied into the core's input queue. A non-null `reason` and a
-/// non-null `error` must each point to writable `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Framed, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_frame(
     handle: u64,
@@ -593,8 +490,7 @@ pub unsafe extern "C" fn cem_frame(
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
-        // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
             .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
         let unread = Host::find(handle).frame(socket, message)?;
@@ -609,15 +505,8 @@ pub unsafe extern "C" fn cem_frame(
     .unwrap_or(false)
 }
 
-/// Writes the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
-/// all.
-///
-/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
-///
 /// # Safety
-///
-/// `path` must be a valid NUL-terminated C string. A non-null `error` must point to writable
-/// `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Chunked, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_export_file(
     handle: u64,
@@ -627,24 +516,15 @@ pub unsafe extern "C" fn cem_export_file(
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
-        // SAFETY: this exported function's contract requires `path` to be a valid,
-        // NUL-terminated C string for the duration of this synchronous call.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let path = unsafe { required_string(path, "path")? };
         Ok(Host::find(handle).export(op, size, &path)?)
     })
     .unwrap_or(false)
 }
 
-/// The `index`th chunk of what the POST `op` sends, for an upload the module streams:
-/// its bytes start `*start` bytes into the buffer, where the store read them in place.
-///
-/// Past the last chunk, once `op` is no longer outstanding, or on failure, this returns an empty
-/// buffer whose `ptr` is null; on failure it also writes a UTF-8 error into `error` when it is non-null.
-///
 /// # Safety
-///
-/// `start` must point to writable `uintptr_t` storage. A non-null `error` must point to writable
-/// `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Chunked, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_transfer_chunk(
     handle: u64,
@@ -664,20 +544,14 @@ pub unsafe extern "C" fn cem_transfer_chunk(
         return CemBuffer::empty();
     };
     if !start.is_null() {
-        // SAFETY: the caller supplied a non-null pointer to writable `uintptr_t` storage.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         unsafe { start.write(storage::CHUNK_ROOM) };
     }
     CemBuffer::from_vec(out)
 }
 
-/// Appends one piece a transfer the module streams to the stage the transfer `op` fills.
-/// The returned UTF-8 buffer is empty on success and contains an error otherwise, as it does
-/// once `op` is no longer outstanding.
-///
 /// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call, which appends them on this thread.
+/// docs/spec/runtime/host.yaml, Chunked, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_transfer_append(
     handle: u64,
@@ -686,8 +560,7 @@ pub unsafe extern "C" fn cem_transfer_append(
     len: usize,
 ) -> CemBuffer {
     let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         unsafe { borrowed(bytes, len) }.and_then(|piece| Ok(Host::find(handle).append(op, piece)?))
     }));
     match result {
@@ -701,31 +574,22 @@ pub unsafe extern "C" fn cem_transfer_append(
     }
 }
 
-/// The name of the secret slot the store at `path` keeps its key in, which the host reads or fills
-/// before `cem_open_path` (docs/spec/storage/cipher.md, Key), freed with `cem_buffer_free`; empty
-/// for a path that is not UTF-8.
-///
 /// # Safety
-///
-/// `path` must be a valid NUL-terminated C string for this synchronous call.
+/// docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Opened, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_store_slot(path: *const c_char) -> CemBuffer {
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     match unsafe { optional_string(path) } {
         Ok(Some(path)) => CemBuffer::from_vec(kernel::store_slot(&path).into_bytes()),
         _ => CemBuffer::empty(),
     }
 }
 
-/// docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header, freed with
-/// `cem_buffer_free`; empty for a deployment the core refuses.
-///
 /// # Safety
-///
-/// Each must be a valid NUL-terminated C string for this synchronous call.
+/// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/host.yaml, Shim, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_dial(deployment: *const c_char, header: *const c_char) -> CemBuffer {
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     let dialed = unsafe { (optional_string(deployment), optional_string(header)) };
     match dialed {
         (Ok(Some(deployment)), Ok(Some(header))) => dial(&deployment, header)
@@ -736,16 +600,8 @@ pub unsafe extern "C" fn cem_dial(deployment: *const c_char, header: *const c_ch
     }
 }
 
-/// The value encoding of the Convex value the Convex JSON text `bytes` spells (`len` bytes of
-/// UTF-8), in a buffer the host frees with `cem_buffer_free`.
-///
-/// On failure this returns an empty buffer whose `ptr` is null and writes a UTF-8 error into
-/// `error` when it is non-null.
-///
 /// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call. A non-null `error` must point to writable `CemBuffer` storage.
+/// docs/spec/runtime/host.yaml, Shim, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_json_read(
     bytes: *const u8,
@@ -753,26 +609,21 @@ pub unsafe extern "C" fn cem_json_read(
     error: *mut CemBuffer,
 ) -> CemBuffer {
     ffi_result(error, || {
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let text = unsafe { borrowed_text(bytes, len) }?;
         json_read(text)
     })
     .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
 }
 
-/// Releases a buffer returned by this library.
-///
 /// # Safety
-///
-/// `buffer` must be an owned value returned by a `cem_*` function in this library and must not
-/// have been freed previously. Empty buffers are always safe to pass.
+/// docs/spec/runtime/host.yaml, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_buffer_free(buffer: CemBuffer) {
     if buffer.capacity == 0 {
         return;
     }
-    // SAFETY: `CemBuffer` values with non-zero capacity are created exclusively by
-    // `CemBuffer::from_vec`; ownership is transferred exactly once to this function.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     unsafe {
         drop(Vec::from_raw_parts(buffer.ptr, buffer.len, buffer.capacity));
     }
@@ -808,15 +659,14 @@ pub(crate) fn ffi_result<T>(
 fn write_error(destination: *mut CemBuffer, value: CemBuffer) {
     if destination.is_null() {
         if value.capacity != 0 {
-            // SAFETY: values passed here are freshly created by `CemBuffer::from_vec`, and a null
-            // destination means ownership was not transferred to the foreign caller.
+            // SAFETY: docs/spec/runtime/host.yaml, Lent
             unsafe {
                 drop(Vec::from_raw_parts(value.ptr, value.len, value.capacity));
             }
         }
         return;
     }
-    // SAFETY: the caller supplied a non-null out pointer to writable `CemBuffer` storage.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     unsafe {
         destination.write(value);
     }
@@ -826,7 +676,7 @@ unsafe fn required_string(value: *const c_char, label: &str) -> Result<String, B
     if value.is_null() {
         return Err(BridgeError::Protocol(format!("{label} must not be null")));
     }
-    // SAFETY: the foreign caller guarantees a valid NUL-terminated string for non-null inputs.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     unsafe { CStr::from_ptr(value) }
         .to_str()
         .map(str::to_owned)
@@ -837,7 +687,7 @@ unsafe fn optional_string(value: *const c_char) -> Result<Option<String>, Bridge
     if value.is_null() {
         return Ok(None);
     }
-    // SAFETY: the foreign caller guarantees a valid NUL-terminated string for non-null inputs.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     unsafe { CStr::from_ptr(value) }
         .to_str()
         .map(|value| Some(value.to_owned()))
@@ -853,13 +703,11 @@ unsafe fn owned_bytes(bytes: *const u8, len: usize) -> Result<Vec<u8>, BridgeErr
             "request bytes are null with non-zero length".to_owned(),
         ));
     }
-    // SAFETY: the foreign caller guarantees `bytes` points to `len` initialized bytes and keeps
-    // them alive for the duration of this synchronous call.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     Ok(unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec())
 }
 
-/// The host's builder of the value a walk hands it (`values::Sink`): each callback takes
-/// `context`, and a name or text is UTF-8 borrowed for the call alone.
+/// docs/spec/runtime/calls.yaml, Walked; docs/spec/runtime/host.yaml, Shim
 #[repr(C)]
 pub struct CemRowSink {
     pub context: *mut c_void,
@@ -912,16 +760,8 @@ impl Sink for &CemRowSink {
     }
 }
 
-/// Walks the one value `value` encodes, a call's result or a watch's answer or puts, into `sink`,
-/// answering whether it was walked whole.
-///
-/// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
-///
 /// # Safety
-///
-/// `value` must point to `value_len` bytes for this synchronous call; `sink` must point to a
-/// `CemRowSink` whose callbacks accept its `context`. A non-null `error` must point to writable
-/// `CemBuffer` storage.
+/// docs/spec/runtime/calls.yaml, Walked; docs/spec/runtime/host.yaml, Shim, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_value_walk(
     value: *const u8,
@@ -930,9 +770,9 @@ pub unsafe extern "C" fn cem_value_walk(
     error: *mut CemBuffer,
 ) -> bool {
     ffi_result(error, || {
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let value = unsafe { borrowed(value, value_len)? };
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let Some(sink) = (unsafe { sink.as_ref() }) else {
             return Err(BridgeError::Protocol("the value sink is null".to_owned()));
         };
@@ -943,8 +783,7 @@ pub unsafe extern "C" fn cem_value_walk(
 }
 
 /// # Safety
-///
-/// A non-zero `len` needs `bytes` to point to `len` bytes that live for `'a`.
+/// docs/spec/runtime/host.yaml, Lent
 unsafe fn borrowed<'a>(bytes: *const u8, len: usize) -> Result<&'a [u8], BridgeError> {
     if len == 0 {
         return Ok(&[]);
@@ -954,15 +793,14 @@ unsafe fn borrowed<'a>(bytes: *const u8, len: usize) -> Result<&'a [u8], BridgeE
             "bytes are null with non-zero length".to_owned(),
         ));
     }
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     Ok(unsafe { std::slice::from_raw_parts(bytes, len) })
 }
 
 /// # Safety
-///
-/// As `borrowed`.
+/// docs/spec/runtime/host.yaml, Lent
 unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, BridgeError> {
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     std::str::from_utf8(unsafe { borrowed(bytes, len)? })
         .map_err(|_| BridgeError::Protocol("text is not UTF-8".to_owned()))
 }
@@ -977,7 +815,7 @@ fn closed<T>() -> Result<T, binding::Failure> {
     ))
 }
 
-/// Bytes C lends a function for one call; `ptr` is null for an optional value that is absent.
+/// docs/spec/runtime/host.yaml, Lent
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CemSlice {
@@ -1007,39 +845,35 @@ impl CemSlice {
 
 #[cfg(feature = "abi-jni")]
 /// # Safety
-///
-/// A non-null `slice` points to `len` bytes for the call.
+/// docs/spec/runtime/host.yaml, Lent
 pub(crate) unsafe fn bytes(slice: CemSlice) -> Result<Vec<u8>, BridgeError> {
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     Ok(unsafe { borrowed(slice.ptr, slice.len) }?.to_vec())
 }
 
 #[cfg(feature = "abi-jni")]
 /// # Safety
-///
-/// As `bytes`.
+/// docs/spec/runtime/host.yaml, Lent
 pub(crate) unsafe fn text(slice: CemSlice) -> Result<String, BridgeError> {
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     String::from_utf8(unsafe { bytes(slice) }?)
         .map_err(|_| BridgeError::Protocol("text is not UTF-8".to_owned()))
 }
 
 /// # Safety
-///
-/// As `bytes`.
+/// docs/spec/runtime/host.yaml, Lent
 #[cfg(feature = "abi-jni")]
 pub(crate) unsafe fn optional_text(slice: CemSlice) -> Result<Option<String>, BridgeError> {
     if slice.ptr.is_null() {
         return Ok(None);
     }
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     unsafe { text(slice) }.map(Some)
 }
 
 #[cfg(feature = "abi-jni")]
 /// # Safety
-///
-/// A non-zero `len` needs `pointer` to point to `len` values of `T` that live for `'a`.
+/// docs/spec/runtime/host.yaml, Lent
 pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> Result<&'a [T], BridgeError> {
     if len == 0 {
         return Ok(&[]);
@@ -1049,7 +883,7 @@ pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> Result<&'a [
             "items are null with non-zero length".to_owned(),
         ));
     }
-    // SAFETY: the caller's contract above.
+    // SAFETY: docs/spec/runtime/host.yaml, Lent
     Ok(unsafe { std::slice::from_raw_parts(pointer, len) })
 }
 
@@ -1059,7 +893,7 @@ pub extern "C" fn cem_tally(out: &mut [u64; 8]) {
     *out = crate::tally::read();
 }
 
-/// While `closed`, no socket's reader hands its store a frame.
+/// docs/spec/runtime/host.yaml, Framed
 #[cfg(feature = "diagnostics")]
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_gate(closed: bool) {

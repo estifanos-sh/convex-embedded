@@ -12,7 +12,7 @@ struct Hand {
     released: CemReleased,
 }
 
-// SAFETY: `cem_hold_land`'s contract requires both functions to accept each context on any thread.
+// SAFETY: docs/spec/runtime/host.yaml, Lent
 unsafe impl Send for Hand {}
 
 static HOLDS: Holds<Hand> = Holds::new();
@@ -57,10 +57,7 @@ pub extern "C" fn cem_hold_unmake(hold: u64) -> bool {
 }
 
 /// # Safety
-///
-/// When `count` is non-zero, `subscribers` and `contexts` must each point to `count` initialized
-/// values for this synchronous call. `hand` and `released` must accept each context on any
-/// thread, `released` once.
+/// docs/spec/runtime/host.yaml, Lent
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_hold_land(
     hold: u64,
@@ -76,7 +73,7 @@ pub unsafe extern "C" fn cem_hold_land(
     let hands = if count == 0 {
         Vec::new()
     } else {
-        // SAFETY: the caller's contract above.
+        // SAFETY: docs/spec/runtime/host.yaml, Lent
         let (subscribers, contexts) = unsafe {
             (
                 std::slice::from_raw_parts(subscribers, count),

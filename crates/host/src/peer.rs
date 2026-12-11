@@ -1,9 +1,4 @@
-//! The core's endpoint on the native loop (docs/spec/sync/peers.yaml, Members, Book, Dialed): the
-//! loop performs the session's `listen`, `unlisten`, `dial`, `transmit`, `channel`, `unlink` and `browse`
-//! itself on the [`Station`] its poll serves, and hands the core back what the station reports as
-//! inputs; no platform sees them, but where the station runs no DNS-SD (Android) the platform
-//! performs that part, handed what it must advertise and browse. A relay host is resolved on a
-//! thread of its own, since resolving blocks, and its answer reaches the loop as an event.
+//! docs/spec/runtime/host.yaml, Peered
 
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -15,7 +10,7 @@ use mio::{Registry, Token};
 use crate::endpoint::{Config, Endpoint, Heard, Key, Protocol, Refusal, Station, Url};
 use crate::runner::Event;
 
-/// The first of the three tokens the station's sockets take, after the inbox's waker.
+/// docs/spec/runtime/host.yaml, Station
 const STATION: Token = Token(1);
 
 pub(crate) struct Peer {
@@ -33,7 +28,7 @@ impl Peer {
         }
     }
 
-    /// The poll's timeout: the core's `delay`, or sooner when the station is due first.
+    /// docs/spec/runtime/host.yaml, Station
     pub(crate) fn delay(&self, delay: Option<Duration>) -> Option<Duration> {
         let due = self
             .station
@@ -46,8 +41,7 @@ impl Peer {
         }
     }
 
-    /// Marks each of the station's sockets the poll reported ready; answers whether there was
-    /// one.
+    /// docs/spec/runtime/host.yaml, Station
     pub(crate) fn ready(&mut self, polled: &mio::Events) -> bool {
         let Some(station) = &mut self.station else {
             return false;
@@ -65,10 +59,7 @@ impl Peer {
         }
     }
 
-    /// Performs one of the session's effects; `seed` is the device key the store's slot holds,
-    /// which `listen` opens the station under. Where the station runs no DNS-SD of its own, what
-    /// DNS-SD must do goes to `platform` for the platform to perform: `advertise` once the
-    /// station opens, then each `browse` and the `unlisten` that closes it.
+    /// docs/spec/runtime/host.yaml, Peered
     pub(crate) fn perform(
         &mut self,
         registry: &Registry,
@@ -172,8 +163,7 @@ impl Peer {
         }
     }
 
-    /// Drives the station after the poll and after a turn's effects, handing the core what it
-    /// reported, and starts the resolve of a relay host it asks for.
+    /// docs/spec/runtime/host.yaml, Station, Apart
     pub(crate) fn turn(&mut self, registry: &Registry, inputs: &mut Vec<CoreInput<'static>>) {
         let Some(station) = &mut self.station else {
             return;
@@ -204,7 +194,7 @@ impl Peer {
     }
 }
 
-/// The core's input for one of the station's reports.
+/// docs/spec/runtime/host.yaml, Peered
 fn input(heard: Heard) -> CoreInput<'static> {
     match heard {
         Heard::Browsed => CoreInput::Browsed,
@@ -251,7 +241,7 @@ fn input(heard: Heard) -> CoreInput<'static> {
     }
 }
 
-/// The keys `bytes` holds, 32 bytes each in turn; a trailing part of one is not a key.
+/// docs/spec/runtime/host.yaml, Peered
 fn keys(bytes: &[u8]) -> Vec<Key> {
     bytes.as_chunks::<32>().0.iter().copied().map(Key).collect()
 }

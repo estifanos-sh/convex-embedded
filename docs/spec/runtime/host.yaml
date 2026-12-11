@@ -1,0 +1,313 @@
+# Host: the native host loop every iOS and Android store runs on (`crates/host`), and the library's
+# C and JNI ABIs over it, each carrying the call table's bytes unchanged (runtime/calls.yaml, Protocol).
+
+Loop:
+  rule: >-
+    Each open store has one serial thread of the library's own that its core runs on, and one inbox
+    every event reaches that thread through. A pass takes the first event, or the wake the core
+    named, then every event queued behind it, answers each call among them before the turn, so a
+    read never waits behind maintenance it did not cause, then hands every input they carried to
+    one `Core::run` already decoded (runtime/calls.yaml, Exchange) and the effects that turn
+    released to the platform's performer (Performed). A core that answers `Busy` runs again at
+    once; an idle one waits in one poll, which holds the inbox's waker and the endpoint's sockets
+    (Station), until an event or the instant its earliest clock names, the one timer the thread
+    keeps for every clock of the core. A wake that finds the inbox empty waits again.
+  from: [runtime/calls.Exchange, principles.Events, principles.OnePath]
+
+Named:
+  rule: >-
+    A platform names its store by the number its open answered, never zero and never reused, which
+    a JNI `long` carries bit for bit. The inboxes of the open stores are kept by that number, which
+    only an open and a close write, so a name stays checkable after its store is gone: once the
+    store's thread let go of the store, however its thread ends, its inbox goes, and an event a
+    platform sends after (a socket's reader, a transfer finishing late, a reachability callback one
+    call late) settles closed rather than reaching freed memory or another store. A refused event
+    settles once the table's lock is let go, since settling calls the platform, which may open or
+    close a store.
+  from: [Loop, principles.Explicit]
+
+Settled:
+  rule: >-
+    Every outcome the library hands a platform through a callback (a call's reply, an open's,
+    close's, suspension's, resumption's, deletion's or placing's settle) is handed exactly once,
+    from whichever thread answers: dropped unsent, by a panic or a store closed under it, it settles
+    closed. A platform's context passes to the library with the call that takes it and comes back
+    only through that callback; a call that cannot be queued answers through it at once, on the
+    caller's thread.
+  from: [Named, runtime/native.Once, principles.NoLoss]
+
+Opened:
+  rule: >-
+    An open returns at once: the store's own thread opens it at its path under the 32-byte key its
+    platform read or filled in the slot the library names for that path (storage/cipher.md, Key),
+    copied before the open returns for the caller to wipe, and answers its handle, or its failure's
+    text with handle 0, before it serves. The identity it opens in defaults to its selector's key,
+    and that to none. The performer the open is handed is copied before it returns, and its
+    `release` is called once, last, after the store has closed or failed to open.
+  from: [Loop, Settled, sync/keys.Slot]
+
+Numbered:
+  rule: >-
+    Inputs a platform gives are queued for the core's next turn: the completions of the effects it
+    performed, what it observed and its application's calls. A call or watch they open under the
+    number 0 is numbered by the store in the order the inbox takes them, and the number the last of
+    them was given is answered, 0 when none was; encoded inputs of which any refuses to decode
+    queue none. A posted call keeps its own copy of the request and is answered on the core's
+    thread.
+  from: [Loop, runtime/calls.Inputs]
+
+Framed:
+  rule: >-
+    A socket's reader thread, never the core's, hands the replication client one frame at a time
+    and waits until the core took it on its credit (runtime/calls.yaml, Socket): the waiting readers
+    are held in the order they gave their frames and the core's `taken` releases the oldest of that
+    socket's. The reader is answered that the frame was taken, or the core's reason it reads no
+    more, which the platform closes the socket with. A bench build's gate (`cem_gate`) holds every
+    reader before it hands a frame, as behind a slow client, until the gate opens.
+  from: [Loop, runtime/calls.Socket, principles.Events]
+
+Performed:
+  rule: >-
+    The loop hands a performer each turn's effects on its own thread, in order, but the two it
+    answers itself: `taken`, which releases a reader (Framed), and the settlement of its own close,
+    call 0. A turn's reply stays as the core encoded it, the reply, the step's header, then each
+    effect; only the effects the loop answers are decoded and cut out where they lie, and the rest
+    are handed on as bytes, split into the effects the platform performs itself
+    (`BINDING_DECLARATION.performer`) and the application's, each keeping the turn's order. After
+    every effect the turn released, the application is told how many of the mutation calls given
+    the turn took (queries/watches.yaml, Taken). A performer starts its IO and returns, each
+    completion coming back as an input (Numbered); a turn it cannot be handed ends the store
+    (storage/end.md, Turn), and once the store failed the application is handed the failed reply,
+    the last it is handed.
+  from: [Loop, Framed, storage/end.Turn, queries/watches.Taken]
+
+Wiped:
+  rule: >-
+    A turn whose reply holds a seed (a `fill`) is wiped wherever the library lent or copied it once
+    the platform read it: the C performer is lent the platform's effects for the call and copies
+    what it keeps, the JVM's direct buffers are wiped once the platform or application copied them
+    out, and the copy of a key a platform settles a key read with is wiped once settled.
+  from: [Performed, sync/keys.Slot]
+
+Failed:
+  rule: >-
+    A pass that panics fails the store and the next pass serves on, answering every call with
+    `EMBEDDED_INVARIANT` (storage/end.md, Panic). A wait that fails leaves nothing able to reach the
+    store: it fails the store and ends the thread, answering a close it was serving with the
+    failure, and its inbox goes (Named).
+  from: [Loop, Named, storage/end.Panic, storage/end.Unwind]
+
+Closed:
+  rule: >-
+    A close returns at once and its thread's last act answers it, after the store released its files
+    and the core, the performer and the inbox were dropped; its failure's text, else none.
+  from: [Loop, Settled, Opened]
+
+Leased:
+  rule: >-
+    A suspension returns at once and lets the store's lease go once the turn of every input given
+    before it ran; until a resume or a close, which take the lease again first, waiting for any
+    other holder, every later event is held, the core runs no turn and no clock wakes it. Each
+    answers once the lease is let go or taken, and a resume then serves the events held
+    (storage/owner.yaml, Suspended).
+  from: [Loop, Settled, storage/owner.Suspended]
+
+Apart:
+  rule: >-
+    What blocks runs on a thread of its own and settles from it, never on a store's thread or the
+    caller's: deleting a store, refused while any store holds it open; placing or mapping a pack
+    (Placed); and resolving a relay host, whose answer reaches the loop as an event. One placing
+    runs at a time in a process, since two stores of one application opening at once would write
+    the same section's copy over each other.
+  from: [Loop, principles.Events]
+
+Chunked:
+  rule: >-
+    A transfer's bytes move by its operation while it is outstanding (runtime/calls.yaml, Transfer):
+    a chunk of what a POST sends is read on the caller's thread into a buffer after
+    `storage::CHUNK_ROOM` bytes of nonce space, where the store read it in place, none past the last
+    chunk or once the operation ended; a piece appends to the stage on the caller's thread; an
+    export writes the bytes a read names to a sibling renamed over its path once whole; and a read
+    into a platform's buffer goes a chunk at a time. Each answers whether the store held the bytes
+    all, a file deleted between two chunks reading as absent. On JNI a chunk is copied into the
+    buffer the caller hands back when it holds that many bytes, so a transfer allocates one buffer
+    for its chunks of one size.
+  from: [runtime/calls.Transfer, runtime/calls.Upload, runtime/calls.Download, principles.Cost]
+
+Placed:
+  rule: >-
+    Placing copies an application's pack into a directory of the device's own once, each section
+    verified as it is copied (runtime/pack/place.yaml, Copied): its files are where the build put
+    them, those the caller lists under names of their own and every other under its name in the
+    packer's output, in a directory or, on Android, the package's assets read through the NDK's
+    asset manager, streamed in order once, so an asset the build compressed streams like any
+    other. Mapping reads a pack whose manifest lies inside the application's package where the build
+    put it, its sections mapped and nothing copied. Each answers the root to install
+    (`<dir>/manifest`, or the manifest mapped), the hashes of the module graph and schema the
+    manifest records, and the store's schema in the binding encoding, which the store's `setup`
+    takes, lent for the call.
+  from: [Apart, runtime/pack/place.Copied, runtime/pack/place.Origin, runtime/native.Origin]
+
+Shim:
+  rule: >-
+    Each ABI a platform links is a module behind a feature of its own and a thin shim over the host:
+    the C ABI (`abi-c`: the iOS library and React Native's module), whose header cbindgen writes
+    and `tools/generate.ts` tracks, and JNI (`abi-jni`: the Android library and React Native
+    Android's platform). The caller never enters the store, and a wait for a reply keeps no lock
+    the core needs. Every ABI admits a platform only when its generated contracts are the library's
+    own (sync/contracts.yaml, Admit), names the URL and header of the early socket
+    (sync/driver.yaml, Early), reads a native SDK's arguments, Convex JSON text as Convex's own
+    clients hand them over, into the value encoding, and walks a reply's values into the host's
+    sink (runtime/calls.yaml, Walked). The library installs the core's regions as its allocator
+    (storage/arenas.md, Regions), set on the library's build alone, since a bench linking the crate
+    installs its counting allocator over the same regions.
+  from: [Loop, runtime/calls.Protocol, sync/contracts.Admit, runtime/calls.Walked]
+
+Lent:
+  rule: >-
+    Memory crosses the C ABI under one contract the caller keeps and the library relies on: a string
+    is null or NUL-terminated, a pointer with a length points to that many initialized values, and
+    an out pointer to writable storage, each for the synchronous call alone, the library copying
+    what it keeps before it returns; a context and its callbacks are usable on any thread; and an
+    asset manager outlives the placing it was handed to. A buffer the library returns
+    (`CemBuffer`) is the caller's to free once with `cem_buffer_free`, an empty one freeing
+    nothing; a slice the caller lends (`CemSlice`) is null for an absent value. A function that
+    fails answers `false`, 0 or an empty buffer whose pointer is null, writes its failure's UTF-8
+    text to a non-null `error`, and never calls the callback it was handed. The library's own
+    borrows of foreign memory (the JVM's direct buffers, `dns_sd`'s and the kernel's answers, NDK
+    assets) last only as long as their owner promises.
+  from: [Shim, Settled, sync/contracts.Handed, principles.Typed]
+
+Thrown:
+  rule: >-
+    No error or panic unwinds into the JVM: a native method's body turns either into an
+    `IllegalStateException` and answers JNI's default (null, zero), and leaves an exception a Java
+    call it made left pending, which reaches the caller, since JNI allows no throw over it.
+  from: [Shim, runtime/native.Boundary, principles.Typed]
+
+Direct:
+  rule: >-
+    Over JNI a request, an input or a download's piece is read in place from the first bytes of a
+    direct buffer the caller keeps for the call, and a reply is handed back in a direct buffer the
+    JVM owns, its one copy on the way out. The application's performer is handed every effect of a
+    turn in one such buffer on the store's thread, which it attaches to the VM once, and the
+    failed reply once the store failed (Performed); a settle calls its Java target once, from
+    whichever thread answers.
+  from: [Shim, Performed, Settled, principles.Cost]
+
+Attached:
+  rule: >-
+    React Native Android's module reaches its platform through the library: the Kotlin platform its
+    package attaches, which React Native makes again on each reload, so the latest attach replaces
+    the one before and an operation in flight keeps the platform it started on. Each operation the
+    module starts there (a key read, a store's open, closing and reset, a turn's platform effects, a
+    file's export and release, a blob's import and export, memory) runs attached to the VM for the
+    call and ends once through the platform's settle, from whichever thread finished it. Its
+    callback travels as a token the platform holds only once its method returned, each method
+    handing it on as its last step, so a method that threw never held it and the library takes the
+    token back unrun.
+  from: [Shim, Lent, runtime/native.Platform, runtime/native.Once]
+
+Peered:
+  rule: >-
+    The loop performs the session's endpoint effects itself (`listen`, `unlisten`, `dial`,
+    `transmit`, `channel`, `unlink`, `browse`) on the station its poll serves, `listen` opening it
+    under the device key the store's slot holds, and hands the core back what the station reports
+    as inputs (runtime/calls.yaml, Endpoint, Session, Book); no platform sees them. Where the station
+    runs no DNS-SD of its own (Android), the platform performs that part, handed `advertise` once
+    the station opens, then each `browse` and the `unlisten` that closes it (sync/peers.yaml,
+    Advertised). A `browse` names its keys 32 bytes each, a trailing part of one being no key.
+  from:
+    [
+      Loop,
+      runtime/calls.Endpoint,
+      runtime/calls.Session,
+      runtime/calls.Book,
+      sync/peers.Advertised,
+      sync/keys.Slot,
+    ]
+
+Station:
+  rule: >-
+    The device's endpoint as a poll serves it is the one sans-IO endpoint (`crates/endpoint`) the
+    browser module also runs, over the poll's sockets (Sockets) and, where this crate has the
+    platform's, the local network's DNS-SD, on the thread whose poll that is; the Node addon's
+    endpoint thread and the native loop each hold one (runtime/addon.yaml, Station). It reports in
+    order: browses and resolves, dials begun, links opened, bytes received, streams writable, room
+    streams opened and links ended, and the relay's handshake. A turn after the poll reads and
+    writes every ready socket and drives the endpoint and DNS-SD until no event wrote anything, so
+    bytes a stream took on its writable report leave in that turn and no timer carries them; the
+    poll's timeout is the core's or the station's due instant, whichever is first. Where DNS-SD does
+    not open, the endpoint is reached by its relay alone.
+  from:
+    [
+      Peered,
+      runtime/addon.Station,
+      sync/peers.Book,
+      sync/peers.Dialed,
+      sync/peers.Link,
+      principles.Events,
+    ]
+
+Sockets:
+  rule: >-
+    The endpoint's sockets are one UDP socket, dual-stack where the host has IPv6, and the relay's
+    TCP stream, with no thread or clock of their own: each is read when the poll says it is readable
+    and written until it would block, the rest kept for its writable event. A UDP read takes one
+    datagram into a buffer that holds the largest a peer sends (its advertised
+    `max_udp_payload_size`) and room for the most any turn read, so a turn's datagrams share one
+    allocation reclaimed in place; relay bytes are read into one largest relay message and parsed
+    where they lie. The relay's host is resolved off the loop (Apart) and its addresses tried in
+    turn as each connect fails. A network change learns where the socket is reachable now (each
+    interface's address but loopback, unspecified, multicast and IPv6 link-local), lets go of a
+    relay stream whose interface is gone and dials the relay again at once, its reconnect wait
+    ended as Convex's is by the network.
+  from: [Station, Apart, principles.Events, principles.Cost]
+
+Bonjour:
+  rule: >-
+    On Apple the endpoint's DNS-SD is mDNSResponder's `dns_sd`, which needs only the service type in
+    the application's `NSBonjourServices` where a raw multicast socket would need Apple's multicast
+    entitlement. Every operation shares one connection whose socket joins the loop's poll, and its
+    callbacks run only inside `DNSServiceProcessResult` on the loop's thread, called while that
+    socket is readable; a reference a callback ended is freed once the callback has returned. A
+    browse's add starts a resolve, a resolve whose TXT names a wanted key starts an address lookup
+    that stays open for the addresses' changes in place of the instance held for that key on its
+    interface, any other resolve ends holding nothing, and a removal ends them. A network change or
+    a failed connection starts the browse again. Since on a shared connection `MoreComing` names
+    any operation's next result, every answer marks its key and a turn reports once the socket is
+    drained.
+  from: [Station, sync/peers.Advertised, sync/peers.Book, principles.Events]
+
+Multicast:
+  rule: >-
+    On Linux the endpoint's DNS-SD is its own Multicast DNS on one UDP socket at port 5353, shared
+    with any responder the host runs and joined to the group on every IPv4 interface, each packet
+    sent from each of them; a packet the socket cannot take now is dropped, as the network may drop
+    any, and a socket that fails opens again, its browse starting over. A browse is one query as it
+    starts (the endpoint opening, the network changing) and the advertisement one announcement
+    then, a goodbye as it stops; every later packet answers an event. RFC 6762's clocks are not
+    kept: no probing, since the instance and host names are the key's own label; no repeated
+    announcement or query; and no record lifetime, so a peer that leaves without its goodbye stays
+    in the book at the cost of a failed path (sync/peers.yaml, Dialed).
+  from: [Station, sync/peers.Advertised, sync/peers.Dialed, principles.Events]
+
+Bounded:
+  rule: >-
+    Every mDNS packet comes from anyone on the link, so what one costs is bounded by the packet:
+    reading a name walks at most 255 labels and pointers, each pointer reaching back before the
+    labels it was reached from so none loops; a packet whose opcode or response code is not zero is
+    ignored, and one that does not parse is dropped where it stops; it sends at most one packet of
+    at most 9000 bytes, its names compressed against those written before. What is held is, of each
+    wanted key and interface, the one instance last announced there whose TXT names that key, the
+    host it names and that host's addresses from that interface, each reported only when it moved.
+    A question is asked only for a record the packet that named it left out (an instance's TXT and
+    SRV, a host's addresses), so two responders never ask each other in turn.
+  from: [Multicast, sync/peers.Book, sync/peers.Advertised, principles.Cost]
+  source:
+    - name: RFC 6762, Multicast DNS
+      what: the largest packet (17), unique records and the cache-flush bit (10.2), and a zero opcode and response code (18)
+      url: https://www.rfc-editor.org/rfc/rfc6762
+    - name: RFC 1035, Domain Names
+      what: a name's 255 octets (3.1) and message compression by pointers (4.1.4)
+      url: https://www.rfc-editor.org/rfc/rfc1035

@@ -9,8 +9,7 @@ fn main() -> std::io::Result<()> {
     header::write()
 }
 
-/// The C ABI's header, which cbindgen writes to the build output; `tools/generate.ts` owns the
-/// tracked copy.
+/// docs/spec/runtime/host.yaml, Shim
 #[cfg(feature = "abi-c")]
 mod header {
     use std::{env, fs, io, path::PathBuf};

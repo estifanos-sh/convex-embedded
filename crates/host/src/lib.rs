@@ -1,31 +1,9 @@
-//! The one host loop every native platform drives its core with
-//! (`docs/spec/principles.yaml`, Events).
-//!
-//! A host crate, not a core one: it owns the serial thread the core runs on and the one inbox
-//! (`mpsc`) every event reaches that thread through. Each pass takes the events queued, answers
-//! the store's calls among them, hands the inputs among them to one `Core::run` already decoded,
-//! and passes the effects the turn released to the platform's [`Performer`]. A `Busy` core runs
-//! again at once; an idle one waits for the next event or the instant its earliest clock names,
-//! the one timer this thread keeps. A frame's reader waits until the core took that socket's
-//! frame. A panic ends the pass it happened in, and the store answers `EMBEDDED_INVARIANT` from
-//! then on.
-//!
-//! Each ABI a platform links is a module behind its own feature, a thin shim over [`Host`]:
-//! `abi::c` (`abi-c`) and `abi::jni` (`abi-jni`).
-//!
-//! A platform names its store by the number its open answered. The number is never reused, and
-//! the store's inbox is let go of once its thread has closed the store, so a completion that
-//! outlives its store (a socket's reader, a transfer finishing late) is refused as closed rather
-//! than reaching freed memory or another store.
-//!
-//! Architecture: `docs/content/architecture/crates/host.md`.
+//! docs/spec/runtime/host.yaml, Loop, Named, Shim, Failed
 
 #[cfg(feature = "abi-c")]
 pub mod abi;
 
-/// The iOS and Android libraries' allocator (docs/spec/storage/arenas.md, Regions), set by
-/// `tools/build.ts` on the library alone (`--cfg regions`), since a bench linking this crate
-/// installs its counting allocator over the same regions.
+/// docs/spec/storage/arenas.md, Regions; docs/spec/runtime/host.yaml, Shim
 #[cfg(regions)]
 #[global_allocator]
 static REGIONS: value::region::Regions = value::region::Regions::new();
@@ -59,16 +37,13 @@ pub use performer::{Performer, Turn};
 use crate::clock::Clock;
 use crate::runner::{Event, Runner, Wait, closed};
 
-/// What settles once, from whichever thread answers: dropped unsent, it settles closed.
+/// docs/spec/runtime/host.yaml, Settled
 pub type Settled<T> = Once<Result<T, Failure>>;
 
-/// The inbox of each open store's thread, by the number its host is named by. A platform's
-/// callback may name a store after it closed, so a name must be checkable after its store is gone:
-/// the lookup is the price of freeing a closed store. Only an open and a close write it.
+/// docs/spec/runtime/host.yaml, Named
 static INBOXES: RwLock<BTreeMap<u64, Inbox>> = RwLock::new(BTreeMap::new());
 
-/// A store's inbox, the waker of the poll its thread waits in, and the number its next call or
-/// watch is given.
+/// docs/spec/runtime/host.yaml, Named
 struct Inbox {
     events: Sender<Event>,
     waker: Arc<mio::Waker>,
@@ -76,7 +51,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// Queues `event` and wakes the thread: the event back when the thread has let go of its end.
+    /// docs/spec/runtime/host.yaml, Named
     fn send(&self, event: Event) -> Result<(), Event> {
         self.events.send(event).map_err(|refused| refused.0)?;
         #[expect(
@@ -90,11 +65,11 @@ impl Inbox {
 
 static NAMED: AtomicU64 = AtomicU64::new(1);
 
-/// One store, as a platform names it: the inbox of the thread its core runs on.
+/// docs/spec/runtime/host.yaml, Named
 #[derive(Clone, Copy)]
 pub struct Host(u64);
 
-/// A store's name, let go of when its thread ends, however it ends.
+/// docs/spec/runtime/host.yaml, Named
 struct Named(u64);
 
 impl Drop for Named {
@@ -107,10 +82,7 @@ impl Drop for Named {
 }
 
 impl Host {
-    /// Starts the core's thread, which opens the store at `path` under `key`, the store's key its
-    /// platform read from its secret slot (docs/spec/storage/cipher.md, Key), and answers `opened`
-    /// with its host before it serves; no caller waits on it. The identity a store opens in
-    /// defaults to its selector's key, and that to none.
+    /// docs/spec/runtime/host.yaml, Opened
     pub fn open(
         path: String,
         selector_key: Option<String>,
@@ -181,20 +153,19 @@ impl Host {
             .ok();
     }
 
-    /// The number a platform names this host by; never zero.
+    /// docs/spec/runtime/host.yaml, Named
     #[must_use]
     pub const fn handle(self) -> u64 {
         self.0
     }
 
-    /// The host `handle` names, which answers closed once its store has.
+    /// docs/spec/runtime/host.yaml, Named
     #[must_use]
     pub const fn find(handle: u64) -> Self {
         Self(handle)
     }
 
-    /// Queues `event` for the store's thread. An event refused settles closed once the lock is
-    /// let go of, since settling calls the platform, which may open or close a store.
+    /// docs/spec/runtime/host.yaml, Named
     fn send(self, event: Event) -> Result<(), Failure> {
         let refused = {
             let inboxes = INBOXES.read().unwrap_or_else(PoisonError::into_inner);
@@ -212,7 +183,7 @@ impl Host {
         }
     }
 
-    /// Answers the call `request` encodes through `answer` on the core's thread.
+    /// docs/spec/runtime/host.yaml, Numbered
     pub fn call(self, request: &[u8], answer: Answer) {
         #[cfg(feature = "diagnostics")]
         let answer = {
@@ -239,10 +210,7 @@ impl Host {
         }
     }
 
-    /// Queues `inputs` for the core's next turn: the completions of the effects the platform
-    /// performed, the events it observed and its application's calls. A call or watch the inputs
-    /// open under the number 0 is numbered by the store, in the order the inbox takes them; the
-    /// number the last of them was given is answered, 0 when none was.
+    /// docs/spec/runtime/host.yaml, Numbered
     pub fn give(self, mut inputs: Vec<CoreInput<'static>>) -> Result<u32, Failure> {
         let mut given = 0;
         let refused = {
@@ -267,8 +235,7 @@ impl Host {
         }
     }
 
-    /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, as `give` does; inputs that
-    /// refuse to decode queue none of them.
+    /// docs/spec/runtime/host.yaml, Numbered
     pub fn give_encoded(self, bytes: &[u8]) -> Result<u32, Failure> {
         #[cfg(feature = "diagnostics")]
         tally::give(bytes.len());
@@ -280,9 +247,7 @@ impl Host {
         self.give(inputs)
     }
 
-    /// Hands the replication client one frame of `socket` and waits until it took it on its
-    /// credit: `None` once taken, else the core's reason it reads no more, which the platform
-    /// closes the socket with. Only the socket's reader calls it, never the core's thread.
+    /// docs/spec/runtime/host.yaml, Framed
     pub fn frame(self, socket: u32, text: String) -> Result<Option<&'static str>, Failure> {
         #[cfg(feature = "diagnostics")]
         crate::tally::admit();
@@ -304,8 +269,7 @@ impl Host {
         Ok((!taken.recv().unwrap_or(false)).then_some(Core::UNREAD))
     }
 
-    /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
-    /// bytes of nonce space: whether there was one.
+    /// docs/spec/runtime/host.yaml, Chunked
     pub fn chunk(self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {
         let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Chunk {
@@ -328,8 +292,7 @@ impl Host {
         Ok(read)
     }
 
-    /// Reads the `size` bytes the transfer `op` reads, a chunk at a time: whether they were all
-    /// there.
+    /// docs/spec/runtime/host.yaml, Chunked
     pub fn chunks(self, op: u32, size: u64, visit: &mut dyn FnMut(&[u8])) -> Result<bool, Failure> {
         let mut out = Vec::new();
         let mut read = 0;
@@ -343,7 +306,7 @@ impl Host {
         Ok(read == size)
     }
 
-    /// Appends `piece` to the stage the transfer `op` fills.
+    /// docs/spec/runtime/host.yaml, Chunked
     pub fn append(self, op: u32, piece: &[u8]) -> Result<(), Failure> {
         let (sent, answer) = mpsc::sync_channel(1);
         self.send(Event::Call {
@@ -361,8 +324,7 @@ impl Host {
         )
     }
 
-    /// Writes the `size` bytes the transfer `op` reads to `path`, through a sibling renamed over it
-    /// once whole: whether the store held them all.
+    /// docs/spec/runtime/host.yaml, Chunked
     pub fn export(self, op: u32, size: u64, path: &str) -> Result<bool, Failure> {
         let partial = format!("{path}.partial");
         let mut file = std::fs::File::create(&partial).map_err(|error| exported(&error))?;
@@ -390,8 +352,7 @@ impl Host {
         Ok(true)
     }
 
-    /// Asks the core's thread to close the store: its last act answers `stopped`, after the store
-    /// has released its files and the performer has been dropped.
+    /// docs/spec/runtime/host.yaml, Closed
     pub fn close(self, stopped: Settled<()>) {
         #[expect(
             clippy::unused_result_ok,
@@ -401,9 +362,7 @@ impl Host {
         self.send(Event::Close(stopped)).ok();
     }
 
-    /// Asks the core's thread to let the store's lease go once the inputs given before this have
-    /// run, holding every later event until [`Self::resume`] or a close; `suspended` settles once
-    /// the lease is let go (docs/spec/storage/owner.yaml, Suspended).
+    /// docs/spec/runtime/host.yaml, Leased
     pub fn suspend(self, suspended: Settled<()>) {
         #[expect(
             clippy::unused_result_ok,
@@ -413,8 +372,7 @@ impl Host {
         self.send(Event::Suspend(suspended)).ok();
     }
 
-    /// Asks the core's thread to take the store's lease again, waiting for any other holder, and
-    /// serve the events it held; `resumed` settles once the lease is taken.
+    /// docs/spec/runtime/host.yaml, Leased
     pub fn resume(self, resumed: Settled<()>) {
         #[expect(
             clippy::unused_result_ok,
@@ -425,8 +383,7 @@ impl Host {
     }
 }
 
-/// Deletes the store at `path` on a thread of its own, since removing a store's files blocks;
-/// `deleted` settles from it.
+/// docs/spec/runtime/host.yaml, Apart
 pub fn delete(path: String, deleted: Settled<()>) {
     #[expect(
         clippy::unused_result_ok,
@@ -441,12 +398,10 @@ pub fn delete(path: String, deleted: Settled<()>) {
         .ok();
 }
 
-/// One placing at a time in this process: two stores of one application opening at once would
-/// otherwise write the same section's copy over each other.
+/// docs/spec/runtime/host.yaml, Apart, Placed
 static PLACING: Mutex<()> = Mutex::new(());
 
-/// Places the application's pack `origin` holds in the directory `dir` on a thread of its own,
-/// since copying a section blocks; `placed` settles from it.
+/// docs/spec/runtime/host.yaml, Apart, Placed
 pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<kernel::Placed>) {
     #[expect(
         clippy::unused_result_ok,
@@ -464,9 +419,7 @@ pub fn place(origin: Box<dyn pack::Origin + Send>, dir: String, placed: Settled<
         .ok();
 }
 
-/// Reads the application's pack whose manifest is `root` where the build put it, nothing copied
-/// (`kernel::mapped`), on a thread of its own, since reading a package's directory blocks;
-/// `placed` settles from it.
+/// docs/spec/runtime/host.yaml, Placed
 pub fn map(root: String, placed: Settled<kernel::Placed>) {
     #[expect(
         clippy::unused_result_ok,
@@ -479,8 +432,7 @@ pub fn map(root: String, placed: Settled<kernel::Placed>) {
         .ok();
 }
 
-/// The number of the call or watch `input` opens, which the store gives when the host leaves
-/// it 0; none for an input that opens neither.
+/// docs/spec/runtime/host.yaml, Numbered
 fn opened<'a>(input: &'a mut CoreInput<'_>) -> Option<&'a mut u32> {
     match input {
         CoreInput::Start { call, .. }

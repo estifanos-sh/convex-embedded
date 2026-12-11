@@ -1,7 +1,4 @@
-//! The device's endpoint as a host's poll serves it: the vendored endpoint over the poll's sockets
-//! ([`Net`]) and, where the platform has one in this crate, the local network's DNS-SD, with what
-//! they report in order as [`Heard`]. The Node addon's endpoint thread and the native host loop
-//! each hold one (docs/spec/sync/peers.yaml, Book, Dialed, Link).
+//! docs/spec/runtime/host.yaml, Station
 
 use std::io;
 use std::net::SocketAddr;
@@ -11,9 +8,7 @@ use mio::{Registry, Token};
 
 use super::{Addr, Endpoint, Event, Key, Link, Net, Refusal, Resolve, Resolved, Unsent};
 
-/// One report of the endpoint, in order: `Browsed` and `Found` (DNS-SD), `Dialed` (a dial of `key`
-/// began `link`, or none), `Opened`, `Received`, `Writable`, `Streamed` and `Ended` (a link and
-/// its streams, 0 the principal one), `Relayed` (the relay's handshake completed).
+/// docs/spec/runtime/host.yaml, Station
 pub enum Heard {
     Browsed,
     Found {
@@ -38,8 +33,7 @@ pub enum Heard {
         link: u32,
         stream: u32,
     },
-    /// A room's stream on `link`: one `open` asked (`opened`), none where the link took no more,
-    /// or one the peer opened.
+    /// docs/spec/runtime/host.yaml, Station
     Streamed {
         link: u32,
         stream: Option<u32>,
@@ -62,9 +56,7 @@ pub struct Station {
 }
 
 impl Station {
-    /// Serves `endpoint`, its sockets registered with `registry` under `base` and the two tokens
-    /// after it, on the thread whose poll that is: DNS-SD's connection stays on the thread that
-    /// opened it. Where DNS-SD does not open, the endpoint is reached by its relay alone.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn open(registry: &Registry, base: Token, endpoint: Endpoint) -> io::Result<Self> {
         let key = endpoint.key();
         let net = Net::open(
@@ -96,8 +88,7 @@ impl Station {
         self.net.bound().port()
     }
 
-    /// Whether the station runs the local network's DNS-SD itself; where it does not (Android),
-    /// the platform does (docs/spec/sync/peers.yaml, Advertised).
+    /// docs/spec/runtime/host.yaml, Peered
     #[must_use]
     pub const fn discovers(&self) -> bool {
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
@@ -111,7 +102,7 @@ impl Station {
         }
     }
 
-    /// Whether `token` is one of the station's sockets; marks it ready.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn ready(&mut self, token: Token) -> bool {
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         if let Some(discovery) = &mut self.discovery
@@ -122,7 +113,7 @@ impl Station {
         self.net.ready(token)
     }
 
-    /// The connections an input touched that the station has not driven since ([`Endpoint::undriven`]).
+    /// docs/spec/runtime/host.yaml, Station
     pub fn undriven(&mut self) -> usize {
         self.net.endpoint().undriven()
     }
@@ -132,7 +123,7 @@ impl Station {
         self.net.deadline()
     }
 
-    /// Dials `key` at `direct`, and through the relay when `relay`.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn dial(
         &mut self,
         registry: &Registry,
@@ -146,7 +137,7 @@ impl Station {
         self.heard.push(Heard::Dialed { key, link });
     }
 
-    /// Writes `bytes` to `link`'s stream `stream`, reporting `Writable` once it took all of them.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn send(&mut self, link: u32, stream: u32, bytes: Vec<u8>) {
         if self
             .unsent
@@ -156,7 +147,7 @@ impl Station {
         }
     }
 
-    /// Opens a room's stream on `link`, reported `Streamed`.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn stream(&mut self, link: u32) {
         let stream = self.net.endpoint().open(Link(link));
         self.heard.push(Heard::Streamed {
@@ -174,7 +165,7 @@ impl Station {
         self.net.endpoint().refuse(now, Link(link), refusal);
     }
 
-    /// The keys of `add` are wanted and those of `drop` no more.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn browse(&mut self, registry: &Registry, add: &[Key], drop: &[Key]) {
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         if let Some(discovery) = &mut self.discovery {
@@ -192,7 +183,7 @@ impl Station {
         }
     }
 
-    /// The relay host whose addresses the poll's owner resolves off the poll, once.
+    /// docs/spec/runtime/host.yaml, Station
     pub const fn resolving(&mut self) -> Option<Resolve> {
         self.net.resolving()
     }
@@ -201,10 +192,7 @@ impl Station {
         self.net.resolved(registry, now, resolved);
     }
 
-    /// One turn after the poll: reads and writes every ready socket, drives the endpoint and
-    /// DNS-SD, and answers what they reported since the last turn, in order. Bytes a stream took on
-    /// its `Writable` leave in the turn that heard it: the endpoint is driven again until no
-    /// event wrote any, so no wait for a timer carries them.
+    /// docs/spec/runtime/host.yaml, Station
     pub fn turn(&mut self, registry: &Registry, now: Instant) -> std::vec::Drain<'_, Heard> {
         if self.net.turn(registry, now) {
             self.heard.push(Heard::Relayed);

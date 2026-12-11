@@ -3,25 +3,16 @@ use std::ops::Range;
 use binding::{CoreAnswer, CoreEffect, Failure, Reader, Reply, Unread};
 use zeroize::Zeroize as _;
 
-/// What performs a platform's IO and delivers its application's effects. The loop calls it on its
-/// own thread, in order, with each turn's effects but the two it answers itself: `taken`, which
-/// releases that socket's waiting reader, and the settlement of its own close. A performer starts
-/// its IO and returns; each completion reaches the core through [`crate::Host::give`].
+/// docs/spec/runtime/host.yaml, Performed
 pub trait Performer: Send {
-    /// # Errors
-    ///
-    /// A turn the platform could not be handed, which ends the store
-    /// (docs/spec/storage/end.md, Turn).
+    /// docs/spec/storage/end.md, Turn; docs/spec/runtime/host.yaml, Performed
     fn perform(&mut self, turn: Turn) -> Result<(), Failure>;
 
-    /// The loop failed: nothing it holds answers again, every later call answering `failure`.
+    /// docs/spec/runtime/host.yaml, Performed
     fn failed(&mut self, failure: &Failure);
 }
 
-/// One turn's effects as the core encoded them: its reply, its step's header and then each
-/// effect's encoding. Only the effects the loop answers itself are decoded, each beside the bytes
-/// it occupies; every other effect stays bytes, handed on as they lie, those a platform performs
-/// marked by their span.
+/// docs/spec/runtime/host.yaml, Performed
 pub struct Turn {
     reply: Vec<u8>,
     pub(crate) busy: bool,
@@ -31,17 +22,12 @@ pub struct Turn {
     cuts: Vec<Range<usize>>,
     platform: Vec<Range<usize>>,
     header: usize,
-    /// Whether the reply holds a seed (its `fill`), wiped wherever it lies once read
-    /// (docs/spec/sync/keys.yaml, Slot).
+    /// docs/spec/runtime/host.yaml, Wiped
     pub(crate) sealed: bool,
 }
 
 impl Turn {
-    /// Reads a reply of `Core::run`. The loop's own close is the settlement of call 0.
-    ///
-    /// # Errors
-    ///
-    /// The core's failure, or the refusal of a reply that is not a turn's.
+    /// docs/spec/runtime/host.yaml, Performed
     pub fn read(reply: Vec<u8>) -> Result<Self, Failure> {
         let mut turn = Self {
             reply: Vec::new(),
@@ -104,28 +90,23 @@ impl Turn {
         Ok(())
     }
 
-    /// The effects the loop answers itself, taken out; their bytes stay cut from what is handed
-    /// on.
+    /// docs/spec/runtime/host.yaml, Performed
     pub(crate) fn answered(&mut self) -> Vec<CoreEffect> {
         std::mem::take(&mut self.answered)
     }
 
-    /// Tells the application, after every effect the turn released, that it took `writes` of the
-    /// mutation calls given (docs/spec/queries/watches.yaml, Taken).
+    /// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/host.yaml, Performed
     pub(crate) fn took(&mut self, writes: u32) {
         self.pass(&CoreEffect::Took { writes });
     }
 
-    /// Hands the platform `effect` after every effect the turn released, one the loop tells
-    /// rather than the core.
+    /// docs/spec/runtime/host.yaml, Performed
     pub(crate) fn pass(&mut self, effect: &CoreEffect) {
         self.append(effect);
         self.passed = true;
     }
 
-    /// Hands the platform `effect` after every effect the turn released, among the effects it
-    /// performs itself: what the station's DNS-SD leaves to a platform that runs its own
-    /// (docs/spec/sync/peers.yaml, Advertised).
+    /// docs/spec/runtime/host.yaml, Performed
     #[cfg(feature = "endpoint")]
     pub(crate) fn perform(&mut self, effect: &CoreEffect) {
         let start = self.reply.len();
@@ -146,20 +127,18 @@ impl Turn {
         self.reply.extend_from_slice(&passed);
     }
 
-    /// Whether the reply holds a seed, which the performer wipes from every buffer it hands on
-    /// once the platform read it.
+    /// docs/spec/runtime/host.yaml, Wiped
     #[must_use]
     pub const fn sealed(&self) -> bool {
         self.sealed
     }
 
-    /// Whether anything is left for a platform once the loop answered its own.
+    /// docs/spec/runtime/host.yaml, Performed
     pub(crate) const fn owed(&self) -> bool {
         self.passed || !self.platform.is_empty()
     }
 
-    /// The reply with every effect the loop did not answer, in order behind the turn's header;
-    /// `None` when none is left.
+    /// docs/spec/runtime/host.yaml, Performed
     #[must_use]
     pub fn reply(self) -> Option<Vec<u8>> {
         if !self.owed() {
@@ -173,9 +152,7 @@ impl Turn {
         self.reply.len()
     }
 
-    /// The effects a platform performs, as a reply of their own, and the application's reply with
-    /// every other effect the loop did not answer; each `None` when it holds none. Each keeps the
-    /// turn's order among its own effects.
+    /// docs/spec/runtime/host.yaml, Performed
     #[must_use]
     pub fn split(mut self) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         if self.platform.is_empty() {
@@ -202,7 +179,7 @@ impl Turn {
     }
 }
 
-/// `reply` with each of `spans`, in order and apart, cut out where it lies.
+/// docs/spec/runtime/host.yaml, Performed
 fn cut(mut reply: Vec<u8>, spans: &[Range<usize>]) -> Vec<u8> {
     let mut kept = 0;
     let mut from = 0;

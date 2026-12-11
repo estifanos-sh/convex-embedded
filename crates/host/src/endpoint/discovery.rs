@@ -1,18 +1,4 @@
-//! The local network's DNS-SD on Apple, through mDNSResponder's `dns_sd`: the endpoint's
-//! advertisement and the browse that finds its peers (docs/spec/sync/peers.yaml, Advertised and
-//! Book). A raw multicast socket would need Apple's multicast entitlement; the system's resolver
-//! needs only the service type in the application's `NSBonjourServices`.
-//!
-//! Every operation shares one connection to mDNSResponder, whose one socket joins the loop's
-//! poll; its callbacks run only inside `DNSServiceProcessResult`, which the loop calls when that
-//! socket is readable. Nothing here waits on time: a browse's add starts a resolve, the resolve
-//! starts an address lookup that stays open for the addresses' changes, a browse's removal ends
-//! them, and a network change, the wanted set changing, or the connection failing, starts the
-//! browse again. A resolve whose TXT names no key this device wants to dial, or that fails, ends
-//! holding nothing of its instance, however many instances the network names; one that names a
-//! wanted key replaces the instance held for that key on its interface, so each wanted key holds
-//! one instance an interface (docs/spec/sync/peers.yaml, Advertised); and a device that wants no
-//! key browses nothing.
+//! docs/spec/runtime/host.yaml, Bonjour
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -27,7 +13,7 @@ use super::Key;
 use super::advertised::{SERVICE, Seen, key, record, usable};
 use super::net::ip;
 
-/// `dns_sd.h`'s flags and protocols.
+/// docs/spec/runtime/host.yaml, Bonjour
 const ADD: u32 = 0x2;
 const SHARE_CONNECTION: u32 = 0x4000;
 const IPV4: u32 = 0x1;
@@ -59,7 +45,7 @@ type Resolved = extern "C" fn(
 type Addressed =
     extern "C" fn(Ref, u32, u32, i32, *const c_char, *const libc::sockaddr, u32, *mut c_void);
 
-// libSystem's `dns_sd.h`, on macOS and iOS alike.
+// docs/spec/runtime/host.yaml, Bonjour
 unsafe extern "C" {
     fn DNSServiceCreateConnection(service: *mut Ref) -> i32;
     fn DNSServiceRefSockFD(service: Ref) -> i32;
@@ -109,13 +95,13 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// One service instance the browse reported: its name, interface and domain.
+/// docs/spec/runtime/host.yaml, Bonjour
 type Named = (CString, u32, CString);
 
-/// The domain a peer advertises in (docs/spec/sync/peers.yaml, Advertised).
+/// docs/spec/sync/peers.yaml, Advertised; docs/spec/runtime/host.yaml, Bonjour
 const LOCAL: &CStr = c"local.";
 
-/// An instance being resolved, or resolved and having its host's addresses looked up.
+/// docs/spec/runtime/host.yaml, Bonjour
 enum Instance {
     Resolve {
         named: Named,
@@ -158,24 +144,24 @@ enum Conn {
     },
 }
 
-/// What the callbacks write, reached through the context pointer every operation carries.
+/// docs/spec/runtime/host.yaml, Bonjour
 struct Shared {
     own: Key,
-    /// The keys this device wants to dial, the only ones whose instances are held.
+    /// docs/spec/runtime/host.yaml, Bonjour
     wanted: BTreeSet<Key>,
-    /// This `Shared`'s own address, the context every operation is started with.
+    /// docs/spec/runtime/host.yaml, Bonjour
     context: *mut c_void,
     conn: Conn,
     next: u64,
     instances: BTreeMap<u64, Instance>,
     named: BTreeMap<Named, u64>,
-    /// The instance each open resolve or address lookup answers for, by its reference.
+    /// docs/spec/runtime/host.yaml, Bonjour
     ops: BTreeMap<usize, u64>,
-    /// The instances of each key, one an interface.
+    /// docs/spec/runtime/host.yaml, Bonjour
     keys: BTreeMap<Key, Vec<u64>>,
-    /// Keys whose addresses changed in this turn.
+    /// docs/spec/runtime/host.yaml, Bonjour
     dirty: BTreeSet<Key>,
-    /// References to deallocate once the callback that ended them has returned.
+    /// docs/spec/runtime/host.yaml, Bonjour
     doomed: Vec<Ref>,
     seen: Vec<Seen>,
 }
@@ -201,7 +187,7 @@ impl Shared {
         }
     }
 
-    /// Ends instance `id`'s operation and forgets it, its key's addresses reported again.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn forget(&mut self, id: u64) {
         let Some(instance) = self.instances.remove(&id) else {
             return;
@@ -216,17 +202,14 @@ impl Shared {
         }
     }
 
-    /// Starts the browse for the wanted keys, none when no key is wanted; answers whether
-    /// mDNSResponder took it.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn browse(&mut self) -> bool {
         if !self.wanted.is_empty() {
             let Conn::Up { conn, .. } = self.conn else {
                 return false;
             };
             let mut browse = conn;
-            // SAFETY: the browse starts from the shared connection, as `SHARE_CONNECTION`
-            // requires; the service type is static, and the context is this `Shared`, which
-            // outlives every operation on the connection.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             let started = unsafe {
                 DNSServiceBrowse(
                     &raw mut browse,
@@ -260,7 +243,7 @@ impl Shared {
         self.resolve(named);
     }
 
-    /// Resolves the instance `named`, unless one is held under that name.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn resolve(&mut self, named: Named) {
         if self.named.contains_key(&named) {
             return;
@@ -272,9 +255,7 @@ impl Shared {
         let id = self.next;
         self.next += 1;
         let mut op = conn;
-        // SAFETY: `op` starts as the shared connection, as `SHARE_CONNECTION` requires; the
-        // strings live through the call, and the context is this `Shared`, which outlives every
-        // operation on the connection.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         let started = unsafe {
             DNSServiceResolve(
                 &raw mut op,
@@ -295,9 +276,7 @@ impl Shared {
         self.instances.insert(id, Instance::Resolve { named, op });
     }
 
-    /// A resolve answered `host`, none when it failed: an instance whose TXT names a wanted key
-    /// looks its host's addresses up in place of the instance held for that key on its interface,
-    /// and any other is forgotten.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn resolved(&mut self, op: Ref, host: Option<&CStr>, port: u16, txt: &[u8]) {
         let Some(id) = self.ops.get(&(op as usize)).copied() else {
             return;
@@ -316,8 +295,7 @@ impl Shared {
             return;
         };
         let mut lookup = conn;
-        // SAFETY: as for the resolve: the shared connection, a host name that lives through the
-        // call, and this `Shared` as the context.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         let started = unsafe {
             DNSServiceGetAddrInfo(
                 &raw mut lookup,
@@ -382,14 +360,11 @@ impl Shared {
                 _ => {}
             }
         }
-        // dns_sd.h, DNSServiceCreateConnection, "Collective kDNSServiceFlagsMoreComing flag": on a
-        // shared connection it names a result of any operation next, so one key's last address
-        // can carry it ahead of another key's reply. Every answer marks its key; the turn
-        // reports once the socket is drained.
+        // docs/spec/runtime/host.yaml, Bonjour
         self.dirty.insert(key);
     }
 
-    /// Reports each key whose addresses changed: every address its instances hold, sorted.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn report(&mut self) {
         for key in std::mem::take(&mut self.dirty) {
             let mut addresses = Vec::new();
@@ -412,18 +387,15 @@ impl Shared {
     }
 }
 
-/// A callback's C string, `None` for a null one.
+/// docs/spec/runtime/host.yaml, Bonjour
 fn text<'a>(at: *const c_char) -> Option<&'a CStr> {
-    // SAFETY: mDNSResponder hands a callback null or a NUL-terminated string that lives through
-    // the callback, which is all any caller holds it for.
+    // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
     (!at.is_null()).then(|| unsafe { CStr::from_ptr(at) })
 }
 
-/// The `Shared` an operation's context names.
+/// docs/spec/runtime/host.yaml, Bonjour
 fn shared<'a>(context: *mut c_void) -> &'a mut Shared {
-    // SAFETY: every operation is started with its `Discovery`'s `Shared` as the context, boxed so
-    // it never moves and freed only after the connection is deallocated, and callbacks run only
-    // inside `DNSServiceProcessResult` on the loop's thread, while nothing else borrows it.
+    // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
     unsafe { &mut *context.cast::<Shared>() }
 }
 
@@ -477,8 +449,7 @@ extern "C" fn resolved(
     let txt = if txt.is_null() {
         &[][..]
     } else {
-        // SAFETY: mDNSResponder hands the TXT record as `txt_len` bytes at `txt`, live through
-        // the callback.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         unsafe { std::slice::from_raw_parts(txt, usize::from(txt_len)) }
     };
     let host = if error == 0 { text(host) } else { None };
@@ -496,14 +467,13 @@ extern "C" fn addressed(
     context: *mut c_void,
 ) {
     if error == 0 {
-        // SAFETY: mDNSResponder hands an address lookup's answer as a whole socket address of
-        // its family, live through the callback.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         let address = unsafe { ip(address) };
         shared(context).addressed(op, flags, address);
     }
 }
 
-/// The advertisement and the browse, on one connection to mDNSResponder.
+/// docs/spec/runtime/host.yaml, Bonjour
 pub struct Discovery {
     shared: *mut Shared,
     token: Token,
@@ -513,8 +483,7 @@ pub struct Discovery {
 }
 
 impl Discovery {
-    /// Advertises `key` at the endpoint's UDP `port` and browses for its peers, the connection's
-    /// socket registered with `registry` under `token`. The first event is `Browsed`.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn open(registry: &Registry, token: Token, key: Key, port: u16) -> io::Result<Self> {
         let shared = Box::into_raw(Box::new(Shared {
             own: key,
@@ -530,7 +499,7 @@ impl Discovery {
             doomed: Vec::new(),
             seen: Vec::new(),
         }));
-        // SAFETY: the box just made, which nothing else holds yet.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         unsafe { (*shared).context = shared.cast() };
         let mut discovery = Self {
             shared,
@@ -544,13 +513,11 @@ impl Discovery {
     }
 
     fn shared(&mut self) -> &mut Shared {
-        // SAFETY: `shared` is this discovery's own box, freed only in its drop; no callback runs
-        // while the borrow lasts, since callbacks run only inside `turn`'s processing, which
-        // borrows nothing of it.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         unsafe { &mut *self.shared }
     }
 
-    /// Opens the connection, registers the advertisement and starts the browse.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn start(&mut self, registry: &Registry) -> io::Result<()> {
         let context = self.shared.cast::<c_void>();
         let port = self.port;
@@ -558,11 +525,11 @@ impl Discovery {
         let txt_len = u16::try_from(self.record.len()).map_err(io::Error::other)?;
         let txt = self.record.as_ptr().cast();
         let mut conn: Ref = std::ptr::null_mut();
-        // SAFETY: `conn` receives the connection's reference, deallocated in `stop`.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         if unsafe { DNSServiceCreateConnection(&raw mut conn) } != 0 {
             return Err(io::Error::other("mDNSResponder refused a connection"));
         }
-        // SAFETY: `conn` is the live connection just created.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         let fd = unsafe { DNSServiceRefSockFD(conn) };
         self.shared().conn = Conn::Up {
             conn,
@@ -570,8 +537,7 @@ impl Discovery {
             browse: None,
         };
         let mut advertised = conn;
-        // SAFETY: the registration starts from the shared connection, the strings and the record
-        // live through the call, and the context is this discovery's `Shared`.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         let registered = unsafe {
             DNSServiceRegister(
                 &raw mut advertised,
@@ -597,12 +563,12 @@ impl Discovery {
         Ok(())
     }
 
-    /// Ends every operation, deallocating the connection with them, and forgets every instance.
+    /// docs/spec/runtime/host.yaml, Bonjour
     fn stop(&mut self, registry: &Registry) {
         let shared = self.shared();
         let conn = std::mem::replace(&mut shared.conn, Conn::Down);
         for doomed in shared.doomed.drain(..) {
-            // SAFETY: a subordinate reference of the live connection, deallocated once.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
         if let Conn::Up { conn, fd, .. } | Conn::Failed { conn, fd } = conn {
@@ -613,7 +579,7 @@ impl Discovery {
                 )]
                 registry.deregister(&mut SourceFd(&fd)).ok();
             }
-            // SAFETY: the connection, deallocated once; its subordinate references go with it.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             unsafe { DNSServiceRefDeallocate(conn) };
         }
         shared.instances.clear();
@@ -623,7 +589,7 @@ impl Discovery {
         shared.dirty.clear();
     }
 
-    /// Whether `token` is the connection's socket; marks it ready.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn ready(&mut self, token: Token) -> bool {
         if token != self.token {
             return false;
@@ -632,22 +598,19 @@ impl Discovery {
         true
     }
 
-    /// Processes what mDNSResponder sent until its socket has nothing more, then reports the
-    /// keys whose addresses changed. A connection that failed is opened again, its browse
-    /// starting over.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn turn(&mut self, registry: &Registry) {
         if !std::mem::take(&mut self.ready) {
             return;
         }
         while let Conn::Up { conn, fd, .. } = self.shared().conn {
-            // SAFETY: the live connection, its socket readable; the callbacks it runs reach
-            // `Shared` through their context while nothing here borrows it.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             if unsafe { DNSServiceProcessResult(conn) } != 0 {
                 self.shared().fail();
             }
             let shared = self.shared();
             for doomed in shared.doomed.drain(..) {
-                // SAFETY: a subordinate reference whose callback has returned, deallocated once.
+                // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
                 unsafe { DNSServiceRefDeallocate(doomed) };
             }
             if !readable(fd) {
@@ -660,12 +623,7 @@ impl Discovery {
         }
     }
 
-    /// The keys this device wants to dial moved, `add` wanted and `drop` no more, the
-    /// advertisement untouched: each dropped key's instances end, its addresses reported gone,
-    /// and the running browse, which reported every instance once already, resolves each added
-    /// key's instance by its name, the key's label in `local.` on every interface
-    /// (docs/spec/sync/peers.yaml, Advertised). A set that was empty starts the browse instead,
-    /// and one left empty ends it.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn browse(&mut self, registry: &Registry, add: &[Key], drop: &[Key]) {
         let shared = self.shared();
         for key in drop {
@@ -711,13 +669,12 @@ impl Discovery {
         }
         shared.report();
         for doomed in shared.doomed.drain(..) {
-            // SAFETY: a subordinate reference of the live connection, outside any callback,
-            // deallocated once.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
     }
 
-    /// The network changed: the browse starts over, so what it finds is the new network's.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn network_changed(&mut self, registry: &Registry) {
         self.restart(registry);
     }
@@ -731,7 +688,7 @@ impl Discovery {
         self.start(registry).ok();
     }
 
-    /// What the last turns found, in order.
+    /// docs/spec/runtime/host.yaml, Bonjour
     pub fn seen(&mut self) -> std::vec::Drain<'_, Seen> {
         self.shared().seen.drain(..)
     }
@@ -741,28 +698,27 @@ impl Drop for Discovery {
     fn drop(&mut self) {
         let shared = self.shared();
         for doomed in shared.doomed.drain(..) {
-            // SAFETY: as in `stop`.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             unsafe { DNSServiceRefDeallocate(doomed) };
         }
         if let Conn::Up { conn, .. } | Conn::Failed { conn, .. } =
             std::mem::replace(&mut shared.conn, Conn::Down)
         {
-            // SAFETY: as in `stop`.
+            // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
             unsafe { DNSServiceRefDeallocate(conn) };
         }
-        // SAFETY: `shared` came from `Box::into_raw` in `open`, and no operation that could call
-        // back with it is left.
+        // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
         drop(unsafe { Box::from_raw(self.shared) });
     }
 }
 
-/// Whether `fd` has more to read now: a poll that waits for nothing.
+/// docs/spec/runtime/host.yaml, Bonjour
 fn readable(fd: RawFd) -> bool {
     let mut polled = libc::pollfd {
         fd,
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: one `pollfd` it owns, and a zero timeout, so it returns at once.
+    // SAFETY: docs/spec/runtime/host.yaml, Bonjour, Lent
     unsafe { libc::poll(&raw mut polled, 1, 0) > 0 && polled.revents & libc::POLLIN != 0 }
 }

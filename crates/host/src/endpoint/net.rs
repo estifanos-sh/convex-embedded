@@ -1,8 +1,4 @@
-//! The endpoint's sockets on the loop's poll: one UDP socket, dual-stack where the host has IPv6,
-//! and the relay's TCP socket. No thread and no clock of their own: each is read when the poll
-//! says it is readable, until it would block, and written until it would block, the rest kept
-//! for its writable event. A relay host's name is resolved by the loop's owner off the loop
-//! ([`Resolve`]), since resolving blocks.
+//! docs/spec/runtime/host.yaml, Sockets, Apart
 
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
@@ -14,8 +10,7 @@ use mio::{Interest, Registry, Token};
 
 use super::{Addr, Down, Endpoint, Held, Link, MESSAGE, Socket, Told, mapped};
 
-/// A relay host whose addresses the loop's owner resolves, off the loop, and hands back through
-/// [`Net::resolved`].
+/// docs/spec/runtime/host.yaml, Apart
 pub struct Resolve {
     pub host: String,
     pub port: u16,
@@ -23,7 +18,7 @@ pub struct Resolve {
 }
 
 impl Resolve {
-    /// Resolves on the calling thread, which blocks.
+    /// docs/spec/runtime/host.yaml, Apart
     pub fn run(&self) -> Resolved {
         Resolved {
             op: self.op,
@@ -39,8 +34,7 @@ pub struct Resolved {
     addrs: io::Result<Vec<SocketAddr>>,
 }
 
-/// The relay's TCP stream, which [`Socket`] holds dialing from the resolve through the connect,
-/// and open once it connected.
+/// docs/spec/runtime/host.yaml, Sockets
 enum Stream {
     None,
     Unresolved {
@@ -64,30 +58,27 @@ pub struct Net {
     endpoint: Endpoint,
     udp: UdpSocket,
     bound: SocketAddr,
-    /// When to dial the relay's stream and let it go, shared with the browser module.
+    /// docs/spec/runtime/host.yaml, Sockets
     socket: Socket,
     stream: Stream,
-    /// Why the relay's socket last ended.
+    /// docs/spec/runtime/host.yaml, Sockets
     down: Option<Down>,
     resolves: u64,
     udp_token: Token,
     relay_token: Token,
-    /// The largest datagram a peer sends this endpoint, the `max_udp_payload_size` it advertises:
-    /// one read of the UDP socket takes one datagram, so its buffer holds one.
+    /// docs/spec/runtime/host.yaml, Sockets
     datagram: usize,
     datagrams: BytesMut,
-    /// The most bytes one turn has read off the UDP socket, which every turn makes room for.
+    /// docs/spec/runtime/host.yaml, Sockets
     turned: usize,
-    /// The relay's bytes, each read into what is left of one largest relay message, so a message
-    /// is parsed where it lies.
+    /// docs/spec/runtime/host.yaml, Sockets
     relay_in: BytesMut,
     udp_ready: bool,
     relay_ready: bool,
 }
 
 impl Net {
-    /// Binds the UDP socket at `bind` and registers it with `registry` under `base`; the relay's
-    /// socket takes the token after it.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn open(
         registry: &Registry,
         base: Token,
@@ -139,19 +130,19 @@ impl Net {
         &mut self.endpoint
     }
 
-    /// The address the UDP socket is bound at.
+    /// docs/spec/runtime/host.yaml, Sockets
     #[must_use]
     pub const fn bound(&self) -> SocketAddr {
         self.bound
     }
 
-    /// Why the relay's socket last ended, if it has.
+    /// docs/spec/runtime/host.yaml, Sockets
     #[must_use]
     pub const fn down(&self) -> Option<Down> {
         self.down
     }
 
-    /// Whether `token` is one of this endpoint's sockets; marks it ready.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn ready(&mut self, token: Token) -> bool {
         if token == self.udp_token {
             self.udp_ready = true;
@@ -163,7 +154,7 @@ impl Net {
         true
     }
 
-    /// A relay host to resolve, taken by the loop's owner.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub const fn resolving(&mut self) -> Option<Resolve> {
         match &mut self.stream {
             Stream::Unresolved { asked, .. } => asked.take(),
@@ -171,7 +162,7 @@ impl Net {
         }
     }
 
-    /// The relay host's addresses, or why there are none.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn resolved(&mut self, registry: &Registry, now: Instant, resolved: Resolved) {
         let Stream::Unresolved { socket, op, .. } = self.stream else {
             return;
@@ -184,7 +175,7 @@ impl Net {
         self.next(registry, now, socket, untried);
     }
 
-    /// Dials `addr`, and the relay's stream when the dial goes through it ([`Socket::dial`]).
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn dial(&mut self, registry: &Registry, now: Instant, addr: &Addr) -> Option<Link> {
         let mut told = Told::default();
         let link = self.socket.dial(&mut self.endpoint, now, addr, &mut told);
@@ -192,7 +183,7 @@ impl Net {
         link
     }
 
-    /// Performs what the relay's socket was told: lets go of its stream, then dials the relay.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn perform(&mut self, registry: &Registry, now: Instant, told: &Told) {
         if let Some(down) = told.downs.last() {
             self.down = Some(*down);
@@ -249,9 +240,7 @@ impl Net {
             .closed(&mut self.endpoint, now, socket, &mut Told::default());
     }
 
-    /// The network changed: the endpoint learns where its socket is reachable now, a relay
-    /// stream whose interface is gone is let go, and the relay is dialed again at once, the
-    /// reconnect wait ended as Convex's is by the network.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn network_changed(&mut self, registry: &Registry, now: Instant) {
         let addresses = addresses();
         let local = self.local(&addresses);
@@ -275,10 +264,7 @@ impl Net {
         self.perform(registry, now, &told);
     }
 
-    /// Where this socket is reachable among the host's `addresses`: its own address when bound
-    /// to one, else each interface's that can reach a peer, with its port: not loopback,
-    /// unspecified or multicast, nor IPv6 link-local, which needs a scope a socket address here
-    /// does not carry.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn local(&self, addresses: &[IpAddr]) -> Vec<SocketAddr> {
         if !self.bound.ip().is_unspecified() {
             return vec![self.bound];
@@ -296,15 +282,13 @@ impl Net {
             .collect()
     }
 
-    /// The earliest instant the endpoint asks to be driven at, or the relay's reconnect wait
-    /// ends.
+    /// docs/spec/runtime/host.yaml, Sockets
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
         self.socket.deadline(&self.endpoint)
     }
 
-    /// One turn: reads every ready socket until it would block, drives the endpoint, and writes
-    /// what it owes; answers whether the relay's handshake newly completed.
+    /// docs/spec/runtime/host.yaml, Sockets
     pub fn turn(&mut self, registry: &Registry, now: Instant) -> bool {
         let mut told = Told::default();
         if self.udp_ready {
@@ -333,10 +317,7 @@ impl Net {
         newly
     }
 
-    /// Reads datagrams until the socket would block, each split off the one buffer where it
-    /// lies and held until the turn's drive reads it. A read needs a whole datagram free, and
-    /// the buffer makes room for the most any turn has read, so a turn's datagrams share one
-    /// allocation, which `bytes` reclaims in place once they are dropped.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn read_udp(&mut self, now: Instant) {
         let mut read_now = 0;
         loop {
@@ -429,8 +410,7 @@ impl Net {
         }
     }
 
-    /// Writes what the relay owes until its stream would block; the rest waits for its writable
-    /// event. A failure to seal it is the next turn's ([`Socket::turn`]).
+    /// docs/spec/runtime/host.yaml, Sockets
     fn flush(&mut self, registry: &Registry, now: Instant) {
         let Stream::Open { stream, .. } = &mut self.stream else {
             return;
@@ -460,7 +440,7 @@ impl Net {
         }
     }
 
-    /// The relay's stream failed to connect: the next address is tried.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn failed(&mut self, registry: &Registry, now: Instant) {
         let Stream::Dialed {
             socket, untried, ..
@@ -474,7 +454,7 @@ impl Net {
         self.next(registry, now, socket, untried);
     }
 
-    /// The relay's open stream ended, `down` saying why.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn lost(&mut self, registry: &Registry, now: Instant, down: Down) {
         let released = self.release(registry);
         self.down = Some(down);
@@ -484,7 +464,7 @@ impl Net {
         }
     }
 
-    /// Lets the relay's stream go.
+    /// docs/spec/runtime/host.yaml, Sockets
     fn release(&mut self, registry: &Registry) -> Option<u32> {
         self.relay_in.clear();
         match std::mem::replace(&mut self.stream, Stream::None) {
@@ -518,22 +498,20 @@ fn connect(registry: &Registry, token: Token, addr: SocketAddr) -> Option<TcpStr
     Some(stream)
 }
 
-/// Every address on the host's interfaces, loopback and link-local among them.
+/// docs/spec/runtime/host.yaml, Sockets
 #[cfg(unix)]
 pub(super) fn addresses() -> Vec<IpAddr> {
     let mut found = Vec::new();
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `getifaddrs` writes a list it allocated into `list`, which `freeifaddrs` releases
-    // below; nothing else holds it.
+    // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
     if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
         return found;
     }
     let mut at = list;
     while !at.is_null() {
-        // SAFETY: `at` is a node of the list `getifaddrs` returned, which stays valid until
-        // `freeifaddrs`.
+        // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
         let node = unsafe { &*at };
-        // SAFETY: `ifa_addr`, when set, points at a whole socket address of its family.
+        // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
         if let Some(ip) = unsafe { ip(node.ifa_addr) }.map(|ip| ip.to_canonical())
             && !found.contains(&ip)
         {
@@ -541,35 +519,30 @@ pub(super) fn addresses() -> Vec<IpAddr> {
         }
         at = node.ifa_next;
     }
-    // SAFETY: `list` came from `getifaddrs` and is released once.
+    // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
     unsafe { libc::freeifaddrs(list) };
     found
 }
 
-/// The address `addr` holds, `None` for a null one or a family other than IPv4 and IPv6.
-///
 /// # Safety
-///
-/// `addr` is null or points at a whole socket address of the family its first field names, at
-/// any alignment.
+/// docs/spec/runtime/host.yaml, Sockets, Lent
 #[cfg(unix)]
 pub(super) unsafe fn ip(addr: *const libc::sockaddr) -> Option<IpAddr> {
     if addr.is_null() {
         return None;
     }
-    // SAFETY: the caller's: the family field leads every socket address.
+    // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
     let family = i32::from(unsafe { addr.read_unaligned() }.sa_family);
     match family {
         libc::AF_INET => {
-            // SAFETY: an `AF_INET` address is a whole `sockaddr_in`; it is read unaligned, since a
-            // socket address is promised no alignment beyond a `sockaddr`'s.
+            // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
             let addr = unsafe { addr.cast::<libc::sockaddr_in>().read_unaligned() };
             Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
                 addr.sin_addr.s_addr,
             ))))
         }
         libc::AF_INET6 => {
-            // SAFETY: an `AF_INET6` address is a whole `sockaddr_in6`, read unaligned as above.
+            // SAFETY: docs/spec/runtime/host.yaml, Sockets, Lent
             let addr = unsafe { addr.cast::<libc::sockaddr_in6>().read_unaligned() };
             Some(IpAddr::V6(Ipv6Addr::from(addr.sin6_addr.s6_addr)))
         }

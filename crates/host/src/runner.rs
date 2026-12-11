@@ -32,7 +32,7 @@ pub(crate) enum Event {
         answer: Once<Result<(bool, Vec<u8>), Failure>>,
     },
     Close(Settled<()>),
-    /// The addresses of the relay host the endpoint asked resolved, resolved off the thread.
+    /// docs/spec/runtime/host.yaml, Apart
     #[cfg(feature = "endpoint")]
     Resolved(crate::endpoint::Resolved),
     /// docs/spec/storage/owner.yaml, Suspended
@@ -40,8 +40,7 @@ pub(crate) enum Event {
     Resume(Settled<()>),
 }
 
-/// What the core's last turn left owed: more work now, or, once idle, the monotonic instant in
-/// milliseconds the core asks to be woken at.
+/// docs/spec/runtime/host.yaml, Loop
 #[derive(Clone, Copy, Default)]
 enum Wake {
     Now,
@@ -53,11 +52,11 @@ enum Wake {
 enum Flow {
     Continue(Wake),
     Closed(Stopped),
-    /// The thread can no longer wait, so nothing can reach the store again.
+    /// docs/spec/runtime/host.yaml, Failed
     Lost(Failure),
 }
 
-/// A close's answer, and what it answers once the thread let go of the store.
+/// docs/spec/runtime/host.yaml, Closed
 pub(crate) type Stopped = (Settled<()>, Result<(), Failure>);
 
 enum State {
@@ -70,18 +69,16 @@ enum State {
     },
 }
 
-/// The one wait of the core's thread: a poll holding the inbox's waker, which the endpoint's
-/// sockets join (`crate::endpoint::Station`), with the earliest clock as its timeout.
+/// docs/spec/runtime/host.yaml, Loop
 pub(crate) struct Wait {
     poll: mio::Poll,
     polled: mio::Events,
 }
 
-/// The token the inbox's waker wakes the poll with; the endpoint's sockets take the ones after it.
+/// docs/spec/runtime/host.yaml, Loop
 const INBOX: mio::Token = mio::Token(0);
 
-/// The readiness a poll can report at once, one for each filter its sources hold: the inbox's
-/// waker, the endpoint's UDP socket, its relay socket's read and write, and DNS-SD's socket.
+/// docs/spec/runtime/host.yaml, Loop
 const READINESS: usize = 5;
 
 impl Wait {
@@ -106,7 +103,7 @@ pub(crate) struct Runner {
     performer: Box<dyn Performer>,
     state: State,
     inputs: Vec<CoreInput<'static>>,
-    /// The readers waiting for the core to take their socket's frame, in the order they gave it.
+    /// docs/spec/runtime/host.yaml, Framed
     frames: VecDeque<(u32, Once<bool>)>,
     #[cfg(feature = "endpoint")]
     peer: crate::peer::Peer,
@@ -135,11 +132,7 @@ impl Runner {
         }
     }
 
-    /// Serves until the store has closed, answering the close it owes once the core, the
-    /// performer and the inbox are dropped. A pass that panics fails the store and the next pass
-    /// serves on, answering every call with the failure (docs/spec/storage/end.md, Panic). A wait
-    /// that fails fails the store and ends the thread, answering a close it was serving with the
-    /// failure, else `None`: its inbox goes, so every event queued or sent after answers closed.
+    /// docs/spec/runtime/host.yaml, Failed
     pub(crate) fn serve(mut self) -> Option<Stopped> {
         let mut wake = Wake::default();
         loop {
@@ -169,9 +162,7 @@ impl Runner {
         }
     }
 
-    /// One pass: the first event, or the wake its core named, then every event queued behind it,
-    /// each call among them answered before the turn, so a read never waits behind maintenance it
-    /// did not cause; then one turn of every input they carried.
+    /// docs/spec/runtime/host.yaml, Loop
     fn iterate(&mut self, wake: Wake) -> Flow {
         let waited = match wake {
             Wake::Now => Ok(self.events.try_recv().ok()),
@@ -198,11 +189,7 @@ impl Runner {
         self.finish().map_or(Flow::Continue(wake), Flow::Closed)
     }
 
-    /// Lets the store's lease go once the turn of every input before the suspension ran, then
-    /// holds every event until a resume or a close, which take the lease again first, waiting for
-    /// any other holder; the core runs no turn and no clock wakes it meanwhile
-    /// (docs/spec/storage/owner.yaml, Suspended). Answers the wake the held events owe, none when
-    /// the lease could not be let go.
+    /// docs/spec/runtime/host.yaml, Leased
     fn suspended(&mut self, answer: Settled<()>) -> Result<Option<Wake>, Failure> {
         if let Err(error) = self.core.suspend() {
             answer.send(Err(error.into()));
@@ -240,9 +227,7 @@ impl Runner {
         Ok(Some(Wake::Now))
     }
 
-    /// Waits in the poll for the next event, or until the instant the core named, the one timer
-    /// this thread keeps for every clock of the core: `None` means the time came. A wake that
-    /// finds the inbox empty waits again.
+    /// docs/spec/runtime/host.yaml, Loop
     fn wait(&mut self, at: Option<f64>) -> Result<Option<Event>, Failure> {
         loop {
             if let Ok(event) = self.events.try_recv() {
@@ -278,7 +263,7 @@ impl Runner {
         }
     }
 
-    /// Takes `event`, answering a suspension's settle back for the pass to serve once its turn ran.
+    /// docs/spec/runtime/host.yaml, Leased
     fn receive(&mut self, event: Event) -> Option<Settled<()>> {
         if let Err(failure) = self.clock.read() {
             self.fail(failure);
@@ -424,7 +409,7 @@ impl Runner {
         wake
     }
 
-    /// Releases the oldest reader waiting on `socket`'s frame: the core took it.
+    /// docs/spec/runtime/host.yaml, Framed
     fn taken(&mut self, socket: u32) {
         if let Some(at) = self.frames.iter().position(|(held, _)| *held == socket)
             && let Some((_, taken)) = self.frames.remove(at)
@@ -448,7 +433,7 @@ impl Runner {
         };
     }
 
-    /// Once the store stopped: closes the core, and answers what the close owes.
+    /// docs/spec/runtime/host.yaml, Closed
     fn finish(&mut self) -> Option<Stopped> {
         let (answer, result) = match std::mem::replace(&mut self.state, State::Open) {
             State::Stopped { answer, result } => (answer, result),
@@ -484,8 +469,7 @@ impl Runner {
     }
 }
 
-/// Whether `input` is an application's mutation call, which a turn that takes it tells the
-/// application it took (docs/spec/queries/watches.yaml, Taken).
+/// docs/spec/queries/watches.yaml, Taken; docs/spec/runtime/host.yaml, Performed
 const fn mutation(input: &CoreInput<'_>) -> bool {
     matches!(
         input,
