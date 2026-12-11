@@ -4,8 +4,8 @@
 // exchange writes both ways (docs/spec/sync/peers.yaml, Members, Dialed and Return). The deployment
 // is a private local backend (`tools/backend.ts`) behind a loopback hop on each port a device dials,
 // which the run closes at once for both; the relay its `CONVEX_EMBEDDED_RELAYS` names is the bench's
-// stock relay behind a counting `Tap`, so the frames relayed while cut tell a direct link from a
-// relayed one with no count from a device. Each host is driven by the same step list
+// stock relay, whose bytes carried while cut tell a direct link from a relayed one with no count
+// from a device. Each host is driven by the same step list
 // (`demos/notes/swift/Notes/Drill.swift`, `bench/p2p/device.ts`) and read by the same log lines.
 // One JSON line a run goes to stdout and `target/bench/p2p.jsonl`.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -30,7 +30,6 @@ import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { exec, Lines, type Host, type Line } from "./p2p/host.ts";
 import { AndroidHost, Builds, kotlinDrill, nativeDrill } from "./p2p/mobile.ts";
-import { Tap } from "./runner/tap.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const TARGET = join(ROOT, "target/p2p");
@@ -389,7 +388,16 @@ const nodeApplication = async (): Promise<string> => {
   return module;
 };
 
-const relayed = async (): Promise<{ tap: Tap; end: () => void }> => {
+/**
+ * The bench's stock relay, which the devices dial at its own URL: protocol v3 signs the URL a
+ * device dialed (docs/spec/sync/peers.yaml, Dialed), so no hop can stand in front of it. What it
+ * carried is read off its process by `nettop`, macOS's per-process socket counts.
+ */
+const relayed = async (): Promise<{
+  url: string;
+  carried: () => Promise<number>;
+  end: () => void;
+}> => {
   const binary = join(ROOT, "target/trace/bench-peer");
   if (!existsSync(binary)) await exec("cargo", ["build", "-p", "bench-peer", "--profile", "trace"]);
   const relay = spawn(binary, ["endpoint", "relay"], { stdio: ["pipe", "pipe", "inherit"] });
@@ -399,8 +407,16 @@ const relayed = async (): Promise<{ tap: Tap; end: () => void }> => {
   });
   const [ready, url] = line.split(" ");
   if (ready !== "ready" || url === undefined) throw new Error(`the relay said ${line}`);
-  const tap = await Tap.open(url);
-  return { tap, end: () => (tap.close(), relay.stdin?.end("\n")) };
+  const carried = async (): Promise<number> => {
+    const csv = await exec("nettop", ["-P", "-L", "1", "-x", "-n"]);
+    const row =
+      csv
+        .split("\n")
+        .find((line) => line.split(",")[1]?.endsWith(`.${String(relay.pid)}`))
+        ?.split(",") ?? [];
+    return Number(row[4] ?? 0) + Number(row[5] ?? 0);
+  };
+  return { url, carried, end: () => relay.stdin?.end("\n") };
 };
 
 const within = <T>(what: string, waiting: Promise<T>): Promise<T> => {
@@ -441,6 +457,18 @@ const percentile = (values: number[], p: number): number | null => {
     ? null
     : (sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? null);
 };
+
+/** What a failed run reports of each device: its steps, dumps and failures, never its peers lines. */
+const tails = (a: Host, b: Host): Record<string, string[]> =>
+  Object.fromEntries(
+    [a, b].map((host) => [
+      host.name,
+      host.lines.all
+        .map((line) => line.message.slice(0, 300))
+        .filter((message) => /^(drill (?!peers|session)|dump )/.test(message))
+        .slice(-24),
+    ]),
+  );
 
 /** The letters each page's first block holds, as a device's `dump` line lists them. */
 const dumped = (host: Host, since: number): Record<string, number> => {
@@ -486,7 +514,7 @@ const cut = (closed: boolean) => {
   for (const hop of hops) hop.close(closed);
 };
 try {
-  await deploy(backend, relay.tap.url);
+  await deploy(backend, relay.url);
   const once = (make: () => Promise<string>): (() => Promise<string>) => {
     let made: Promise<string> | undefined;
     return () => (made ??= make());
@@ -496,7 +524,7 @@ try {
     application: once(nodeApplication),
     scratch,
     builds: new Builds(keyFile, join(TARGET, "mobile")),
-    relay: relay.tap.url,
+    relay: relay.url,
   };
   if (pair.includes("ios")) await built.app();
   if (pair.includes("node")) await built.application();
@@ -535,12 +563,13 @@ try {
       const exchange = (own: string, theirs: string) =>
         `exchange:${own}|${theirs}|${writes}|${gap}`;
       const tail = (own: string, theirs: string) => [
+        `open:${own}`,
+        `open:${theirs}`,
         "idle",
         "linked",
         "offline",
         exchange(own, theirs),
         "idle",
-        "dump",
       ];
       await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b)]);
       const unlocked = await within(
@@ -555,7 +584,7 @@ try {
       const linkedAt = Date.now();
       await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
       result.linkMs = Date.now() - linkedAt;
-      const before = { up: relay.tap.tapped.up.frames, down: relay.tap.tapped.down.frames };
+      const before = await relay.carried();
       cut(true);
       const cutAt = Date.now();
       await Promise.all([
@@ -563,30 +592,45 @@ try {
         done(b, exchange(mine.b, mine.a), marks.b),
       ]);
       result.exchangeMs = Date.now() - cutAt;
-      result.relayFrames =
-        relay.tap.tapped.up.frames - before.up + relay.tap.tapped.down.frames - before.down;
-      result.path = Number(result.relayFrames) < writes ? "direct" : "relay";
+      // A relayed write is at least one datagram of the writer's frame each way it crosses.
+      const relayBytes = (await relay.carried()) - before;
+      result.relayBytes = relayBytes;
+      result.path = relayBytes < 2 * writes * 64 ? "direct" : "relay";
       cut(false);
       const restored = Date.now();
-      await Promise.all([done(a, "dump", marks.a), done(b, "dump", marks.b)]);
+      await Promise.all([done(a, "idle", marks.a), done(b, "idle", marks.b)]);
+      // Both idle: each one's writes landed, so a read of either answers all of both.
+      // Counted from the last `idle done` of the exchange's tail, which the step above awaited.
+      const settled = { a: a.lines.all.length, b: b.lines.all.length };
+      await Promise.all([a.launch(["dump"]), b.launch(["dump"])]);
+      await Promise.all([done(a, "dump", settled.a), done(b, "dump", settled.b)]);
       result.restoreMs = Date.now() - restored;
+      // A render that went back below the writes it showed, while both stood idle (Principle 4).
+      const back = (host: Host) =>
+        host.lines.all.slice(marks[host.name === "a" ? "a" : "b"]).filter((line) => {
+          const match = /^drill shows (\d+)$/.exec(line.message);
+          return match !== null && Number(match[1]) < writes;
+        }).length;
+      const wentBack = { a: back(a), b: back(b) };
+      result.wentBack = wentBack;
       const ab = latencies(a, b, 0);
       const ba = latencies(b, a, 0);
       result.aToB = { crossed: ab.length, p50: percentile(ab, 0.5), max: percentile(ab, 1) };
       result.bToA = { crossed: ba.length, p50: percentile(ba, 0.5), max: percentile(ba, 1) };
-      result.landed = { a: dumped(a, marks.a), b: dumped(b, marks.b) };
-      const held = [result.landed.a, result.landed.b].flatMap((pages) => [
-        pages[mine.a],
-        pages[mine.b],
-      ]);
-      result.pass = ab.length === writes && ba.length === writes && held.every((n) => n === writes);
+      const landed = { a: dumped(a, settled.a), b: dumped(b, settled.b) };
+      result.landed = landed;
+      const held = [landed.a, landed.b].flatMap((pages) => [pages[mine.a], pages[mine.b]]);
+      result.pass =
+        ab.length === writes &&
+        ba.length === writes &&
+        held.every((n) => n === writes) &&
+        wentBack.a === 0 &&
+        wentBack.b === 0;
+      if (!result.pass) result.tail = tails(a, b);
     } catch (error) {
       result.pass = false;
       result.error = error instanceof Error ? error.message : String(error);
-      result.tail = {
-        a: a.lines.all.slice(-8).map((l) => l.message),
-        b: b.lines.all.slice(-8).map((l) => l.message),
-      };
+      result.tail = tails(a, b);
     } finally {
       await Promise.all([a.close(), b.close()]);
     }

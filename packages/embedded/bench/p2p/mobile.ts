@@ -22,10 +22,13 @@ export class Builds {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly made = new Map<string, Promise<string>>();
 
-  constructor(
-    private readonly key: string,
-    private readonly target: string,
-  ) {}
+  private readonly key: string;
+  private readonly target: string;
+
+  constructor(key: string, target: string) {
+    this.key = key;
+    this.target = target;
+  }
 
   /** The Kotlin demo for device `name`, dialing `hop`. */
   kotlin(name: string, hop: string): Promise<string> {
@@ -172,15 +175,30 @@ export class AndroidHost implements Host {
   readonly lines = new Lines();
   private launched = false;
 
+  readonly name: string;
+  private readonly serial: string;
+  private readonly bundle: string;
+  private readonly user: string;
+  private readonly drill: Drill;
+  private readonly emulator: ChildProcess;
+  private readonly stream: ChildProcess;
+
   private constructor(
-    readonly name: string,
-    private readonly serial: string,
-    private readonly bundle: string,
-    private readonly user: string,
-    private readonly drill: Drill,
-    private readonly emulator: ChildProcess,
-    private readonly stream: ChildProcess,
+    name: string,
+    serial: string,
+    bundle: string,
+    user: string,
+    drill: Drill,
+    emulator: ChildProcess,
+    stream: ChildProcess,
   ) {
+    this.name = name;
+    this.serial = serial;
+    this.bundle = bundle;
+    this.user = user;
+    this.drill = drill;
+    this.emulator = emulator;
+    this.stream = stream;
     createInterface({ input: stream.stdout ?? process.stdin }).on("line", (raw) => {
       const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(raw);
       if (parts !== null) this.lines.push({ at: Number(parts[1]) * 1000, message: parts[2] ?? "" });

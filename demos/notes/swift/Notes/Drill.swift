@@ -407,7 +407,8 @@ enum Drill {
       let (_, mine) = await find(parts[0], workspace), let (space, theirs) = await find(parts[1], workspace)
     else { return }
     let client = workspace.client
-    let first = JSON.object(["numItems": .number(1), "cursor": .null])
+    // The page's blocks as its editor holds them (`Body`), so both reads answer from the store offline.
+    let first = JSON.object(["numItems": .number(64), "cursor": .null])
     guard let rows = await answer(client, "pages:blocks", ["id": mine, "paginationOpts": first]),
       case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["_id"],
       case .string(var shown)? = blocks.first?["content"]?["text"]

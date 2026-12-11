@@ -18,17 +18,42 @@ import { record, text } from "../../src/lib/record.ts";
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const ALL = { numItems: 200, cursor: null };
-const FIRST = { numItems: 1, cursor: null };
+/** A page's blocks as the editor holds them (`demos/notes/swift/Notes/Blocks.swift`, `Body`). */
+const HELD = { numItems: 64, cursor: null };
+/** The one space every host's pages are in, as `bench/p2p.ts` names it. */
+const SPACE = "P2P";
 
 type Args = Record<string, Value>;
 
 class Device {
   private readonly client: ConvexEmbeddedClient;
-  private readonly session: Session;
+  private session: Session;
 
   constructor(client: ConvexEmbeddedClient, session: Session) {
     this.client = client;
     this.session = session;
+    session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
+    // The core's whole peers report, as the devtools panel reads it, each time it moves.
+    const shown = (value: unknown): unknown =>
+      value instanceof Uint8Array
+        ? Buffer.from(value).toString("hex").slice(0, 8)
+        : typeof value === "bigint"
+          ? Number(value)
+          : Array.isArray(value)
+            ? value.map(shown)
+            : typeof value === "object" && value !== null
+              ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shown(v)]))
+              : value;
+    let last = "";
+    Reflect.get(client, Symbol.for("convex-embedded.handle"))?.peers?.subscribe(
+      (report: unknown) => {
+        const { counts: _counts, ...rest } = record(report) ?? {};
+        const line = JSON.stringify(shown(rest));
+        if (line === last) return;
+        last = line;
+        this.print(`peers ${line}`);
+      },
+    );
   }
 
   static async open(application: string, path: string, url: string, name: string): Promise<Device> {
@@ -45,6 +70,20 @@ class Device {
 
   mutation(name: string, args: Args): Promise<unknown> {
     return this.client.mutation(makeFunctionReference<"mutation">(name), args);
+  }
+
+  /** The watches held for as long as the device runs, by query and arguments. */
+  private readonly held = new Set<string>();
+
+  /**
+   * The query held from now on, as the app's screens hold the lists they show: a watch opened
+   * while the deployment is cut loads until it returns, and one held answers from the store.
+   */
+  hold(name: string, args: Args): void {
+    const key = `${name} ${JSON.stringify(args)}`;
+    if (this.held.has(key)) return;
+    this.held.add(key);
+    this.client.onUpdate(makeFunctionReference<"query">(name), args, () => undefined);
   }
 
   /** The query's first answer `found` reads a value from, each later answer read until one does. */
@@ -68,15 +107,29 @@ class Device {
     return this.until(name, args, (answer) => ({ answer })).then(({ answer }) => answer);
   }
 
-  async spaces(): Promise<Array<{ id: string; name: string; kind: string }>> {
-    const listed = record(await this.answer("spaces:list", { paginationOpts: ALL }));
-    const page = Array.isArray(listed?.page) ? listed.page : [];
-    return page.flatMap((row: unknown) => {
+  /** The shared and private spaces `answer` lists, each named by its home page's title. */
+  static listed(answer: unknown): Array<{ id: string; name: string; kind: string }> {
+    const page = record(answer)?.page;
+    return (Array.isArray(page) ? page : []).flatMap((row: unknown) => {
       const space = record(record(row)?.space);
       const id = text(space?._id);
       const kind = text(space?.kind);
       const name = text(record(record(row)?.home)?.title) ?? "";
       return id === undefined || kind === undefined ? [] : [{ id, name, kind }];
+    });
+  }
+
+  async spaces(): Promise<Array<{ id: string; name: string; kind: string }>> {
+    return Device.listed(await this.answer("spaces:list", { paginationOpts: ALL }));
+  }
+
+  /** The space named `name`, once an answer of `spaces:list` lists it. */
+  space(name: string): Promise<{ id: string; name: string; kind: string }> {
+    this.hold("spaces:list", { paginationOpts: ALL });
+    return this.until("spaces:list", { paginationOpts: ALL }, (answer) => {
+      const listed = Device.listed(answer);
+      this.print(`spaces ${JSON.stringify(listed.map((one) => `${one.kind}:${one.name}`))}`);
+      return listed.find((one) => one.name === name);
     });
   }
 
@@ -90,18 +143,26 @@ class Device {
     });
   }
 
-  /** The page titled `title` in a shared space, or the space of that name's home. */
-  async find(title: string): Promise<{ space: string; page: string } | undefined> {
-    for (const space of await this.spaces()) {
-      if (space.kind !== "shared") continue;
-      const found = (await this.pages(space.id)).find((page) => page.title === title);
-      if (found !== undefined) return { space: space.id, page: found.id };
-    }
-    return undefined;
+  /** The page titled `title` in a shared space, once an answer of its list names it. */
+  async find(title: string): Promise<{ space: string; page: string }> {
+    const space = await this.space(SPACE);
+    this.hold("pages:list", { space: space.id, paginationOpts: ALL });
+    const page = await this.until(
+      "pages:list",
+      { space: space.id, paginationOpts: ALL },
+      (answer) => {
+        const rows = record(answer)?.page;
+        const row = (Array.isArray(rows) ? rows : []).find(
+          (one: unknown) => text(record(one)?.title) === title,
+        );
+        return text(record(row)?._id);
+      },
+    );
+    return { space: space.id, page };
   }
 
   /** The first block of `page`: its id and text, as the iOS app's `exchange` reads it. */
-  static first(answer: unknown): { id: string; text: string } | undefined {
+  static first(this: void, answer: unknown): { id: string; text: string } | undefined {
     const rows = record(answer)?.page;
     const row = record(Array.isArray(rows) ? rows[0] : undefined);
     const id = text(row?._id);
@@ -120,9 +181,8 @@ class Device {
         break;
       }
       case "page": {
-        const [spaceName, title = "", body = ""] = parts;
-        const space = (await this.spaces()).find((one) => one.name === spaceName);
-        if (space === undefined) break;
+        const [spaceName = "", title = "", body = ""] = parts;
+        const space = await this.space(spaceName);
         const page = await this.mutation("pages:create", {
           space: space.id,
           parent: null,
@@ -163,6 +223,11 @@ class Device {
         }
         break;
       }
+      case "reshare":
+        await this.session.close();
+        this.session = await Session.open(this.client);
+        this.session.subscribeToState((state) => this.print(`session ${JSON.stringify(state)}`));
+        break;
       case "linked":
         await new Promise<void>((resolve) => {
           const linked = () => {
@@ -196,11 +261,11 @@ class Device {
         break;
       case "open": {
         const found = await this.find(rest);
-        if (found === undefined) break;
-        const query = makeFunctionReference<"query">("pages:blocks");
-        this.client.onUpdate(query, { id: found.page, paginationOpts: ALL }, () => undefined);
-        await this.answer("pages:outline", { id: found.page });
-        await this.answer("pages:blocks", { id: found.page, paginationOpts: ALL });
+        this.hold("pages:blocks", { id: found.page, paginationOpts: HELD });
+        this.hold("pages:outline", { id: found.page });
+        // The page's `meta` row, which `blocks:type` reads, reaches the device only through it.
+        this.hold("pages:get", { id: found.page });
+        await this.until("pages:blocks", { id: found.page, paginationOpts: HELD }, Device.first);
         break;
       }
       case "exchange":
@@ -218,15 +283,15 @@ class Device {
   async exchange([mine = "", theirs = "", count = "0", gap = "0"]: string[]): Promise<void> {
     const n = Number(count);
     const [own, other] = [await this.find(mine), await this.find(theirs)];
-    if (own === undefined || other === undefined) return;
-    let block = Device.first(
-      await this.answer("pages:blocks", { id: own.page, paginationOpts: FIRST }),
+    let block = await this.until(
+      "pages:blocks",
+      { id: own.page, paginationOpts: HELD },
+      Device.first,
     );
-    if (block === undefined) return;
     let seen = 0;
     const watched = this.until(
       "pages:blocks",
-      { id: other.page, paginationOpts: FIRST },
+      { id: other.page, paginationOpts: HELD },
       (answer) => {
         const letters = (Device.first(answer)?.text ?? "").replace(/[^a-z]/g, "").length;
         if (letters > seen) {
@@ -237,7 +302,7 @@ class Device {
       },
     );
     for (let at = 0; at < n; at++) {
-      const next = block.text + LETTERS[at % LETTERS.length];
+      const next: string = block.text + LETTERS[at % LETTERS.length];
       try {
         await this.mutation("blocks:type", { id: block.id, text: next, base: block.text });
         block = { id: block.id, text: next };
@@ -248,6 +313,18 @@ class Device {
       await new Promise((resolve) => setTimeout(resolve, Number(gap)));
     }
     await watched;
+    // From here on, each change of what the held page shows, so a run sees a render go back.
+    let shows = n;
+    this.client.onUpdate(
+      makeFunctionReference<"query">("pages:blocks"),
+      { id: other.page, paginationOpts: HELD },
+      (answer: unknown) => {
+        const letters = (Device.first(answer)?.text ?? "").replace(/[^a-z]/g, "").length;
+        if (letters === shows) return;
+        shows = letters;
+        this.print(`shows ${letters}`);
+      },
+    );
   }
 
   async dump(): Promise<void> {
