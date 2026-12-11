@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { parseEnv } = require("node:util");
+const { withDangerousMod } = require("expo/config-plugins");
 
 const rootEnv = path.resolve(__dirname, "../../../.env.local");
 const env = fs.existsSync(rootEnv) ? parseEnv(fs.readFileSync(rootEnv, "utf8")) : {};
@@ -17,7 +18,7 @@ const suffix = process.env.CONVEX_EMBEDDED_DEMO_SUFFIX ?? "";
  */
 module.exports = ({ config }) => {
   const host = notes ? new URL(notes).host : undefined;
-  return {
+  return withLocalCleartext({
     ...config,
     ios: {
       ...config.ios,
@@ -40,5 +41,40 @@ module.exports = ({ config }) => {
             ],
           }),
     },
-  };
+  });
 };
+
+/**
+ * A release build dials a local backend's plain HTTP on the host, which an emulator reaches as
+ * 10.0.2.2, as the Kotlin demo's network security config allows; a debug build keeps Expo's own
+ * `usesCleartextTraffic`, which reaches Metro on any address.
+ */
+const withLocalCleartext = (config) =>
+  withDangerousMod(config, [
+    "android",
+    (mod) => {
+      const release = path.join(mod.modRequest.platformProjectRoot, "app/src/release");
+      fs.mkdirSync(path.join(release, "res/xml"), { recursive: true });
+      fs.writeFileSync(
+        path.join(release, "res/xml/network_security_config.xml"),
+        `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>
+`,
+      );
+      fs.writeFileSync(
+        path.join(release, "AndroidManifest.xml"),
+        `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/network_security_config" />
+</manifest>
+`,
+      );
+      return mod;
+    },
+  ]);
