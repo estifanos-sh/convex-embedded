@@ -76,7 +76,15 @@ export function openMenu(name: string, state: Stance): void {
       { label: "Settings", glyph: "settings", run: () => navigator.push({ kind: "settings" }) },
       { label: "Trash", glyph: "trash", run: () => navigator.push({ kind: "trash" }) },
       { label: "New space", glyph: "new", run: createSpace },
-      { label: "Sign out", glyph: "signOut", destructive: true, run: () => account.signOut() },
+      {
+        label: "Sign out",
+        glyph: "signOut",
+        destructive: true,
+        run: () => {
+          navigator.reset([]);
+          account.signOut();
+        },
+      },
     ],
     spoken(state),
   );

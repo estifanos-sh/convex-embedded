@@ -4,12 +4,12 @@ const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-d
 const short = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 /**
- * A time as a sentence says it: "just now", "12 minutes ago", "3 hours ago", "yesterday at 18:20",
+ * A time as a sentence says it: "now", "12 minutes ago", "3 hours ago", "yesterday at 18:20",
  * a weekday this week, then the date. Lower case, for the middle of a sentence.
  */
 export function ago(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "just now";
+  if (minutes < 1) return "now";
   if (minutes < 60) return minutes === 1 ? "a minute ago" : `${minutes} minutes ago`;
   const hours = Math.floor(minutes / 60);
   if (hours < 12) return hours === 1 ? "an hour ago" : `${hours} hours ago`;

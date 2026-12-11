@@ -160,6 +160,15 @@ export function Section({ title, children }: { title: string; children?: ReactNo
   );
 }
 
+/**
+ * The break between two groups with no header: room on iOS, where each group is a card, and a
+ * full-width divider on Android, where a group is flat rows and room alone reads as a hole.
+ */
+export function Gap() {
+  const styles = sheets[useScheme()];
+  return <View style={styles.gap} />;
+}
+
 /** The note under a group: what it means, at the footnote's size. */
 export function Footnote({ children }: { children: ReactNode }) {
   const styles = sheets[useScheme()];
@@ -426,6 +435,13 @@ function sheet(colors: Palette) {
       borderCurve: "continuous",
     },
     rule: { height: StyleSheet.hairlineWidth, backgroundColor: colors.line.standard },
+    gap: ios
+      ? { height: space.xl }
+      : {
+          height: StyleSheet.hairlineWidth,
+          marginVertical: space.sm,
+          backgroundColor: colors.line.standard,
+        },
     field: ios
       ? {
           minHeight: 44,

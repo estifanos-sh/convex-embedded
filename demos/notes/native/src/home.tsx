@@ -261,10 +261,14 @@ function Refused({
   );
 }
 
-/** A new page in one of the spaces this account edits, or a new space. */
-export function useCompose(wide: boolean): () => void {
+/**
+ * A new page in one of the spaces this account edits, or a new space; none until the account
+ * holds a space, when Home's first-space card is the one way on.
+ */
+export function useCompose(wide: boolean): (() => void) | null {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: PAGE });
   const editable = spaces.results.filter((each) => each.member.role !== "viewer");
+  if (spaces.results.length === 0) return null;
   return () =>
     menus.show("New page in", [
       ...editable.map((each) => ({
@@ -295,14 +299,16 @@ export function GlassBar() {
         <Icon color={colors.content.secondary} name="search" size={icon.md} />
         <Text style={[text.body, styles.muted]}>Search</Text>
       </Pressable>
-      <Pressable
-        accessibilityLabel="New page"
-        accessibilityRole="button"
-        onPress={compose}
-        style={[styles.glass, styles.round]}
-      >
-        <Icon color={colors.content.primary} name="compose" size={icon.lg} />
-      </Pressable>
+      {compose === null ? null : (
+        <Pressable
+          accessibilityLabel="New page"
+          accessibilityRole="button"
+          onPress={compose}
+          style={[styles.glass, styles.round]}
+        >
+          <Icon color={colors.content.primary} name="compose" size={icon.lg} />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -418,6 +424,7 @@ export function ComposeFab() {
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const compose = useCompose(false);
+  if (compose === null) return null;
   return (
     <View style={[styles.fab, { bottom: insets.bottom + space.lg }]}>
       <Pressable

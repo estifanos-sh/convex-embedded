@@ -5,7 +5,7 @@ import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
-import { joinUrl, menus } from "./client";
+import { joinUrl, menus, navigator } from "./client";
 import { said, saidOfCode } from "./failure";
 import { Icon } from "./icon";
 import { invite as mint, state as keysState, unlock } from "./keys";
@@ -19,6 +19,7 @@ import { Banner, Button, Footnote, Group, Loading, Row, Section } from "./ui";
 import { ago } from "./when";
 
 import { decodeScanned } from "../../lib/devices";
+import type { Space } from "../../lib/workspace";
 
 type Role = "owner" | "editor" | "viewer";
 
@@ -81,6 +82,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
+  const owners = members.results.filter((member) => member.role === "owner").length;
   return (
     <Sheet
       detents={[1]}
@@ -114,7 +116,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
                         run: () => void remove({ id: member._id }).catch(fail),
                       },
                     ])
-                : you
+                : you && owner && owners > 1
                   ? () =>
                       menus.show(undefined, [
                         {
@@ -152,9 +154,9 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           })}
         </Group>
       )}
-      <Footnote>
-        Editors write pages. Viewers read them. Sealed pages open only on members’ own devices.
-      </Footnote>
+      {sealed ? (
+        <Footnote>These pages are sealed: they open only on members’ own devices.</Footnote>
+      ) : null}
       {owner ? <Links onFailed={setFailure} space={space} /> : null}
       {sealed ? (
         <>
@@ -166,7 +168,39 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
           </Footnote>
         </>
       ) : null}
+      {entry === undefined ? null : <Ending onFailed={fail} space={entry} />}
     </Sheet>
+  );
+}
+
+/**
+ * The foot of Share: Delete space for an owner, Leave space for anyone else, each asking first
+ * with the space's name, as the Swift and web apps do. Either way the screens over it close.
+ */
+function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: unknown) => void }) {
+  const styles = sheets[useScheme()];
+  const name = useSpaceName(entry) ?? "this space";
+  const remove = useMutation(api.spaces.remove);
+  const leave = useMutation(api.members.remove);
+  const owner = entry.member.role === "owner";
+  const end = () =>
+    menus.confirm(
+      owner ? `Delete ${name}?` : `Leave ${name}?`,
+      owner
+        ? "Its pages, comments and files are deleted for everyone in it, right away. This can’t be undone."
+        : "Its pages leave your devices, and you stop getting its changes.",
+      owner ? "Delete space" : "Leave space",
+      () => {
+        navigator.reset([]);
+        (owner ? remove({ id: entry.space._id }) : leave({ id: entry.member._id })).catch(onFailed);
+      },
+    );
+  return (
+    <View style={styles.ending}>
+      <Group>
+        <Row destructive onPress={end} title={owner ? "Delete space" : "Leave space"} />
+      </Group>
+    </View>
   );
 }
 
@@ -231,6 +265,7 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: s
           }
         />
       </Group>
+      <Footnote>Editors write pages. Viewers read them.</Footnote>
       <View style={styles.share}>
         <Button busy={minted.kind === "asked"} glyph="share" label="Share link" onPress={send} />
       </View>
@@ -388,6 +423,7 @@ function sheet(colors: Palette) {
     ink: { color: colors.content.primary },
     muted: { color: colors.content.secondary },
     share: { marginHorizontal: ios ? space.lg : space.xl, marginTop: space.md },
+    ending: { marginTop: space.xxl },
     roleIos: { flexDirection: "row", alignItems: "center", gap: 4 },
     roleChip: {
       height: 32,

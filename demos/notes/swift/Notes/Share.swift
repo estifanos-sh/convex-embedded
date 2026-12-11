@@ -24,10 +24,9 @@ struct ShareSheet: View {
         } header: {
           Header("Members")
         } footer: {
-          Footer(
-            space.kind == .private
-              ? "Editors write pages. Viewers read them. These pages are sealed: they open only on members' own devices, so verify each member in person."
-              : "Editors write pages. Viewers read them.")
+          if space.kind == .private {
+            Footer("These pages are sealed: they open only on members' own devices, so verify each member in person.")
+          }
         }
         .paper()
         if let failure = workspace.failure {
@@ -70,10 +69,11 @@ struct ShareSheet: View {
 
   @ViewBuilder private var rows: some View {
     if let members, members.status != .loadingFirstPage {
+      let owners = members.results.filter { $0.role == .owner }.count
       ForEach(members.results) { member in
         MemberLine(
           workspace: workspace, space: space, member: member,
-          me: member.user == workspace.user,
+          me: member.user == workspace.user, alone: owners < 2,
           verified: !(workspace.keys.value?.unverified.contains(member.user) ?? false)
         ) { verifying = true }
       }
@@ -119,6 +119,8 @@ private struct Links: View {
       }
     } header: {
       Header("Invite with a link")
+    } footer: {
+      Footer("Editors write pages. Viewers read them.")
     }
     .paper()
     Section {
@@ -205,6 +207,8 @@ private struct MemberLine: View {
   let space: SpaceModel
   let member: MemberRow
   let me: Bool
+  /// Whether this space has no owner but this account's, so its own role neither changes nor leaves.
+  let alone: Bool
   let verified: Bool
   let verify: () -> Void
 
@@ -224,7 +228,7 @@ private struct MemberLine: View {
         }
       }
       Spacer(minLength: 0)
-      if space.role == .owner {
+      if space.role == .owner, !(me && alone) {
         Menu {
           Picker("Role", selection: Binding(get: { member.role }, set: { set($0) })) {
             ForEach(Role.allCases) { Text($0.label).tag($0) }

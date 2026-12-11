@@ -15,7 +15,7 @@ import { Pushed, Sheet } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import { edits, explain, sentence, useStanding, type Stance } from "./stance";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
-import { Banner, Button, Footnote, Group, Loading, Prose, Row } from "./ui";
+import { Banner, Button, Footnote, Gap, Group, Loading, Prose, Row } from "./ui";
 
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";
@@ -59,12 +59,12 @@ export function SettingsScreen({ screen }: { screen: string }) {
           title={name}
         />
       </Group>
-      <View style={{ height: space.xl }} />
+      <Gap />
       <Group>
         <Row chevron onPress={() => navigator.push({ kind: "devices" })} title="Devices" />
         <Row chevron onPress={() => navigator.push({ kind: "trash" })} title="Trash" />
       </Group>
-      <View style={{ height: space.xl }} />
+      <Gap />
       <Group>
         <Row
           onPress={state.failure === null ? undefined : () => explain(state)}
@@ -73,7 +73,7 @@ export function SettingsScreen({ screen }: { screen: string }) {
         />
       </Group>
       {line === null ? null : <Footnote>{line}</Footnote>}
-      <View style={{ height: space.xxl }} />
+      <Gap />
       <Group>
         <Row
           onPress={() =>
@@ -81,7 +81,10 @@ export function SettingsScreen({ screen }: { screen: string }) {
               "Sign out?",
               "Edits this device has not sent stay on it, and send when you sign in again.",
               "Sign out",
-              () => account.signOut(),
+              () => {
+                navigator.reset([]);
+                account.signOut();
+              },
             )
           }
           destructive
