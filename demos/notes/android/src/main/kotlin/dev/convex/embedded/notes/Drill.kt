@@ -19,6 +19,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -277,6 +279,14 @@ object Drill {
                     }
                 }
         }
+        // Where a write stands on this device when it shows late: how far each room member's turns
+        // reached the store, beside what the watch above shows (docs/spec/sync/peers.yaml, Observed).
+        val rooms = workspace.scope.launch {
+            workspace.client.peersFlow
+                .map { report -> report.flatMap { room -> room.members.map { "${it.held}/${it.heard}" } }.joinToString(" ") }
+                .distinctUntilChanged()
+                .collect { Log.i(TAG, "drill held $it") }
+        }
         var text = block.content.text
         for (at in 0 until count) {
             val next = text + LETTERS[at % LETTERS.length]
@@ -286,6 +296,7 @@ object Drill {
             if (at + 1 < count) delay(gap)
         }
         seen.await()
+        rooms.cancel()
     }
 
     /**

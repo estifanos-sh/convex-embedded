@@ -285,6 +285,17 @@ export class Drill {
         resolve();
       });
     });
+    // Where a write stands on this device when it shows late: how far each room member's turns
+    // reached the store, beside what the watch above shows (docs/spec/sync/peers.yaml, Observed).
+    let reached = "";
+    const rooms = this.client.subscribeToPeers((report) => {
+      const line = (report ?? [])
+        .flatMap((room) => room.members.map((member) => `${member.held}/${member.heard}`))
+        .join(" ");
+      if (line === reached) return;
+      reached = line;
+      device.log(`drill held ${line}`);
+    });
     let text = block.content.text;
     for (let at = 0; at < count; at++) {
       const next = text + LETTERS.charAt(at % LETTERS.length);
@@ -294,6 +305,7 @@ export class Drill {
       if (at + 1 < count) await new Promise((resolve) => setTimeout(resolve, gap));
     }
     await seen;
+    rooms();
   }
 
   /** The page titled `name` in one of the shared spaces, once one of them holds it. */
