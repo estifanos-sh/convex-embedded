@@ -20,24 +20,26 @@ import {
   query,
   type QueryCtx,
 } from "./server";
-import { Trial } from "./chunked/trial";
+import { judged } from "./chunked/trial";
 import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
 import { FurtherReads } from "./chunked/further";
-import { type Answer, Folder } from "./chunked/fold";
+import { type Answer, Folder, type Roomed } from "./chunked/fold";
 import { Host, type Viewed } from "./chunked/hosted";
 import { Tabled } from "./chunked/pass";
 import { Log } from "./chunked/log";
 import { type Snap, snapValidator } from "./chunked/snapshot";
 import { ConvexReads } from "./chunked/reads";
-import { ConvexStore, stored } from "./chunked/store";
+import { ConvexStore, type Store, stored } from "./chunked/store";
+import { Draft } from "./chunked/draft";
+import { Frames } from "./frames";
 import { Records } from "./chunked/records";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
-import { bareValidator, judgedValidator } from "./sequenced/answers";
+import { bareValidator, errorValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
 import { Patched } from "./chunked/patched";
 import { Ancestry } from "./sequenced/ancestry";
@@ -463,11 +465,6 @@ const holdArgs = () => ({
     }),
   ),
   keep: v.object({ bytes: v.number(), documents: v.number() }),
-  /** A trial: the hold thrown out whole with what it found ({@link Trial}). */
-  trial: v.optional(v.literal(true)),
-  /** A run's trial: the records it committed, each field keeping its own records' first
-   * `cuts[through - 1]`. */
-  through: v.optional(v.number()),
   marks: v.object({
     writer: v.string(),
     rows: pagedValidator(
@@ -515,29 +512,43 @@ export const hold = mutation({
       }),
     );
   },
-  handler: async (ctx, { trial, through, ...args }) => {
-    if (trial !== true) return await held(ctx, args);
-    const tried: { held: boolean; thrown?: unknown } = await held(ctx, args, through).then(
-      (answers) => ({ held: Paged.decode(answers).every(({ held }) => held) }),
-      (error: unknown) => {
+  handler: async (ctx, args) => await held(ctx, args),
+});
+
+/** {@link Hold} */
+export const tried = query({
+  get args() {
+    const { fields, keep } = holdArgs();
+    return { fields, keep, through: v.optional(v.number()), room: Meter.validator() };
+  },
+  get returns() {
+    return v.object({ held: v.boolean(), refused: v.optional(errorValidator()) });
+  },
+  handler: async (ctx, { fields, keep, through, room }) => {
+    const draft = new Draft(
+      ctx,
+      new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
+    );
+    return await folds(draft, new Frames(ctx.db), fields, through)
+      .then(async ({ answers, reserve }) => {
+        Meter.held(
+          Meter.drafted(room, await ctx.meta.getTransactionMetrics(), draft.written),
+          Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
+        );
+        return judged(answers.every(({ held }) => held));
+      })
+      .catch((error: unknown) => {
         if (Reflect.get(Object(error instanceof ConvexError ? error.data : null), "embeddedUnread"))
           throw error;
-        return { held: false, thrown: error };
-      },
-    );
-    throw Trial.encode(tried.held, tried.thrown);
+        return judged(false, error);
+      });
   },
 });
 
 /** {@link hold}'s fold of every field it is handed, answered per field. */
 const held = async (
   ctx: MutationCtx,
-  {
-    fields: pages,
-    keep,
-    marks: { verdicts, rows, forget, ...marks },
-  }: Omit<HoldArgs, "trial" | "through">,
-  through?: number,
+  { fields, keep, marks: { verdicts, rows, forget, ...marks } }: HoldArgs,
 ) => {
   await new Receipts(ctx.db, marks.writer).hold(Paged.decode(verdicts));
   const stood = marks.trusted === undefined || (await new Stamp(ctx.db).since(marks.trusted.stamp));
@@ -545,14 +556,32 @@ const held = async (
     { ...marks, rows: Paged.decode(rows), forget: Paged.decode(forget) },
     stood,
   );
+  const store = new ConvexStore(
+    ctx,
+    new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
+  );
+  const rooms = new Room(ctx);
+  const { answers, reserve } = await folds(store, rooms, fields, undefined, rooms);
+  await new Meter(ctx).hold(
+    Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
+  );
+  return Paged.encode(answers);
+};
+
+/** {@link Hold}, fields/merge.yaml Cut */
+const folds = async (
+  store: Store,
+  order: Roomed,
+  pages: HoldArgs["fields"],
+  through: number | undefined,
+  rendered?: Room,
+) => {
   const fields = Paged.decode(pages);
   const answers = [];
   const patched = new Patched();
   const left = { bytes: 0, documents: 0 };
-  const store = new ConvexStore(ctx, new Map(fields.map(({ field, rowId }) => [field, rowId])));
   const adoptions = new Adoptions(store);
   const holds = new Map<string, { held: boolean; left: boolean }>();
-  const rooms = new Room(ctx);
   for (const {
     stood,
     level,
@@ -592,9 +621,9 @@ const held = async (
     )
       throw new ConvexError({ embeddedUnread: true });
     const kind = ensureKind(asked.kind);
-    const folding = new Folder(store, room === undefined ? undefined : { order: rooms, room });
+    const folding = new Folder(store, room === undefined ? undefined : { order, room });
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);
-    if (room !== undefined) await rooms.folded(asked, folding.taken, room);
+    if (room !== undefined) await rendered?.folded(asked, folding.taken, room);
     const held = folding.held;
     const row = holds.get(asked.rowId) ?? { held: false, left: false };
     holds.set(asked.rowId, { held: row.held || held, left: row.left || !held });
@@ -624,11 +653,13 @@ const held = async (
     throw new ConvexError({ embeddedUnheld: true });
   const crossed = DocumentSize.refusal(patched.largest);
   if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
-  await new Meter(ctx).hold({
-    bytesWritten: patched.bytes + left.bytes + keep.bytes,
-    documentsWritten: patched.documents + left.documents + keep.documents,
-  });
-  return Paged.encode(answers);
+  return {
+    answers,
+    reserve: {
+      bytesWritten: patched.bytes + left.bytes,
+      documentsWritten: patched.documents + left.documents,
+    },
+  };
 };
 
 /** {@link Hold}: a row's held backlog on the caller's snapshot: the key of the last chunk row

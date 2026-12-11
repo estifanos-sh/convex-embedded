@@ -14,16 +14,12 @@ import type { Hold } from "../../../../../docs/spec/fields/log.yaml";
  * deployment's own, never a client's, as `embeddedOvertaken` is.
  */
 export class Trial {
-  /** `thrown`, the hold's throw where it threw. */
+  /** `tried` thrown out of a replay, so it rolls back whole and its call reads what it found. */
   static encode(
     this: void,
-    held: boolean,
-    thrown?: unknown,
+    tried: { held: boolean; refused?: Refused },
   ): ConvexError<{ embeddedTrial: { held: boolean; refused?: Refused } }> {
-    const refused = thrown === undefined ? undefined : Trial.#refusal(thrown);
-    return new ConvexError({
-      embeddedTrial: refused === undefined ? { held } : { held, refused },
-    });
+    return new ConvexError({ embeddedTrial: tried });
   }
 
   /** The trial an error carries, or none for any other error. */
@@ -48,19 +44,25 @@ export class Trial {
       return { held: trial.held, refused: { code, ...(reason === undefined ? {} : { reason }) } };
     return { held: trial.held };
   }
-
-  /** What a hold's throw refuses of the call's own records: a flip of an own row (a fold's own
-   * throw names its code alone, a backlog row's carries `embeddedFlip`), or a limit its patches
-   * cross; none for a backlog's flip or a row held apart. */
-  static #refusal(this: void, error: unknown): Refused | undefined {
-    if (!(error instanceof ConvexError) || Folder.flipped(error) !== undefined) return undefined;
-    const data = record(error.data);
-    const code = data?.code;
-    const reason =
-      typeof data?.message === "string" ? data.message : "the call's own rows of a held field";
-    if (code === "EMBEDDED_INADMISSIBLE") return { code, refusal: "limitExceeded", reason };
-    if (code === "EMBEDDED_REJECTED" || code === "EMBEDDED_INVARIANT")
-      return { code: "EMBEDDED_REJECTED", reason };
-    return undefined;
-  }
 }
+
+/** What a hold's throw refuses of the call's own records: a flip of an own row (a fold's own
+ * throw names its code alone, a backlog row's carries `embeddedFlip`), or a limit its patches
+ * cross; none for a backlog's flip or a row held apart. */
+const refusal = (error: unknown): Refused | undefined => {
+  if (!(error instanceof ConvexError) || Folder.flipped(error) !== undefined) return undefined;
+  const data = record(error.data);
+  const code = data?.code;
+  const reason =
+    typeof data?.message === "string" ? data.message : "the call's own rows of a held field";
+  if (code === "EMBEDDED_INADMISSIBLE") return { code, refusal: "limitExceeded", reason };
+  if (code === "EMBEDDED_REJECTED" || code === "EMBEDDED_INVARIANT")
+    return { code: "EMBEDDED_REJECTED", reason };
+  return undefined;
+};
+
+/** {@link Hold} */
+export const judged = (held: boolean, thrown?: unknown): { held: boolean; refused?: Refused } => {
+  const refused = thrown === undefined ? undefined : refusal(thrown);
+  return refused === undefined ? { held } : { held, refused };
+};

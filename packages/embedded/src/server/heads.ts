@@ -1699,7 +1699,7 @@ export class Heads {
     records: readonly Pushed[],
     rows: ReadonlySet<string>,
     identity?: string,
-  ): Promise<FunctionArgs<EmbeddedComponent["chunks"]["hold"]> | undefined> {
+  ): Promise<Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room"> | undefined> {
     const run = new Map(records.map((record, at) => [record.counter, { record, at }] as const));
     const fields = [];
     for (const holding of this.#fields.values()) {
@@ -1719,15 +1719,13 @@ export class Heads {
         cuts: kept.map((count) => holding.logged.length + count),
       });
     }
-    return fields.length === 0
-      ? undefined
-      : await Folds.trial(this.ctx, this.installation, fields, this.call.writer);
+    return fields.length === 0 ? undefined : await Folds.trial(this.ctx, this.installation, fields);
   }
 
   /** {@link Hold}: what the trial `args` found, every field held or not, and what it would
    * refuse of the call's own records. */
   async tried(
-    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+    args: Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room">,
   ): Promise<{ held: boolean; refused?: Refused }> {
     return await Folds.try(this.ctx, this.installation, args);
   }

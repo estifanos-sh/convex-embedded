@@ -98,8 +98,9 @@ interface Held extends Omit<Holds, "seat"> {
 
 type Query = GenericQueryCtx<GenericDataModel>;
 
-type HoldArgs = FunctionArgs<EmbeddedComponent["chunks"]["hold"]>;
-type Tried = HoldArgs["fields"][number][number];
+/** {@link Hold}: a trial as a call makes it, before the room and the run's cut it runs at. */
+type TrialArgs = Omit<FunctionArgs<EmbeddedComponent["chunks"]["tried"]>, "room" | "through">;
+type Tried = TrialArgs["fields"][number][number];
 /** A row a call hands its run, as the run reads it ({@link Stale}). */
 interface HandedRow {
   readonly table: string;
@@ -107,7 +108,7 @@ interface HandedRow {
   readonly row: GenericDocument | null;
 }
 /** {@link Hold}: a run's trial as it crosses from its call ({@link Folds.crossing}). */
-type Handoff = Omit<HoldArgs, "fields"> & {
+type Handoff = Omit<TrialArgs, "fields"> & {
   fields: (Omit<Tried, "value"> & { value?: Value; handed?: true })[][];
 };
 
@@ -770,31 +771,24 @@ export class Folds {
     };
   }
 
-  /** {@link Hold}: the trial of a hold of `fields`: `chunks.hold` thrown out whole with what it
-   * found, before a record whose run renders their rows commits anything (fields/log.yaml,
+  /** {@link Hold}: the trial of a hold of `fields`, which `chunks.tried` folds on a stale
+   * snapshot before a record whose run renders their rows commits anything (fields/log.yaml,
    * Deferred); none where no field's row stands. A run's trial keeps of each field's own records
-   * those of the records it commits (`cuts`, the hold's `through`). */
+   * those of the records it commits (`cuts`, the trial's `through`). */
   static async trial(
     ctx: Mutation,
     installation: Pick<Installation, "roomed" | "room">,
     fields: readonly Holds[],
-    writer: string,
-  ): Promise<FunctionArgs<EmbeddedComponent["chunks"]["hold"]> | undefined> {
+  ): Promise<TrialArgs | undefined> {
     const { holding, read, kept } = await Folds.#read(ctx, installation, fields, {
       bytes: 0,
       documents: 0,
     });
     if (holding.length === 0) return undefined;
     const framed = Folds.#frames(holding, read);
-    return {
-      trial: true,
-      keep: kept,
-      marks: { writer, rows: [], forget: [], verdicts: [] },
-      fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
-    };
+    return { keep: kept, fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))) };
   }
 
-  /** {@link Hold}: the trial `args` made, and what it found ({@link Folds.tried}). */
   /** {@link Patch} */
   static async kept(
     this: void,
@@ -812,51 +806,40 @@ export class Folds {
     return parts?.map((part) => new Uint8Array(part));
   }
 
+  /** {@link Hold} */
   static async try(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
-    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+    args: TrialArgs,
+    through?: number,
   ): Promise<{ held: boolean; refused?: Refused }> {
-    return Folds.tried(
-      await ctx.runMutation(installation.component.chunks.hold, args).then(
-        () => undefined,
-        (error: unknown) => error,
-      ),
+    return await ctx.runQuery(
+      installation.component.chunks.tried,
+      {
+        ...args,
+        ...(through === undefined ? {} : { through }),
+        room: await new Meter(ctx).residual(),
+      },
+      { useStaleSnapshot: true },
     );
   }
 
   /** {@link Hold}: the trial `args` made by a record's replay once its run wrote every column
-   * it writes, thrown out of the replay as the hold threw it where it does not hold, so the replay
-   * rolls back whole and its call reads what the trial found ({@link Trial.decode}). */
+   * it writes, thrown out of the replay where it does not hold, so the replay rolls back whole and
+   * its call reads what the trial found ({@link Trial.decode}). */
   static async ensure(
     ctx: Mutation,
     installation: Pick<Installation, "component">,
-    args: FunctionArgs<EmbeddedComponent["chunks"]["hold"]>,
+    args: TrialArgs,
   ): Promise<void> {
-    const thrown = await ctx.runMutation(installation.component.chunks.hold, args).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    const { held } = Folds.tried(thrown);
-    Transport.why("tried", 1, held ? "held" : "unheld");
-    if (!held) throw thrown;
-  }
-
-  /** {@link Hold}: what a trial found, from what `chunks.hold` threw: every field held, or not,
-   * and what it would refuse of the call's own records. */
-  static tried(this: void, thrown: unknown): { held: boolean; refused?: Refused } {
-    if (Folds.unread(thrown)) throw thrown;
-    const tried = Trial.decode(thrown);
-    if (tried === undefined)
-      throw thrown instanceof Error
-        ? thrown
-        : hostedError("EMBEDDED_INVARIANT", "a held field's trial answered no trial");
-    return tried;
+    const tried = await Folds.try(ctx, installation, args);
+    Transport.why("tried", 1, tried.held ? "held" : "unheld");
+    if (!tried.held) throw Trial.encode(tried);
   }
 
   /** {@link Hold}: `trial` as a call hands it to the run of `rows`: a field whose value the row
    * the run is handed holds already is named `handed`, its value crossing once, in that row. */
-  static crossing(this: void, trial: HoldArgs, rows: readonly HandedRow[]): Handoff {
+  static crossing(this: void, trial: TrialArgs, rows: readonly HandedRow[]): Handoff {
     const handed = Folds.#handed(rows);
     return {
       ...trial,
@@ -875,7 +858,7 @@ export class Folds {
 
   /** {@link Hold}: the trial a run was handed beside `rows`, each `handed` field's value read
    * from its row there ({@link Folds.crossing}). */
-  static crossed(this: void, trial: Handoff, rows: readonly HandedRow[]): HoldArgs {
+  static crossed(this: void, trial: Handoff, rows: readonly HandedRow[]): TrialArgs {
     const handed = Folds.#handed(rows);
     return {
       ...trial,
@@ -896,7 +879,7 @@ export class Folds {
    * and each of its fields' `rest` and frame moved by what they grew, so a later record's plain
    * write that leaves a held field's row past a document's bytes fails the trial as it would the
    * hold at the call's end. A row the run deleted, or the trial read none of, stands as it was. */
-  static async left(this: void, ctx: Mutation, trial: HoldArgs): Promise<HoldArgs> {
+  static async left(this: void, ctx: Mutation, trial: TrialArgs): Promise<TrialArgs> {
     const names = new Map<string, { table: string; rowId: string; names: Set<string> }>();
     for (const page of trial.fields)
       for (const { table, rowId, name } of page) {

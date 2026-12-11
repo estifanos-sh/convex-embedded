@@ -681,7 +681,7 @@ export const replayValidator = () =>
      * column of one ends before the record, which is tried with it (docs/spec/fields/log.yaml,
      * Hold). */
     deferred: v.optional(v.array(rowValidator())),
-    /** `chunks.hold`'s trial of the rows a record replayed alone wrote of those its call tried,
+    /** `chunks.tried`'s trial of the rows a record replayed alone wrote of those its call tried,
      * which its replay makes once its run wrote them and before it ends, thrown out whole where it
      * does not hold (docs/spec/fields/log.yaml, Hold). The component checks it. */
     trial: v.optional(v.any()),
@@ -741,7 +741,7 @@ export const runValidator = () =>
   v.object({
     ...replayValidator().omit("seq", "pushed", "run", "heads", "stood", "need", "shown").fields,
     first: v.optional(v.literal(true)),
-    /** `chunks.hold`'s trial of the rows the run's records render or its call tried, which the run
+    /** `chunks.tried`'s trial of the rows the run's records render or its call tried, which the run
      * makes with the records it commits before it ends, thrown out whole where it does not hold
      * (docs/spec/fields/log.yaml, Hold), a field's value crossing in the row `rows` hands where
      * that row holds it (`Folds.crossing`). The component checks it. */

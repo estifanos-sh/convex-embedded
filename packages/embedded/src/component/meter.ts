@@ -576,6 +576,41 @@ export class Meter {
   }
 
   /** Per metric, `a` and `b` together. */
+  /** {@link Hold} */
+  static validator(this: void) {
+    return v.object({
+      documentsRead: v.number(),
+      bytesRead: v.number(),
+      databaseQueries: v.number(),
+      documentsWritten: v.number(),
+      bytesWritten: v.number(),
+      functionsScheduled: v.number(),
+      scheduledFunctionArgsBytes: v.number(),
+      filesWritten: v.number(),
+      fileWriteBytes: v.number(),
+      filesRead: v.number(),
+      fileReadBytes: v.number(),
+    });
+  }
+
+  /** {@link Hold} */
+  static drafted(
+    this: void,
+    room: Usage,
+    spent: TransactionMetrics,
+    written: { readonly documents: number; readonly bytes: number },
+  ): TransactionMetrics {
+    const metrics = { ...spent };
+    for (const metric of Limit.METRICS) {
+      const used =
+        spent[metric].used +
+        (metric === "documentsWritten" ? written.documents : 0) +
+        (metric === "bytesWritten" ? written.bytes : 0);
+      metrics[metric] = { used, remaining: room[metric] - used };
+    }
+    return metrics;
+  }
+
   static plus(this: void, a: Partial<Usage>, b: Partial<Usage>): Partial<Usage> {
     const sum = { ...a };
     for (const metric of Limit.METRICS) sum[metric] = (a[metric] ?? 0) + (b[metric] ?? 0);

@@ -7,6 +7,7 @@
  * (docs/spec/fields/log.yaml, Behind). A field the transaction wrote since is read alone.
  */
 import type { Doc, Id, QueryCtx } from "../server";
+import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Cursor } from "./version";
 
@@ -31,6 +32,7 @@ export class ConvexReads implements Reads {
   readonly #fields = new Map<string, string>();
   /** Each table and field the transaction wrote a document of, which later reads read alone. */
   readonly #written = new Set<string>();
+  readonly #narrowed = new Map<string, boolean>();
 
   /** Each row's range, by its hosted id. */
   readonly #rows = new Map<string, Span>();
@@ -38,7 +40,7 @@ export class ConvexReads implements Reads {
   /** `rowIds`: each field's row's hosted id, where the caller reads the fields of a row
    * together. */
   constructor(
-    private readonly ctx: QueryCtx,
+    protected readonly ctx: QueryCtx,
     private readonly rowIds: ReadonlyMap<string, string> = new Map(),
   ) {
     this.snapshot = ctx.meta.getSnapshotTs();
@@ -318,5 +320,26 @@ export class ConvexReads implements Reads {
       .query("admissions")
       .withIndex("by_writer", (q) => q.eq("writer", writer))
       .first();
+  }
+
+  async floor(): Promise<number> {
+    const minted = await this.ctx.db.query("minted").first();
+    return minted === null ? 0 : minted.index + 1;
+  }
+
+  /** Read once a row while the store stands: only a settle's link writes the control's narrowing
+   * and failure, never a fold, so a hold of the row's many fields reads one range for them all, the
+   * one `Meter.NARROWED` holds back for a row. */
+  async narrowed(table: string, rowId: string): Promise<boolean> {
+    const key = `${table}\u0000${rowId}`;
+    const known = this.#narrowed.get(key);
+    if (known !== undefined) return known;
+    const control = await this.ctx.db
+      .query("rowControls")
+      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
+      .first();
+    const narrowed = Controls.narrowed(control);
+    this.#narrowed.set(key, narrowed);
+    return narrowed;
   }
 }

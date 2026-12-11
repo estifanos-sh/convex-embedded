@@ -1683,7 +1683,7 @@ export class Call {
     const calls = Meter.plus(
       Meter.plus(
         checks ? Meter.plus(loads.of(Folds.CHECK), loads.of(chunks.view)) : {},
-        Meter.times(loads.of(chunks.hold), trials + 1),
+        Meter.plus(Meter.times(loads.of(chunks.tried), trials), loads.of(chunks.hold)),
       ),
       loads.of(chunks.log),
     );

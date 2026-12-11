@@ -288,8 +288,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             >;
             writer: string;
           };
-          through?: number;
-          trial?: true;
         },
         Array<
           Array<{
@@ -476,6 +474,83 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { after?: string; limit: number; table: string },
         Array<string>,
+        Name
+      >;
+      tried: FunctionReference<
+        "query",
+        "internal",
+        {
+          fields: Array<
+            Array<{
+              adoption?: {
+                digest: string;
+                index: number;
+                value: any;
+                writer: string;
+              };
+              cuts?: Array<number>;
+              digest?: string;
+              entry?: { counter: number; nonce: string };
+              field: string;
+              framed?: {
+                absent?: true;
+                base: number;
+                row: string;
+                stored: number;
+              };
+              kind: any;
+              left?: string;
+              level?: number;
+              logged: number;
+              moved?: true;
+              name: string;
+              named?: {
+                index: number;
+                version: { counter: number; nonce: string };
+                writer: string;
+              };
+              own?: Array<{
+                principal?: string;
+                records: ArrayBuffer;
+                seed?: string;
+                writer: string;
+              }>;
+              read?: any;
+              rest: number;
+              room?: string;
+              rowId: string;
+              stood?: number;
+              table: string;
+              unstarted?: true;
+              value?: any;
+              viewed?: number;
+            }>
+          >;
+          keep: { bytes: number; documents: number };
+          room: {
+            bytesRead: number;
+            bytesWritten: number;
+            databaseQueries: number;
+            documentsRead: number;
+            documentsWritten: number;
+            fileReadBytes: number;
+            fileWriteBytes: number;
+            filesRead: number;
+            filesWritten: number;
+            functionsScheduled: number;
+            scheduledFunctionArgsBytes: number;
+          };
+          through?: number;
+        },
+        {
+          held: boolean;
+          refused?: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
+            data?: any;
+            reason?: string;
+            refusal?: "limitExceeded";
+          };
+        },
         Name
       >;
       unfolded: FunctionReference<

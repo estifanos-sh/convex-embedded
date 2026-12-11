@@ -440,16 +440,11 @@ export class Runs {
       });
     await log();
     if (trying !== undefined && ran > 0 && first !== undefined) {
-      const tried = Folds.tried(
-        await guarded
-          .runMutation(first.installation.component.chunks.hold, {
-            ...(await Folds.left(this.ctx, trying)),
-            through: ran,
-          })
-          .then(
-            () => undefined,
-            (error: unknown) => error,
-          ),
+      const tried = await Folds.try(
+        guarded,
+        first.installation,
+        await Folds.left(this.ctx, trying),
+        ran,
       );
       Transport.why("tried", ran, tried.held ? "held" : "unheld");
       if (!tried.held) throw Untried.encode(ran);

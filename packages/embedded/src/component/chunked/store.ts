@@ -8,7 +8,6 @@ import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
-import { Controls } from "../sequenced/controls";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
 import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
@@ -99,8 +98,6 @@ export interface Store extends Reads, Writes {
 
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
 export class ConvexStore extends ConvexReads implements Store {
-  readonly #narrowed = new Map<string, boolean>();
-
   constructor(
     private readonly writer: MutationCtx,
     rowIds?: ReadonlyMap<string, string>,
@@ -121,27 +118,6 @@ export class ConvexStore extends ConvexReads implements Store {
 
   get commit(): CommitTsPlaceholder {
     return this.writer.db.vars.commitTs;
-  }
-
-  async floor(): Promise<number> {
-    const minted = await this.writer.db.query("minted").first();
-    return minted === null ? 0 : minted.index + 1;
-  }
-
-  /** Read once a row while the store stands: only a settle's link writes the control's narrowing
-   * and failure, never a fold, so a hold of the row's many fields reads one range for them all, the
-   * one `Meter.NARROWED` holds back for a row. */
-  async narrowed(table: string, rowId: string): Promise<boolean> {
-    const key = `${table}\u0000${rowId}`;
-    const known = this.#narrowed.get(key);
-    if (known !== undefined) return known;
-    const control = await this.writer.db
-      .query("rowControls")
-      .withIndex("by_row", (q) => q.eq("table", table).eq("rowId", rowId))
-      .first();
-    const narrowed = Controls.narrowed(control);
-    this.#narrowed.set(key, narrowed);
-    return narrowed;
   }
 
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
@@ -166,6 +142,10 @@ export class ConvexStore extends ConvexReads implements Store {
   }
 
   nonce(): string {
+    return ConvexStore.nonce();
+  }
+
+  static nonce(this: void): string {
     const bytes = new Uint8Array(8);
     crypto.getRandomValues(bytes);
     let out = "";
