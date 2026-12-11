@@ -1,0 +1,167 @@
+# Node: the Node and Bun client, the main thread's runner over the `worker_threads` Worker that
+# runs its store, and that thread's host: its addon, slots, sockets and transfers.
+
+Constructed:
+  rule: >-
+    `ConvexEmbeddedClient` takes Convex's deployment URL, `undefined` keeping all work on the
+    device, and Convex's client options beside the application's generated module
+    (`convex/_embedded/contract.ts` as the build emits it, a `file:` URL or a path resolved from the
+    working directory), the store's file (resolved from the working directory, `embedded.store` by
+    default, one client owning it at a time) and the application's `@opentelemetry/api` module
+    (runtime/client.yaml, Mirrored). Constructing it starts nothing: `open()`, or the first call,
+    starts the worker thread, which loads the store, its runtime and the application's functions
+    from that module; the packaged addon backs it unless `CONVEX_EMBEDDED_NATIVE` names a
+    source-built one (runtime/port.yaml, Loaded). A Convex option the device cannot honour is not in
+    the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
+  from:
+    [
+      runtime/thread.Worker,
+      runtime/client.Surface,
+      runtime/client.Opened,
+      runtime/client.Mirrored,
+      runtime/port.Loaded,
+      errors/unsupported.Socket,
+    ]
+
+Named:
+  rule: >-
+    The application a Node or Bun client names is what the bundler's generated module exports: its
+    module graph and schema hashes, its pack key, its function manifest, its schema and each
+    device-only module's specifier, resolved from the module's own URL. A module that fails to load,
+    or exports anything else, is refused `EMBEDDED_DEFINITION` naming the regeneration. Its pack is
+    the one an executable carries (runtime/bundler.yaml, Carried), placed once under the temporary
+    directory by its digest, or else the `.pack/manifest` beside the module, with the ICU data this
+    installation of the package ships. The main thread loads it to stamp every device-only function
+    in its own realm (runtime/local.yaml, Stamped) and to present its identity, which the thread
+    admits (runtime/client.yaml, Identity).
+  from:
+    [
+      runtime/thread.Start,
+      runtime/client.Identity,
+      runtime/local.Stamped,
+      runtime/bundler.Carried,
+      errors/codes.Definition,
+    ]
+
+Hosted:
+  rule: >-
+    A Node or Bun worker thread is handed, as its `workerData`, the application's URL, the store's
+    path and the bundle (the pack's manifest and ICU paths, its key and its hashes), and reaches its
+    store through the addon it loaded, `ws` sockets (Paused) and `node:http` transfers (Streamed):
+    it opens the store at its path and deletes it, a delete clearing the slots beside it (Filed),
+    and reads the application's layout only when asked. Its `require` comes from
+    `process.getBuiltinModule`, since a static `node:module` import is hoisted into the browser's
+    entry chunks when the package is packed. A device names itself `Node` or `Bun` on its platform
+    (sync/keys.yaml, Labeled).
+  from: [runtime/thread.Start, runtime/port.Loaded, sync/keys.Labeled, runtime/addon.Native]
+
+Spawned:
+  rule: >-
+    The main thread's runner loads the application once and stamps it before any thread starts,
+    then starts each thread on the worker entry (the package's own, or a build's) with what the
+    application hands it and, for a thread that opens the store, its `init`, resolving once that is
+    answered. A thread the runner no longer serves through speaks for no request; one that fails
+    fails the client (runtime/thread.yaml, Failure). An open after a failed one starts a new thread
+    once every thread let go of has exited, since each holds its store's lease until it exits
+    (storage/owner.yaml, Lease).
+  from: [runtime/thread.Worker, runtime/thread.Failure, Named, storage/owner.Lease]
+
+Ended:
+  rule: >-
+    The runner ends a thread by asking it to close and waiting for the answer, which comes once the
+    store closed, or for the thread's exit when it ended before it read the ask, and then for its
+    exit; a failure either names rejects the end. The runner's close ends the current thread and
+    every one let go of, and every close answers what the one close did (storage/lifecycle.yaml,
+    Client).
+  from: [Spawned, runtime/thread.Served, storage/lifecycle.Client, principles.Events]
+
+Released:
+  rule: >-
+    A thread let go of while still running is asked to close, so it closes its store and exits on
+    its own rather than being terminated with native work in flight, and is unreferenced, so it no
+    longer holds the process open; the runner keeps its exit until it comes.
+  from: [Ended, storage/owner.Lease, principles.NoLoss]
+
+Erased:
+  rule: >-
+    A reset with a live thread is the thread's: it closes the store, deletes it and opens it again
+    under a new term, answering once the fresh store serves, the main thread's calls and watches
+    waiting for it (runtime/client.yaml, Erased). A thread whose open failed only deletes the store,
+    and without a live thread the runner ends what it has and starts a thread that only deletes it;
+    the next `open` starts fresh.
+  from: [runtime/client.Erased, runtime/thread.Served, Fenced]
+
+Queued:
+  rule: >-
+    The thread keeps the token source the main thread set last and every watch it holds open, and
+    holds every request that arrives while the store opens. A term it opens is handed, unsent, that
+    source, then each watch, then each held request, so a reset hands the next leader all of them;
+    a store that failed to open refuses the held requests with its failure.
+  from: [runtime/thread.Served, runtime/tabs.Carried]
+
+Fenced:
+  rule: >-
+    The thread serves its one runner, the main thread's, through one leader of the store's term, the
+    browser worker's serving layer, under a fence above the highest its store wrote, so a reset's
+    term rises above every one before it.
+  from: [runtime/tabs.Term, runtime/tabs.Runner, runtime/thread.Served]
+
+Deferred:
+  rule: >-
+    A step the thread starts and records in its state (an open, a teardown) reads the state only
+    after its first await, by which the state that records it is current, and an open under way
+    that finds the thread fenced closes what it opened before it settles.
+  from: [runtime/thread.Served, principles.Explicit]
+
+Shut:
+  rule: >-
+    The thread's close, and a leader that died, close the store, the one an open or reset under way
+    opens included, answer every request still held, and answer each of the main thread's closes,
+    first or later, with the store close's outcome; only then does the port close, so the thread's
+    loop empties and it exits.
+  from: [runtime/thread.Served, Deferred, storage/lifecycle.Handle]
+
+Filed:
+  rule: >-
+    The Node and Bun secret slot is a file beside the store, `<store>-slot-<name>`, readable and
+    writable by its owner alone (mode 0600), written whole to a `.filling` copy, synced, renamed
+    into place and its directory synced, so a slot is absent or whole and one holding a seed is
+    never written again; the copy a crash left apart is removed by the slot's next read, fill or
+    empty. Only the file's absence reads empty: any other failure, or a file of another length than
+    the 32-byte seed, which no fill leaves, is refused `EMBEDDED_STORAGE`. A reset of the store
+    removes every slot beside it, its key's and each principal's. It protects with the disk's own
+    encryption and the owner's file permissions, nothing more.
+  from: [sync/keys.Slot, runtime/port.Slotted, runtime/client.Erased, errors/codes.Storage]
+
+Paused:
+  rule: >-
+    A `ws` socket stops reading (`pause`) while the driver has not taken a frame, so the kernel's
+    receive buffer fills and TCP holds the server's sends back instead of frames queueing in memory;
+    a frame `ws` had already parsed is still handed over in order, and reading resumes once every
+    one in flight was taken. A close writes the close frame and destroys the connection, since
+    nothing awaits the server's and `ws` would hold the thread's exit for it on a 30 s timer.
+  from: [runtime/port.Sockets, sync/driver.Ends, principles.Events]
+  source:
+    - name: ws WebSocket.pause
+      what: stops reading from the socket, so TCP flow control holds the peer's sends
+      url: https://github.com/websockets/ws/blob/master/doc/ws.md#websocketpause
+
+Streamed:
+  rule: >-
+    An upload posts through `node:http` with an explicit `Content-Length`, which turns off chunked
+    encoding, writing each chunk only once the socket drained the last. A download is a `node:http`
+    GET following redirects up to the Fetch standard's 20, its body streamed into the store, since
+    `http` sets no timeout of its own while Node's `fetch` ends a connect after 10 s and a silent
+    response after 300 s (undici's defaults), which would decide a download's end instead of its
+    answer or the core's cancel (runtime/client.yaml, Dialed).
+  from: [runtime/port.Chunked, runtime/client.Dialed, runtime/thread.Start, principles.Events]
+  source:
+    - name: Node http.request
+      what: a request with Content-Length set is sent unchunked
+      url: https://nodejs.org/api/http.html#httprequesturl-options-callback
+    - name: Node stream drain
+      what: a write that returned false is resumed on the stream's drain event
+      url: https://nodejs.org/api/stream.html#event-drain
+    - name: Fetch standard
+      what: a request is redirected at most 20 times
+      url: https://fetch.spec.whatwg.org/#http-redirect-fetch

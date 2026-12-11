@@ -24,24 +24,25 @@ import { Worker, type Performers, type Primed, type WorkerPage } from "../worker
 import type { Dialed } from "../storage/artifact";
 import type { ThreadBundle } from "./host";
 import { BundleIdentity } from "../worker/identity";
-import type { Served, Worker as WorkerLaw } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Served } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Erased, Fenced, Hosted, Queued, Shut } from "../../../../docs/spec/runtime/node.yaml";
 
-/** What a Node or Bun host gives the thread that runs its store. */
+/** {@link Hosted} */
 export interface ThreadHost {
-  /** The store's path, which the thread holds open from its `init` to its close. */
+  /** {@link Hosted} */
   readonly path: string;
   readonly bundle: ThreadBundle;
   schema(): Promise<StoreSchema>;
-  /** Opens the store at `path` on the addon this thread loaded. */
+  /** {@link Hosted} */
   open(path: string): Promise<NativeStore>;
-  /** Deletes the store at `path`, which no store of this thread holds open. */
+  /** {@link Hosted} */
   delete(path: string): Promise<void>;
-  /** Where the core dials `deployment` under `header`, or none for one it refuses. */
+  /** {@link Hosted} */
   dial(deployment: string, header?: string): Dialed | undefined;
   readonly performers: Performers;
 }
 
-/** The thread's side of its port to the main thread (`parentPort`). */
+/** {@link Hosted} */
 export interface ThreadPort {
   on(event: "message", listener: (request: WorkerRequest) => void): void;
   postMessage(response: WorkerResponse): void;
@@ -60,23 +61,15 @@ type ThreadState =
   | { kind: "fenced"; done: Promise<void>; requests: number[] }
   | { kind: "closed"; error: unknown };
 
-/**
- * The worker thread a Node or Bun client runs its store in: the device's whole runtime, its
- * handlers, its store reads and writes and its replication, off the application's main thread,
- * which reaches it only through its port ({@link WorkerLaw}). It serves one runner, the
- * main thread's, through one leader of the store's term, the browser worker's serving layer, and
- * holds every watch the main thread asked for, so a reset hands the next leader each one. It ends
- * only on the main thread's `close`, answered once the store closed; its loop then empties and the
- * thread exits.
- */
+/** {@link Fenced} {@link Shut} {@link Served} */
 export class Thread {
   state: ThreadState = { kind: "parked" };
-  /** Requests that arrived while the store was opening, answered once it serves. */
+  /** {@link Queued} */
   private readonly held: WorkerRequest[] = [];
   private readonly desired = new Map<number, WatchOpen>();
-  /** The token source the main thread set last, which a reset's term is handed. */
+  /** {@link Queued} */
   private install: Install | undefined;
-  /** The highest fence this thread's store wrote: a reset's term rises above it. */
+  /** {@link Fenced} */
   private fence: string | undefined;
   private readonly performers: Primed;
 
@@ -121,7 +114,7 @@ export class Thread {
     this.route(request);
   }
 
-  /** The runner the main thread is served as, from its `init` until the close. */
+  /** {@link Fenced} */
   private get runner(): RunnerState | undefined {
     const { state } = this;
     return state.kind === "asked" || state.kind === "live" || state.kind === "failed"
@@ -182,7 +175,7 @@ export class Thread {
       sessions: 0,
       observers: { peers: 0, keys: 0 },
     };
-    // `promote` reads the state only after its first await, by which this `asked` is the state.
+    // docs/spec/runtime/node.yaml, Deferred
     const opened = this.promote(init, runner).then(
       (localConfigured) => this.post({ id: init.id, op: "result", result: localConfigured }),
       (error: unknown) => {
@@ -193,10 +186,7 @@ export class Thread {
     this.state = { kind: "asked", init, runner, opened };
   }
 
-  /**
-   * Opens the store and its runtime under a new term and makes its leader the one that serves.
-   * Answers whether the application has device-only modules.
-   */
+  /** {@link Fenced} */
   private async promote(init: InitRequest, runner: RunnerState): Promise<boolean> {
     const { host } = this;
     const { bundle } = host;
@@ -269,10 +259,7 @@ export class Thread {
     }
   }
 
-  /**
-   * What a term this thread opens is handed: the source the main thread set, every watch it
-   * holds open, then every request that arrived while the store opened, none of them sent.
-   */
+  /** {@link Queued} */
   private carry(): Held[] {
     const held = new Set(this.held.splice(0));
     const carried: Held[] = [];
@@ -284,11 +271,7 @@ export class Thread {
     return carried;
   }
 
-  /**
-   * Deletes the store and, when one was open, opens it again empty, then answers: the main
-   * thread's calls and watches wait for the fresh store. A failed open's store is only deleted;
-   * the main thread opens it again.
-   */
+  /** {@link Erased} */
   private reset(
     request: Extract<WorkerRequest, { op: "reset" }>,
     state: Extract<ThreadState, { kind: "live" | "failed" }>,
@@ -315,7 +298,7 @@ export class Thread {
     await this.promote(state.init, state.runner);
   }
 
-  /** Deletes the store of a thread that never opened it: a client whose open failed resets it. */
+  /** {@link Erased} */
   private async erase(id: number): Promise<void> {
     try {
       await this.host.delete(this.host.path);
@@ -325,10 +308,7 @@ export class Thread {
     this.post({ id, op: "result" });
   }
 
-  /**
-   * The store could not open: the requests held for it are refused with why. A close that fenced
-   * the open first keeps the thread fenced.
-   */
+  /** {@link Queued} */
   private failed(init: InitRequest, runner: RunnerState, error: Error): void {
     if (this.state.kind !== "asked") return;
     this.state = { kind: "failed", init, runner, error };
@@ -340,7 +320,7 @@ export class Thread {
     this.shutdown();
   }
 
-  /** The main thread's close: every one, first or later, is answered with the one close's outcome. */
+  /** {@link Shut} */
   private close(id: number): void {
     this.shutdown();
     const { state } = this;
@@ -352,21 +332,17 @@ export class Thread {
     const { state } = this;
     if (state.kind === "fenced" || state.kind === "closed") return;
     const requests: number[] = [];
-    // `teardown` reads the state only after its first await, by which this fence is the state.
+    // docs/spec/runtime/node.yaml, Deferred
     const done = this.teardown(state, requests);
     this.state = { kind: "fenced", done, requests };
   }
 
-  /**
-   * Closes the store, the one an open or reset under way opens included, answers every request
-   * still held, and answers each of the main thread's closes with the store close's outcome. Only
-   * then does the port close, so the thread's loop empties.
-   */
+  /** {@link Shut} */
   private async teardown(
     state: Exclude<ThreadState, { kind: "fenced" | "closed" }>,
     requests: number[],
   ): Promise<void> {
-    // An open under way sees the fence and closes what it opened before it settles.
+    // docs/spec/runtime/node.yaml, Deferred
     if (state.kind === "asked") await state.opened;
     const leader = state.kind === "live" ? state.leader : undefined;
     const error = await leader?.close().then(

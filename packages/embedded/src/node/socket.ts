@@ -2,14 +2,9 @@ import WebSocket from "ws";
 
 import { decodeCloseCode, type Dialer, type Line, type LineEvents } from "../storage/socket";
 import type { Ends } from "../../../../docs/spec/sync/driver.yaml";
+import type { Paused } from "../../../../docs/spec/runtime/node.yaml";
 
-/**
- * Node's and Bun's sockets, through `ws`: while the driver has not taken a frame the socket stops
- * reading (`pause`, https://github.com/websockets/ws/blob/master/doc/ws.md#websocketpause), so
- * the kernel's receive buffer fills and TCP holds the server's sends back, instead of frames
- * queueing in memory. `ws` may still emit frames it had already parsed when it paused; each is
- * handed over in order, and reading resumes once every one in flight was taken.
- */
+/** {@link Paused} */
 export class WsDialer implements Dialer {
   dial(_socket: number, url: string, headers: Record<string, string>, events: LineEvents): Line {
     return new WsLine(new WebSocket(url, { headers }), events);
@@ -53,9 +48,7 @@ class WsLine implements Line {
     this.state = { kind: "gone" };
     socket.removeAllListeners();
     socket.on("error", () => undefined);
-    // Nothing awaits the server's close frame, and `ws` would hold the thread's exit for it
-    // on a 30 s timer when the peer is silent or this socket is paused: the close frame is
-    // written, then the connection is destroyed.
+    // docs/spec/runtime/node.yaml, Paused
     socket.close(code, reason);
     socket.terminate();
   }

@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 import type { StoreSchema } from "../storage/types";
 import { BundleIdentity } from "../worker/identity";
 import type { ThreadBundle } from "./host";
-import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
+import type { Named } from "../../../../docs/spec/runtime/node.yaml";
 
 type LocalModuleMap = Record<string, () => Promise<unknown>>;
 
-/** The application a Node or Bun client names: what the bundler's generated module exports ({@link Start}). */
+/** {@link Named} */
 export class Application {
   constructor(
     readonly bundle: ThreadBundle,
@@ -23,7 +23,7 @@ export class Application {
     private readonly localModules?: LocalModuleMap,
   ) {}
 
-  /** The application the module at `url` exports. */
+  /** {@link Named} */
   static async open(url: string): Promise<Application> {
     let exports: unknown;
     try {
@@ -110,12 +110,12 @@ export class Application {
     return new RuntimeSchema(schema.analysis.storeSchema);
   }
 
-  /** What every runtime of this application presents, and every worker admits. */
+  /** {@link Named} */
   get identity(): BundleIdentity {
     return new BundleIdentity(this.bundle.moduleGraphHash, this.bundle.schemaHash);
   }
 
-  /** Names every device-only function of the application in this realm. */
+  /** {@link Named} */
   async stamp(): Promise<void> {
     await Promise.all(
       Object.entries(this.localModules ?? {}).map(async ([moduleId, load]) =>
@@ -125,7 +125,7 @@ export class Application {
   }
 }
 
-/** Each device-only module's specifier, resolved from the generated module's own URL. */
+/** {@link Named} */
 function decodeLocalModules(input: unknown, url: string): LocalModuleMap | undefined {
   const entries = record(input);
   if (entries === undefined) return undefined;

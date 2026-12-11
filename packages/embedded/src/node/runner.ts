@@ -7,58 +7,49 @@ import { randomId } from "../lib/random";
 import { PortRunner, type Link } from "../worker/port";
 import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
 import type { Application } from "./application";
+import type { Ended, Erased, Released, Spawned } from "../../../../docs/spec/runtime/node.yaml";
+import type { Failure } from "../../../../docs/spec/runtime/thread.yaml";
 
-/** What one thread is started with: its `workerData`, and the ports that data carries. */
+/** {@link Spawned} */
 export interface ThreadStart {
   readonly data: unknown;
   readonly transfer?: readonly Transferable[];
 }
 
-/** Where a client's store runs: the thread's entry, the application, the store, the deployment. */
+/** {@link Spawned} */
 export interface ThreadRunnerInit {
-  /** The worker entry the thread runs: the package's own, or a build's. */
+  /** {@link Spawned} */
   readonly entry: URL;
-  /** The application as this thread loads it; the entry loads it in the thread too. */
+  /** {@link Spawned} */
   readonly application: () => Promise<Application>;
-  /** What each thread the runner starts is handed, which the entry reads. */
+  /** {@link Spawned} */
   readonly start: (application: Application) => ThreadStart;
   readonly path: string;
   readonly remote?: ConvexEmbeddedRemoteOptions;
 }
 
-/** One thread generation: the `worker_threads` Worker, and whether it has exited. */
+/** {@link Failure} */
 interface ThreadLink extends Link {
   readonly thread: Thread;
-  /** Settles once the thread exited. */
+  /** {@link Ended} */
   readonly exited: Promise<void>;
   /** docs/spec/runtime/thread.yaml, Failure */
   exit: { kind: "live" } | { kind: "released" } | { kind: "exited"; asked: boolean };
   readonly stop: () => void;
 }
 
-/**
- * The runner of a Node or Bun client's main thread over the thread that runs its store
- * (`Thread`): the client posts each call and watch as the browser's page does, and nothing on
- * this thread reads the store. The thread ends only by this runner's close, which waits for its
- * answer and then for the thread's exit; a thread that fails (`error`, `messageerror`, or an
- * exit no close asked for) fails the client with a typed error, and every request still waiting
- * on it settles at once. Only the documented `worker_threads` subset Bun implements is used.
- */
+/** {@link Spawned} {@link Ended} {@link Failure} */
 export class ThreadRunner extends PortRunner<ThreadLink> {
   private runtime: { identity: RuntimeIdentity; application: Application } | undefined;
   private application: Promise<Application> | undefined;
-  /** The exits of threads let go of while still running, each still closing its store. */
+  /** {@link Released} */
   private readonly leaving = new Set<Promise<void>>();
 
   constructor(private readonly init: ThreadRunnerInit) {
     super();
   }
 
-  /**
-   * Loads the application here, naming its device-only functions in this realm, and opens a
-   * thread over the store, resolving once its init is answered; a thread whose open failed is
-   * replaced by the next `open`, once the thread let go of has exited and released the store.
-   */
+  /** {@link Spawned} */
   async open(): Promise<void> {
     this.ensureOpen();
     let application: Application;
@@ -77,11 +68,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     await link.ready;
   }
 
-  /**
-   * Deletes the store. A live thread closes it, deletes it and opens it again, answering once the
-   * fresh store serves; without one (the open failed or never ran) a thread of its own deletes it,
-   * and the next `open` starts fresh.
-   */
+  /** {@link Erased} */
   reset(): Promise<void> {
     const link = this.live;
     if (link !== undefined && this.ended(link) === undefined)
@@ -100,7 +87,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     }
   }
 
-  /** Idempotent: every call answers what the one close did. */
+  /** {@link Ended} */
   close(): Promise<void> {
     const { state } = this;
     if (state.kind === "fenced") return state.done;
@@ -127,12 +114,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     return application;
   }
 
-  /**
-   * Ends the current thread: its watches, and the store it holds. It waits for the thread's close
-   * answer, which comes once the store closed, and then for the thread's exit, or for its failure,
-   * and rejects with the failure either one names. A thread let go of earlier is waited for too:
-   * its store's owner lease lasts until it exits.
-   */
+  /** {@link Ended} */
   private async end(link = this.link): Promise<void> {
     for (const watch of this.watches.values()) watch.state = "stopped";
     this.watches.clear();
@@ -141,7 +123,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       return;
     }
     if (link.exit.kind === "live") link.exit = { kind: "released" };
-    // A thread that ended on its own before it read the close answers nothing; its exit is the end.
+    // docs/spec/runtime/node.yaml, Ended
     const answered = this.request(link, { op: "close" });
     answered.catch(() => undefined);
     try {
@@ -158,7 +140,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     return this.runtime?.application.functions.hosted(name);
   }
 
-  /** A thread over the store; `init` opens it at once, where a reset's thread only deletes it. */
+  /** {@link Spawned} {@link Erased} */
   private spawn(init: boolean): ThreadLink {
     if (this.runtime === undefined)
       throw new EmbeddedInvariantError("ConvexEmbeddedClient has not been opened.");
@@ -241,11 +223,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
     return link;
   }
 
-  /**
-   * Lets go of a thread this runner no longer serves through. One still running is asked to close,
-   * so it closes its store and exits on its own rather than being terminated with native work in
-   * flight, and no longer holds the process open.
-   */
+  /** {@link Released} */
   protected release(link: ThreadLink): void {
     link.stop();
     if (link.exit.kind !== "live") return;

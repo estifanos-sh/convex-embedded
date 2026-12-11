@@ -9,17 +9,13 @@ import {
   type Transfer,
 } from "../storage/transfer";
 import type { TransferSurface } from "../storage/types";
+import type { Streamed } from "../../../../docs/spec/runtime/node.yaml";
 
 // docs/spec/runtime/thread.yaml, Start
 const http = () => process.getBuiltinModule("node:http");
 const https = () => process.getBuiltinModule("node:https");
 
-/**
- * Node's and Bun's transfer. An upload posts with an explicit `Content-Length`, which turns off
- * chunked encoding (https://nodejs.org/api/http.html#httprequesturl-options-callback), and writes
- * each chunk only once the socket drained the last (https://nodejs.org/api/stream.html#event-drain);
- * a download streams `fetch`'s body (https://nodejs.org/api/globals.html#fetch).
- */
+/** {@link Streamed} */
 export class NodeTransfer implements Transfer {
   async upload(
     store: TransferSurface,
@@ -57,7 +53,7 @@ export class NodeTransfer implements Transfer {
     return await appendBody(store, download, await NodeTransfer.get(download.url, signal));
   }
 
-  /** The `response` event's one argument, the listener attached before this returns. */
+  /** {@link Streamed} */
   private static async response(request: ClientRequest): Promise<IncomingMessage> {
     const [response]: unknown[] = await process
       .getBuiltinModule("node:events")
@@ -66,11 +62,7 @@ export class NodeTransfer implements Transfer {
     throw new EmbeddedError("EMBEDDED_REPLICATION", "a request answered no response");
   }
 
-  /**
-   * A GET that follows redirects through `http`, which sets no timeout of its own; Node's `fetch`
-   * ends a connect after 10 s and a silent response after 300 s (undici's defaults), which
-   * would decide a download's end instead of its answer or the core's cancel.
-   */
+  /** {@link Streamed} */
   private static async get(url: string, signal: AbortSignal, hops = 0): Promise<Response> {
     const target = new URL(url);
     const client = target.protocol === "http:" ? http() : https();

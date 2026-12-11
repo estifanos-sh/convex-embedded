@@ -27,7 +27,7 @@
     "packages/embedded/src/lib": 0,
     "packages/embedded/src/local": 0,
     "packages/embedded/src/native": 0,
-    "packages/embedded/src/node": 190,
+    "packages/embedded/src/node": 0,
     "packages/embedded/src/peer": 0,
     "packages/embedded/src/runtime": 0,
     "packages/embedded/src/schema": 0,

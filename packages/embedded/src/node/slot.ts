@@ -3,22 +3,14 @@ import { basename, dirname, join } from "node:path";
 
 import { EmbeddedError } from "../lib/error";
 import type { Slot } from "../storage/slot";
-import type { Slot as Rule } from "../../../../docs/spec/sync/keys.yaml";
+import type { Filed } from "../../../../docs/spec/runtime/node.yaml";
 
-/** A whole slot: the 32-byte seed. */
+/** {@link Filed} */
 const WHOLE = 32;
 
-/**
- * The Node and Bun host's secret slot ({@link Rule}): each a file beside the store, readable and
- * writable by its owner alone (mode 0600), written whole apart from it, synced and renamed into
- * place, so a slot is absent or whole, and one that holds a seed is never written again; the copy
- * a crash left apart is removed by the slot's next read, fill or empty. A read the
- * file system fails for any reason but the file's absence, or one that finds a file of another
- * length, which no fill leaves, is refused `EMBEDDED_STORAGE`, never read empty. What
- * it protects against is the disk's own encryption and the owner's file permissions, nothing more.
- */
+/** {@link Filed} */
 export class FileSlot implements Slot {
-  /** `store` is the store's path; each slot lies beside it. */
+  /** {@link Filed} */
   constructor(private readonly store: string) {}
 
   async read(name: string): Promise<Uint8Array | undefined> {
@@ -77,10 +69,7 @@ export class FileSlot implements Slot {
     }
   }
 
-  /**
-   * Removes every slot beside the store, its key's and each principal's, which a reset of the store
-   * clears; a store with none is cleared.
-   */
+  /** {@link Filed} */
   async clear(): Promise<void> {
     const directory = dirname(this.store);
     const prefix = `${basename(this.store)}-slot-`;
@@ -93,7 +82,7 @@ export class FileSlot implements Slot {
     }
   }
 
-  /** Removes the copy of the slot `name` a crash left apart, answering whether there was one. */
+  /** {@link Filed} */
   private async unfill(name: string): Promise<boolean> {
     try {
       await unlink(`${this.path(name)}.filling`);
@@ -104,7 +93,6 @@ export class FileSlot implements Slot {
     }
   }
 
-  /** The size of the file at `path`, 0 when there is none. */
   private async size(path: string): Promise<number> {
     try {
       return (await stat(path)).size;
@@ -119,7 +107,7 @@ export class FileSlot implements Slot {
   }
 }
 
-/** Whether the file system said the file does not exist, the one answer a slot reads empty on. */
+/** {@link Filed} */
 function absent(error: unknown): boolean {
   return error instanceof Error && Reflect.get(error, "code") === "ENOENT";
 }

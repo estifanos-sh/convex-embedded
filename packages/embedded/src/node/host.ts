@@ -12,11 +12,12 @@ import {
 import { Artifact, type Dialed } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
+import type { Hosted } from "../../../../docs/spec/runtime/node.yaml";
 import { record, text } from "../lib/record";
 import type { StoreSchema } from "../storage/types";
 import type { ThreadHost } from "./thread";
 
-// A static `node:module` import is hoisted into browser entry chunks when this package is packed.
+// docs/spec/runtime/node.yaml, Hosted
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
 
 export interface ThreadBundle {
@@ -27,7 +28,7 @@ export interface ThreadBundle {
   readonly schemaHash: string;
 }
 
-/** What the store's thread is handed as its `workerData`. */
+/** {@link Hosted} */
 export interface ThreadData {
   readonly application: string;
   readonly path: string;
@@ -60,11 +61,7 @@ export function decodeThreadData(input: unknown): ThreadData | undefined {
   };
 }
 
-/**
- * How a Node or Bun worker thread reaches its store: the addon it loaded, `ws` sockets and
- * `node:http` transfers, and the application its main thread named.
- */
-/** The platform names a device's label gives ({@link Labeled}). */
+/** {@link Hosted} {@link Labeled} */
 const PLATFORMS: Partial<Record<NodeJS.Platform, string>> = {
   darwin: "macOS",
   linux: "Linux",
@@ -87,7 +84,7 @@ export class NativeHost implements ThreadHost {
     this.bundle = data.bundle;
   }
 
-  /** The packaged addon for this platform, or the one `CONVEX_EMBEDDED_NATIVE` names. */
+  /** {@link Hosted} */
   static artifact(): Artifact {
     return Artifact.open({
       platform: process.platform,
