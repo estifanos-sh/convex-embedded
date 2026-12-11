@@ -8,9 +8,14 @@ import type { MutationCtx } from "../_embedded/rev";
  * (docs/spec/fields/sealed.yaml, Blind).
  */
 export async function save(ctx: MutationCtx, page: GenericId<"pages">, revId: string) {
-  for await (const { _id: block, _creationTime: _, ...saved } of ctx.db
-    .query("blocks")
-    .withIndex("by_page", (q) => q.eq("page", page)))
+  // Who wrote a block last stays the live block's: a savepoint keeps its value alone.
+  for await (const {
+    _id: block,
+    _creationTime: _,
+    editedAt: _at,
+    editedBy: _by,
+    ...saved
+  } of ctx.db.query("blocks").withIndex("by_page", (q) => q.eq("page", page)))
     await ctx.db.insert("savedBlocks", { ...saved, revId, block });
   for await (const { _id: order, _creationTime: _, ...saved } of ctx.db
     .query("orders")
