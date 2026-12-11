@@ -625,16 +625,28 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     return Typeset.attributes(before.filter { after[$0.key] == $0.value }, row.type, row.props)
   }
 
-  /// Types `text` at the caret of the block being edited, or the last block, through its input.
+  /// Types `text` at the caret of the block being edited, else at the end of the last block, the
+  /// head the lead field shows when no other holds text, through its input; a key that arrives
+  /// before the caret lands is held and typed there.
   private func keyboard(_ text: String) {
     if !hold.free {
       hold = hold.plus(text)
       return
     }
-    if active == nil, let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
-      focus(last.id, at: Int.max)
+    if active == nil {
+      if let last = lines.last(where: { Self.shape(row($0.id)) == .text }) {
+        focus(last.id, at: Int.max)
+      } else if let head = content.head, let shown = content.leadShown?(head)?.text ?? row(head)?.content.text {
+        let end = (shown as NSString).length
+        hold = .aimed(Target(id: head, at: end, x: nil, below: false), held: text)
+        land()
+        return
+      }
     }
-    guard let active else { return }
+    guard let active else {
+      hold = hold.plus(text)
+      return
+    }
     if text == "\n" {
       enter(active, active.selectedRange)
     } else {

@@ -362,10 +362,12 @@ object Drill {
 
     /** Types a sentence at the end of the open page's last block of text, a keystroke at a time, each written before the next. */
     private suspend fun type(workspace: Workspace) {
-        val page = page(workspace) ?: return
-        until { page.loaded }
+        val page = page(workspace) ?: return refused("no page is shown")
+        until { page.loaded || page.unavailable != null }
+        page.unavailable?.let { return refused("the page is unavailable, $it") }
         val body = page.body
-        val block = body.entries.asReversed().firstNotNullOfOrNull { entry -> body.block(entry.id)?.takeIf { it.text } } ?: return
+        val block = body.entries.asReversed().firstNotNullOfOrNull { entry -> body.block(entry.id)?.takeIf { it.text } }
+            ?: return refused("the page holds no text block")
         val started = SystemClock.elapsedRealtimeNanos()
         val text = " typed on the device, one keystroke at a time"
         for (character in text) {
@@ -378,6 +380,11 @@ object Drill {
         }
         val ms = (SystemClock.elapsedRealtimeNanos() - started) / 1e6
         Log.i(TAG, "drill type ${text.length} keystrokes ${"%.1f".format(ms)} ms")
+    }
+
+    /** Logs why the `type` step wrote nothing. */
+    private fun refused(reason: String) {
+        Log.i(TAG, "drill type refused: $reason")
     }
 
     /** A page titled [spec]'s part before `|` in the first shared space, its one block written the rest a keystroke at a time. */

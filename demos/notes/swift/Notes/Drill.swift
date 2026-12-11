@@ -238,15 +238,25 @@ final class Drill {
 
   private func type(_ spec: String, _ workspace: Workspace) async {
     let parts = spec.split(separator: "|", maxSplits: 1).map(String.init)
-    guard parts.count == 2, let (space, id) = await find(parts[0], workspace) else { return }
+    guard parts.count == 2 else { return log.notice("drill type refused: the step names no page and text") }
+    guard let (space, id) = await find(parts[0], workspace) else {
+      return log.notice("drill type refused: no page titled \(parts[0], privacy: .public)")
+    }
     let page = workspace.page(id, in: space)
     still { workspace.show(.page(id)) }
     await until { page.loaded || page.unavailable != nil }
+    if let failure = page.unavailable {
+      return log.notice("drill type refused: the page is unavailable, \(String(describing: failure), privacy: .public)")
+    }
     await until { page.body.loaded && page.body.keyboard != nil }
+    guard page.body.rows.values.contains(where: { EditorController.shape($0) == .text }) else {
+      return log.notice("drill type refused: the page holds no text block")
+    }
     for character in parts[1] {
       page.body.keyboard?(String(character))
       await page.body.settle()
     }
+    log.notice("drill type typed \(parts[1].count, privacy: .public)")
   }
 
   /// Types `text` at the end of the page's last block as fast as keys arrive: each key on its own
