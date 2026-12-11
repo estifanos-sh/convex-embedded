@@ -7,7 +7,7 @@
  * otherwise), and the call's rows are logged once at its end, one row a field, each with the wake
  * of its settle.
  */
-import type { Value } from "convex/values";
+import { ConvexError, type Value } from "convex/values";
 import type { FunctionArgs, GenericDataModel, GenericMutationCtx } from "convex/server";
 
 import { Addressed } from "../component/chunked/addressed";
@@ -47,6 +47,7 @@ import { type Checked, Folds, type Place, type Stored } from "./folds";
 import { Settles, type Wake, valueOf } from "./settles";
 import { HeldKind } from "./held";
 import { Transport } from "./transport";
+import { record as recordOf } from "../lib/record";
 import { Unminted } from "./unminted";
 import { Respelled as Names } from "./respelled";
 import { Paged } from "./paged";
@@ -63,6 +64,7 @@ import type {
   Inserted,
   Prepared as Carried,
   Reads,
+  Rekeyed,
   Removed,
   Unlanded,
   Woken,
@@ -573,6 +575,8 @@ export class Heads {
       ...(this.#born(place) ? { born: true } : {}),
     };
     const head = await Head.open(checked.snap, asked, kind, at, this.#further);
+    if (head.started && head.field.first !== undefined && this.#trusted !== undefined)
+      throw new ConvexError({ embeddedUnread: true });
     return {
       place,
       kind,
@@ -1082,6 +1086,9 @@ export class Heads {
         if (least === undefined || record.counter < least)
           this.#tables.set(held.table, record.counter);
       }
+      if (this.#trusted !== undefined && holding.head.ahead(held.pair))
+        throw new ConvexError({ embeddedUnread: true });
+      if (holding.head.replaced(held.pair)) throw new ConvexError({ [Transport.REKEY]: true });
       if (holding.head.restored(held.pair, holding.checked.entry)) {
         const restored = this.#step(record, { kind: "field", fielded: { kind: "restored" } });
         return await this.#done(record, restored, touched);
@@ -1265,6 +1272,11 @@ export class Heads {
   /** Whether `error` is a judge's unread throw, which ends the call rolled back whole. */
   static unread(this: void, error: unknown): boolean {
     return Folds.unread(error);
+  }
+
+  /** {@link Rekeyed} */
+  static rekeyed(this: void, error: unknown): boolean {
+    return error instanceof ConvexError && recordOf(error.data)?.[Transport.REKEY] === true;
   }
 
   /** Records prepared that did not run (a handler threw, or a run ended before them): `S` keeps
@@ -1553,13 +1565,10 @@ export class Heads {
       {
         writer,
         rows: Paged.encode(
-          unhanded.map(({ row: { field, rowId, last: counter, stood, level, adoption } }) => ({
+          unhanded.map(({ row: { field, rowId, last: counter } }) => ({
             field,
             rowId,
             last: counter,
-            ...(stood === undefined ? {} : { stood }),
-            ...(level === undefined ? {} : { level }),
-            ...(adoption === undefined ? {} : { adoption }),
           })),
         ),
         forget: Paged.encode(this.call.forget),
@@ -1624,9 +1633,6 @@ export class Heads {
 
   /** The log's row of `holding`'s `logged` records. */
   #line(holding: Held, logged: Held["logged"], identity: string | undefined): Omit<Line, "wake"> {
-    const { field } = holding.head;
-    const fresh = holding.started ? field.fresh : undefined;
-    const level = field.chain.length;
     return {
       field: holding.place.field,
       rowId: holding.place.rowId,
@@ -1637,26 +1643,13 @@ export class Heads {
       ...(identity === undefined ? {} : { principal: identity }),
       ...(holding.pair === undefined ? {} : { pair: holding.pair }),
       ...(holding.started ? {} : { seed: Heads.#digest(holding, holding.checked.value) }),
-      ...(holding.started && field.adopting
-        ? { stood: field.control.version.counter, ...(level > 1 ? { level } : {}) }
-        : {}),
-      ...(fresh === undefined
-        ? {}
-        : {
-            adoption: {
-              index: fresh.index,
-              writer: fresh.writer.hex,
-              digest: fresh.digest,
-              value: fresh.value,
-            },
-          }),
     };
   }
 
   /** `holding` as {@link Folds.hold} folds it, its own records `row`'s. */
   #holds(holding: Held, row: Omit<Line, "wake">) {
     const { place, kind, seat } = holding;
-    const { records, seed, principal, stood, level, adoption } = row;
+    const { records, seed, pair, principal } = row;
     return {
       place,
       kind,
@@ -1673,11 +1666,9 @@ export class Heads {
         writer: this.call.writer,
         records,
         ...(seed === undefined ? {} : { seed }),
+        ...(pair === undefined ? {} : { pair }),
         ...(principal === undefined ? {} : { principal }),
       },
-      ...(stood === undefined ? {} : { stood }),
-      ...(level === undefined ? {} : { level }),
-      ...(adoption === undefined ? {} : { adoption }),
       ...(holding.started ? {} : { unstarted: true as const }),
       ...(holding.started && holding.head.indexed !== undefined
         ? { named: { writer: this.call.writer, ...holding.head.indexed } }

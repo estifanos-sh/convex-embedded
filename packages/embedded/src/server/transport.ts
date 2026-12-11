@@ -36,6 +36,8 @@ export class Transport {
   static readonly RUN = "embeddedRun";
   /** {@link Refused} */
   static readonly REFUSED = "embeddedRefused";
+  /** {@link Rekeyed} */
+  static readonly REKEY = "embeddedRekey";
 
   /** Read once as the module loads: `process.env` is a host call in Convex's isolate. */
   static readonly BENCH_WHY = Transport.flag("EMBEDDED_BENCH_WHY");

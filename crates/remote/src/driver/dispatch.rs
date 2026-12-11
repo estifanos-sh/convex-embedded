@@ -1442,6 +1442,11 @@ impl PushLane {
             told(tick, self.held_answer(session, true, Answer::Unread)?);
             return Ok(false);
         }
+        if carried && rekeyed(failed) {
+            self.call = None;
+            told(tick, self.held_answer(session, true, Answer::Rekeyed)?);
+            return Ok(false);
+        }
         if let Some((counter, refusal, value)) = refusal_named(failed)? {
             let Some(at) = call.sent.iter().position(|sent| sent.counter == counter) else {
                 return Err(refused(failed));
@@ -2241,6 +2246,15 @@ fn unread(failed: &FunctionResult) -> bool {
         failed,
         FunctionResult::ConvexError(thrown)
             if thrown.data.get("embeddedUnread") == Some(&value::Value::Boolean(true))
+    )
+}
+
+/// docs/spec/fields/log.yaml, Rekeyed
+fn rekeyed(failed: &FunctionResult) -> bool {
+    matches!(
+        failed,
+        FunctionResult::ConvexError(thrown)
+            if thrown.data.get("embeddedRekey") == Some(&value::Value::Boolean(true))
     )
 }
 

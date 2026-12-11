@@ -3,8 +3,8 @@
  *
  * - the chunk answer (build5.md §2.3, §2.4): the control's version, the row's version and digest it
  *   read, the digest of the value the field was born from, and the chunks that differ from the
- *   device's version, adopted per `adopt(control version, row value)`, or "no control" for an
- *   unstarted field;
+ *   device's version, the first state of the row's value where the control does not render it
+ *   ({@link Reseeded}), or "no control" for an unstarted field;
  * - the status of a (writer, field): its first own row by `first()` on `by_own`, so Convex records
  *   the range only to that row and a later row of the field re-runs nothing (build5.md §3, wfold.md
  *   6a): the row's first counter, and the last a narrowed fold folded of it;
@@ -12,7 +12,14 @@
  */
 import type { Value } from "convex/values";
 
-import type { Follow, Raw, Repointed, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Follow,
+  Raw,
+  Rekeyed,
+  Repointed,
+  Reseeded,
+  Unlanded,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Indexed } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Ahead, Sealed } from "../../../../../docs/spec/sync/reclaim.yaml";
 
@@ -32,6 +39,8 @@ interface Named {
    * seed was taken from another value refuses the records keyed on it ({@link Unlanded}).
    */
   readonly seed: string;
+  /** {@link Rekeyed} */
+  readonly seeded?: Version;
   readonly row: { readonly version?: Version; readonly digest: string };
   /** The asking writer's index in the field's dictionary, once a fold gave it one. */
   readonly own?: number;
@@ -59,7 +68,7 @@ export type Chunks =
       readonly chunks: readonly { readonly inc: number; readonly chunk: Uint8Array }[];
       /** The re-key maps of incarnations the router no longer holds, for a device past them. */
       readonly maps: readonly Uint8Array[];
-      /** Whether the answer adopted an outside write. */
+      /** {@link Reseeded} */
       readonly adopted: boolean;
       /** The row's value a field marked raw holds, in place of its chunks ({@link Raw}). */
       readonly raw?: Value;
@@ -107,10 +116,12 @@ export class Answers {
     members: readonly Asked[] = [],
     read?: Stored,
   ): Promise<Chunks> {
-    const held = await Field.open(this.reads, field, kind, read);
+    const held = await Field.open(this.reads, field, kind, { kind: "value", value }, read);
     if (held === undefined) return { kind: "unstarted" };
     const control = held.control;
-    const adopted = (await held.adopted(value)).length > 0;
+    const first = held.first;
+    const adopted = first !== undefined;
+    await held.lay();
     const raw = held.raw;
     const folds =
       version === undefined || raw || adopted || sameVersion(version, control.version)
@@ -172,9 +183,11 @@ export class Answers {
     const maps =
       raw || sameVersion(version, control.version)
         ? []
-        : (await this.reads.maps(field, since))
-            .filter(({ inc }) => !routed.has(inc))
-            .map(({ map }) => new Uint8Array(map));
+        : first !== undefined
+          ? first.maps.filter(({ inc }) => !routed.has(inc)).map(({ map }) => map)
+          : (await this.reads.maps(field, since))
+              .filter(({ inc }) => !routed.has(inc))
+              .map(({ map }) => new Uint8Array(map));
     return {
       kind: "started",
       ...(await this.#named(field, held.digest(value), control, entry, writer, members)),
@@ -191,7 +204,7 @@ export class Answers {
   async #named(
     field: string,
     digest: string,
-    control: { readonly version: Version; readonly seed: string },
+    control: { readonly version: Version; readonly seed: string; readonly seeded?: Version },
     entry: Version | undefined,
     writer: string | undefined,
     members: readonly Asked[],
@@ -211,6 +224,7 @@ export class Answers {
     return {
       control: control.version,
       seed: control.seed,
+      ...(control.seeded === undefined ? {} : { seeded: control.seeded }),
       ...(own === undefined ? {} : { own }),
       ...(named.length === 0 ? {} : { members: named }),
       ...(status === undefined ? {} : { status }),

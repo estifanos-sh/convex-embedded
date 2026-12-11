@@ -319,7 +319,7 @@ Floor:
     started field's version keeps the records it applied (fields/log.yaml, Follow) unless they
     alone outweigh the field, then deletes its oldest kept folds while those kept outweigh it, so
     what a field keeps for its followers never outweighs the field, and a follower further behind
-    is answered the documents written past its version, which never do either. A fold that adopts an outside write,
+    is answered the documents written past its version, which never do either. A fold that re-seeds after an outside write,
     holds the field raw or numbers a document (a split or a re-key, fields/log.yaml, Repointed)
     keeps nothing, so no follow reaches past it and the floor collects the folds before it as it
     passes them; a field started again keeps none. Deleting a fold
@@ -469,9 +469,12 @@ Versioned:
     Hold), and its settle finds nothing to patch. A call is refused as a restored pair against
     the row version the control keeps, never against the control's own. So after every commit the
     row's entry is the control's row version and the row's value is what the control's state
-    renders; a reader judges an outside write by the value against the control's digest
-    (fields/log.yaml, Adopted), never by the entry against the control's version, which a fold that
-    leaves the row's value moves past the entry.
+    renders; a reader judges an outside write by the value against the control's digest and lays
+    the field again from the row (fields/log.yaml, Reseeded), never by the entry against the
+    control's version, which a fold that leaves the row's value moves past the entry. A re-seed
+    issues counter plus one under a nonce every reader derives alike, and the control names it as
+    `seeded`, which a chunk answer carries so a device realigns its head on every answer naming
+    another (fields/log.yaml, Rekeyed).
   from: [principles.Cost, principles.NoLoss]
 
 Behind:
@@ -550,9 +553,9 @@ Born:
     it past the bound re-keyed and split by the fold's own finish, its incarnations and index chunks
     numbered on from that counter. It is a pure function of the value, so a device seeding a field
     it holds no chunk of builds the deployment's first state document for document and keys against
-    incarnations the deployment holds, and no device fold mints one. A fold that adopts an outside
-    write finishes the adoption under the bound before its records apply, so the state a device
-    seeded from that write is the one they fold over. The first state keeps every `_id` an item of
+    incarnations the deployment holds, and no device fold mints one. An outside write lays the first
+    state of the row's value again past every document the control numbered (fields/log.yaml,
+    Reseeded), under the bound before any record applies. The first state keeps every `_id` an item of
     the value names: each such item is put under the id it names, never minted again, and the
     adoption mints under the index past every index those ids name, which are reserved: no writer,
     dictionary entry or document holds one, and the field's writers are indexed past them, so no id

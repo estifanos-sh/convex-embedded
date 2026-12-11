@@ -4,7 +4,12 @@ import { Hasher, Hex } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { Writer } from "../../lib/writer";
 import { Bytes } from "./bytes";
-import type { Claim as ClaimLaw } from "../../../../../docs/spec/mutations/admission.yaml";
+import { Paged } from "../../server/paged";
+import type { Keyed } from "./answers";
+import type {
+  Claim as ClaimLaw,
+  Reminted,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 
 /** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = () =>
@@ -28,6 +33,41 @@ export type Envelope = Infer<ReturnType<typeof envelopeValidator>>;
 
 /** {@link ClaimLaw} */
 export class Claim {
+  /** {@link ClaimLaw} */
+  static rows(
+    this: void,
+    pushed: { readonly fields: readonly { readonly row: ArrayBuffer }[] },
+  ): ArrayBuffer[] {
+    return pushed.fields.map(({ row }) => row);
+  }
+
+  /** {@link Reminted} */
+  static keyed(
+    this: void,
+    pushed: {
+      readonly held?:
+        | readonly {
+            readonly field: string;
+            readonly rows: readonly {
+              readonly address: readonly string[];
+              readonly row: ArrayBuffer;
+            }[];
+          }[]
+        | undefined;
+    },
+  ): Keyed | undefined {
+    const entries = (pushed.held ?? []).flatMap(({ field, rows }, at) =>
+      rows.map(({ address, row }) => ({ at, field, address: [...address], row })),
+    );
+    return entries.length === 0 ? undefined : Paged.encode(entries);
+  }
+
+  /** {@link Reminted} */
+  static keep(this: void, pushed: Parameters<typeof Claim.keyed>[0]): { keyed?: Keyed } {
+    const keyed = Claim.keyed(pushed);
+    return keyed === undefined ? {} : { keyed };
+  }
+
   static of(this: void, push: Envelope, rows: readonly ArrayBuffer[]): string {
     const text = (part: string) => new TextEncoder().encode(part);
     const value = (part: unknown) => Writer.encode((out) => out.value(part));

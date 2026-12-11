@@ -13,6 +13,7 @@ import { Meter, type Opened } from "../component/meter";
 import { Hex } from "../lib/digest";
 import { Reader } from "../lib/reader";
 import type { Beyond } from "../component/pushed";
+import { Claim } from "../component/sequenced/claim";
 import { type Cut } from "../component/sequenced/cut";
 import { Handed } from "../component/sequenced/handed";
 import { Tail, type Tailed } from "../component/sequenced/tail";
@@ -593,7 +594,8 @@ export class Replays {
       clock: pushed.clock,
       minted: pushed.minted,
       ...(replay.from === undefined ? {} : { from: replay.from }),
-      rows: pushed.fields.map(({ row }) => row),
+      rows: Claim.rows(pushed),
+      ...Claim.keep(pushed),
       acked: replay.acked,
       epoch: replay.epoch,
       outcome,

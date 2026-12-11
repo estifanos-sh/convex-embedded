@@ -32,6 +32,7 @@ import {
   epochValidator,
   errorValidator,
   judgedValidator,
+  keyedValidator,
   tailedValidator,
   type Committed,
 } from "./sequenced/answers";
@@ -1051,6 +1052,7 @@ const claimedValidator = () => ({
   minted: v.number(),
   from: v.optional(v.number()),
   rows: v.array(v.bytes()),
+  keyed: v.optional(keyedValidator()),
   acked: v.number(),
   epoch: epochValidator(),
 });

@@ -2,7 +2,12 @@ import { type Infer, v } from "convex/values";
 
 import { namedValidator } from "./lineage";
 import { pagedValidator } from "../../server/paged";
-import type { Bound, Resend, Verdict } from "../../../../../docs/spec/mutations/admission.yaml";
+import type {
+  Bound,
+  Reminted,
+  Resend,
+  Verdict,
+} from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Held } from "../../../../../docs/spec/mutations/replay.yaml";
 import type {
   Answered as AnsweredLaw,
@@ -74,9 +79,16 @@ export type Committed = Infer<ReturnType<typeof committedValidator>>;
  * which names each one's field (docs/spec/fields/merge.yaml, Verdicts). */
 export const heldAnswerValidator = () =>
   v.object({
-    verdict: v.union(v.literal("applied"), v.literal("replaced"), v.literal("refused")),
+    verdict: v.union(
+      v.literal("applied"),
+      v.literal("reminted"),
+      v.literal("replaced"),
+      v.literal("refused"),
+    ),
     correction: v.optional(v.bytes()),
     code: v.optional(v.string()),
+    /** {@link Reminted} */
+    rows: v.optional(pagedValidator(v.object({ address: v.array(v.string()), row: v.bytes() }))),
   });
 export type HeldAnswer = Infer<ReturnType<typeof heldAnswerValidator>>;
 
@@ -87,7 +99,22 @@ export const judgedValidator = () =>
     each: v.string(),
     code: v.optional(v.string()),
     corrections: v.optional(pagedValidator(v.object({ at: v.number(), correction: v.bytes() }))),
+    /** {@link Reminted} */
+    keyed: v.optional(keyedValidator()),
   });
+
+/** {@link Reminted} */
+export const keyedValidator = () =>
+  pagedValidator(
+    v.object({
+      at: v.number(),
+      field: v.string(),
+      address: v.array(v.string()),
+      row: v.bytes(),
+      more: v.optional(v.literal(true)),
+    }),
+  );
+export type Keyed = Infer<ReturnType<typeof keyedValidator>>;
 export type HeldVerdicts = Infer<ReturnType<typeof judgedValidator>>;
 
 /** {@link Resent}: a field the record's call held bare, as its push answered it unstarted: the
@@ -109,6 +136,8 @@ export const receiptValidator = () =>
     held: v.optional(judgedValidator()),
     /** {@link Resent} */
     bare: v.optional(pagedValidator(bareValidator())),
+    /** {@link Reminted} */
+    keyed: v.optional(keyedValidator()),
   });
 export type Receipt = Infer<ReturnType<typeof receiptValidator>>;
 

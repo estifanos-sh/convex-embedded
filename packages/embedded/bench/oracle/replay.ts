@@ -38,7 +38,7 @@
 import { ConvexError, type Value, convexToJson } from "convex/values";
 
 import { Addressed } from "../../src/component/chunked/addressed";
-import { Field, PENDING } from "../../src/component/chunked/field";
+import { Field, PENDING, type Row as Opened } from "../../src/component/chunked/field";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { writerTie } from "../../src/component/chunked/records";
 import { digest } from "../../src/component/chunked/version";
@@ -61,6 +61,7 @@ import { Row as LogRow } from "../../src/sequence/fold/row";
 import { PENDING as UNLANDED } from "../../src/sequence/fold/rows";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
+import { Folds } from "../../src/server/folds";
 import { HeldKind } from "../../src/server/held";
 import { Packed } from "../../src/server/packed";
 import { Paged } from "../../src/server/paged";
@@ -956,7 +957,14 @@ export class Replay {
         const doc = this.#store.docs(App.TABLE).find((each) => each.key === key);
         const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", NOTE);
         const render = await this.#store.read(this.#store.now, async (ctx) => {
-          const field = await Field.open(queried(ctx), ref, this.#kind(NOTE));
+          const field = await Field.open(
+            queried(ctx),
+            ref,
+            this.#kind(NOTE),
+            doc === undefined
+              ? { kind: "stored" }
+              : { kind: "value", value: Registry.value(doc[NOTE] ?? null) },
+          );
           return field === undefined ? "unstarted" : JSON.stringify(await field.render());
         });
         return {
@@ -1122,6 +1130,7 @@ export class Replay {
               queried(ctx),
               Lineage.ref(App.BLOCKS, rowId, "order"),
               this.#app.order,
+              this.#blockRow(rowId, "order"),
             );
             return field === undefined ? undefined : await field.render();
           });
@@ -1246,6 +1255,7 @@ export class Replay {
               queried(ctx),
               Lineage.ref(App.BLOCKS, rowId, "order"),
               this.#app.order,
+              this.#blockRow(rowId, "order"),
             );
             return field === undefined ? undefined : await field.render();
           });
@@ -1371,6 +1381,7 @@ export class Replay {
               queried(ctx),
               Lineage.ref(App.BLOCKS, rowId, "cells"),
               this.#app.cells,
+              this.#blockRow(rowId, "cells"),
             );
             return field === undefined
               ? undefined
@@ -1643,6 +1654,12 @@ export class Replay {
     });
   }
 
+  /** The block `rowId`'s `name` as its row holds it. */
+  #blockRow(rowId: string, name: "order" | "cells"): Opened {
+    const doc = this.#store.docs(App.BLOCKS).find((each) => String(each._id) === rowId);
+    return { kind: "value", value: Registry.value(doc?.[name] ?? []) };
+  }
+
   /** The device's view of the block `rowId`'s `name`: settled, the field as the deployment holds
    * it, else seeded from its row. */
   async #block(rowId: string, name: "order" | "cells" = "order"): Promise<Viewed> {
@@ -1652,7 +1669,7 @@ export class Replay {
     const seed = Registry.value(doc?.[name] ?? []);
     return await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
-      const stored = await Field.open(reads, ref, kind);
+      const stored = await Field.open(reads, ref, kind, { kind: "value", value: seed });
       const opened =
         stored ??
         Field.seeded(
@@ -1661,8 +1678,8 @@ export class Replay {
           kind,
           seed,
         );
-      if (stored === undefined && (await opened.adopted(seed)).length > 0)
-        await opened.finish(opened.control.version.counter + 1);
+      await opened.adopted(seed);
+      await opened.lay();
       await opened.all();
       const own = (await reads.name(ref, WRITER))?.index ?? PENDING;
       return {
@@ -2012,7 +2029,10 @@ export class Replay {
           for (const of of [key, during]) {
             const ref = Lineage.ref(App.TABLE, this.#ids.get(of) ?? "", "body");
             const render = await this.#store.read(this.#store.now, async (ctx) => {
-              const field = await Field.open(queried(ctx), ref, this.#kind("body"));
+              const field = await Field.open(queried(ctx), ref, this.#kind("body"), {
+                kind: "value",
+                value: body(of),
+              });
               return field === undefined ? undefined : await field.render();
             });
             if (render !== body(of))
@@ -3048,7 +3068,8 @@ export class Replay {
         const ref = Lineage.ref(App.TABLE, this.#ids.get(key) ?? "", "body");
         const opened = await this.#store.read(
           this.#store.now,
-          async (ctx) => await Field.open(queried(ctx), ref, kind),
+          async (ctx) =>
+            await Field.open(queried(ctx), ref, kind, { kind: "value", value: row().body }),
         );
         const { body, rich } = row();
         read(where, opened === undefined ? body : Values.text(await opened.render()), rich);
@@ -5657,6 +5678,7 @@ export class Replay {
     replica = REPLICA,
     at?: number,
     stubs: ReadonlyMap<number, Value> = new Map(),
+    whole = false,
   ): Promise<{ answered: number; unstarted: Map<string, string> }> {
     const held = records.some(
       (record) => record.held.length > 0 || this.#read(record).b !== undefined,
@@ -5675,7 +5697,7 @@ export class Replay {
       partition: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       ...(this.#acked >= 0 && replica === REPLICA ? { acked: this.#acked } : {}),
       ...(this.#epoch === undefined ? {} : { epoch: this.#epoch }),
-      ...(held ? { held: { writer, forget: [], members: [], whole: false } } : {}),
+      ...(held ? { held: { writer, forget: [], members: [], whole } } : {}),
       records: records.map((record) => {
         const stub = stubs.get(record.counter);
         if (stub !== undefined)
@@ -5719,6 +5741,7 @@ export class Replay {
     const pushed = await this.#registry.mutation(App.PUSH, { request }, at).then(
       (answer) => ({ answer }),
       (error: unknown) => {
+        if (!whole && Folds.unread(error)) return { unread: true as const };
         const named =
           error instanceof ConvexError
             ? Values.get(Registry.value(error.data), "embeddedRefused")
@@ -5727,6 +5750,7 @@ export class Replay {
         return { named };
       },
     );
+    if ("unread" in pushed) return await this.#push(records, replica, at, stubs, true);
     if ("named" in pushed) {
       // docs/spec/sync/push.yaml, Refused
       const counter = Values.get(pushed.named, "counter");
@@ -6177,7 +6201,11 @@ export class Replay {
       local === undefined &&
       ((await this.#store.read(
         this.#store.now,
-        async (ctx) => await Field.open(queried(ctx), ref, kind),
+        async (ctx) =>
+          await Field.open(queried(ctx), ref, kind, {
+            kind: "value",
+            value: this.#rowValue(key, field),
+          }),
       )) !== undefined ||
         this.#store.docs("chunkRows").some((row) => row.field === ref));
     if (!this.#settled && (await documented())) await this.#settle();
@@ -6189,7 +6217,10 @@ export class Replay {
         : this.#rowValue(key, field);
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const reads = queried(ctx);
-      const stored = local === undefined ? await Field.open(reads, ref, kind) : undefined;
+      const stored =
+        local === undefined
+          ? await Field.open(reads, ref, kind, { kind: "value", value: seed })
+          : undefined;
       const opened =
         stored ??
         Field.seeded(
@@ -6198,8 +6229,8 @@ export class Replay {
           kind,
           seed,
         );
-      if (stored === undefined && (await opened.adopted(seed)).length > 0)
-        await opened.finish(opened.control.version.counter + 1);
+      await opened.adopted(seed);
+      await opened.lay();
       await opened.all();
       const own = (await reads.name(ref, writer))?.index ?? PENDING;
       return {

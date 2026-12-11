@@ -6,9 +6,10 @@ import { Meter } from "../meter";
 import type { Doc, MutationCtx } from "../server";
 import type { Bare, Committed, HeldVerdicts, Receipt } from "./answers";
 import { Paged } from "../../server/paged";
-import type { Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Reminted, Resend, Retired } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Resent } from "../../../../../docs/spec/sync/reclaim.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Flipped } from "../../../../../docs/spec/fields/log.yaml";
 
 /** What a receipt's `fields` adds before its first entry: its key and its array. */
 const FIELDS_BYTES = "fields".length + 1 + 2;
@@ -18,6 +19,8 @@ const BARE_BYTES = "bare".length + 1 + 2 + 2;
 const CORRECTIONS_BYTES = "corrections".length + 1 + 2 + 2;
 /** What another page of corrections adds. */
 const PAGE_BYTES = 2;
+/** {@link Reminted} */
+const KEYED_BYTES = "keyed".length + 1 + 2 + 2;
 
 const INDEX = "by_writer_and_through_and_from";
 
@@ -169,8 +172,11 @@ export class Receipts {
    * bytes it holds.
    */
   static #parts(this: void, writer: string, receipt: Receipt): Receipt[] {
-    const { effects, error, fields = [], bare: paged = [], held, ...head } = receipt;
+    const { effects, error, fields = [], bare: paged = [], held, keyed: rows, ...head } = receipt;
     const bare = Paged.decode(paged);
+    const keyed = Paged.decode(rows ?? []);
+    let row = 0;
+    let sliced = 0;
     const corrections = Paged.decode(held?.corrections ?? []);
     const parts: Receipt[] = [];
     let inserts = effects?.inserts ?? "";
@@ -183,7 +189,8 @@ export class Receipts {
       inserts.length + each.length > 0 ||
       field < fields.length ||
       answered < bare.length ||
-      correction < corrections.length
+      correction < corrections.length ||
+      row < keyed.length
     ) {
       const first = parts.length === 0;
       const part: Receipt = {
@@ -253,6 +260,33 @@ export class Receipts {
       }
       if (part.held !== undefined && corrected.length > 0)
         part.held.corrections = Paged.encode(corrected);
+      const slices: (typeof keyed)[number][] = [];
+      for (; row < keyed.length;) {
+        const item = keyed[row] ?? Receipts.#unfit();
+        const whole = { ...item, row: item.row.slice(sliced) };
+        const { more: _, ...rest } = whole;
+        const bytes =
+          DocumentSize.value(rest) +
+          (slices.length === 0
+            ? KEYED_BYTES
+            : slices.length % LIMITS.arrayItems === 0
+              ? PAGE_BYTES
+              : 0);
+        if (bytes <= left) {
+          left -= bytes;
+          slices.push(whole);
+          row += 1;
+          sliced = 0;
+          continue;
+        }
+        const room = left - (bytes - whole.row.byteLength) - "more".length - 2;
+        if (room <= 0) break;
+        slices.push({ ...whole, row: whole.row.slice(0, room), more: true });
+        sliced += room;
+        left = 0;
+        break;
+      }
+      if (slices.length > 0) part.keyed = Paged.encode(slices);
       if (!first && left === room) Receipts.#unfit();
       parts.push(part);
     }
@@ -266,7 +300,8 @@ export class Receipts {
     const fields = parts.flatMap((part) => part.fields ?? []);
     const bare = parts.flatMap((part) => Paged.decode(part.bare ?? []));
     const corrections = parts.flatMap((part) => Paged.decode(part.held?.corrections ?? []));
-    const { fields: _, bare: __, ...head } = first;
+    const keyed = parts.flatMap((part) => Paged.decode(part.keyed ?? []));
+    const { fields: _, bare: __, keyed: ___, ...head } = first;
     return {
       ...head,
       ...(first.effects === undefined
@@ -279,6 +314,7 @@ export class Receipts {
           }),
       ...(fields.length === 0 ? {} : { fields }),
       ...(bare.length === 0 ? {} : { bare: Paged.encode(bare) }),
+      ...(keyed.length === 0 ? {} : { keyed: Paged.encode(keyed) }),
       ...(first.held === undefined
         ? {}
         : {
@@ -358,6 +394,26 @@ export class Receipts {
     this.#read = null;
   }
 
+  /** {@link Flipped}, {@link Resend} */
+  async flip(counter: number, code: string): Promise<void> {
+    const filed = await this.#holding(counter);
+    const at = filed === null ? -1 : counter - filed.from;
+    const entry = filed?.entries[at];
+    if (filed === null || entry === undefined) return;
+    const limit = code === "EMBEDDED_INADMISSIBLE";
+    const { effects: _, held, ...rest } = entry;
+    const entries = [...filed.entries];
+    entries[at] = {
+      ...rest,
+      outcome: limit ? "limitExceeded" : "rejected",
+      error: limit
+        ? { code, refusal: "limitExceeded", reason: "its fold refused it" }
+        : { code: "EMBEDDED_REJECTED", reason: `its fold refused it ${code}` },
+      held: { each: "x".repeat(held?.each.length ?? 0), code },
+    };
+    await this.#patch(filed, entries);
+  }
+
   /** Names `field` among the fields `counter`'s receipt answers, where it is held, moving that
    * receipt into a document of its own and halving the rest of its document around it, so the
    * receipts of a call whose records flip one by one are each written again at most a logarithmic
@@ -391,7 +447,8 @@ export class Receipts {
    * {@link Retired}: the writer's receipt documents `acked` passed whole and `after` had not, as
    * many as the transaction holds short of the line at which Convex warns of it; where it stopped
    * short with a document left, the counter the next step retires past, which repeats the last
-   * `through` it deleted, so the rest of a receipt in parts is not skipped.
+   * `through` it deleted, so the rest of a receipt in parts is not skipped; the document `acked`
+   * stops inside keeps no held rows of a record it covers ({@link Reminted}).
    */
   static async retire(
     this: void,
@@ -410,6 +467,18 @@ export class Receipts {
       await ctx.db.delete("receipts", _id);
       if ((await meter.shortfall(line)) !== undefined) stopped = through;
     }
+    const left = await ctx.db
+      .query("receipts")
+      .withIndex(INDEX, (q) => q.eq("writer", writer).gt("through", acked))
+      .first();
+    if (left === null || left.from > acked || (left.parts ?? 1) > 1) return undefined;
+    const entries = left.entries.map((entry) => {
+      if (entry.counter > acked || entry.keyed === undefined) return entry;
+      const { keyed: _, ...rest } = entry;
+      return rest;
+    });
+    if (entries.some((entry, at) => entry !== left.entries[at]))
+      await ctx.db.patch("receipts", left._id, { entries });
     return undefined;
   }
 }

@@ -11,7 +11,6 @@
 import type * as carried from "../carried.js";
 import type * as chunked_addressed from "../chunked/addressed.js";
 import type * as chunked_admit from "../chunked/admit.js";
-import type * as chunked_adoptions from "../chunked/adoptions.js";
 import type * as chunked_answer from "../chunked/answer.js";
 import type * as chunked_applied from "../chunked/applied.js";
 import type * as chunked_authors from "../chunked/authors.js";
@@ -140,7 +139,6 @@ const fullApi: ApiFromModules<{
   carried: typeof carried;
   "chunked/addressed": typeof chunked_addressed;
   "chunked/admit": typeof chunked_admit;
-  "chunked/adoptions": typeof chunked_adoptions;
   "chunked/answer": typeof chunked_answer;
   "chunked/applied": typeof chunked_applied;
   "chunked/authors": typeof chunked_authors;

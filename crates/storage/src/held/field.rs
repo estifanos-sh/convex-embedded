@@ -1043,6 +1043,14 @@ impl Field {
         }
     }
 
+    /// docs/spec/mutations/admission.yaml, Reminted
+    pub fn reminted(&mut self, counter: i64, rows: Vec<Edited>) -> Result<(), StorageError> {
+        match self {
+            Self::Text(chars) => chars.reminted(counter, &rows),
+            Self::Kinds(containers) => containers.reminted(counter, rows),
+        }
+    }
+
     /// C6: a minted record the deployment never logged goes back to local.
     pub fn release(&mut self, counter: i64) -> Result<(), StorageError> {
         match self {

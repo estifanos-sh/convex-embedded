@@ -62,6 +62,7 @@ mod rerank;
 mod send;
 mod stored;
 mod write;
+pub(crate) use write::respelled;
 
 pub use follow::Written;
 pub use write::Unkeyed;

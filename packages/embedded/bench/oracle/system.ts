@@ -34,7 +34,13 @@ import { Log } from "../../src/component/chunked/log";
 import { ConvexReads } from "../../src/component/chunked/reads";
 import { Records, writerTie } from "../../src/component/chunked/records";
 import { ConvexStore } from "../../src/component/chunked/store";
-import { type Pair, UNFOLDED, type Version, digest } from "../../src/component/chunked/version";
+import {
+  type Pair,
+  UNFOLDED,
+  type Version,
+  digest,
+  unseeded,
+} from "../../src/component/chunked/version";
 import { Lines } from "../../src/component/sequenced/lines";
 import { Log as Logs, type Past } from "../../src/component/sequenced/log";
 import { Receipts } from "../../src/component/sequenced/receipts";
@@ -574,7 +580,7 @@ export class System {
    * finishes it, the state a device seeding it keys against (docs/spec/fields/merge.yaml, Born). */
   async #open(ctx: Ctx, value: Value): Promise<Field> {
     const reads = queried(ctx);
-    const stored = await Field.open(reads, FIELD, this.#shape);
+    const stored = await Field.open(reads, FIELD, this.#shape, { kind: "value", value });
     const field =
       stored ??
       Field.seeded(
@@ -583,8 +589,8 @@ export class System {
         this.#shape,
         value,
       );
-    if ((await field.adopted(value)).length > 0 && stored === undefined)
-      await field.finish(field.control.version.counter + 1);
+    await field.adopted(value);
+    await field.lay();
     return field;
   }
 
@@ -787,7 +793,9 @@ export class System {
     const pending = this.#pending(device, device.at);
     const model = this.#view(device);
     const { record, shown } = await this.#store.read(device.at, async (ctx) => {
-      const unstarted = (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined;
+      const unstarted =
+        (await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value })) ===
+        undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, device.writer);
       for (const held of pending) await this.#land(opened, held, own, device);
@@ -858,7 +866,8 @@ export class System {
     const seed = await this.#store.read(
       this.#store.now,
       async (ctx) =>
-        (await Field.open(queried(ctx), FIELD, this.#shape))?.control.seed ?? digest(before.value),
+        (await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value: before.value }))
+          ?.control.seed ?? digest(before.value),
     );
     const checked = Math.max(this.#born, this.#store.now - stale);
     let whole = false;
@@ -876,6 +885,12 @@ export class System {
         view = this.#deployment.stale ? checked : now;
         break;
       } catch (error) {
+        if (Heads.rekeyed(error)) {
+          this.#say(`d${d + 1}'s call keyed on a replaced state: keyed again and sent again`);
+          device.at = this.#store.now;
+          await this.#rekey(d, device.at);
+          return await this.#push(d, stale, undefined, ended);
+        }
         if (whole || !Heads.unread(error)) throw error;
         this.#say(`d${d + 1}'s call read unread: sent again whole`);
         whole = true;
@@ -1227,7 +1242,12 @@ export class System {
     const viewed = await this.#store.read(this.#store.now, async (ctx) => {
       const shown = await Host.view(queried(ctx), FIELD, this.#shape, before.value);
       if (shown.value !== undefined) return { value: shown.value, seen: shown.counter };
-      if ((await Field.open(queried(ctx), FIELD, this.#shape)) === undefined)
+      if (
+        (await Field.open(queried(ctx), FIELD, this.#shape, {
+          kind: "value",
+          value: before.value,
+        })) === undefined
+      )
         return { value: before.value, seen: shown.counter };
       const opened = await this.#open(ctx, before.value);
       await opened.all();
@@ -1287,7 +1307,11 @@ export class System {
     const before = this.#row;
     const unstarted = await this.#store.read(
       this.#store.now,
-      async (ctx) => (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined,
+      async (ctx) =>
+        (await Field.open(queried(ctx), FIELD, this.#shape, {
+          kind: "value",
+          value: before.value,
+        })) === undefined,
     );
     if (!unstarted && !Tokens.identified(this.history.kind, before.value)) return;
     const { next, intent } = this.#tokens.write(this.history.kind, before.value, pick, at);
@@ -1443,17 +1467,21 @@ export class System {
     );
     const tie = writerTie(device.writer);
     return await this.#store.read(version, async (ctx) => {
-      const unstarted = (await Field.open(queried(ctx), FIELD, this.#shape)) === undefined;
+      const unstarted =
+        (await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value })) ===
+        undefined;
       const opened = await this.#open(ctx, value);
       const own = await System.#own(ctx, device.writer);
       for (const held of pending) {
         if (held.logged !== undefined) {
-          await this.#land(opened, held, own, device);
+          if (!unseeded(held.pair.control, opened.control.seeded))
+            await this.#land(opened, held, own, device);
           continue;
         }
         if (
           held.pair.control !== undefined &&
           !unstarted &&
+          !unseeded(held.pair.control, opened.control.seeded) &&
           (await System.#placed(opened, held, own))
         ) {
           held.pair = this.#pair(opened, true, version);

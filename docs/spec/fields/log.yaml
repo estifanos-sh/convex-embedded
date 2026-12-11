@@ -488,6 +488,50 @@ Parted:
         `null` and every value, as an index orders a document missing the field
       url: https://github.com/get-convex/convex-js/blob/main/src/values/compare.ts
 
+Named:
+  rule: >-
+    A value is stored once. A text's first fold writes its control alone: each chunk of its seed is
+    one run of its own incarnation from offset 0 over its slice of the value (Parted), which the row
+    holds while no fold writes that chunk, so the field stores no document for it and a reader
+    handed the row's value takes the chunk from the row's slice at its router's place, a router
+    entry at version 0 naming a chunk no fold wrote since the seed. A fold writes only the chunks it
+    changes, so no fold writes more than the row and what changed. A reader the row was not handed,
+    the push's check on its stale snapshot, stops at the first such chunk its ops reach, and the
+    push's replay of its reads, handed the row, takes it there. The slices hold only while the row
+    holds the value the field's state renders.
+  from: [Parted, principles.Cost, principles.OnePath]
+
+Reseeded:
+  rule: >-
+    A held field's row whose value differs from what its control renders was written outside the
+    replicated functions, and the write overwrote the field as Convex's `patch` overwrites a
+    column. Every reader handed that row, the push's check, a hosted run, the chunk answer and the
+    fold, takes the field as the first state of the row's value laid past the control: numbered
+    past every document the control gave, its dictionary, cursor and row version kept, at control
+    version counter plus one with a nonce hashed from the control's version and the row's digest,
+    so every reader holding the same documents derives the same state and the device keys on it.
+    The control names that version as `seeded`. The fold writes it in place of the state it
+    replaced, deleting that state's bodies and maps, and folds the rows logged since on it: a row
+    keyed against a control version the re-seed replaced (one below `seeded`, or another
+    derivation at its counter) folds to nothing, for the outside write committed after it and
+    overwrote what it wrote. A push never logs such a row: it is re-keyed (Rekeyed).
+  from: [Named, Hold, Unlanded, principles.Convex, principles.OnePath, principles.Deterministic]
+
+Rekeyed:
+  rule: >-
+    A push whose record is keyed against a state a re-seed replaced (Reseeded), or against the seed
+    of a value a plain write replaced before the field started (Unlanded), holds nothing: its check
+    or its hold throws the internal re-key signal (`embeddedRekey`), which rolls the call back whole
+    and never reaches the application or the lexicon. The answer the device lands carries the
+    field as it stands; the device realigns its head on every landed answer whose seed differs from
+    the last it landed, started or not, a text by its chars and any other kind by its items'
+    `_id`s, keys the records again on it, and sends them again. Each round is driven by that
+    landed answer, never by a timer, and each lands the newer seed, so the resend makes progress
+    while outside writes keep arriving; no record vanishes: it lands, or it is refused typed and
+    kept as a `rejected` revision. A stale check whose snapshot is older than the state a record
+    is keyed against reads the field again in its transaction (Behind).
+  from: [Reseeded, Unlanded, principles.NoLoss, principles.Events, principles.Typed]
+
 Repointed:
   rule: >-
     A device's chunk that a re-key of the deployment's fold cut into parts leaves each pending
@@ -1114,44 +1158,9 @@ Adopted:
     the value, for only the field's root, rendered row and log tail, which the fold reads, tell a
     moved row: a step carries bytes the settle already read with the row, and unhosts nothing
     unless the row moved.
-    The first view that adopts an outside write logs that adoption, and every later reader of the
-    window and the fold reuse it (owner, 2026-11-29): the window's adoptions are a chain in the
-    field's adoption log (`chunkAdoptions`, one document an adoption, each naming the control
-    version counter it stood on, the writer and dictionary index it mints under, the row's value
-    it took the chunks to and that value's digest). Every reader, the push's check, a hosted run,
-    the chunk answer and the fold, applies the logged adoptions over the control's counter in
-    index order, each the ops that take the chunks as the one before left them to its value under
-    its writer and index, and then, where the row's value is not the last of them (or, with none,
-    not the control's digest), the adoption of the row's value at the next index past them, a
-    write back to what the control rendered included. A view whose row commits on an adoption past
-    the log logs it in that transaction: where the log there holds the same adoption at its index,
-    or a fold since gave its index the same writer, nothing is written; where it holds another, a
-    fold since gave its index another writer, or it lost an entry the view read, the view's keys
-    are not the window's, and a push rolls back whole and is sent again whole, its check then
-    read in its transaction (Behind), and a hosted run reads `S` in its transaction. The log is
-    written only while an outside write is unfolded, so only then does a push read or write it
-    in its transaction, and only a push or hosted run whose view adopted past it contends on it:
-    the control counts the adoptions logged at its version (`adopted`), which a view logging one
-    raises in the transaction that logs it and the fold that deletes the log clears with its next
-    version, so a reader whose control counts none reads no log, and a count the log does not hold
-    is an invariant.
-    A row whose writer's view adopted, a push's or a hosted run's, names the control version
-    counter that view stood on (`stood`) and, where it stood on more than one of the chain's
-    adoptions, how many (`level`), and every other row names nothing. The fold's chain stands
-    first, every adoption at the index its log gives it, for every reader in the window derives
-    the same one and later rows are keyed over its keys; it keeps each adoption's ops that leave
-    what the last folded wrote, a keyed op, a set, a move, a hang or a mark, and applies those of
-    each adoption again under its writer just before the first row of its slice that stood on it,
-    or at the slice's end where none did and a row folded before, and deletes the log in the
-    transaction that writes the control's next version. Nothing is minted and no row moves: the
-    rows before that one fold before that adoption's outside writes, the rest after them
-    (fields/sequencer.yaml, Lag), and a field the fold starts in the same run takes its first
-    adoption alone, the seed its rows were keyed on (fields/merge.yaml, Born). That first adoption,
-    over the empty containers of a first state, keeps each `_id` its value names under the index
-    past them (fields/merge.yaml, Born); a later one, over a started field, takes an `_id` the field
-    does not hold as the value's form, and the field is held Raw (Raw). A bare field (Born) holds
-    no control, digest or adoption log, so nothing adopts its row: whatever wrote it last, its
-    first later write starts it from the row's value (Started).
+    A held field (fields/merge.yaml, Holds) adopts nothing: its state is laid again from the row
+    (Reseeded). A bare field (Born) holds no control, digest or adoption log, so nothing adopts its
+    row: whatever wrote it last, its first later write starts it from the row's value (Started).
   from: [Hosted, Whole, Rendered, Shown, Parted]
 
 Raw:
@@ -2240,7 +2249,10 @@ Flipped:
     store that reopens, or a driver opened over it in place of one that ended, keeps none, and the
     marker, read again while the device holds the field,
     refuses each record it names as it lands, one whose push was answered before the store closed
-    at once and one sent again at its answer.
+    at once and one sent again at its answer. The fold that flips a record writes the refusal onto
+    its receipt, every held verdict refused under the flip's code, so a receipt carries the latest
+    verdict and a resend from a copy of any age is answered refused and kept as a `rejected`
+    revision (mutations/admission.yaml, Resend).
   from: [Answer, Refused, fields/merge.Unheld, principles.NoLoss, mutations/revisions.Named]
 
 Unrendered:

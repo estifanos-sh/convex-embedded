@@ -25,7 +25,6 @@ interface Span {
 export class ConvexReads implements Reads {
   readonly snapshot: bigint;
   readonly #heads: Ranges<Doc<"chunkHeads">> = new Map();
-  readonly #adoptions: Ranges<Doc<"chunkAdoptions">> = new Map();
   readonly #names: Ranges<Doc<"chunkNames">> = new Map();
   readonly #own: Ranges<Doc<"chunkRows">> = new Map();
   /** Each document a row range read, by its id: its table and field. */
@@ -284,25 +283,6 @@ export class ConvexReads implements Reads {
       .query("chunkHosted")
       .withIndex("by_field", (q) => q.eq("field", field))
       .first();
-  }
-
-  async adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
-    const rowed = await this.#rowed(
-      this.#adoptions,
-      "chunkAdoptions",
-      field,
-      "",
-      ({ rowId, first, last }) =>
-        this.ctx.db
-          .query("chunkAdoptions")
-          .withIndex("by_row", (q) => q.eq("rowId", rowId).gte("field", first).lte("field", last))
-          .collect(),
-    );
-    if (rowed !== undefined) return rowed;
-    return await this.ctx.db
-      .query("chunkAdoptions")
-      .withIndex("by_index", (q) => q.eq("field", field))
-      .collect();
   }
 
   async hostedField(table: string, after: string | undefined): Promise<string | undefined> {

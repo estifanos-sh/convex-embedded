@@ -1,6 +1,11 @@
 import { type Infer, v } from "convex/values";
 
-import { effectsValidator, epochValidator, settledValidator } from "./sequenced/answers";
+import {
+  effectsValidator,
+  epochValidator,
+  keyedValidator,
+  settledValidator,
+} from "./sequenced/answers";
 import { envelopeValidator } from "./sequenced/claim";
 import { cutValidator } from "./sequenced/cut";
 import { positionsValidator } from "./sequenced/lineage";
@@ -74,6 +79,7 @@ export const pushedValidator = () =>
     minted: v.number(),
     from: v.optional(v.number()),
     rows: v.array(v.bytes()),
+    keyed: v.optional(keyedValidator()),
     acked: v.number(),
     epoch: epochValidator(),
     outcome: settledValidator(),

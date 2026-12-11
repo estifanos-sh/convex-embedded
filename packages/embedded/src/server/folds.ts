@@ -23,7 +23,6 @@ import {
   v,
 } from "convex/values";
 
-import type { Adoption } from "../component/chunked/adoptions";
 import type { Owned } from "../component/chunked/fold";
 import { type Framed, Patched } from "../component/chunked/patched";
 import type { Snap } from "../component/chunked/snapshot";
@@ -64,9 +63,6 @@ interface Holds {
   place: Place;
   kind: Kind;
   own: Owned;
-  stood?: number;
-  level?: number;
-  adoption?: Adoption;
   unstarted?: true;
   named?: { writer: string; index: number; version: Version };
   read: Value;
@@ -593,7 +589,12 @@ export class Folds {
         fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
       })
       .catch((error: unknown) => {
-        if (Folds.unread(error)) throw error;
+        if (
+          Folds.unread(error) ||
+          Reflect.get(Object(error instanceof ConvexError ? error.data : null), Transport.REKEY) ===
+            true
+        )
+          throw error;
         Transport.why("hold", "rolled");
         return undefined;
       });
@@ -727,9 +728,6 @@ export class Folds {
       place,
       kind,
       own,
-      stood,
-      level,
-      adoption,
       unstarted,
       named,
       read: judged,
@@ -758,9 +756,6 @@ export class Folds {
       rest,
       ...(entry === undefined ? {} : { entry }),
       own: [own],
-      ...(stood === undefined ? {} : { stood }),
-      ...(level === undefined ? {} : { level }),
-      ...(adoption === undefined ? {} : { adoption }),
       ...(unstarted === undefined ? {} : { unstarted }),
       ...(named === undefined ? {} : { named }),
       ...(left === undefined ? {} : { left }),

@@ -9,7 +9,7 @@
  */
 import { type Infer, v } from "convex/values";
 
-import type { Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type { Reseeded, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
 import { Domain } from "../../lib/domain";
 import { hashValue } from "../../lib/hash";
 
@@ -49,3 +49,16 @@ export const sameVersion = (a: Version | undefined, b: Version | undefined): boo
 
 /** The 16 B digest of a collaborative value as its row holds it. */
 export const digest = (value: unknown): string => hashValue(Domain.PLAIN, value).slice(0, 32);
+
+/** {@link Reseeded} */
+export const reseeded = (from: Version, seed: string): Version => ({
+  counter: from.counter + 1,
+  nonce: hashValue(Domain.PLAIN, [from.counter, from.nonce, seed]).slice(0, 16),
+});
+
+/** {@link Reseeded} */
+export const unseeded = (keyed: Version | undefined, seeded: Version | undefined): boolean =>
+  keyed !== undefined &&
+  seeded !== undefined &&
+  (keyed.counter < seeded.counter ||
+    (keyed.counter === seeded.counter && !sameVersion(keyed, seeded)));

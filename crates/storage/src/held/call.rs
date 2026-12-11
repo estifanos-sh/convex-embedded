@@ -386,6 +386,77 @@ impl Chars {
         Ok(())
     }
 
+    /// docs/spec/mutations/admission.yaml, Reminted
+    pub fn reminted(
+        &mut self,
+        counter: i64,
+        rows: &[sequence::chunk::fold::Edited],
+    ) -> Result<(), StorageError> {
+        let ours = [sequence::chunk::fold::Edited {
+            address: Vec::new(),
+            ops: self
+                .records
+                .get(&counter)
+                .ok_or_else(|| lost("record"))?
+                .row()
+                .to_vec(),
+        }];
+        let mut rows = rows.to_vec();
+        super::containers::respelled(&mut rows, &ours);
+        let row: Vec<Op> = rows.iter().flat_map(|edited| edited.ops.clone()).collect();
+        let mut keys = row.iter().flat_map(|op| match op {
+            Op::Insert { spans, .. } => spans.as_slice(),
+            _ => &[],
+        });
+        let record = self.records.get(&counter).ok_or_else(|| lost("record"))?;
+        let inserts: Vec<(Handle, u32)> = record
+            .inserts()
+            .iter()
+            .map(|insert| (insert.handle, insert.len))
+            .collect();
+        let mut span: Option<Span> = None;
+        for (handle, len) in inserts {
+            let mut at = 0;
+            while at < len {
+                let next = match span.take() {
+                    Some(left) if left.len > 0 => left,
+                    _ => keys
+                        .next()
+                        .cloned()
+                        .ok_or_else(|| lost("a receipt's key"))?,
+                };
+                let take = u32::try_from(next.len)
+                    .map_err(|_| lost("length"))?
+                    .min(len - at);
+                let taken = usize::try_from(take).map_err(|_| lost("length"))?;
+                self.view.rekey(handle + at, taken, &next.run, next.off)?;
+                at += take;
+                span = Some(Span {
+                    run: Run::clone(&next.run),
+                    off: next.off + sequence::chunk::text::count(taken),
+                    len: next.len - taken,
+                });
+            }
+        }
+        let record = self
+            .records
+            .get_mut(&counter)
+            .ok_or_else(|| lost("record"))?;
+        if let Some(pushed) = record.carried_mut() {
+            pushed.row = row;
+        }
+        self.unsaved.record(counter);
+        let later: Vec<i64> = self
+            .records
+            .range(counter.saturating_add(1)..)
+            .map(|(later, _)| later)
+            .collect();
+        for later in later {
+            self.release(later)?;
+        }
+        Ok(())
+    }
+
     /// The first `count` minted records go on the wire: their rows, in counter order.
     pub fn send(&mut self, count: usize) -> Vec<(i64, Vec<Op>)> {
         let mut out = Vec::new();

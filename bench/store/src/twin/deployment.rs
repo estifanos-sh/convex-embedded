@@ -95,7 +95,7 @@ pub(super) struct Deployment {
     named: BTreeSet<u32>,
     /// Each record's verdict and seed, by its writer's tie and counter: the component keys
     /// receipts by replica, whichever index the field gave it.
-    receipts: BTreeMap<(Tie, i64), (Verdict, u64)>,
+    receipts: BTreeMap<(Tie, i64), (Verdict, u64, Vec<Edited>)>,
     /// The receipt of the call that inserted the row with the field bare: its writer's tie, its
     /// records' counters and its answer, unstarted with the index the judge gave the pusher,
     /// which a resend of any of them is answered with again (docs/spec/sync/reclaim.yaml,
@@ -123,6 +123,9 @@ pub(super) struct Deployment {
     /// head (docs/spec/fields/log.yaml, Unlanded); and each such record by its writer's index.
     pub moved: u64,
     pub unkeyed: BTreeSet<(u32, i64)>,
+    /// Records answered from a receipt of their seed whose held rows they minted again, each
+    /// answered with the receipt's rows (docs/spec/mutations/admission.yaml, Reminted).
+    pub reminted: u64,
     /// docs/spec/fields/log.yaml, Follow: each version's fold as a follower takes it.
     kept: Vec<(u32, Folded)>,
     /// docs/spec/fields/log.yaml, Flipped: the counters the last call logged that its fold
@@ -179,6 +182,7 @@ impl Deployment {
             receipts: BTreeMap::new(),
             born: None,
             taken: None,
+            reminted: 0,
             admitted: BTreeMap::new(),
             written: BTreeMap::new(),
             outside: 0,
@@ -453,6 +457,7 @@ impl Deployment {
                 nonce: u64::from(self.version) + 1,
             },
             seed: self.first.unwrap_or_default(),
+            seeded: None,
             page: self.page(),
             writer,
             own: self.named.contains(&index).then_some(index),
@@ -686,7 +691,9 @@ impl Deployment {
 
     /// A call of the writer at `index` (tie `tie`), keyed against `pairs`: each record its
     /// receipt of its `seed` answers, a receipt of another seed answering it `taken` and every
-    /// later one of the call not run (docs/spec/sync/reclaim.yaml, Taken); refused where
+    /// later one of the call not run (docs/spec/sync/reclaim.yaml, Taken), one of its seed whose
+    /// held rows were minted again answering it and every later one of the call not run
+    /// (docs/spec/mutations/admission.yaml, Reminted); refused where
     /// `refused` names it (its handler threw), or logged as `handler` says its handler wrote
     /// ([`Ran`]), `more` drawing what one that writes more writes over its ops' render. A call
     /// keyed on a seed of a value the field's first state is not the seed of runs at head
@@ -726,18 +733,36 @@ impl Deployment {
         let mut logged = false;
         let version = self.version + 1;
         for (_, counter, edits) in records {
-            if self.taken.is_some() {
+            if self.taken.is_some()
+                || verdicts
+                    .iter()
+                    .any(|verdict| matches!(verdict, Verdict::Reminted(_)))
+            {
                 verdicts.push(Verdict::NotRun);
                 continue;
             }
-            if let Some((verdict, held)) = self.receipts.get(&(tie, *counter)) {
+            if let Some((verdict, held, rows)) = self.receipts.get(&(tie, *counter)) {
                 if *held != seed(*counter) {
                     self.taken = Some(*counter);
                     verdicts.push(Verdict::NotRun);
                     continue;
                 }
                 self.receipted += 1;
-                verdicts.push(verdict.clone());
+                if rows != edits && *verdict == Verdict::Applied {
+                    self.reminted += 1;
+                    let mut sent = Vec::with_capacity(rows.len());
+                    for edited in rows {
+                        let row = sequence::chunk::op::Row {
+                            ops: edited.ops.clone(),
+                        }
+                        .encode(sequence::chunk::op::Row::OWN, Some(tie))
+                        .map_err(|error| error.to_string())?;
+                        sent.push((edited.address.clone(), row));
+                    }
+                    verdicts.push(Verdict::Reminted(sent));
+                } else {
+                    verdicts.push(verdict.clone());
+                }
                 continue;
             }
             if judge(*counter) == Judge::Refused {
@@ -750,11 +775,6 @@ impl Deployment {
             *admitted = (*admitted).max(*counter);
             let written = self.written.entry(tie).or_default();
             *written = (*written).max(*counter);
-            if judge(*counter) == Judge::Flipped {
-                self.flipped.push(*counter);
-                verdicts.push(Verdict::Applied);
-                continue;
-            }
             if moved {
                 self.unkeyed.insert((index, *counter));
                 self.moved += 1;
@@ -778,6 +798,11 @@ impl Deployment {
                     self.replaced += 1;
                     verdicts.push(Verdict::Replaced);
                 }
+                continue;
+            }
+            if judge(*counter) == Judge::Flipped {
+                self.flipped.push(*counter);
+                verdicts.push(Verdict::Applied);
                 continue;
             }
             match handler(*counter) {
@@ -816,11 +841,16 @@ impl Deployment {
             }
             self.named.insert(index);
         }
-        for ((_, counter, _), verdict) in records.iter().zip(&verdicts) {
+        for ((_, counter, edits), verdict) in records.iter().zip(&verdicts) {
             if *verdict != Verdict::NotRun {
+                let judged = if self.flipped.contains(counter) {
+                    Verdict::Refused(Code::Rejected)
+                } else {
+                    verdict.clone()
+                };
                 self.receipts
                     .entry((tie, *counter))
-                    .or_insert_with(|| (verdict.clone(), seed(*counter)));
+                    .or_insert_with(|| (judged, seed(*counter), edits.clone()));
             }
         }
         Ok(verdicts)

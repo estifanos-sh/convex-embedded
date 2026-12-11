@@ -448,9 +448,8 @@ export default defineSchema({
     bytes: v.number(),
     seed: v.string(),
     cursor: cursorValidator(),
-    /** How many adoptions the window logged at `version` (`chunkAdoptions`), absent for none: a
-     * reader reads the log only where it counts one (docs/spec/fields/log.yaml, Adopted). */
-    adopted: v.optional(v.number()),
+    /** docs/spec/fields/log.yaml, Reseeded */
+    seeded: v.optional(versionValidator()),
     kept: v.optional(v.number()),
   })
     .index("by_field", ["field"])
@@ -519,12 +518,6 @@ export default defineSchema({
     /** The partition key of the principal whose device logged it, which ranks its framed
      * records (docs/spec/fields/conflicts.yaml, Keyed). */
     principal: v.optional(v.string()),
-    /** The control version counter its writer's view stood on where that view adopted an outside
-     * write, which orders the row after that write (docs/spec/fields/log.yaml, Adopted). */
-    stood: v.optional(v.number()),
-    /** How many of the window's logged adoptions that view stood on, where more than one
-     * (docs/spec/fields/log.yaml, Adopted). */
-    level: v.optional(v.number()),
     /** Its writer's `S` past the field's control once this row's records applied, as the call's
      * log kept it beside its newest row (docs/spec/fields/log.yaml, Applied). */
     kept: v.optional(keptValidator()),
@@ -540,22 +533,6 @@ export default defineSchema({
     flipped: v.array(v.object({ counter: v.number(), code: v.string() })),
   }).index("by_writer", ["writer"]),
   chunkHosted: defineTable({ field: v.string(), counter: v.number() }).index("by_field", ["field"]),
-  /** An outside write's adoption as the first view that adopted it logged it, which every later
-   * reader of the window and the fold reuse: the control version counter it stood on, the writer
-   * and dictionary index it mints under, and the row's value it took the chunks to, one document an
-   * adoption, all deleted by the fold that consumes them (docs/spec/fields/log.yaml, Adopted). */
-  chunkAdoptions: defineTable({
-    field: v.string(),
-    rowId: v.string(),
-    counter: v.number(),
-    index: v.number(),
-    writer: v.string(),
-    digest: v.string(),
-    value: v.any(),
-  })
-    .index("by_index", ["field", "index"])
-    .index("by_row", ["rowId", "field", "index"]),
-
   /**
    * A device's directory row ({@link Members}): its key (64 lowercase hex), the partition key of
    * the principal it signed in as, the author index its key was assigned among the principal's

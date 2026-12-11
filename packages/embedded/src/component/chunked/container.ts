@@ -5,7 +5,10 @@
  * `next` counter gives, so one index finds every one, its parts joined ({@link Parted}). A fold
  * reads them through {@link reader}.
  */
+import { ConvexError } from "convex/values";
+
 import { EmbeddedInvariantError } from "../../lib/error";
+import { record as recordOf } from "../../lib/record";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Chunk } from "../../sequence/chunk/codec";
@@ -16,13 +19,13 @@ import { Slots } from "../../sequence/chunk/slots";
 import { Author, type Inc } from "../../sequence/chunk/key";
 import { List } from "../../sequence/chunk/list";
 import { Router } from "../../sequence/chunk/router";
-import { Text } from "../../sequence/chunk/text";
+import { Seg, Text } from "../../sequence/chunk/text";
 import { Valued } from "../../sequence/chunk/valued";
 import { Values as MarkValues } from "../../sequence/chunk/values";
 import type { Kind } from "../../sequence/schema";
 import { Parts } from "./parts";
 import type { Reads } from "./store";
-import type { Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Named, Paged, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 /** {@link Paged}: a chunk is written again past 4 KB (build2.md §5), or past its run bound. */
 export const BOUND: Bound = { bytes: 4096, chars: 4096, runs: Fold.RUNS };
@@ -60,6 +63,8 @@ export class Container {
   /** The documents a fold asked {@link reader} for that this reader had not read: the field reads
    * them and runs the fold's record again. */
   readonly missing = new Map<Inc, Payload>();
+  /** {@link Named} */
+  #named: ReadonlyMap<Inc, string> | undefined;
 
   constructor(
     readonly kind: Kind,
@@ -88,6 +93,7 @@ export class Container {
     head: Uint8Array | undefined,
     field: string,
     store: Reads,
+    nested: boolean,
   ): Container {
     const routed = Router.read(new Reader(router));
     const content = Fold.content(kind);
@@ -106,7 +112,9 @@ export class Container {
             chunk: listed(content) ? Chunk.decodeList(head, first) : Chunk.decode(head, first),
             bytes: head,
           };
-    return new Container(kind, routed, index, keyed, valued, field, store, chunk);
+    const read = new Container(kind, routed, index, keyed, valued, field, store, chunk);
+    if (nested) read.#named = new Map();
+    return read;
   }
 
   /** The first state of a container of `kind` that holds nothing, its documents numbered past
@@ -210,7 +218,14 @@ export class Container {
 
   /** Reads each document `wanted` names that it does not hold, together. */
   async load(wanted: ReadonlyMap<Inc, Payload>): Promise<void> {
-    const unread = [...wanted].filter(([number, part]) => !this.holds(number, part));
+    const unread: [Inc, Payload][] = [];
+    for (const [number, part] of wanted) {
+      if (this.holds(number, part)) continue;
+      const seeded = this.seeded(number, part);
+      if (seeded !== undefined) this.hold(number, part, seeded);
+      else if (this.unnamed(number, part)) throw Container.UNNAMED();
+      else unread.push([number, part]);
+    }
     const docs = await this.store.parts(
       this.field,
       unread.map(([number]) => number),
@@ -221,6 +236,51 @@ export class Container {
         throw new EmbeddedInvariantError(`chunked: the container names ${part} ${number} unstored`);
       this.hold(number, part, Parts.decode(parts));
     }
+  }
+
+  /** {@link Named} */
+  unnamed(number: Inc, part: Payload): boolean {
+    return (
+      this.#named === undefined &&
+      part === "chunk" &&
+      this.content === "text" &&
+      this.router.entries.some((entry) => entry.inc === number && entry.version === 0)
+    );
+  }
+
+  /** {@link Named} */
+  static UNNAMED(this: void): ConvexError<{ embeddedUnnamed: true }> {
+    return new ConvexError({ embeddedUnnamed: true });
+  }
+
+  /** {@link Named} */
+  static unnamedError(this: void, error: unknown): boolean {
+    return error instanceof ConvexError && recordOf(error.data)?.embeddedUnnamed === true;
+  }
+
+  /** {@link Named} */
+  name(text: string): void {
+    if (this.content !== "text") return;
+    const named = new Map<Inc, string>();
+    let unit = 0;
+    for (const entry of this.router.entries) {
+      let end = unit;
+      for (let n = 0; n < entry.chars && end < text.length; n++) {
+        const code = text.charCodeAt(end);
+        end += code >= 0xd800 && code <= 0xdbff && end + 1 < text.length ? 2 : 1;
+      }
+      if (entry.version === 0) named.set(entry.inc, text.slice(unit, end));
+      unit = end;
+    }
+    this.#named = named;
+  }
+
+  /** {@link Named} */
+  seeded(number: Inc, part: Payload): Uint8Array | undefined {
+    const text = part === "chunk" ? this.#named?.get(number) : undefined;
+    if (text === undefined) return undefined;
+    const segs = text.length === 0 ? [] : [Seg.of([{ kind: "inc", inc: number }], 0, text)];
+    return new Chunk(number, new Text(segs)).encode();
   }
 
   /** A document read past the reader's own reads. */

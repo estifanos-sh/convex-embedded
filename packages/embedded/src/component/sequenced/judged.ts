@@ -1,10 +1,10 @@
 import { hostedError } from "../../lib/error";
 import { Paged } from "../../server/paged";
 import type { HeldAnswer, HeldVerdicts } from "./answers";
-import type { Resend } from "../../../../../docs/spec/mutations/admission.yaml";
+import type { Reminted, Resend } from "../../../../../docs/spec/mutations/admission.yaml";
 import type { Verdicts } from "../../../../../docs/spec/fields/merge.yaml";
 
-const LETTER = { applied: "a", replaced: "r", refused: "x" } as const;
+export const LETTER = { applied: "a", reminted: "m", replaced: "r", refused: "x" } as const;
 
 /**
  * {@link Verdicts}, {@link Resend}: a record's held verdicts as one string of a letter each, in its
@@ -45,6 +45,9 @@ export class Judged {
         case LETTER.applied:
           held.push({ verdict: "applied" });
           break;
+        case LETTER.reminted:
+          held.push({ verdict: "reminted", rows: Paged.encode(Judged.#rows(packed, held.length)) });
+          break;
         case LETTER.replaced:
           held.push({ verdict: "replaced", ...(correction === undefined ? {} : { correction }) });
           break;
@@ -59,5 +62,29 @@ export class Judged {
       }
     }
     return held;
+  }
+
+  /** {@link Reminted} */
+  static #rows(
+    this: void,
+    packed: HeldVerdicts,
+    at: number,
+  ): { address: string[]; row: ArrayBuffer }[] {
+    const rows: { address: string[]; row: ArrayBuffer }[] = [];
+    let parts: Uint8Array[] = [];
+    for (const entry of Paged.decode(packed.keyed ?? [])) {
+      if (entry.at !== at) continue;
+      parts.push(new Uint8Array(entry.row));
+      if (entry.more === true) continue;
+      const row = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+      let from = 0;
+      for (const part of parts) {
+        row.set(part, from);
+        from += part.length;
+      }
+      rows.push({ address: [...entry.address], row: row.buffer });
+      parts = [];
+    }
+    return rows;
   }
 }

@@ -119,13 +119,15 @@ Claim:
 
 Resend:
   rule: >-
-    A settled counter resent with the same claim is answered from its receipt as it was first
-    answered (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
+    A settled counter resent with the same claim is answered from its receipt as the deployment
+    last judged it: as it was first answered, or refused where a fold since flipped it
+    (fields/log.yaml, Flipped) (outcome, inserted rows, scheduled functions, upload URLs, revisions, a refusal's
     error, each field its call held bare with the index the judge gave its pusher:
     sync/reclaim.yaml, Resent), and its handler does not run again; one resent with another claim of its seed is
     answered `reclaimed` (`EMBEDDED_REPLAY_RECLAIMED`), one whose receipt holds another seed,
     another record, `taken` (sync/reclaim.yaml, Taken), and one at or below the acknowledged
-    counter `acked`, which retired its receipt, `acked`. A component call that settles records
+    counter `acked`, which retired its receipt, `acked`. A held field's minted rows are no part
+    of the claim; one resent with rows minted again is answered as Reminted says. A component call that settles records
     keeps their receipts in one document of their writer, each at its counter's place from the
     first through the last,
     and starts another only where the next would carry one past Convex's document bounds, so a call
@@ -151,6 +153,23 @@ Resend:
     times, never its whole document a flip; a document filed again so, or packed again by held
     verdicts, keeps the last counter the one it replaces was filed under (Retired).
   from: [Claim, principles.NoLoss, principles.Cost]
+
+Reminted:
+  rule: >-
+    A settled record's receipt keeps the held rows its push sent, each by its held field's place,
+    paged across its documents as its other lists are, a row past a document's bytes split in
+    order, so no push fails on them untyped; they leave once `acked` covers the record, by the
+    step that retires its document or, where the document stands past `acked`, by that step's
+    patch of it (Retired), never by elapsed time. A resend whose held rows of a field its receipt
+    answered applied are not the receipt's, its store having minted the record again (a restored
+    copy's, sync/reclaim.yaml, Copies), is answered from its receipt with that field `reminted`
+    and the receipt's rows of it, and every later record of its call goes again: the device takes
+    the receipt's rows as the record's, each key and id it minted becoming the receipt's in order,
+    rewrites each later record naming them, and sends those again, so a later record's op names
+    the char or item the deployment's log holds of the record, and none is lost or doubled. A
+    record's key is a dense position between the neighbours its minter saw (fields/log.yaml,
+    Runs), so a record minted twice holds other keys, and only the receipt's rows name the log's.
+  from: [Resend, Retired, fields/merge.Verdicts, principles.NoLoss]
 
 Asked:
   rule: >-

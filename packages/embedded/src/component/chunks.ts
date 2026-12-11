@@ -13,7 +13,6 @@ import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
 import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
 import { judged } from "./chunked/trial";
-import { Adoptions } from "./chunked/adoptions";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
@@ -46,7 +45,6 @@ import { Log as Logged, ORIGIN } from "./sequenced/log";
 import { ROWS } from "./chunked/fold";
 import { nextValidator, statusAnswerValidator, statusValidator } from "./status";
 import type {
-  Adopted,
   Behind,
   Follow,
   Hold,
@@ -96,12 +94,6 @@ const rowValidator = () =>
     kept: v.optional(keptValidator()),
     /** The partition key of the principal the call's device signed in as. */
     principal: v.optional(v.string()),
-    /** The control version counter the call's view adopted an outside write over. */
-    stood: v.optional(v.number()),
-    /** How many of the window's logged adoptions that view stood on, where more than one. */
-    level: v.optional(v.number()),
-    /** The adoption that view derived past the window's log, logged with the row. */
-    adoption: v.optional(adoptionValidator()),
   });
 
 /** A row of the push a hold runs in, folded there and never logged ({@link Hold}). */
@@ -110,13 +102,9 @@ const ownedValidator = () =>
     writer: v.string(),
     records: v.bytes(),
     seed: v.optional(v.string()),
+    pair: v.optional(pairValidator()),
     principal: v.optional(v.string()),
   });
-
-/** The adoption a push's view derived past the window's log, logged before its field folds
- * (docs/spec/fields/log.yaml, Adopted). */
-const adoptionValidator = () =>
-  v.object({ index: v.number(), writer: v.string(), digest: v.string(), value: v.any() });
 
 const askedValidator = () => ({
   field: v.string(),
@@ -163,6 +151,7 @@ const shippedValidator = () =>
     kind: v.literal("started"),
     control: versionValidator(),
     seed: v.string(),
+    seeded: v.optional(versionValidator()),
     row: v.object({ version: v.optional(versionValidator()), digest: v.string() }),
     router: v.bytes(),
     directory: v.optional(v.bytes()),
@@ -215,6 +204,7 @@ const shipped = (
   kind: "started",
   control: answer.control,
   seed: answer.seed,
+  ...(answer.seeded === undefined ? {} : { seeded: answer.seeded }),
   row: answer.row,
   router: stored(answer.router),
   ...(answer.directory === undefined ? {} : { directory: stored(answer.directory) }),
@@ -432,9 +422,6 @@ const holdArgs = () => ({
   fields: pagedValidator(
     v.object({
       ...askedValidator(),
-      stood: v.optional(v.number()),
-      level: v.optional(v.number()),
-      adoption: v.optional(adoptionValidator()),
       unstarted: v.optional(v.literal(true)),
       named: v.optional(
         v.object({ writer: v.string(), index: v.number(), version: versionValidator() }),
@@ -464,9 +451,6 @@ const holdArgs = () => ({
         field: v.string(),
         rowId: v.string(),
         last: v.number(),
-        stood: v.optional(v.number()),
-        level: v.optional(v.number()),
-        adoption: v.optional(adoptionValidator()),
       }),
     ),
     forget: pagedValidator(v.id("chunkMarkers")),
@@ -480,8 +464,7 @@ type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
 
 /** {@link Hold}: every field a push holds in its write, folded in one transaction, in order,
  * the fields of a row read together, each with the push's own rows of it, which its log writes
- * only where the fold did not apply them, and the adoption its view derived past the window's
- * log, logged first ({@link Adopted}). It answers no chunks: a device lands its own write by its
+ * only where the fold did not apply them. It answers no chunks: a device lands its own write by its
  * field's chunks read, at the transition that read answers, with the rest of its row
  * ({@link Holds}). A field `unstarted` is one the push's check read holding
  * no control on the push's own snapshot, in its read set, which the fold starts without reading
@@ -572,20 +555,8 @@ const folds = async (
   const answers = [];
   const patched = new Patched();
   const left = { bytes: 0, documents: 0 };
-  const adoptions = new Adoptions(store);
   const holds = new Map<string, { held: boolean; left: boolean }>();
-  for (const {
-    stood,
-    level,
-    adoption,
-    unstarted,
-    left: seated,
-    framed,
-    logged,
-    cuts,
-    room,
-    ...field
-  } of fields) {
+  for (const { unstarted, left: seated, framed, logged, cuts, room, ...field } of fields) {
     const cut = through === undefined ? undefined : cuts?.[through - 1];
     const asked =
       cut === undefined
@@ -601,17 +572,6 @@ const folds = async (
               ),
             })),
           };
-    if (
-      adoption !== undefined &&
-      (stood === undefined ||
-        !(await adoptions.log(
-          { field: asked.field, rowId: asked.rowId },
-          stood,
-          (level ?? 1) - 1,
-          adoption,
-        )))
-    )
-      throw new ConvexError({ embeddedUnread: true });
     const kind = ensureKind(asked.kind);
     const folding = new Folder(store, room === undefined ? undefined : { order, room });
     const folded = await folding.run({ ...asked, kind }, unstarted === true ? null : undefined);

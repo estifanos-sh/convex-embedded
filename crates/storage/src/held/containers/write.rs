@@ -9,12 +9,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
 use sequence::chunk::fold::{self, Content, Doc as Read, Edited};
-use sequence::chunk::items::{Ids, ItemId};
-use sequence::chunk::key::{Author, Inc, Minter, Tie, Who};
+use sequence::chunk::items::{Ids, Item, ItemId};
+use sequence::chunk::key::{Author, Inc, Minter, Run, Tie, Who};
 use sequence::chunk::keyed::Slots;
 use sequence::chunk::map::Map;
 use sequence::chunk::op::Op;
 use sequence::chunk::router::{Entry, Router};
+use sequence::chunk::text::{Span, count};
 use sequence::chunk::values::Valued;
 use std::collections::VecDeque;
 use value::Value;
@@ -101,6 +102,61 @@ impl Containers {
         self.note(&traced);
         self.recycle(traced);
         Ok(None)
+    }
+
+    /// docs/spec/mutations/admission.yaml, Reminted
+    pub fn reminted(&mut self, counter: i64, mut rows: Vec<Edited>) -> Result<(), StorageError> {
+        let record = self.records.get(&counter).ok_or_else(|| lost("record"))?;
+        respelled(&mut rows, &record.edits);
+        let mut keys: FxHashMap<(Vec<String>, Run, i64), (Run, i64)> = FxHashMap::default();
+        let mut ids: FxHashMap<ItemId, ItemId> = FxHashMap::default();
+        for edited in &record.edits {
+            let theirs: Vec<&Edited> = rows
+                .iter()
+                .filter(|row| row.address == edited.address)
+                .collect();
+            let (mine, minted) = placed(std::slice::from_ref(&edited));
+            let (logged, named) = placed(&theirs);
+            for ((run, off), to) in mine.into_iter().zip(logged) {
+                keys.insert((edited.address.clone(), run, off), to);
+            }
+            ids.extend(minted.into_iter().zip(named));
+        }
+        let later: Vec<i64> = self
+            .records
+            .range(counter.saturating_add(1)..)
+            .map(|(later, _)| *later)
+            .collect();
+        for later in later {
+            let draft = self.records.get_mut(&later).ok_or_else(|| lost("record"))?;
+            for edited in &mut draft.edits {
+                let address = edited.address.clone();
+                for op in &mut edited.ops {
+                    renamed(
+                        op,
+                        &|run, off| keys.get(&(address.clone(), Run::clone(run), off)).cloned(),
+                        &ids,
+                    );
+                }
+            }
+            self.unsaved_records.push(draft.dot());
+        }
+        let draft = self
+            .records
+            .get_mut(&counter)
+            .ok_or_else(|| lost("record"))?;
+        draft.edits = rows;
+        self.unsaved_records.push(draft.dot());
+        self.refold.mark(true);
+        let later: Vec<i64> = self
+            .records
+            .range(counter.saturating_add(1)..)
+            .map(|(later, _)| *later)
+            .collect();
+        for later in later {
+            self.release(later);
+        }
+        Ok(())
     }
 
     /// docs/spec/fields/log.yaml, Unlanded: the seed stands as the field's first state.
@@ -1111,4 +1167,165 @@ fn reached_mut<'a>(value: &'a mut Value, address: &[String]) -> Option<&'a mut V
         Value::Object(fields) => fields.get_mut(key),
         _ => None,
     })
+}
+
+/// docs/spec/mutations/admission.yaml, Reminted
+fn placed(edits: &[&Edited]) -> (Vec<(Run, i64)>, Vec<ItemId>) {
+    let mut keys = Vec::new();
+    let mut ids = Vec::new();
+    for op in edits.iter().flat_map(|edited| &edited.ops) {
+        let (spans, items): (&[Span], &[Item]) = match op {
+            Op::Insert { spans, .. } => (spans, &[]),
+            Op::Put { spans, items } | Op::Nest { spans, items, .. } => (spans, items),
+            Op::Move { span, .. } | Op::Hang { span, .. } => (std::slice::from_ref(span), &[]),
+            _ => (&[], &[]),
+        };
+        for span in spans {
+            for k in 0..span.len {
+                keys.push((Run::clone(&span.run), span.off + count(k)));
+            }
+        }
+        ids.extend(items.iter().map(|item| item.id));
+    }
+    (keys, ids)
+}
+
+/// docs/spec/mutations/admission.yaml, Reminted
+type Placed<'a> = dyn Fn(&Run, i64) -> Option<(Run, i64)> + 'a;
+
+/// docs/spec/mutations/admission.yaml, Reminted
+fn renamed(op: &mut Op, key: &Placed, ids: &FxHashMap<ItemId, ItemId>) {
+    let id = |id: &mut ItemId| {
+        if let Some(to) = ids.get(id) {
+            *id = *to;
+        }
+    };
+    match op {
+        Op::Drop { id: item }
+        | Op::Set { id: item, .. }
+        | Op::Move { id: item, .. }
+        | Op::Keyed {
+            item: Some(item), ..
+        } => id(item),
+        Op::Hang {
+            id: item, parent, ..
+        } => {
+            id(item);
+            if let Some(parent) = parent {
+                id(parent);
+            }
+        }
+        Op::Nest {
+            parent: Some(parent),
+            ..
+        } => id(parent),
+        Op::Ahead(inner) => {
+            renamed(inner, key, ids);
+            return;
+        }
+        _ => {}
+    }
+    let (Op::Delete { spans } | Op::Mark { spans, .. }) = op else {
+        return;
+    };
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+    for span in spans.iter() {
+        for k in 0..span.len {
+            let at = span.off + count(k);
+            let (run, off) = key(&span.run, at).unwrap_or_else(|| (Run::clone(&span.run), at));
+            match out.last_mut() {
+                Some(last) if *last.run == *run && last.off + count(last.len) == off => {
+                    last.len += 1;
+                }
+                _ => out.push(Span { run, off, len: 1 }),
+            }
+        }
+    }
+    *spans = out;
+}
+
+/// docs/spec/mutations/admission.yaml, Reminted
+pub(crate) fn respelled(rows: &mut [Edited], ours: &[Edited]) {
+    let who = |edits: &[&Edited]| {
+        placed(edits)
+            .0
+            .first()
+            .and_then(|(run, _)| sequence::chunk::key::author(run))
+            .map(|author| author.who())
+    };
+    let (Some(from), Some(to)) = (
+        who(&rows.iter().collect::<Vec<_>>()),
+        who(&ours.iter().collect::<Vec<_>>()),
+    ) else {
+        return;
+    };
+    if from == to {
+        return;
+    }
+    let Some(tie) = placed(&rows.iter().collect::<Vec<_>>())
+        .0
+        .first()
+        .and_then(|(run, _)| sequence::chunk::key::tie(run))
+    else {
+        return;
+    };
+    let run = |run: &mut Run| {
+        if run.iter().any(|element| element.tie() == Some(tie)) {
+            *run = run
+                .iter()
+                .map(|element| {
+                    if element.tie() == Some(tie) {
+                        element.named(to)
+                    } else {
+                        element.clone()
+                    }
+                })
+                .collect();
+        }
+    };
+    let id = |id: &mut ItemId| {
+        if id.author.who() == from {
+            id.author = Author::new(to, id.author.minter());
+        }
+    };
+    for op in rows.iter_mut().flat_map(|edited| &mut edited.ops) {
+        respell(op, &run, &id);
+    }
+}
+
+fn respell(op: &mut Op, run: &dyn Fn(&mut Run), id: &dyn Fn(&mut ItemId)) {
+    for span in op.spans_mut() {
+        run(&mut span.run);
+    }
+    match op {
+        Op::Put { items, .. } => {
+            for item in items.iter_mut() {
+                id(&mut item.id);
+            }
+        }
+        Op::Nest { parent, items, .. } => {
+            for item in items.iter_mut() {
+                id(&mut item.id);
+            }
+            if let Some(parent) = parent {
+                id(parent);
+            }
+        }
+        Op::Drop { id: item }
+        | Op::Set { id: item, .. }
+        | Op::Move { id: item, .. }
+        | Op::Keyed {
+            item: Some(item), ..
+        } => id(item),
+        Op::Hang {
+            id: item, parent, ..
+        } => {
+            id(item);
+            if let Some(parent) = parent {
+                id(parent);
+            }
+        }
+        Op::Ahead(inner) => respell(inner, run, id),
+        _ => {}
+    }
 }

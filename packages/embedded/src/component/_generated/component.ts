@@ -62,7 +62,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         {
           admissions: Array<any>;
-          adoptions?: Array<any>;
           asked: Array<string>;
           behind?: true;
           bodies: Array<any>;
@@ -87,6 +86,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           kind: any;
           name: string;
           own?: Array<{
+            pair?: {
+              control?: { counter: number; nonce: string };
+              row?: { counter: number; nonce: string };
+              seed?: string;
+            };
             principal?: string;
             records: ArrayBuffer;
             seed?: string;
@@ -164,6 +168,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 version?: { counter: number; nonce: string };
               };
               seed: string;
+              seeded?: { counter: number; nonce: string };
               status: null | { counter: number; through?: number };
             }
           | {
@@ -195,6 +200,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 version?: { counter: number; nonce: string };
               };
               seed: string;
+              seeded?: { counter: number; nonce: string };
               status: null | { counter: number; through?: number };
             }
         >,
@@ -206,12 +212,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           fields: Array<
             Array<{
-              adoption?: {
-                digest: string;
-                index: number;
-                value: any;
-                writer: string;
-              };
               cuts?: Array<number>;
               digest?: string;
               entry?: { counter: number; nonce: string };
@@ -224,7 +224,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               kind: any;
               left?: string;
-              level?: number;
               logged: number;
               moved?: true;
               name: string;
@@ -234,6 +233,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writer: string;
               };
               own?: Array<{
+                pair?: {
+                  control?: { counter: number; nonce: string };
+                  row?: { counter: number; nonce: string };
+                  seed?: string;
+                };
                 principal?: string;
                 records: ArrayBuffer;
                 seed?: string;
@@ -243,7 +247,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rest: number;
               room?: string;
               rowId: string;
-              stood?: number;
               table: string;
               unstarted?: true;
               value?: any;
@@ -255,21 +258,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             deployed?: number;
             forget: Array<Array<string>>;
             held?: number;
-            rows: Array<
-              Array<{
-                adoption?: {
-                  digest: string;
-                  index: number;
-                  value: any;
-                  writer: string;
-                };
-                field: string;
-                last: number;
-                level?: number;
-                rowId: string;
-                stood?: number;
-              }>
-            >;
+            rows: Array<Array<{ field: string; last: number; rowId: string }>>;
             trusted?: { logged: null | number; stamp: string };
             verdicts: Array<
               Array<{
@@ -283,6 +272,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     Array<{ at: number; correction: ArrayBuffer }>
                   >;
                   each: string;
+                  keyed?: Array<
+                    Array<{
+                      address: Array<string>;
+                      at: number;
+                      field: string;
+                      more?: true;
+                      row: ArrayBuffer;
+                    }>
+                  >;
                 };
               }>
             >;
@@ -371,12 +369,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           marked?: true;
           rows: Array<
             Array<{
-              adoption?: {
-                digest: string;
-                index: number;
-                value: any;
-                writer: string;
-              };
               field: string;
               kept?: {
                 bytes: number;
@@ -390,7 +382,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 version: { counter: number; nonce: string };
               };
               last: number;
-              level?: number;
               name: string;
               pair?: {
                 control?: { counter: number; nonce: string };
@@ -402,7 +393,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rowId: string;
               seed?: string;
               seq: number;
-              stood?: number;
               wake: string;
             }>
           >;
@@ -419,6 +409,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   Array<{ at: number; correction: ArrayBuffer }>
                 >;
                 each: string;
+                keyed?: Array<
+                  Array<{
+                    address: Array<string>;
+                    at: number;
+                    field: string;
+                    more?: true;
+                    row: ArrayBuffer;
+                  }>
+                >;
               };
             }>
           >;
@@ -480,12 +479,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           fields: Array<
             Array<{
-              adoption?: {
-                digest: string;
-                index: number;
-                value: any;
-                writer: string;
-              };
               cuts?: Array<number>;
               digest?: string;
               entry?: { counter: number; nonce: string };
@@ -498,7 +491,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               kind: any;
               left?: string;
-              level?: number;
               logged: number;
               moved?: true;
               name: string;
@@ -508,6 +500,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 writer: string;
               };
               own?: Array<{
+                pair?: {
+                  control?: { counter: number; nonce: string };
+                  row?: { counter: number; nonce: string };
+                  seed?: string;
+                };
                 principal?: string;
                 records: ArrayBuffer;
                 seed?: string;
@@ -517,7 +514,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               rest: number;
               room?: string;
               rowId: string;
-              stood?: number;
               table: string;
               unstarted?: true;
               value?: any;
@@ -579,7 +575,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           snaps: Array<
             Array<{
               admissions: Array<any>;
-              adoptions?: Array<any>;
               asked: Array<string>;
               behind?: true;
               bodies: Array<any>;
@@ -596,7 +591,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           stamp: string;
           writer: {
             admissions: Array<any>;
-            adoptions?: Array<any>;
             asked: Array<string>;
             behind?: true;
             bodies: Array<any>;
@@ -733,6 +727,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 Array<{ at: number; correction: ArrayBuffer }>
               >;
               each: string;
+              keyed?: Array<
+                Array<{
+                  address: Array<string>;
+                  at: number;
+                  field: string;
+                  more?: true;
+                  row: ArrayBuffer;
+                }>
+              >;
             };
             outcome:
               | "merge"
@@ -1213,6 +1216,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             filed: Array<string>;
             from?: number;
             identity?: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
             minted: number;
             outcome: "merge" | "head" | "none" | "rejected" | "limitExceeded";
             rendering: boolean;
@@ -1340,6 +1352,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 Array<{ at: number; correction: ArrayBuffer }>
               >;
               each: string;
+              keyed?: Array<
+                Array<{
+                  address: Array<string>;
+                  at: number;
+                  field: string;
+                  more?: true;
+                  row: ArrayBuffer;
+                }>
+              >;
             };
             outcome:
               | "merge"
@@ -1513,8 +1534,26 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             code?: string;
             corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
             each: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
           };
           identity?: string;
+          keyed?: Array<
+            Array<{
+              address: Array<string>;
+              at: number;
+              field: string;
+              more?: true;
+              row: ArrayBuffer;
+            }>
+          >;
           minted: number;
           root: string;
           rows: Array<ArrayBuffer>;
@@ -1551,6 +1590,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             code?: string;
             corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
             each: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
           };
           outcome:
             | "merge"
@@ -1619,6 +1667,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             epoch: string | null;
             from?: number;
             identity?: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
             minted: number;
             root: string;
             rows: Array<ArrayBuffer>;
@@ -1645,6 +1702,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             code?: string;
             corrections?: Array<Array<{ at: number; correction: ArrayBuffer }>>;
             each: string;
+            keyed?: Array<
+              Array<{
+                address: Array<string>;
+                at: number;
+                field: string;
+                more?: true;
+                row: ArrayBuffer;
+              }>
+            >;
           };
           outcome:
             | "merge"

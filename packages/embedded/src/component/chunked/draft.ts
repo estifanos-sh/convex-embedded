@@ -46,6 +46,10 @@ export class Draft extends ConvexReads implements Store {
     return ConvexStore.nonce();
   }
 
+  flip(): Promise<void> {
+    return Promise.resolve();
+  }
+
   insert<T extends Chunked>(table: T, value: Fields<T>): Promise<Id<T>> {
     const id = `draft${this.#minted++}`;
     if (!Draft.#id(table, id)) throw new EmbeddedInvariantError("chunked: a draft id refused");
@@ -282,15 +286,6 @@ export class Draft extends ConvexReads implements Store {
       (doc) => [doc.field],
     );
     return hosted ?? null;
-  }
-
-  override async adoptions(field: string): Promise<Doc<"chunkAdoptions">[]> {
-    return this.#over(
-      "chunkAdoptions",
-      await super.adoptions(field),
-      (doc) => doc.field === field,
-      (doc) => [doc.field, doc.index],
-    );
   }
 
   override async admission(writer: string): Promise<Doc<"admissions"> | null> {

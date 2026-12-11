@@ -3,9 +3,16 @@
  * `S` is built from, read on the check query's snapshot and carried to the push, which builds `S`
  * from them ({@link Head}).
  */
-import type { Adopted, Applied, Behind, Born } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Applied,
+  Behind,
+  Born,
+  Named,
+  Reseeded,
+} from "../../../../../docs/spec/fields/log.yaml";
 import type { Kind } from "../../sequence/schema";
 import { Addressed } from "./addressed";
+import { Container } from "./container";
 import { Field, PENDING } from "./field";
 import type { Head } from "./head";
 import { Own } from "./own";
@@ -53,17 +60,31 @@ export class Check {
 
   /** The documents `S` reads: the control and head, the chunks and maps the own rows and the
    * call's ops reach, each record applied as the push applies it so the next one's reads are
-   * `S`'s (every chunk when the row is not the chunks' or the window logged an adoption,
-   * {@link Adopted}), the root's keyed chunks that hold its nested containers' keys, the writer's
+   * `S`'s (every chunk for a call that asks them whole), the root's keyed chunks that hold its nested containers' keys, the writer's
    * dictionary entry and the entry of each writer index the call's ops name, its own unfolded rows
    * or the state its last call kept of them ({@link Applied}); the writer's markers and admission
    * are {@link Check.writer}'s. An answer whose snapshot predates the state the
    * device keyed against, a chunk or a dictionary entry its ops name, is `behind`, and so is every
    * answer on a field unstarted there: nothing on it names the value its records were seeded on
-   * ({@link Behind}). */
+   * ({@link Behind}). One whose row its control does not render reads no chunk, for the push opens
+   * the first state of that row ({@link Reseeded}). */
   async field(asked: Asked): Promise<Snap> {
     const recorded = new Recorded(this.reads);
-    const field = await Field.open(recorded, asked.field, asked.kind);
+    try {
+      return await this.#field(asked, recorded);
+    } catch (error) {
+      if (!Container.unnamedError(error)) throw error;
+      await recorded.own(asked.field, asked.writer);
+      return recorded.snap;
+    }
+  }
+
+  /** {@link Named} */
+  async #field(asked: Asked, recorded: Recorded): Promise<Snap> {
+    const field = await Field.open(recorded, asked.field, asked.kind, {
+      kind: "digest",
+      digest: asked.digest,
+    });
     if (field === undefined) {
       if (asked.unstarted === true) return { ...recorded.snap, behind: true };
       const first = { version: FIRST, seed: asked.digest };
@@ -73,9 +94,13 @@ export class Check {
       return { ...recorded.snap, behind: true };
     }
     const named = await recorded.name(asked.field, asked.writer);
+    if (asked.digest !== field.control.digest) {
+      await recorded.own(asked.field, asked.writer);
+      return recorded.snap;
+    }
     const own = named?.index ?? PENDING;
     const tie = writerTie(asked.writer);
-    if (asked.whole === true || field.adopts(asked.digest)) {
+    if (asked.whole === true) {
       await field.all();
       for (const row of await recorded.own(asked.field, asked.writer))
         for (const record of Records.decode(row.records, row.writer).records)

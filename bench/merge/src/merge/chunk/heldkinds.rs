@@ -1405,6 +1405,7 @@ pub(super) fn answered(hosted: &Hosted, status: Option<Status>, counter: u64) ->
             nonce: counter + 1,
         },
         seed: hosted.seed,
+        seeded: None,
         page: Page {
             row: None,
             digest: u128::from(counter),
@@ -1661,6 +1662,7 @@ fn rawed() -> Out<Value> {
         Ok(Chunks::Started {
             control,
             seed,
+            seeded: None,
             page,
             writer,
             own,
@@ -2434,6 +2436,7 @@ fn listed(hosted: &Hosted, page: Page) -> Out<Chunks> {
             nonce: u64::from(hosted.version) + 1,
         },
         seed: hosted.seed,
+        seeded: None,
         page,
         writer: writer(3),
         own: None,

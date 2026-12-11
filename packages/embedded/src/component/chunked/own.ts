@@ -9,8 +9,8 @@ import type { Kept } from "./applied";
 import type { Field } from "./field";
 import { Records } from "./records";
 import type { Reads } from "./store";
-import { type Version, sameVersion } from "./version";
-import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
+import { type Pair, type Version, sameVersion, unseeded } from "./version";
+import type { Applied, Reseeded } from "../../../../../docs/spec/fields/log.yaml";
 
 export class Own {
   constructor(private readonly reads: Reads) {}
@@ -31,17 +31,19 @@ export class Own {
   }
 
   /** The writer's rows applied to `field`'s `S` under its index `own`, or, given the state `kept`
-   * the check trusted, `S` standing as that left it: rolled back whole when `S` adopted an outside
-   * write or stands on another seed than the one it was kept on, which a check reading every row
-   * then reads. */
+   * the check trusted, `S` standing as that left it: rolled back whole when `S` is a first state or
+   * stands on another seed than the one it was kept on, which a check reading every row then
+   * reads; a row keyed against a state a re-seed replaced stands in no `S`. */
   async apply(field: Field, writer: string, own: number, kept: Kept | undefined): Promise<void> {
     if (kept !== undefined) {
-      if (field.adopting || kept.seed !== field.control.seed)
+      if (field.first !== undefined || kept.seed !== field.control.seed)
         throw new ConvexError({ embeddedUnread: true });
       await field.stand(kept);
       return;
     }
     for (const row of await this.reads.own(field.field, writer)) {
+      if (Own.replaced(field, row) || (row.seed !== undefined && row.seed !== field.control.seed))
+        continue;
       const through = field.control.cursor.through;
       const first = row.ts === field.control.cursor.ts && row.seq === field.control.cursor.seq + 1;
       for (const record of Records.decode(row.records, row.writer).records) {
@@ -51,5 +53,10 @@ export class Own {
         await field.apply(ops, own, await field.judge(ops, own));
       }
     }
+  }
+
+  /** {@link Reseeded} */
+  static replaced(this: void, field: Field, row: { readonly pair?: Pair }): boolean {
+    return unseeded(row.pair?.control, field.control.seeded);
   }
 }

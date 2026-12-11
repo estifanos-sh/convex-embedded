@@ -565,12 +565,9 @@ const entries = {
 
 export const embeddedManifest = /* @__PURE__ */ stampManifest(entries, analysis, contexts);
 
-export const moduleGraphHash = "e7b470145b69b794a4eff5f8d5d49892f9ab019bde696631090cc3ff85b1f0f8";
+export const moduleGraphHash = "21194dda726e1ff0b5556106511a9456c1dd0b4ab8da40f35425adaaa1923fbe";
 
-export const schemaHash = "933ca631d60d8247a52e89acb4fd9e7a368b05b628e1b4e65ba4ae36ceb2f877";
-
-// The public key the device pack is signed with, which a Node or Bun worker installs it under.
-export const packKey = "3625e39135eeec4c838d0f4f28ab0511254a2861c11173d3312ce83cd87ea9a5";
+export const schemaHash = "7b45a6e0d1c6e9c8e8c4f20054a7b04e768f8ea69570757aceb043988d9f609d";
 
 // Device-only modules by their specifiers from this module, never as `import()`: a bundler
 // follows a literal `import()` even where nothing calls it, and this module is in the

@@ -1454,9 +1454,27 @@ fn each<'a, T>(
 
 /// docs/spec/fields/log.yaml, Prepared
 fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
-    let entry = Spans::exact(bytes, "held verdict", &["verdict", "correction", "code"])?;
+    let entry = Spans::exact(
+        bytes,
+        "held verdict",
+        &["verdict", "correction", "code", "rows"],
+    )?;
     Ok(match entry.word("verdict")? {
         "applied" => crate::held::Verdict::Applied,
+        // docs/spec/mutations/admission.yaml, Reminted
+        "reminted" => crate::held::Verdict::Reminted(each(entry.paged("rows")?, |row| {
+            let row = Spans::exact(row, "reminted row", &["address", "row"])?;
+            let address = row
+                .array("address")?
+                .map(|key| match Value::decode(key) {
+                    Ok(Value::String(key)) => Ok(key),
+                    _ => Err(RemoteError::protocol(
+                        "embedded:push reminted address holds a key that is no string",
+                    )),
+                })
+                .collect::<RemoteResult<Vec<String>>>()?;
+            Ok((address, row.bytes("row")?))
+        })?),
         "replaced" if entry.present("correction").is_none() => crate::held::Verdict::Retracted,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
@@ -1475,7 +1493,7 @@ fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
         ),
         _ => {
             return Err(RemoteError::protocol(
-                "embedded:push held verdict is none of applied, replaced, refused",
+                "embedded:push held verdict is none of applied, reminted, replaced, refused",
             ));
         }
     })

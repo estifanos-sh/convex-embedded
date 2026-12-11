@@ -109,10 +109,12 @@ const FRESH: u32 = 1000;
 /// a chunk answer of the retired writer lands while its admitted record waits unanswered
 /// (docs/spec/sync/reclaim.yaml, Wait). Seed 1330: a born call's record drawn to flip, its
 /// answer lost to a power cut and the call sent again (docs/spec/fields/log.yaml, Born).
+/// Seed 470: docs/spec/mutations/admission.yaml, Reminted.
 const KEPT: &[&str] = &[
     r#"{"seed":286,"kind":"list","size":5,"devices":1,"steps":[{"t":"write","d":0,"pick":0.056656476808711886,"at":0.9343745075166225,"run":0.809860264416784},{"t":"write","d":0,"pick":0.007189565105363727,"at":0.6295718909241259,"run":0.2491203632671386},{"t":"write","d":0,"pick":0.059304338647052646,"at":0.681174831930548,"run":0.4543174437712878},{"t":"fly","d":0},{"t":"write","d":0,"pick":0.3610225236043334,"at":0.14031238062307239,"run":0.6749759456142783},{"t":"refuse","d":0,"pick":0.5997418933548033,"at":0.567169141722843},{"t":"cut","d":0},{"t":"write","d":0,"pick":0.8489571996033192,"at":0.7313190069980919,"run":0.1457100505940616}],"unstarted":true,"named":true,"keys":4,"born":true}"#,
     r#"{"seed":251,"kind":"text","size":0,"devices":1,"steps":[{"t":"write","d":0,"pick":0.537516464246437,"at":0.5032000858336687,"run":0.42223371053114533},{"t":"fly","d":0},{"t":"hosted","pick":0.07807183382101357,"at":0.32956305937841535,"stale":4},{"t":"cut","d":0}],"unstarted":true,"named":false,"keys":4,"born":true}"#,
     r#"{"seed":1330,"kind":"list","size":0,"devices":1,"steps":[{"t":"flip","d":0,"pick":0.22233444778248668,"at":0.2064973080996424},{"t":"fly","d":0},{"t":"cut","d":0}],"unstarted":true,"named":false,"keys":4,"born":true}"#,
+    r#"{"seed":470,"kind":"rich","size":0,"devices":2,"steps":[{"t":"write","d":1,"pick":0.5480141146108508,"at":0.5517738244961947,"run":0.05766024417243898},{"t":"hosted","pick":0.3082992776762694,"at":0.0055144354701042175,"stale":1},{"t":"reopen","d":1},{"t":"push","d":1,"stale":4},{"t":"restore","d":1},{"t":"write","d":1,"pick":0.687705225078389,"at":0.6928863495122641,"run":0.0},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0},{"t":"restore","d":1},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0},{"t":"cut","d":1},{"t":"reconnect","d":1},{"t":"push","d":1,"stale":0}],"unstarted":true,"named":false,"keys":4,"born":false}"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1066,6 +1068,7 @@ struct Ran {
     replaced: u64,
     retracted: u64,
     moved: u64,
+    reminted: u64,
     renamed: u64,
     /// Power cuts drawn, the fresh writers opened, and the marker's fences.
     cuts: u64,
@@ -1137,6 +1140,7 @@ impl<'a> System<'a> {
             replaced: self.deployment.replaced,
             retracted: self.deployment.retracted,
             moved: self.deployment.moved,
+            reminted: self.deployment.reminted,
             renamed: self.renamed,
             cuts: self.cuts,
             rotations: self.rotations,
@@ -1806,6 +1810,11 @@ impl<'a> System<'a> {
         if !sealing.is_empty() {
             said.push(format!("named {} retired writer(s) sealed", sealing.len()));
         }
+        for kept in &mut self.devices.get_mut(d).ok_or("no device")?.records {
+            if self.deployment.unkeyed.contains(&(whom.0, kept.counter)) {
+                kept.judge = Judge::Runs;
+            }
+        }
         if !flipped.is_empty() {
             said.push(format!("its fold refused {flipped:?}, marked"));
         }
@@ -2209,10 +2218,18 @@ impl<'a> System<'a> {
             self.device(d)?.online = true;
             // A call carries one writer's records (docs/spec/sync/reclaim.yaml, Owners).
             loop {
-                let (queued, takens) = (self.device(d)?.queue.len(), self.takens);
+                let (queued, takens, reminted) = (
+                    self.device(d)?.queue.len(),
+                    self.takens,
+                    self.deployment.reminted,
+                );
                 self.push(d, false)?;
                 let left = self.device(d)?.queue.len();
-                if left == 0 || (left == queued && self.takens == takens) {
+                if left == 0
+                    || (left == queued
+                        && self.takens == takens
+                        && self.deployment.reminted == reminted)
+                {
                     break;
                 }
             }
@@ -2308,7 +2325,7 @@ fn judged(
             continue;
         }
         match verdict {
-            Verdict::Applied | Verdict::Replaced => {
+            Verdict::Applied | Verdict::Replaced | Verdict::Reminted(_) => {
                 fates.push((*counter, Fate::Sent, Some(version)));
                 if kept.judge == Judge::Flipped {
                     continue;
@@ -2740,7 +2757,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut classes: Vec<(String, Vec<u32>)> = Vec::new();
     let (mut runs, mut commits) = (0, 0u64);
     let mut kinds: BTreeMap<&str, (u32, f64)> = BTreeMap::new();
-    let mut answered = [0u64; 9];
+    let mut answered = [0u64; 10];
     let mut aligned = Aligned::default();
     let mut phased = Phased::default();
     let mut first = None;
@@ -2760,13 +2777,14 @@ pub fn run(args: &[String]) -> ExitCode {
         commits += u64::from(ran.commits);
         answered[0] += ran.replaced;
         answered[1] += ran.retracted;
-        answered[2] += ran.moved;
+        answered[2] += ran.reminted;
         answered[3] += ran.renamed;
         answered[4] += ran.cuts;
         answered[5] += u64::from(ran.rotations);
         answered[6] += ran.marks;
         answered[7] += ran.restores;
         answered[8] += ran.takens;
+        answered[9] += ran.moved;
         aligned.add(ran.aligned);
         phased.merge(&ran.phased);
         let (counted, cut) = inserts::rekeyed(seed);
@@ -2851,7 +2869,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|(kind, (n, took))| format!("{n} {kind} in {took:.2} s"))
         .collect();
     println!(
-        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} ran at head, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} restored copies, {} answered taken, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
+        "twin: {runs} histories ({}), {commits} commits, {} replaced, {} retracted, {} answered from a receipt minted again, {} minted refs renamed, {} power cuts, {} fresh writers, {} marker fences, {} restored copies, {} answered taken, {} ran at head, {} failure class(es), {} listed; wall {wall:.2} s; {:.1} histories/s; model {} lines, {} checks; first failure {}",
         kinds.join(", "),
         answered[0],
         answered[1],
@@ -2862,6 +2880,7 @@ pub fn run(args: &[String]) -> ExitCode {
         answered[6],
         answered[7],
         answered[8],
+        answered[9],
         unlisted + kept,
         classes.len() - unlisted,
         f64::from(runs) / wall,

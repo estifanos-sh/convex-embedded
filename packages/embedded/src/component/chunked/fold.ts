@@ -25,21 +25,23 @@ import type { Kind } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Lines } from "../sequenced/lines";
 import { Log, type Past } from "../sequenced/log";
-import { Field, type Judged, type Stored, type Written } from "./field";
+import { type First, Field, type Judged, type Row, type Stored, type Written } from "./field";
+import { Own } from "./own";
 import { type Logged, Records } from "./records";
 import { Bodies } from "./bodies";
 import { Folds, type Landed } from "./folds";
 import { type Fields, type Store, stored } from "./store";
-import { type Cursor, FIRST, UNFOLDED, type Version, sameVersion } from "./version";
+import { type Cursor, FIRST, type Pair, UNFOLDED, type Version, sameVersion } from "./version";
 import type {
-  Adopted,
   Collected,
   Hold,
   Prepared,
   Isolated,
+  Named,
   Parted,
   Raw,
   Repointed,
+  Reseeded,
   Settled,
   Slice,
 } from "../../../../../docs/spec/fields/log.yaml";
@@ -123,6 +125,7 @@ export interface Owned {
   readonly writer: string;
   readonly records: ArrayBuffer;
   readonly seed?: string;
+  readonly pair?: Pair;
   readonly principal?: string;
 }
 
@@ -258,6 +261,7 @@ export class Folder {
       field: row.field,
       flipped: [...flipped],
     });
+    for (const { counter, code } of flipped) await this.store.flip(row.writer, counter, code);
   }
 
   /** {@link Collected} (build4.md §9): the field of a deleted row is collected, and every row it
@@ -276,8 +280,6 @@ export class Folder {
         await this.store.delete("chunkMaps", doc._id);
       for (const doc of await this.store.names(asked.field))
         await this.store.delete("chunkNames", doc._id);
-      for (const doc of await this.store.adoptions(asked.field))
-        await this.store.delete("chunkAdoptions", doc._id);
       if (control.kept !== undefined) await new Folds(this.store).clear(asked.field);
       await this.store.delete("chunkHeads", control._id);
     }
@@ -297,26 +299,37 @@ export class Folder {
   ): Promise<{ control: Fields<"chunkHeads">; field: Field }> {
     const first = Field.first(asked, asked.kind, value, seed);
     const control = { ...first.control, ...bodies.state(first.state.encode(), undefined) };
+    await this.#lay(first, asked.field, bodies);
+    return { control, field: Field.seeded(this.store, first, asked.kind, value) };
+  }
+
+  /** {@link Named} */
+  async #lay(first: First, field: string, bodies: Bodies): Promise<void> {
     for (const body of first.bodies) bodies.write(body.inc, body.chunk);
     for (const { inc, map } of first.maps)
       await this.store.insert("chunkMaps", {
-        field: asked.field,
+        field,
         inc,
         version: first.control.version.counter,
         map: stored(map),
       });
-    return { control, field: Field.seeded(this.store, first, asked.kind, value) };
+  }
+
+  /** {@link Reseeded} */
+  async #replace(field: string, control: Stored): Promise<void> {
+    for (const doc of await this.store.bodies(field))
+      if (doc.inc !== 0 && doc.inc <= control.next) await this.store.delete("chunkBodies", doc._id);
+    for (const doc of await this.store.maps(field, ALL))
+      if (doc.inc <= control.next) await this.store.delete("chunkMaps", doc._id);
   }
 
   /** `read`: the field's control as this transaction read it, read here when not given; one read
    * before a failed isolated fold still stands, for that fold rolled back. `refused`: the flip the
    * slice's one record takes unapplied, its isolated fold having failed on it ({@link Isolated}).
    * A row value its kind does not take is adopted whole, and every record flips while it stands
-   * ({@link Raw}). The window's chain of adoptions stands first, each writer given the index its
-   * log names, and each adoption's order-dependent ops apply again just before the first row whose
-   * view stood on it, or at the slice's end, so each row folds on the side of each outside write
-   * its view was on; a field this run starts takes them once. The fold deletes the window's log
-   * with the control's next version ({@link Adopted}). */
+   * ({@link Raw}). A row value the control does not render was written outside: the fold lays the
+   * first state of that value past the control and folds the rows on it, a row logged on the
+   * state it replaced folding to nothing, for that write overwrote it ({@link Reseeded}). */
   async run(asked: Asked, read?: Stored | null, refused?: Flip): Promise<Answer> {
     const stored = read === undefined ? await this.store.head(asked.field) : read;
     const born = stored === null;
@@ -342,16 +355,27 @@ export class Folder {
         return { kind: "idle" };
       opened = await this.#start(asked, asked.read ?? asked.value, bodies, asked.digest);
       this.#born = true;
-    } else
+    } else {
+      if (asked.value === undefined) return await this.#orphans(asked, stored);
+      const read =
+        asked.read !== undefined &&
+        (asked.viewed === undefined || asked.viewed === stored.version.counter)
+          ? asked.read
+          : asked.value;
+      const row: Row =
+        read === (asked.read ?? asked.value)
+          ? { kind: "value", value: read, digest: asked.digest }
+          : { kind: "value", value: read };
       opened = {
         control: stored,
-        field: await Field.open(this.store, asked.field, asked.kind, stored),
+        field: await Field.open(this.store, asked.field, asked.kind, row, stored),
       };
+    }
     const { control, field } = opened;
     if (field === undefined) throw new EmbeddedInvariantError("chunked: a control unread");
     if (asked.value === undefined) return await this.#orphans(asked, stored);
-    const given: Given = { n: control.writers, floored: false };
-    const counter = control.version.counter + 1;
+    const given: Given = { n: field.control.writers, floored: false };
+    const counter = field.control.version.counter + 1;
     const from =
       asked.read !== undefined &&
       (stored === null || asked.viewed === undefined || asked.viewed === control.version.counter)
@@ -359,17 +383,16 @@ export class Folder {
         : asked.value;
     if (from === (asked.read ?? asked.value)) field.digest(from, asked.digest);
     await field.adopted(from);
+    const first = stored === null ? undefined : field.first;
+    if (stored !== null && first !== undefined) {
+      await this.#replace(asked.field, stored);
+      await this.#lay(first, asked.field, bodies);
+    }
     const chain = field.chain;
     for (const adoption of chain)
       if ((await this.#index(field, adoption.writer.hex, given, true)) !== adoption.index)
         throw new EmbeddedInvariantError("chunked: an adoption's index given apart");
-    let changed = field.raw && field.digest(from) !== control.digest;
-    const again = born
-      ? []
-      : chain.map((adoption) => ({
-          index: adoption.index,
-          ops: Folder.#ordered(field.kind, adoption.edits),
-        }));
+    let changed = first !== undefined || (field.raw && field.digest(from) !== control.digest);
     if (chain.length > 0) {
       await this.#write(
         field,
@@ -398,22 +421,7 @@ export class Folder {
     let applied = 0;
     let more = asked.slice?.more ?? rows.length >= ROWS;
     const bound = LIMITS.documentBytes - asked.rest;
-    let past = false;
-    let done = 0;
-    const reapply = async (upto: number): Promise<void> => {
-      const due = again.slice(done, upto);
-      done += due.length;
-      if (!past) return;
-      for (const { index, ops } of due) {
-        if (ops.length === 0) continue;
-        await field.need(ops, index);
-        if ((await field.apply(ops, index, await field.judge(ops, index))) !== undefined)
-          throw new EmbeddedInvariantError("chunked: an adoption's ops refused again");
-      }
-    };
     for (const row of rows) {
-      await reapply(row.stood === control.version.counter ? (row.level ?? 1) : 0);
-      past = true;
       const own = await this.#index(field, row.writer, given);
       const decoded = Records.decode(row.records, row.writer);
       const records = decoded.records;
@@ -430,11 +438,11 @@ export class Folder {
         last = record.counter;
         this.#taken.push({ writer: row.writer, counter: record.counter });
         changed = true;
-        if (record.retracted === true) continue;
+        if (record.retracted === true || Own.replaced(field, row)) continue;
         const ops = Records.folded(record);
         let flip: Flip | undefined;
         if (refused !== undefined) flip = refused;
-        else if (row.seed !== undefined && row.seed !== control.seed) flip = "seed";
+        else if (row.seed !== undefined && row.seed !== field.control.seed) flip = "seed";
         else if (field.raw) flip = "raw";
         else {
           await field.need(ops, own);
@@ -473,16 +481,20 @@ export class Folder {
         break;
       }
     }
-    await reapply(again.length);
     let row = from;
     if (!more && own.length > 0 && !(await this.store.narrowed(asked.table, asked.rowId))) {
       const past =
         asked.moved !== true
           ? []
           : from === asked.value
-            ? again
+            ? born
+              ? []
+              : chain.map((adoption) => ({
+                  index: adoption.index,
+                  ops: Folder.#ordered(field.kind, adoption.edits),
+                }))
             : await this.#past(field, asked.value, given);
-      for (const owned of own) await this.#own(field, owned, given, bound, control.seed);
+      for (const owned of own) await this.#own(field, owned, given, bound);
       for (const { index, ops } of past) {
         if (ops.length === 0) continue;
         await field.need(ops, index);
@@ -532,7 +544,7 @@ export class Folder {
       writers: given.n,
       bytes: field.bytes,
       cursor,
-      adopted: undefined,
+      ...(first === undefined ? {} : { seed: field.control.seed, seeded: field.control.seeded }),
       kept,
     };
     const id =
@@ -541,7 +553,6 @@ export class Folder {
         : stored._id;
     if (stored !== null) await this.store.patch("chunkHeads", id, patch);
     await bodies.flush();
-    for (const doc of field.logs) await this.store.delete("chunkAdoptions", doc._id);
     this.#wrote = { control: { ...control, ...patch, _id: id }, handed };
     return { kind: "folded", value, version, shown, records: applied, flipped: this.#flips, more };
   }
@@ -566,14 +577,9 @@ export class Folder {
   /** {@link Hold}: a row of the push this fold runs in, applied after the slice, the cursor left
    * at the slice's end. A record the fold would flip throws, so the push logs its call's rows for
    * the settle, which flips it with its marker. */
-  async #own(
-    field: Field,
-    row: Owned,
-    given: Given,
-    bound: number,
-    seed: string | undefined,
-  ): Promise<void> {
-    if (row.seed !== undefined && row.seed !== seed) throw new ConvexError({ code: FLIPS.seed });
+  async #own(field: Field, row: Owned, given: Given, bound: number): Promise<void> {
+    if (Own.replaced(field, row) || (row.seed !== undefined && row.seed !== field.control.seed))
+      throw new ConvexError({ embeddedRekey: true });
     if (field.raw) throw new ConvexError({ code: FLIPS.raw });
     const records = Records.decode(row.records, row.writer).records;
     const own = await this.#index(field, row.writer, given);
@@ -624,8 +630,7 @@ export class Folder {
     );
   }
 
-  /** The ops of an adoption's `edits` that leave what the last folded wrote, which it applies
-   * again where rows that did not see it end ({@link Adopted}). */
+  /** {@link Hold} */
   static #ordered(this: void, kind: Kind, edits: readonly Edited[]): Edited[] {
     return edits
       .map((edited) => ({

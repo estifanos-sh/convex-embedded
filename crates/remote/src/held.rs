@@ -39,6 +39,13 @@ pub struct Page {
 
 /// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::large_enum_variant,
+        reason = "docs/spec/sync/link.yaml, Folded"
+    )
+)]
 pub enum Chunks {
     Unstarted {
         page: Page,
@@ -49,6 +56,8 @@ pub enum Chunks {
         control: Version,
         /// docs/spec/fields/log.yaml, Unlanded
         seed: u128,
+        /// docs/spec/fields/log.yaml, Reseeded
+        seeded: Option<Version>,
         page: Page,
         /// docs/spec/sync/link.yaml, Folded
         writer: Writer,
@@ -246,6 +255,8 @@ pub enum Verdict {
     /// docs/spec/fields/log.yaml, Prepared
     Retracted,
     Refused(Code),
+    /// docs/spec/mutations/admission.yaml, Reminted
+    Reminted(Vec<(Vec<String>, Vec<u8>)>),
     /// docs/spec/sync/link.yaml, Called
     NotRun,
 }
@@ -264,6 +275,17 @@ pub enum Answer {
     Unread,
     /// docs/spec/sync/push.yaml, Untyped
     Kept,
+    /// docs/spec/fields/log.yaml, Rekeyed
+    Rekeyed,
+}
+
+/// docs/spec/fields/log.yaml, Reseeded, Rekeyed
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seeded {
+    /// docs/spec/fields/log.yaml, Reseeded
+    Landed(Option<Version>),
+    /// docs/spec/fields/log.yaml, Rekeyed
+    Owed,
 }
 
 /// docs/spec/sync/link.yaml, Folded
@@ -436,6 +458,8 @@ struct Hold {
     ask: bool,
     /// docs/spec/fields/log.yaml, Unlanded
     row: Option<(u128, Value, Option<Respelled>)>,
+    /// docs/spec/fields/log.yaml, Reseeded, Rekeyed
+    seeded: Seeded,
     /// docs/spec/sync/reclaim.yaml, Wait
     deferred: Option<(Chunks, u64)>,
     /// docs/spec/sync/peers.yaml, Released
@@ -755,6 +779,7 @@ impl Held {
                 pending: BTreeMap::new(),
                 ask: false,
                 row: None,
+                seeded: Seeded::Landed(None),
                 deferred: None,
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
@@ -1450,8 +1475,26 @@ impl Held {
         let writer = self.flown;
         match verdict {
             Verdict::NotRun => field(fields, name)?.keep(*counter),
-            verdict @ (Verdict::Applied | Verdict::Replaced) => {
+            verdict @ (Verdict::Applied | Verdict::Replaced | Verdict::Reminted(_)) => {
                 self.order.remove(seq);
+                if let Verdict::Reminted(rows) = &verdict {
+                    let tie = writer.tie();
+                    let mut edits = Vec::with_capacity(rows.len());
+                    for (address, row) in rows {
+                        let ops = sequence::chunk::op::Row::decode(
+                            row,
+                            sequence::chunk::op::Row::OWN,
+                            Some(tie),
+                        )
+                        .map_err(|_| broken("a reminted record's row"))?
+                        .ops;
+                        edits.push(Edited {
+                            address: address.clone(),
+                            ops,
+                        });
+                    }
+                    field(fields, name)?.reminted(*counter, edits)?;
+                }
                 if let Some(code) = self.flip(name, *counter) {
                     Self::refuse(fields, verdicted, leaving, (name, *counter), code)?;
                     return Ok(());
@@ -1550,6 +1593,17 @@ impl Held {
                     field(fields, name)?.keep(*counter);
                 }
                 self.whole = true;
+                self.parts.push_front(part.unwrap_or(flight.len()));
+            }
+            Answer::Rekeyed => {
+                for (_, name, counter) in flight.iter().skip(verdicted) {
+                    field(fields, name)?.release(*counter)?;
+                    let holding = self.holding(name)?;
+                    holding.answered = None;
+                    holding.seeded = Seeded::Owed;
+                    holding.ask = true;
+                    mark(&mut self.dirty, name);
+                }
                 self.parts.push_front(part.unwrap_or(flight.len()));
             }
             kept @ (Answer::Kept | Answer::Reclaimed) => {
@@ -2130,6 +2184,7 @@ fn land(
         Chunks::Started {
             control,
             seed,
+            seeded,
             page,
             writer,
             own,
@@ -2149,7 +2204,8 @@ fn land(
                         ..Pair::default()
                     }),
             };
-            let foreign = field.foreign(seed);
+            let foreign = field.foreign(seed) || holding.seeded != Seeded::Landed(seeded);
+            holding.seeded = Seeded::Landed(seeded);
             let asked = own.filter(|_| Some(writer) == current);
             let retired = field
                 .owners()
@@ -2720,7 +2776,7 @@ fn land_containers(
         .into_iter()
         .map(|(address, _, head)| (address, head))
         .collect();
-    if field.seeded() || field.origin.is_some_and(|origin| origin.digest != seed) {
+    if foreign || field.seeded() || field.origin.is_some_and(|origin| origin.digest != seed) {
         return Ok(field.reseed(heads, own, foreign)?);
     }
     field.jump(heads, own)?;

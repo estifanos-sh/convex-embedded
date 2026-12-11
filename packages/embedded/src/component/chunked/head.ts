@@ -1,6 +1,6 @@
 /**
  * A push's check of its records on a field (build2.md §2, build5.md §2.5, §4.2, §4.3; wmint2.md
- * C10, C11): `S` is the stale head adopted per `adopt(control version, row value)`, the writer's own
+ * C10, C11): `S` is the stale head opened on the row's value ({@link Reseeded}), the writer's own
  * unfolded rows and the call's earlier records. The handler runs at `render(S + edit)` in the
  * application; a record whose write is `render(S + ops)` is applied as authored, and any other is
  * replaced: logged as its ops and then a correction minted under `Author { writer: pusher, minter:
@@ -25,10 +25,16 @@ import { Own } from "./own";
 import { type Logged, writerTie } from "./records";
 import type { Tie } from "../../sequence/chunk/tie";
 import { type Snap, Snapshot } from "./snapshot";
-import { FIRST, type Pair, type Version, sameVersion } from "./version";
+import { FIRST, type Pair, type Version, sameVersion, unseeded } from "./version";
 import type { Born, Versioned } from "../../../../../docs/spec/fields/merge.yaml";
 import type { Respelled } from "../../../../../docs/spec/fields/lineage.yaml";
-import type { Applied, Raw, Unlanded } from "../../../../../docs/spec/fields/log.yaml";
+import type {
+  Applied,
+  Raw,
+  Rekeyed,
+  Reseeded,
+  Unlanded,
+} from "../../../../../docs/spec/fields/log.yaml";
 
 /** How a record of the call stands after its check. */
 export type Verdict =
@@ -46,7 +52,7 @@ export class Head {
   private constructor(
     readonly field: Field,
     /** Whether a fold started the field: an unstarted one stands at its first state. */
-    private readonly started: boolean,
+    readonly started: boolean,
     readonly own: number,
     readonly writer: string,
     /** The deployment's counter for this writer, from its admission row (build5.md §4.2). */
@@ -96,7 +102,11 @@ export class Head {
     const reads = new Snapshot(snap, further);
     const admission = await reads.admission(asked.writer);
     const counter = admission?.deployed ?? 0;
-    const stored = await Field.open(reads, asked.field, kind);
+    const stored = await Field.open(reads, asked.field, kind, {
+      kind: "value",
+      value,
+      digest: asked.digest,
+    });
     const version = stored?.control.version;
     const place = { field: asked.field, table: "", rowId: "", name: "" };
     const field =
@@ -105,11 +115,12 @@ export class Head {
     const named = await reads.name(asked.field, asked.writer);
     const own = named?.index ?? (asked.born === true ? Fold.reserve(kind, value) + 1 : PENDING);
     let adopted = value;
-    if (kept !== undefined) {
+    if (kept !== undefined && field.first === undefined) {
       await field.stand(kept);
     } else {
-      if ((await field.adopted(value)).length > 0) {
-        if (stored === undefined) await field.finish(field.control.version.counter + 1);
+      await field.adopted(value);
+      if (field.first !== undefined && field.adopting) {
+        await field.lay();
         adopted = await field.render();
       }
       const held = reads.kept ? (await reads.newest(asked.field, asked.writer))?.kept : undefined;
@@ -145,14 +156,23 @@ export class Head {
   }
 
   /** A call keyed against its seed of a value the field's first state is not the seed of, a plain
-   * write having replaced it before the field started: its ops are dropped and it runs at head
-   * ({@link Unlanded}). */
+   * write having replaced it before the field started ({@link Unlanded}). */
   moved(pair: Pair | undefined): boolean {
     return (
       pair?.control === undefined &&
       pair?.seed !== undefined &&
       pair.seed !== this.field.control.seed
     );
+  }
+
+  /** {@link Reseeded}, {@link Rekeyed} */
+  replaced(pair: Pair | undefined): boolean {
+    return unseeded(pair?.control, this.field.control.seeded);
+  }
+
+  /** {@link Rekeyed} */
+  ahead(pair: Pair | undefined): boolean {
+    return pair?.control !== undefined && pair.control.counter > this.field.control.version.counter;
   }
 
   /** `render(S)`: the value with the chunks `S` moved rendered again, the rest as the row holds

@@ -13,10 +13,14 @@ import type {
   Committed,
   Effects,
   HeldVerdicts,
+  Keyed,
   Receipt,
   Refused,
   Settled,
 } from "./answers";
+import { LETTER } from "./judged";
+import { Paged } from "../../server/paged";
+import { Hex } from "../../lib/digest";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Claim, type Envelope } from "./claim";
@@ -30,6 +34,7 @@ import type {
   Asked,
   Clock,
   Counter,
+  Reminted,
   Resend,
   Retired,
 } from "../../../../../docs/spec/mutations/admission.yaml";
@@ -58,6 +63,8 @@ export interface Claimed {
   /** {@link Moved}: the retired writer's counter this writer's push 0 took over. */
   readonly from?: number | undefined;
   readonly rows: readonly ArrayBuffer[];
+  /** {@link Reminted} */
+  readonly keyed?: Keyed | undefined;
 }
 
 /** {@link Retired} */
@@ -291,12 +298,13 @@ export class Replicas {
     admitted: Decided<Receipt>,
     readyThrough: number,
     clock = 0,
+    keyed?: Keyed,
   ): Answered | undefined {
     switch (admitted.kind) {
       case "answer":
         return { outcome: admitted.answer, readyThrough };
       case "receipted":
-        return Replicas.#receipted(admitted.receipt, readyThrough);
+        return Replicas.#receipted(admitted.receipt, readyThrough, keyed);
       case "clocked":
         return { outcome: "clock", readyThrough, clock };
       case "admitted":
@@ -396,18 +404,58 @@ export class Replicas {
         sealed: this.row?.sealed === true,
       },
     );
-    return Replicas.#answered(Outcome.admit({ kind: "pushed" }, admit), readyThrough, held);
+    return Replicas.#answered(
+      Outcome.admit({ kind: "pushed" }, admit),
+      readyThrough,
+      held,
+      this.claimed.keyed,
+    );
   }
 
-  static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
+  /** {@link Resend}, {@link Reminted} */
+  static #receipted(this: void, receipt: Receipt, readyThrough: number, keyed?: Keyed): Answered {
+    const held =
+      receipt.held === undefined || receipt.keyed === undefined
+        ? receipt.held
+        : Replicas.#reminted(receipt.held, receipt.keyed, keyed);
     return {
       outcome: receipt.outcome,
       readyThrough,
       ...Replicas.#effects(receipt.effects),
       ...(receipt.error === undefined ? {} : { error: receipt.error }),
       ...(receipt.fields === undefined ? {} : { fields: receipt.fields }),
-      ...(receipt.held === undefined ? {} : { held: receipt.held }),
+      ...(held === undefined ? {} : { held }),
       ...(receipt.bare === undefined ? {} : { bare: receipt.bare }),
+    };
+  }
+
+  /** {@link Reminted} */
+  static #reminted(
+    this: void,
+    held: HeldVerdicts,
+    kept: Keyed,
+    sent: Keyed | undefined,
+  ): HeldVerdicts {
+    const ours = Paged.decode(kept);
+    const theirs = Paged.decode(sent ?? []);
+    const rows = (entries: typeof ours, at: number) =>
+      entries
+        .filter((entry) => entry.at === at)
+        .map(({ address, row }) => `${address.join("\u0000")}:${Hex.encode(row)}`)
+        .join(",");
+    let each = "";
+    const places = new Set<number>();
+    for (let at = 0; at < held.each.length; at += 1) {
+      const letter = held.each.charAt(at);
+      const moved = letter === LETTER.applied && rows(ours, at) !== rows(theirs, at);
+      if (moved) places.add(at);
+      each += moved ? LETTER.reminted : letter;
+    }
+    if (places.size === 0) return held;
+    return {
+      ...held,
+      each,
+      keyed: Paged.encode(ours.filter(({ at }) => places.has(at))),
     };
   }
 
@@ -430,7 +478,7 @@ export class Replicas {
     fields: readonly Committed[] = [],
     verdicts?: HeldVerdicts,
   ): Promise<Answered> {
-    const { envelope, rows, clock, minted, acked, identity, root } = this.claimed;
+    const { envelope, rows, keyed, clock, minted, acked, identity, root } = this.claimed;
     const counter = envelope.mutationId;
     const receipt: Receipt = {
       counter,
@@ -441,6 +489,7 @@ export class Replicas {
       ...(error === undefined ? {} : { error }),
       ...(fields.length === 0 ? {} : { fields: [...fields] }),
       ...(verdicts === undefined || verdicts.each.length === 0 ? {} : { held: verdicts }),
+      ...(keyed === undefined ? {} : { keyed }),
     };
     const hex = this.writer.hex;
     const kept = error?.data === undefined ? receipt : Replicas.#bounded(hex, receipt);

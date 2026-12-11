@@ -5,6 +5,7 @@ import { ReplicaWriter } from "../component/replicawriter";
 import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
 import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
+import { Claim } from "../component/sequenced/claim";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import type { Refused } from "../component/sequenced/answers";
@@ -47,7 +48,7 @@ import {
   transportedValidator,
 } from "./batch";
 import { Crossed } from "./crossed";
-import { Judged } from "../component/sequenced/judged";
+import { Judged, LETTER } from "../component/sequenced/judged";
 import { Inserts } from "./inserts";
 import { Paged } from "./paged";
 import { Bases } from "./bases";
@@ -930,7 +931,11 @@ export class Call {
     fields: readonly { table: string; rowId: string }[],
   ): Promise<number | "cut" | "end"> {
     if (Heads.unread(error)) throw error;
-    if (error instanceof ConvexError && recordOf(error.data)?.[Transport.REFUSED] !== undefined)
+    if (
+      error instanceof ConvexError &&
+      (recordOf(error.data)?.[Transport.REFUSED] !== undefined ||
+        recordOf(error.data)?.[Transport.REKEY] === true)
+    )
       throw error;
     await this.#heads?.unrun();
     const unjudged = Unjudged.decode(error);
@@ -1324,7 +1329,8 @@ export class Call {
       clock: pushed.clock,
       minted: pushed.minted,
       ...(request.from === undefined ? {} : { from: request.from }),
-      rows: pushed.fields.map(({ row }) => row),
+      rows: Claim.rows(pushed),
+      ...Claim.keep(pushed),
       acked: request.acked,
       epoch: request.epoch,
     };
@@ -1348,7 +1354,7 @@ export class Call {
       admission,
     });
     let answered = 0;
-    for (const told of answers) {
+    for (const [each, told] of answers.entries()) {
       if (answered > 0 && this.#result.bytes + this.#result.largest > LIMITS.functionResultBytes) {
         this.#cut = true;
         break;
@@ -1357,6 +1363,11 @@ export class Call {
       answered += 1;
       if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
+        break;
+      }
+      const counter = resent[each]?.counter;
+      if (counter !== undefined && told.held?.each.includes(LETTER.reminted) === true) {
+        this.#reclaimed = counter;
         break;
       }
     }

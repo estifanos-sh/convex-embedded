@@ -8,9 +8,10 @@ import type { DocumentByName, WithoutSystemFields } from "convex/server";
 import type { CommitTsPlaceholder } from "convex/values";
 
 import type { DataModel, Doc, Id, MutationCtx } from "../server";
+import { Receipts } from "../sequenced/receipts";
 import { ConvexReads } from "./reads";
 import type { Cursor } from "./version";
-import type { Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
+import type { Flipped, Hold, Parted } from "../../../../../docs/spec/fields/log.yaml";
 
 export type Chunked =
   | "chunkHeads"
@@ -20,7 +21,6 @@ export type Chunked =
   | "chunkRows"
   | "chunkMarkers"
   | "chunkHosted"
-  | "chunkAdoptions"
   | "chunkFolds"
   | "admissions";
 
@@ -67,8 +67,6 @@ export interface Reads {
   markers(writer: string): Promise<Doc<"chunkMarkers">[]>;
   marker(id: Id<"chunkMarkers">): Promise<Doc<"chunkMarkers"> | null>;
   hosted(field: string): Promise<Doc<"chunkHosted"> | null>;
-  /** The field's logged adoptions, by index (docs/spec/fields/log.yaml, Adopted). */
-  adoptions(field: string): Promise<Doc<"chunkAdoptions">[]>;
   /** The first field of `table` past `after` with an unfolded hosted row (build4.md §7). */
   hostedField(table: string, after: string | undefined): Promise<string | undefined>;
   admission(writer: string): Promise<Doc<"admissions"> | null>;
@@ -94,6 +92,8 @@ export interface Store extends Reads, Writes {
   /** {@link Hold}: whether the settle of `table`'s row `rowId` narrows a failed fold or failed
    * whole, so no hold folds its own rows past the row's log until a fold of the row passes. */
   narrowed(table: string, rowId: string): Promise<boolean>;
+  /** {@link Flipped} */
+  flip(writer: string, counter: number, code: string): Promise<void>;
 }
 
 /** {@link Store} over a Convex mutation's `ctx.db`; `rowIds` as `ConvexReads` takes it. */
@@ -143,6 +143,10 @@ export class ConvexStore extends ConvexReads implements Store {
 
   nonce(): string {
     return ConvexStore.nonce();
+  }
+
+  async flip(writer: string, counter: number, code: string): Promise<void> {
+    await new Receipts(this.writer.db, writer).flip(counter, code);
   }
 
   static nonce(this: void): string {

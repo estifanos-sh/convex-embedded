@@ -944,6 +944,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             "kind",
             "control",
             "seed",
+            "seeded",
             "row",
             "router",
             "directory",
@@ -968,6 +969,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
         "followed" => Ok(Chunks::Started {
             control: version(wire.required("control")?)?,
             seed: u128::from_str_radix(&wire.string("seed")?, 16).map_err(|_| undecoded("seed"))?,
+            seeded: wire.present("seeded").map(version).transpose()?,
             page,
             writer,
             own,
@@ -1010,6 +1012,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
             Ok(Chunks::Started {
                 control,
                 seed,
+                seeded: wire.present("seeded").map(version).transpose()?,
                 page,
                 writer,
                 own,

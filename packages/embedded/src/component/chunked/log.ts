@@ -6,8 +6,8 @@
  * saw, so the transaction reads no marker range and meets no fold inserting another; and the
  * deployment's counter for the writer and the newest counter it logged written into its admission
  * row, which the push holds already; and the writer's `S` once each row applied, kept on the row,
- * which its next call's check reads in place of its rows ({@link Applied}). Nothing shared is read or written,
- * but the window's adoption log by a row whose view adopted past it ({@link Adopted}).
+ * which its next call's check reads in place of its rows ({@link Applied}). Nothing shared is read
+ * or written.
  */
 import { ConvexError, type CommitTsPlaceholder } from "convex/values";
 
@@ -16,17 +16,10 @@ import { inadmissible } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { DocumentSize } from "../../lib/size";
 import type { Id } from "../server";
-import { Adoptions, type Adoption } from "./adoptions";
 import type { Kept } from "./applied";
 import { type Store } from "./store";
 import type { Pair } from "./version";
-import type {
-  Adopted,
-  Applied,
-  Behind,
-  Cursor,
-  Hold,
-} from "../../../../../docs/spec/fields/log.yaml";
+import type { Applied, Behind, Cursor, Hold } from "../../../../../docs/spec/fields/log.yaml";
 import type { Replay } from "../../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export interface Entry {
@@ -49,13 +42,6 @@ export interface Entry {
     /** The writer's `S` once the row's records applied, which the log keeps beside it. */
     readonly kept?: Kept;
     readonly principal?: string;
-    /** The control version counter the call's view stood on where it adopted an outside write
-     * ({@link Adopted}). */
-    readonly stood?: number;
-    /** How many of the window's adoptions that view stood on, where more than one. */
-    readonly level?: number;
-    /** The adoption that view derived past the window's log, which the row's commit logs. */
-    readonly adoption?: Adoption;
   }[];
   /** Markers whose refusals a fence made durable, all of whose counters `acked` covers (build4.md
    * §2). */
@@ -72,12 +58,8 @@ export interface Entry {
   readonly trusted?: { readonly logged: number | null; readonly stamp: string };
 }
 
-/** What a log's marks take of its rows: their records' counters and the adoptions their views
- * derived ({@link Adopted}). */
-export type Marked = Pick<
-  Entry["rows"][number],
-  "field" | "rowId" | "last" | "stood" | "level" | "adoption"
->;
+/** {@link Hold} */
+export type Marked = Pick<Entry["rows"][number], "field" | "rowId" | "last">;
 
 /** {@link Entry} but the rows it inserts: what a call's log writes whatever its hold folds. */
 export type Marks = Omit<Entry, "rows"> & { readonly rows: readonly Marked[] };
@@ -92,7 +74,7 @@ export class Log {
   }
 
   /** What the log writes whatever its hold folds, so the hold measures it as it writes it
-   * ({@link Hold}): the trusted view checked again, the rows' adoptions, the forgotten markers
+   * ({@link Hold}): the trusted view checked again, the forgotten markers
    * and the writer's admission row, `held` the newest counter of every row the call logged or
    * held. */
   async mark(logging: Marks, stood = true): Promise<void> {
@@ -102,19 +84,6 @@ export class Log {
         ((await this.store.admission(logging.writer))?.logged ?? null) !== logging.trusted.logged)
     )
       throw new ConvexError({ embeddedUnread: true });
-    const adoptions = new Adoptions(this.store);
-    for (const row of logging.rows)
-      if (
-        row.adoption !== undefined &&
-        (row.stood === undefined ||
-          !(await adoptions.log(
-            { field: row.field, rowId: row.rowId },
-            row.stood,
-            (row.level ?? 1) - 1,
-            row.adoption,
-          )))
-      )
-        throw new ConvexError({ embeddedUnread: true });
     for (const id of logging.forget) {
       const marker = await this.store.marker(id);
       if (marker !== null && marker.writer === logging.writer)
@@ -174,8 +143,6 @@ export class Log {
       ...(row.pair === undefined ? {} : { pair: row.pair }),
       ...(row.seed === undefined ? {} : { seed: row.seed }),
       ...(row.principal === undefined ? {} : { principal: row.principal }),
-      ...(row.stood === undefined ? {} : { stood: row.stood }),
-      ...(row.level === undefined ? {} : { level: row.level }),
     };
     const crossed = DocumentSize.refusal(DocumentSize.measure(logged, LIMITS.longestId));
     if (crossed !== undefined) throw inadmissible("limitExceeded", crossed);
