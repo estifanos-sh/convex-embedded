@@ -2,6 +2,8 @@
 
 use std::ffi::c_int;
 
+use rustc_hash::FxHashMap;
+
 use value::{Limits, Minted, Reader, Refusal, Tag, Writer};
 
 use crate::sys::{self, JSAtom, JSContext, JSValue};
@@ -28,39 +30,14 @@ impl Unencodable {
 }
 
 /// docs/spec/runtime/engine.yaml, Built
-struct Template {
-    names: Vec<u8>,
-    ends: Vec<usize>,
-    shape: *mut sys::JSShape,
-}
-
-impl Template {
-    const fn new() -> Self {
-        Self {
-            names: Vec::new(),
-            ends: Vec::new(),
-            shape: std::ptr::null_mut(),
-        }
-    }
-
-    /// docs/spec/runtime/engine.yaml, Built
-    fn holds(&self, bytes: &[u8], names: &[(usize, usize)]) -> bool {
-        !self.shape.is_null()
-            && self.ends.len() == names.len()
-            && names.iter().enumerate().all(|(at, &(start, end))| {
-                let held = at.checked_sub(1).map_or_default(|before| self.ends[before]);
-                self.names.get(held..self.ends[at]) == bytes.get(start..end)
-            })
-    }
-}
-
-/// docs/spec/runtime/engine.yaml, Built
 #[derive(Default)]
 pub(crate) struct Builder {
     values: Vec<JSValue>,
     names: Vec<(usize, usize)>,
     text: String,
-    templates: Vec<Template>,
+    /// docs/spec/runtime/engine.yaml, Built
+    templates: FxHashMap<Box<[u8]>, *mut sys::JSShape>,
+    key: Vec<u8>,
 }
 
 impl Builder {
@@ -78,12 +55,9 @@ impl Builder {
         names.clear();
         let built = self.value(ctx, &mut input, bytes, placeholder, 0, &mut names);
         self.names = names;
-        for template in &mut self.templates {
-            if !template.shape.is_null() {
-                // SAFETY: docs/spec/runtime/engine.yaml, Freed
-                unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
-                template.shape = std::ptr::null_mut();
-            }
+        for (_, shape) in self.templates.drain() {
+            // SAFETY: docs/spec/runtime/engine.yaml, Freed
+            unsafe { sys::JS_FreeShapeRef(ctx, shape) };
         }
         let built = built?;
         if let Err(refusal) = input.finish() {
@@ -207,17 +181,16 @@ impl Builder {
             }
         }
         let fields = &names[first..];
-        let template = self
-            .templates
-            .get(depth)
-            .filter(|template| template.holds(bytes, fields));
-        let object = if let Some(template) = template {
+        self.key.clear();
+        for &(start, end) in fields {
+            Writer::varint(&mut self.key, (end - start) as u64);
+            self.key.extend_from_slice(&bytes[start..end]);
+        }
+        let object = if let Some(&shape) = self.templates.get(self.key.as_slice()) {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe {
-                sys::JS_NewObjectFromShapeRef(ctx, template.shape, self.values[base..].as_mut_ptr())
-            }
+            unsafe { sys::JS_NewObjectFromShapeRef(ctx, shape, self.values[base..].as_mut_ptr()) }
         } else {
-            self.define(ctx, base, bytes, fields, depth)
+            self.define(ctx, base, bytes, fields)
         };
         self.values.truncate(base);
         names.truncate(first);
@@ -234,7 +207,6 @@ impl Builder {
         base: usize,
         bytes: &[u8],
         names: &[(usize, usize)],
-        depth: usize,
     ) -> JSValue {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let object = unsafe { sys::JS_NewObject(ctx) };
@@ -288,20 +260,9 @@ impl Builder {
         if shape.is_null() {
             return object;
         }
-        if self.templates.len() <= depth {
-            self.templates.resize_with(depth + 1, Template::new);
-        }
-        let template = &mut self.templates[depth];
-        if !template.shape.is_null() {
+        if let Some(old) = self.templates.insert(self.key.as_slice().into(), shape) {
             // SAFETY: docs/spec/runtime/engine.yaml, Freed
-            unsafe { sys::JS_FreeShapeRef(ctx, template.shape) };
-        }
-        template.shape = shape;
-        template.names.clear();
-        template.ends.clear();
-        for &(start, end) in names {
-            template.names.extend_from_slice(&bytes[start..end]);
-            template.ends.push(template.names.len());
+            unsafe { sys::JS_FreeShapeRef(ctx, old) };
         }
         object
     }
@@ -355,7 +316,8 @@ impl Layout {
 #[derive(Default)]
 pub(crate) struct Encoder {
     pub(crate) out: Vec<u8>,
-    layouts: Vec<Option<Layout>>,
+    /// docs/spec/runtime/engine.yaml, Encoded
+    layouts: FxHashMap<*const sys::JSShape, Layout>,
     spare: Vec<Spare>,
 }
 
@@ -376,7 +338,7 @@ impl Encoder {
             return Ok(());
         }
         let written = self.value(realm, value, 0);
-        for layout in self.layouts.drain(..).flatten() {
+        for (_, layout) in self.layouts.drain() {
             layout.free(realm.ctx, &mut self.spare);
         }
         #[cfg(feature = "tally")]
@@ -537,27 +499,17 @@ impl Encoder {
     fn fields(&mut self, realm: Realm, value: JSValue, depth: usize) -> Result<(), Unencodable> {
         // SAFETY: docs/spec/runtime/engine.yaml, Freed
         let shape = unsafe { sys::JS_GetShapeId(value) };
-        let held = self.layouts.get_mut(depth).and_then(Option::take);
-        let layout = match held {
-            Some(layout) if std::ptr::eq(layout.shape.cast_const(), shape) => layout,
-            held => {
-                if let Some(old) = held {
-                    old.free(realm.ctx, &mut self.spare);
-                }
-                let spare = self.spare.pop().unwrap_or_default();
-                Self::layout(realm.ctx, value, spare)?
-            }
+        let layout = if let Some(layout) = self.layouts.remove(&shape) {
+            layout
+        } else {
+            let spare = self.spare.pop().unwrap_or_default();
+            Self::layout(realm.ctx, value, spare)?
         };
         let written = self.write_fields(realm, value, &layout, depth);
         if layout.shape.is_null() {
             layout.free(realm.ctx, &mut self.spare);
-        } else {
-            if self.layouts.len() <= depth {
-                self.layouts.resize_with(depth + 1, || None);
-            }
-            if let Some(old) = self.layouts[depth].replace(layout) {
-                old.free(realm.ctx, &mut self.spare);
-            }
+        } else if let Some(old) = self.layouts.insert(shape, layout) {
+            old.free(realm.ctx, &mut self.spare);
         }
         written
     }
