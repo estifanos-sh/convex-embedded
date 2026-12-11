@@ -1779,14 +1779,19 @@ impl PushLane {
     }
 
     /// docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml, Sealed
-    fn arm(session: &Session, sealing: bool) -> RemoteResult<()> {
-        session.store.read(|store| {
+    fn arm(session: &mut Session, sealing: bool) -> RemoteResult<()> {
+        let armed = session.store.read(|store| {
             let replica = store.replica();
-            if !replica.arm()? && sealing {
+            let armed = replica.arm()?;
+            if armed.is_none() && sealing {
                 replica.fence()?;
             }
-            Ok(())
-        })
+            Ok(armed)
+        })?;
+        if let Some(sends) = armed {
+            session.effects.push(super::Effect::Mark { sends });
+        }
+        Ok(())
     }
 
     /// docs/spec/sync/reclaim.yaml, Owners, Sealed

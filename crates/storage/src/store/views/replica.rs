@@ -50,15 +50,31 @@ impl Replica<'_> {
     }
 
     /// docs/spec/storage/durability.md, Marker: before the first send of a stretch, a push or a
-    /// frame, sets the store's marker and fences it with the writer and every record that send
-    /// carries; a later send of the stretch finds it set and fences nothing. Whether it fenced.
-    pub fn arm(&self) -> Result<bool, StorageError> {
+    /// frame, sets and counts the store's marker and fences it with the writer and every record
+    /// that send carries; a later send of the stretch finds it set and fences nothing.
+    pub fn arm(&self) -> Result<Option<u32>, StorageError> {
         self.store.read(|txn| {
-            if !txn.atomic(|| txn.replica_arm())? {
-                return Ok(false);
-            }
+            let Some(sends) = txn.atomic(|| txn.replica_arm())? else {
+                return Ok(None);
+            };
             txn.driver.wal_fence_write()?;
-            Ok(true)
+            Ok(Some(sends))
+        })
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub fn sends(&self) -> Result<u32, StorageError> {
+        self.store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.sends()))
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Fresh, Copies
+    pub fn fresh(&self) -> Result<(), StorageError> {
+        self.store.read(|txn| {
+            if let Some(id) = txn.atomic(|| txn.replica_restored())? {
+                *txn.store().replica_id.lock() = Some(id);
+            }
+            Ok(())
         })
     }
 

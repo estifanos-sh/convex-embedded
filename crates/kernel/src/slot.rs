@@ -198,7 +198,7 @@ impl Slot {
                 store: self.store.clone(),
             };
             self.recovery = Recovery::Unread;
-            match store.rooms().framed() {
+            match store.replica().sends() {
                 Ok(count) => {
                     self.op = self.op.wrapping_add(1);
                     outbox.effect(&CoreEffect::Slot {
@@ -232,8 +232,8 @@ impl Slot {
     pub(crate) fn slotted(
         &mut self,
         op: u32,
-        secret: Option<Vec<u8>>,
-        failure: Option<HostFailure>,
+        (secret, failure): (Option<Vec<u8>>, Option<HostFailure>),
+        store: &EmbeddedStore,
         sealing: &mut Entropy,
         outbox: &mut Outbox,
     ) {
@@ -259,9 +259,16 @@ impl Slot {
                 self.fail(owner, failure.message, outbox);
             }
             (Some(secret), None) => match Seed::take(secret) {
-                Some(seed) => self.hold(owner, seed),
+                Some(seed) => {
+                    self.hold(owner, seed);
+                    self.caught(count, store, outbox);
+                }
                 None => self.fail(owner, "the slot holds no 32-byte seed".to_owned(), outbox),
             },
+            // docs/spec/sync/reclaim.yaml, Fresh, Copies
+            (None, None) if let Err(error) = store.replica().fresh() => {
+                self.fail(owner, error.to_string(), outbox);
+            }
             (None, None) => {
                 self.op = self.op.wrapping_add(1);
                 self.state = State::Filled {
@@ -277,7 +284,13 @@ impl Slot {
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
-    pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
+    pub(crate) fn filled(
+        &mut self,
+        op: u32,
+        failure: Option<HostFailure>,
+        store: &EmbeddedStore,
+        outbox: &mut Outbox,
+    ) {
         if matches!(self.recovery, Recovery::Filled { op: asked, owed: false, .. } if asked == op) {
             if let Recovery::Filled { root, code, .. } = std::mem::take(&mut self.recovery) {
                 self.recovery = match failure {
@@ -296,10 +309,14 @@ impl Slot {
                 op: asked,
                 owner,
                 seed,
+                count,
                 owed: false,
                 ..
             } if asked == op => match failure {
-                None => self.hold(owner, seed),
+                None => {
+                    self.hold(owner, seed);
+                    self.caught(count, store, outbox);
+                }
                 Some(failure) => {
                     drop(seed);
                     self.fail(owner, failure.message, outbox);
@@ -636,6 +653,16 @@ impl Slot {
         }
     }
 
+    /// docs/spec/runtime/kernel.yaml, Slotted, Loaded
+    pub(crate) fn unanswered(&self, store: &EmbeddedStore) -> bool {
+        self.deployment.is_some()
+            && match &self.state {
+                State::Unread | State::Asked { .. } => true,
+                State::Filled { .. } | State::Left { .. } => false,
+                State::Held { owner, .. } | State::Failed { owner } => !self.stands(owner, store),
+            }
+    }
+
     /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn answering(&self, store: &EmbeddedStore) -> bool {
         self.deployment.is_some()
@@ -664,6 +691,18 @@ impl Slot {
                 ..
             } if self.told == Some(*public) => Some((&owner.key, public, proof)),
             _ => None,
+        }
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    fn caught(&self, count: u32, store: &EmbeddedStore, outbox: &mut Outbox) {
+        match store.replica().sends() {
+            Ok(sends) if sends > count => {
+                outbox.marker(self.marker(store));
+                outbox.mark(sends);
+            }
+            Ok(_) => {}
+            Err(error) => trace(error.to_string(), outbox),
         }
     }
 

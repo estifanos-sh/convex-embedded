@@ -92,7 +92,10 @@ impl Core {
             .serve(refused.as_ref(), &mut self.outbox)
             .into_iter();
         while let Some(ready) = served.next() {
-            if ready.request.kind == CallKind::Mutation && self.calls.loading() {
+            // docs/spec/runtime/kernel.yaml, Loaded; docs/spec/storage/durability.md, Marker
+            if ready.request.kind == CallKind::Mutation
+                && (self.calls.loading() || self.slot.unanswered(&self.store))
+            {
                 self.calls.load(ready.call, ready.request, ready.arrival);
                 continue;
             }

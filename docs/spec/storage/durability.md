@@ -56,12 +56,15 @@ that renders the rows they moved (sync/peers.yaml, Released). An open takes the 
 then the frames in author and turn order, then the landings of the units those frames write over
 them, one point read a unit, so the room's order, its conviction index and its own turns stand
 as they stood, it reads what the room holds and never its history, and nothing that decides a
-frame's fate lives only in memory. On Apple and Android that burst, after its
-fence and before it goes, also writes the count of room frames the store has written through it
-into its slot's marker, a file no backup holds (sync/keys.yaml, Slot): one atomic write and sync a
-burst that carries a room frame, none in one that carries none. The count is the store's, kept in
-the commit of each own room frame's write, every partition's together, and no clear takes it back.
-Every link message of the turn whose burst writes the marker, and of each turn after it until the
+frame's fate lives only in memory. On Apple and Android each fence that counts a send, a
+stretch's first send (a push, a carried batch or a frame) and each burst that carries a room frame,
+writes after it the count of sends the store has fenced into its slot's marker, a file no backup
+holds (sync/keys.yaml, Slot): one atomic write and sync each, none for a later push of a stretch
+already armed, so a store rolled back behind any send it made counts fewer than its marker. The
+count is the store's, kept in the commit that sets the marker and in the commit of each own room
+frame's write, every partition's together, and no clear takes it back; a send fenced before the
+store held its device key is written into the marker once it does. A push goes beside its write,
+asked before it, never waiting for its answer. Every link message of the turn whose burst writes the marker, and of each turn after it until the
 write is answered, waits for it, in its order, so a record's custody never leaves ahead of its
 frame. One write is asked at a time and a host performs one slot's writes in the order asked, so
 the count that stands is the last asked: a burst's write while an earlier one is unanswered waits

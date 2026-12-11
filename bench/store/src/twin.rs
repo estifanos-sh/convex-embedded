@@ -667,7 +667,11 @@ impl Device {
     /// docs/spec/storage/durability.md, Marker: the store arms before a send, whether it fenced.
     fn arm(&mut self) -> Out<bool> {
         let store = self.store.as_ref().ok_or("no store")?;
-        store.replica().arm().map_err(held)
+        store
+            .replica()
+            .arm()
+            .map(|armed| armed.is_some())
+            .map_err(held)
     }
 
     /// A fence: the store's files as a power cut keeps them, and what the twin keeps beside.

@@ -26,7 +26,7 @@ pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
 pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 pub(crate) const EPOCH_KEY: &str = "epoch";
 /// docs/spec/storage/durability.md, Marker
-pub(crate) const FRAMED_KEY: &str = "room_frames";
+pub(crate) const SENT_KEY: &str = "sends";
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -177,24 +177,24 @@ impl Keys<'_> {
         self.write_with(key, &mut |out| out.extend_from_slice(value));
     }
 
-    /// docs/spec/storage/durability.md, Marker: the room frames the store has written, every
-    /// partition's, which no clear takes back.
-    pub(crate) fn room_framed(&mut self) -> Result<u32, StorageError> {
-        let Some(bytes) = self.bootstrap_kept(FRAMED_KEY)? else {
+    /// docs/spec/storage/durability.md, Marker: the sends the store has fenced, each stretch's first
+    /// and each room frame, every partition's, which no clear takes back.
+    pub(crate) fn sends(&mut self) -> Result<u32, StorageError> {
+        let Some(bytes) = self.bootstrap_kept(SENT_KEY)? else {
             return Ok(0);
         };
         std::str::from_utf8(&bytes)
             .ok()
             .and_then(|text| text.parse::<i64>().ok())
-            .ok_or_else(|| unnumbered(FRAMED_KEY))
-            .map(|framed| u32::try_from(framed).unwrap_or_default())
+            .ok_or_else(|| unnumbered(SENT_KEY))
+            .map(|sends| u32::try_from(sends).unwrap_or_default())
     }
 
-    /// docs/spec/storage/durability.md, Marker: one more room frame written, in its commit.
-    pub(crate) fn room_framed_add(&mut self) -> Result<(), StorageError> {
-        let framed = self.room_framed()?.saturating_add(1);
-        self.bootstrap_write(FRAMED_KEY, &number(i64::from(framed)));
-        Ok(())
+    /// docs/spec/storage/durability.md, Marker: one more send fenced, in its commit; the count.
+    pub(crate) fn sends_add(&mut self) -> Result<u32, StorageError> {
+        let sends = self.sends()?.saturating_add(1);
+        self.bootstrap_write(SENT_KEY, &number(i64::from(sends)));
+        Ok(sends)
     }
 
     pub(crate) fn bootstrap_delete(&mut self, key: &str) {

@@ -483,10 +483,6 @@ impl Sealer {
                 }
             }
         }
-        // docs/spec/sync/reclaim.yaml, Copies
-        if let Some(Err(error)) = self.held.keys_mut().map(|keys| keys.keep(store)) {
-            return self.fail(error.code(), error.into());
-        }
         self.queued(store);
         self.reloaded |= self.held.keys().is_some();
         self.held.keys().is_some()

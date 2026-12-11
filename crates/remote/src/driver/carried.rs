@@ -115,9 +115,13 @@ impl Carries {
             return Ok(());
         };
         // docs/spec/storage/durability.md, Marker
-        if let Err(error) = session.store.read(|store| Ok(store.replica().arm()?)) {
-            self.returned(&taken.sent);
-            return Err(error);
+        match session.store.read(|store| Ok(store.replica().arm()?)) {
+            Ok(Some(sends)) => session.effects.push(super::Effect::Mark { sends }),
+            Ok(None) => {}
+            Err(error) => {
+                self.returned(&taken.sent);
+                return Err(error);
+            }
         }
         let sent = protocol::push_function()
             .and_then(|function| session.mutation_args(Waiter::Carry, function, args));

@@ -386,7 +386,7 @@ impl Peers {
         let Some((key, secret)) = held else {
             let moved = self
                 .rooms
-                .stand(store, Vec::new(), &[0; 32], &[0; 32], (None, online))?;
+                .stand(store, Vec::new(), &[0; 32], &[0; 32], online)?;
             self.seated = at;
             return Ok(moved);
         };
@@ -394,9 +394,7 @@ impl Peers {
         if open && let Some(Approval::Approved(account)) = outbox.sealer.account(&key) {
             seated.push(*account);
         }
-        let moved = self
-            .rooms
-            .stand(store, seated, &key, &secret, (slot.marker(store), online))?;
+        let moved = self.rooms.stand(store, seated, &key, &secret, online)?;
         self.seated = at;
         Ok(moved)
     }

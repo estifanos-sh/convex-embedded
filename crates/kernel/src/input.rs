@@ -63,10 +63,16 @@ impl Core {
                 op,
                 secret,
                 failure,
-            } => self
-                .slot
-                .slotted(op, secret, failure, &mut self.sealing, &mut self.outbox),
-            CoreInput::Filled { op, failure } => self.slot.filled(op, failure, &mut self.outbox),
+            } => self.slot.slotted(
+                op,
+                (secret, failure),
+                &self.store,
+                &mut self.sealing,
+                &mut self.outbox,
+            ),
+            CoreInput::Filled { op, failure } => {
+                self.slot.filled(op, failure, &self.store, &mut self.outbox);
+            }
             CoreInput::Emptied { op, failure } => {
                 match self
                     .slot
@@ -78,6 +84,8 @@ impl Core {
             }
             _ => {}
         }
+        self.outbox.marker(self.slot.marker(&self.store));
+        self.calls.landed();
     }
 
     /// docs/spec/runtime/kernel.yaml, Turn

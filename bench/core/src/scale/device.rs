@@ -134,6 +134,12 @@ pub(super) struct Driven {
     /// The store it opened, and the root its install placed, which [`Self::reopen`] opens again.
     db: String,
     root: Option<String>,
+    /// The host's secret slots, each by name, kept across its relaunches, which it answers for a
+    /// gate that does not collect `peered` (docs/spec/sync/keys.yaml, Slot).
+    slots: BTreeMap<String, Vec<u8>>,
+    /// The host's answers the core's next turn takes: its slot reads, fills, empties and marker
+    /// writes.
+    owed: Vec<CoreInput<'static>>,
 }
 
 /// A call the core settled, and what it had published for each watch as it did.
@@ -212,7 +218,9 @@ impl Driven {
         self.core
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
-        *self = Self::after(&self.db, self.plays, 8, self.step + 2)?.started(root, Vec::new())?;
+        let mut fresh = Self::after(&self.db, self.plays, 8, self.step + 2)?;
+        fresh.slots = std::mem::take(&mut self.slots);
+        *self = fresh.started(root, Vec::new())?;
         Ok(())
     }
 
@@ -221,9 +229,11 @@ impl Driven {
     pub(super) fn crashed(self) -> Result<Self, String> {
         let root = self.root.clone().ok_or("a core that installed no root")?;
         self.core.crash();
-        let (db, plays, step) = (self.db.clone(), self.plays, self.step);
+        let (db, plays, step, slots) = (self.db.clone(), self.plays, self.step, self.slots.clone());
         drop(self);
-        Self::after(&db, plays, 8, step + 2)?.started(root, Vec::new())
+        let mut fresh = Self::after(&db, plays, 8, step + 2)?;
+        fresh.slots = slots;
+        fresh.started(root, Vec::new())
     }
 
     /// As [`Self::reopen`], the fresh core drawing on an entropy no other open drew, and
@@ -233,7 +243,8 @@ impl Driven {
         self.core
             .close(now(self.step + 1))
             .map_err(|error| error.to_string())?;
-        let fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
+        let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
+        fresh.slots = std::mem::take(&mut self.slots);
         *self = fresh.begun(root, Vec::new(), online)?;
         Ok(())
     }
@@ -252,6 +263,7 @@ impl Driven {
             .map_err(|error| error.to_string())?;
         between(Path::new(&self.db))?;
         let mut fresh = Self::drawing(&self.db, self.plays, entropy(), self.step + 2)?;
+        fresh.slots = std::mem::take(&mut self.slots);
         fresh.heard = Some(Vec::new());
         fresh.peered = Some(Vec::new());
         fresh.others = Some(Vec::new());
@@ -370,6 +382,8 @@ impl Driven {
             settles: None,
             db: db.to_owned(),
             root: None,
+            slots: BTreeMap::new(),
+            owed: Vec::new(),
         })
     }
 
@@ -409,11 +423,12 @@ impl Driven {
     pub(super) fn drive(&mut self, mut inputs: Vec<CoreInput>) -> Result<(), String> {
         for _ in 0..10_000 {
             self.step += 1;
+            inputs.extend(std::mem::take(&mut self.owed));
             let reply = self.core.run(now(self.step), std::mem::take(&mut inputs));
             bench_trace::phases::enter("harness read");
             let busy = self.read(&reply);
             bench_trace::phases::leave();
-            if !busy? {
+            if !busy? && self.owed.is_empty() {
                 return Ok(());
             }
         }
@@ -421,10 +436,11 @@ impl Driven {
     }
 
     /// Hands the core `inputs` in one turn: whether it owes another.
-    pub(super) fn once(&mut self, inputs: Vec<CoreInput>) -> Result<bool, String> {
+    pub(super) fn once(&mut self, mut inputs: Vec<CoreInput>) -> Result<bool, String> {
         self.step += 1;
+        inputs.extend(std::mem::take(&mut self.owed));
         let reply = self.core.run(now(self.step), inputs);
-        self.read(&reply)
+        Ok(self.read(&reply)? || !self.owed.is_empty())
     }
 
     /// Whether the core is busy after `reply`, keeping the answers it settled.
@@ -444,6 +460,8 @@ impl Driven {
         let logged = &mut self.logged;
         let landed = &mut self.landed;
         let settles = &mut self.settles;
+        let slots = &mut self.slots;
+        let owed = &mut self.owed;
         let plays = self.plays;
         Reply::decode(reply, &mut |input| {
             let busy = input.bool()?;
@@ -472,11 +490,10 @@ impl Driven {
                     | CoreEffect::Fill { .. }
                     | CoreEffect::Empty { .. }
                     | CoreEffect::Mark { .. }
-                    | CoreEffect::Browse { .. }) => {
-                        if let Some(peered) = peered.as_mut() {
-                            peered.push(effect);
-                        }
-                    }
+                    | CoreEffect::Browse { .. }) => match peered.as_mut() {
+                        Some(peered) => peered.push(effect),
+                        None => answer(effect, slots, owed),
+                    },
                     effect @ (CoreEffect::Auth { .. }
                     | CoreEffect::Close { .. }
                     | CoreEffect::Tick { .. }
@@ -1135,6 +1152,35 @@ fn refile(
     let unmoved = bump(&mut driven, "r:ctl", "0:bbbbbb")?;
     let moved = bump(&mut driven, "r:ctl", moving)?;
     Ok(moved.saturating_sub(unmoved))
+}
+
+/// A host's answer to a slot read, fill, empty or marker write, its slots kept in `slots`: a
+/// marker it holds none of, for no restore reaches the bench's stores (docs/spec/sync/keys.yaml,
+/// Slot).
+fn answer(
+    effect: CoreEffect,
+    slots: &mut BTreeMap<String, Vec<u8>>,
+    owed: &mut Vec<CoreInput<'static>>,
+) {
+    owed.push(match effect {
+        CoreEffect::Slot { op, name, .. } => CoreInput::Slotted {
+            op,
+            secret: slots.get(&name).cloned(),
+            failure: None,
+        },
+        CoreEffect::Fill {
+            op, name, secret, ..
+        } => {
+            slots.insert(name, secret);
+            CoreInput::Filled { op, failure: None }
+        }
+        CoreEffect::Empty { op, name, .. } => {
+            slots.remove(&name);
+            CoreInput::Emptied { op, failure: None }
+        }
+        CoreEffect::Mark { op, .. } => CoreInput::Marked { op, failure: None },
+        _ => return,
+    });
 }
 
 /// The sleeping-action entries one idle exchange examines while `n` actions sleep.

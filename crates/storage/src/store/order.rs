@@ -132,7 +132,7 @@ impl Facts<'_, '_> {
 
     /// docs/spec/storage/durability.md, Marker: this end's own frame written in this transaction.
     pub fn framed(&self) {
-        let done = self.txn.driver.keys(&mut |keys| keys.room_framed_add());
+        let done = self.txn.driver.keys(&mut |keys| keys.sends_add().map(drop));
         self.held(done);
     }
 

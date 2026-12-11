@@ -313,6 +313,7 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
+            self.outbox.marker(self.slot.marker(&self.store));
             // docs/spec/runtime/kernel.yaml, Turn
             if self.reach_keys() {
                 self.outbox.unsealed();

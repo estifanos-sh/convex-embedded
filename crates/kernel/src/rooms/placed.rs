@@ -211,7 +211,7 @@ impl Rooms {
                 store,
                 &mut room.stream,
                 &self.carried,
-                (&mut self.effects, &mut self.marker),
+                (&mut self.effects, &mut self.fenced),
                 &mut self.unsent,
             )?;
             asked |= !dials.is_empty();
@@ -221,6 +221,9 @@ impl Rooms {
                     *dial = Dial::Dialed(link);
                 }
             }
+        }
+        if let Some(sends) = self.fenced.take() {
+            outbox.mark(sends);
         }
         for effect in self.effects.drain(..) {
             if let CoreEffect::Unlink {

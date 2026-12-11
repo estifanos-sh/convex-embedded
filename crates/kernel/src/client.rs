@@ -711,6 +711,7 @@ impl Client {
                 message: frame,
             },
             Effect::Receive { .. } => return,
+            Effect::Mark { sends } => return outbox.mark(sends),
             Effect::Close { socket } => CoreEffect::Close { socket },
             Effect::Auth {
                 op,

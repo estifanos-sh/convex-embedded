@@ -110,6 +110,10 @@ pub struct Outbox {
     pub(crate) sealer: Sealer,
     /// docs/spec/sync/status.yaml, Observed
     pub(crate) spans: Spans,
+    /// docs/spec/storage/durability.md, Marker
+    marker: Option<String>,
+    /// docs/spec/storage/durability.md, Marker
+    marks: u32,
 }
 
 impl Outbox {
@@ -334,35 +338,46 @@ impl Outbox {
     }
 
     /// docs/spec/storage/durability.md, Marker
+    pub(crate) fn marker(&mut self, named: Option<String>) {
+        self.marker = named;
+    }
+
+    /// docs/spec/storage/durability.md, Marker
+    pub(crate) fn mark(&mut self, sends: u32) {
+        let Some(name) = &self.marker else {
+            return;
+        };
+        self.marks = self.marks.wrapping_add(1);
+        let mark = Mark {
+            op: self.marks,
+            name: name.clone(),
+            count: sends,
+        };
+        self.hold = match std::mem::take(&mut self.hold) {
+            Hold::Free(held) | Hold::Failed { held, .. } => {
+                sized(&mark.effect(), &mut self.released);
+                Hold::Asked { asked: mark, held }
+            }
+            Hold::Asked { asked, held } => Hold::Behind {
+                asked,
+                held,
+                next: mark,
+                after: Box::default(),
+            },
+            Hold::Behind {
+                asked, held, after, ..
+            } => Hold::Behind {
+                asked,
+                held,
+                next: mark,
+                after,
+            },
+        };
+    }
+
+    /// docs/spec/storage/durability.md, Marker
     pub fn effect(&mut self, effect: &CoreEffect) {
         match effect {
-            CoreEffect::Mark { op, name, count } => {
-                let mark = Mark {
-                    op: *op,
-                    name: name.clone(),
-                    count: *count,
-                };
-                self.hold = match std::mem::take(&mut self.hold) {
-                    Hold::Free(held) | Hold::Failed { held, .. } => {
-                        sized(effect, &mut self.released);
-                        Hold::Asked { asked: mark, held }
-                    }
-                    Hold::Asked { asked, held } => Hold::Behind {
-                        asked,
-                        held,
-                        next: mark,
-                        after: Box::default(),
-                    },
-                    Hold::Behind {
-                        asked, held, after, ..
-                    } => Hold::Behind {
-                        asked,
-                        held,
-                        next: mark,
-                        after,
-                    },
-                };
-            }
             CoreEffect::Transmit { link, bytes, .. } => {
                 if let Some(mut trace) = self.traced() {
                     trace.transmitted(*link, bytes.len());

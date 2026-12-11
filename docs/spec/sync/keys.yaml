@@ -713,14 +713,18 @@ Slot:
     and Bun. On Apple and Android, where a restore can bring a store back beside a key the platform
     kept, the host fills, before the seed and in a file its platform keeps out of every backup
     (`NSURLIsExcludedFromBackupKey` on Apple, a file outside Android's backup rules), the slot's
-    marker, the store holding the key only once both are written; and each send burst that carries
-    a room frame writes into the marker, after its fence and before the burst goes, the count of
-    room frames the store has written through the burst (storage/durability.md, Marker). A seed
-    found without its marker (a device slot's read names the room frames its store counts) came
-    back with a backup, as Apple restores a ThisDeviceOnly item into
-    a restore onto the same device, and one whose store counts fewer room frames than its marker
-    was rolled back under a kept key, as a restore onto an installed Android application that keeps
-    its data does: the host empties either as Leave empties a slot. On Node, Bun and the browser
+    marker, the store holding the key only once both are written; and each fence that counts a
+    send, a stretch's first push or frame and each send burst that carries a room frame, writes
+    into the marker after it the count of sends the store has fenced (storage/durability.md,
+    Marker), whatever the application holds, keys or none. A seed found without its marker (a
+    device slot's read names the sends its store counts) came back with a backup, as Apple restores
+    a ThisDeviceOnly item into a restore onto the same device, and one whose store counts fewer
+    sends than its marker was rolled back under a kept key, as a restore onto an installed Android
+    application that keeps its data does: the host empties either as Leave empties a slot. A device
+    slot that answers empty takes the store a fresh writer (sync/reclaim.yaml, Fresh) in the turn
+    the answer arrives, and a mutation of a store started against a deployment waits until the slot
+    of the deployment and partition it stands in answers (runtime/kernel.yaml, Loaded), so no record
+    it mints after a restore takes a counter the store before it may have spent. On Node, Bun and the browser
     nothing lies outside what a backup or a copy of the store's directory or profile brings back, so
     their slots hold no marker and a restore there carries the key: the store resumes its room
     authors at the turns it held. Where no peer holds a later turn of them it is the device it was;
@@ -743,8 +747,7 @@ Slot:
     room frame under the predecessor's room authors. A device before that is still in use is so
     removed, and unlocks as a new device in its turn, its queued records pushing as these did. The
     store names the new device the one its keys are held under at the open that found the
-    predecessor, in the commit that keeps the predecessor, which takes a fresh writer
-    (sync/reclaim.yaml, Fresh, Copies), and keeps every predecessor whose `Remove` is not yet ordered beside it, so a
+    predecessor, and keeps every predecessor whose `Remove` is not yet ordered beside it, so a
     second restore of that store before the first's `Remove` lands finds and removes every device
     before it, one `Remove` an append, the first restore's device among them.
     A slot is emptied by the host's

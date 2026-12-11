@@ -191,9 +191,9 @@ struct Peer {
     token: String,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
-    /// The slot reads the host holds unanswered, each `(op, name)`, while it holds any: a host
-    /// whose keystore answers late, as Android's does.
-    unanswered: Option<Vec<(u32, String)>>,
+    /// The slot reads the host holds unanswered, each `(op, name, count)`, while it holds any: a
+    /// host whose keystore answers late, as Android's does.
+    unanswered: Option<Vec<(u32, String, Option<u32>)>>,
     /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
     seats: Vec<binding::PeersRoom>,
     /// The vault's newest log as the device verified it: its length and member accounts.
@@ -231,6 +231,25 @@ impl Peer {
             seats: Vec::new(),
             vault: None,
             inbox: Vec::new(),
+        }
+    }
+
+    /// The host's answer to the slot read `op` of `name`, the store counting `count`: a seed
+    /// found without its marker, or whose marker counts more than its store, is emptied first
+    /// (docs/spec/storage/durability.md, Marker).
+    fn slotted(&mut self, op: u32, name: &str, count: Option<u32>) -> CoreInput<'static> {
+        if let Some(count) = count
+            && self.slots.contains_key(name)
+            && self.markers.get(name).is_none_or(|marked| *marked > count)
+        {
+            self.slots.remove(name);
+            self.markers.remove(name);
+            self.rolled += 1;
+        }
+        CoreInput::Slotted {
+            op,
+            secret: self.slots.get(name).cloned(),
+            failure: None,
         }
     }
 
@@ -384,7 +403,7 @@ impl World {
                 let Some(peer) = self.peers.get_mut(at) else {
                     continue;
                 };
-                if !peer.online {
+                if !peer.online || peer.socket.is_none() {
                     continue;
                 }
                 self.socket.seat(peer.session);
@@ -525,22 +544,10 @@ impl World {
                     op, name, count, ..
                 } => {
                     if let Some(unanswered) = &mut peer.unanswered {
-                        unanswered.push((op, name));
+                        unanswered.push((op, name, count));
                         continue;
                     }
-                    if let Some(count) = count
-                        && peer.slots.contains_key(&name)
-                        && peer.markers.get(&name).is_none_or(|marked| *marked > count)
-                    {
-                        peer.slots.remove(&name);
-                        peer.markers.remove(&name);
-                        peer.rolled += 1;
-                    }
-                    inputs.push(CoreInput::Slotted {
-                        op,
-                        secret: peer.slots.get(&name).cloned(),
-                        failure: None,
-                    });
+                    inputs.push(peer.slotted(op, &name, count));
                 }
                 CoreEffect::Fill {
                     op,
@@ -1597,6 +1604,13 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     launched(&mut world, pack, dir, judged)?;
     left(&mut world, judged)?;
     returns(&mut world, judged)?;
+    rolled(&mut world, 1, "early", dir, judged)?;
+    let dana = Peer::new("dana", 6, Driven::apart(pack, &dir.join("dana"))?);
+    world.peers.push(dana);
+    let at = world.peers.len() - 1;
+    world.peers.get_mut(at).ok_or("no dana")?.boot()?;
+    world.settle()?;
+    rolled(&mut world, at, "unframed", dir, judged)?;
     world.socket.close();
     Ok(())
 }
@@ -1944,13 +1958,9 @@ fn unloaded(
     let held = world.hold(at, vault);
     let peer = world.peers.get_mut(at).ok_or("no such device")?;
     let unloaded = peer.state.clone();
-    for (op, name) in peer.unanswered.take().unwrap_or_default() {
-        let secret = peer.slots.get(&name).cloned();
-        peer.inbox.push(CoreInput::Slotted {
-            op,
-            secret,
-            failure: None,
-        });
+    for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
+        let slotted = peer.slotted(op, &name, count);
+        peer.inbox.push(slotted);
     }
     world.settle()?;
     let request = world
@@ -2855,7 +2865,7 @@ fn listed() -> Option<Vec<(String, String, String)>> {
 }
 
 /// `returns`: Bob's store, restored from a backup that predates writes his earlier copy pushed,
-/// found its predecessor as it opened, so it writes under a fresh writer from then on: his create,
+/// found its device slot emptied as it opened, so it writes under a fresh writer from then on: his create,
 /// online, lands as plain Convex lands it, never at a counter the copy spent, and his next one too
 /// (docs/spec/sync/reclaim.yaml, Fresh, Copies; docs/spec/sync/keys.yaml, Slot;
 /// `principles.Convex`, `NoLoss`).
@@ -2915,6 +2925,71 @@ fn returns(world: &mut World, judged: &mut Judged) -> Result<(), String> {
             "bob, restored, created a vault online: {}; the deployment holds it {landed}, his store's revisions of it {revised:?}; his next create: {}, the deployment holds it {after}",
             said(&created),
             said(&again),
+        ),
+    );
+    Ok(())
+}
+
+/// `early` and `unframed`: device `at`'s store, backed up at a restart, is restored over its store
+/// once it has pushed a create online since, while its host's marker, which no backup holds,
+/// keeps the count it last wrote: the push's fence counted a send, so the store counts fewer than
+/// the marker and the host empties the device slot. The next create, called while the host still
+/// holds the slot read (`early`, Bob's, a host whose keystore answers late, so the create waits
+/// unsettled), or on a device that frames no room (`unframed`, Dana's), runs once the slot
+/// answers, under the fresh writer its empty answer took, and lands, never at a counter the store
+/// before the restore spent (docs/spec/storage/durability.md, Marker; docs/spec/sync/reclaim.yaml,
+/// Fresh; docs/spec/sync/keys.yaml, Slot; `principles.NoLoss`).
+fn rolled(
+    world: &mut World,
+    at: usize,
+    step: &str,
+    dir: &Path,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let create = |world: &mut World, run: &str| {
+        world.call(
+            at,
+            CallKind::Mutation,
+            "papers:create",
+            &object(&[("run", Value::String(run.to_owned()))]),
+        )
+    };
+    let deployed = |world: &mut World, run: &str| -> Result<bool, String> {
+        Ok(world
+            .socket
+            .rows("papers")?
+            .into_iter()
+            .any(|row| row["run"].as_str() == Some(run)))
+    };
+    let backup = dir.join(format!("{step}-backup"));
+    world.network(at, true)?;
+    world.restart_between(at, true, &|db| back_up(db, &backup))?;
+    let spent = format!("{RUN}-{step}-spent");
+    let pushed = create(world, &spent).map(drop);
+    let before = deployed(world, &spent)?;
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let rolled = peer.rolled;
+    if step == "early" {
+        peer.unanswered = Some(Vec::new());
+    }
+    world.restart_between(at, false, &|db| restore(&backup, db))?;
+    world.network(at, true)?;
+    let run = format!("{RUN}-{step}");
+    let created = create(world, &run).map(drop);
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    for (op, name, count) in peer.unanswered.take().unwrap_or_default() {
+        let slotted = peer.slotted(op, &name, count);
+        peer.inbox.push(slotted);
+    }
+    world.settle()?;
+    let landed = deployed(world, &run)?;
+    let emptied = world.peers.get(at).map_or(0, |peer| peer.rolled - rolled);
+    judged.check(
+        step,
+        pushed.is_ok() && before && landed && emptied == 1 && (step != "early" || created.is_err()),
+        format!(
+            "{}'s create before the restore: {pushed:?}, the deployment holds it {before}; {emptied} slot(s) emptied by their marker; the create after it: {created:?}, the deployment holds it {landed}",
+            world.peers.get(at).map_or("", |peer| peer.user),
         ),
     );
     Ok(())

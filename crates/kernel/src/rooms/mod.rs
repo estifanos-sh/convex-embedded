@@ -22,7 +22,6 @@ mod account;
 #[cfg(feature = "counters")]
 mod bench;
 mod links;
-mod marker;
 mod placed;
 mod report;
 
@@ -192,7 +191,8 @@ pub(crate) struct Rooms {
     carried: BTreeMap<u32, Carried>,
     next: u32,
     effects: Vec<CoreEffect>,
-    marker: marker::Marker,
+    /// docs/spec/storage/durability.md, Marker
+    fenced: Option<u32>,
     seed: Option<seal::Seed>,
     /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) unsent: u64,
@@ -232,11 +232,10 @@ impl Rooms {
         seated: Vec<Seated>,
         key: &[u8; 32],
         secret: &[u8; 32],
-        (marker, online): (Option<String>, bool),
+        online: bool,
     ) -> Result<Moved, StorageError> {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
-        self.marker.name(marker);
         self.restand();
         let mut kept = BTreeMap::new();
         let mut moved = Moved::default();
@@ -259,7 +258,7 @@ impl Rooms {
                             store,
                             &mut old.stream,
                             &self.carried,
-                            (&mut self.effects, &mut self.marker),
+                            (&mut self.effects, &mut self.fenced),
                             &mut self.unsent,
                         )?;
                     }
@@ -345,7 +344,7 @@ impl Rooms {
             store,
             &mut room.stream,
             &self.carried,
-            (&mut self.effects, &mut self.marker),
+            (&mut self.effects, &mut self.fenced),
             &mut self.unsent,
         )?;
         if self.seed.is_none() {
@@ -378,7 +377,7 @@ impl Rooms {
         store: &EmbeddedStore,
         stream: &mut Stream,
         carried: &BTreeMap<u32, Carried>,
-        (effects, marker): (&mut Vec<CoreEffect>, &mut marker::Marker),
+        (effects, fenced): (&mut Vec<CoreEffect>, &mut Option<u32>),
         unsent: &mut u64,
     ) -> Result<Vec<[u8; 32]>, StorageError> {
         stream.fault()?;
@@ -388,7 +387,7 @@ impl Rooms {
             match out {
                 Out::Fence => {
                     store.replica().fence()?;
-                    marker.fenced(store, effects)?;
+                    *fenced = Some(store.replica().sends()?);
                 }
                 Out::Send { link, message } => match carried.get(&link) {
                     Some(carried) => effects.push(CoreEffect::Transmit {

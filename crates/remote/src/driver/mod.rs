@@ -272,6 +272,10 @@ pub enum Effect {
     Receive {
         socket: OpId,
     },
+    /// docs/spec/storage/durability.md, Marker
+    Mark {
+        sends: u32,
+    },
     Close {
         socket: OpId,
     },

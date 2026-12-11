@@ -117,10 +117,13 @@ Loaded:
     mutation after it, waits in arrival order and is judged again once a field may have landed or
     the deployment's reachability moved (fields/disclosure.yaml, Behind); a replicated mutation the
     deployment answers waits unsent apart from them, nothing behind it, and runs on the device again
-    once the deployment is out of reach before it is sent (mutations/online.yaml, Offline). A reset's
-    reopen carries the calls not yet run in arrival order and those mutations in their place among
-    the device's pushes (sync/reset.md, Carried).
-  from: [Gated, fields/disclosure.Behind, mutations/online.Offline, sync/reset.Carried]
+    once the deployment is out of reach before it is sent (mutations/online.yaml, Offline). A mutation
+    of a store started against a deployment, and every mutation after it, waits the same way until
+    the device slot of the deployment and partition the store stands in answers (Slotted), its
+    empty answer taking the fresh writer the mutation then mints under (sync/keys.yaml, Slot). A
+    reset's reopen carries the calls not yet run in arrival order and those mutations in their place
+    among the device's pushes (sync/reset.md, Carried).
+  from: [Gated, Slotted, fields/disclosure.Behind, mutations/online.Offline, sync/reset.Carried]
 
 Decided:
   rule: >-
@@ -515,7 +518,8 @@ Slotted:
     key slot by a digest of its kind and file name; the recovery slot by no store, so the user's
     other devices find it. The core asks for the slot whenever the store stands in a deployment and
     partition it has not read, none before a `start` named one; draws a seed only when the slot
-    answers empty and has it written once, a seed being written finishing first so no slot is
+    answers empty, an answer that first takes the store a fresh writer (sync/reclaim.yaml, Fresh),
+    and has it written once, a seed being written finishing first so no slot is
     filled twice; wipes a seed whose write failed, never using it; and asks a slot that failed again
     only once the store stands elsewhere or opens again. The owed `fill` is written last in its
     reply, in room kept for it, the seed's one copy outside the core, which the host wipes once read;

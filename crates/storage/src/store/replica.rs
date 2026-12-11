@@ -108,24 +108,7 @@ impl Txn<'_> {
         Ok(replica)
     }
 
-    /// docs/spec/sync/keys.yaml, Slot
-    pub(super) fn replica_found(
-        &self,
-        principal: &str,
-        predecessors: &[crate::keyspace::keyrings::KeyringPredecessor],
-    ) -> Result<bool, StorageError> {
-        for predecessor in predecessors {
-            if !self
-                .driver
-                .keys(&mut |keys| keys.keyrings_predecessor_held(principal, &predecessor.device))?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// docs/spec/sync/reclaim.yaml, Copies
+    /// docs/spec/sync/reclaim.yaml, Fresh, Copies
     pub(super) fn replica_restored(&self) -> Result<Option<[u8; 16]>, StorageError> {
         let identity = self.identity_key.read();
         let Some(replica) = self.read_replica_for_identity(&identity)? else {
@@ -134,18 +117,18 @@ impl Txn<'_> {
         Ok(Some(self.replica_fresh(&identity, replica)?.id))
     }
 
-    /// docs/spec/storage/durability.md, Marker: the first send of a stretch sets the marker, in a
-    /// commit its caller fences before the send; whether it set it.
-    pub(super) fn replica_arm(&self) -> Result<bool, StorageError> {
+    /// docs/spec/storage/durability.md, Marker: the first send of a stretch sets the marker and
+    /// counts the send, in a commit its caller fences before the send; the count where it set it.
+    pub(super) fn replica_arm(&self) -> Result<Option<u32>, StorageError> {
         self.replica_id()?;
         let identity = self.identity_key.read();
         let mut replica = self.ensure_replica_for_identity(&identity, false)?;
         if replica.marker {
-            return Ok(false);
+            return Ok(None);
         }
         replica.marker = true;
         self.write_replica_for_identity(&identity, &replica)?;
-        Ok(true)
+        self.driver.keys(&mut |keys| keys.sends_add()).map(Some)
     }
 
     /// docs/spec/storage/durability.md, Marker: an edge's fence or a close clears the marker in the

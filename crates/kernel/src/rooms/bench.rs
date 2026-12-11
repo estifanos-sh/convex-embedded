@@ -70,7 +70,7 @@ impl Bench {
             tables,
             rule,
         };
-        let moved = rooms.stand(store, vec![seated], key, secret, (None, false))?;
+        let moved = rooms.stand(store, vec![seated], key, secret, false)?;
         Ok(Self {
             rooms,
             outbox,
@@ -151,7 +151,7 @@ impl Bench {
         };
         let moved = self
             .rooms
-            .stand(store, vec![seated], key, secret, (None, self.connected))?;
+            .stand(store, vec![seated], key, secret, self.connected)?;
         self.moved.join(moved);
         Ok(())
     }
@@ -191,16 +191,16 @@ impl Bench {
         );
         match approval {
             Approval::Approved(seated) => {
-                let moved =
-                    self.rooms
-                        .stand(store, vec![*seated], key, secret, (None, self.connected))?;
+                let moved = self
+                    .rooms
+                    .stand(store, vec![*seated], key, secret, self.connected)?;
                 self.moved.join(moved);
                 Ok(None)
             }
             Approval::Awaited { length, .. } => {
-                let moved =
-                    self.rooms
-                        .stand(store, Vec::new(), key, secret, (None, self.connected))?;
+                let moved = self
+                    .rooms
+                    .stand(store, Vec::new(), key, secret, self.connected)?;
                 self.moved.join(moved);
                 Ok(Some(length))
             }
@@ -215,7 +215,7 @@ impl Bench {
     ) -> Result<Vec<(String, String)>, StorageError> {
         let moved = self
             .rooms
-            .stand(store, Vec::new(), key, secret, (None, self.connected))?;
+            .stand(store, Vec::new(), key, secret, self.connected)?;
         self.moved.join(moved);
         Ok(std::mem::take(&mut self.moved.rows))
     }
