@@ -1,8 +1,3 @@
-//! A chunked container's directory: its chunks in the order of the least name each may hold, the
-//! first holding every name below the second's first, and each chunk's place in that order by its
-//! number. The id index of a list (`items.rs`) and a keyed container (`keyed.rs`) are one of these
-//! over their own names. `packages/embedded/src/sequence/chunk/directory.ts` is the same.
-
 use std::cmp::Ordering;
 
 use super::Chosen;
@@ -14,8 +9,6 @@ use super::key::Inc;
 use super::pages::{Pages, Weighed};
 use super::router::Ranks;
 
-/// How a directory orders, writes and reads the first name of a chunk: a lookup names it as
-/// `Name`.
 pub trait Edge: Sized {
     type Name: ?Sized;
 
@@ -26,8 +19,6 @@ pub trait Edge: Sized {
     fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal>;
 }
 
-/// One chunk as the directory names it: its number, the least name it may hold, the fold that
-/// last wrote it and its entries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shelf<F> {
     pub number: Inc,
@@ -51,9 +42,6 @@ impl<F: Edge> Weighed for Shelf<F> {
     }
 }
 
-/// Its shelves are pages shared between copies until one writes them, and its ranks one map
-/// shared until a seat moves them, so a view's copy of the head's costs no shelf, and a fold's
-/// count on one shelf copies one page.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Directory<F> {
     shelves: Pages<Shelf<F>>,
@@ -88,7 +76,6 @@ impl<F: Edge + Clone> Directory<F> {
         &self.shelves
     }
 
-    /// The chunk that holds `name` if any does.
     pub fn find(&self, name: &F::Name) -> Result<Inc, Error> {
         let at = self
             .shelves
@@ -99,28 +86,22 @@ impl<F: Edge + Clone> Directory<F> {
             .ok_or_else(unshelved)
     }
 
-    /// Shelf `number` changed by `change`.
     pub fn shelf(&mut self, number: Inc, change: impl FnOnce(&mut Shelf<F>)) -> Result<(), Error> {
         let rank = self.ranks.get(&number).copied().ok_or_else(unshelved)?;
         self.shelves.update(rank, change).ok_or_else(unshelved)
     }
 
-    /// The shelf of chunk `number`, if it holds one.
     #[must_use]
     pub fn get(&self, number: Inc) -> Option<&Shelf<F>> {
         self.shelves.get(*self.ranks.get(&number)?)
     }
 
-    /// The chunk after `number`, if one does.
     #[must_use]
     pub fn next(&self, number: Inc) -> Option<&Shelf<F>> {
         let rank = self.ranks.get(&number)?;
         self.shelves.get(rank + 1)
     }
 
-    /// Every split a fold's finish made, in one pass: each chunk split off after the one it was
-    /// cut from, a later split of that one before it. Seating once a finish costs the shelves
-    /// once, as writing the directory does, however many chunks it split.
     pub fn seat(&mut self, mut seats: Seats<F>) -> Result<(), Error> {
         if seats.after.is_empty() {
             return if seats.made.is_empty() {
@@ -184,7 +165,6 @@ impl<F: Edge + Clone> Directory<F> {
     }
 }
 
-/// The chunks a fold's finish split off a directory's, seated in it once at the finish's end.
 pub struct Seats<F> {
     made: Chosen<Inc, Shelf<F>>,
     after: Chosen<Inc, Vec<Inc>>,
@@ -200,14 +180,11 @@ impl<F> Default for Seats<F> {
 }
 
 impl<F: Edge + Clone> Seats<F> {
-    /// A chunk split after `number`, the new one holding names from `made`'s first.
     pub fn split(&mut self, number: Inc, made: Shelf<F>) {
         self.after.entry(number).or_default().push(made.number);
         self.made.insert(made.number, made);
     }
 
-    /// The chunk `number` names, one split off in this finish or one `directory` holds, changed
-    /// by `change`.
     pub fn shelf(
         &mut self,
         directory: &mut Directory<F>,

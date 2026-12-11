@@ -1,6 +1,3 @@
-//! A keyed container's fold (`../keyed.rs`): each op in commit order on the entries it names,
-//! each chunk read through the directory once a fold.
-
 use std::sync::Arc;
 
 use value::Value;
@@ -29,8 +26,7 @@ fn unsummed() -> Error {
 }
 
 impl Fold<'_> {
-    /// One keyed op in commit order, a framed one where its rank stands over the floors it meets
-    /// (docs/spec/fields/conflicts.yaml, Framed).
+    /// docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn entry_op(&mut self, op: &Op) -> Result<(), Error> {
         let Op::Keyed {
             item: None,
@@ -55,8 +51,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// Whether an op of `rank` stands over every floor its plan meets: a strip's above each name
-    /// it reaches, and the one at the name it writes.
     fn admitted(
         &mut self,
         plan: &Plan<'_>,
@@ -128,10 +122,7 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// Every entry under `prefix` taken out, but one a later framed reset of the same principal
-    /// left at it or at a name above it (docs/spec/fields/conflicts.yaml, Framed); a framed strip
-    /// marks `prefix` with its rank, which covers every name under it, and
-    /// keeps the head it held while entries stand under it.
+    /// docs/spec/fields/conflicts.yaml, Framed
     fn strip(
         &mut self,
         prefix: Arc<[u8]>,
@@ -168,7 +159,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// The item kind of a list's or tree's fold, whose object items declare keys of it.
     pub(super) fn item_kind(&self) -> Result<&Kind, Error> {
         match self.kind {
             Kind::List(item) | Kind::Tree(item) => Ok(item),
@@ -176,7 +166,6 @@ impl Fold<'_> {
         }
     }
 
-    /// The chunk that holds `name`, read once a fold.
     fn file(&mut self, name: &[u8], docs: &mut Touched) -> Result<&mut Slots, Error> {
         let number = self.directory.find(name)?;
         self.load_slots(number, docs)
@@ -198,7 +187,6 @@ impl Fold<'_> {
         self.slots.get_mut(&number).ok_or_else(unfiled)
     }
 
-    /// Every chunk an op changed into `out`, one `split` passes split in two by name.
     pub(super) fn restock(
         &mut self,
         split: &mut Split<'_>,
@@ -256,9 +244,7 @@ impl Fold<'_> {
     }
 }
 
-/// `plan` at `rank` on the entries of one object item's declared keys, as [`Fold::entry_op`] does
-/// on a keyed container's: none where a floor it meets outranks it
-/// (docs/spec/fields/conflicts.yaml, Framed). Answers whether an entry changed.
+/// docs/spec/fields/conflicts.yaml, Framed
 pub(super) fn apply(slots: &mut Slots, plan: Plan<'_>, rank: Option<Rank>) -> Result<bool, Error> {
     if let Some(rank) = &rank {
         let outranked = |name: &[u8], strip: bool| {

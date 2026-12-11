@@ -1,14 +1,3 @@
-/**
- * A keyed container's chunk (`keyed.ts`): its entries in name order, each name against the one
- * before.
- *
- * ```text
- * slots = uv(n) (uv(shared) lp(rest) uv(tag) value? rank?)*
- *         -- tag 1 a value, 2 a floor, 4 a strip's
- * ```
- *
- * `crates/sequence/src/chunk/keyed.rs` is the same.
- */
 import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
@@ -17,9 +6,7 @@ import type { Inc } from "./key";
 import { Rank } from "./rank";
 import type { Framed } from "../../../../../docs/spec/fields/conflicts.yaml";
 
-/** One entry: its name, its value, none once a framed reset cleared it, and the floor the last
- * framed reset at it left ({@link Framed}). A strip's floor covers every name under the entry's
- * too. */
+/** {@link Framed} */
 export interface Slot {
   readonly name: Uint8Array;
   value: Value | undefined;
@@ -31,14 +18,12 @@ const VALUED = 1;
 const FLOORED = 2;
 const STRIPPED = 4;
 
-/** A chunk of a keyed container: its entries in name order. */
 export class Slots {
   constructor(
     readonly number: Inc,
     public entries: Slot[] = [],
   ) {}
 
-  /** Names in byte order. */
   static order(this: void, left: Uint8Array, right: Uint8Array): number {
     const length = Math.min(left.length, right.length);
     for (let at = 0; at < length; at++) {
@@ -49,21 +34,16 @@ export class Slots {
     return left.length - right.length;
   }
 
-  /** The least name above `low` that `high`, the least name above it, opens: its shortest prefix
-   * past where the two part, which names a split's upper chunk, so a directory holds no entry's
-   * name whole. */
   static least(this: void, low: Uint8Array, high: Uint8Array): Uint8Array {
     let shared = 0;
     while (shared < low.length && shared < high.length && low[shared] === high[shared]) shared += 1;
     return high.slice(0, shared + 1);
   }
 
-  /** Whether `prefix` opens `name`. */
   static opens(this: void, name: Uint8Array, prefix: Uint8Array): boolean {
     return name.length >= prefix.length && prefix.every((byte, at) => name[at] === byte);
   }
 
-  /** Whether two values spell the same bytes. */
   static same(this: void, left: Value, right: Value): boolean {
     return Slots.order(Slots.#spelled(left), Slots.#spelled(right)) === 0;
   }
@@ -88,7 +68,6 @@ export class Slots {
     return [false, lo];
   }
 
-  /** The value `name` holds, none where it holds none or a reset cleared it. */
   get(name: Uint8Array): Value | undefined {
     return this.slot(name)?.value;
   }
@@ -98,13 +77,10 @@ export class Slots {
     return found ? this.entries[at] : undefined;
   }
 
-  /** The entries that hold a value, in name order. */
   get live(): Slot[] {
     return this.entries.filter((slot) => slot.value !== undefined);
   }
 
-  /** `name` holding `value`, written at `rank`: a framed reset's, none for any other write.
-   * Answers whether the entry changed. */
   put(name: Uint8Array, value: Value, rank?: Rank): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
@@ -125,7 +101,6 @@ export class Slots {
     return true;
   }
 
-  /** A declared map's or set's head at `name` where it holds no value, its floor as it stood. */
   reach(name: Uint8Array, head: Value): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
@@ -138,7 +113,6 @@ export class Slots {
     return true;
   }
 
-  /** A count's sum at `name` moved to `sum`, its floor as it stood: a sum is no reset. */
   sum(name: Uint8Array, sum: bigint): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
@@ -151,8 +125,6 @@ export class Slots {
     return !same;
   }
 
-  /** `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
-   * where none does. Answers whether the entry changed. */
   take(name: Uint8Array, rank?: Rank): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
@@ -169,12 +141,6 @@ export class Slots {
     return !same;
   }
 
-  /** Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
-   * principal left, at it or at a strip's name between `prefix` and it, which stands where it is:
-   * in session order it was written after the strip. An entry under a floor the strip does not
-   * move is kept cleared under it. `above` holds the names of the strips under `prefix` that
-   * outrank `rank`, carried from the chunks before in name order. Answers how many entries
-   * changed and how many stood. */
   strip(prefix: Uint8Array, rank: Rank | undefined, above: Uint8Array[]): [number, number] {
     const [, from] = this.#search(prefix);
     let taken = 0;
@@ -209,8 +175,6 @@ export class Slots {
     return [taken, stood];
   }
 
-  /** `name` marked by a framed reset of `rank`, a strip's covering the names under it: cleared,
-   * or holding `head`, the head it keeps for the entries a strip left under it. */
   marked(name: Uint8Array, rank: Rank, marking: boolean, head?: Value): boolean {
     const [found, at] = this.#search(name);
     const slot = found ? this.entries[at] : undefined;
@@ -232,7 +196,7 @@ export class Slots {
     return !same;
   }
 
-  /** The floor and strip mark `held` keeps after a write of `rank` ({@link Framed}). */
+  /** {@link Framed} */
   static #floored(
     this: void,
     held: Slot,

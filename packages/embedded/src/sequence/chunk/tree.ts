@@ -1,16 +1,4 @@
-/**
- * A tree's value and the ops a whole-tree write authors against a view (arch/writers/wtree.md;
- * {@link Diff}: `tree`).
- *
- * A tree is a list whose id index entries name each node's parent: its key orders it among its
- * siblings alone, so a node's subtree moves with it and keeps its keys. The diff applies the list
- * law to each sibling array of the write: a node under the parent it had keeps its key when it
- * stands in one longest run of its siblings in their view order, and every other node of the
- * array is moved (a changed parent is a move) or put under the array's parent, arrays taken in the
- * write's order so a parent is placed before its children. Nodes the write leaves out are dropped,
- * one drop a retracted subtree, after every placement, so a node the write keeps from a dropped
- * subtree is moved out first. `crates/sequence/src/chunk/tree.rs` is the same.
- */
+/** {@link Diff} */
 import type { Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -32,7 +20,6 @@ import type { Span } from "./text";
 import type { Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born } from "../../../../../docs/spec/fields/merge.yaml";
 
-/** One node of a tree as it renders: its key, its item and its parent (none: a root). */
 export interface Vertex {
   readonly key: Span;
   readonly item: Item;
@@ -48,24 +35,17 @@ const ROOT = "";
 const sameId = (a: ItemId | undefined, b: ItemId | undefined): boolean =>
   a === undefined ? b === undefined : b !== undefined && a.name === b.name;
 
-/** The keys of a written node that place it rather than hold its value. */
 const NODE: readonly string[] = ["_id", "parent"];
 
 const NOWHERE = 0xffffffff;
 
-/** The parent a sibling array of the write hangs under: the roots', a held node's, or a new
- * node's. */
 type Under = ItemId | "root" | "new";
 
-/** The `_id` a written node names, none for a new one; {@link Tree.diff}'s match refused every
- * other spelling. */
 const named = (node: Value): ItemId | undefined => {
   const id = Values.get(node, "_id");
   return typeof id === "string" ? ItemId.decode(id) : undefined;
 };
 
-/** The id an object item of a write names by its `_id`, when `held` holds it; none for a new one.
- * `crates/sequence/src/chunk/fold.rs` (`listed`) is the same. */
 const listed = (node: Value, held: boolean): ItemId | undefined => {
   const fields = Values.object(node);
   if (fields === undefined)
@@ -80,8 +60,6 @@ const listed = (node: Value, held: boolean): ItemId | undefined => {
   return id;
 };
 
-/** A new node as the tree holds it: as written, without the keys that place it and those
- * `declared` declares, which its entries hold. */
 const stored = (node: Value, declared: Kind): Value => {
   const value: Record<string, Value> = {};
   for (const [key, held] of Object.entries(Values.object(node) ?? {}))
@@ -90,7 +68,6 @@ const stored = (node: Value, declared: Kind): Value => {
   return value;
 };
 
-/** The first of `lo..hi` at which `low` no longer holds, `low` holding for a prefix of them. */
 const partition = (lo: number, hi: number, low: (at: number) => boolean): number => {
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
@@ -100,12 +77,8 @@ const partition = (lo: number, hi: number, low: (at: number) => boolean): number
   return lo;
 };
 
-/** The id index's entries numbered in id order across its chunks. */
 class Entries {
-  /** The entries before each chunk. */
   readonly #starts: number[] = [];
-  /** Each chunk holding entries, by its place in `ids`, beside its last entry's id: an id stands
-   * in the first whose last is not before it. */
   readonly #lasts: [number, ItemId][] = [];
 
   constructor(readonly ids: readonly Ids[]) {
@@ -129,8 +102,6 @@ class Entries {
     return this.ids[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
   }
 
-  /** The number of `id`'s entry: its chunk found among the chunks' last ids, then a binary search
-   * of that chunk's entries. */
   find(id: ItemId): number | undefined {
     const lasts = this.#lasts;
     const [chunk] =
@@ -142,9 +113,6 @@ class Entries {
   }
 }
 
-/** What {@link Tree.diff} reads of the tree a write is diffed against: its index entries, by
- * number; each standing node's place, which rises with its key among its siblings, and its key
- * and item there; and a drop of each node the write leaves out that stands under one it keeps. */
 interface Standings {
   readonly length: number;
   find(id: ItemId): number | undefined;
@@ -156,16 +124,11 @@ interface Standings {
   drops(marked: Bits, ops: Op[]): void;
 }
 
-/** The view as a diff reads it: the index's entries, and the place in key order of the item each
- * names, which a standing node's key and item are read at. An entry's place is found from its key
- * when it is asked, through the maps where a re-key left the key stale, so a diff holds no place
- * a node of the view. */
 class Viewed implements Standings {
   readonly entries: Entries;
   readonly chunks: readonly Chunk[];
   readonly #router: Router;
   readonly #maps: KeyMaps;
-  /** The items before each chunk. */
   readonly #starts: number[] = [];
   readonly #known: Bits;
   readonly #standing: Bits;
@@ -196,9 +159,6 @@ class Viewed implements Standings {
     return this.entries.find(id);
   }
 
-  /** The place in key order of the item entry `entry` names: its key, through the maps where a
-   * re-key retired its chunk, found in its chunk's segments; none where the item does not stand
-   * there. */
   place(entry: number): number | undefined {
     const placed = this.entries.get(entry);
     const now = placed === undefined ? undefined : this.#maps.standing(placed.run, placed.off);
@@ -230,7 +190,6 @@ class Viewed implements Standings {
     return this.at(place)?.[0];
   }
 
-  /** The item at `place` in key order, read in its chunk's items. */
   item(place: number): Item | undefined {
     const chunk = this.#chunk(place);
     return chunk === undefined
@@ -238,14 +197,12 @@ class Viewed implements Standings {
       : this.chunks[chunk]?.items?.[place - (this.#starts[chunk] ?? 0)];
   }
 
-  /** The chunk holding `place` in key order. */
   #chunk(place: number): number | undefined {
     const chunk =
       partition(0, this.#starts.length, (index) => (this.#starts[index] ?? 0) <= place) - 1;
     return chunk < 0 ? undefined : chunk;
   }
 
-  /** The key and item at `place` in key order. */
   at(place: number): [Span, Item] | undefined {
     const chunk = this.#chunk(place);
     const held = chunk === undefined ? undefined : this.chunks[chunk];
@@ -254,13 +211,10 @@ class Viewed implements Standings {
     return undefined;
   }
 
-  /** The parent the entry names, none for a root. */
   parent(entry: number): ItemId | undefined {
     return this.entries.get(entry)?.node?.parent;
   }
 
-  /** The place of the entry's node where it renders: its item held, and its parent's node
-   * rendering, or none. Each entry is climbed once a diff, and the node itself placed once. */
   stands(entry: number): number | undefined {
     if (this.#known.get(entry) && !this.#standing.get(entry)) return undefined;
     const stood = this.place(entry);
@@ -298,24 +252,18 @@ class Viewed implements Standings {
     return stands ? stood : undefined;
   }
 
-  /** Whether the entry's node hangs under the array's parent `under`. */
   sits(entry: number, under: Under): boolean {
     if (under === "new") return false;
     const parent = this.parent(entry);
     return under === "root" ? parent === undefined : sameId(parent, under);
   }
 
-  /** The place a written node stands at when it stays under the array's parent `under`: a node
-   * the view holds whose parent is that one. */
   stays(node: Value, under: Under): number | undefined {
     const id = named(node);
     const entry = id === undefined ? undefined : this.entries.find(id);
     return entry !== undefined && this.sits(entry, under) ? this.place(entry) : undefined;
   }
 
-  /** A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
-   * view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read off
-   * the nodes climbed, children in key order, so the drops cost the nodes above them. */
   drops(marked: Bits, ops: Op[]): void {
     const dropped = new Set<number>();
     const climbed = new Set<number>();
@@ -353,9 +301,6 @@ class Viewed implements Standings {
   }
 }
 
-/** The nodes a tree correction read (`component/chunked/subtrees.ts`), in the head's pre-order,
- * which orders each sibling array as its keys do: a node's entry is its place there, and every
- * one stands. */
 class Reduced implements Standings {
   readonly #at = new Map<string, number>();
 
@@ -405,15 +350,12 @@ class Reduced implements Standings {
   }
 }
 
-/** A write's nodes in pre-order: as written, when each node follows its parent's subtree so far as
- * a read gives them, or as {@link Flat.decode} put them, each with its parent's place. */
 class Order {
   constructor(
     readonly written: readonly Value[],
     readonly sorted?: readonly Ordered[],
   ) {}
 
-  /** The write as written, when every node's parent is a node its walk holds open. */
   static decode(this: void, written: readonly Value[]): Order | undefined {
     const order = new Order(written);
     const walk = new Walk(order, undefined);
@@ -425,8 +367,6 @@ class Order {
     return this.sorted === undefined ? this.written[at] : this.sorted[at]?.[0];
   }
 
-  /** Whether the node at `at` names node `parent` as its parent, `parent` none for a root;
-   * none past the write. */
   names(at: number, parent: number | undefined): boolean | undefined {
     if (this.sorted !== undefined) {
       const sorted = this.sorted[at];
@@ -446,15 +386,10 @@ class Order {
   }
 }
 
-/** A walk of a write in pre-order from its first node, holding the nodes it is under open with a
- * frame each: what the walker keeps of each sibling array. */
 class Walk<F> {
   #next = 0;
   readonly #open: [number, F][] = [];
-  /** The parent's place of the node {@link next} answered last. */
   parent: number | undefined;
-  /** Whether the walk stopped at a node naming a parent none of the nodes it holds open is: the
-   * write is not in pre-order. */
   unordered = false;
 
   constructor(
@@ -462,7 +397,6 @@ class Walk<F> {
     readonly root: F,
   ) {}
 
-  /** The next node's place, the nodes it is not under closed; none past the last node. */
   next(): number | undefined {
     const at = this.#next;
     if (this.order.node(at) === undefined) return undefined;
@@ -483,21 +417,16 @@ class Walk<F> {
     return this.#open[this.#open.length - 1]?.[0];
   }
 
-  /** The frame of the array the last node stands in. */
   get frame(): F {
     const open = this.#open[this.#open.length - 1];
     return open === undefined ? this.root : open[1];
   }
 
-  /** The last node held open, with the frame of its children's array. */
   push(frame: F): void {
     this.#open.push([this.#next - 1, frame]);
   }
 }
 
-/** What a sibling array is under, as {@link Tree.diff} walks it to find the changed ones, the last
- * place its staying nodes stood at while they rose, how many rose before it changed, and its place
- * in the changed arrays once it changed, where its stays' {@link Ends} are kept. */
 interface Array {
   readonly under: Under;
   last: number | undefined;
@@ -505,13 +434,6 @@ interface Array {
   dirty: number | undefined;
 }
 
-/** What a sibling array's staying nodes hold alike with the view from either end, as
- * {@link Tree.diff} meets them in one walk: how many stays it holds, how many from the first rise
- * while every earlier one did and the least place a stay after them stands at, and the first stay
- * past which every stay stands after every earlier one. The stays from the first that stand before
- * that least place, and those from that first stay on, keep their keys in every longest run of the
- * array's view order, so only the stays between are matched for it.
- * `crates/sequence/src/chunk/tree.rs` (`Ends`) is the same. */
 class Ends {
   lead: number;
   sorted = true;
@@ -519,7 +441,6 @@ class Ends {
   above: number | undefined;
   before: number | undefined;
 
-  /** An array's ends once its first `stays` stays each rose, the last at `last`. */
   constructor(
     public stays: number,
     public last: number | undefined,
@@ -528,7 +449,6 @@ class Ends {
     this.above = stays > 0 ? 0 : undefined;
   }
 
-  /** The array's next stay, standing at `place`. */
   stay(place: number): void {
     const rising = this.last === undefined || this.last < place;
     if (this.sorted && rising) this.lead += 1;
@@ -548,12 +468,8 @@ class Ends {
   }
 }
 
-/** What a gathered node is to its array: a stay kept in place from either end, a stay between the
- * ends that one longest run of the middle may keep, or a node moved or put there. */
 type Role = "edge" | "middle" | "open";
 
-/** A node of a changed sibling array as {@link Tree.diff} gathers it: its array's slot, its place
- * in the write, and what it is to its array. */
 type Member = readonly [number, number, Role];
 
 type Lead =
@@ -561,15 +477,11 @@ type Lead =
   | { readonly kind: "held"; readonly member: Member }
   | { readonly kind: "open" };
 
-/** What {@link Tree.diff} keeps of a changed sibling array as it gathers it: the stays seen and
- * those kept from the first, and its {@link Lead}. */
 class Gathered {
   #seen = 0;
   #prefix = 0;
   #lead: Lead = { kind: "closed" };
 
-  /** The node at `at` of the array of `slot`, standing at `place` when it stays, gathered where a
-   * placement reads it. */
   gather(ends: Ends, place: number | undefined, slot: number, at: number, out: Member[]): void {
     let role: Role = "open";
     if (place !== undefined) {
@@ -591,11 +503,6 @@ class Gathered {
   }
 }
 
-/** What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
- * the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
- * children), each beside its stays' {@link Ends}; its nodes' sets in pre-order, or the first a
- * node refused, which the diff throws once every array is placed; and the new nodes' `_id`s a
- * first state keeps, by name. */
 interface Matched {
   readonly marked: Bits;
   readonly dirty: readonly (readonly [number, Ends])[];
@@ -604,12 +511,9 @@ interface Matched {
   readonly kept: ReadonlySet<string>;
 }
 
-/** What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
- * far and the ids it minted, by their place in the write. */
 class Placer {
   readonly ops: Op[] = [];
   readonly #fresh = new Map<number, ItemId>();
-  /** Each array's scratch, kept from one array to the next so the arrays allocate once. */
   readonly #stretch: [number, ItemId | undefined][] = [];
 
   constructor(
@@ -619,13 +523,11 @@ class Placer {
     readonly tie: Tie,
     readonly counter: Counter,
     readonly router: Router,
-    /** The new nodes' `_id`s a first state keeps, by name ({@link Matched}). */
     readonly kept: ReadonlySet<string>,
     readonly declared: Kind,
     readonly news: [ItemId, Value][],
   ) {}
 
-  /** The id of the node a slot's array hangs under, none for the roots. */
   under(slot: number): ItemId | undefined {
     if (slot === 0) return undefined;
     const node = this.order.node(slot - 1);
@@ -635,10 +537,6 @@ class Placer {
     return id;
   }
 
-  /** One sibling array of the write as {@link Tree.diff} gathered it, its nodes each beside the
-   * slot naming its parent: its nodes that kept their parent and stand in one longest run of their
-   * view order keep their keys; every other one is moved there or put, each stretch between two
-   * kept nodes minted between their keys. */
   array(array: readonly Member[]): void {
     const parent = this.under(array[0]?.[0] ?? 0);
     const under = parent ?? "root";
@@ -673,8 +571,6 @@ class Placer {
     this.#flush(parent, left, undefined);
   }
 
-  /** The nodes of the stretch at keys minted between `left` and `right`: each held node moved,
-   * the new ones put in one nest. */
   #flush(parent: ItemId | undefined, left: Span | undefined, right: Span | undefined): void {
     const stretch = this.#stretch;
     if (stretch.length === 0) return;
@@ -722,9 +618,6 @@ class Placer {
 }
 
 export class Tree {
-  /** A tree's standing nodes in pre-order, siblings in key order, from its chunks in router order
-   * and its index chunks. A node an ancestor of which holds no entry is retracted, and renders
-   * nowhere. */
   static render(this: void, chunks: readonly Chunk[], ids: readonly Ids[]): Vertex[] {
     const parents = new Map<string, ItemId | undefined>();
     for (const each of ids)
@@ -756,17 +649,7 @@ export class Tree {
     return out;
   }
 
-  /** The ops that take the tree `view` holds (its chunks in router order, in its router's keys,
-   * and its index chunks) to the flat write `written`, minted under `author`'s `counter`: each sibling
-   * array's moves and puts, the write's arrays in pre-order, then drops, then sets
-   * ({@link Diff}: `tree`).
-   *
-   * The view is read where it stands: each node is found through the id index and its item and
-   * key by its place in key order, found from its entry's key, and only a sibling array the write changed
-   * is collected, its siblings matched in place from either end of its run, so a write allocates
-   * for what it changed. A write in pre-order, as a read gives it, is walked as written; one in
-   * any other order is put in pre-order first ({@link Flat.decode}). `born`, a first state's
-   * adoption ({@link Born}): a new node naming an `_id` {@link List.keeps} keeps is put under it. */
+  /** {@link Diff} {@link Born} */
   static diff(
     this: void,
     view: View,
@@ -791,9 +674,6 @@ export class Tree {
     );
   }
 
-  /** {@link Tree.diff} of the nodes a correction reduced to (`component/chunked/subtrees.ts`):
-   * `view`, the nodes it read, in the head's pre-order, and `written`, the nodes of the write it
-   * took, in pre-order, each naming its parent by its place there. */
   static corrected(
     this: void,
     view: readonly Vertex[],
@@ -852,12 +732,6 @@ export class Tree {
     return ops;
   }
 
-  /** Each written node's `_id` checked as a read gives it, standing in the view and named once,
-   * in pre-order, in one walk: the entries they name marked, the arrays the write changed and the
-   * sets it makes. An array is changed where a node of it is new, moved there, or stands before a
-   * sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
-   * Given a first state's adoption author `born`, an `_id` none of `view` holds that
-   * {@link List.keeps} keeps is a new node's, once. */
   static #matched(
     order: Order,
     view: Standings,
@@ -922,8 +796,6 @@ export class Tree {
     return { marked, dirty: dirty.sort((a, b) => a[0] - b[0]), sets, refusal, kept };
   }
 
-  /** A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
-   * that names its parent by an `_id` more than one node holds reads the first of them there. */
   static #refused(
     written: readonly Value[],
     view: Standings,
@@ -938,11 +810,6 @@ export class Tree {
     return undefined;
   }
 
-  /** The nodes of the sibling arrays `dirty` names that a placement reads, each beside its array's
-   * slot: grouped by slot in the order of `dirty`, each array in the write's order. One walk of the
-   * write gathers them, so an array is read once however deep its parent stands. A stay an array
-   * keeps in place from either end ({@link Ends}) is gathered only where it bounds a node between,
-   * so an array allocates for the nodes it changed, not for its siblings. */
   static #arrays(
     order: Order,
     view: Standings,

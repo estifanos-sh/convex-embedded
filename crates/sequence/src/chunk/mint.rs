@@ -1,11 +1,3 @@
-//! K2's mint (keys.md): a run is a path and its author, and a char's offset is its author's own
-//! counter, negated to go before. Text typed directly after a char of the author's own run joins
-//! that run, text typed directly before one joins it at a negative offset, and anything else takes
-//! a dense position between its neighbours or a level under the left one. Each rule is taken only
-//! if the key sorts between the two neighbours the minter sees. `source:` `LogootSplit` (André
-//! et al., 2013) for the run and offset; LSEQ (Nédelec et al., 2013) for the base that grows with
-//! depth, the boundary and the alternating ends.
-
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -14,26 +6,20 @@ use crate::error::Error;
 use super::key::{Author, El, Key, Run, Tie, author};
 use super::router::Router;
 
-/// The offset a mint with no left neighbour hangs its run under, before every char of its
-/// incarnation.
 pub const MIN: i64 = -(1 << 40);
 const BOUNDARY: i64 = 16;
 
-/// A minted insert: its run, and the offset of its first char there.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Minted {
     pub run: Run,
     pub off: i64,
 }
 
-/// The positions a level holds: 7 more bits a level, to 28.
 const fn max(level: usize) -> i64 {
     let bits = if level >= 3 { 28 } else { 7 * (level + 1) };
     1 << bits
 }
 
-/// The jitter a dense position takes from its writer's tie: its two halves mixed, so two writers
-/// pick one position only as often as their ties' halves agree.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "the tie's two 32-bit halves"
@@ -42,7 +28,6 @@ const fn seed(tie: Tie) -> u32 {
     (tie >> 32) as u32 ^ tie as u32
 }
 
-/// A position strictly between `lo` and `hi`, near alternating ends, jittered by its writer's tie.
 fn dense(lo: i64, hi: i64, level: usize, tie: Tie) -> i64 {
     let level32 = u32::try_from(level).unwrap_or(u32::MAX);
     let mixed = seed(tie)
@@ -56,7 +41,6 @@ fn dense(lo: i64, hi: i64, level: usize, tie: Tie) -> i64 {
     }
 }
 
-/// A run strictly between two char keys: the shallowest level with room, else under the left key.
 fn between(
     router: &Router,
     left: &Key<'_>,
@@ -113,9 +97,6 @@ fn raw(a: &[El], b: &[El]) -> Ordering {
     super::key::raw(a.iter(), b.iter(), a.len().cmp(&b.len()))
 }
 
-/// Mints `len` chars between the chars `left` and `right` its minter sees, with neither in the
-/// router's first incarnation, under `author`'s `counter`, which advances by `len`, its places
-/// carrying the author's writer's `tie`.
 pub fn mint(
     left: Option<&Key<'_>>,
     right: Option<&Key<'_>>,

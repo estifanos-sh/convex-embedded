@@ -1,23 +1,4 @@
-/**
- * The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
- * §8). A fold step reads chunks through a {@link Chunks} reader, so a kind whose op reaches past
- * its own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same
- * way, each read counted against the slice. Text, rich text (`marks`, text with its marks), lists,
- * trees (an op on a tree's nodes, below) and keyed values (`keyed.ts`, each op on the chunk of the
- * names it touches, found through the container's directory) are built here; every other kind
- * refuses, so nothing passes as folded that was not. `crates/sequence/src/chunk/fold.rs` is the
- * same.
- *
- * A list's op finds its item through the id index (`items.ts`) and applies in commit order: the
- * last committed move stands, an op on an item the list does not hold is no work, and a set assigns
- * or unsets one key of the item, as a Convex patch does a field.
- *
- * A tree is a list whose id index entries hold each node's parent, so an ancestor walk reads index
- * chunks alone. The last committed move stands; a move under the
- * node itself or its subtree is no work, the node left where it stood, which at a commit-order fold
- * is never under it ({@link Cycle}). A drop retracts the subtree without walking it, so an op on a
- * node one of whose ancestors holds no entry, or a put under one, is no work ({@link Retracted}).
- */
+/** {@link Cycle} {@link Retracted} */
 import type { Value } from "convex/values";
 
 import {
@@ -64,7 +45,7 @@ import type { Depth } from "../../../../../docs/spec/runtime/limits/fields.yaml"
 
 export type Content = "text" | "marks" | "list" | "tree" | "keyed";
 
-/** The kinds a declared map holds as containers of their own ({@link Composed}). */
+/** {@link Composed} */
 const CONTAINED = new Set<Kind["kind"]>(["text", "rich", "list", "tree"]);
 
 /** {@link Composed} */
@@ -74,16 +55,11 @@ const unbuilt = (content: Content): never => {
   throw new EmbeddedInvariantError(`sequence: the chunk fold does not fold ${content} yet`);
 };
 
-/** A container's place in its field: the declared keys from the field's root to it, none for the
- * root ({@link Composed}). */
+/** {@link Composed} */
 export type Address = readonly string[];
 
-/** A container as it stands: its router, its chunks in router order (a text's may be a run of
- * them, the window a diff reads), a tree's index chunks, a keyed container's entry chunks in
- * directory order, and a rich text's value chunks in id order, every one its chunks name. */
 export interface View {
   readonly router: Router;
-  /** The re-key maps a stale key of the index's entries goes through. */
   readonly maps: KeyMaps;
   readonly chunks: readonly Chunk[];
   readonly ids: readonly Ids[];
@@ -91,24 +67,19 @@ export interface View {
   readonly values: readonly MarkValues[];
 }
 
-/** What a render and a diff read a field's containers through, each by its address. */
 export interface Views {
   view(address: Address): View;
 }
 
-/** The ops a write authors on one container of its field. */
 export interface Edited {
   readonly address: Address;
   readonly ops: readonly Op[];
 }
 
-/** What a fold reads a container's chunks through, a list's index chunks and a keyed
- * container's chunks. */
 export interface Chunks {
   read(inc: Inc): Chunk;
   ids?(number: Inc): Ids;
   slots?(number: Inc): Slots;
-  /** A rich text's value chunk. */
   values?(number: Inc): MarkValues;
 }
 
@@ -134,64 +105,44 @@ const unread = (): never => {
   throw new EmbeddedInvariantError("sequence: a chunk the fold read");
 };
 
-/** A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number. */
 type Doc = `c${number}` | `i${number}` | `m${number}` | `s${number}`;
 
-/** Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
- * `runs` runs or levels in one ({@link Paged}; k4fix.md, fix 2). */
+/** {@link Paged} */
 export interface Bound {
   readonly bytes: number;
   readonly chars: number;
   readonly runs: number;
 }
 
-/** What a fold wrote: the chunks it touched as they now stand, the maps its re-keys made, and the
- * router after them. */
 export interface Folded {
   readonly router: Router;
   readonly chunks: readonly Chunk[];
   readonly maps: readonly KeyMap[];
   readonly reads: number;
   readonly translated: number;
-  /** Re-keys whose chunk passed the bound by its deepest key's levels alone. */
   readonly byLevels: number;
-  /** The router entries its re-keys seated again. */
   readonly seated: number;
-  /** The segments its deletes and marks walked. */
   readonly walked: number;
-  /** A list's id index after it, the index chunks it wrote and the splits that made some. */
   readonly index: Index;
   readonly ids: readonly Ids[];
   readonly splits: number;
-  /** The documents each list op read, summed: the router, and every chunk, index chunk and map
-   * it reached; and the index chunks, chunks and maps among them. */
   readonly documents: number;
   readonly parts: readonly [number, number, number];
-  /** A tree's moves left where the node stood because its new parent stands under it, and the
-   * nodes its ancestor walks climbed. */
   readonly cycles: number;
   readonly climbed: number;
-  /** A keyed container's directory after it, and the chunks it wrote. */
   readonly directory: Directory;
   readonly slots: readonly Slots[];
-  /** A rich text's value directory after it, its ids given, the value chunks its ops entered
-   * values in, and the chunks naming each id it wrote less those it read, which
-   * {@link Valued.apply} adds to the value chunks ({@link Held}). */
+  /** {@link Held} */
   readonly valued: Valued;
   readonly values: readonly MarkValues[];
   readonly counts: Counts;
-  /** The bytes of each document it wrote that its bound check encoded, by number, which a store
-   * writes as they are rather than encoding again. */
   readonly encoded: ReadonlyMap<Inc, Uint8Array>;
-  /** The chars and items its ahead ops kept for an insert or a put not folded yet, and those its
-   * inserts and puts met ({@link Ahead}). */
+  /** {@link Ahead} */
   readonly kept: number;
   readonly met: number;
 }
 
-/** What a record of a list, tree or keyed container touched, as it stood before, and what the
- * fold held before it, so a record put back (past {@link Depth}, refused by another container of
- * its write, or stopped at a document its reader had not read) leaves the fold as it was. */
+/** {@link Depth} */
 interface Journal {
   readonly chunks: Map<Inc, Chunk>;
   readonly ids: Map<Inc, Ids>;
@@ -206,7 +157,6 @@ interface Journal {
   readonly met: number;
 }
 
-/** An author's next incarnation, which a fold's re-keys advance. */
 export interface Next {
   inc: Inc;
 }
@@ -229,11 +179,7 @@ const slice = (marks: Marks, lo: number, hi: number): Marks => {
   return new Marks(out);
 };
 
-/** A chunk written again as `parts` runs of new incarnations, offsets 0 to n - 1 each, and the map
- * of its old keys. Its marks are positional, so a two-part re-key cuts them where the text is
- * cut. Its ahead spans go through the map as any stale key does, each piece kept in the part the
- * map names, so the insert that comes later meets them at the key it is translated to
- * ({@link Ahead}). */
+/** {@link Ahead} */
 const rekey = (
   chunk: Chunk,
   parts: number,
@@ -293,7 +239,6 @@ const rekey = (
   return [made, map];
 };
 
-/** How many of `sorted`, in id order, sort before `id`. */
 const below = (sorted: readonly { readonly id: ItemId }[], id: ItemId): number => {
   let [lo, hi] = [0, sorted.length];
   while (lo < hi) {
@@ -319,49 +264,32 @@ export class Fold {
   #walked = 0;
   readonly #ids = new Map<Inc, Ids>();
   #shelved: Inc[] = [];
-  /** The index chunks an op or a re-key changed: the only ones the fold writes again. */
   readonly #changed = new Set<Inc>();
   #documents = 0;
   readonly #parts: [number, number, number] = [0, 0, 0];
   #journal: Journal | undefined;
-  /** The last record's journal, until the next record or the finish. */
   #last: Journal | undefined;
   #cycles = 0;
   #climbed = 0;
-  /** The tree's nodes this record's climbs found standing, each with every node above it, by
-   * name (flat-tree.md §2.4): a climb stops at one, so a record's ops cost the ancestors it reads
-   * once, not once an op. A prune empties it, and so does the next record, whose reads its own
-   * climbs trace. */
   readonly #owned = new Set<string>();
-  /** A keyed container's chunks the fold read, in the order it read them, and those an op
-   * changed. */
   readonly #slots = new Map<Inc, Slots>();
   #filed: Inc[] = [];
   readonly #restocked = new Set<Inc>();
   readonly #keyeds: Keyeds;
-  /** A list's or tree's items' declared keys, whose ops name the item ({@link Holds}). */
+  /** {@link Holds} */
   readonly #declared: Keyeds | undefined;
-  /** What {@link Fold.view} read that no op has: a later op takes it from here, never read twice,
-   * and the fold writes it again only once an op has. */
   readonly #seen = new Map<Inc, Chunk>();
   readonly #seenIds = new Map<Inc, Ids>();
   readonly #seenSlots = new Map<Inc, Slots>();
-  /** The value chunks a rich text's ops entered values in and those {@link Fold.view} read, and
-   * the ids its chunks name counted as the fold reads and writes them, with the ids its ops
-   * gave. */
   readonly #heldValues = new Map<Inc, MarkValues>();
   readonly #seenValues = new Map<Inc, MarkValues>();
   #named = new Counts();
   #kept = 0;
   #met = 0;
-  /** The rank of the record folding, none for an unframed one, and the place of the op folding
-   * among its ops ({@link Framed}). */
+  /** {@link Framed} */
   #rank: Rank | undefined;
   #op = 0;
 
-  /** `index`: a list's id index, through which its ops find their items. `directory` and `kind`: a
-   * keyed container's, through which its ops find their entries. `valued`: a rich text's value
-   * directory, through which its values are found. */
   constructor(
     readonly content: Content,
     readonly router: Router,
@@ -377,13 +305,11 @@ export class Fold {
       kind.kind === "list" || kind.kind === "tree" ? new Keyeds(kind.item) : undefined;
   }
 
-  /** The records folded next are framed at `rank`, none for unframed ones: their keyed resets
-   * stand in session order among the same principal's ({@link Framed}). */
+  /** {@link Framed} */
   ranked(rank: Rank | undefined): void {
     this.#rank = rank;
   }
 
-  /** A chunk of the container, read once a fold. */
   chunk(inc: Inc): Chunk {
     let held = this.#held.get(inc);
     if (held === undefined) {
@@ -402,14 +328,10 @@ export class Fold {
     return held;
   }
 
-  /** Whether an op of this fold has reached chunk `inc`: one it holds may differ from its
-   * document as stored. */
   holds(inc: Inc): boolean {
     return this.#held.has(inc);
   }
 
-  /** The key `id`'s item stands at in the standing incarnations and its node, read through the
-   * index, none when the container holds no entry of it. Reads no chunk. */
   placed(id: ItemId): { readonly key: Span; readonly node: Node | undefined } | undefined {
     const number = this.index.find(id);
     let ids = this.#ids.get(number) ?? this.#seenIds.get(number);
@@ -430,11 +352,7 @@ export class Fold {
     return { key, node: entry.node };
   }
 
-  /** The container as the fold holds it now, before {@link Fold.finish}: its router, its chunks
-   * in router order, a tree's index chunks and a keyed container's chunks in directory order,
-   * each the fold's own copy where an op has reached it, a tree's record past {@link Depth} put
-   * back. Each chunk is read once a fold; a view's objects are the fold's and are not written
-   * through. */
+  /** {@link Depth} */
   view(): View {
     const chunks = this.router.entries.map((entry) => {
       const held = this.#held.get(entry.inc) ?? this.#seen.get(entry.inc);
@@ -472,7 +390,7 @@ export class Fold {
     return { router: this.router, maps: this.maps, chunks, ids, slots, values };
   }
 
-  /** The value `id` names, its value chunk's ({@link Held}). */
+  /** {@link Held} */
   named(id: number): Value {
     const number = this.valued.find(id) ?? unindexed();
     let values = this.#heldValues.get(number) ?? this.#seenValues.get(number);
@@ -484,9 +402,7 @@ export class Fold {
     return Valued.lookup([values], id);
   }
 
-  /** The id a mark op paints `value` under `key` by over `pieces`: that of the first stretch of
-   * the key a piece touches or covers whose value spells the same, by piece and then start, so
-   * chars typed inside a mark name its value once; else a new one ({@link Held}). */
+  /** {@link Held} */
   #painted(key: string, value: Value, pieces: readonly Span[]): number {
     const wanted = Values.encode(value);
     for (const piece of pieces)
@@ -495,8 +411,7 @@ export class Fold {
     return this.#give(value);
   }
 
-  /** An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
-   * yet ({@link Held}). */
+  /** {@link Held} */
   #give(value: Value): number {
     const number = this.valued.shelves[this.valued.shelves.length - 1]?.number ?? unindexed();
     let values = this.#heldValues.get(number);
@@ -516,8 +431,6 @@ export class Fold {
     return id;
   }
 
-  /** Chunk `inc` held as `S` left it, its ids counted as `stored`, its bytes as stored, names
-   * them. */
   stand(inc: Inc, stored: Chunk): void {
     const held = this.holds(inc);
     const chunk = this.chunk(inc);
@@ -526,13 +439,10 @@ export class Fold {
     this.#named.count(stored, -1);
   }
 
-  /** The value chunks a finish reads: those of each id whose entry it changes. */
   get reached(): Inc[] {
     return this.valued.reached(this.#named);
   }
 
-  /** A span of a record by a call whose table `names` gives each place its index, in the keys of
-   * the standing incarnations. */
   current(span: Span, names: readonly number[]): Span[] {
     return this.maps.current(
       { run: Runs.resolve(span.run, names), off: span.off, len: span.len },
@@ -541,7 +451,6 @@ export class Fold {
     );
   }
 
-  /** One record by a call whose table `names` gives each place its index, in commit order. */
   record(ops: readonly Op[], names: readonly number[]): EmbeddedInadmissibleError | undefined {
     this.#last = undefined;
     this.#owned.clear();
@@ -579,8 +488,6 @@ export class Fold {
     return undefined;
   }
 
-  /** The last record of a list, tree or keyed container put back, as when another container of
-   * its write refused it. */
   revert(): void {
     const last = this.#last;
     this.#last = undefined;
@@ -595,8 +502,6 @@ export class Fold {
     return [this.#walked, this.#documents, ...this.#parts, this.#cycles, this.#climbed];
   }
 
-  /** Each document `journal` holds as it stood before its record, in place; the documents its
-   * record read first held again as read and unwritten; and its counts undone. */
   #revert(journal: Journal): void {
     for (const [inc, was] of journal.chunks) {
       const held = this.#held.get(inc) ?? unread();
@@ -638,14 +543,12 @@ export class Fold {
     this.#climbed = climbed ?? 0;
   }
 
-  /** A keyed chunk an op changed, which the fold writes again. */
   #stocked(number: Inc): void {
     if (this.#restocked.has(number)) return;
     this.#restocked.add(number);
     this.#journal?.restocked.push(number);
   }
 
-  /** One op of a record by a call whose table `names` gives each place its index, in commit order. */
   step(op: Op, names: readonly number[]): void {
     if (this.content === "list") {
       this.#list(op, names);
@@ -700,7 +603,6 @@ export class Fold {
           for (const piece of this.current(span, names)) {
             const chunk = this.chunk(incOf(piece.run));
             const author = Runs.author(piece.run);
-            // A piece the maps gave a re-key's own run was held at that re-key.
             if (named === undefined || author === undefined || author.order(named) !== 0) {
               this.#walked += chunk.strike(this.router, piece);
               continue;
@@ -723,8 +625,7 @@ export class Fold {
     }
   }
 
-  /** One keyed op in commit order, a framed one where its rank stands over the floors it meets
-   * ({@link Framed}). */
+  /** {@link Framed} */
   #keyed(op: Op): void {
     if (op.kind !== "keyed" || op.item !== undefined) return unkinded(this.content);
     const plan = this.#keyeds.plan(op.path, op.edit);
@@ -734,8 +635,6 @@ export class Fold {
     this.#tally(docs);
   }
 
-  /** Whether an op of `rank` stands over every floor its plan meets: a strip's above each name it
-   * reaches, and the one at the name it writes. */
   #admitted(plan: Plan, rank: Rank, docs: Set<Doc>): boolean {
     for (const name of plan.heads) {
       const slots = this.#file(name, docs)[1];
@@ -784,9 +683,7 @@ export class Fold {
     }
   }
 
-  /** Every entry under `prefix` taken out, but one a later framed reset of the same principal
-   * left at it or at a name above it ({@link Framed}); a framed strip marks `prefix` with its rank,
-   * which covers every name under it, and keeps the head it held while entries stand under it. */
+  /** {@link Framed} */
   #strip(prefix: Uint8Array, rank: Rank | undefined, docs: Set<Doc>): void {
     const first = this.directory.find(prefix);
     const head = this.#slotted(first, docs).get(prefix);
@@ -804,7 +701,6 @@ export class Fold {
     if (this.#slotted(first, docs).marked(prefix, rank, true, kept)) this.#stocked(first);
   }
 
-  /** The chunk that holds `name`, read once a fold. */
   #file(name: Uint8Array, docs: Set<Doc>): [Inc, Slots] {
     const number = this.directory.find(name);
     return [number, this.#slotted(number, docs)];
@@ -828,8 +724,6 @@ export class Fold {
     return slots;
   }
 
-  /** Every keyed chunk an op changed, one past `bound`'s bytes split in two by name, new numbers
-   * counted from `next`; answers them and the splits. */
   #restock(
     bound: Bound,
     next: Next,
@@ -870,9 +764,7 @@ export class Fold {
     return [out, splits];
   }
 
-  /** What an ahead drop or move keeps of an item the container does not hold, in the index chunk
-   * its id routes to: a drop kept already stands over a move, a later move replaces one whose
-   * rank it stands past ({@link Last}). */
+  /** {@link Last} */
   #keep(id: ItemId, then: Then, docs: Set<Doc>): void {
     const rank = then.kind === "move" ? this.#rank?.at(this.#op) : undefined;
     const ids = this.#entry(id, docs);
@@ -885,8 +777,6 @@ export class Fold {
     if (had === undefined) this.#kept += 1;
   }
 
-  /** An ahead move of an item the container does not hold, kept at the key `span` names now,
-   * under `parent` for a tree's. */
   #keepMove(id: ItemId, span: Span, parent: Hung, names: readonly number[], docs: Set<Doc>): void {
     const pieces = this.#translate(span, names, docs);
     const to = pieces[0];
@@ -894,8 +784,6 @@ export class Fold {
     this.#keep(id, { kind: "move", run: to.run, off: to.off, parent }, docs);
   }
 
-  /** A span of a record by a call whose table `names` gives each place its index in the standing
-   * keys, each map it went through named in `docs`. */
   #translate(span: Span, names: readonly number[], docs: Set<Doc>): Span[] {
     const read = new Set<Inc>();
     const pieces = this.maps.current(
@@ -910,7 +798,6 @@ export class Fold {
     return pieces;
   }
 
-  /** The index chunk that holds `id`'s entry, read once a fold, marked to be written again. */
   #entry(id: ItemId, docs: Set<Doc>): Ids {
     const number = this.index.find(id);
     if (!this.#changed.has(number)) {
@@ -938,9 +825,6 @@ export class Fold {
     return ids;
   }
 
-  /** The key `id`'s item stands at, its chunk read; none when the list does not hold it. An entry
-   * a re-key left behind is written again at the key it translated to, so no op translates it
-   * twice. */
   #locate(id: ItemId, docs: Set<Doc>): Span | undefined {
     const placed = this.#shelf(id, docs).get(id);
     if (placed === undefined) return undefined;
@@ -955,10 +839,7 @@ export class Fold {
     return key;
   }
 
-  /** A list's move: the item to the one key `span` names, when the list holds it, no item stands
-   * there and the move's rank stands past the item's floor ({@link Last}); its entry keeps its
-   * node. Answers whether it moved. The key is translated only for an item the list holds, so a
-   * move of one another writer dropped reads no map. */
+  /** {@link Last} */
   #moved(id: ItemId, span: Span, names: readonly number[], docs: Set<Doc>): boolean {
     const rank = this.#rank?.at(this.#op);
     const key = this.#locate(id, docs);
@@ -986,10 +867,7 @@ export class Fold {
     return true;
   }
 
-  /** Items at the keys `spans` name, one an item, each entry holding a copy of `node`: the ids
-   * placed, none where an item stands already, wherever a later move took it ({@link Once}). An item an ahead drop named is not placed, and one
-   * an ahead move named is placed where {@link Fold.#arrive} finds; either way what was kept is
-   * met ({@link Ahead}). */
+  /** {@link Once} {@link Ahead} */
   #put(
     spans: readonly Span[],
     items: readonly Item[],
@@ -1040,9 +918,6 @@ export class Fold {
     return out;
   }
 
-  /** `items` at consecutive keys of `run` from `off`, in the parts {@link Text.cut} makes, each
-   * entry holding a copy of `node`; none where an item stands already. Answers whether it placed
-   * any. */
   #seat(
     run: Run,
     off: number,
@@ -1076,9 +951,6 @@ export class Fold {
     return any;
   }
 
-  /** An item whose put folds after an ahead move of it: at the key the move named, translated
-   * through the re-keys since, under the parent it named, where no item stands there and that
-   * parent stands; else at `home`, the key its put names. */
   #arrive(
     item: Item,
     then: Extract<Then, { kind: "move" }>,
@@ -1159,8 +1031,7 @@ export class Fold {
     this.#tally(docs);
   }
 
-  /** One key of `id`'s item assigned `value`, or unset when there is none, when the list holds
-   * it and the set's rank stands past the key's floor ({@link Last}). */
+  /** {@link Last} */
   #assigned(id: ItemId, key: string, value: Value | undefined, docs: Set<Doc>): void {
     const at = this.#locate(id, docs);
     if (at === undefined) return;
@@ -1175,9 +1046,7 @@ export class Fold {
     if (item !== undefined) item.value = Fold.assign(item.value, key, value);
   }
 
-  /** One keyed op on the entries of `id`'s item, when the container holds it ({@link Holds}): as
-   * {@link Fold.#keyed} on a keyed container's, none where a floor it meets outranks it
-   * ({@link Framed}). */
+  /** {@link Holds} {@link Framed} */
   #within(id: ItemId, path: readonly string[], edit: Edit, docs: Set<Doc>): void {
     const at = this.#locate(id, docs);
     if (at === undefined) return;
@@ -1189,8 +1058,6 @@ export class Fold {
     Fold.#apply(item.keyed, plan, rank);
   }
 
-  /** `plan` at `rank` on the entries of one item's declared keys, as {@link Fold.#act} on a keyed
-   * container's chunks. */
   static #apply(slots: Slots, plan: Plan, rank: Rank | undefined): void {
     const act = plan.act;
     if (rank !== undefined) {
@@ -1229,14 +1096,12 @@ export class Fold {
     }
   }
 
-  /** The documents one op read: the router and every document in `docs`. */
   #tally(docs: Set<Doc>): void {
     this.#documents += docs.size + 1;
     for (const doc of docs)
       this.#parts[doc[0] === "i" ? 0 : doc[0] === "c" || doc[0] === "s" ? 1 : 2] += 1;
   }
 
-  /** One op of a tree's record by a call whose table `names` gives each place its index. */
   #node(op: Op, names: readonly number[]): void {
     const docs = new Set<Doc>();
     switch (op.kind) {
@@ -1295,15 +1160,10 @@ export class Fold {
     this.#tally(docs);
   }
 
-  /** Whether `parent` stands, a root always. */
   #standing(parent: ItemId | undefined, docs: Set<Doc>): boolean {
     return parent === undefined || this.#climb(parent, undefined, docs) !== undefined;
   }
 
-  /** The walk from `id` to its root: whether `under` stands on the way, `id` included; none when a
-   * node on the way holds no entry. It stops at a node this record found standing unless `under`
-   * is one too and not yet met: every node above an owned one is owned, so `under` stands above
-   * it only then (flat-tree.md §2.4). */
   #climb(id: ItemId, under: ItemId | undefined, docs: Set<Doc>): boolean | undefined {
     let at: ItemId | undefined = id;
     let met = false;
@@ -1323,7 +1183,6 @@ export class Fold {
     return met;
   }
 
-  /** Nodes under `parent` at the keys `spans` name. */
   #nest(
     parent: ItemId | undefined,
     spans: readonly Span[],
@@ -1334,8 +1193,6 @@ export class Fold {
     this.#put(spans, items, names, new Node(parent), docs);
   }
 
-  /** A move of `id` under `parent` to the key `span` names: no work when the node or its new
-   * parent does not stand, or the parent stands under the node. */
   #hang(
     id: ItemId,
     parent: ItemId | undefined,
@@ -1357,8 +1214,6 @@ export class Fold {
     if (moved !== undefined) moved.parent = parent;
   }
 
-  /** A drop of `id` when it stands: its item taken and its entry removed, its subtree retracted
-   * with it. */
   #prune(id: ItemId, docs: Set<Doc>): void {
     const stands = this.#climb(id, undefined, docs) !== undefined;
     this.#owned.clear();
@@ -1369,7 +1224,6 @@ export class Fold {
     this.#entry(id, docs).remove(id);
   }
 
-  /** `object` with `key` assigned `value`, or unset when there is none. */
   static assign(this: void, object: Value, key: string, value: Value | undefined): Value {
     const fields = Values.object(object);
     if (fields === undefined)
@@ -1381,8 +1235,6 @@ export class Fold {
     return out;
   }
 
-  /** Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count from
-   * `next`, and the maps are made at `version`. */
   finish(bound: Bound, next: Next, version: number): Folded {
     this.#last = undefined;
     const queue = this.#touched;
@@ -1407,7 +1259,6 @@ export class Fold {
       const parts =
         over && chars >= 2 ? 2 : (over || runs > bound.runs || deep > bound.runs) && !flat ? 1 : 0;
       if (parts === 0) {
-        // A chunk this finish made is seated at its end, its entry as it was made.
         if (this.router.holds(inc)) {
           const entry = this.router.entry(inc);
           entry.version = version;
@@ -1479,8 +1330,6 @@ export class Fold {
     };
   }
 
-  /** The entries of every index chunk the fold read whose key a re-key of this fold moved, written
-   * at their new keys. */
   #rekeyed(made: readonly KeyMap[]): void {
     if (made.length === 0) return;
     const maps = new KeyMaps();
@@ -1504,8 +1353,6 @@ export class Fold {
     }
   }
 
-  /** Every index chunk of `queue`, one past `bound`'s bytes split in two by id, new numbers
-   * counted from `next`; the bytes of each it answers that the check encoded, in `encoded`. */
   static shelve(
     this: void,
     index: Index,
@@ -1525,8 +1372,6 @@ export class Fold {
       held.delete(number);
       const bytes = ids.entries.length + ids.kept.length >= 2 ? ids.encode() : undefined;
       if (bytes !== undefined && bytes.length > bound.bytes) {
-        // The middle of its entries and its kept ops together: a writer's kept ops lie past its
-        // last put, so the entries' middle alone would leave every one in the upper half.
         const all = [...ids.entries.map((placed) => placed.id), ...ids.kept.map((kept) => kept.id)];
         all.sort((a, b) => a.order(b));
         const first = all[Math.floor(all.length / 2)] ?? unread();
@@ -1551,7 +1396,6 @@ export class Fold {
     return [out, splits];
   }
 
-  /** The views of a field of one container, at its root. */
   static alone(this: void, router: Router, chunks: readonly Chunk[]): Views {
     const view: View = { router, maps: new KeyMaps(), chunks, ids: [], slots: [], values: [] };
     return {
@@ -1563,8 +1407,7 @@ export class Fold {
     };
   }
 
-  /** Every container of a field of `kind`: its root, then each text, rich text, list and tree its
-   * declared maps hold, depth first in their declared order ({@link Composed}). */
+  /** {@link Composed} */
   static addresses(this: void, kind: Kind): Address[] {
     const out: Address[] = [[]];
     Fold.#nested(kind, [], out);
@@ -1617,7 +1460,6 @@ export class Fold {
     }
   }
 
-  /** The content of a container of `kind`. */
   static content(this: void, kind: Kind): Content {
     switch (kind.kind) {
       case "text":
@@ -1638,17 +1480,13 @@ export class Fold {
     }
   }
 
-  /** A field of `kind`'s value, from its containers as `views` holds them: a nested container's
-   * key renders its value while its entry stands or its value is not its kind's empty one, and
-   * is absent otherwise ({@link Unwritten}, {@link Omitted}). */
+  /** {@link Unwritten} {@link Omitted} */
   static render(this: void, kind: Kind, views: Views): Value {
     return Fold.placed(kind, (address, inner) =>
       Fold.value(inner, views.view(address), [address, views]),
     );
   }
 
-  /** A field of `kind`'s value from each container's own, `value` answering the one at an address
-   * of a kind, as {@link render} places them. */
   static placed(this: void, kind: Kind, value: (address: Address, kind: Kind) => Value): Value {
     let root = value([], kind);
     for (const address of Fold.addresses(kind).slice(1)) {
@@ -1660,7 +1498,6 @@ export class Fold {
     return root;
   }
 
-  /** A list's items as `chunks` hold them, each rendered as a field's value holds it. */
   static listed(this: void, kind: Kind, chunks: readonly Chunk[]): Value[] {
     if (kind.kind !== "list")
       throw new EmbeddedInvariantError("sequence: a list's items of no list");
@@ -1670,12 +1507,10 @@ export class Fold {
     );
   }
 
-  /** A tree's node as it renders, its parent's given, `declared` its kind. */
   static node(this: void, item: Item, parent: ItemId | undefined, declared: Kind): Value {
     return Fold.#shown(item, parent, declared);
   }
 
-  /** The kind at a container's address. */
   static at(this: void, kind: Kind, address: Address): Kind {
     let at: Kind | undefined = kind;
     for (const key of address) at = at === undefined ? undefined : Schema.field(at, key);
@@ -1683,8 +1518,6 @@ export class Fold {
     return at;
   }
 
-  /** `at` with `value` at `path` from `depth`, where its entry stands or `shown`; the maps on the
-   * way rendered when `shown` and absent. */
   static #lodged(
     at: Value | undefined,
     path: Address,
@@ -1703,16 +1536,13 @@ export class Fold {
     return child === undefined || child === held ? at : { ...fields, [key]: child };
   }
 
-  /** The value `written` holds at `path`, none where a key on the way is absent. */
   static reached(this: void, written: Value, path: Address): Value | undefined {
     let at: Value | undefined = written;
     for (const key of path) at = Values.get(at, key);
     return at;
   }
 
-  /** One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
-   * items and a tree's nodes in pre-order, each object item with its `_id` ({@link Opaque}) and
-   * each node but a root with its `parent`'s, and a keyed container's value. */
+  /** {@link Opaque} */
   static value(this: void, kind: Kind, view: View, at?: readonly [Address, Views]): Value {
     switch (kind.kind) {
       case "text": {
@@ -1758,8 +1588,7 @@ export class Fold {
     }
   }
 
-  /** How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
-   * value by value and occurrence ({@link Plain}). */
+  /** {@link Plain} */
   static #identity(item: Kind): Identity {
     if (item.kind === "value") return "value";
     if (
@@ -1774,7 +1603,7 @@ export class Fold {
     );
   }
 
-  /** Whether a declared key of `kind` is held as keyed entries alone ({@link Holds}). */
+  /** {@link Holds} */
   static #entered(kind: Kind): boolean {
     switch (kind.kind) {
       case "count":
@@ -1788,8 +1617,6 @@ export class Fold {
     }
   }
 
-  /** An object item as it renders: its plain keys, its declared keys as its entries render them
-   * under `declared`, its `_id`, and a node's `parent`. */
   static shown(this: void, item: Item, parent: ItemId | undefined, declared: Kind): Value {
     return Fold.#shown(item, parent, declared);
   }
@@ -1815,11 +1642,7 @@ export class Fold {
     return out;
   }
 
-  /** {@link Born}: the index a first state of `kind` adopts `value` under, past every one an item
-   * of its lists and trees names by `_id` below the last index under `DICTIONARY`, so no id the
-   * adoption or a later writer mints meets one it keeps ({@link List.keeps}) and the adoption
-   * itself stays under `DICTIONARY`; 0 where it names none.
-   * `crates/sequence/src/chunk/fold.rs` (`reserve`) is the same. */
+  /** {@link Born} */
   static reserve(this: void, kind: Kind, value: Value): number {
     let index = 0;
     for (const address of Fold.addresses(kind)) {
@@ -1835,10 +1658,7 @@ export class Fold {
     return index;
   }
 
-  /** The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-   * minted under `author`'s `counter`, one entry a container they change. `born`, a first
-   * state's adoption under the index {@link Fold.reserve} gives: each new list or tree item naming
-   * an `_id` keeps it ({@link Born}). */
+  /** {@link Born} */
   static diff(
     this: void,
     kind: Kind,
@@ -1866,8 +1686,7 @@ export class Fold {
     return out;
   }
 
-  /** One container's ops ({@link Diff}): a text's window deleted and inserted, a rich text's then
-   * its marks, a list's and a tree's by `_id` or value, a keyed container's by key. */
+  /** {@link Diff} */
   static ops(
     kind: Kind,
     view: View,
@@ -1931,8 +1750,6 @@ export class Fold {
     return written;
   }
 
-  /** A text's diff and its frame: the chars between the common prefix and suffix deleted, and
-   * `written`'s middle inserted between the two. */
   static #text(
     view: Text,
     written: string,
@@ -1970,9 +1787,6 @@ export class Fold {
     return [ops, { prefix, kept: old - suffix, chars: now, inserted }];
   }
 
-  /** The chars and code units `view` and `written` share from their start, compared unit-wise a
-   * segment at a time, backed off to a char boundary: nothing renders the view or collects either
-   * text. `crates/sequence/src/chunk/fold.rs` compares UTF-8 bytes; both count the same chars. */
   static #prefix(view: Text, written: string): readonly [number, number] {
     let [chars, units] = [0, 0];
     for (const seg of view.segs) {
@@ -1993,7 +1807,6 @@ export class Fold {
     return [chars, units];
   }
 
-  /** The chars and code units `view` and `written` share at their end, at most `most` chars. */
   static #suffix(view: Text, written: string, most: number): readonly [number, number] {
     let [chars, units] = [0, 0];
     for (let index = view.segs.length - 1; index >= 0; index--) {
@@ -2029,7 +1842,6 @@ export class Fold {
     return unit >= 0xd800 && unit <= 0xdbff;
   }
 
-  /** The chars of `text` between code units `from` and `to`, each a boundary. */
   static #points(this: void, text: string, from: number, to: number): number {
     let n = 0;
     for (let at = from; at < to; at++) {

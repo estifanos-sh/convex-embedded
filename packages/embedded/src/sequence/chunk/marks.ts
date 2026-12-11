@@ -1,19 +1,3 @@
-/**
- * A chunk's mark section (wmarkspike.md, build3.md §9): positional stretches over its chars, each
- * naming an entry of a table of mark keys and value ids.
- *
- * ```text
- * marks   = uv(0)                                   -- unmarked: 1 B
- *         | uv(entries) (lp(key) uv(id))* uv(stretches) (u32(gap) u32(len) uv(entry))*
- * ```
- *
- * A stretch names its value by the id the field's values give it (`values.ts`, {@link Valued}),
- * so a chunk's size is its chars' and keys' whatever its marks' values hold. The spelling is
- * canonical whatever order or splitting the stretches stand in: adjacent stretches of one key and
- * id are one, stretches sort by start then entry, and the table holds its entries in first
- * appearance in char order, a start's entries by their mark key's bytes.
- * `crates/sequence/src/chunk/marks.rs` is the same.
- */
 import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
@@ -30,8 +14,7 @@ import type { Marks as Covered } from "../../../../../docs/spec/fields/conflicts
 import type { Diff, Rich } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Valued as Held } from "../../../../../docs/spec/fields/log.yaml";
 
-/** Chars `start` to `start + len` of a chunk hold the value the field's values give `id`, under
- * mark `key` ({@link Held}). */
+/** {@link Held} */
 export interface Stretch {
   readonly start: number;
   readonly len: number;
@@ -54,7 +37,7 @@ const bytes = (a: Uint8Array, b: Uint8Array): number => {
   return a.length - b.length;
 };
 
-/** One mark of a rich text's value: chars `from` to `to` hold `value` under `key` ({@link Rich}). */
+/** {@link Rich} */
 export interface Shown {
   readonly from: number;
   readonly key: string;
@@ -62,8 +45,6 @@ export interface Shown {
   readonly value: Value;
 }
 
-/** Where a text diff cut its view: the chars it kept before the window, the view's first char it
- * kept after it, the written chars and the key span its insert minted. */
 export interface Frame {
   readonly prefix: number;
   readonly kept: number;
@@ -71,7 +52,6 @@ export interface Frame {
   readonly inserted: Span | undefined;
 }
 
-/** One key's marks as disjoint stretches by `from`. */
 export type Stretches = (readonly [number, number, Value])[];
 
 const unit = (value: Value | undefined): number => {
@@ -85,7 +65,6 @@ const unit = (value: Value | undefined): number => {
 const equal = (a: Value | undefined, b: Value | undefined): boolean =>
   a === undefined || b === undefined ? a === b : bytes(spelled(a), spelled(b)) === 0;
 
-/** What `stretches` hold at each position asked, asked in order. */
 class Cursor {
   #at = 0;
 
@@ -108,8 +87,6 @@ interface Merged {
 export class Marks {
   constructor(readonly stretches: readonly Stretch[]) {}
 
-  /** A rich text's marks from its chunks in router order, each value as `values` holds its id:
-   * each a maximal run of one key's one value, by `from`, then key. */
   static shown(this: void, chunks: readonly Chunk[], values: readonly MarkValues[]): Shown[] {
     const keyed = new Map<string, Stretches>();
     let base = 0;
@@ -129,8 +106,6 @@ export class Marks {
     return Marks.merged(keyed);
   }
 
-  /** Each key's stretches, from wherever in the text they stand, as {@link shown} renders them:
-   * each a maximal run of one key's one value, by `from`, then key. */
   static merged(this: void, keyed: ReadonlyMap<string, Stretches>): Shown[] {
     const out: Shown[] = [];
     for (const [key, held] of keyed) {
@@ -149,9 +124,7 @@ export class Marks {
     return out.sort((a, b) => a.from - b.from || Scalars.compare(a.key, b.key));
   }
 
-  /** A rich text's written value: its text and its marks in their written order, each `to` held
-   * within the text; refused unless it is `{ text, marks }` with marks `{ from, to, key, value }`
-   * ({@link Rich}). */
+  /** {@link Rich} */
   static written(this: void, value: Value): [string, Shown[]] {
     const fields = Values.object(value);
     const text = fields?.text;
@@ -173,10 +146,7 @@ export class Marks {
     return [text, out];
   }
 
-  /** The marks a rich text's diff authors after its text's ({@link Diff}): per key, in key order,
-   * each maximal run whose written mark differs from what renders after the text's ops (`held`
-   * on the chars `frame` kept, none on those it inserted), a mark of the written value, or none,
-   * over the keys of its chars ({@link Covered}). */
+  /** {@link Diff} {@link Covered} */
   static diff(
     this: void,
     view: Text,
@@ -234,8 +204,6 @@ export class Marks {
     return ops;
   }
 
-  /** One key's written marks as disjoint stretches, a later one over an earlier where they
-   * overlap: a sweep over their ends, the latest mark open at each holding it. */
   static #painted(marks: readonly Shown[]): Stretches {
     const ends: (readonly [number, number])[] = [];
     marks.forEach((mark, order) => {
@@ -293,8 +261,6 @@ export class Marks {
     }
   }
 
-  /** The keys of the written chars `from` to `to`: the view's where the text's diff kept them, the
-   * insert's where it inserted them. */
   static #keys(view: Text, frame: Frame, [from, to]: readonly [number, number, unknown]): Span[] {
     const shift = frame.chars - view.chars;
     const inserted = frame.inserted;
@@ -310,7 +276,6 @@ export class Marks {
     return out;
   }
 
-  /** `n` unmarked chars come in at char `at`; a stretch across `at` is cut around them. */
   open(at: number, n: number): Marks {
     const out: Stretch[] = [];
     for (const stretch of this.stretches) {
@@ -324,7 +289,6 @@ export class Marks {
     return new Marks(out);
   }
 
-  /** Chars `at` to `at + n` are gone. */
   close(at: number, n: number): Marks {
     const hi = at + n;
     const moved = (edge: number): number => (edge >= hi ? edge - n : Math.min(edge, at));
@@ -337,8 +301,6 @@ export class Marks {
     return new Marks(out);
   }
 
-  /** The ids of mark `key`'s stretches that touch or cover chars of `ranges` (each a start and a
-   * length, in order and apart), by start. */
   touching(ranges: readonly (readonly [number, number])[], key: string): number[] {
     const found = this.stretches.filter((stretch) => {
       if (stretch.len === 0 || stretch.key !== key) return false;
@@ -355,9 +317,6 @@ export class Marks {
     return found.sort((a, b) => a.start - b.start).map((stretch) => stretch.id);
   }
 
-  /** Chars of `ranges` (each a start and a length, in order and apart) take the value of `id`
-   * under mark `key`, or lose the key when there is none: the last paint of a char and key
-   * stands. */
   paint(
     ranges: readonly (readonly [number, number])[],
     key: string,
@@ -394,7 +353,6 @@ export class Marks {
     return new Marks([...kept, ...merged]);
   }
 
-  /** The section of a chunk of `chars` chars, in the canonical spelling. */
   write(out: Bytes, chars: number): void {
     const sorted: Merged[] = this.stretches
       .filter((stretch) => stretch.len > 0)
@@ -466,8 +424,6 @@ export class Marks {
     for (let at = 0; at < count; at++) {
       start += reader.u32();
       const len = reader.u32();
-      // An index into the table, not a count of items after it: a short chunk's last stretch may
-      // name an entry past the bytes left.
       const entry = table[reader.u32()] ?? reader.refuse("a mark entry the section names");
       if (len === 0 || start + len > chars) reader.refuse("a stretch within its chunk");
       stretches.push({ start, len, key: entry.key, id: entry.id });

@@ -1,23 +1,13 @@
-/**
- * A text's live chars as segments in key order: a segment is a run, the offset of its first char
- * and the chars at consecutive offsets after it. There are no tombstones: an insert of a key
- * already held and a delete of a key not held are no work (hybrid.md). Lengths count scalars.
- * `crates/sequence/src/chunk/text.rs` is the same.
- */
 import { Key, type Run, Runs } from "./key";
 import type { Router } from "./router";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** `len` chars of a run from `off`, named and not held: a delete's or a mark's target, an
- * insert's place. */
 export interface Span {
   readonly run: Run;
   readonly off: number;
   readonly len: number;
 }
 
-/** Held chars of a span: `len` chars from scalar `from` of segment `index`, which stand at char
- * `at` of the text. */
 export interface Piece {
   readonly index: number;
   readonly from: number;
@@ -25,7 +15,6 @@ export interface Piece {
   readonly at: number;
 }
 
-/** The chars a span names that a text holds, in order, and the segments the walk read. */
 export interface Held {
   readonly pieces: readonly Piece[];
   readonly walked: number;
@@ -41,7 +30,6 @@ export class Scalars {
     return n;
   }
 
-  /** The code unit at which scalar `at` of `text` starts. */
   static unit(this: void, text: string, at: number): number {
     let index = 0;
     for (let n = 0; n < at && index < text.length; n++) {
@@ -51,7 +39,6 @@ export class Scalars {
     return index;
   }
 
-  /** Two strings in the order of their UTF-8 bytes, which is their scalars' order. */
   static compare(this: void, a: string, b: string): number {
     let x = 0;
     let y = 0;
@@ -86,14 +73,12 @@ export class Seg {
     return this.off + this.len;
   }
 
-  /** Its chars from scalar `from` to `to`, as their own segment. */
   part(from: number, to: number): Seg {
     const a = Scalars.unit(this.text, from);
     const b = Scalars.unit(this.text, to);
     return new Seg(this.run, this.off + from, to - from, this.text.slice(a, b));
   }
 
-  /** How many of its chars sort before `key`. */
   below(router: Router, key: Key): number {
     if (!Runs.within(key, this.run)) return router.cmp(this.key, key) < 0 ? this.len : 0;
     const at = key.at(this.run.length);
@@ -104,8 +89,6 @@ export class Seg {
 }
 
 export class Text {
-  /** The chars its segments hold, kept through every change, as the Rust port's pages keep
-   * theirs. */
   #chars = 0;
 
   constructor(readonly segs: Seg[] = []) {
@@ -126,7 +109,6 @@ export class Text {
     return new Text(this.segs.map((seg) => new Seg(seg.run, seg.off, seg.len, seg.text)));
   }
 
-  /** The first segment that starts after `key`. */
   upper(router: Router, key: Key): number {
     let [lo, hi] = [0, this.segs.length];
     while (lo < hi) {
@@ -139,10 +121,7 @@ export class Text {
     return lo;
   }
 
-  /** How many of an insert's chars sort before the first segment held that sorts inside it, all
-   * of them when none does. A row hanging under one of its chars may fold before it, as a
-   * session's return allows ({@link Ahead}), and the insert placed whole in front of that row
-   * would leave the segments out of key order; it is placed in the parts this cuts. */
+  /** {@link Ahead} */
   cut(router: Router, ins: Seg): number {
     if (ins.len < 2) return ins.len;
     const next = this.segs[this.upper(router, ins.key)];
@@ -151,8 +130,6 @@ export class Text {
     return cut === 0 ? ins.len : cut;
   }
 
-  /** Places an insert at its key, joining a segment of its run it continues; a key held already
-   * is left as it is. Answers the char at which its chars now stand, or none when it held them. */
   place(router: Router, ins: Seg): number | undefined {
     const n = ins.len;
     const at = this.upper(router, ins.key);
@@ -190,7 +167,6 @@ export class Text {
     return before;
   }
 
-  /** The chars of the segments before segment `index`, summed from the nearer end. */
   before(index: number): number {
     let n = 0;
     if (2 * index <= this.segs.length) {
@@ -201,15 +177,12 @@ export class Text {
     return this.#chars - n;
   }
 
-  /** Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
-   * dropped, where the chars stood before it dropped them. */
   strike(router: Router, span: Span): Held {
     const held = this.held(router, span);
     this.remove(held);
     return held;
   }
 
-  /** Drops the chars {@link Text.held} found. */
   remove(held: Held): void {
     const first = held.pieces[0];
     const last = held.pieces[held.pieces.length - 1];
@@ -232,7 +205,6 @@ export class Text {
     this.segs.splice(first.index, last.index - first.index + 1, ...kept);
   }
 
-  /** The offsets of `span` that no piece of `held`, its chars this text holds, names. */
   gaps(span: Span, held: Held): (readonly [number, number])[] {
     const end = span.off + span.len;
     const gaps: (readonly [number, number])[] = [];
@@ -248,8 +220,6 @@ export class Text {
     return gaps;
   }
 
-  /** The chars of a span it holds. It walks the segments from the span's first key to its end, so
-   * its cost is the chars held between them, never the span's length. */
   held(router: Router, span: Span): Held {
     const end = span.off + span.len;
     const stop = Key.char(span.run, end);
@@ -272,7 +242,6 @@ export class Text {
     return { pieces, walked };
   }
 
-  /** The char at visible position `index`, as a span of one. */
   at(index: number): Span | undefined {
     let rest = index;
     for (const seg of this.segs) {
@@ -282,7 +251,6 @@ export class Text {
     return undefined;
   }
 
-  /** The chars at visible positions `from` to `to`, a span for each segment they cross. */
   spans(from: number, to: number): Span[] {
     const out: Span[] = [];
     let start = 0;
@@ -296,7 +264,6 @@ export class Text {
     return out;
   }
 
-  /** How many chars sort before `key`. */
   position(router: Router, key: Key): number {
     let n = 0;
     for (const seg of this.segs) n += seg.below(router, key);

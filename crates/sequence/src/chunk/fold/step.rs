@@ -1,5 +1,3 @@
-//! A fold's step over one op, and the moves it keeps.
-
 use super::super::items::{Hung, Ids, ItemId, Kept, Placed, Then};
 use super::super::key::{Run, author, resolve};
 use super::super::op::Op;
@@ -9,8 +7,6 @@ use crate::error::Error;
 use super::{Content, Doc, Fold, Touched, inc_of, unbuilt, unkeyed, unkinded, unmarked, unread};
 
 impl Fold<'_> {
-    /// One op of a record by a call whose table `names` gives each place its index, in commit order; a tree's folds by its
-    /// record.
     pub fn step(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         if self.content == Content::List {
             return self.list(op, names);
@@ -31,7 +27,6 @@ impl Fold<'_> {
         stepped
     }
 
-    /// One op of a text's or a rich text's record, each span's pieces translated into `pieces`.
     fn text(&mut self, op: &Op, names: &[u32], pieces: &mut Vec<Span>) -> Result<(), Error> {
         match op {
             Op::Insert { spans, text } => {
@@ -105,7 +100,6 @@ impl Fold<'_> {
                         let Some(chunk) = self.held.get_mut(&inc_of(&piece.run)?) else {
                             continue;
                         };
-                        // A piece the maps gave a re-key's own run was held at that re-key.
                         if writer.is_none() || author(&piece.run) != writer {
                             self.walked += chunk.strike(&self.router, &piece)?;
                             continue;
@@ -127,9 +121,7 @@ impl Fold<'_> {
         }
     }
 
-    /// What an ahead drop or move keeps of an item the container does not hold, in the index
-    /// chunk its id routes to: a drop kept already stands over a move, a later move replaces one
-    /// whose rank it stands past (docs/spec/fields/merge.yaml, Last).
+    /// docs/spec/fields/merge.yaml, Last
     pub(in super::super) fn keep(
         &mut self,
         id: &ItemId,
@@ -168,8 +160,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// An ahead move of an item the container does not hold, kept at the key `span` names now,
-    /// under `parent` for a tree's.
     pub(in super::super) fn keep_move(
         &mut self,
         id: &ItemId,
@@ -190,8 +180,6 @@ impl Fold<'_> {
         )
     }
 
-    /// A span of a record by a call whose table `names` gives each place its index in the
-    /// standing keys, pushed onto `out`, each map it went through named in `docs`.
     pub(super) fn translate(
         &mut self,
         span: &Span,
@@ -214,7 +202,6 @@ impl Fold<'_> {
         translated
     }
 
-    /// The one standing key `span` names ([`Self::translate`]).
     pub(super) fn one(
         &mut self,
         span: &Span,
@@ -234,7 +221,6 @@ impl Fold<'_> {
         key
     }
 
-    /// The index chunk that holds `id`'s entry, read once a fold, marked to be written again.
     pub(super) fn entry(&mut self, id: &ItemId, docs: &mut Touched) -> Result<&mut Ids, Error> {
         let number = self.index.find(id)?;
         self.changed.insert(number);
@@ -266,9 +252,6 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("an index chunk the fold read"))
     }
 
-    /// The key `id`'s item stands at, its chunk read; none when the list does not hold it. An
-    /// entry a re-key left behind is written again at the key it translated to, so no op
-    /// translates it twice.
     pub(super) fn locate(
         &mut self,
         id: &ItemId,
@@ -298,10 +281,6 @@ impl Fold<'_> {
         Ok(Some(key))
     }
 
-    /// A list's move: the item to the one key `span` names, when the list holds it, no item
-    /// stands there and the move's rank stands past the item's floor; its entry keeps its node.
-    /// Answers whether it moved. The key is translated only for an item the list holds, so a move
-    /// of one another writer dropped reads no map.
     pub(super) fn moved(
         &mut self,
         id: &ItemId,

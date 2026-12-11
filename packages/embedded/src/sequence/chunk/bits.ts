@@ -1,8 +1,3 @@
-/**
- * A set of places `0..n` as one bit a place, which a diff marks the entries it reached in: n/8
- * bytes, where a table of the entries themselves would be a word or more each.
- * `crates/sequence/src/chunk/bits.rs` is the same.
- */
 export class Bits {
   readonly #words: Uint32Array;
 
@@ -14,7 +9,6 @@ export class Bits {
     return ((this.#words[at >>> 5] ?? 0) & (1 << (at & 31))) !== 0;
   }
 
-  /** Marks `at`, answering whether it was marked before. */
   set(at: number): boolean {
     const word = this.#words[at >>> 5];
     if (word === undefined) return false;

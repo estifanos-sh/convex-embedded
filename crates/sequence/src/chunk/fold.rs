@@ -1,17 +1,3 @@
-//! The fold, view and diff of a container of any kind, over its chunks (build2.md §6, build3.md
-//! §8). A fold step reads chunks through a [`Chunks`] reader, so a kind whose op reaches past its
-//! own chunk (a mark across chunks, a list move, a tree's ancestor walk) reads them the same way,
-//! each read counted against the slice. Text, rich text (`Content::Marks`, text with its
-//! marks), lists, trees (`nodes.rs`) and keyed values (`keyed.rs`) are built here; every other kind
-//! refuses, so nothing passes as folded that was not.
-//!
-//! A keyed value's op (`keyed.rs`) reads the chunk of the names it touches through the
-//! container's directory.
-//!
-//! A list's op finds its item through the id index (`items.rs`) and applies in commit order: the
-//! last committed move stands, an op on an item the list does not hold is no work, and a set
-//! assigns or unsets one key of the item, as a Convex patch does a field.
-
 use std::sync::Arc;
 
 use super::{Chosen, ChosenSet};
@@ -44,7 +30,6 @@ mod load;
 mod put;
 mod step;
 
-/// The kinds a container holds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Content {
     Text,
@@ -111,7 +96,6 @@ fn unstrung() -> Error {
 }
 
 impl Content {
-    /// The content of a container of `kind`.
     pub fn of(kind: &Kind) -> Result<Self, Error> {
         match kind {
             Kind::Text => Ok(Self::Text),
@@ -124,8 +108,7 @@ impl Content {
     }
 }
 
-/// Every container of a field of `kind`: its root, then each text, rich text, list and tree its
-/// declared maps hold, depth first in their declared order (docs/spec/fields/kinds.yaml, Composed).
+/// docs/spec/fields/kinds.yaml, Composed
 #[must_use]
 pub fn addresses(kind: &Kind) -> Vec<Vec<String>> {
     let mut out = vec![Vec::new()];
@@ -209,13 +192,9 @@ fn nested(kind: &Kind, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
     }
 }
 
-/// A container as it stands: its router, its chunks in router order (a text's may be a run of
-/// them, the window a diff reads), a tree's index chunks, a keyed container's entry chunks in
-/// directory order, and a rich text's value chunks in id order, every one its chunks name.
 #[derive(Clone, Copy)]
 pub struct View<'a> {
     pub router: &'a Router,
-    /// The re-key maps a stale key of the index's entries goes through.
     pub maps: &'a Maps,
     pub chunks: &'a [&'a Chunk],
     pub ids: &'a [&'a Ids],
@@ -223,13 +202,11 @@ pub struct View<'a> {
     pub values: &'a [&'a Values],
 }
 
-/// What a render and a diff read a field's containers through, each by its address: the declared
-/// keys from the field's root to it, none for the root (docs/spec/fields/kinds.yaml, Composed).
+/// docs/spec/fields/kinds.yaml, Composed
 pub trait Views {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error>;
 }
 
-/// A field of one container is its own views.
 impl Views for View<'_> {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
         if address.is_empty() {
@@ -240,7 +217,6 @@ impl Views for View<'_> {
     }
 }
 
-/// A container as a fold holds it before its finish ([`Fold::view`]): what its [`View`] borrows.
 pub struct Seen<'a> {
     pub router: &'a Router,
     pub maps: &'a Maps,
@@ -274,8 +250,6 @@ impl Views for Seen<'_> {
     }
 }
 
-/// A field's containers, each view beside its address: what a caller that holds every container
-/// reads a render or a diff through.
 impl Views for Vec<(Vec<String>, View<'_>)> {
     fn view(&self, address: &[String]) -> Result<View<'_>, Error> {
         self.iter()
@@ -285,14 +259,12 @@ impl Views for Vec<(Vec<String>, View<'_>)> {
     }
 }
 
-/// The ops a write authors on one container of its field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edited {
     pub address: Vec<String>,
     pub ops: Vec<Op>,
 }
 
-/// A document a fold read and writes nothing to, handed back to its reader by [`Fold::finish`].
 pub enum Unchanged {
     Chunk(Chunk),
     Ids(Ids),
@@ -300,9 +272,6 @@ pub enum Unchanged {
     Values(Values),
 }
 
-/// What a fold reads a container's chunks through, and a list's index chunks. A reader may move
-/// each document out rather than copy it: [`Fold::finish`] answers every one it read, written
-/// in [`Folded`] or handed back through [`Chunks::unchanged`].
 pub trait Chunks {
     fn read(&mut self, inc: Inc) -> Result<Chunk, Error>;
 
@@ -320,16 +289,12 @@ pub trait Chunks {
         Err(unindexed())
     }
 
-    /// A rich text's value chunk.
     fn values(&mut self, number: Inc) -> Result<Values, Error> {
         let _ = number;
         Err(unindexed())
     }
 }
 
-/// A document an op read: a chunk, an index chunk, a map or a keyed chunk, each by its number;
-/// or, as [`Fold::traced`] names what it read of an index chunk, one entry by its item's id, and
-/// of a keyed chunk, every name under a prefix.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Doc {
     Chunk(Inc),
@@ -337,13 +302,10 @@ pub enum Doc {
     Map(Inc),
     Slots(Inc),
     Entry(ItemId),
-    /// An entry the fold wrote, beside the [`Doc::Entry`] it read.
     Item(ItemId),
     Scan,
 }
 
-/// The documents one op read, which only a bench's counts read: the shipped fold keeps none, so
-/// an op allocates nothing to name them.
 #[derive(Debug, Default)]
 pub(crate) struct Touched {
     #[cfg(feature = "counters")]
@@ -369,8 +331,6 @@ impl Touched {
     }
 }
 
-/// The names of keyed chunks that ops touched, by their exact bytes. A name is one shared block,
-/// which the index of pending reads keeps as its key, so a name is never copied again.
 #[derive(Debug, Default)]
 pub struct Names {
     named: Vec<(Arc<[u8]>, Touch)>,
@@ -381,13 +341,11 @@ impl Names {
         self.named.clear();
     }
 
-    /// Where the next name pushed stands.
     #[must_use]
     pub fn end(&self) -> usize {
         self.named.len()
     }
 
-    /// The names at `range`, each with how it was touched.
     pub fn of(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = (&Arc<[u8]>, Touch)> {
         self.named
             .get(range)
@@ -400,7 +358,6 @@ impl Names {
         self.named.push((Arc::clone(name), touch));
     }
 
-    /// The names from `from` on, each once for each way it was touched.
     fn dedup(&mut self, from: usize) {
         let Some(tail) = self.named.get_mut(from..) else {
             return;
@@ -422,8 +379,6 @@ impl Names {
     }
 }
 
-/// What an op does to the name it reads: overwrites it whatever it held, adds to it, or reads it
-/// to decide. Two adds commute; every other pair of ops on one name stands in rank order.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Touch {
     Put,
@@ -431,8 +386,7 @@ pub enum Touch {
     Read,
 }
 
-/// Where a fold writes a chunk again as new incarnations: past `bytes` or `chars` in two, past
-/// `runs` runs or levels in one (docs/spec/fields/log.yaml, Paged; k4fix.md, fix 2).
+/// docs/spec/fields/log.yaml, Paged
 #[derive(Clone, Copy, Debug)]
 pub struct Bound {
     pub bytes: usize,
@@ -452,8 +406,6 @@ pub enum Split<'a> {
 }
 
 impl Split<'_> {
-    /// The counter a split numbers its new chunk from, when a document whose encoded length
-    /// `encoded` answers passes the bound's bytes.
     pub(super) fn past(
         &mut self,
         encoded: impl FnOnce() -> Result<usize, Error>,
@@ -465,53 +417,36 @@ impl Split<'_> {
     }
 }
 
-/// What a fold wrote: the chunks it touched as they now stand, the maps its re-keys made, and the
-/// router after them.
 #[derive(Debug)]
 pub struct Folded {
     pub router: Router,
     pub chunks: Vec<Chunk>,
     pub maps: Vec<Map>,
-    /// The chunks it read and the maps its translations went through.
     pub reads: usize,
     pub translated: usize,
-    /// Re-keys whose chunk passed the bound by its deepest key's levels alone.
     pub by_levels: usize,
-    /// The router entries its re-keys seated again.
     pub seated: usize,
-    /// The segments its deletes and marks walked.
     pub walked: usize,
-    /// A list's id index after it, the index chunks it wrote and the splits that made some.
     pub index: Index,
     pub ids: Vec<Ids>,
     pub splits: usize,
-    /// The documents each list op read, summed: the router, and every chunk, index chunk and
-    /// map it reached; and the index chunks, chunks and maps among them.
     pub documents: usize,
     pub parts: [usize; 3],
-    /// A tree's moves left where the node stood because its new parent stands under it, and
-    /// the nodes its ancestor walks climbed.
     pub cycles: usize,
     pub climbed: usize,
-    /// A keyed container's directory after it, and the chunks it wrote.
     pub directory: Directory,
     pub slots: Vec<Slots>,
-    /// A rich text's value directory after it, its ids given, the value chunks its ops entered
-    /// values in, and the chunks naming each id it wrote less those it read, which
-    /// [`Valued::apply`] adds to the value chunks (docs/spec/fields/log.yaml, Valued).
+    /// docs/spec/fields/log.yaml, Valued
     pub valued: Valued,
     pub values: Vec<Values>,
     pub counts: Counts,
-    /// The chars and items its ahead ops kept for an insert or a put not folded yet, and those
-    /// its inserts and puts met (docs/spec/sync/peers.yaml, Ahead).
+    /// docs/spec/sync/peers.yaml, Ahead
     pub kept: usize,
     pub met: usize,
     scratch: Scratch,
 }
 
 impl Folded {
-    /// The fold's tables and what it wrote, emptied, for the next fold to reuse: what the
-    /// caller left of `chunks`, `maps`, `ids` and `slots` is dropped, their room kept.
     #[must_use]
     pub fn into_scratch(self) -> Scratch {
         let mut scratch = self.scratch;
@@ -527,8 +462,6 @@ impl Folded {
     }
 }
 
-/// The tables a fold builds, empty, as [`Folded::into_scratch`] leaves them: a fold made
-/// [`Fold::reusing`] one fills them again without allocating what they already hold room for.
 #[derive(Debug, Default)]
 pub struct Scratch {
     held: Chosen<Inc, Chunk>,
@@ -572,53 +505,34 @@ pub struct Fold<'a> {
     index: Index,
     ids: Chosen<Inc, Ids>,
     shelved: Vec<Inc>,
-    /// The index chunks an op or a re-key changed: the only ones the fold writes again.
     changed: ChosenSet<Inc>,
     documents: usize,
     parts: [usize; 3],
     cycles: usize,
     climbed: usize,
-    /// The tree's nodes this record's climbs found standing, each with every node above it
-    /// (flat-tree.md §2.4): a climb stops at one, so a record's ops cost the ancestors it reads
-    /// once, not once an op. A prune empties it, and so does the next record, whose reads its own
-    /// climbs trace.
     owned: ChosenSet<ItemId>,
     path: Vec<ItemId>,
-    /// A keyed container's kind, its directory, the chunks the fold read in the order it read them
-    /// and those an op changed.
     kind: &'a Kind,
     directory: Directory,
     slots: Chosen<Inc, Slots>,
     filed: Vec<Inc>,
     restocked: ChosenSet<Inc>,
-    /// What [`Fold::view`] read that no op has: a later op takes it from here, never read twice,
-    /// and the fold writes it again only once an op has.
     seen: Chosen<Inc, Chunk>,
     seen_ids: Chosen<Inc, Ids>,
     seen_slots: Chosen<Inc, Slots>,
-    /// A rich text's value directory, the value chunks its ops entered values in and those
-    /// [`Fold::view`] read, and the ids its chunks name counted as the fold reads and writes them,
-    /// with the ids its ops gave.
     valued: Valued,
     held_values: Chosen<Inc, Values>,
     seen_values: Chosen<Inc, Values>,
     counts: Counts,
-    /// What the ops read since [`Fold::traced`] last took it, kept when the fold was made
-    /// [`Fold::tracing`].
     trace: ChosenSet<Doc>,
     tracing: bool,
-    /// The names the ops touched since [`Fold::traced`] last took them, when the fold was made
-    /// [`Fold::tracing`].
     named: Names,
     marked: usize,
     kept: usize,
     met: usize,
-    /// The rank of the record folding, none for an unframed one, and the place of the op folding
-    /// among its ops (docs/spec/fields/conflicts.yaml, Framed).
+    /// docs/spec/fields/conflicts.yaml, Framed
     rank: Option<Rank>,
     op: u32,
-    /// One op's documents, a translation's maps and pieces, a put's items and the ids it seats,
-    /// and what the finish writes: each kept from one use to the next.
     docs: Touched,
     read: ChosenSet<Inc>,
     batch: Vec<Item>,
@@ -683,7 +597,6 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// The fold that builds its tables in `scratch`'s, which an earlier fold's finish emptied.
     #[must_use]
     pub fn reusing(mut self, scratch: Scratch) -> Self {
         let Scratch {
@@ -736,13 +649,11 @@ impl<'a> Fold<'a> {
         self
     }
 
-    /// The records folded next are framed at `rank`, none for unframed ones: their keyed resets
-    /// stand in session order among the same principal's (docs/spec/fields/conflicts.yaml, Framed).
+    /// docs/spec/fields/conflicts.yaml, Framed
     pub const fn ranked(&mut self, rank: Option<Rank>) {
         self.rank = rank;
     }
 
-    /// The fold of a keyed container of `kind`, finding its entries through `directory`.
     #[must_use]
     pub fn keyed(mut self, directory: Directory, kind: &'a Kind) -> Self {
         self.directory = directory;
@@ -750,35 +661,30 @@ impl<'a> Fold<'a> {
         self
     }
 
-    /// The fold of a list, finding its items through `index`.
     #[must_use]
     pub fn indexed(mut self, index: Index) -> Self {
         self.index = index;
         self
     }
 
-    /// The fold of a list or tree of `kind`, whose object items' declared keys its keyed ops
-    /// name (docs/spec/fields/merge.yaml, Holds).
+    /// docs/spec/fields/merge.yaml, Holds
     #[must_use]
     pub const fn holding(mut self, kind: &'a Kind) -> Self {
         self.kind = kind;
         self
     }
 
-    /// The fold of a rich text, its values found through `valued`.
     #[must_use]
     pub fn valued(mut self, valued: Valued) -> Self {
         self.valued = valued;
         self
     }
 
-    /// The value chunks a finish reads: those of each id whose entry it changes.
     #[must_use]
     pub fn reached(&self) -> Vec<Inc> {
         self.valued.reached(&self.counts)
     }
 
-    /// The fold that answers, after each record, the documents it read ([`Fold::traced`]).
     #[must_use]
     pub fn tracing(mut self, names: Names) -> Self {
         self.tracing = true;
@@ -787,10 +693,6 @@ impl<'a> Fold<'a> {
         self
     }
 
-    /// The chunks, index entries and keyed chunks the ops read since the last call: every
-    /// document a later fold of them over the same documents reads, so one whose document
-    /// changes under them is folded again. An index chunk is named by the entries read of it:
-    /// a split of it moves no entry.
     pub fn traced(&mut self) -> (impl Iterator<Item = Doc> + '_, std::ops::Range<usize>) {
         let from = self.marked;
         self.named.dedup(from);
@@ -798,8 +700,6 @@ impl<'a> Fold<'a> {
         (self.trace.drain(), from..self.marked)
     }
 
-    /// The names the traced records touched, [`Fold::traced`] having answered where each
-    /// record's stand.
     pub fn take_names(&mut self) -> Names {
         self.marked = 0;
         std::mem::take(&mut self.named)
@@ -811,7 +711,6 @@ impl<'a> Fold<'a> {
         }
     }
 
-    /// `name`, as an op touched it; shared, not copied, by a fold that traces.
     fn trace_name(&mut self, name: &Arc<[u8]>, touch: Touch) {
         if self.tracing {
             self.named.push(name, touch);
@@ -825,8 +724,6 @@ impl<'a> Fold<'a> {
 }
 
 impl Fold<'_> {
-    /// The entries of every index chunk the fold read whose key a re-key of this fold moved,
-    /// written at their new keys.
     fn rekeyed(&mut self, made: &[Map]) -> Result<(), Error> {
         if made.is_empty() {
             return Ok(());
@@ -867,8 +764,6 @@ impl Fold<'_> {
     }
 }
 
-/// Every index chunk of `queue` into `out`, one `split` passes split in two by id; `queue` left
-/// empty.
 pub(super) fn shelve(
     index: &mut Index,
     held: &mut Chosen<Inc, Ids>,
@@ -886,8 +781,6 @@ pub(super) fn shelve(
         if ids.entries.len() + ids.kept.len() >= 2
             && let Some(next) = split.past(|| ids.measured())?
         {
-            // The middle of its entries and its kept ops together: a writer's kept ops lie past
-            // its last put, so the entries' middle alone would leave every one in the upper half.
             let mut all: Vec<ItemId> = ids
                 .entries
                 .iter()
@@ -953,11 +846,7 @@ fn inc_of(run: &[El]) -> Result<Inc, Error> {
         .ok_or_else(|| Error::mismatch("a key with no incarnation"))
 }
 
-/// A chunk written again as `parts` runs of new incarnations, offsets 0 to n - 1 each, and the map
-/// of its old keys. Its marks are positional, so a one-part re-key keeps them as they are and a
-/// two-part one cuts them where the text is cut. Its ahead spans go through the map as any stale
-/// key does, each piece kept in the part the map names, so the insert that comes later meets them
-/// at the key it is translated to (docs/spec/sync/peers.yaml, Ahead).
+/// docs/spec/sync/peers.yaml, Ahead
 fn rekey(
     chunk: &Chunk,
     parts: usize,
@@ -1051,13 +940,6 @@ fn rekey(
     Ok((made, map))
 }
 
-/// A chunk of an incarnation `maps` retired, cut as the incarnations that stand where it stood
-/// hold it, in their key order: each segment through the maps, a re-key's own chars at their new
-/// offsets and any other key under the char it followed; each part's marks and items those of the
-/// chars it holds; each ahead piece kept in the part the maps name. The chunk a re-key read cuts
-/// as [`rekey`] wrote it. The same chunk with other keys among its chars, as a device's view holds
-/// its pending records, cuts as their fold over the parts would leave them: a translation keeps
-/// every key's order, and a part holds the chars between its first and last.
 pub fn cut(chunk: &Chunk, maps: &Maps, router: &Router) -> Result<Vec<Chunk>, Error> {
     let incs = maps.targets(chunk.inc);
     let mut made: Vec<Chunk> = incs
@@ -1161,8 +1043,6 @@ fn uncut() -> Error {
     Error::mismatch("a retired chunk's keys out of its parts' order")
 }
 
-/// Each ahead piece of a re-keyed chunk kept in the part the re-key's map names, so the insert
-/// that comes later meets it at the key it is translated to.
 fn file(ahead: &Text, map: &Map, made: &mut [Chunk], router: &Router) -> Result<(), Error> {
     for seg in &ahead.segs {
         let span = Span {
@@ -1211,9 +1091,7 @@ fn slice(marks: &Marks, lo: usize, hi: usize) -> Marks {
     Marks::new(out)
 }
 
-/// A field of `kind`'s value, from its containers as `views` holds them: a nested container's key
-/// renders its value while its entry stands or its value is not its kind's empty one, and is
-/// absent otherwise (docs/spec/fields/kinds.yaml, Unwritten and Omitted).
+/// docs/spec/fields/kinds.yaml, Unwritten
 pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
     let mut root = value_of(kind, &[], views)?;
     for address in addresses(kind).iter().skip(1) {
@@ -1225,7 +1103,6 @@ pub fn render(kind: &Kind, views: &dyn Views) -> Result<Value, Error> {
     Ok(root)
 }
 
-/// The kind at a container's address.
 fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
     address
         .iter()
@@ -1233,8 +1110,6 @@ fn kind_at<'a>(kind: &'a Kind, address: &[String]) -> Result<&'a Kind, Error> {
         .ok_or_else(|| Error::mismatch("an address its kind lacks"))
 }
 
-/// `at` with `value` at `path`, where its entry stands or `shown`; the maps on the way rendered
-/// when `shown` and absent.
 fn lodge(at: &mut Value, path: &[String], value: Value, shown: bool) -> Result<(), Error> {
     let Value::Object(fields) = at else {
         return Err(Error::mismatch(
@@ -1262,15 +1137,11 @@ fn lodge(at: &mut Value, path: &[String], value: Value, shown: bool) -> Result<(
     lodge(child, rest, value, shown)
 }
 
-/// The value `written` holds at `path`, none where a key on the way is absent.
 fn reached<'a>(written: &'a Value, path: &[String]) -> Option<&'a Value> {
     path.iter().try_fold(written, |at, key| at.get(key))
 }
 
-/// One container of `kind`'s value: a text's string, a rich text's `{ marks, text }`, a list's
-/// items and a tree's nodes in pre-order, each object item with its `_id`
-/// (docs/spec/fields/kinds.yaml, Opaque) and each node but a root with its `parent`'s, and a keyed
-/// container's value.
+/// docs/spec/fields/kinds.yaml, Opaque
 fn value_of(kind: &Kind, address: &[String], views: &dyn Views) -> Result<Value, Error> {
     let view = &views.view(address)?;
     match kind {
@@ -1319,11 +1190,7 @@ fn joined(view: &View<'_>) -> Text {
     }
 }
 
-/// How a list's or tree's items of `item` are told apart: an object item by its `_id`, a plain
-/// value by value and occurrence (docs/spec/fields/kinds.yaml, Values). An object item's declared
-/// keys are counts, sets, cells and maps of those, which it holds as its own keyed entries
-/// (docs/spec/fields/merge.yaml, Holds); a sequence kind nested in an item the chunk core keys
-/// none of.
+/// docs/spec/fields/kinds.yaml, Values; docs/spec/fields/merge.yaml, Holds
 fn identity(item: &Kind) -> Result<Identity, Error> {
     match item {
         Kind::Value => Ok(Identity::Value),
@@ -1456,17 +1323,10 @@ impl<'a> Inner<'a> {
     }
 }
 
-/// The first index the writer dictionary never gives: a device holds its session's members at it
-/// and above (`crates/storage/src/held/session.rs`), so an `_id` naming one is never kept
-/// (docs/spec/fields/merge.yaml, Born). `packages/embedded/src/sequence/chunk/key.ts`
-/// (`DICTIONARY`) is the same.
+/// docs/spec/fields/merge.yaml, Born
 pub const DICTIONARY: u32 = 1 << 31;
 
-/// docs/spec/fields/merge.yaml, Born: the index a first state of `kind` adopts `value` under,
-/// past every one an item of its lists and trees names by `_id` below the last index under
-/// [`DICTIONARY`], so no id the adoption or a later writer mints meets one it keeps
-/// ([`list::keeps`]) and the adoption itself stays under [`DICTIONARY`]; 0 where it names none.
-/// `packages/embedded/src/sequence/chunk/fold.ts` (`Fold.reserve`) is the same.
+/// docs/spec/fields/merge.yaml, Born
 #[must_use]
 pub fn reserve(kind: &Kind, value: &Value) -> u32 {
     let mut index = 0;
@@ -1495,10 +1355,7 @@ pub fn reserve(kind: &Kind, value: &Value) -> u32 {
     index
 }
 
-/// The ops that take a field of `kind`, its containers as `views` holds them, to `written`,
-/// minted under `author`'s `counter`, its places carrying the author's writer's tie, one entry a
-/// container they change. `born`, a first state's adoption under the index [`reserve`] gives: each
-/// new list or tree item naming an `_id` keeps it (docs/spec/fields/merge.yaml, Born).
+/// docs/spec/fields/merge.yaml, Born
 pub fn diff(
     kind: &Kind,
     views: &dyn Views,
@@ -1538,9 +1395,7 @@ pub fn diff(
     Ok(out)
 }
 
-/// One container's ops (docs/spec/fields/kinds.yaml, Diff): a text's window deleted and
-/// inserted, a rich text's then its marks, a list's and a tree's by `_id` or value, a keyed
-/// container's by key.
+/// docs/spec/fields/kinds.yaml, Diff
 fn ops_of<'w>(
     kind: &Kind,
     view: &View<'_>,
@@ -1599,8 +1454,6 @@ fn items<'a>(written: &'a Value, refusal: &str) -> Result<&'a [Value], Error> {
     }
 }
 
-/// The id an object item of a write names by its `_id` among those `held` holds, none for a new
-/// one.
 pub(super) fn listed(
     written: &Value,
     held: &dyn Fn(&ItemId) -> bool,
@@ -1618,8 +1471,6 @@ pub(super) fn listed(
     }
 }
 
-/// A text's diff and its frame: the chars between the common prefix and suffix deleted, and
-/// `written`'s middle inserted between the two.
 fn text_diff(
     view: &Text,
     written: &str,
@@ -1671,9 +1522,6 @@ fn text_diff(
     Ok((ops, frame))
 }
 
-/// The chars and bytes `view` and `written` share from their start, compared byte-wise a segment
-/// at a time against `written`, backed off to a char boundary: equal bytes up to a boundary are
-/// equal chars, and nothing renders the view or collects either text.
 fn common_prefix(view: &Text, written: &str) -> (usize, usize) {
     let (mut chars, mut bytes) = (0, 0);
     let rest = written.as_bytes();
@@ -1700,8 +1548,6 @@ fn common_prefix(view: &Text, written: &str) -> (usize, usize) {
     (chars, bytes)
 }
 
-/// The chars and bytes `view` and `written` share at their end, at most `most` chars, compared as
-/// [`common_prefix`] compares from the end.
 fn common_suffix(view: &Text, written: &str, most: usize) -> (usize, usize) {
     let (mut chars, mut bytes) = (0, 0);
     let rest = written.as_bytes();

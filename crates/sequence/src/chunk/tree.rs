@@ -1,14 +1,4 @@
-//! A tree's value and the ops a whole-tree write authors against a view (arch/writers/wtree.md;
-//! docs/spec/fields/kinds.yaml, Diff: `tree`).
-//!
-//! A tree is a list whose id index entries name each node's parent: its key orders it among its
-//! siblings alone, so a node's subtree moves with it and keeps its keys. The diff applies the list
-//! law to each sibling array of the write: a node under the parent it had keeps its key when it
-//! stands in one longest run of its siblings in their view order, and every other node of the
-//! array is moved (a changed parent is a move) or put under the array's parent, arrays taken in
-//! the write's order so a parent is placed before its children. Nodes the write leaves out are
-//! dropped, one drop a retracted subtree, after every placement, so a node the write keeps from a
-//! dropped subtree is moved out first.
+//! docs/spec/fields/kinds.yaml, Diff
 
 #[cfg(feature = "counters")]
 use std::cell::Cell;
@@ -35,7 +25,6 @@ use super::router::Router;
 use super::text::{Seg, Span, count};
 use super::{Chosen, ChosenSet};
 
-/// One node of a tree as it renders: its key, its item and its parent (none: a root).
 #[derive(Clone, Debug)]
 pub struct Vertex<'a> {
     pub key: Span,
@@ -45,12 +34,9 @@ pub struct Vertex<'a> {
 
 #[cfg(feature = "counters")]
 thread_local! {
-    /// The id lookups, entry reads and reads at a place in key order tree diffs have made on this
-    /// thread. Bench counters only: shipped builds hold no state.
     static LOOKS: Cell<[u64; 3]> = const { Cell::new([0; 3]) };
 }
 
-/// The id lookups, entry reads and reads at a place in key order made on this thread so far.
 #[cfg(feature = "counters")]
 #[must_use]
 pub fn looks() -> [u64; 3] {
@@ -79,7 +65,6 @@ fn look(which: Look) {
     });
 }
 
-/// The keys of a written node that place it rather than hold its value.
 const NODE: &[&str] = &["_id", "parent"];
 
 #[cold]
@@ -89,9 +74,6 @@ fn unentered() -> Error {
     Error::mismatch("a tree's node with no index entry")
 }
 
-/// A tree's standing nodes in pre-order, siblings in key order, from its chunks in router order
-/// and its index chunks. A node an ancestor of which holds no entry is retracted, and renders
-/// nowhere.
 pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Vertex<'a>>, Error> {
     let mut parents: Chosen<ItemId, Option<ItemId>> = Chosen::default();
     parents.reserve(ids.iter().map(|each| each.entries.len()).sum());
@@ -131,19 +113,7 @@ pub fn render<'a>(chunks: &[&'a Chunk], ids: &[&Ids]) -> Result<Vec<Vertex<'a>>,
     Ok(out)
 }
 
-/// The ops that take the tree `view` holds (its chunks in router order, in its router's keys, and
-/// its index chunks) to the flat write `written`, minted under `author`'s `counter`, its keys carrying
-/// the author's writer's tie: each sibling array's moves and puts, the write's arrays in
-/// pre-order, then drops, then sets (docs/spec/fields/kinds.yaml, Diff: `tree`).
-///
-/// The view is read where it stands: each node is found through the id index, one descent a
-/// lookup, and its item and key by its place in key order, found from its entry's key with a
-/// descent of its chunk, and only a sibling array the write changed is collected, its siblings matched in place from either end of its
-/// run, so a write costs the nodes it reads times a descent and allocates for what it changed
-/// (docs/spec/principles.yaml, Cost). A write in pre-order, as a read gives it, is
-/// walked as written; one in any other order is put in pre-order first ([`crate::flat::preorder`]).
-/// `born`, a first state's adoption (docs/spec/fields/merge.yaml, Born): a new node naming an
-/// `_id` [`keeps`] keeps is put under it.
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/principles.yaml, Cost; docs/spec/fields/merge.yaml, Born
 pub fn diff<'w>(
     view: &View<'_>,
     (written, declared): (&'w [Value], &Kind),
@@ -193,11 +163,6 @@ pub fn diff<'w>(
     Ok(ops)
 }
 
-/// What one walk of a write reads off the view: the entries its nodes name, marked; the slots of
-/// the sibling arrays it changed, in pre-order of their parents (0 the roots, `p + 1` node `p`'s
-/// children), each beside its stays' [`Ends`]; and its nodes' sets in pre-order, or the first a
-/// node refused, which the diff answers once every array is placed; and the new nodes' `_id`s a
-/// first state keeps.
 struct Matched {
     marked: Bits,
     dirty: Vec<(usize, Ends)>,
@@ -205,12 +170,6 @@ struct Matched {
     kept: ChosenSet<ItemId>,
 }
 
-/// Each written node's `_id` checked as a read gives it, standing in the view and named once, in
-/// pre-order, each found once: the entries they name marked, the arrays the write changed and the
-/// sets it makes. An array is changed where a node of it is new, moved there, or stands before a
-/// sibling it stood after; every other array keeps each of its nodes' keys and authors nothing.
-/// Given a first state's adoption author `born`, an `_id` none of `view` holds that [`keeps`]
-/// keeps is a new node's, once.
 fn matched(
     order: &Order<'_>,
     view: &mut Viewed<'_>,
@@ -293,8 +252,6 @@ fn matched(
     )
 }
 
-/// A refusal of a write walked as written spelled as a write put in pre-order spells it: a node
-/// that names its parent by an `_id` more than one node holds reads the first of them there.
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -311,7 +268,6 @@ fn refused(
     matched(&order, view, born, declared).err()
 }
 
-/// The `_id` a written node names, none for a new one; [`matched`] refused every other spelling.
 fn named(node: &Value) -> Option<ItemId> {
     match node.get("_id") {
         Some(Value::String(named)) => ItemId::decode(named),
@@ -319,12 +275,7 @@ fn named(node: &Value) -> Option<ItemId> {
     }
 }
 
-/// The nodes of the sibling arrays `dirty` names that a placement reads, each beside its array's
-/// slot: grouped by slot in the order of `dirty`, each array in the write's order. One walk of the
-/// write gathers them, so an array is read once however deep its parent stands. A stay an array
-/// keeps in place from either end ([`Ends`]) is gathered only where it bounds a node between,
-/// so an array allocates for the nodes it changed, not for its siblings
-/// (docs/spec/principles.yaml, Cost).
+/// docs/spec/principles.yaml, Cost
 fn arrays(
     order: &Order<'_>,
     view: &Viewed<'_>,
@@ -355,8 +306,6 @@ fn arrays(
     Ok(out)
 }
 
-/// A node of a changed sibling array as [`arrays`] gathers it: its array's slot, its place in the
-/// write, in the half the width a place needs at most, and what it is to its array.
 #[derive(Clone, Copy)]
 struct Member {
     slot: u32,
@@ -364,8 +313,6 @@ struct Member {
     role: Role,
 }
 
-/// What a gathered node is to its array: a stay kept in place from either end, a stay between the
-/// ends that one longest run of the middle may keep, or a node moved or put there.
 #[derive(Clone, Copy, PartialEq)]
 enum Role {
     Edge,
@@ -382,8 +329,6 @@ enum Lead {
     Open,
 }
 
-/// What [`arrays`] keeps of a changed sibling array as it walks it: the stays seen and those kept
-/// from the first, and its [`Lead`].
 #[derive(Clone, Default)]
 struct Gathered {
     seen: u32,
@@ -392,8 +337,6 @@ struct Gathered {
 }
 
 impl Gathered {
-    /// The node at `at` of the array of `slot`, standing at `place` when it stays, gathered where a
-    /// placement reads it.
     fn gather(
         &mut self,
         ends: &Ends,
@@ -446,9 +389,6 @@ fn wide(at: u32) -> usize {
     usize::try_from(at).unwrap_or(usize::MAX)
 }
 
-/// What a sibling array is under, as [`matched`] walks it, the last place its staying nodes stood
-/// at while they rose, how many rose before it changed, and its place in the changed arrays once
-/// it changed, where its stays' [`Ends`] are kept.
 #[derive(Default)]
 struct Array {
     under: Under,
@@ -457,7 +397,6 @@ struct Array {
     dirty: Option<usize>,
 }
 
-/// The parent a sibling array of the write hangs under.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Under {
     #[default]
@@ -466,24 +405,18 @@ enum Under {
     New,
 }
 
-/// A written node's entry as the view holds it: its number and itself.
 type Held<'a> = (usize, &'a Placed);
 
-/// The view as a diff reads it: the index's entries, and the place in key order of the item each
-/// names, which a standing node's key and item are read at. An entry's place is found from its key
-/// when it is asked, through the maps where a re-key left the key stale, so a diff holds no place
-/// a node of the view (docs/spec/principles.yaml, Cost).
+/// docs/spec/principles.yaml, Cost
 struct Viewed<'a> {
     chunks: &'a [&'a Chunk],
     router: &'a Router,
     maps: &'a Maps,
     entries: Entries<'a>,
-    /// The items before each chunk.
     starts: Vec<usize>,
     known: Bits,
     standing: Bits,
     climb: Vec<usize>,
-    /// The run of the key a place is found at, through the maps.
     run: RefCell<Vec<El>>,
 }
 
@@ -522,9 +455,6 @@ impl<'a> Viewed<'a> {
         })
     }
 
-    /// The place in key order of the item `placed` names, and the item there: its key, through the
-    /// maps where a re-key retired its chunk, found in its chunk's segments with one descent; none
-    /// where the item does not stand there.
     fn place(&self, placed: &Placed) -> Option<(u32, &'a Item)> {
         look(Look::Place);
         let mut run = self.run.borrow_mut();
@@ -551,7 +481,6 @@ impl<'a> Viewed<'a> {
         Some((u32::try_from(self.starts.get(at)? + place).ok()?, item))
     }
 
-    /// The chunk holding `place` in key order, and the place in it.
     fn chunk(&self, place: u32) -> Option<(&'a Chunk, usize)> {
         let place = usize::try_from(place).ok()?;
         let chunk = self
@@ -561,7 +490,6 @@ impl<'a> Viewed<'a> {
         Some((self.chunks.get(chunk)?, place - self.starts.get(chunk)?))
     }
 
-    /// The key at `place` in key order: one descent of its chunk's segments.
     fn key(&self, place: u32) -> Option<Span> {
         look(Look::Place);
         let (chunk, at) = self.chunk(place)?;
@@ -573,8 +501,6 @@ impl<'a> Viewed<'a> {
         })
     }
 
-    /// The place and item of the entry's node where it renders: its item held, and its parent's
-    /// node rendering, or none. Each entry is climbed once a diff, and the node itself placed once.
     fn stands(&mut self, (entry, placed): Held<'a>) -> Option<(u32, &'a Item)> {
         if self.known.get(entry) && !self.standing.get(entry) {
             return None;
@@ -610,8 +536,6 @@ impl<'a> Viewed<'a> {
         stood.filter(|_| stands)
     }
 
-    /// The place a written node stands at when it stays under the array's parent `under`: a node
-    /// the view holds whose parent is that one.
     fn stays(&self, node: &Value, under: Under) -> Option<u32> {
         let (_, placed) = self.entries.find(&named(node)?)?;
         sits(placed, under)
@@ -620,9 +544,6 @@ impl<'a> Viewed<'a> {
             .map(|(place, _)| place)
     }
 
-    /// A drop of each standing node the write leaves out whose parent it keeps, or a root, in the
-    /// view's pre-order: each drop and its ancestors are climbed once, and the pre-order is read
-    /// off the nodes climbed, children in key order, so the drops cost the nodes above them.
     fn drops(&self, marked: &Bits, ops: &mut Vec<Op>) {
         let mut dropped = FxHashSet::default();
         let mut climbed = FxHashSet::default();
@@ -672,8 +593,6 @@ impl<'a> Viewed<'a> {
     }
 }
 
-/// Where `seg` stands to the char at `off` of `run`, a key of its chunk: holding it, or wholly
-/// before or after it.
 fn holding(seg: &Seg, run: &[El], off: i64) -> Ordering {
     if *seg.run != *run {
         return seg.key().raw(&Key::char(run, off));
@@ -687,7 +606,6 @@ fn holding(seg: &Seg, run: &[El], off: i64) -> Ordering {
     }
 }
 
-/// Whether the node an entry the view holds names hangs under the array's parent `under`.
 fn sits(placed: &Placed, under: Under) -> bool {
     let parent = parent(placed);
     match under {
@@ -697,18 +615,13 @@ fn sits(placed: &Placed, under: Under) -> bool {
     }
 }
 
-/// The parent an entry names, none for a root.
 fn parent(placed: &Placed) -> Option<ItemId> {
     placed.node.as_ref().and_then(|node| node.parent)
 }
 
-/// The id index's entries numbered in id order across its chunks.
 struct Entries<'a> {
     ids: &'a [&'a Ids],
-    /// The entries before each chunk.
     starts: Vec<usize>,
-    /// Each chunk holding entries, by its place in `ids`, beside its last entry's id: an id
-    /// stands in the first whose last is not before it.
     lasts: Vec<(usize, ItemId)>,
 }
 
@@ -746,8 +659,6 @@ impl<'a> Entries<'a> {
         self.ids.get(chunk)?.entries.get(at - first)
     }
 
-    /// `id`'s entry and its number: its chunk found among the chunks' last ids, then one descent
-    /// of that chunk's entries.
     fn find(&self, id: &ItemId) -> Option<Held<'a>> {
         look(Look::Find);
         let at = self
@@ -764,15 +675,12 @@ impl<'a> Entries<'a> {
     }
 }
 
-/// A write's nodes in pre-order: as written, when each node follows its parent's subtree so far as
-/// a read gives them, or as [`crate::flat::preorder`] put them, each with its parent's place.
 enum Order<'a> {
     Written(&'a [Value]),
     Sorted(Vec<(&'a Value, Option<usize>)>),
 }
 
 impl<'a> Order<'a> {
-    /// The write as written, when every node's parent is a node its walk holds open.
     fn checked(written: &'a [Value]) -> Option<Self> {
         let order = Order::Written(written);
         let mut walk = Walk::new(&order, ());
@@ -794,7 +702,6 @@ impl<'a> Order<'a> {
         }
     }
 
-    /// Whether the node at `at` names node `parent` as its parent; `None`, a root.
     fn names(&self, at: usize, parent: Option<usize>) -> Option<bool> {
         match self {
             Self::Sorted(sorted) => sorted.get(at).map(|(_, named)| *named == parent),
@@ -820,19 +727,12 @@ impl<'a> Order<'a> {
     }
 }
 
-/// One step of a [`Walk`].
 enum Step<'a> {
-    /// A node, its place in pre-order and its parent's.
     Node(usize, &'a Value, Option<usize>),
-    /// Past the last node.
     End,
-    /// A node naming a parent none of the nodes the walk holds open is: the write is not in
-    /// pre-order.
     Unordered,
 }
 
-/// A walk of a write in pre-order from its first node, holding the nodes it is under open with a
-/// frame each: what the walker keeps of each sibling array.
 struct Walk<'o, 'a, F> {
     order: &'o Order<'a>,
     next: usize,
@@ -850,7 +750,6 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
         }
     }
 
-    /// The next node, the nodes it is not under closed.
     fn next(&mut self) -> Step<'a> {
         let at = self.next;
         let Some(node) = self.order.node(at) else {
@@ -873,7 +772,6 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
         Step::Node(at, node, parent)
     }
 
-    /// The frame of the array the last node stands in.
     fn frame(&mut self) -> &mut F {
         match self.open.last_mut() {
             Some((_, frame)) => frame,
@@ -881,14 +779,11 @@ impl<'o, 'a, F> Walk<'o, 'a, F> {
         }
     }
 
-    /// The last node held open, with the frame of its children's array.
     fn push(&mut self, frame: F) {
         self.open.push((self.next - 1, frame));
     }
 }
 
-/// What a diff's placements read and mint: the view, the write, the writer's counter, the ops so
-/// far and the ids it minted, by their place in the write.
 struct Placer<'v, 'o, 'a, 'w> {
     view: &'v Viewed<'a>,
     order: &'o Order<'w>,
@@ -896,24 +791,15 @@ struct Placer<'v, 'o, 'a, 'w> {
     tie: Tie,
     counter: &'v mut i64,
     router: &'v Router,
-    /// The keys an object node's kind declares, which its entries hold.
     declared: &'v Kind,
     ops: Vec<Op>,
     fresh: FxHashMap<usize, ItemId>,
     news: &'o mut Vec<(ItemId, &'w Value)>,
-    /// The new nodes' `_id`s a first state keeps ([`Matched`]).
     kept: ChosenSet<ItemId>,
-    /// Each array's scratch, kept from one array to the next so the arrays allocate once.
     stretch: Vec<(usize, Option<ItemId>)>,
     lis: Lis,
 }
 
-/// What a sibling array's staying nodes hold alike with the view from either end, as [`matched`]
-/// meets them in one walk: how many stays it holds, how many from the first rise while every
-/// earlier one did and the least place a stay after them stands at, and the first stay past which
-/// every stay stands after every earlier one. The stays from the first that stand before that
-/// least place, and those from that first stay on, keep their keys in every longest run of the
-/// array's view order, so only the stays between are matched for it.
 #[derive(Clone, Copy)]
 struct Ends {
     stays: u32,
@@ -926,7 +812,6 @@ struct Ends {
 }
 
 impl Ends {
-    /// An array's ends once its first `stays` stays each rose, the last at `last`.
     const fn rising(stays: u32, last: Option<u32>) -> Self {
         Self {
             stays,
@@ -939,7 +824,6 @@ impl Ends {
         }
     }
 
-    /// The array's next stay, standing at `place`.
     fn stay(&mut self, place: u32) {
         let rising = self.last.is_none_or(|last| last < place);
         if self.sorted && rising {
@@ -961,7 +845,6 @@ impl Ends {
 }
 
 impl Placer<'_, '_, '_, '_> {
-    /// The id of the node a slot's array hangs under, none for the roots.
     fn under(&self, slot: usize) -> Result<Option<ItemId>, Error> {
         let Some(at) = slot.checked_sub(1) else {
             return Ok(None);
@@ -974,10 +857,6 @@ impl Placer<'_, '_, '_, '_> {
             .ok_or_else(|| Error::mismatch("a tree's parent placed before its children"))
     }
 
-    /// One sibling array of the write as [`arrays`] gathered it, its nodes each beside the slot
-    /// naming its parent: its nodes that kept their parent and stand in one longest run of their
-    /// view order keep their keys; every other one is moved there or put, each stretch between two
-    /// kept nodes minted between their keys.
     fn array(&mut self, array: &[Member]) -> Result<(), Error> {
         let parent = self.under(array.first().map_or_default(|member| wide(member.slot)))?;
         let (view, order) = (self.view, self.order);
@@ -1030,8 +909,6 @@ impl Placer<'_, '_, '_, '_> {
         Ok(())
     }
 
-    /// The nodes of one stretch at keys minted between `left` and `right`: each held node moved,
-    /// the new ones put in one nest.
     fn flush(
         &mut self,
         stretch: &mut Vec<(usize, Option<ItemId>)>,
@@ -1110,8 +987,6 @@ impl Placer<'_, '_, '_, '_> {
     }
 }
 
-/// A new node as the tree holds it: as written, without the keys that place it and those
-/// `declared` declares, which its entries hold.
 fn stored(node: &Value, declared: &Kind) -> Result<Value, Error> {
     let mut value = super::list::stored(node, Identity::Id, declared)?;
     if let Value::Object(fields) = &mut value {

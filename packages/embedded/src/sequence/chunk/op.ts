@@ -1,32 +1,4 @@
-/**
- * A record's ops in keys, and the answer that carries what was logged.
- *
- * ```text
- * row     = uv(ops) op*
- * op      = 0 spans lp(text)                  -- an insert: its chars in span order
- *         | 1 spans                           -- a delete
- *         | 2 lp(mark key) opt(value) spans   -- a mark; none clears
- *         | 3 spans (slot zig(counter) value)* -- a list's put: an item a key, in span order
- *         | 4 slot zig(counter)                -- a drop: the item, wherever it stands
- *         | 5 slot zig(counter) spans          -- a move: the item to the one key it names
- *         | 6 slot zig(counter) lp(key) opt(value) -- a set: one key of the item; none unsets it
- *         | 7 parent spans (slot zig(counter) value)* -- a tree's put: nodes of one parent
- *         | 8 slot zig(counter) parent spans  -- a tree's move: the node under its parent, to one key
- *         | 9 opt(slot zig(counter)) change   -- a keyed value's (`keyed.ts`), in an object item
- *                                               of a list or tree where it names one by id
- *         | 10 op                             -- a delete, drop or move ahead of what it names
- * parent  = opt(slot zig(counter))            -- none: a root
- * answer  = uv(records) (zig(counter) uv(ops) op*)* router
- * ```
- *
- * A row and an answer are spelled against the name table of the call that carries them
- * ({@link Table}): a place below its length is a name, an index past it (`codec.ts`), so the
- * table's length is what reads them.
- *
- * One span codec serves the three (spikes-review F12). An answer carries each record's logged ops
- * (spikes-review F3, F6) and the router entries its rows name, so a device whose head is older
- * than a re-key places them. `crates/sequence/src/chunk/op.rs` is the same.
- */
+/** {@link Table} */
 import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
@@ -36,7 +8,6 @@ import { Glossary } from "./codec";
 import type { Names } from "./names";
 import type { Tie } from "./tie";
 import { type Item, ItemId, Items } from "./items";
-import type { OWN } from "./key";
 import { type Edit, Edits } from "./edits";
 import { type Entry, Router } from "./router";
 import { Scalars, type Span } from "./text";
@@ -53,14 +24,10 @@ export type Op =
       readonly value: Value | undefined;
       readonly spans: readonly Span[];
     }
-  /** Items at the keys `spans` name, one an item. */
   | { readonly kind: "put"; readonly spans: readonly Span[]; readonly items: readonly Item[] }
-  /** A drop and a set name their item by id alone: their spans are none. */
   | { readonly kind: "drop"; readonly id: ItemId; readonly spans: readonly Span[] }
-  /** The item to the key its one span names, one long. */
   | { readonly kind: "move"; readonly id: ItemId; readonly spans: readonly Span[] }
-  /** One key of an object item: assigned, or unset when there is no value
-   * (docs/spec/fields/kinds.yaml, Diff). */
+  // docs/spec/fields/kinds.yaml, Diff
   | {
       readonly kind: "set";
       readonly id: ItemId;
@@ -68,38 +35,29 @@ export type Op =
       readonly value: Value | undefined;
       readonly spans: readonly Span[];
     }
-  /** A tree's nodes at the keys `spans` name, one a node, each a child of `parent`, none for a
-   * root. */
   | {
       readonly kind: "nest";
       readonly parent: ItemId | undefined;
       readonly spans: readonly Span[];
       readonly items: readonly Item[];
     }
-  /** A tree's node under `parent`, none for a root, to the key its one span names, one long. */
   | {
       readonly kind: "hang";
       readonly id: ItemId;
       readonly parent: ItemId | undefined;
       readonly spans: readonly Span[];
     }
-  /** A keyed value's edit at the path of declared keys and the key it names, none for the
-   * container itself; in a list or a tree, of the declared keys of the object item `item` names,
-   * wherever it stands. Its spans are none. */
   | {
       readonly kind: "keyed";
-      /** The item whose own entries the edit is at, none in a keyed container ({@link Holds}). */
+      /** {@link Holds} */
       readonly item?: ItemId;
       readonly path: readonly string[];
       readonly edit: Edit;
       readonly spans: readonly Span[];
     }
-  /** A delete, a drop or a move of what another member's session row placed, which may fold
-   * before that row: what it names and the field does not hold is kept for it ({@link Ahead}).
-   * Its spans are its op's. */
+  /** {@link Ahead} */
   | { readonly kind: "ahead"; readonly op: Op; readonly spans: readonly Span[] };
 
-/** A record as the deployment logged it. */
 export interface Logged {
   readonly counter: number;
   readonly ops: readonly Op[];
@@ -113,7 +71,6 @@ const writeParent = (out: Bytes, parent: ItemId | undefined, names: Names): void
 const readParent = (reader: Reader, names: Names): ItemId | undefined =>
   reader.bool() ? ItemId.read(reader, names) : undefined;
 
-/** A put's spans and its items, one a key. */
 const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
   const spans = Glossary.readSpans(reader, names);
   let n = 0;
@@ -123,7 +80,6 @@ const readPut = (reader: Reader, names: Names): [Span[], Item[]] => {
   return [spans, items];
 };
 
-/** A move's one key. */
 const readOne = (reader: Reader, names: Names): Span => {
   const [span, ...rest] = Glossary.readSpans(reader, names);
   if (span?.len !== 1 || rest.length > 0) reader.refuse("a move's one key");
@@ -204,7 +160,7 @@ const read = (reader: Reader, names: Names): Op[] => {
   return ops;
 };
 
-/** One op, an ahead one wrapping only an op it keeps ({@link Ahead}). */
+/** {@link Ahead} */
 const readOp = (reader: Reader, names: Names): Op => {
   const tag = reader.tag(11);
   if (tag === 0) {
@@ -261,18 +217,11 @@ const readOp = (reader: Reader, names: Names): Op => {
     : { kind: "keyed", item, path, edit, spans: [] };
 };
 
-/** One record's ops as a row spells them, against the name table of the call that carries it: its
- * writer, the push's, by place 0 ({@link OWN}) until the field gives it an index, another writer
- * the field had not indexed by its place, and every other writer by index. */
 export class Row {
-  /** The places of a call's table that holds its own writer alone, as every device's push does
-   * until a session's rows name other writers. */
   static readonly OWN = 1;
 
   constructor(readonly ops: readonly Op[]) {}
 
-  /** Its bytes against a table of `places` names, its writer's tie `own`, which its own places
-   * spell as name place 0 and which no byte of it spells; a name past them is refused. */
   encode(places: number, own: Tie): Uint8Array {
     const out = new Bytes();
     write(out, this.ops, Glossary.table(places, own));
@@ -287,15 +236,12 @@ export class Row {
   }
 }
 
-/** What a push answers a field: each record's logged ops, and the router entries they name. */
 export class Answer {
   constructor(
     readonly logged: readonly Logged[],
     readonly router: readonly Entry[],
   ) {}
 
-  /** Its bytes, each record's ops against its push's table of its own writer alone, whose tie is
-   * `own`, one spelling through every record. */
   encode(own: Tie): Uint8Array {
     const out = new Bytes();
     out.count(this.logged.length);

@@ -1,7 +1,3 @@
-//! A text's live chars as segments in key order: a segment is a run, the offset of its first char
-//! and the chars at consecutive offsets after it. There are no tombstones: an insert of a key
-//! already held and a delete of a key not held are no work (hybrid.md).
-
 use std::cmp::Ordering;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -16,14 +12,10 @@ use super::router::Router;
 pub struct Seg {
     pub run: Run,
     pub off: i64,
-    /// Its chars, as scalars.
     pub len: usize,
     pub text: Chars,
 }
 
-/// A segment's chars: a byte range of a text the segments of one read share, or of its own once
-/// it changes, so a page copy copies a pointer a segment, never its chars, and a cut copies
-/// neither side. None is held for no chars.
 #[derive(Clone, Debug, Default)]
 pub struct Chars {
     #[expect(
@@ -80,7 +72,6 @@ impl std::fmt::Display for Chars {
 }
 
 impl Chars {
-    /// Bytes `from..to` of `text`, shared with it.
     #[must_use]
     pub fn shared(text: &Rc<String>, from: usize, to: usize) -> Self {
         if from >= to {
@@ -93,7 +84,6 @@ impl Chars {
         }
     }
 
-    /// Bytes `from..to` of it, sharing its text.
     pub(crate) fn slice(&self, from: usize, to: usize) -> Self {
         match &self.text {
             Some(text) => Self::shared(text, self.from + from, self.from + to.min(self.len())),
@@ -101,8 +91,6 @@ impl Chars {
         }
     }
 
-    /// Its own chars, with room for `more` bytes: copied once where it is a range of a text
-    /// another holds.
     fn own(&mut self, more: usize) -> &mut String {
         let whole = self.from == 0
             && self
@@ -134,8 +122,6 @@ impl Chars {
     }
 }
 
-/// `len` chars of a run from `off`, named and not held: a delete's or a mark's target, an
-/// insert's place.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Span {
     pub run: Run,
@@ -143,8 +129,6 @@ pub struct Span {
     pub len: usize,
 }
 
-/// Held chars of a span: `len` chars from scalar `from` of segment `index`, which stand at char
-/// `at` of the text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Piece {
     pub index: usize,
@@ -153,15 +137,12 @@ pub struct Piece {
     pub at: usize,
 }
 
-/// The chars a span names that a text holds, in order, and the segments the walk read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Held {
     pub pieces: Pieces,
     pub walked: usize,
 }
 
-/// A held span's pieces: one, as a span inside one segment has, held in place, so the span an
-/// op names takes no allocation to look up; more in a vector of their own.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Pieces {
     Few(Option<Piece>),
@@ -220,7 +201,6 @@ impl Seg {
         self.off + count(self.len)
     }
 
-    /// Its chars from scalar `from` to `to`, as their own segment.
     #[must_use]
     pub fn part(&self, from: usize, to: usize) -> Self {
         let (a, b) = (byte(&self.text, from), byte(&self.text, to));
@@ -232,7 +212,6 @@ impl Seg {
         }
     }
 
-    /// How many of its chars sort before `key`.
     pub fn below(&self, router: &Router, key: &Key<'_>) -> Result<usize, Error> {
         if !within(key, &self.run) {
             let before = router.cmp(&self.key(), key)? == Ordering::Less;
@@ -255,7 +234,6 @@ pub fn count(n: usize) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
-/// The byte at which scalar `at` of `text` starts.
 #[must_use]
 pub fn byte(text: &str, at: usize) -> usize {
     text.char_indices()
@@ -290,7 +268,6 @@ impl Text {
         out
     }
 
-    /// The first segment that starts after `key`.
     pub fn upper(&self, router: &Router, key: &Key<'_>) -> Result<usize, Error> {
         let (mut lo, mut hi) = (0, self.segs.len());
         while lo < hi {
@@ -307,11 +284,7 @@ impl Text {
         Ok(lo)
     }
 
-    /// How many of an insert's chars sort before the first segment held that sorts inside it, all
-    /// of them when none does. A row hanging under one of its chars may fold before it, as a
-    /// session's return allows (docs/spec/sync/peers.yaml, Ahead), and the insert placed whole in
-    /// front of that row would leave the segments out of key order; it is placed in the parts
-    /// this cuts.
+    /// docs/spec/sync/peers.yaml, Ahead
     pub fn cut(&self, router: &Router, ins: &Seg) -> Result<usize, Error> {
         if ins.len < 2 {
             return Ok(ins.len);
@@ -324,8 +297,6 @@ impl Text {
         Ok(if cut == 0 { ins.len } else { cut })
     }
 
-    /// Places an insert at its key, joining a segment of its run it continues; a key held already
-    /// is left as it is. Answers the char at which its chars now stand, or none when it held them.
     pub fn place(&mut self, router: &Router, ins: Seg) -> Result<Option<usize>, Error> {
         let n = ins.len;
         let at = self.upper(router, &ins.key())?;
@@ -366,21 +337,16 @@ impl Text {
         Ok(Some(before))
     }
 
-    /// The chars of the segments before segment `index`.
     fn before(&self, index: usize) -> usize {
         self.segs.chars_before(index)
     }
 
-    /// Drops the chars of a span it holds; a key it does not hold is no work. Answers what it
-    /// dropped, where the chars stood before it dropped them.
     pub fn strike(&mut self, router: &Router, span: &Span) -> Result<Held, Error> {
         let held = self.held(router, span)?;
         self.remove(&held);
         Ok(held)
     }
 
-    /// Drops the chars [`Self::held`] found: each piece's segment replaced by what stands of it
-    /// either side, the last piece first, so the segments before it keep their indexes.
     pub fn remove(&mut self, held: &Held) {
         for piece in held.pieces.iter().rev() {
             let Some(seg) = self.segs.get(piece.index) else {
@@ -396,7 +362,6 @@ impl Text {
         }
     }
 
-    /// The offsets of `span` that no piece of `held`, its chars this text holds, names.
     #[must_use]
     pub fn gaps(&self, span: &Span, held: &Held) -> Vec<(i64, i64)> {
         let end = span.off.saturating_add(count(span.len));
@@ -418,8 +383,6 @@ impl Text {
         gaps
     }
 
-    /// The chars of a span it holds. It walks the segments from the span's first key to its end,
-    /// so its cost is the chars held between them, never the span's length.
     pub fn held(&self, router: &Router, span: &Span) -> Result<Held, Error> {
         let end = span.off.saturating_add(count(span.len));
         let stop = Key::char(&span.run, end);
@@ -455,7 +418,6 @@ impl Text {
         Ok(held)
     }
 
-    /// The char at visible position `index`, as a span of one.
     #[must_use]
     pub fn at(&self, index: usize) -> Option<Span> {
         let mut rest = index;
@@ -472,7 +434,6 @@ impl Text {
         None
     }
 
-    /// The chars at visible positions `from` to `to`, a span for each segment they cross.
     #[must_use]
     pub fn spans(&self, from: usize, to: usize) -> Vec<Span> {
         let mut out = Vec::new();
@@ -495,7 +456,6 @@ impl Text {
         out
     }
 
-    /// How many chars sort before `key`.
     pub fn position(&self, router: &Router, key: &Key<'_>) -> Result<usize, Error> {
         let mut n = 0;
         for seg in &self.segs {

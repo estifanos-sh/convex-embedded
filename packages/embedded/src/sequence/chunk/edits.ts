@@ -1,34 +1,18 @@
-/**
- * What a keyed op does at its path (`keyed.ts`), and its bytes:
- *
- * ```text
- * edit = 0 value | 1 | 2 zig(difference) | 3 value | 4 value | 5
- *        -- assign, unset, count, add, remove, reach
- * ```
- *
- * `crates/sequence/src/chunk/keyed.rs` is the same.
- */
 import type { Value } from "convex/values";
 
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 
-/** What an op does at its path. */
 export type Edit =
-  /** A plain key's or a cell's value. */
   | { readonly kind: "assign"; readonly value: Value }
-  /** The key and everything under it. */
   | { readonly kind: "unset" }
-  /** A count's difference. */
   | { readonly kind: "count"; readonly difference: number }
   | { readonly kind: "add"; readonly value: Value }
   | { readonly kind: "remove"; readonly value: Value }
-  /** A declared key written with its kind's empty value where the view had none. */
   | { readonly kind: "reach" };
 
 const TAGS = ["assign", "unset", "count", "add", "remove", "reach"] as const;
 
-/** An edit's codec, within a change (`op.ts`). */
 export class Edits {
   static encode(this: void, out: Bytes, edit: Edit): void {
     out.u32(TAGS.indexOf(edit.kind));

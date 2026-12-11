@@ -1,35 +1,17 @@
-//! K2 keys with K4's incarnations (arch/writers keys.md, k4fix.md): a key is a list of elements
-//! compared one by one, a prefix before its extensions. A run is `inc (off place)*`: its chunk's
-//! incarnation, then for each level the offset of the char it hangs under and its place there. A
-//! char is its run and its own offset. Only the first element is compared through the router
-//! (fix 4); an escape's old incarnation is compared as a number.
-
 use std::cmp::Ordering;
 use std::rc::Rc;
 
 use crate::error::Error;
 
-/// A chunk's incarnation, a counter of its field. 0 is never minted: it names the floor a run
-/// descends through where no position is left under a char.
 pub type Inc = u32;
 
-/// Who minted a run: its writer under its own counter, or the deployment for that writer
-/// (spikes-review F2). A device's run and the deployment's run of one writer at one position sort
-/// device first, and neither joins the other's run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub enum Minter {
     Device,
     Deployment,
 }
 
-/// A writer as a key names it: its index in the field's dictionary ([`super::writers`]), or
-/// `Named(k)`, place `k` of the name table of the call that carries the key, a writer the field
-/// had not indexed when the call's author minted it (arch/p2p-h/design.md §2). Place 0 is the
-/// call's own writer ([`Who::OWN`]), the push's; the places past it are the other writers its rows
-/// name, which a session's rows do (docs/spec/fields/ids.yaml, Named). A key reads its names
-/// only once every other element of it is equal (`lean/Embedded/Named.lean`, `who_free`), which
-/// is one writer under its two names: there an index sorts before a name, its landed chars before
-/// its pending ones, and names sort by place.
+/// docs/spec/fields/ids.yaml, Named
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Who {
     Index(u32),
@@ -37,7 +19,6 @@ pub enum Who {
 }
 
 impl Who {
-    /// The call's own writer before the field gave it an index.
     pub const OWN: Self = Self::Named(0);
 
     pub(crate) fn order(self, other: Self) -> Ordering {
@@ -49,9 +30,6 @@ impl Who {
     }
 }
 
-/// A writer and its minter in 8 bytes, as a [`Who`] beside a [`Minter`] would not be: a [`Who`]
-/// is a tag and a `u32` the minter cannot share, and an id-index entry holds two authors
-/// (`items.rs`, `Placed`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Author {
     minter: Minter,
@@ -99,15 +77,12 @@ impl Author {
         self.minter
     }
 
-    /// The order of ids: by name, then minter. A key's place never reads it (`El::order`).
     pub(crate) fn order(self, other: Self) -> Ordering {
         self.who()
             .order(other.who())
             .then(self.minter.cmp(&other.minter))
     }
 
-    /// The author with a name read as the index `names` gives its place: the index the fold
-    /// gave each place of the call's table. A name past the table is refused.
     pub fn resolved(self, names: &[u32]) -> Result<Self, Error> {
         match self.who() {
             Who::Index(_) => Ok(self),
@@ -122,17 +97,11 @@ impl Author {
     }
 }
 
-/// A writer's tie: the first 8 bytes of its digest, big-endian ([`crate::id::Writer::tie`]). A
-/// place at a position breaks the tie between two writers by it, so the order of two writers' keys
-/// is the same whichever names they are known by (docs/spec/sync/peers.yaml, Indexed).
+/// docs/spec/sync/peers.yaml, Indexed
 pub type Tie = u64;
 
-/// The positions a place holds, below 2^28 (`mint.rs`), which leaves an element's word 4 bits.
 pub const POSITIONS: u32 = 1 << 28;
 
-/// One element of a key. Index 0 is an `Inc`, odd indices an `Off`, even ones a place: `At` a
-/// position, its author and its writer's tie, or `Escape`, the place under which a re-key keeps a
-/// key of the old incarnation it replaced, sorting before every position.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Part {
     Inc(Inc),
@@ -141,10 +110,6 @@ pub enum Part {
     Escape(Inc),
 }
 
-/// An element packed in 16 bytes, as [`Part`] would not be with a tie: `word` holds the kind (2
-/// bits), the minter (1), whether the writer is named (1) and the position (28); `name` the
-/// writer's index or place, or an incarnation; `wide` the tie, or an offset. Every unused field is
-/// zero, so equality and hashing read the fields.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct El {
     word: u32,
@@ -187,8 +152,6 @@ impl El {
         }
     }
 
-    /// A place; a position past [`POSITIONS`] keeps its low 28 bits, which no mint or decode
-    /// makes.
     #[must_use]
     pub const fn at(position: u32, author: Author, tie: Tie) -> Self {
         let (named, name) = match author.who() {
@@ -228,7 +191,6 @@ impl El {
         }
     }
 
-    /// The incarnation an `Inc` names, none for any other element.
     #[must_use]
     pub const fn incarnation(&self) -> Option<Inc> {
         match self.word & 3 {
@@ -237,7 +199,6 @@ impl El {
         }
     }
 
-    /// The place's author, none for any other element.
     #[must_use]
     pub const fn author(&self) -> Option<Author> {
         match self.part() {
@@ -246,7 +207,6 @@ impl El {
         }
     }
 
-    /// The place's writer's tie, none for any other element.
     #[must_use]
     pub const fn tie(&self) -> Option<Tie> {
         match self.word & 3 {
@@ -255,8 +215,6 @@ impl El {
         }
     }
 
-    /// The place with its writer named `who`, its position, minter and tie kept; any other
-    /// element as it is.
     #[must_use]
     pub const fn named(&self, who: Who) -> Self {
         match self.part() {
@@ -271,7 +229,6 @@ impl El {
         }
     }
 
-    /// A place as the position the allocation reads: an escape is -1, below every position.
     pub(crate) const fn position(&self) -> Option<i64> {
         match self.word & 3 {
             AT => Some((self.word >> 4) as i64),
@@ -288,8 +245,7 @@ impl El {
         }
     }
 
-    /// Two elements at one index, the first excepted, without their names: a place by position,
-    /// tie and minter (docs/spec/sync/peers.yaml, Indexed).
+    /// docs/spec/sync/peers.yaml, Indexed
     pub(crate) fn order(&self, other: &Self) -> Ordering {
         match (self.part(), other.part()) {
             (Part::Off(a), Part::Off(b)) => a.cmp(&b),
@@ -302,7 +258,6 @@ impl El {
         }
     }
 
-    /// Two places' names, read only once every element of two keys is equal without them.
     pub(crate) fn names(&self, other: &Self) -> Ordering {
         match (self.part(), other.part()) {
             (Part::At(_, x, _), Part::At(_, y, _)) => x.who().order(y.who()),
@@ -311,8 +266,6 @@ impl El {
     }
 }
 
-/// Two element sequences in key order: without names, then by length, a prefix before its
-/// extensions, then by their names in order (`lean/Embedded/Named.lean`, `last_keeps`).
 pub(crate) fn raw<'a>(
     a: impl Iterator<Item = &'a El> + Clone,
     b: impl Iterator<Item = &'a El> + Clone,
@@ -336,11 +289,8 @@ pub(crate) fn raw<'a>(
     Ordering::Equal
 }
 
-/// A run: shared by every segment and map entry that holds its chars.
 pub type Run = Rc<[El]>;
 
-/// A char's key, its run and offset, or a whole key spelled as elements; compared without
-/// building either.
 #[derive(Clone, Copy, Debug)]
 pub struct Key<'a> {
     pub run: &'a [El],
@@ -366,7 +316,6 @@ impl<'a> Key<'a> {
         self.len() == 0
     }
 
-    /// The element at `index`, the offset after the run.
     #[must_use]
     pub fn at(&self, index: usize) -> Option<El> {
         self.run
@@ -380,9 +329,6 @@ impl<'a> Key<'a> {
         self.run.first().and_then(El::incarnation)
     }
 
-    /// The two keys element by element past the first, a prefix before its extensions, their
-    /// names read only once the rest is equal ([`raw`]): their incarnations are equal, or the
-    /// caller ranked them already.
     #[must_use]
     pub fn raw(&self, other: &Self) -> Ordering {
         let n = self.len().min(other.len());
@@ -412,33 +358,26 @@ impl<'a> Key<'a> {
     }
 }
 
-/// The author of a run's last level: the writer whose run it is, none for a run of a re-key or an
-/// escape.
 #[must_use]
 pub fn author(run: &[El]) -> Option<Author> {
     run.last().filter(|_| run.len() >= 3).and_then(El::author)
 }
 
-/// The tie of a run's last level's writer, as [`author`] names it.
 #[must_use]
 pub fn tie(run: &[El]) -> Option<Tie> {
     run.last().filter(|_| run.len() >= 3).and_then(El::tie)
 }
 
-/// A run's levels: 1 for an incarnation's own run, and one for each place under it.
 #[must_use]
 pub const fn levels(run: &[El]) -> usize {
     1 + run.len() / 2
 }
 
-/// Whether `key` is a char of `run` or under one.
 #[must_use]
 pub fn within(key: &Key<'_>, run: &[El]) -> bool {
     key.len() > run.len() && key.run.get(..run.len()).is_some_and(|head| head == run)
 }
 
-/// `run` with each name read as the index `names` gives its place ([`Author::resolved`]); the run
-/// itself when it names none.
 pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
     if !run.iter().any(|element| {
         element
@@ -455,7 +394,6 @@ pub fn resolve(run: &Run, names: &[u32]) -> Result<Run, Error> {
         .collect()
 }
 
-/// The places past the last one `run` names: what a call's table must hold to spell it.
 #[must_use]
 pub fn places(run: &[El]) -> u32 {
     run.iter()

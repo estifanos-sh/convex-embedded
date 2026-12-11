@@ -1,28 +1,4 @@
-/**
- * The chunk codec (keys.md, wmarkspike.md, build3.md §9):
- *
- * ```text
- * chunk    = segments | ahead | marks | text
- *          | segments | items                     -- a list's (`items.ts`, `parcel.ts`)
- * ahead    = segments                            -- keys kept ahead of their insert; 0: none, 1 B
- * segments = uv(n) segment*
- * segment  = uv(shared) uv(more) element* zig(offset) uv(length)
- * marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
- * text     = lp(the chunk's chars)
- * ```
- *
- * A segment spells only the elements its run does not share with the run before it; a run's
- * incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
- * `uv(position + 1) uv(writer << 1 | deployment) [raw(tie 8)]`, its writer the place of a name
- * (`key.ts`, Who) below the call's table's length and the index in the field's dictionary past it
- * (`writers.ts`, {@link Table}), its writer's tie spelled the first time its section names the
- * writer and never for a row's own (`names.ts`). A position is below 2^28. A chunk, an index or a
- * map names no writer by name and spells an index plus one, as a call whose table holds its own
- * writer alone does; a row names its own writer place 0, every place of its writer's tie. Its offset is the
- * gap from the segment before when the run is the same. A span is spelled by the same element
- * codec, its incarnation included and its offset whole, so spans stand in any offset order
- * (spikes-review F12). `crates/sequence/src/chunk/codec.rs` is the same.
- */
+/** {@link Table} */
 
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -38,11 +14,9 @@ import { Scalars, Seg, type Span, Text } from "./text";
 import type { Named as Table } from "../../../../../docs/spec/fields/ids.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 
-/** Positions a place may take: 7 bits a level to 28 (`mint.ts`). */
 const POSITIONS = 2 ** 28;
 
 export class Glossary {
-  /** A record's, against a call's table of `places` names, its writer's tie `own`. */
   static table(this: void, places: number, own: Tie): Names {
     return new Names(places, places, own);
   }
@@ -75,9 +49,6 @@ export class Glossary {
     return typeof who === "number" ? who + names.past : who.named;
   }
 
-  /** An author as a place spells it: `writer << 1 | deployment`, its writer the place of a name
-   * below the table `names` holds and an index past it. A name the table does not hold is
-   * refused, for its place would read back as an index. */
   static slot(this: void, out: Bytes, author: Author, names: Names): void {
     const who = author.who;
     if (typeof who !== "number" && who.named >= names.names)
@@ -107,7 +78,6 @@ export class Glossary {
     return { kind: "at", position: place - 1, author, tie };
   }
 
-  /** A run against the one before it, from element `from`. */
   static run(
     this: void,
     out: Bytes,
@@ -138,7 +108,6 @@ export class Glossary {
     head: readonly El[],
     names: Names,
   ): [Run, boolean] {
-    // An element count, not bytes: a run sharing its whole prefix spells none of it.
     const shared = reader.u32();
     const more = reader.count();
     const from = head.length;
@@ -150,7 +119,6 @@ export class Glossary {
     return [run, false];
   }
 
-  /** A chunk's or a map's segments, its incarnation not spelled, each tie once through `names`. */
   static segments(this: void, out: Bytes, segs: readonly Seg[], names = indexed()): void {
     out.count(segs.length);
     let prev: Seg | undefined;
@@ -162,7 +130,6 @@ export class Glossary {
     }
   }
 
-  /** Segments {@link segments} wrote, their text empty. */
   static readSegments(this: void, reader: Reader, inc: Inc, names = indexed()): Seg[] {
     const n = reader.count();
     const head = [Element.inc(inc)];
@@ -172,7 +139,6 @@ export class Glossary {
       const [run, same] = Glossary.readRun(reader, prev?.run, head, names);
       const raw = reader.i64();
       const off = same && prev !== undefined ? prev.end + raw : raw;
-      // A length, not a count of items after it: a map's segments carry no text.
       segs.push(new Seg(run, off, reader.u32(), ""));
     }
     return segs;
@@ -195,8 +161,6 @@ export class Glossary {
     for (let at = 0; at < n; at++) {
       const [run] = Glossary.readRun(reader, spans[spans.length - 1]?.run, [], names);
       const off = reader.i64();
-      // A length, not a count of items after it: a final delete's span names chars the message
-      // does not carry.
       spans.push({ run, off, len: reader.u32() });
     }
     return spans;
@@ -207,12 +171,8 @@ const unlisted = (): never => {
   throw new EmbeddedInvariantError("sequence: a list's op on a chunk that holds no items");
 };
 
-/** One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
- * segments then holding no text. */
 export class Chunk {
-  /** `ahead`: the chars a delete named ahead of the insert that holds them, in key order, of the
-   * chunk's own incarnation, none a char it holds and none sorting inside another ({@link Ahead});
-   * their segments hold no text. */
+  /** {@link Ahead} */
   constructor(
     readonly inc: Inc,
     public text: Text,
@@ -221,13 +181,10 @@ export class Chunk {
     public ahead: Text = new Text(),
   ) {}
 
-  /** A list chunk: `keys`' segments, one key a position of `items`. */
   static list(this: void, inc: Inc, keys: Text, items: Item[]): Chunk {
     return new Chunk(inc, keys, new Marks([]), items);
   }
 
-  /** Places items at the keys of `keys`, a segment holding no text; a key held already is left as
-   * it is. Answers whether it placed them. */
   put(router: Router, keys: Seg, items: readonly Item[]): boolean {
     const list = this.items ?? unlisted();
     const at = this.text.place(router, keys);
@@ -241,7 +198,6 @@ export class Chunk {
     return true;
   }
 
-  /** The item at `key`, taken out with its key; none when no item stands there. */
   take(router: Router, key: Span): Item | undefined {
     const list = this.items ?? unlisted();
     const piece = this.text.strike(router, key).pieces[0];
@@ -250,16 +206,12 @@ export class Chunk {
     return list.splice(piece.at, 1)[0];
   }
 
-  /** The item at `key`, if one stands there. */
   item(router: Router, key: Span): Item | undefined {
     const list = this.items ?? unlisted();
     const piece = this.text.held(router, key).pieces[0];
     return piece === undefined ? undefined : list[piece.at];
   }
 
-  /** Places an insert's chars, unmarked: a char an ahead span names is not placed and leaves the
-   * span, and the rest is placed in the parts {@link Text.cut} makes. Answers whether it placed
-   * any. */
   place(router: Router, ins: Seg): boolean {
     if (this.ahead.segs.length === 0) return this.#fitted(router, ins);
     const span = { run: ins.run, off: ins.off, len: ins.len };
@@ -290,8 +242,6 @@ export class Chunk {
     return placed;
   }
 
-  /** Drops the chars of a span it holds, and their marks with them. Answers the segments its walk
-   * read. */
   strike(router: Router, span: Span): number {
     const held = this.text.strike(router, span);
     for (let at = held.pieces.length - 1; at >= 0; at--) {
@@ -301,9 +251,7 @@ export class Chunk {
     return held.walked;
   }
 
-  /** A delete that may fold before the insert of what it names ({@link Ahead}): drops what it
-   * holds of `span`, and keeps the rest ahead for that insert. Answers the segments its walk read
-   * and the chars it kept that it did not keep already. */
+  /** {@link Ahead} */
   defer(router: Router, span: Span): readonly [number, number] {
     const held = this.text.held(router, span);
     const gaps = this.text.gaps(span, held);
@@ -324,8 +272,6 @@ export class Chunk {
     return [held.walked, kept];
   }
 
-  /** Keeps `seg`'s keys ahead, in the parts {@link Text.cut} makes against what it keeps
-   * already. */
   keep(router: Router, seg: Seg): void {
     let rest: Seg | undefined = seg;
     while (rest !== undefined) {
@@ -336,8 +282,6 @@ export class Chunk {
     }
   }
 
-  /** The ids of mark `key`'s stretches that touch or cover the chars of a span it holds, by
-   * start. */
   touching(router: Router, span: Span, key: string): number[] {
     const held = this.text.held(router, span);
     return this.marks.touching(
@@ -346,8 +290,6 @@ export class Chunk {
     );
   }
 
-  /** The chars of a span it holds take the value of `id` under mark `key`, or lose the key when
-   * there is none. Answers the segments its walk read. */
   paint(router: Router, span: Span, key: string, id: number | undefined): number {
     const held = this.text.held(router, span);
     this.marks = this.marks.paint(
@@ -358,7 +300,6 @@ export class Chunk {
     return held.walked;
   }
 
-  /** Its bytes; a mark section that names a char it does not hold is refused. */
   write(out: Bytes): void {
     const names = indexed();
     Glossary.segments(out, this.text.segs, names);
@@ -378,8 +319,6 @@ export class Chunk {
     return out.finish();
   }
 
-  /** A chunk {@link write} wrote, of incarnation `inc`; it reads alone, and what follows it is the
-   * caller's. */
   static read(this: void, reader: Reader, inc: Inc): Chunk {
     const names = indexed();
     const segs = Glossary.readSegments(reader, inc, names);
@@ -405,7 +344,6 @@ export class Chunk {
     return chunk;
   }
 
-  /** A list chunk {@link write} wrote, of incarnation `inc`. */
   static readList(this: void, reader: Reader, inc: Inc): Chunk {
     const segs = Glossary.readSegments(reader, inc);
     let n = 0;
@@ -422,7 +360,6 @@ export class Chunk {
     return chunk;
   }
 
-  /** Its runs, and its deepest key's levels: what the run bound counts (k4fix.md, fix 2). */
   get runs(): readonly [number, number] {
     let deep = 0;
     for (const seg of this.text.segs) deep = Math.max(deep, Runs.levels(seg.run));

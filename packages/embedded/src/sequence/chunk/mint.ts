@@ -1,29 +1,16 @@
-/**
- * K2's mint (keys.md): a run is a path and its author, and a char's offset is its author's own
- * counter, negated to go before. Text typed directly after a char of the author's own run joins
- * that run, text typed directly before one joins it at a negative offset, and anything else takes
- * a dense position between its neighbours or a level under the left one. Each rule is taken only
- * if the key sorts between the two neighbours the minter sees. `source:` LogootSplit (André et al.,
- * 2013) for the run and offset; LSEQ (Nédelec et al., 2013) for the base that grows with depth, the
- * boundary and the alternating ends. `crates/sequence/src/chunk/mint.rs` is the same.
- */
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Author, type El, Element, Key, type Run, Runs } from "./key";
 import type { Router } from "./router";
 import type { Tie } from "./tie";
 
-/** The offset a mint with no left neighbour hangs its run under, before every char of its
- * incarnation. */
 export const MIN = -(2 ** 40);
 const BOUNDARY = 16;
 
-/** A minted insert: its run, and the offset of its first char there. */
 export interface Minted {
   readonly run: Run;
   readonly off: number;
 }
 
-/** An author's counter, which a mint advances by the chars it mints. */
 export interface Counter {
   next: number;
 }
@@ -38,12 +25,10 @@ const elements = (key: Key, from: number, to: number): El[] => {
 };
 
 export class Mint {
-  /** The positions a level holds: 7 more bits a level, to 28. */
   static #max(level: number): number {
     return 2 ** (level >= 3 ? 28 : 7 * (level + 1));
   }
 
-  /** A position strictly between `lo` and `hi`, near alternating ends, jittered by its author. */
   static #dense(lo: number, hi: number, level: number, tie: Tie): number {
     const mixed =
       (Math.imul(tie.seed, 0x9e3779b1) + Math.imul((level + 1) >>> 0, 0x85ebca6b)) >>> 0;
@@ -51,8 +36,6 @@ export class Mint {
     return level % 2 === 0 ? lo + 1 + jitter : hi - 1 - jitter;
   }
 
-  /** A run strictly between two char keys: the shallowest level with room, else under the left
-   * key. */
   static #between(
     router: Router,
     left: Key,
@@ -85,8 +68,6 @@ export class Mint {
     }
   }
 
-  /** Mints `len` chars between the chars `left` and `right` its minter sees under `author`'s
-   * `counter`, which advances by `len`, its writer's tie `tie`. */
   static run(
     this: void,
     left: Key | undefined,

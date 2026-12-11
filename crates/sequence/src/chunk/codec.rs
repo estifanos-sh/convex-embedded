@@ -1,27 +1,4 @@
-//! The chunk codec (keys.md, wmarkspike.md, build3.md §9):
-//!
-//! ```text
-//! chunk    = segments | ahead | marks | text
-//!          | segments | items                     -- a list's (`items.rs`)
-//! ahead    = segments                            -- keys kept ahead of their insert; 0: none, 1 B
-//! segments = uv(n) segment*
-//! segment  = uv(shared) uv(more) element* zig(offset) uv(length)
-//! marks    = uv(entries) [entry* uv(stretches) stretch*]   -- 0: no marks, 1 B
-//! text     = lp(the chunk's chars)               -- length-prefixed, not the document's tail
-//! ```
-//!
-//! A segment spells only the elements its run does not share with the run before it; a run's
-//! incarnation is the chunk's and is not spelled. A place is `uv(0) uv(inc)` for an escape or
-//! `uv(position + 1) uv(writer << 1 | deployment) [raw(tie 8)]`, its writer the place of a name
-//! (`key::Who`) below the call's table's length and the index in the field's dictionary past it
-//! (`writers.rs`), its writer's tie spelled the first time its section ([`Names`]) names the
-//! writer and never for a row's own, which every reader of the row knows
-//! (docs/spec/sync/peers.yaml, Indexed). A position is below 2^28. A call's table holds one place,
-//! its own writer, so a record spells `0` for it and for every place of its writer's tie, and an
-//! index plus one, as a chunk does, which names no writer by name. Its offset is the
-//! gap from the segment before when the run is the same. A span (an insert's place, a delete's or a
-//! mark's target) is spelled by the same element codec, its incarnation included and its offset
-//! whole, so spans stand in any offset order (spikes-review F12).
+//! docs/spec/sync/peers.yaml, Indexed
 
 use std::rc::Rc;
 
@@ -57,10 +34,6 @@ fn element(out: &mut Bytes, element: &El, names: &mut Names) -> Result<(), crate
     Ok(())
 }
 
-/// The writer a slot spells for `author`: the place of a name below the table `names` holds and
-/// an index past it. A name the table does not hold is refused, for its place would read back as
-/// an index. It is 64 bits wide, so a device's own indexes past the dictionary's
-/// (`fold::DICTIONARY`), which its store spells, read back as they were written.
 fn spelled(author: Author, names: &Names) -> Result<u64, crate::Error> {
     match author.who() {
         Who::Named(place) if place < names.names() => Ok(u64::from(place)),
@@ -74,7 +47,6 @@ fn slot_as(out: &mut Bytes, writer: u64, author: Author) {
     out.u64(writer << 1 | deployed);
 }
 
-/// An author as an id spells it: `writer << 1 | deployment` ([`spelled`]). An id carries no tie.
 pub(super) fn slot(out: &mut Bytes, author: Author, names: &Names) -> Result<(), crate::Error> {
     slot_as(out, spelled(author, names)?, author);
     Ok(())
@@ -102,37 +74,25 @@ pub(super) fn read_slot(reader: &mut Reader<'_>, names: &Names) -> Result<Author
     Ok(Author::new(who, minter))
 }
 
-/// How a run names its writers: a record's by name below its call's table of `n` places and by
-/// index past them (`Named(n)`, docs/spec/fields/ids.yaml, Named); a chunk's, an index's or a
-/// map's by index alone, past one place, as a call of one place spells an index.
+/// docs/spec/fields/ids.yaml, Named
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Spelled {
     Named(u32),
     Indexed,
 }
 
-/// The spelling of the bytes being written or read: how a slot names its writers, and the ties
-/// spelled so far (docs/spec/sync/peers.yaml, Indexed). A place spells its writer's tie once, as
-/// `u64be(tie)` after its slot, at the first place of that slot in the bytes; a row's own
-/// writer's places, those that carry the tie `own`, are spelled as name place 0 and spell none,
-/// for every reader of a row knows its writer. A tie is never read from a row's author for its
-/// own places.
+/// docs/spec/sync/peers.yaml, Indexed
 #[derive(Debug)]
 pub struct Names {
     spelled: Spelled,
     own: Option<Tie>,
-    /// Whether a place of the tie `own` under any name is spelled as place 0: a push's, whose
-    /// reader reads place 0 as the pusher's index; a frame's keeps an index as an index, for a
-    /// member reads its place 0 as the author's session place.
     renames: bool,
     ties: Chosen<u64, Tie>,
     weighed: bool,
-    /// The run a read is spelling, kept between runs so each run read allocates only itself.
     run: Vec<El>,
 }
 
 impl Names {
-    /// A chunk's, an index's or a map's: every writer by index, every tie spelled.
     #[must_use]
     pub fn indexed() -> Self {
         Self {
@@ -145,8 +105,6 @@ impl Names {
         }
     }
 
-    /// A record's, against a call's table of `places` names, its writer's tie `own`: none where
-    /// a device keeps it in its own store, which spells every tie.
     #[must_use]
     pub fn named(places: u32, own: Option<Tie>) -> Self {
         Self {
@@ -159,8 +117,6 @@ impl Names {
         }
     }
 
-    /// [`Self::named`] again, in place: a reader of many rows keeps one table, its ties cleared and
-    /// the room its ties and runs took kept, so a row it reads allocates only what the row holds.
     pub fn reset(&mut self, places: u32, own: Option<Tie>) {
         self.spelled = Spelled::Named(places);
         self.own = own;
@@ -169,8 +125,6 @@ impl Names {
         self.weighed = false;
     }
 
-    /// A session frame's, against a table of `places` names, its author's tie `own`: its places
-    /// named place 0 spell no tie, and an index stays an index.
     #[must_use]
     pub fn framed(places: u32, own: Tie) -> Self {
         Self {
@@ -179,8 +133,7 @@ impl Names {
         }
     }
 
-    /// A device store's: its own writer by name place 0 until the field indexes it, every tie
-    /// spelled (docs/spec/mutations/scheduler.yaml, Unreplicated).
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated
     #[must_use]
     pub fn stored() -> Self {
         Self {
@@ -193,7 +146,6 @@ impl Names {
         }
     }
 
-    /// A segment's weight: a chunk's spelling with no tie counted, which its chunk spells once.
     pub(super) fn weighed() -> Self {
         Self {
             weighed: true,
@@ -201,7 +153,6 @@ impl Names {
         }
     }
 
-    /// The places a name may take.
     const fn names(&self) -> u32 {
         match self.spelled {
             Spelled::Named(places) => places,
@@ -209,7 +160,6 @@ impl Names {
         }
     }
 
-    /// What an index is spelled past.
     const fn past(&self) -> u32 {
         match self.spelled {
             Spelled::Named(places) => places,
@@ -217,7 +167,6 @@ impl Names {
         }
     }
 
-    /// Whether `writer`'s places are its row's own, which spell no tie.
     fn own(&self, writer: u64) -> Option<Tie> {
         self.own.filter(|_| writer == 0 && self.names() > 0)
     }
@@ -286,7 +235,6 @@ fn read_element(reader: &mut Reader<'_>, index: usize, names: &mut Names) -> Res
     }
 }
 
-/// A run against the one before it, from element `from`.
 pub(super) fn run(
     out: &mut Bytes,
     run: &[El],
@@ -312,7 +260,6 @@ pub(super) fn read_run(
     names: &mut Names,
 ) -> Result<(Run, bool), Refusal> {
     let at = reader.at();
-    // An element count, not bytes: a run sharing its whole prefix spells none of it.
     let shared = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
     let more = reader.count()?;
     let from = head.len();
@@ -341,12 +288,10 @@ pub(super) fn read_run(
     Ok((read, false))
 }
 
-/// A chunk's or a map's segments, its incarnation not spelled.
 pub fn segments(out: &mut Bytes, segs: &[Seg]) -> Result<(), crate::Error> {
     segments_as(out, segs.len(), segs.iter(), &mut Names::indexed())
 }
 
-/// `count` segments in order.
 fn segments_as<'a>(
     out: &mut Bytes,
     count: usize,
@@ -367,7 +312,6 @@ fn segments_as<'a>(
     Ok(())
 }
 
-/// Segments [`segments`] wrote, their text empty.
 pub fn read_segments(reader: &mut Reader<'_>, inc: Inc) -> Result<Vec<Seg>, Refusal> {
     read_segments_as(reader, inc, &mut Names::indexed())
 }
@@ -388,7 +332,6 @@ fn read_segments_as(
             Some(prev) => prev.end() + raw,
             None => raw,
         };
-        // A length, not a count of items after it: a map's segments carry no text.
         let len = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
         segs.push(Seg {
             run,
@@ -422,7 +365,6 @@ pub fn read_spans(reader: &mut Reader<'_>, names: &mut Names) -> Result<Vec<Span
     Ok(spans)
 }
 
-/// One span of [`spans`], after `prev`.
 pub fn read_span(
     reader: &mut Reader<'_>,
     prev: Option<&Span>,
@@ -432,23 +374,17 @@ pub fn read_span(
     Ok(Span {
         run,
         off: reader.i64()?,
-        // A length, not a count of items after it: a final delete's span names chars the
-        // message does not carry.
         len: usize::try_from(reader.u32()?).unwrap_or(usize::MAX),
     })
 }
 
-/// One chunk: an incarnation's live text and its marks, or a list's keys and their items, its
-/// segments then holding no text.
 #[derive(Clone, Debug, Default)]
 pub struct Chunk {
     pub inc: Inc,
     pub text: Text,
     pub marks: Marks,
     pub items: Option<Items>,
-    /// The chars a delete named ahead of the insert that holds them, in key order, of the chunk's
-    /// own incarnation, none a char it holds and none sorting inside another
-    /// (docs/spec/sync/peers.yaml, Ahead); their segments hold no text.
+    /// docs/spec/sync/peers.yaml, Ahead
     pub ahead: Text,
 }
 
@@ -464,7 +400,6 @@ impl Chunk {
         }
     }
 
-    /// A list chunk: `keys`' segments, one key a position of `items`.
     #[must_use]
     pub fn list(inc: Inc, keys: Text, items: Items) -> Self {
         Self {
@@ -480,8 +415,6 @@ impl Chunk {
         self.items.as_mut().ok_or_else(unlisted)
     }
 
-    /// Places items at the keys of `keys`, a segment holding no text; a key held already is left
-    /// as it is. Answers whether it placed them.
     pub fn put(
         &mut self,
         router: &Router,
@@ -502,7 +435,6 @@ impl Chunk {
         Ok(true)
     }
 
-    /// The item at `key`, taken out with its key; none when no item stands there.
     pub fn take(&mut self, router: &Router, key: &Span) -> Result<Option<Item>, crate::Error> {
         self.listed()?;
         let held = self.text.held(router, key)?;
@@ -520,7 +452,6 @@ impl Chunk {
             .map(Some)
     }
 
-    /// The item at `key` changed by `change`, if one stands there.
     pub fn item<R>(
         &mut self,
         router: &Router,
@@ -533,9 +464,7 @@ impl Chunk {
         Ok(at.and_then(|at| list.update(at, change)))
     }
 
-    /// Places an insert's chars, unmarked (docs/spec/fields/conflicts.yaml, Marks): a char an
-    /// ahead span names is not placed and leaves the span, and the rest is placed in the parts
-    /// [`Text::cut`] makes. Answers whether it placed any.
+    /// docs/spec/fields/conflicts.yaml, Marks
     pub fn place(&mut self, router: &Router, ins: Seg) -> Result<bool, crate::Error> {
         if self.ahead.segs.is_empty() {
             return self.fitted(router, ins);
@@ -580,8 +509,6 @@ impl Chunk {
         Ok(placed)
     }
 
-    /// Drops the chars of a span it holds, and their marks with them. Answers the segments its
-    /// walk read.
     pub fn strike(&mut self, router: &Router, span: &Span) -> Result<usize, crate::Error> {
         let held = self.text.strike(router, span)?;
         for piece in held.pieces.iter().rev() {
@@ -590,9 +517,7 @@ impl Chunk {
         Ok(held.walked)
     }
 
-    /// A delete that may fold before the insert of what it names (docs/spec/sync/peers.yaml,
-    /// Ahead): drops what it holds of `span`, and keeps the rest ahead for that insert. Answers
-    /// the segments its walk read and the chars it kept that it did not keep already.
+    /// docs/spec/sync/peers.yaml, Ahead
     pub fn defer(&mut self, router: &Router, span: &Span) -> Result<(usize, usize), crate::Error> {
         let held = self.text.held(router, span)?;
         let gaps = self.text.gaps(span, &held);
@@ -629,7 +554,6 @@ impl Chunk {
         Ok((held.walked, kept))
     }
 
-    /// Keeps `seg`'s keys ahead, in the parts [`Text::cut`] makes against what it keeps already.
     pub fn keep(&mut self, router: &Router, seg: Seg) -> Result<(), crate::Error> {
         let mut rest = Some(seg);
         while let Some(seg) = rest.take() {
@@ -645,8 +569,6 @@ impl Chunk {
         Ok(())
     }
 
-    /// The chars of a span it holds take the value of `id` under mark `key`, or lose the key when
-    /// there is none. Answers the segments its walk read.
     pub fn paint(
         &mut self,
         router: &Router,
@@ -664,8 +586,6 @@ impl Chunk {
         Ok(held.walked)
     }
 
-    /// The ids of mark `key`'s stretches that touch or cover the chars of a span it holds, by
-    /// start.
     pub fn touching(
         &self,
         router: &Router,
@@ -681,7 +601,6 @@ impl Chunk {
         Ok(self.marks.touching(&ranges, key))
     }
 
-    /// Its bytes; a mark section that names a char it does not hold is refused.
     pub fn write(&self, out: &mut Bytes) -> Result<(), crate::Error> {
         self.write_spelled(out, &mut Names::indexed())
     }
@@ -706,23 +625,19 @@ impl Chunk {
         Ok(out.finish())
     }
 
-    /// The length [`Self::encode`] answers, counted with nothing written.
     pub fn measured(&self) -> Result<usize, crate::Error> {
         let mut out = Bytes::measure();
         self.write(&mut out)?;
         Ok(out.size())
     }
 
-    /// Its bytes as a device's store keeps them: a key of the device's own writer named by name
-    /// before the field gave it an index, as a call's table of one place spells it, every index
-    /// spelled as [`Self::encode`] spells it (docs/spec/mutations/scheduler.yaml, Unreplicated).
+    /// docs/spec/mutations/scheduler.yaml, Unreplicated
     pub fn store(&self) -> Result<Vec<u8>, crate::Error> {
         let mut out = Bytes::new();
         self.write_spelled(&mut out, &mut Names::stored())?;
         Ok(out.finish())
     }
 
-    /// A chunk [`Self::store`] wrote, of incarnation `inc`.
     pub fn stored(bytes: &[u8], inc: Inc) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
         let chunk = Self::read_spelled(&mut reader, inc, &mut Names::stored())?;
@@ -730,8 +645,6 @@ impl Chunk {
         Ok(chunk)
     }
 
-    /// A chunk [`Self::write`] wrote, of incarnation `inc`; it reads alone, and what follows it
-    /// is the caller's.
     pub fn read(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
         Self::read_spelled(reader, inc, &mut Names::indexed())
     }
@@ -769,7 +682,6 @@ impl Chunk {
         })
     }
 
-    /// A list chunk [`Self::write`] wrote, of incarnation `inc`.
     pub fn read_list(reader: &mut Reader<'_>, inc: Inc) -> Result<Self, Refusal> {
         let segs = read_segments(reader, inc)?;
         let n = segs.iter().map(|seg| seg.len).sum();
@@ -791,7 +703,6 @@ impl Chunk {
         Ok(chunk)
     }
 
-    /// Its runs, and its deepest key's levels: what the run bound counts (k4fix.md, fix 2).
     #[must_use]
     pub fn runs(&self) -> (usize, usize) {
         let deep = self

@@ -1,35 +1,4 @@
-//! A list's items (build2.md §5, build3.md §8): an item stands at one key of its container's key
-//! order, as a char does, so its chunk's segments are its keys and its chunk holds no text; the
-//! items section holds each position's id and value. An id is minted at the item's insert, its
-//! author's under that author's counter, and kept for life; a move gives the item a new key.
-//!
-//! The id index finds an item wherever it stands: index chunks of `id → key` entries in id order,
-//! found through the index's directory, which the container's head holds beside its router. The
-//! index maps id to key, never to chunk, so a re-key need not rewrite every index chunk: a stale
-//! key is translated through the re-key's map where an op reads it and written again there, and a
-//! fold moves the entries it holds through the re-keys it made.
-//!
-//! An object item whose kind declares keys (a count, a set, a cell, a map of those) holds them as
-//! its own keyed entries (`keyed.rs`), folded by the ops that name the item by id, so a write of
-//! one item's count reads and writes that item's chunk alone (docs/spec/fields/merge.yaml, Holds).
-//!
-//! ```text
-//! items     = (slot zig(counter) uv(2 len + keyed) value slots?)*  -- one a position, in key
-//!             order: `len` the value's bytes, `keyed` 1 where its declared keys' entries follow
-//! ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
-//!             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
-//!             str(key) rank)*
-//! node      = opt(slot zig(counter))              -- a tree's: its parent
-//! floor     = opt(rank)                           -- a framed move's (rank.rs)
-//! then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
-//!             a list's kept move, a tree's with its parent
-//! directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
-//! ```
-//!
-//! A slot spells an author as a key's place does (`codec.rs`); a chunk or an index names no
-//! writer by name, a record's ops may. An entry's key is spelled against the entry before it. A tree's
-//! index chunk holds a node beside each entry (arch/writers/wtree.md): its parent and how many of
-//! its live children stand at each height, which its ancestor walks and Depth read.
+//! docs/spec/fields/merge.yaml, Holds
 
 use std::cmp::Ordering;
 
@@ -43,7 +12,6 @@ use super::pages::{Fill, Pages, Sink, Weighed};
 use super::rank::Rank;
 use crate::error::Error;
 
-/// An item's id: its author and the counter its insert took.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct ItemId {
     pub author: Author,
@@ -52,12 +20,10 @@ pub struct ItemId {
 
 const _: () = assert!(size_of::<ItemId>() == 16);
 
-/// 2^53 - 1, the greatest counter a JavaScript number holds exactly.
 const SAFE: u64 = (1 << 53) - 1;
 
 impl ItemId {
-    /// The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
-    /// deployment's, the writer's index, and the counter (docs/spec/fields/kinds.yaml, Opaque).
+    /// docs/spec/fields/kinds.yaml, Opaque
     #[must_use]
     pub fn text(&self) -> String {
         let minter = match self.author.minter() {
@@ -70,9 +36,7 @@ impl ItemId {
         }
     }
 
-    /// The id [`Self::text`] spells as `text`, none for any other spelling: a counter within the
-    /// safe integers, as `packages/embedded/src/sequence/chunk/items.ts` (`ItemId.decode`) reads
-    /// it, so both ports keep or refuse one `_id` alike (docs/spec/fields/merge.yaml, Born).
+    /// docs/spec/fields/merge.yaml, Born
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let (minter, rest) = match text.split_at_checked(1)? {
@@ -107,7 +71,6 @@ impl ItemId {
             .then(self.counter.cmp(&other.counter))
     }
 
-    /// The id with a name read as the index `names` gives its place ([`Author::resolved`]).
     pub fn resolved(self, names: &[u32]) -> Result<Self, Error> {
         Ok(Self {
             author: self.author.resolved(names)?,
@@ -129,8 +92,6 @@ impl ItemId {
     }
 }
 
-/// An item: its id, its plain keys' value, and the entries of the keys its kind declares, none
-/// where it holds none. A put's item holds none: the ops after it in its record fill them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: ItemId,
@@ -148,13 +109,11 @@ impl Item {
         }
     }
 
-    /// Its declared keys' entries, made empty where it held none.
     pub fn slots(&mut self) -> &mut Slots {
         self.keyed
             .get_or_insert_with(|| Box::new(Slots::new(0, Vec::new())))
     }
 
-    /// The item as a put spells it: its id and value, never its entries.
     pub fn write(&self, out: &mut Bytes, names: &Names) -> Result<(), Error> {
         self.id.write(out, names)?;
         self.value.write(out);
@@ -169,7 +128,6 @@ impl Item {
     }
 }
 
-/// A list chunk's items, one a position of its keys.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Items {
     pub list: Pages<Item>,
@@ -180,7 +138,6 @@ impl Items {
         items(out, self.list.iter())
     }
 
-    /// The items of a chunk whose segments hold `n` keys.
     pub fn read(reader: &mut Reader<'_>, n: usize) -> Result<Self, Refusal> {
         let mut list = Fill::new(n.min(reader.rest().len()));
         read_items_into(reader, n, &mut list)?;
@@ -190,10 +147,7 @@ impl Items {
     }
 }
 
-/// One entry of the id index: an item's id and the key it stood at when the entry was written,
-/// a tree's node, and the floor the last framed move of it left (docs/spec/fields/merge.yaml,
-/// Last). The floor is boxed, held by a framed move's item alone, so a page copy copies a pointer
-/// of it; a node, which every entry of a tree holds, stays inline, so the copy allocates none.
+/// docs/spec/fields/merge.yaml, Last
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placed {
     pub id: ItemId,
@@ -210,7 +164,6 @@ const _: () = assert!(size_of::<Placed>() == 56);
 #[cfg(target_arch = "x86")]
 const _: () = assert!(size_of::<Placed>() == 52);
 
-/// A tree node's place in its tree: its parent, none for a root.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Node {
     pub parent: Option<ItemId>,
@@ -236,8 +189,6 @@ impl Node {
 }
 
 impl Placed {
-    /// The entry spelled against the one before it in its index chunk, under the spelling of the
-    /// entries before it.
     pub fn write(
         &self,
         out: &mut Bytes,
@@ -260,7 +211,6 @@ impl Placed {
     }
 }
 
-/// What a move named of a tree's parent: nothing for a list's item, a root, or a node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum Hung {
     List,
@@ -268,16 +218,13 @@ pub enum Hung {
     Under(ItemId),
 }
 
-/// What a drop or a move left for an item whose put has not folded (docs/spec/sync/peers.yaml,
-/// Ahead): no place, or the key the move named, a tree's with the parent it named.
+/// docs/spec/sync/peers.yaml, Ahead
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Then {
     Drop,
     Move { run: Run, off: i64, parent: Hung },
 }
 
-/// A drop or a move kept for its item's put, in the index chunk the item's id routes to, a framed
-/// move's with its rank.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Kept {
     pub id: ItemId,
@@ -286,7 +233,6 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// The kept op spelled under the spelling of the ones before it in its index chunk.
     fn write(&self, out: &mut Bytes, names: &mut Names) -> Result<(), Error> {
         self.id.write(out, &Names::indexed())?;
         match &self.then {
@@ -314,7 +260,7 @@ impl Kept {
     }
 }
 
-/// The floor a framed set left at one key of an object item (docs/spec/fields/merge.yaml, Last).
+/// docs/spec/fields/merge.yaml, Last
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Assigned {
     pub id: ItemId,
@@ -331,9 +277,6 @@ impl Assigned {
     }
 }
 
-/// An index chunk: its entries in id order, what it keeps for items not put yet, in id order, and
-/// the floors framed sets left on its items, by id and key; each held as pages, so a copy of the
-/// chunk shares them until it writes one.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Ids {
     pub number: Inc,
@@ -358,7 +301,6 @@ impl Ids {
             .binary_search_by(|set| set.id.order(id).then_with(|| set.key.as_str().cmp(key)))
     }
 
-    /// The floor a framed set left at `key` of `id`'s item.
     #[must_use]
     pub fn assigned(&self, id: &ItemId, key: &str) -> Option<&Rank> {
         self.assigned_at(id, key)
@@ -367,7 +309,6 @@ impl Ids {
             .map(|set| &set.rank)
     }
 
-    /// Leaves `rank` as the floor at `key` of `id`'s item.
     pub fn assign(&mut self, id: ItemId, key: &str, rank: Rank) {
         match self.assigned_at(&id, key) {
             Ok(index) => drop(self.sets.update(index, |set| set.rank = rank)),
@@ -382,8 +323,6 @@ impl Ids {
         }
     }
 
-    /// The floors framed sets left on `id`'s item put back to those `from` holds, none where it
-    /// holds none.
     pub fn refloor(&mut self, id: &ItemId, from: Option<&Self>) {
         let span = |sets: &Pages<Assigned>| {
             let start = sets.partition_point(|set| set.id.order(id) == Ordering::Less);
@@ -403,13 +342,11 @@ impl Ids {
         self.kept.binary_search_by(|kept| kept.id.order(id))
     }
 
-    /// What it keeps for `id`'s put.
     #[must_use]
     pub fn awaits(&self, id: &ItemId) -> Option<&Kept> {
         self.sought(id).ok().and_then(|index| self.kept.get(index))
     }
 
-    /// Keeps `kept` for its item's put, over what it kept of it.
     pub fn keep(&mut self, kept: Kept) {
         match self.sought(&kept.id) {
             Ok(index) => drop(self.kept.update(index, |each| *each = kept)),
@@ -417,7 +354,6 @@ impl Ids {
         }
     }
 
-    /// What it kept for `id`'s put, taken out.
     pub fn met(&mut self, id: &ItemId) -> Option<Kept> {
         self.sought(id)
             .ok()
@@ -435,13 +371,11 @@ impl Ids {
             .and_then(|index| self.entries.get(index))
     }
 
-    /// `id`'s entry changed by `change`, if it holds one.
     pub fn update<R>(&mut self, id: &ItemId, change: impl FnOnce(&mut Placed) -> R) -> Option<R> {
         let index = self.search(id).ok()?;
         self.entries.update(index, change)
     }
 
-    /// Writes `id`'s entry, adding it where its id sorts.
     pub fn set(&mut self, placed: Placed) {
         match self.search(&placed.id) {
             Ok(index) => drop(self.entries.update(index, |entry| *entry = placed)),
@@ -449,7 +383,6 @@ impl Ids {
         }
     }
 
-    /// Takes `id`'s entry out, and the floors its sets left: a dropped item takes no set.
     pub fn remove(&mut self, id: &ItemId) {
         if let Ok(index) = self.search(id) {
             self.entries.remove(index);
@@ -475,7 +408,6 @@ impl Ids {
         Ok(())
     }
 
-    /// Whether its entries hold a tree's nodes.
     #[must_use]
     pub fn tree(&self) -> bool {
         self.entries
@@ -483,7 +415,6 @@ impl Ids {
             .is_some_and(|entry| entry.node.is_some())
     }
 
-    /// What it keeps for items not put yet.
     pub fn write_kept(&self, out: &mut Bytes) -> Result<(), Error> {
         out.count(self.kept.len());
         let names = &mut Names::indexed();
@@ -499,7 +430,6 @@ impl Ids {
         Ok(out.finish())
     }
 
-    /// The length [`Self::encode`] answers, counted with nothing written.
     pub fn measured(&self) -> Result<usize, Error> {
         let mut out = Bytes::measure();
         self.write(&mut out)?;
@@ -529,7 +459,6 @@ impl Ids {
         })
     }
 
-    /// What [`Ids::write_kept`] wrote.
     pub fn read_kept(reader: &mut Reader<'_>) -> Result<Vec<Kept>, Refusal> {
         let n = reader.count()?;
         let mut kept: Vec<Kept> = Vec::with_capacity(n.min(reader.rest().len()));
@@ -583,12 +512,8 @@ impl Edge for ItemId {
 
 pub type Shelf = Chunk<ItemId>;
 
-/// The id index's directory: its chunks in id order, the first holding every id below the
-/// second's first.
 pub type Index = Directory<ItemId>;
 
-/// The number `text` spells in decimal as `format!` does: digits, none leading with a zero but
-/// zero itself.
 fn decimal(text: &str) -> Option<u64> {
     let canonical = !text.is_empty()
         && text.bytes().all(|byte| byte.is_ascii_digit())
@@ -636,7 +561,6 @@ impl Weighed for Placed {
     }
 }
 
-/// Index entries in id order, each spelled against the one before it.
 pub fn entries<'a>(
     out: &mut Bytes,
     entries: impl Iterator<Item = &'a Placed>,
@@ -650,14 +574,12 @@ pub fn entries<'a>(
     Ok(())
 }
 
-/// `n` entries [`entries`] wrote, a tree's with their nodes.
 pub fn read_entries(reader: &mut Reader<'_>, n: usize, tree: bool) -> Result<Vec<Placed>, Refusal> {
     let mut entries: Vec<Placed> = Vec::with_capacity(n.min(reader.rest().len()));
     read_entries_into(reader, n, tree, &mut entries)?;
     Ok(entries)
 }
 
-/// [`read_entries`] into `entries`.
 fn read_entries_into(
     reader: &mut Reader<'_>,
     n: usize,
@@ -701,9 +623,6 @@ fn read_floor(reader: &mut Reader<'_>) -> Result<Option<Rank>, Refusal> {
     }
 }
 
-/// Items in order, as a list chunk spells them: each value framed by its length, so a reader
-/// takes an item's value bytes without decoding them, then its declared keys' entries where it
-/// holds any.
 pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Result<(), Error> {
     let names = Names::indexed();
     for item in items {
@@ -720,14 +639,12 @@ pub fn items<'a>(out: &mut Bytes, items: impl Iterator<Item = &'a Item>) -> Resu
     Ok(())
 }
 
-/// `n` items [`items`] wrote.
 pub fn read_items(reader: &mut Reader<'_>, n: usize) -> Result<Vec<Item>, Refusal> {
     let mut list = Vec::with_capacity(n.min(reader.rest().len()));
     read_items_into(reader, n, &mut list)?;
     Ok(list)
 }
 
-/// [`read_items`] into `list`, the names of their objects' fields shared where they repeat.
 fn read_items_into(
     reader: &mut Reader<'_>,
     n: usize,

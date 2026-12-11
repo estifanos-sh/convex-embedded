@@ -1,10 +1,3 @@
-/**
- * A list chunk's item as the chunk spells it (`codec.ts`): its id, its value framed by its length,
- * and its declared keys' entries where it holds any, `slot zig(counter) uv(2 len + keyed) value
- * slots?`. The value is decoded when a fold or a render first reads it, and written again as its
- * bytes while it stands, so a fold placing a key beside a large item neither decodes nor encodes
- * the item's value. `crates/sequence/src/chunk/items.rs` spells it alike.
- */
 import type { Value } from "convex/values";
 
 import { Reader } from "../../lib/reader";
@@ -15,9 +8,7 @@ import { Slots } from "./slots";
 
 export class Parcel implements Item {
   #value: Value = null;
-  /** The value's encoding while the value stands as it. */
   #bytes: Uint8Array | undefined;
-  /** Whether {@link value} holds the value, decoded or set. */
   #read: boolean;
 
   constructor(
@@ -50,7 +41,6 @@ export class Parcel implements Item {
     this.#bytes = undefined;
   }
 
-  /** The item under `id`, its value as it stands, its entries copied. */
   named(id: ItemId): Parcel {
     const out = new Parcel(id, { value: this.#value }, this.keyed?.clone());
     out.#bytes = this.#bytes;

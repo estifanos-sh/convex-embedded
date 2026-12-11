@@ -1,33 +1,3 @@
-/**
- * A list's items (build2.md §5, build3.md §8): an item stands at one key of its container's key
- * order, as a char does, so its chunk's segments are its keys and its chunk holds no text; the
- * items section holds each position's id and value. An id is minted at the item's insert, its
- * author's under that author's counter, and kept for life; a move gives the item a new key.
- *
- * The id index finds an item wherever it stands: index chunks of `id → key` entries in id order,
- * found through the index's directory, which the container's head holds beside its router. The
- * index maps id to key, never to chunk, so a re-key need not rewrite every index chunk: a stale key
- * is translated through the re-key's map where an op reads it and written again there, and a fold
- * moves the entries it holds through the re-keys it made.
- *
- * ```text
- * items     = (slot zig(counter) lp(value))*    -- one a position, in key order (`parcel.ts`)
- * ids       = bool(tree) uv(n) (slot zig(counter) uv(shared) uv(more) element* zig(offset) node?
- *             floor)* uv(kept) (slot zig(counter) then floor)* uv(sets) (slot zig(counter)
- *             str(key) rank)*
- * node      = opt(slot zig(counter))              -- a tree's: its parent
- * floor     = opt(rank)                           -- a framed move's (rank.ts)
- * then      = 0 | 1 run zig(offset) | 2 run zig(offset) opt(slot zig(counter))  -- a kept drop,
- *             a list's kept move, a tree's with its parent
- * directory = uv(n) (u32(chunk) slot zig(counter) u32(version) u32(entries))*
- * ```
- *
- * A slot spells an author as a key's place does (`codec.ts`); a chunk or an index names no writer
- * by name, a record's ops may. An entry's key is spelled against the entry before it. A tree's index chunk
- * holds a node beside each entry (arch/writers/wtree.md): its parent and how many of its live
- * children stand at each height, which its ancestor walks and Depth read.
- * `crates/sequence/src/chunk/items.rs` is the same.
- */
 import { compare } from "../../lib/compare";
 import type { Value } from "convex/values";
 
@@ -44,7 +14,6 @@ import type { Opaque } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Ahead } from "../../../../../docs/spec/sync/peers.yaml";
 import type { Holds, Last } from "../../../../../docs/spec/fields/merge.yaml";
 
-/** An item's id: its author and the counter its insert took. */
 export class ItemId {
   constructor(
     readonly author: Author,
@@ -55,14 +24,11 @@ export class ItemId {
     return this.author.order(other.author) || compare(this.counter, other.counter);
   }
 
-  /** The id as a map's key. */
   get name(): string {
     return `${this.#who}:${this.author.minter}:${this.counter}`;
   }
 
-  /** The id as a read gives it, an item's `_id`: `d` for a device's mint or `p` for the
-   * deployment's, the writer's index or `n` and its name's place, and the counter
-   * ({@link Opaque}). */
+  /** {@link Opaque} */
   get text(): string {
     return `${this.author.minter === "device" ? "d" : "p"}${this.#who}.${this.counter}`;
   }
@@ -72,9 +38,6 @@ export class ItemId {
     return typeof who === "number" ? `${who}` : `n${who.named}`;
   }
 
-  /** The id an item's `_id` spells ({@link ItemId.text}), named or indexed, or none for any other
-   * string. `crates/sequence/src/chunk/items.rs` (`ItemId::decode`) is the same: a canonical
-   * decimal, a writer within u32, a counter within the safe integers (the wire carries none past). */
   static decode(this: void, text: string): ItemId | undefined {
     const spelled = /^([dp])(n?)(0|[1-9]\d*)\.(0|-?[1-9]\d*)$/u.exec(text);
     if (spelled === null) return undefined;
@@ -87,7 +50,6 @@ export class ItemId {
     return new ItemId(author, at);
   }
 
-  /** The id with a name read as the index `names` gives its place ({@link Author.resolved}). */
   resolved(names: readonly number[]): ItemId {
     return typeof this.author.who === "number"
       ? this
@@ -105,9 +67,7 @@ export class ItemId {
   }
 }
 
-/** An item: its id, its plain keys' value, and the entries of the keys its kind declares, none
- * where it holds none ({@link Holds}). A put's item holds none: the ops after it in its record
- * fill them. */
+/** {@link Holds} */
 export interface Item {
   readonly id: ItemId;
   value: Value;
@@ -126,7 +86,6 @@ export class Items {
   }
 }
 
-/** A tree node's place in its tree: its parent, none for a root. */
 export class Node {
   constructor(public parent: ItemId | undefined) {}
 
@@ -144,8 +103,7 @@ export class Node {
   }
 }
 
-/** One entry of the id index: an item's id and the key it stood at when the entry was written,
- * a tree's node, and the floor the last framed move of it left ({@link Last}). */
+/** {@link Last} */
 export interface Placed {
   readonly id: ItemId;
   readonly run: Run;
@@ -154,35 +112,29 @@ export interface Placed {
   readonly floor?: Rank;
 }
 
-/** What a move named of a tree's parent: nothing for a list's item, a root, or a node. */
 export type Hung =
   | { readonly kind: "list" }
   | { readonly kind: "root" }
   | { readonly kind: "under"; readonly id: ItemId };
 
-/** What a drop or a move left for an item whose put has not folded ({@link Ahead}): no place, or
- * the key the move named, a tree's with the parent it named. */
+/** {@link Ahead} */
 export type Then =
   | { readonly kind: "drop" }
   | { readonly kind: "move"; readonly run: Run; readonly off: number; readonly parent: Hung };
 
-/** A drop or a move kept for its item's put, in the index chunk the item's id routes to, a framed
- * move's with its rank. */
 export interface Kept {
   readonly id: ItemId;
   readonly after: Then;
   readonly rank?: Rank;
 }
 
-/** The floor a framed set left at one key of an object item ({@link Last}). */
+/** {@link Last} */
 export interface Assigned {
   readonly id: ItemId;
   readonly key: string;
   readonly rank: Rank;
 }
 
-/** An index chunk: its entries in id order, what it keeps for items not put yet, in id order,
- * and the floors framed sets left on its items, by id and key. */
 export class Ids {
   constructor(
     readonly number: Inc,
@@ -205,13 +157,11 @@ export class Ids {
     return [false, lo];
   }
 
-  /** The floor a framed set left at `key` of `id`'s item. */
   assigned(id: ItemId, key: string): Rank | undefined {
     const [found, at] = this.#assignedAt(id, key);
     return found ? this.sets[at]?.rank : undefined;
   }
 
-  /** Leaves `rank` as the floor at `key` of `id`'s item. */
   assign(id: ItemId, key: string, rank: Rank): void {
     const [found, at] = this.#assignedAt(id, key);
     this.sets.splice(at, found ? 1 : 0, { id, key, rank });
@@ -231,19 +181,16 @@ export class Ids {
     return [false, lo];
   }
 
-  /** What it keeps for `id`'s put. */
   awaits(id: ItemId): Kept | undefined {
     const [found, at] = this.#sought(id);
     return found ? this.kept[at] : undefined;
   }
 
-  /** Keeps `kept` for its item's put, over what it kept of it. */
   keep(kept: Kept): void {
     const [found, at] = this.#sought(kept.id);
     this.kept.splice(at, found ? 1 : 0, kept);
   }
 
-  /** What it kept for `id`'s put, taken out. */
   met(id: ItemId): Kept | undefined {
     const [found, at] = this.#sought(id);
     return found ? this.kept.splice(at, 1)[0] : undefined;
@@ -268,13 +215,11 @@ export class Ids {
     return found ? this.entries[at] : undefined;
   }
 
-  /** Writes `id`'s entry, adding it where its id sorts. */
   set(placed: Placed): void {
     const [found, at] = this.#search(placed.id);
     this.entries.splice(at, found ? 1 : 0, placed);
   }
 
-  /** Takes `id`'s entry out, and the floors its sets left: a dropped item takes no set. */
   remove(id: ItemId): void {
     const [found, at] = this.#search(id);
     if (found) this.entries.splice(at, 1);
@@ -319,8 +264,6 @@ export class Ids {
     }
   }
 
-  /** One entry spelled against the one before it in its index chunk, each tie once through
-   * `names`. */
   static place(
     this: void,
     out: Bytes,
@@ -427,8 +370,6 @@ const names: Edge<ItemId, ItemId> = {
 
 export type Shelf = Chunked<ItemId>;
 
-/** The id index's directory: its chunks in id order, the first holding every id below the
- * second's first. */
 export class Index extends Directory<ItemId, ItemId> {
   constructor(shelves: Shelf[] = []) {
     super(names, shelves);

@@ -1,10 +1,3 @@
-//! K4's re-key maps (keys.md, k4fix.md): when a fold writes a chunk again as one or two runs of
-//! new incarnations, its old segments are kept as a map, for good, and a key of the replaced
-//! incarnation is translated through it. A char the map holds becomes its new offset; any other
-//! key becomes `new key of the last mapped char before it ‖ escape ‖ the old key`, so stale keys
-//! keep their order under the char they followed, and a stale delete of dead text names nothing.
-//! A key two re-keys old is translated twice.
-
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -17,7 +10,6 @@ use super::key::{El, Inc, Key, Part, Run};
 use super::router::Router;
 use super::text::{Chars, Seg, Span, count};
 
-/// One span of the old incarnation's chars, and where its first char went.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Moved {
     pub run: Run,
@@ -32,7 +24,6 @@ impl Moved {
         Key::char(&self.run, self.off)
     }
 
-    /// How many of its chars sort before `key`, both of the old incarnation.
     fn below(&self, key: &Key<'_>) -> usize {
         let seg = Seg {
             run: Run::clone(&self.run),
@@ -44,7 +35,6 @@ impl Moved {
     }
 }
 
-/// A count of a span's chars that sort before `key`, the two of one incarnation.
 fn below(seg: &Seg, key: &Key<'_>) -> usize {
     if !super::key::within(key, &seg.run) {
         return if seg.key().raw(key) == Ordering::Less {
@@ -66,16 +56,12 @@ fn below(seg: &Seg, key: &Key<'_>) -> usize {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Map {
-    /// The incarnation it replaced.
     pub inc: Inc,
-    /// The version it was made at: a key a view holds at a version past it is already new.
     pub at: u32,
     pub entries: Vec<Moved>,
 }
 
 impl Map {
-    /// The incarnation a key of the one it replaced goes to: the one its last mapped char at or
-    /// before the key went to, the first when none is.
     fn part(&self, key: &Key<'_>) -> Result<Inc, Error> {
         let below = self
             .entries
@@ -88,8 +74,6 @@ impl Map {
             .ok_or_else(empty)
     }
 
-    /// [`Map::moved`] of the one char at `off` of `run`, a key of the incarnation it replaced:
-    /// `run` rewritten in place to the run it goes to, and its offset there.
     fn step(&self, run: &mut Vec<El>, off: i64) -> Option<i64> {
         let first = self.entries.first()?;
         let key = Key::char(run, off);
@@ -113,15 +97,12 @@ impl Map {
         Some(off)
     }
 
-    /// One span of the old incarnation in the keys of the incarnations that replaced it. An
-    /// unmapped stretch ends at the next entry of any run (k4fix.md, fix 1).
     pub fn moved(&self, span: &Span) -> Result<Vec<Span>, Error> {
         let mut out = Vec::new();
         self.moved_into(span, &mut out)?;
         Ok(out)
     }
 
-    /// [`Map::moved`], each span pushed onto `out`.
     fn moved_into(&self, span: &Span, out: &mut Vec<Span>) -> Result<(), Error> {
         let mut o = span.off;
         let end = span.off + count(span.len);
@@ -179,8 +160,6 @@ impl Map {
         Ok(())
     }
 
-    /// The map's bytes: the incarnation replaced, its version, then each entry as a chunk spells
-    /// a segment, with the incarnation it went to and its first new offset.
     pub fn write(&self, out: &mut Bytes) -> Result<(), Error> {
         out.u32(self.inc);
         out.u32(self.at);
@@ -220,9 +199,6 @@ impl Map {
     }
 }
 
-/// The maps a translation reads, each by the incarnation it replaced. Shared, so a jump keeps the
-/// maps the view was folded through without copying them, and an insert copies only the table's
-/// pointers, never a map's entries.
 #[derive(Clone, Debug, Default)]
 pub struct Maps {
     maps: Rc<Chosen<Inc, Rc<Map>>>,
@@ -233,9 +209,6 @@ impl Maps {
         Rc::make_mut(&mut self.maps).insert(map.inc, Rc::new(map));
     }
 
-    /// The incarnations a span of `retired`, which one map retired, goes to, its first key's and
-    /// its last's, read without translating it; none when the span names another incarnation or
-    /// a part it goes to was retired since.
     pub fn ends(&self, retired: Inc, span: &Span) -> Result<Option<(Inc, Inc)>, Error> {
         let (Some(inc), Some(map)) = (
             span.run.first().and_then(El::incarnation),
@@ -254,14 +227,11 @@ impl Maps {
         Ok(Some((first, last)))
     }
 
-    /// Whether a map retired `inc`.
     #[must_use]
     pub fn holds(&self, inc: Inc) -> bool {
         self.maps.contains_key(&inc)
     }
 
-    /// The maps as they stood while `router` was its container's: a map retiring an incarnation
-    /// the router holds came after it, for a retired incarnation never stands again.
     #[must_use]
     pub fn before(&self, router: &Router) -> Self {
         if !self.maps.keys().any(|inc| router.holds(*inc)) {
@@ -278,8 +248,6 @@ impl Maps {
         }
     }
 
-    /// The incarnations that stand where `inc` stood, in key order: `inc` itself when no map
-    /// retired it.
     #[must_use]
     pub fn targets(&self, inc: Inc) -> Vec<Inc> {
         let Some(map) = self.maps.get(&inc) else {
@@ -301,8 +269,6 @@ impl Maps {
         out
     }
 
-    /// Every span of `span` in the keys of the incarnations that stand at version `upto`, naming
-    /// in `read` each map it went through.
     pub fn current(
         &self,
         span: &Span,
@@ -317,8 +283,6 @@ impl Maps {
         Ok(out)
     }
 
-    /// [`Maps::current`], each span pushed onto `out`, so a walk over many spans translates them
-    /// into one buffer.
     pub fn current_into(
         &self,
         span: &Span,
@@ -348,9 +312,6 @@ impl Maps {
         Ok(())
     }
 
-    /// [`Maps::current`] of the one char at `off` of `run`: `run` rewritten in place to the run it
-    /// stands in through each map that retired its incarnation, and its offset there. A char
-    /// takes one key, so it allocates nothing past `run`'s room.
     pub fn standing(&self, run: &mut Vec<El>, mut off: i64) -> Option<i64> {
         while let Some(map) = run
             .first()
@@ -362,7 +323,6 @@ impl Maps {
         Some(off)
     }
 
-    /// The map that retired `span`'s incarnation before version `upto`.
     fn retiring(&self, span: &Span, upto: u32) -> Option<&Map> {
         let inc = span.run.first().and_then(El::incarnation)?;
         self.maps

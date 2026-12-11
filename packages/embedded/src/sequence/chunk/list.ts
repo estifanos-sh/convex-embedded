@@ -1,16 +1,4 @@
-/**
- * A list's value, the ops a whole-array write authors against a view, and its ids minted again at
- * a reset (build2.md §5, build3.md §8; docs/spec/fields/kinds.yaml, Diff and Values).
- *
- * The diff matches the written items to the view's, by `_id` for a list of objects and by value
- * and occurrence for a list of plain values, keeps one longest run of matched items standing in
- * their view order (O(n log n)), and moves only the others, so a write that moves one item authors
- * one move. Items the write leaves out are dropped, new ones put with ids minted under the
- * writer's counter, and each key a matched object item changed is set, by its bytes, one op a key,
- * by the object law a keyed map holds (`keyed.ts`; docs/spec/fields/kinds.yaml, Diff: other keys
- * as a map).
- * `crates/sequence/src/chunk/list.rs` is the same.
- */
+/** {@link Diff} */
 import type { Value } from "convex/values";
 
 import { Hex } from "../../lib/digest";
@@ -31,24 +19,19 @@ import type { Op } from "./op";
 import type { Router } from "./router";
 import { Parcel } from "./parcel";
 import type { Span } from "./text";
-import type { Values } from "../../../../../docs/spec/fields/kinds.yaml";
+import type { Values, Diff } from "../../../../../docs/spec/fields/kinds.yaml";
 import type { Born, Holds } from "../../../../../docs/spec/fields/merge.yaml";
+import type { Ids as ResetIds } from "../../../../../docs/spec/sync/reset.md";
 
-/** How a write's items are matched to the view's: by `_id`, or by value and occurrence
- * ({@link Values}). */
+/** {@link Values} */
 export type Identity = "id" | "value";
 
-/** A view's place as {@link List.#matched} finds it: open, or matched to a written item already. */
 type Place = { readonly kind: "open"; readonly index: number } | { readonly kind: "taken" };
 
-/** The keys of a written object item that name it rather than hold its value. */
 const LISTED: readonly string[] = ["_id"];
 
-/** An object item's kind that declares no key. */
 export const PLAIN: Kind = { kind: "map", fields: [] };
 
-/** The end of the middle a write moved one item of it to, across the rest, when that is all it
- * changed of the order: the view's last item first, or its first last. */
 type Rotation = "front" | "back";
 
 const spelled = (value: Value): string => {
@@ -58,7 +41,6 @@ const spelled = (value: Value): string => {
 };
 
 export class List {
-  /** The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails. */
   static increasing(this: void, seq: readonly number[]): number[] {
     const tails: number[] = [];
     const back: (number | undefined)[] = [];
@@ -77,10 +59,7 @@ export class List {
     return out.reverse();
   }
 
-  /** The id a first state keeps for an item it adopts naming `_id` `text`, under the adoption's
-   * `author` ({@link Born}): an index's, below the adoption's own and the dictionary's bound
-   * (`DICTIONARY`), so no id the adoption, a later writer or a session member mints
-   * meets it; none for any other. `crates/sequence/src/chunk/list.rs` (`keeps`) is the same. */
+  /** {@link Born} */
   static keeps(this: void, text: string, author: Author): ItemId | undefined {
     const id = ItemId.decode(text);
     const who = id?.author.who;
@@ -98,7 +77,6 @@ export class List {
     );
   }
 
-  /** A list's items in key order, each with its key, from its chunks in router order. */
   static keyed(this: void, chunks: readonly Chunk[]): [Span, Item][] {
     const out: [Span, Item][] = [];
     for (const chunk of chunks) {
@@ -114,8 +92,6 @@ export class List {
     return out;
   }
 
-  /** {@link List.keyed}'s items one at a time from the `start`-th, nothing collected: the chunks
-   * before it are passed by their counts. */
   static *forward(this: void, chunks: readonly Chunk[], start: number): Generator<[Span, Item]> {
     let rest = start;
     for (const chunk of chunks) {
@@ -136,15 +112,12 @@ export class List {
     }
   }
 
-  /** A list's items in key order. */
   static render(this: void, chunks: readonly Chunk[]): Item[] {
     const out: Item[] = [];
     for (const chunk of chunks) for (const item of chunk.items ?? []) out.push(item);
     return out;
   }
 
-  /** The id text a written object item names by its `_id`, `undefined` for a new one; `null` for an
-   * item a read could not have given, which {@link List.refused} spells. */
   static #named(this: void, written: Value): string | undefined | null {
     const fields = Plain.object(written);
     if (fields === undefined) return null;
@@ -159,12 +132,7 @@ export class List {
       : List.#named(each) === item.id.text;
   }
 
-  /** The position in `view` each written item matches, none for a new one: an object by its
-   * `_id`, a plain value by its bytes and occurrence ({@link Values}). `view` and `written` are what
-   * lies between the prefix and the suffix the two hold alike, which {@link List.diff} matched in
-   * place; `null` where an `_id` none of `view` holds, or one written twice, is the caller's to
-   * refuse. Given a first state's adoption author `born`, an `_id` none of `view` holds that
-   * {@link List.keeps} keeps is a new item's, once. */
+  /** {@link Values} */
   static #matched(
     view: readonly [Span, Item][],
     written: readonly Value[],
@@ -215,9 +183,6 @@ export class List {
     return out;
   }
 
-  /** The refusal of a write of objects whose `_id`s {@link List.#matched} could not take, as a
-   * whole-field match spells it: the first item that is no object, names an `_id` no read gave or
-   * one the field does not hold, then the first `_id` written twice. */
   static #refused(view: readonly [Span, Item][], written: readonly Value[]): Error {
     const ids = new Map<string, ItemId>();
     for (const [, item] of view) ids.set(item.id.text, item.id);
@@ -245,8 +210,6 @@ export class List {
     );
   }
 
-  /** A written item as the list holds it: a plain value whole, an object without its `_id` and
-   * the keys `declared` declares, which its entries hold. */
   static stored(this: void, written: Value, identity: Identity, declared: Kind): Value {
     const fields = Plain.object(written);
     if (identity === "value" || fields === undefined) return written;
@@ -257,9 +220,7 @@ export class List {
     return value;
   }
 
-  /** The keyed ops that take the entries `keyed` holds of the item `id`'s keys `declared`
-   * declares to those `now` holds, each naming the item ({@link Holds}): a new item's from none,
-   * after its put. */
+  /** {@link Holds} */
   static nested(
     this: void,
     id: ItemId,
@@ -284,11 +245,7 @@ export class List {
       ops.push({ kind: "keyed", item: id, path, edit, spans: [] });
   }
 
-  /** The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
-   * under `author`'s `counter`: drops, then each stretch between two kept items as its moves and
-   * one put, then sets. The items the view and the write hold alike from either end match in place
-   * and stay; only those between are matched. `born`, a first state's adoption ({@link Born}): a
-   * new item naming an `_id` {@link List.keeps} keeps is put under it. */
+  /** {@link Born} */
   static diff(
     this: void,
     chunks: readonly Chunk[],
@@ -426,11 +383,6 @@ export class List {
     return ops;
   }
 
-  /** The one move that is all a write of objects changed of the middle of `whole` from its
-   * `from`-th item, `len` of them, to `middle`. Each other item of it keeps its key in the one
-   * longest run of view order, which the match of the whole middle would find, so the middle is
-   * compared where it stands; a list of plain values matches by occurrence, so its middle is
-   * matched whole. */
   static #rotation(
     whole: readonly [Span, Item][],
     middle: readonly Value[],
@@ -451,8 +403,6 @@ export class List {
     return undefined;
   }
 
-  /** The ops of a write whose middle is the one move `turn`: the move, minted between the moved
-   * item's new neighbours, then each key a matched item changed, in the write's order. */
   static #turned(
     whole: readonly [Span, Item][],
     written: readonly Value[],
@@ -501,10 +451,6 @@ export class List {
     return ops;
   }
 
-  /** A set of each plain key `now` changed on `item`, by the object law of a map that declares
-   * no key (`keyed.ts`): assigned when its bytes changed, unset when `now` lacks it, in key order;
-   * then the keyed ops of the keys `declared` declares ({@link List.nested}). The keys of `now`
-   * that place it, `placing` (its `_id`, and a tree node's `parent`), are not keys of it. */
   static assigned(
     this: void,
     item: Item,
@@ -538,11 +484,7 @@ export class List {
     }
   }
 
-  /** A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes
-   * a new id under `author`, past its `counter` and past every id `author` minted before, in key
-   * order, keeping its key and value, and the id index is built again from nothing in one pass,
-   * its chunks filled to `bound` in id order and numbered from `next`. Answers the index and its
-   * chunks. */
+  /** {@link ResetIds} */
   static remint(
     this: void,
     chunks: readonly Chunk[],
@@ -572,9 +514,6 @@ export class List {
     return List.index(entries, bound, next, version, new ItemId(author, counter.next));
   }
 
-  /** An id index built from nothing in one pass from `entries` in id order, its chunks filled to
-   * `bound` and numbered from `next`; `empty` is the least id of its one chunk when there are
-   * none. */
   static index(
     this: void,
     entries: readonly Placed[],
@@ -590,7 +529,6 @@ export class List {
   }
 }
 
-/** A reset's id index as it is built: the chunks closed so far and the entries of the one open. */
 class Built {
   readonly shelves: Shelf[] = [];
   readonly ids: Ids[] = [];
@@ -603,7 +541,6 @@ class Built {
     readonly version: number,
   ) {}
 
-  /** `placed` after every entry before it, in a new chunk when the open one would pass the bound. */
   place(placed: Placed): void {
     let size = Built.#spelled(placed, this.#entries[this.#entries.length - 1]);
     const count = Bytes.width(this.#entries.length + 1);
@@ -615,7 +552,6 @@ class Built {
     this.#entries.push(placed);
   }
 
-  /** The open chunk closed; `empty` is its least id when it holds none. */
   close(empty: ItemId): void {
     this.next.inc += 1;
     const entries = this.#entries;

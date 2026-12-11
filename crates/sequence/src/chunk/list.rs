@@ -1,13 +1,4 @@
-//! A list's value, the ops a whole-array write authors against a view, and its ids minted again
-//! at a reset (build2.md §5, build3.md §8; docs/spec/fields/kinds.yaml, Diff and Values).
-//!
-//! The diff matches the written items to the view's, by `_id` for a list of objects and by value
-//! and occurrence for a list of plain values, keeps one longest run of matched items standing in
-//! their view order (O(n log n)), and moves only the others, so a write that moves one item
-//! authors one move. Items the write leaves out are dropped, new ones put with ids minted under
-//! the writer's counter, and each key a matched object item changed is set, by its bytes, one op a
-//! key, by the object law a keyed map holds (`keyed.rs`; docs/spec/fields/kinds.yaml, Diff: other
-//! keys as a map).
+//! docs/spec/fields/kinds.yaml, Diff
 
 use value::{Object, Value, Writer as Bytes};
 
@@ -26,17 +17,14 @@ use super::router::Router;
 use super::text::{Span, count};
 use super::{Chosen, ChosenSet};
 
-/// How a write's items are matched to the view's.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Identity {
-    /// By `_id` (docs/spec/fields/kinds.yaml, Opaque): an id the view does not hold, or one written
-    /// twice, is refused.
+    /// docs/spec/fields/kinds.yaml, Opaque
     Id,
-    /// By value and occurrence (docs/spec/fields/kinds.yaml, Values).
+    /// docs/spec/fields/kinds.yaml, Values
     Value,
 }
 
-/// A list's items in key order, each with its key, from its chunks in router order.
 #[must_use]
 pub fn keyed<'a>(chunks: &[&'a Chunk]) -> Vec<(Span, &'a Item)> {
     let mut out = Vec::with_capacity(
@@ -67,7 +55,6 @@ pub fn keyed<'a>(chunks: &[&'a Chunk]) -> Vec<(Span, &'a Item)> {
     out
 }
 
-/// A list's items in key order.
 #[must_use]
 pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
     chunks
@@ -77,8 +64,6 @@ pub fn render<'a>(chunks: &[&'a Chunk]) -> Vec<&'a Item> {
         .collect()
 }
 
-/// [`keyed`]'s items one at a time from the `start`-th, nothing collected: the chunks before it
-/// are passed by their counts and the segments before it by one descent, not walked.
 pub fn forward<'a>(
     chunks: &[&'a Chunk],
     mut start: usize,
@@ -111,8 +96,6 @@ pub fn forward<'a>(
         })
 }
 
-/// [`keyed`]'s items one at a time from the last, nothing collected: each chunk's keys from its
-/// last segment, its `q`-th key paired with its `q`-th item as [`keyed`] pairs them.
 fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = (Span, &'a Item)> {
     chunks
         .iter()
@@ -143,13 +126,10 @@ fn backward<'a>(chunks: &[&'a Chunk]) -> impl Iterator<Item = (Span, &'a Item)> 
         })
 }
 
-/// What a written object item's `_id` names.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Named {
-    /// No `_id`: a new item.
     New,
     Id(ItemId),
-    /// An item a read could not have given, which [`refused`] spells.
     Unread,
 }
 
@@ -164,7 +144,6 @@ fn named(written: &Value) -> Named {
     }
 }
 
-/// Whether the view's `item` and the written `each` match in place.
 fn alike(item: &Item, each: &Value, identity: Identity) -> bool {
     match identity {
         Identity::Value => Values::same(&item.value, each),
@@ -172,8 +151,6 @@ fn alike(item: &Item, each: &Value, identity: Identity) -> bool {
     }
 }
 
-/// The scratch of one longest strictly increasing subsequence, kept between the sequences it is
-/// asked of.
 #[derive(Default)]
 pub(super) struct Lis {
     tails: Vec<usize>,
@@ -182,7 +159,6 @@ pub(super) struct Lis {
 }
 
 impl Lis {
-    /// The indices of `seq` in one longest strictly increasing subsequence, the leftmost tails.
     pub(super) fn increasing(&mut self, seq: &[usize]) -> &[usize] {
         let Self { tails, back, out } = self;
         tails.clear();
@@ -222,12 +198,7 @@ pub(super) fn unheld(id: &ItemId) -> Error {
     ))
 }
 
-/// The position in `view` each written item matches, none for a new one: an object by its `_id`,
-/// a plain value by its digest and occurrence (docs/spec/fields/kinds.yaml, Values). `view` and
-/// `written` are what lies between the prefix and the suffix the two hold alike, which [`diff`]
-/// matched in place; an `_id` none of `view` holds, or one written twice, is the caller's to
-/// refuse. Given a first state's adoption author `born`, an `_id` none of `view` holds that
-/// [`keeps`] keeps is a new item's, once.
+/// docs/spec/fields/kinds.yaml, Values
 fn matched(
     view: &[(Span, &Item)],
     written: &[Value],
@@ -283,9 +254,6 @@ fn matched(
     Some(out)
 }
 
-/// The refusal of a write of objects whose `_id`s [`matched`] could not take, as a whole-field
-/// match spells it: the first item that is no object, names an `_id` no read gave or one the
-/// field does not hold, then the first `_id` written twice.
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -305,7 +273,6 @@ fn refused(chunks: &[&Chunk], written: &[Value]) -> Error {
     Error::mismatch("a write of objects its match refused that a whole-field match takes")
 }
 
-/// A drop of every item of `view` no written item matched, in view order.
 fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
     let mut held = vec![false; view.len()];
     for view in matched.iter().flatten() {
@@ -320,8 +287,6 @@ fn drops(view: &[(Span, &Item)], matched: &[Option<usize>]) -> Vec<Op> {
         .collect()
 }
 
-/// The items a view and a write hold alike from either end: the view's length, how many match
-/// from the first and from the last, and the keys either side of what lies between.
 struct Ends {
     held: usize,
     prefix: usize,
@@ -368,7 +333,6 @@ fn ends(chunks: &[&Chunk], written: &[Value], identity: Identity) -> Ends {
     }
 }
 
-/// Which written items keep their keys: those matched in one longest run of view order.
 fn kept(matched: &[Option<usize>]) -> Vec<bool> {
     let order: Vec<(usize, usize)> = matched
         .iter()
@@ -385,8 +349,6 @@ fn kept(matched: &[Option<usize>]) -> Vec<bool> {
     kept
 }
 
-/// `values` as new items, each under the id it keeps or one minted under `author`'s `counter` in
-/// turn.
 fn minted(values: Vec<(Value, Option<ItemId>)>, author: Author, counter: &mut i64) -> Vec<Item> {
     values
         .into_iter()
@@ -404,11 +366,7 @@ fn minted(values: Vec<(Value, Option<ItemId>)>, author: Author, counter: &mut i6
         .collect()
 }
 
-/// Whether a first state keeps `id`, which an item it adopts names, under the adoption's `author`
-/// (docs/spec/fields/merge.yaml, Born): an index's, below the adoption's own and the
-/// dictionary's bound ([`super::fold::DICTIONARY`]), so no id the adoption, a later writer or a
-/// session member mints meets it. `packages/embedded/src/sequence/chunk/list.ts` (`keeps`) is the
-/// same.
+/// docs/spec/fields/merge.yaml, Born
 pub(super) fn keeps(id: ItemId, author: Author) -> bool {
     matches!(
         (id.author.who(), author.who()),
@@ -416,13 +374,7 @@ pub(super) fn keeps(id: ItemId, author: Author) -> bool {
     )
 }
 
-/// The ops that take the list of `chunks` (a view, in `router`'s keys) to `written`, minted
-/// under `author`'s `counter`, its keys carrying the author's writer's `tie`: drops, then each stretch between two kept items as its moves and
-/// one put, then sets. The items the view and the write hold alike from either end match in place
-/// and stay, walked where they stand; only those between are collected and matched, so a write
-/// allocates for what it changed, not for the field (docs/spec/principles.yaml, Cost). `born`, a
-/// first state's adoption (docs/spec/fields/merge.yaml, Born): a new item naming an `_id`
-/// [`keeps`] keeps is put under it.
+/// docs/spec/principles.yaml, Cost; docs/spec/fields/merge.yaml, Born
 #[expect(
     clippy::too_many_lines,
     reason = "one walk of the middle's stretches, each read where it stands"
@@ -543,9 +495,7 @@ pub fn diff<'w>(
     Ok(ops)
 }
 
-/// The put of a stretch's new items, `values` at `spans`, minted under `author`'s `counter`, then
-/// the keyed ops of each one's declared keys as `written` gives them
-/// (docs/spec/fields/merge.yaml, Holds).
+/// docs/spec/fields/merge.yaml, Holds
 fn put<'w>(
     spans: Vec<Span>,
     values: Vec<(Value, Option<ItemId>)>,
@@ -567,9 +517,6 @@ fn put<'w>(
     Ok(())
 }
 
-/// [`assigned`] on each object item a write matched: the `prefix` it holds alike from the front,
-/// those of its middle `matched` pairs with a written item, and the `suffix` from the view's
-/// `tail` on.
 fn sets<'a>(
     chunks: &[&'a Chunk],
     written: &[Value],
@@ -591,19 +538,12 @@ fn sets<'a>(
     Ok(())
 }
 
-/// The end of the middle a write moved one item of it to, across the rest, when that is all it
-/// changed of the order: the view's last item first, or its first last.
 #[derive(Clone, Copy)]
 enum Rotation {
     Front,
     Back,
 }
 
-/// The one move that is all a write of objects changed of the middle of `chunks` from its
-/// `from`-th item, `len` of them, to `middle`. Each other item of it keeps its key in the one
-/// longest run of view order, which the match of the whole middle would find, so the middle is
-/// compared where it stands and nothing is collected; a list of plain values matches by
-/// occurrence, so its middle is matched whole.
 fn rotation(
     chunks: &[&Chunk],
     middle: &[Value],
@@ -631,8 +571,6 @@ fn rotation(
     None
 }
 
-/// The ops of a write whose middle is the one move `turn`: the move, minted between the moved
-/// item's new neighbours, then each key a matched item changed, in the write's order.
 fn turned(
     chunks: &[&Chunk],
     written: &[Value],
@@ -721,8 +659,6 @@ fn unobject() -> Error {
     Error::invalid("a list item matched by _id that is not an object")
 }
 
-/// A written item as the list holds it: a plain value whole, an object without its `_id` and
-/// the keys `declared` declares, which its entries hold.
 pub(super) fn stored(value: &Value, identity: Identity, declared: &Kind) -> Result<Value, Error> {
     match (identity, value) {
         (Identity::Value, _) => Ok(value.clone()),
@@ -740,9 +676,7 @@ pub(super) fn stored(value: &Value, identity: Identity, declared: &Kind) -> Resu
     }
 }
 
-/// The keyed ops that take the entries `keyed` holds of the item `id`'s keys `declared` declares
-/// to those `now` holds, each naming the item (docs/spec/fields/merge.yaml, Holds): a new item's
-/// from none, after its put.
+/// docs/spec/fields/merge.yaml, Holds
 pub(super) fn nested(
     id: ItemId,
     keyed: Option<&Slots>,
@@ -776,12 +710,9 @@ pub(super) fn nested(
     Ok(())
 }
 
-/// The keys of a written object item that name it rather than hold its value.
 const LISTED: &[&str] = &["_id"];
 
-/// The keyed ops that take the entries `now` holds of `item`'s declared keys, `declared` its
-/// kind, back to those `item` holds, each naming the item: what a base before a landing that
-/// wrote them reads (docs/spec/fields/base.yaml, Device). A floor is not put back.
+/// docs/spec/fields/base.yaml, Device
 pub fn restored(item: &Item, now: Option<&Slots>, declared: &Kind) -> Result<Vec<Op>, Error> {
     let mut ops = Vec::new();
     if item.keyed.as_deref() == now {
@@ -793,10 +724,6 @@ pub fn restored(item: &Item, now: Option<&Slots>, declared: &Kind) -> Result<Vec
     Ok(ops)
 }
 
-/// A set of each plain key `now` changed on `item`, by the object law of a map that declares no
-/// key (`keyed.rs`): assigned when its bytes changed, unset when `now` lacks it, in key order; then
-/// the keyed ops of the keys `declared` declares ([`nested`]). The `ignored` keys of `now` are its
-/// identity or place, not keys of it.
 pub(super) fn assigned(
     item: &Item,
     now: &Value,
@@ -849,10 +776,7 @@ pub(super) fn assigned(
     Ok(())
 }
 
-/// A reset's ids (docs/spec/sync/reset.md, Ids): every item of `chunks` (in router order) takes a
-/// new id under `author`, past its `counter` and past every id `author` minted before, in key
-/// order, keeping its key and value, and the id index is built again from nothing in one pass, its
-/// chunks filled to `bound` in id order and numbered from `next`. Answers the index and its chunks.
+/// docs/spec/sync/reset.md, Ids
 pub fn remint(
     chunks: &mut [Chunk],
     author: Author,
@@ -903,8 +827,6 @@ pub fn remint(
     index(entries, bound, next, version, empty)
 }
 
-/// An id index built from nothing in one pass from `entries` in id order, its chunks filled to
-/// `bound` and numbered from `next`; `empty` is the least id of its one chunk when there are none.
 pub fn index(
     entries: Vec<Placed>,
     bound: &Bound,
@@ -920,7 +842,6 @@ pub fn index(
     Ok((Index::new(built.shelves), built.ids))
 }
 
-/// A reset's id index as it is built: the chunks closed so far and the entries of the one open.
 #[derive(Default)]
 struct Built {
     shelves: Vec<Shelf>,
@@ -930,8 +851,6 @@ struct Built {
 }
 
 impl Built {
-    /// `placed` after every entry before it, in a new chunk when the open one would pass `bound`.
-    /// Its bytes count the tree flag and the empty kept section, a byte each, beside the entries.
     fn place(
         &mut self,
         placed: Placed,
@@ -950,7 +869,6 @@ impl Built {
         Ok(())
     }
 
-    /// The open chunk closed; `empty` is its least id when it holds none.
     fn close(&mut self, empty: ItemId, next: &mut Inc, version: u32) {
         *next += 1;
         let entries = std::mem::take(&mut self.entries);

@@ -1,18 +1,8 @@
-/**
- * A container's router: its standing incarnations in key order, one entry a chunk. Keys carry
- * only their incarnation, and the router alone holds the order between incarnations
- * (k4fix.md, fix 4). A re-key seats the incarnations it made where the one it replaced stood.
- * Entries are replaced in place and never removed, so the first entry stands for good: a view
- * that holds no keyed char mints there (wmint.md, rule 4; spikes-review F7).
- * `crates/sequence/src/chunk/router.rs` is the same.
- */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Inc, Key } from "./key";
 
-/** One chunk as its router names it: its incarnation, the fold that last wrote it, and the chars
- * it holds. */
 export interface Entry {
   inc: Inc;
   version: number;
@@ -32,7 +22,6 @@ export class Router {
     return this.#entries;
   }
 
-  /** The incarnation a view holding no keyed char mints in. */
   get first(): Inc | undefined {
     return this.#entries[0]?.inc;
   }
@@ -55,10 +44,6 @@ export class Router {
     return entry;
   }
 
-  /** Every re-key a fold's finish made, in one pass: each incarnation `made` names replaced where
-   * it stood by the ones made from it, a made one replaced again in turn. Seating once a finish
-   * costs the entries once, as writing the router does, however many chunks it cut. Answers the
-   * ranks it wrote. */
   seat(made: ReadonlyMap<Inc, readonly Entry[]>): number {
     const first = this.#entries.findIndex((entry) => made.has(entry.inc));
     if (first < 0) {
@@ -98,7 +83,6 @@ export class Router {
     return this.#entries.length - first;
   }
 
-  /** Two whole keys: by their incarnations' places here, then element by element. */
   cmp(a: Key, b: Key): number {
     const x = a.inc;
     const y = b.inc;

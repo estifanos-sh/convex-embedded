@@ -1,18 +1,4 @@
-//! A chunk's mark section (wmarkspike.md, build3.md §9): positional stretches over the chunk's own
-//! char order, so a re-key, which keeps char order, never touches it.
-//!
-//! ```text
-//! marks   = uv(entries)                    -- 0: no marks, and nothing follows
-//!           entry*   = lp(mark key) uv(id) -- the id of a value the field's values hold
-//!           uv(stretches)
-//!           stretch* = uv(start − previous start) uv(length) uv(entry)
-//! ```
-//!
-//! A stretch names its value by id (`values.rs`), so a chunk's size is its chars' and keys',
-//! whatever its marks' values hold (docs/spec/fields/log.yaml, Valued). The bytes are canonical,
-//! so both ports write one spelling of one state: a stretch is a maximal run of chars holding one
-//! entry; the table is in order of first appearance in char order, then by mark key bytes within a
-//! char; stretches sort by (start, entry). Two stretches of one mark key never overlap.
+//! docs/spec/fields/log.yaml, Valued
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -26,8 +12,7 @@ use super::op::Op;
 use super::text::{Span, Text};
 use super::values::{Values, lookup};
 
-/// One mark of a rich text's value: chars `from` to `to` hold `value` under `key`
-/// (docs/spec/fields/kinds.yaml, Rich).
+/// docs/spec/fields/kinds.yaml, Rich
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
     pub from: usize,
@@ -37,7 +22,6 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// The mark as a rich text's value holds it.
     #[must_use]
     pub fn value(&self) -> Value {
         let mut out = Object::new();
@@ -49,8 +33,6 @@ impl Shown {
     }
 }
 
-/// Where a text diff cut its view: the chars it kept before the window, the view's first char it
-/// kept after it, the written chars and the key span its insert minted.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub prefix: usize,
@@ -59,7 +41,6 @@ pub struct Frame {
     pub inserted: Option<Span>,
 }
 
-/// One key's marks as disjoint stretches by `from`.
 type Stretches = Vec<(usize, usize, Value)>;
 
 fn position_f(n: usize) -> f64 {
@@ -99,7 +80,6 @@ fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-/// What `stretches` hold at each position asked, asked in order.
 struct Cursor<'a> {
     stretches: &'a [(usize, usize, Value)],
     at: usize,
@@ -125,8 +105,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// A rich text's marks from its chunks in router order, each value as `values` holds its id:
-/// each a maximal run of one key's one value, by `from`, then key.
 pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error> {
     let mut keyed: BTreeMap<&str, Stretches> = BTreeMap::new();
     let mut base = 0;
@@ -179,9 +157,7 @@ pub fn shown(chunks: &[&Chunk], values: &[&Values]) -> Result<Vec<Shown>, Error>
     Ok(out)
 }
 
-/// A rich text's written value: its text and its marks in their written order, each `to` held
-/// within the text; refused unless it is `{ text, marks }` with marks `{ from, to, key, value }`
-/// (docs/spec/fields/kinds.yaml, Rich).
+/// docs/spec/fields/kinds.yaml, Rich
 pub fn written(value: &Value) -> Result<(&str, Vec<Shown>), Error> {
     let Some(Value::String(text)) = value.get("text") else {
         return Err(unshaped("a rich text's value is { text, marks }"));
@@ -209,10 +185,7 @@ pub fn written(value: &Value) -> Result<(&str, Vec<Shown>), Error> {
     Ok((text, out))
 }
 
-/// The marks a rich text's diff authors after its text's (docs/spec/fields/kinds.yaml, Diff):
-/// per key, in key order, each maximal run whose written mark differs from what renders after the
-/// text's ops (`held` on the chars `frame` kept, none on those it inserted), a mark of the
-/// written value, or none, over the keys of its chars (docs/spec/fields/conflicts.yaml, Marks).
+/// docs/spec/fields/kinds.yaml, Diff; docs/spec/fields/conflicts.yaml, Marks
 #[must_use]
 pub fn diff(view: &Text, held: &[Shown], frame: &Frame, written: &[Shown]) -> Vec<Op> {
     let old = view.chars();
@@ -279,8 +252,6 @@ pub fn diff(view: &Text, held: &[Shown], frame: &Frame, written: &[Shown]) -> Ve
     ops
 }
 
-/// One key's written marks as disjoint stretches, a later one over an earlier where they overlap:
-/// a sweep over their ends, the latest mark open at each holding it.
 fn painted(marks: &[&Shown]) -> Stretches {
     let mut ends: Vec<(usize, usize, bool)> = Vec::with_capacity(marks.len() * 2);
     for (order, mark) in marks.iter().enumerate() {
@@ -328,8 +299,6 @@ fn painted(marks: &[&Shown]) -> Stretches {
     out
 }
 
-/// The keys of the written chars `from` to `to`: the view's where the text's diff kept them, the
-/// insert's where it inserted them.
 fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
     let old = view.chars();
     let len = frame.inserted.as_ref().map_or_default(|span| span.len);
@@ -357,8 +326,6 @@ fn keys_of(view: &Text, frame: &Frame, from: usize, to: usize) -> Vec<Span> {
     out
 }
 
-/// Chars `start` to `start + len` of a chunk hold the value the field's values give `id`, under
-/// mark `key`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stretch {
     pub start: u32,
@@ -394,8 +361,6 @@ impl Marks {
         Self { stretches }
     }
 
-    /// The ids of mark `key`'s stretches that touch or cover chars of `ranges` (each a start and a
-    /// length, in order and apart), by start.
     #[must_use]
     pub fn touching(&self, ranges: &[(usize, usize)], key: &str) -> Vec<u32> {
         let mut found: Vec<&Stretch> = self
@@ -414,7 +379,6 @@ impl Marks {
         found.into_iter().map(|stretch| stretch.id).collect()
     }
 
-    /// `n` unmarked chars come in at char `at`; a stretch across `at` is cut around them.
     pub fn open(&mut self, at: usize, n: usize) {
         let (at, n) = (position(at), position(n));
         let mut cut = Vec::new();
@@ -434,7 +398,6 @@ impl Marks {
         self.stretches.extend(cut);
     }
 
-    /// Chars `at` to `at + n` are gone.
     pub fn close(&mut self, at: usize, n: usize) {
         let (lo, n) = (position(at), position(n));
         let hi = lo.saturating_add(n);
@@ -447,9 +410,6 @@ impl Marks {
         });
     }
 
-    /// Chars of `ranges` (each a start and a length, in order and apart) take the value of `id`
-    /// under mark `key`, or lose the key when there is none: the last paint of a char and key
-    /// stands.
     pub fn paint(&mut self, ranges: &[(usize, usize)], key: &str, id: Option<u32>) {
         if ranges.is_empty() {
             return;
@@ -518,8 +478,6 @@ impl Marks {
         self.stretches = kept;
     }
 
-    /// The section of a chunk of `chars` chars, in the canonical spelling, whatever order and
-    /// splitting its stretches stand in.
     pub fn write(&self, out: &mut Bytes, chars: usize) -> Result<(), Error> {
         let mut sorted: Vec<&Stretch> = self
             .stretches
@@ -605,8 +563,6 @@ impl Marks {
             let at = reader.at();
             start = start.saturating_add(reader.u32()?);
             let len = reader.u32()?;
-            // An index into the table, not a count of items after it: a short chunk's last
-            // stretch may name an entry past the bytes left.
             let entry = usize::try_from(reader.u32()?).unwrap_or(usize::MAX);
             let Some((key, id)) = table.get(entry) else {
                 return Err(reader.refusal_at(at, "a mark entry the section names"));

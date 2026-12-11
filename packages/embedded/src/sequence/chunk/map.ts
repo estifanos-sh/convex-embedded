@@ -1,11 +1,3 @@
-/**
- * K4's re-key maps (keys.md, k4fix.md): when a fold writes a chunk again as one or two runs of
- * new incarnations, its old segments are kept as a map, for good, and a key of the replaced
- * incarnation is translated through it. A char the map holds becomes its new offset; any other
- * key becomes `new key of the last mapped char before it ‖ escape ‖ the old key`, so stale keys
- * keep their order under the char they followed, and a stale delete of dead text names nothing.
- * `crates/sequence/src/chunk/map.rs` is the same (`Map`, `Maps`).
- */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
@@ -13,7 +5,6 @@ import { Glossary } from "./codec";
 import { type El, Element, type Inc, Key, type Run, Runs } from "./key";
 import { Seg, type Span } from "./text";
 
-/** One span of the old incarnation's chars, and where its first char went. */
 export interface Moved {
   readonly run: Run;
   readonly off: number;
@@ -22,7 +13,6 @@ export interface Moved {
   readonly to: number;
 }
 
-/** A count of a span's chars that sort before `key`, the two of one incarnation. */
 const below = (run: Run, off: number, len: number, key: Key): number => {
   if (!Runs.within(key, run)) return Key.char(run, off).raw(key) < 0 ? len : 0;
   const at = key.at(run.length);
@@ -32,23 +22,17 @@ const below = (run: Run, off: number, len: number, key: Key): number => {
 };
 
 export class KeyMap {
-  /** `inc` is the incarnation it replaced; `at` the version it was made at, so a key a view holds
-   * at a version past it is already new. */
   constructor(
     readonly inc: Inc,
     readonly at: number,
     readonly entries: readonly Moved[],
   ) {}
 
-  /** {@link KeyMap.moved} of the one char at `off` of `run`, a key of the incarnation it
-   * replaced: the run it goes to and its offset there. */
   step(run: Run, off: number): [Run, number] | undefined {
     const [piece] = this.moved({ run, off, len: 1 });
     return piece === undefined ? undefined : [piece.run, piece.off];
   }
 
-  /** One span of the old incarnation in the keys of the incarnations that replaced it. An
-   * unmapped stretch ends at the next entry of any run (k4fix.md, fix 1). */
   moved(span: Span): Span[] {
     const out: Span[] = [];
     let o = span.off;
@@ -90,8 +74,6 @@ export class KeyMap {
     return out;
   }
 
-  /** The map's bytes: the incarnation replaced, its version, then each entry as a chunk spells a
-   * segment, with the incarnation it went to and its first new offset. */
   write(out: Bytes): void {
     out.u32(this.inc);
     out.u32(this.at);
@@ -120,7 +102,6 @@ export class KeyMap {
   }
 }
 
-/** The maps a translation reads, each by the incarnation it replaced. */
 export class KeyMaps {
   readonly #maps = new Map<Inc, KeyMap>();
 
@@ -134,8 +115,6 @@ export class KeyMaps {
     return out;
   }
 
-  /** {@link KeyMaps.current} of the one char at `off` of `run`: the run it stands in through
-   * each map that retired its incarnation, and its offset there. */
   standing(run: Run, off: number): [Run, number] | undefined {
     let now: [Run, number] | undefined = [run, off];
     for (;;) {
@@ -146,8 +125,6 @@ export class KeyMaps {
     }
   }
 
-  /** Every span of `span` in the keys of the incarnations that stand at version `upto`, naming in
-   * `read` each map it went through. */
   current(span: Span, upto: number, read: Set<Inc>): Span[] {
     const first = span.run[0];
     if (first?.kind !== "inc") return [span];

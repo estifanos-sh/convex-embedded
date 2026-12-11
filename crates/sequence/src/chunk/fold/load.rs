@@ -1,5 +1,3 @@
-//! Loading a fold's chunks and views.
-
 use super::super::codec::Chunk;
 use super::super::key::{El, Inc, resolve};
 use super::super::marks::spelled;
@@ -12,11 +10,7 @@ use value::Value;
 use super::{Content, Doc, Fold, Seen, inc_of};
 
 impl Fold<'_> {
-    /// A chunk of the container, read once a fold.
-    /// The container as the fold holds it now, before [`Fold::finish`]: its router, its chunks in
-    /// router order, a tree's index chunks and a keyed container's chunks in directory order, each
-    /// the fold's own copy where an op has reached it, a tree's record past Depth put back
-    /// (docs/spec/runtime/limits/fields.yaml, Depth). Each chunk is read once a fold.
+    /// docs/spec/runtime/limits/fields.yaml, Depth
     pub fn view(&mut self) -> Result<Seen<'_>, Error> {
         for entry in self.router.entries() {
             if !self.held.contains_key(&entry.inc) && !self.seen.contains_key(&entry.inc) {
@@ -108,10 +102,7 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
-    /// The id a mark op paints `value` under `key` by over `pieces`: that of the first stretch of
-    /// the key a piece touches or covers whose value spells the same, by piece and then start, so
-    /// chars typed inside a mark name its value once; else a new one
-    /// (docs/spec/fields/log.yaml, Valued).
+    /// docs/spec/fields/log.yaml, Valued
     pub(super) fn painted(
         &mut self,
         key: &str,
@@ -134,7 +125,6 @@ impl Fold<'_> {
         self.give(value)
     }
 
-    /// The value `id` names, read from its value chunk once a fold.
     fn named(&mut self, id: u32) -> Result<&Value, Error> {
         let number = self
             .valued
@@ -151,8 +141,7 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("a mark's value the field's values hold"))
     }
 
-    /// An id for `value`, a mark op's, entered in the last value chunk with no chunk naming it
-    /// yet (docs/spec/fields/log.yaml, Valued).
+    /// docs/spec/fields/log.yaml, Valued
     fn give(&mut self, value: &Value) -> Result<u32, Error> {
         let number = self
             .valued
@@ -211,8 +200,6 @@ impl Fold<'_> {
             .ok_or_else(|| Error::mismatch("a chunk the fold read"))
     }
 
-    /// A span of a record by a call whose table `names` gives each place its index, in the keys
-    /// of the standing incarnations, pushed onto `out`.
     pub fn current(
         &mut self,
         span: &Span,
@@ -228,7 +215,6 @@ impl Fold<'_> {
             .current_into(&span, u32::MAX, &mut self.translated, out)
     }
 
-    /// One record by a call whose table `names` gives each place its index, in commit order.
     pub fn record(&mut self, ops: &[Op], names: &[u32]) -> Result<Option<Error>, Error> {
         self.owned.clear();
         for (at, op) in ops.iter().enumerate() {

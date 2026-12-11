@@ -1,5 +1,3 @@
-//! A put, a seat and an arrival in the fold, and its finish.
-
 use super::super::Chosen;
 use super::super::codec::Chunk;
 use super::super::items::{Hung, Item, ItemId, Kept, Node, Placed, Then};
@@ -20,10 +18,7 @@ use super::{
 };
 
 impl Fold<'_> {
-    /// Items at the keys `spans` name, one an item, each entry holding `node`, none where an
-    /// item stands already, wherever a later move took it (docs/spec/sync/peers.yaml, Once). An
-    /// item an ahead drop named is not placed, and one an ahead move named is placed where
-    /// [`Self::arrive`] finds; either way what was kept is met (docs/spec/sync/peers.yaml, Ahead).
+    /// docs/spec/sync/peers.yaml, Once, Ahead
     pub(super) fn put(
         &mut self,
         spans: &[Span],
@@ -54,8 +49,7 @@ impl Fold<'_> {
                         entries.awaits(&item.id).cloned()
                     };
                     if stands {
-                        // The item stands from this put's earlier fold or its landing: the
-                        // entry is still this record's write (docs/spec/sync/peers.yaml, Waited).
+                        // docs/spec/sync/peers.yaml, Waited
                         self.trace(Doc::Item(item.id));
                     }
                     if !stands && kept.is_none() {
@@ -87,9 +81,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// `items` at consecutive keys of `run` from `off`, in the parts [`Text::cut`] makes, their
-    /// entries holding `node`; none where an item stands already. Leaves `items` empty; answers
-    /// whether it placed any.
     pub(super) fn seat(
         &mut self,
         run: &Run,
@@ -144,9 +135,6 @@ impl Fold<'_> {
         Ok(any)
     }
 
-    /// The one item in `item` whose put folds after an ahead move of it: at the key the move
-    /// named, translated through the re-keys since, under the parent it named, where no item
-    /// stands there and that parent stands; else at `home`, the key its put names.
     pub(super) fn arrive(
         &mut self,
         item: &mut Vec<Item>,
@@ -254,9 +242,7 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// One key of `id`'s item assigned `value`, or unset when there is none, when the list holds
-    /// it and a framed set's rank stands past the floor at that key, which only its principal's
-    /// framed sets move (docs/spec/fields/merge.yaml, Last).
+    /// docs/spec/fields/merge.yaml, Last
     pub(super) fn assign(
         &mut self,
         id: &ItemId,
@@ -293,9 +279,7 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// A keyed op on the declared keys of `id`'s object item when the list holds it, in commit
-    /// order among that item's entries, a framed one where its rank stands over the floors it meets
-    /// there (docs/spec/fields/merge.yaml, Holds; docs/spec/fields/conflicts.yaml, Framed).
+    /// docs/spec/fields/merge.yaml, Holds; docs/spec/fields/conflicts.yaml, Framed
     pub(super) fn nested(
         &mut self,
         id: &ItemId,
@@ -315,7 +299,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// The documents one op read: the router and every document in `docs`.
     pub(super) fn tally(&mut self, docs: &mut Touched) {
         #[cfg(feature = "counters")]
         {
@@ -336,14 +319,10 @@ impl Fold<'_> {
         let _ = (self, docs);
     }
 
-    /// Writes every chunk the fold touched, re-keying one past `bound`; new incarnations count
-    /// from `next`, and the maps are made at `version`.
     pub fn finish(self, bound: &Bound, next: &mut Inc, version: u32) -> Result<Folded, Error> {
         self.finish_under(&mut Split::Past { bound, next }, version)
     }
 
-    /// Writes every chunk the fold touched, re-keying one `split` passes; the maps are made at
-    /// `version`.
     pub fn finish_under(mut self, split: &mut Split<'_>, version: u32) -> Result<Folded, Error> {
         let mut queue = std::mem::take(&mut self.touched);
         let (mut chunks, mut maps, mut ids, mut slots) = std::mem::take(&mut self.out);
@@ -443,9 +422,6 @@ impl Fold<'_> {
         })
     }
 
-    /// The chunks of `queue` the fold holds into `chunks`, each past `bound` re-keyed and its map
-    /// into `maps`, the router seated after them: answers the re-keys whose chunk passed the
-    /// bound by its levels alone and the entries seated, `queue` left empty.
     fn rekeys(
         &mut self,
         queue: &mut Vec<Inc>,
@@ -484,7 +460,6 @@ impl Fold<'_> {
                 }
             };
             let Some((parts, next)) = rekeyed else {
-                // A chunk this finish made is seated at its end, its entry as it was made.
                 if self.router.holds(inc) {
                     let chars = u32::try_from(chars).unwrap_or(u32::MAX);
                     self.router.entry(inc, |entry| {

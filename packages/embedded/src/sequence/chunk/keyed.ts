@@ -1,36 +1,4 @@
-/**
- * Keyed values (build2.md §6: an object, a set and a count keep their representation, the last
- * folded standing and a count a sum of differences): a map's keys, a set's members, a count and a
- * cell, at any depth of declared maps, are the entries of one container ordered by their names, in
- * chunks a directory finds by the least name each may hold, the shortest that parts it from the
- * chunk below (`Slots.least`), so an op reads the entries it names, whatever else the container
- * holds.
- *
- * A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
- * member adds its index key (`../key.ts`), so a set's members follow its own name in Convex's value
- * order, and a member's entry holds a null: the member is the value its index key spells. A
- * declared map's or set's own name holds a null while it stands, so one later rows emptied renders
- * empty ({@link Unwritten}); a count's holds its integer sum, a cell's and a plain key's their
- * value.
- *
- * Folded in commit order ({@link Keyed}): an assign, an unset, an add and a remove each leave what
- * the last committed one wrote, and a count adds its difference to an integer sum, made a float once
- * when rendered, so it is exact whatever the order of its differences, each within 2^53 - 1 of zero
- * ({@link Exact}). Every op reaches the declared maps above its key, and an add, a remove or a
- * reach the set or map it names; an unset takes its name and every name under it.
- *
- * A text, rich text, list or tree a declared map holds is a container of its own ({@link Composed}):
- * its key's entry holds a null while a write reached it, as a declared map's does, and its content
- * folds and diffs in its own container.
- *
- * The diff is the object law a list item's set shares (`list.ts`): a plain key assigned when its
- * bytes changed and unset when dropped, a declared key diffed by its kind ({@link Diff}).
- *
- * A container's chunks are `slots.ts`, its directory `shelves.ts` and an op's edit `edits.ts`; a
- * change is `uv(steps) lp(key)* edit`.
- *
- * `crates/sequence/src/chunk/keyed.rs` is the same.
- */
+/** {@link Unwritten} {@link Composed} {@link Diff} {@link Keyed} {@link Exact} */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
@@ -50,23 +18,17 @@ const unkeyed = (what: string): never => {
   throw new EmbeddedInvariantError(`sequence: a keyed container's ${what}`);
 };
 
-/** What a fold does at a keyed op's names: put each head where none stands, then its act. */
 export interface Plan {
   readonly heads: readonly Uint8Array[];
   readonly act:
     | { readonly kind: "put"; readonly name: Uint8Array; readonly value: Value }
-    /** A count's sum moved by its difference. */
     | { readonly kind: "sum"; readonly name: Uint8Array; readonly difference: number }
     | { readonly kind: "take"; readonly name: Uint8Array }
-    /** A name and every name under it. */
     | { readonly kind: "strip"; readonly name: Uint8Array }
     | { readonly kind: "none" };
 }
 
-/** A container's entries in name order across its chunks, live and dead, numbered from the
- * first. */
 class Entries {
-  /** The entries before each chunk. */
   readonly #starts: number[] = [];
 
   constructor(readonly slots: readonly Slots[]) {
@@ -88,7 +50,6 @@ class Entries {
     return this.slots[chunk]?.entries[at - (this.#starts[chunk] ?? 0)];
   }
 
-  /** The first of `lo..hi` at which `low` no longer holds, `low` holding for a prefix of them. */
   partition(lo: number, hi: number, low: (slot: Slot) => boolean): number {
     return Entries.#partition(lo, hi, (at) => {
       const slot = this.get(at);
@@ -106,8 +67,6 @@ class Entries {
   }
 }
 
-/** The entries under one name, in name order: every entry of `from..to`, which its first `prefix`
- * bytes open; a dead one is passed over. */
 interface Held {
   readonly entries: Entries;
   readonly from: number;
@@ -115,22 +74,18 @@ interface Held {
   readonly prefix: number;
 }
 
-/** The kinds a map holds as containers of their own, its entry only their key's presence
- * ({@link Composed}). */
+/** {@link Composed} */
 const contained = new Set(["text", "rich", "list", "tree"]);
 
-/** A keyed container of `kind`: its ops' plans, its render and its diff. */
 export class Keyeds {
   constructor(readonly kind: Kind) {}
 
-  /** A path's name: `lp(key)` a step. */
   static name(this: void, path: readonly string[]): Uint8Array {
     const out = new Bytes();
     for (const key of path) out.str(key);
     return out.finish();
   }
 
-  /** A set member's name under its set's. */
   static member(this: void, set: Uint8Array, value: Value): Uint8Array {
     const key = Key.of(value);
     const out = new Uint8Array(set.length + key.length);
@@ -139,8 +94,6 @@ export class Keyeds {
     return out;
   }
 
-  /** The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above
-   * it and of the map or set it reaches, and what it does there. */
   plan(path: readonly string[], edit: Edit): Plan {
     const heads: Uint8Array[] = [];
     let at: Kind | undefined = this.kind;
@@ -182,10 +135,6 @@ export class Keyeds {
     return unkeyed("edit its key does not take");
   }
 
-  /** A container of `kind`'s value, from its chunks in directory order: a key, a member or a map
-   * no entry reaches is absent, a root its kind's empty value, a cell's null, and a nested
-   * container's key its kind's empty value while its entry stands, which the field's render
-   * replaces with the container's own (`fold.ts`). */
   render(slots: readonly Slots[]): Value {
     let root: Value = Schema.empty(this.kind) ?? null;
     for (const chunk of slots)
@@ -194,18 +143,12 @@ export class Keyeds {
     return root;
   }
 
-  /** The entries whose {@link render} is `value`, in name order: a declared map's or set's own
-   * name holding a null below the root, a set's members, a count's sum, a cell's and a plain key's
-   * value. A nested container's key holds its presence alone, which no value spells, so it holds
-   * none here. */
   entries(value: Value): Slot[] {
     const out: Slot[] = [];
     Keyeds.#entries(this.kind, [], value, out, false);
     return out.sort((a, b) => Slots.order(a.name, b.name));
   }
 
-  /** The {@link entries} a write's base `value` stands for, each nested container's key its null
-   * head where `value` holds the key, so a {@link diff} against them reads that key as present. */
   held(value: Value): Slots[] {
     const out: Slot[] = [];
     Keyeds.#entries(this.kind, [], value, out, true);
@@ -257,14 +200,12 @@ export class Keyeds {
     }
   }
 
-  /** A count's entry as the container renders it: the exact integer sum, made a float once
-   * ({@link Exact}). */
+  /** {@link Exact} */
   static #counted(entry: Value): Value {
     if (typeof entry !== "bigint") return unkeyed("count entry that is not an integer sum");
     return Number(entry);
   }
 
-  /** `at`, a value of `kind`, with the entry `name` holding `value` placed in it. */
   static #place(kind: Kind, at: Value, name: Uint8Array, value: Value): Value {
     if (name.length === 0 && (kind.kind === "map" || kind.kind === "set")) return at;
     if (
@@ -301,9 +242,7 @@ export class Keyeds {
     return unkeyed("entry its kind does not hold");
   }
 
-  /** The ops that take the container, its entries as `slots` holds them in directory order, to
-   * `written`, in key order ({@link Diff}). The entries are read where they stand: no value is
-   * rendered or spelled to compare, so a write costs the keys it walks and the edits it authors. */
+  /** {@link Diff} */
   diff(slots: readonly Slots[], written: Value): Op[] {
     return this.edits(slots, written).map(([path, edit]) => ({
       kind: "keyed",
@@ -313,8 +252,6 @@ export class Keyeds {
     }));
   }
 
-  /** {@link diff}'s edits, each with its path: an object item's declared keys take them as ops
-   * naming the item (`list.ts`, `List.nested`). */
   edits(slots: readonly Slots[], written: Value): [string[], Edit][] {
     const entries = new Entries(slots);
     const out: [string[], Edit][] = [];
@@ -322,7 +259,6 @@ export class Keyeds {
     return out;
   }
 
-  /** Its live entries, each with its number. */
   static *#live(held: Held): Generator<[number, Slot]> {
     for (let at = held.from; at < held.to; at++) {
       const slot = held.entries.get(at);
@@ -330,26 +266,21 @@ export class Keyeds {
     }
   }
 
-  /** The first live entry and its number. */
   static #first(held: Held): [number, Slot] | undefined {
     for (const each of Keyeds.#live(held)) return each;
     return undefined;
   }
 
-  /** The entry named the prefix itself: a declared map's or set's head, a count's sum, a cell's
-   * or a plain key's value. */
   static #own(held: Held): [number, Slot] | undefined {
     const first = Keyeds.#first(held);
     return first?.[1].name.length === held.prefix ? first : undefined;
   }
 
-  /** The entries past the own one: a map's keys, a set's members. */
   static #under(held: Held): Held {
     const own = Keyeds.#own(held);
     return { ...held, from: own === undefined ? held.from : own[0] + 1 };
   }
 
-  /** A plain key's, a cell's or a count's entry, none where the root holds none. */
   static #value(held: Held): Value | undefined {
     const live = Keyeds.#live(held);
     const first = live.next();
@@ -360,8 +291,6 @@ export class Keyeds {
     return slot.value;
   }
 
-  /** A map's keys in UTF-8 order, each with the entries under it, which stand
-   * together since no key's name is a prefix of another's. */
   static #keys(held: Held): [string, Held][] {
     const out: [string, Held][] = [];
     const under = Keyeds.#under(held);
@@ -380,11 +309,7 @@ export class Keyeds {
     return out.sort((a, b) => Values.compare(a[0], b[0]));
   }
 
-  /** The edits that take `base` to `written` at `path`, a value of `kind`: a count its difference,
-   * a cell its value, a set its removes then its adds by index key, a map each key in key order, a
-   * plain one assigned when its bytes changed and unset when dropped, a declared one diffed by its
-   * kind and unset when dropped; a declared key the base lacks that its write changes nothing in
-   * is reached ({@link Unwritten}). */
+  /** {@link Unwritten} */
   static #at(
     kind: Kind,
     path: string[],
@@ -433,8 +358,6 @@ export class Keyeds {
       out.push([[...path], { kind: "reach" }]);
   }
 
-  /** A set's members against the entries under its name, each written member's index key spelled
-   * once and found among them. */
   static #set(
     path: string[],
     base: Held | undefined,
@@ -485,7 +408,6 @@ export class Keyeds {
     }
   }
 
-  /** A map's held keys and written keys, joined in key order. */
   static #map(
     kind: Kind,
     path: string[],

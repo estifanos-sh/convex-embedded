@@ -8,8 +8,6 @@ import type { Bound, Next } from "./fold";
 import type { Inc } from "./key";
 import { Values } from "./values";
 
-/** One value chunk as the directory names it: its number, the least id it may hold and the fold
- * that last wrote it. */
 export interface Shelf {
   readonly number: Inc;
   readonly first: number;
@@ -20,32 +18,26 @@ const unvalued = (): never => {
   throw new EmbeddedInvariantError("sequence: a mark's value the field's values hold");
 };
 
-/** What {@link Valued.apply} wrote: the value chunks it changed or made, and those it emptied. */
 export interface Applied {
   readonly written: Values[];
   readonly dropped: Inc[];
 }
 
-/** A rich text's value chunks in id order, and the ids given. */
 export class Valued {
   constructor(
     public given = 0,
     readonly shelves: Shelf[] = [],
   ) {}
 
-  /** An id for a value an op gives, past every id given and `last`, the last value chunk's
-   * last. */
   give(last: number): number {
     this.given = Math.max(this.given, last) + 1;
     return this.given;
   }
 
-  /** A rich text's first value directory: one empty chunk, numbered `number`. */
   static empty(this: void, number: Inc): Valued {
     return new Valued(0, [{ number, first: 1, version: 0 }]);
   }
 
-  /** The value chunk that holds `id` if any does. */
   find(id: number): Inc | undefined {
     let [lo, hi] = [0, this.shelves.length];
     while (lo < hi) {
@@ -56,7 +48,6 @@ export class Valued {
     return this.shelves[Math.max(lo - 1, 0)]?.number;
   }
 
-  /** The value chunks `counts` reaches: those of each id whose entry it changes. */
   reached(counts: Counts): Inc[] {
     const out = new Set<Inc>();
     for (const [id] of counts.changed) {
@@ -66,9 +57,6 @@ export class Valued {
     return [...out].sort((a, b) => a - b);
   }
 
-  /** `counts` added to the entries `read` answers the value chunks of, an entry left at none
-   * dropped: a chunk past `bound`'s bytes split in halves by id, the new numbered past `next`,
-   * each written at `version`; a chunk left empty dropped, but the directory's only one. */
   apply(
     counts: Counts,
     read: (number: Inc) => Values,
@@ -160,7 +148,6 @@ export class Valued {
     return new Valued(given, shelves);
   }
 
-  /** The value `id` names among `values`, value chunks in id order. */
   static lookup(this: void, values: readonly Values[], id: number): Value {
     let [lo, hi] = [0, values.length];
     while (lo < hi) {

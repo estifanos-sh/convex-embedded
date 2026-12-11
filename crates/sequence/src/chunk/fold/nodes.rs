@@ -1,9 +1,4 @@
-//! A tree's ops at the fold (arch/writers/wtree.md). A tree is a list whose id index entries hold
-//! each node's parent, so an ancestor walk reads index chunks alone. The last committed move stands; a move under the node itself or its subtree is no work,
-//! the node left where it stood, which at a commit-order fold is never under it
-//! (docs/spec/fields/conflicts.yaml, Cycle). A drop retracts the subtree without walking it, so an
-//! op on a node one of whose ancestors holds no entry, or a put under one, is no work
-//! (docs/spec/fields/conflicts.yaml, Retracted).
+//! docs/spec/fields/conflicts.yaml, Cycle, Retracted
 
 use crate::error::Error;
 
@@ -13,7 +8,6 @@ use super::super::text::Span;
 use super::{Fold, Touched, inc_of, unkinded, unread};
 
 impl Fold<'_> {
-    /// One op of a tree's record by a call whose table `names` gives each place its index.
     pub(super) fn node(&mut self, op: &Op, names: &[u32]) -> Result<(), Error> {
         let mut docs = std::mem::take(&mut self.docs);
         match op {
@@ -87,7 +81,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// Whether `parent` stands, a root always.
     pub(super) fn standing(
         &mut self,
         parent: Option<&ItemId>,
@@ -99,10 +92,6 @@ impl Fold<'_> {
         }
     }
 
-    /// The walk from `id` to its root: whether `under` stands on the way, `id` included; none
-    /// when a node on the way holds no entry. It stops at a node this record found standing
-    /// unless `under` is one too and not yet met: every node above an owned one is owned, so
-    /// `under` stands above it only then (flat-tree.md §2.4).
     fn climb(
         &mut self,
         id: &ItemId,
@@ -138,7 +127,6 @@ impl Fold<'_> {
         Ok(stood)
     }
 
-    /// Nodes under `parent` at the keys `spans` name.
     fn nest(
         &mut self,
         parent: Option<ItemId>,
@@ -151,8 +139,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// A move of `id` under `parent` to the key `span` names: no work when the node or its new
-    /// parent does not stand, or the parent stands under the node.
     fn hang(
         &mut self,
         id: &ItemId,
@@ -184,8 +170,6 @@ impl Fold<'_> {
         Ok(())
     }
 
-    /// A drop of `id` when it stands: its item taken and its entry removed, its subtree retracted
-    /// with it.
     fn prune(&mut self, id: &ItemId, docs: &mut Touched) -> Result<(), Error> {
         let stands = self.climb(id, None, docs)?.is_some();
         self.owned.clear();

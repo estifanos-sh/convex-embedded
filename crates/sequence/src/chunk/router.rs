@@ -1,11 +1,3 @@
-//! A container's router: its standing incarnations in key order, one entry a chunk. Keys carry
-//! only their incarnation, and the router alone holds the order between incarnations
-//! (k4fix.md, fix 4). A re-key seats the incarnations it made where the one it replaced stood, so
-//! every version of a router is a subsequence of every later one's lineage in order.
-//!
-//! Entries are replaced in place and never removed, so the first entry stands for good: a view
-//! that holds no keyed char mints there (wmint.md, rule 4; spikes-review F7).
-
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -17,8 +9,6 @@ use crate::error::Error;
 use super::key::{Inc, Key};
 use super::pages::{Pages, Weighed};
 
-/// One chunk as its router names it: its incarnation, the fold that last wrote it, and the chars
-/// it holds, so a reader finds a position without reading chunks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub inc: Inc,
@@ -52,8 +42,6 @@ impl Entry {
     }
 }
 
-/// Each incarnation's place in an order, one map shared between copies until a seat moves them.
-/// An empty one holds no map, so a router or directory taken or made empty allocates nothing.
 #[derive(Clone, Debug, Default)]
 pub struct Ranks {
     map: Option<Rc<Chosen<Inc, usize>>>,
@@ -91,15 +79,11 @@ impl Ranks {
         self.get(inc).is_some()
     }
 
-    /// The map to change, copied first when another copy shares it.
     pub fn changed(&mut self) -> &mut Chosen<Inc, usize> {
         Rc::make_mut(self.map.get_or_insert_default())
     }
 }
 
-/// Its entries are pages shared between copies until one writes them, and its ranks one map
-/// shared until a seat moves them, so a view's copy of the head's costs no entry, and a fold's
-/// count on one chunk copies one page.
 #[derive(Clone, Debug, Default)]
 pub struct Router {
     entries: Pages<Entry>,
@@ -125,7 +109,6 @@ impl Router {
         &self.entries
     }
 
-    /// The incarnation a view holding no keyed char mints in.
     #[must_use]
     pub fn first(&self) -> Option<Inc> {
         self.entries.first().map(|entry| entry.inc)
@@ -140,7 +123,6 @@ impl Router {
         self.ranks.get(&inc).copied().ok_or_else(|| unknown(inc))
     }
 
-    /// The entry of `inc` changed by `change`.
     pub fn entry(&mut self, inc: Inc, change: impl FnOnce(&mut Entry)) -> Result<(), Error> {
         let rank = self.rank(inc)?;
         self.entries
@@ -148,10 +130,6 @@ impl Router {
             .ok_or_else(|| unknown(inc))
     }
 
-    /// Every re-key a fold's finish made, in one pass: each incarnation `made` names replaced
-    /// where it stood by the ones made from it, a made one replaced again in turn. Seating once a
-    /// finish costs the entries from the first it replaced once, however many chunks it cut.
-    /// Answers the ranks it wrote.
     pub fn seat(&mut self, made: &Chosen<Inc, Vec<Entry>>) -> Result<usize, Error> {
         let Some(first) = made
             .keys()
@@ -190,7 +168,6 @@ impl Router {
         Ok(self.entries.len() - first)
     }
 
-    /// Two whole keys: by their incarnations' places here, then element by element.
     pub fn cmp(&self, a: &Key<'_>, b: &Key<'_>) -> Result<Ordering, Error> {
         match (a.inc(), b.inc()) {
             (Some(x), Some(y)) if x != y => Ok(self.rank(x)?.cmp(&self.rank(y)?)),

@@ -1,39 +1,4 @@
-//! Keyed values (build2.md §6: an object, a set and a count keep their representation, the last
-//! folded standing and a count a sum of differences): a map's keys, a set's members, a count and a
-//! cell, at any depth of declared maps, are the entries of one container ordered by their names,
-//! in chunks a directory finds by the least name each may hold, the shortest that parts it from the
-//! chunk below ([`least`]), so an op reads the entries it names, whatever else the container holds.
-//!
-//! A name spells a path, `lp(key)` a step, so no name of one key is a prefix of another's; a set's
-//! member adds its index key (`crate::key`), so a set's members follow its own name in Convex's
-//! value order, and its entry holds a null: the member is the value its index key spells
-//! (`Key::decode`). A declared map's or set's own name holds a null while it stands, so one later
-//! rows emptied renders empty (docs/spec/fields/kinds.yaml, Unwritten); a count's holds its integer
-//! sum, a cell's and a plain key's their value.
-//!
-//! Folded in commit order (docs/spec/fields/conflicts.yaml, Keyed): an assign, an unset, an add and
-//! a remove each leave what the last committed one wrote, and a count adds its difference to an
-//! integer sum, made a float once when rendered, so it is exact whatever the order of its
-//! differences, each within 2^53 - 1 of zero (docs/spec/fields/conflicts.yaml, Exact). Every op
-//! reaches the declared maps above its key, and an add, a remove or a reach the set or map it
-//! names; an unset takes its name and every name under it.
-//!
-//! A text, rich text, list or tree a declared map holds is a container of its own
-//! (docs/spec/fields/kinds.yaml, Composed): its key's entry holds a null while a write reached it,
-//! as a declared map's does, and its content folds and diffs in its own container.
-//!
-//! The diff is the object law a list item's set shares (`list.rs`): a plain key assigned when its
-//! bytes changed and unset when dropped, a declared key diffed by its kind
-//! (docs/spec/fields/kinds.yaml, Diff).
-//!
-//! ```text
-//! slots     = uv(n) (uv(shared) lp(rest) uv(tag) value? rank?)*
-//!             -- in name order, each against the one before; tag 1 a value, 2 a floor, 4 a strip's
-//! directory = uv(n) (u32(chunk) lp(first) u32(version) u32(entries))*
-//! change    = uv(steps) lp(key)* edit
-//! edit      = 0 value | 1 | 2 zig(difference) | 3 value | 4 value | 5
-//!             -- assign, unset, count, add, remove, reach
-//! ```
+//! docs/spec/fields/kinds.yaml, Unwritten, Composed, Diff; docs/spec/fields/conflicts.yaml, Keyed, Exact
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
@@ -54,21 +19,16 @@ use super::op::Op;
 use super::pages::{Fill, Pages, Sink, Weighed};
 use super::rank::Rank;
 
-/// The least magnitude a count's difference may not reach (docs/spec/fields/conflicts.yaml, Exact).
+/// docs/spec/fields/conflicts.yaml, Exact
 const EXACT: u64 = 1 << 53;
 
-/// What an op does at its path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
-    /// A plain key's or a cell's value.
     Assign(Value),
-    /// The key and everything under it.
     Unset,
-    /// A count's difference.
     Count(i64),
     Add(Value),
     Remove(Value),
-    /// A declared key written with its kind's empty value where the view had none.
     Reach,
 }
 
@@ -115,9 +75,7 @@ impl Edit {
     }
 }
 
-/// One entry: its name, its value, none once a framed reset cleared it, and the floor the last
-/// framed reset at it left (docs/spec/fields/conflicts.yaml, Framed). A strip's floor covers every
-/// name under the entry's too.
+/// docs/spec/fields/conflicts.yaml, Framed
 #[derive(Clone, Debug, PartialEq)]
 pub struct Slot {
     pub name: Arc<[u8]>,
@@ -127,7 +85,6 @@ pub struct Slot {
 }
 
 impl Slot {
-    /// An entry an unframed write left: a value and no floor.
     #[must_use]
     pub const fn plain(name: Arc<[u8]>, value: Value) -> Self {
         Self {
@@ -139,8 +96,7 @@ impl Slot {
     }
 }
 
-/// The floor and strip mark `held` keeps after a write of `rank` (docs/spec/fields/conflicts.yaml,
-/// Framed).
+/// docs/spec/fields/conflicts.yaml, Framed
 fn floored(held: &Slot, rank: Option<Rank>, strip: bool) -> (Option<Rank>, bool) {
     match rank {
         Some(rank) if rank.moves(held.floor.as_ref()) => (Some(rank), strip),
@@ -148,13 +104,10 @@ fn floored(held: &Slot, rank: Option<Rank>, strip: bool) -> (Option<Rank>, bool)
     }
 }
 
-/// The tag of an entry's encoding: whether it holds a value, a floor, and whether the floor is a
-/// strip's.
 const VALUED: u32 = 1;
 const FLOORED: u32 = 2;
 const STRIPPED: u32 = 4;
 
-/// A chunk of a keyed container: its entries in name order, as pages a copy shares.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Slots {
     pub number: Inc,
@@ -170,7 +123,6 @@ impl Weighed for Slot {
 }
 
 impl Slot {
-    /// The entry spelled against `prev`, the name of the one before it.
     fn write(&self, out: &mut Bytes, prev: &[u8]) {
         let shared = prev
             .iter()
@@ -205,7 +157,6 @@ impl Slots {
         self.entries.binary_search_by(|slot| (*slot.name).cmp(name))
     }
 
-    /// The value `name` holds, none where it holds none or a reset cleared it.
     #[must_use]
     pub fn get(&self, name: &[u8]) -> Option<&Value> {
         self.slot(name).and_then(|slot| slot.value.as_ref())
@@ -216,13 +167,10 @@ impl Slots {
         self.search(name).ok().and_then(|at| self.entries.get(at))
     }
 
-    /// The entries that hold a value, in name order.
     pub fn live(&self) -> impl Iterator<Item = &Slot> {
         self.entries.iter().filter(|slot| slot.value.is_some())
     }
 
-    /// `name` holding `value`, written at `rank`: a framed reset's, none for any other write.
-    /// Answers whether the entry changed.
     pub fn put(&mut self, name: Arc<[u8]>, value: Value, rank: Option<Rank>) -> bool {
         match self.search(&name) {
             Ok(at) => {
@@ -255,8 +203,6 @@ impl Slots {
         }
     }
 
-    /// A declared map's or set's head at `name` where it holds no value, its floor as it stood.
-    /// Answers whether the entry changed.
     pub fn reach(&mut self, name: Arc<[u8]>, head: &Value) -> bool {
         match self.search(&name) {
             Ok(at) => {
@@ -275,7 +221,6 @@ impl Slots {
         }
     }
 
-    /// A count's sum at `name` moved to `sum`, its floor as it stood: a sum is no reset.
     pub fn sum(&mut self, name: Arc<[u8]>, sum: i64) -> bool {
         match self.search(&name) {
             Ok(at) => {
@@ -293,8 +238,6 @@ impl Slots {
         }
     }
 
-    /// `name` taken out, written at `rank`: kept cleared where a floor stands after it, removed
-    /// where none does. Answers whether the entry changed.
     pub fn take(&mut self, name: &[u8], rank: Option<Rank>) -> bool {
         let Ok(at) = self.search(name) else {
             return rank.is_some_and(|rank| {
@@ -319,12 +262,6 @@ impl Slots {
         }) == Some(true)
     }
 
-    /// Every entry whose name `prefix` opens taken out, but one a later framed reset of the same
-    /// principal left, at it or at a strip's name between `prefix` and it, which stands where it
-    /// is: in session order it was written after the strip. An entry under a floor the strip does
-    /// not move is kept cleared under it. `above` holds the names of the strips under `prefix`
-    /// that outrank `rank`, carried from the chunks before in name order. Answers how many entries
-    /// changed and how many stood.
     pub fn strip(
         &mut self,
         prefix: &[u8],
@@ -371,13 +308,10 @@ impl Slots {
         (taken, stood)
     }
 
-    /// `name` marked by a framed reset of `rank`, a strip's covering the names under it:
-    /// cleared, unless `head` is the head it keeps for the entries a strip left under it.
     pub fn mark(&mut self, name: Arc<[u8]>, rank: Rank, strip: bool) -> bool {
         self.marked(name, rank, strip, None)
     }
 
-    /// [`Slots::mark`], `name` keeping `head` as its value.
     pub fn marked(
         &mut self,
         name: Arc<[u8]>,
@@ -409,7 +343,6 @@ impl Slots {
         }
     }
 
-    /// `slot` put back as it stood, or `name` taken out where none stood.
     pub fn restore(&mut self, name: &[u8], slot: Option<Slot>) {
         match (self.search(name), slot) {
             (Ok(at), Some(slot)) => {
@@ -437,7 +370,6 @@ impl Slots {
         out.finish()
     }
 
-    /// The length [`Self::encode`] answers, counted with nothing written.
     #[must_use]
     pub fn measured(&self) -> usize {
         let mut out = Bytes::measure();
@@ -519,12 +451,9 @@ impl Edge for Vec<u8> {
 
 pub type Shelf = Chunk<Vec<u8>>;
 
-/// A keyed container's directory: its chunks in name order, the first holding every name below the
-/// second's first.
 pub type Directory = directory::Directory<Vec<u8>>;
 
 impl Directory {
-    /// An empty container's: one chunk, numbered `number`.
     #[must_use]
     pub fn empty(number: Inc) -> Self {
         Self::new(vec![Shelf {
@@ -535,7 +464,6 @@ impl Directory {
         }])
     }
 
-    /// The chunk after `number`, if it holds names `prefix` opens.
     #[must_use]
     pub fn after(&self, number: Inc, prefix: &[u8]) -> Option<Inc> {
         self.next(number)
@@ -544,9 +472,6 @@ impl Directory {
     }
 }
 
-/// The least name above `low` that `high`, the least name above it, opens: its shortest prefix
-/// past where the two part, which names a split's upper chunk, so a directory holds no entry's
-/// name whole.
 #[must_use]
 pub fn least(low: &[u8], high: &[u8]) -> Vec<u8> {
     let shared = low.iter().zip(high).take_while(|(a, b)| a == b).count();
@@ -560,7 +485,6 @@ fn unkeyed(what: &str) -> Error {
     Error::mismatch(format!("a keyed container's {what}"))
 }
 
-/// A path's name: `lp(key)` a step.
 #[must_use]
 pub fn name(path: &[String]) -> Vec<u8> {
     let mut out = Bytes::new();
@@ -570,9 +494,6 @@ pub fn name(path: &[String]) -> Vec<u8> {
     out.finish()
 }
 
-/// A path's name as [`name`] spells it, then the member key of `value` when one is given, in one
-/// allocation of their length: an op's plan makes one for each head and entry it reaches, and a
-/// placement for each name it resets.
 fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
     let (set, member) = measured(path, value);
     let mut out: Arc<[u8]> = std::iter::repeat_n(0, set + member).collect();
@@ -582,7 +503,6 @@ fn named(path: &[String], value: Option<&Value>) -> Arc<[u8]> {
     out
 }
 
-/// [`named`]'s bytes spelled into `out`, which keeps its capacity from one name to the next.
 fn spell(path: &[String], value: Option<&Value>, out: &mut Vec<u8>) {
     let (set, member) = measured(path, value);
     out.clear();
@@ -590,7 +510,6 @@ fn spell(path: &[String], value: Option<&Value>, out: &mut Vec<u8>) {
     fill(path, value, out, set);
 }
 
-/// The lengths of a path's name and of its member's key.
 fn measured(path: &[String], value: Option<&Value>) -> (usize, usize) {
     let mut measured = Bytes::measure();
     for key in path {
@@ -610,38 +529,26 @@ fn fill(path: &[String], value: Option<&Value>, room: &mut [u8], set: usize) {
     }
 }
 
-/// What a fold does at a keyed op's names: put each head where none stands, then its act.
 pub(super) struct Plan<'a> {
     pub heads: Vec<(Arc<[u8]>, &'a Value)>,
     pub act: Act<'a>,
 }
 
-/// What an op does at the name it acts on: that name, or before it is spelled the member key a
-/// set's entry adds to its path's name, none for the path's alone ([`Spots`]).
 pub(super) enum Act<'a, N = Arc<[u8]>> {
     Put(N, &'a Value),
-    /// A count's sum moved by its difference.
     Sum(N, i64),
     Take(N),
-    /// A name and every name under it.
     Strip(N),
     None,
 }
 
-/// A plan before any name is spelled: its heads are the names of the path's first steps, from one
-/// up to all but the last, and the whole path's where `whole`, and its act's name is the path's
-/// with the member its act names. Every name is the path's or one of its prefixes, so a reader
-/// that wants only to compare them spells each into one buffer ([`touches`]).
 struct Spots<'a> {
     whole: bool,
     act: Act<'a, Option<&'a Value>>,
 }
 
-/// A declared map's or set's head: it stands while the key does.
 static HEAD: Value = Value::Null;
 
-/// The plan of `edit` at `path` in a container of `kind`: the heads of the declared maps above it
-/// and of the map or set it reaches, and what it does there.
 pub(super) fn plan<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Plan<'a>, Error> {
     let spots = spots(kind, path, edit)?;
     let above = path.len().saturating_sub(1);
@@ -689,11 +596,8 @@ fn spots<'a>(kind: &Kind, path: &[String], edit: &'a Edit) -> Result<Spots<'a>, 
     Ok(Spots { whole, act })
 }
 
-/// A name an op puts or sums, and the difference it sums.
 pub type Reached = (Arc<[u8]>, Option<i64>);
 
-/// The name `edit` at `path` in a container of `kind` puts or sums, which an op that finds none
-/// there adds, and what it sums.
 pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reached>, Error> {
     Ok(match plan(kind, path, edit)?.act {
         Act::Put(name, _) => Some((name, None)),
@@ -702,10 +606,8 @@ pub fn reaches(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reach
     })
 }
 
-/// A name a keyed op resets, and whether the reset covers the names under it, a strip's.
 pub type Reset = (Arc<[u8]>, bool);
 
-/// The name `edit` at `path` in a container of `kind` resets: none for a sum or a reach.
 pub fn resets(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reset>, Error> {
     Ok(match plan(kind, path, edit)?.act {
         Act::Put(name, _) | Act::Take(name) => Some((name, false)),
@@ -714,8 +616,6 @@ pub fn resets(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Reset>
     })
 }
 
-/// Every name `edit` at `path` reads or writes: the heads it defaults and the entry it puts, sums
-/// or takes. A strip names none, its prefix being a range.
 pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc<[u8]>>>, Error> {
     let plan = plan(kind, path, edit)?;
     let mut out: Vec<Arc<[u8]>> = plan.heads.into_iter().map(|(name, _)| name).collect();
@@ -727,14 +627,10 @@ pub fn names(kind: &Kind, path: &[String], edit: &Edit) -> Result<Option<Vec<Arc
     Ok(Some(out))
 }
 
-/// Whether `edit` at `path` strips a name and every name under it, for which [`names`] answers
-/// none.
 pub fn strips(kind: &Kind, path: &[String], edit: &Edit) -> Result<bool, Error> {
     Ok(matches!(spots(kind, path, edit)?.act, Act::Strip(_)))
 }
 
-/// Whether `each` finds one of the names [`names`] answers for `edit` at `path`, each spelled in
-/// turn into `spelling` rather than allocated: a placement asks this of every op it folds.
 pub fn touches(
     kind: &Kind,
     path: &[String],
@@ -765,10 +661,6 @@ pub fn touches(
     Ok(each(spelling))
 }
 
-/// A container of `kind`'s value, from its chunks in directory order: a key, a member or a map no
-/// entry reaches is absent, a root its kind's empty value, a cell's null, and a nested container's
-/// key its kind's empty value while its entry stands, which the field's render replaces with the
-/// container's own (`fold.rs`).
 pub fn render(kind: &Kind, slots: &[&Slots]) -> Result<Value, Error> {
     let mut root = kind.empty().unwrap_or(Value::Null);
     for chunk in slots {
@@ -781,8 +673,7 @@ pub fn render(kind: &Kind, slots: &[&Slots]) -> Result<Value, Error> {
     Ok(root)
 }
 
-/// A count's entry as the container renders it: the exact integer sum, made a float once
-/// (docs/spec/fields/conflicts.yaml, Exact).
+/// docs/spec/fields/conflicts.yaml, Exact
 fn counted(entry: &Value) -> Result<Value, Error> {
     #[expect(
         clippy::cast_precision_loss,
@@ -794,7 +685,6 @@ fn counted(entry: &Value) -> Result<Value, Error> {
     }
 }
 
-/// The entry `name` holding `value` placed in `at`, a value of `kind`.
 fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), Error> {
     if name.is_empty() && matches!(kind, Kind::Map(_) | Kind::Set) {
         return Ok(());
@@ -850,10 +740,7 @@ fn place(kind: &Kind, at: &mut Value, name: &[u8], value: &Value) -> Result<(), 
     }
 }
 
-/// The ops that take a container of `kind`, its entries as `slots` holds them in directory order,
-/// to `written`, in key order (docs/spec/fields/kinds.yaml, Diff). The entries are read where they
-/// stand, found by name through the chunks' pages: no value is rendered or encoded to compare, and
-/// no entry collected, so a write costs the keys it walks and the edits it authors.
+/// docs/spec/fields/kinds.yaml, Diff
 pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, Error> {
     Ok(edits(kind, slots, written)?
         .into_iter()
@@ -865,8 +752,6 @@ pub fn diff(kind: &Kind, slots: &[&Slots], written: &Value) -> Result<Vec<Op>, E
         .collect())
 }
 
-/// [`diff`]'s edits, each with its path: an object item's declared keys take them as ops naming
-/// the item (`list.rs`, `nested`).
 pub(super) fn edits(
     kind: &Kind,
     slots: &[&Slots],
@@ -887,13 +772,10 @@ pub(super) fn edits(
     Ok(walk.out)
 }
 
-/// A cell's value where the root holds no entry: its render's null.
 static NULL: Value = Value::Null;
 
-/// A container's entries in name order across its chunks, live and dead, numbered from the first.
 struct Entries<'a> {
     slots: &'a [&'a Slots],
-    /// The entries before each chunk.
     starts: Vec<usize>,
 }
 
@@ -922,7 +804,6 @@ impl<'a> Entries<'a> {
         self.slots.get(chunk)?.entries.get(at - first)
     }
 
-    /// The first of `lo..hi` at which `low` no longer holds, `low` holding for a prefix of them.
     fn partition_point(&self, lo: usize, hi: usize, low: &dyn Fn(&Slot) -> bool) -> usize {
         let (mut lo, mut hi) = (lo, hi);
         while lo < hi {
@@ -937,8 +818,6 @@ impl<'a> Entries<'a> {
     }
 }
 
-/// The entries under one name, in name order: every entry of `lo..hi`, which its first `prefix`
-/// bytes open; a dead one is passed over.
 #[derive(Clone, Copy)]
 struct Held<'h, 'a> {
     entries: &'h Entries<'a>,
@@ -947,8 +826,6 @@ struct Held<'h, 'a> {
     prefix: u32,
 }
 
-/// A place or a length a [`Held`] keeps narrowed, so a map's keys hold half the words each: a
-/// container holds far fewer entries than `u32::MAX`.
 fn narrow(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
 }
@@ -958,7 +835,6 @@ fn wide(at: u32) -> usize {
 }
 
 impl<'h, 'a> Held<'h, 'a> {
-    /// Its live entries, each with its number.
     fn live(self) -> impl Iterator<Item = (usize, &'a Slot)> + 'h {
         (wide(self.lo)..wide(self.hi)).filter_map(move |at| {
             self.entries
@@ -968,15 +844,12 @@ impl<'h, 'a> Held<'h, 'a> {
         })
     }
 
-    /// The entry named the prefix itself: a declared map's or set's head, a count's sum, a
-    /// cell's or a plain key's value.
     fn own(self) -> Option<(usize, &'a Slot)> {
         self.live()
             .next()
             .filter(|(_, slot)| slot.name.len() == wide(self.prefix))
     }
 
-    /// The entries past the own one: a map's keys, a set's members.
     fn under(self) -> Self {
         Self {
             lo: self.own().map_or(self.lo, |(at, _)| narrow(at + 1)),
@@ -984,7 +857,6 @@ impl<'h, 'a> Held<'h, 'a> {
         }
     }
 
-    /// A plain key's, a cell's or a count's entry, none where the root holds none.
     fn value(self) -> Result<Option<&'a Value>, Error> {
         let mut live = self.live();
         match (live.next(), live.next()) {
@@ -996,9 +868,6 @@ impl<'h, 'a> Held<'h, 'a> {
         }
     }
 
-    /// The live entry at or past `from` below `hi` that opens a key, the key it spells and the
-    /// end of the entries under it, which stand together since no key's name is a prefix of
-    /// another's; and the end of the entries whose names spell a key of its length.
     fn head(self, from: u32, hi: u32) -> Result<Option<(Head<'a>, u32)>, Error> {
         let Some((first_at, first)) = (Self {
             lo: from,
@@ -1043,8 +912,6 @@ impl<'h, 'a> Held<'h, 'a> {
     }
 }
 
-/// A key's entries as [`Keyed`] holds them: the key, its entries `lo..end`, and the bytes of
-/// their names it spans.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Head<'a> {
     key: &'a str,
@@ -1053,10 +920,6 @@ struct Head<'a> {
     prefix: u32,
 }
 
-/// A map's keys in UTF-8 order, each with the entries under it. A name spells its key behind
-/// its length, so the entries stand by length, then by bytes: each length's run is in UTF-8
-/// order already, and the runs merge through a heap of one head a run, so a walk holds one
-/// entry a key length, never one a key.
 struct Keyed<'h, 'a> {
     held: Held<'h, 'a>,
     heads: BinaryHeap<Reverse<(Head<'a>, u32)>>,
@@ -1098,7 +961,6 @@ impl<'h, 'a> Keyed<'h, 'a> {
     }
 }
 
-/// A keyed diff as it walks: the path it stands at and the edits so far.
 #[derive(Default)]
 struct Walk<'a> {
     path: Vec<&'a str>,
@@ -1112,11 +974,7 @@ impl<'a> Walk<'a> {
         self.out.push((path, edit));
     }
 
-    /// The edits that take `base` to `written` at the path, a value of `kind`: a count its
-    /// difference, a cell its value, a set its removes then its adds by index key, a map each key
-    /// in key order, a plain one assigned when its bytes changed and unset when dropped, a
-    /// declared one diffed by its kind and unset when dropped; a declared key the base lacks that
-    /// its write changes nothing in is reached (docs/spec/fields/kinds.yaml, Unwritten).
+    /// docs/spec/fields/kinds.yaml, Unwritten
     fn at(
         &mut self,
         kind: &Kind,
@@ -1177,10 +1035,6 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// A set's members against the entries under its name: each written member's index key is
-    /// spelled once and found among the held names, and a member is read back from its name. A
-    /// member holding a commit timestamp is refused: its key would spell a null, not the stamped
-    /// value ([`Values::pending`]).
     fn set(&mut self, base: Option<Held<'_, 'a>>, written: &'a Value) -> Result<(), Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
@@ -1234,7 +1088,6 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// A map's held keys and written keys, joined in key order.
     fn map(
         &mut self,
         kind: &Kind,

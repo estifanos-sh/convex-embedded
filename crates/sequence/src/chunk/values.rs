@@ -1,24 +1,4 @@
-//! A rich text's mark values, held once a field (docs/spec/fields/log.yaml, Valued): a mark op's
-//! value takes the id of an equal value of its key the chars it paints touch or cover, or else is
-//! given an id when it is folded, past every id the field gave, and entered in the last value
-//! chunk; a chunk's mark section names the id, never the value, so a chunk's bytes are its
-//! chars and keys whatever its marks hold. Each value stands in an entry of a value chunk with the
-//! number of stored chunks that name it, value chunks in id order beside the router (`Valued`),
-//! each found by the least id it may hold, so a fold reads only the value chunks of the ids it
-//! touched. A container is born with one value chunk, and its last is never dropped.
-//!
-//! ```text
-//! values = uv(n) (uv(id − previous id) uv(refs) value)*          -- in id order
-//! valued = uv(given) uv(n) (u32(chunk) u32(first) u32(version))*  -- the control's, a rich text's
-//! ```
-//!
-//! A fold's finish counts, for each id, the chunks naming it that it wrote less those it read
-//! ([`Counts`]), and [`Valued::apply`] adds the counts to the entries: an entry whose count falls
-//! to none, a value the fold gave that no chunk it wrote names among them, leaves, and a value
-//! chunk left empty leaves the directory and the store, so dropping a value costs the chunks that
-//! stopped naming it. A value chunk past the bound splits in halves by id, a value past it alone in its chunk,
-//! which Parted cuts as it cuts every document (docs/spec/fields/log.yaml, Parted).
-//! `packages/embedded/src/sequence/chunk/values.ts` is the same.
+//! docs/spec/fields/log.yaml, Valued, Parted
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry as Held;
@@ -32,7 +12,6 @@ use super::fold::Split;
 use super::key::Inc;
 use super::{Chosen, ChosenSet};
 
-/// One value: its id, the chunks that name it, and the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: u32,
@@ -40,7 +19,6 @@ pub struct Entry {
     pub value: Value,
 }
 
-/// A value chunk: its entries in id order.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Values {
     pub number: Inc,
@@ -56,7 +34,6 @@ impl Values {
         }
     }
 
-    /// The value `id` names, if this chunk holds it.
     #[must_use]
     pub fn get(&self, id: u32) -> Option<&Value> {
         self.entries
@@ -66,7 +43,6 @@ impl Values {
             .map(|entry| &entry.value)
     }
 
-    /// The id it names last, none when it holds none.
     #[must_use]
     pub fn last(&self) -> u32 {
         self.entries.last().map_or_default(|entry| entry.id)
@@ -125,8 +101,6 @@ impl Values {
     }
 }
 
-/// One value chunk as the directory names it: its number, the least id it may hold and the fold
-/// that last wrote it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Shelf {
     pub number: Inc,
@@ -134,15 +108,12 @@ pub struct Shelf {
     pub version: u32,
 }
 
-/// A rich text's value chunks in id order, and the ids given.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Valued {
     pub given: u32,
     pub shelves: Vec<Shelf>,
 }
 
-/// What a fold's finish changes of a rich text's values: the chunks naming each id that it wrote,
-/// less those it read, and the ids its ops gave.
 #[derive(Clone, Debug, Default)]
 pub struct Counts {
     pub counts: BTreeMap<u32, i64>,
@@ -150,7 +121,6 @@ pub struct Counts {
 }
 
 impl Counts {
-    /// Each id `chunk` names, counted `by`.
     pub fn count(&mut self, chunk: &Chunk, by: i64) {
         let mut named = ChosenSet::default();
         for stretch in &chunk.marks.stretches {
@@ -160,7 +130,6 @@ impl Counts {
         }
     }
 
-    /// The ids whose entries a finish changes: each counted, and each given.
     fn changed(&self) -> impl Iterator<Item = (u32, i64)> + '_ {
         self.counts
             .iter()
@@ -174,7 +143,6 @@ impl Counts {
     }
 }
 
-/// What [`Valued::apply`] wrote: the value chunks it changed or made, and those it emptied.
 #[derive(Debug, Default)]
 pub struct Applied {
     pub written: Vec<Values>,
@@ -182,14 +150,11 @@ pub struct Applied {
 }
 
 impl Valued {
-    /// An id for a value an op gives, past every id given and `last`, the last value chunk's
-    /// last.
     pub fn give(&mut self, last: u32) -> u32 {
         self.given = self.given.max(last) + 1;
         self.given
     }
 
-    /// The value chunk that holds `id` if any does.
     #[must_use]
     pub fn find(&self, id: u32) -> Option<Inc> {
         let at = self.shelves.partition_point(|shelf| shelf.first <= id);
@@ -198,7 +163,6 @@ impl Valued {
             .map(|shelf| shelf.number)
     }
 
-    /// The value chunks `counts` reaches: those of each id whose entry it changes.
     #[must_use]
     pub fn reached(&self, counts: &Counts) -> Vec<Inc> {
         let mut out: Vec<Inc> = counts
@@ -210,9 +174,6 @@ impl Valued {
         out
     }
 
-    /// `counts` added to the entries `read` answers the value chunks of, an entry left at none
-    /// dropped: a chunk `split` passes split in halves by id, each written at `version`; a chunk
-    /// left empty dropped, but the directory's only one.
     pub fn apply(
         &mut self,
         counts: &Counts,
@@ -301,7 +262,6 @@ impl Valued {
         Ok(out)
     }
 
-    /// A rich text's first value directory: one empty chunk, numbered `number`.
     #[must_use]
     pub fn empty(number: Inc) -> Self {
         Self {
@@ -346,7 +306,6 @@ impl Valued {
     }
 }
 
-/// The value `id` names among `values`, value chunks in id order.
 pub fn lookup<'a>(values: &[&'a Values], id: u32) -> Result<&'a Value, Error> {
     let at = values.partition_point(|chunk| chunk.entries.last().is_none_or(|last| last.id < id));
     values
