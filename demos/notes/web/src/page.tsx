@@ -32,7 +32,7 @@ import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
 import { FirstSpace } from "./new-space";
 import { SpaceName } from "./space-name";
-import { Status } from "./status";
+import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
 import { ago, Banner, Empty, Loading, Region, SealedRow, unheld, when, type Failure } from "./ui";
@@ -105,7 +105,7 @@ function Load(props: { id: Id<"pages"> }): ReactElement {
           body="It was deleted, or you're no longer a member of its space."
         >
           <button className="button" type="button" onClick={() => router.go({ kind: "home" })}>
-            Go to Notes
+            Go to Home
           </button>
         </Empty>
       </div>
@@ -125,6 +125,10 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
   const { id, page, meta } = props;
   const shell = useShell();
   useEffect(() => router.settle(id, page._id), [id, page._id]);
+  const shown = named(page) || "Untitled";
+  useEffect(() => {
+    document.title = shown;
+  }, [shown]);
   const space = useQuery(api.spaces.get, { id: page.space });
   const sealed = space?.space.kind === "private";
   const [viewing, setViewing] = useState<EmbeddedRevision | null>(null);
@@ -329,7 +333,7 @@ function TopBar(props: {
         ))}
       </nav>
       <div className="topActions">
-        {shell.compact ? <Status /> : null}
+        {shell.compact ? <Badge /> : null}
         {props.children}
       </div>
     </header>
@@ -580,7 +584,6 @@ export function Home(): ReactElement {
   if (lock.kind === "locked") return <Locked />;
   return (
     <div className="grouped">
-      <h1 className="largeTitle">Notes</h1>
       <Region>
         <Start />
       </Region>

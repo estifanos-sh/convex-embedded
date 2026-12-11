@@ -138,7 +138,7 @@ private struct Links: View {
     } footer: {
       Footer(
         workspace.app?.site == nil
-          ? "This build of Notes names no web address for links, so it can't make one."
+          ? "This build names no web address for links, so it can't make one."
           : "Share opens AirDrop and Messages. Each link adds one person. Turn a link off to stop anyone joining with it.")
     }
     if case .shown(let link, let joins) = minted {

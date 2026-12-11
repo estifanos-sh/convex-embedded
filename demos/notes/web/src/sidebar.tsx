@@ -23,7 +23,7 @@ import { SpaceName } from "./space-name";
 import { router, session } from "./lib/client";
 import { useLock } from "./keys";
 import { DeviceMark, Person } from "./mark";
-import { Status } from "./status";
+import { Badge } from "./status";
 import { useShell } from "./shell";
 import { Banner, Loading, Region, SealedRow, unheld, type Failure } from "./ui";
 
@@ -48,13 +48,7 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
     <nav className="sidebar" aria-label="Workspace">
       <header className="sidebarHead">
         <div className="sidebarTitleRow">
-          <button
-            className="sidebarTitle"
-            type="button"
-            onClick={() => router.go({ kind: "home" })}
-          >
-            Notes
-          </button>
+          <Badge />
           {shell.compact ? null : (
             <button
               className="iconButton"
@@ -67,7 +61,6 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
             </button>
           )}
         </div>
-        <Status />
       </header>
       <button className="sidebarSearch" type="button" onClick={shell.search}>
         <Icon name="search" size={18} />
@@ -75,6 +68,16 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
         <kbd>⌘K</kbd>
       </button>
       <div className="sidebarScroll">
+        <div className="sidebarSection">
+          <button
+            className="sidebarRow"
+            type="button"
+            data-active={route.kind === "home" ? "" : undefined}
+            onClick={() => router.go({ kind: "home" })}
+          >
+            <span className="rowTitle">Home</span>
+          </button>
+        </div>
         <Region fallback={quiet}>
           <Favorites route={route} />
         </Region>

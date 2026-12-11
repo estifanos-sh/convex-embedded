@@ -282,8 +282,8 @@ fun explain(error: Throwable): String =
         else -> when (codeOf(error)) {
             EmbeddedErrorCode.UNHELD -> "This needs the internet. It works once you’re back online."
             EmbeddedErrorCode.OFFLINE -> "You’re offline. Try again once you’re back online."
-            EmbeddedErrorCode.INVALID_ARGUMENT -> "That code isn’t one Notes can use. Check it and try again."
-            else -> if (appCode(error) != null) "Notes couldn’t do that. Try again, and if it keeps happening, reopen the page." else describe(error)
+            EmbeddedErrorCode.INVALID_ARGUMENT -> "That code can’t be used here. Check it and try again."
+            else -> if (appCode(error) != null) "That didn’t work. Try again, and if it keeps happening, reopen the page." else describe(error)
         }
     }
 

@@ -170,7 +170,7 @@ private fun Drawer(workspace: Workspace, close: () -> Unit) {
             close()
             workspace.go(route, replace = route == Route.Home)
         }
-        NavigationDrawerItem(label = { Text("Notes") }, selected = workspace.route == Route.Home, onClick = { place(Route.Home) }, modifier = Modifier.padding(horizontal = 12.dp))
+        NavigationDrawerItem(label = { Text("Home") }, selected = workspace.route == Route.Home, onClick = { place(Route.Home) }, modifier = Modifier.padding(horizontal = 12.dp))
         NavigationDrawerItem(label = { Text("Devices") }, selected = workspace.route == Route.Devices, onClick = { place(Route.Devices) }, modifier = Modifier.padding(horizontal = 12.dp))
         NavigationDrawerItem(label = { Text("Trash") }, selected = workspace.route == Route.Trash, onClick = { place(Route.Trash) }, modifier = Modifier.padding(horizontal = 12.dp))
         HorizontalDivider(Modifier.padding(horizontal = 28.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
@@ -202,7 +202,7 @@ fun SignInScreen(app: AppModel) {
         verticalArrangement = Arrangement.Center,
     ) {
         Column(Modifier.widthIn(max = 480.dp)) {
-            Text("Notes", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
+            Text("Sign in", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
             Spacer(Modifier.height(12.dp))
             Text("Your pages on every device, online or not.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(36.dp))

@@ -36,7 +36,7 @@ private struct SignInScreen: View {
     let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
     VStack(alignment: .leading, spacing: 0) {
       Spacer()
-      Text("Notes")
+      Text("Sign in")
         .font(.largeTitle.bold())
         .foregroundStyle(Theme.contentPrimary)
       Text("Your pages on every device, online or not.")

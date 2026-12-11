@@ -217,7 +217,7 @@ private struct Stopped: View {
         Button("Try again", action: again).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
         Button("Not now", action: leave).buttonStyle(Quiet()).padding(.top, Theme.spaceXs)
       } else {
-        Button("Go to Notes", action: leave).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
+        Button("Go to Home", action: leave).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
       }
       Spacer()
       Spacer()

@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Embedded scans the code another of your devices shows, to add it to your account.</string>
+	<string>Scans the code another of your devices shows, to add it to your account.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Embedded syncs your edits straight to your other devices on this network.</string>
+	<string>Syncs your edits straight to your other devices on this network.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Embedded asks for Face ID before it adds another device to your account.</string>
+	<string>Asks for Face ID before adding another device to your account.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_convex-embedded._udp</string>

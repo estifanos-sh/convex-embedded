@@ -50,8 +50,8 @@ export function Scanner({
           <View style={styles.ask}>
             <Prose center>
               {permission?.canAskAgain === false
-                ? "Camera access is off for Notes. Turn it on in Settings to scan a code."
-                : "Notes uses the camera to read the code on your other device."}
+                ? "Camera access is off. Turn it on in Settings to scan a code."
+                : "The camera reads the code on your other device."}
             </Prose>
             {permission?.canAskAgain === false ? null : (
               <Button label="Allow camera" onPress={() => void request()} />

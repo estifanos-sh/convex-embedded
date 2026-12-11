@@ -43,7 +43,7 @@ function FatalStartupError(props: FatalFailure): ReactElement {
   const guidance = startupFailureGuidance(props.message);
   return (
     <main className="fatalStartupError" role="alert">
-      <h1>Convex Embedded could not start</h1>
+      <h1>This couldn’t start</h1>
       {guidance === null ? null : <p>{guidance}</p>}
       <p>{props.message}</p>
     </main>

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Convex Embedded",
+    "name": "Embedded",
     "slug": "convex-embedded-demo",
     "scheme": "convex-embedded-demo",
     "version": "1.0.0",
@@ -12,7 +12,7 @@
       "bundleIdentifier": "dev.convex.embedded.demo",
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocalNetworkUsageDescription": "Notes syncs your edits straight to your other devices on this network.",
+        "NSLocalNetworkUsageDescription": "Syncs your edits straight to your other devices on this network.",
         "NSBonjourServices": ["_convex-embedded._udp"]
       }
     },
@@ -25,7 +25,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Notes reads the code on your other device to add it to your account.",
+          "cameraPermission": "Reads the code on your other device to add it to your account.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }

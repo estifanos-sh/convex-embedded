@@ -87,7 +87,7 @@ export function sentence(state: Stance): string | null {
       : `${edits(state.unsent)} ${state.unsent === 1 ? "is" : "are"} waiting to send.`;
   switch (state.kind) {
     case "outdated":
-      return `Update Notes to keep syncing. ${waiting}`;
+      return `Update to keep syncing. ${waiting}`;
     case "stopped":
       return `Syncing stopped. ${waiting}`;
     case "offline":

@@ -985,23 +985,42 @@
     margin-right: -4px;
   }
 
-  .sidebarTitle {
-    border-radius: 6px;
-    font-size: var(--scale-title-size);
-    line-height: var(--scale-title-line);
-    font-weight: var(--weight-bold);
-    letter-spacing: -0.3px;
+  /* Sync as the mobile apps' badge: its icon and a word or two, which opens Settings. */
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    height: 32px;
+    border-radius: 999px;
+    padding: 0 12px 0 10px;
+    background: var(--background-secondary);
+    box-shadow: inset 0 0 0 1px var(--line-standard);
+    color: var(--content-primary);
+    font-size: var(--scale-subhead-size);
+    font-weight: var(--weight-medium);
   }
 
-  .status {
-    margin-top: 2px;
+  .badge:hover {
+    background: var(--background-hover);
+  }
+
+  .badge[data-quiet] {
     color: var(--content-secondary);
-    font-size: var(--scale-footnote-size);
-    line-height: var(--scale-footnote-line);
   }
 
-  .topActions .status {
-    margin: 0 8px 0 0;
+  .badge[data-link="stopped"] {
+    color: var(--content-error);
+  }
+
+  .badgeText {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topActions .badge {
+    margin-right: 8px;
   }
 
   .sidebarSearch {

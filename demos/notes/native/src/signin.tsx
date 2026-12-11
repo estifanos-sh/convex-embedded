@@ -45,7 +45,7 @@ export function SignInScreen() {
           </QueryBoundary>
         </View>
         <Text accessibilityRole="header" style={[text.page, styles.title]}>
-          Notes
+          Sign in
         </Text>
         <Text style={[text.prose, styles.lede]}>Your pages on every device, online or not.</Text>
         <View style={styles.form}>

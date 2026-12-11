@@ -104,7 +104,7 @@ function Invited(props: { token: string }): ReactElement {
         body="Someone else joined with it, or it was turned off. Ask for a new one."
       >
         <button className="button" type="button" onClick={() => router.go({ kind: "home" })}>
-          Go to Notes
+          Go to Home
         </button>
       </Empty>
     );

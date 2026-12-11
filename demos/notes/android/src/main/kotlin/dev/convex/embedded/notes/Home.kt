@@ -87,7 +87,16 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
-            item(key = "title") { LargeTitle("Notes", standing(app.connection, app.session)) }
+            standing(app.connection, app.session)?.let { line ->
+                item(key = "standing") {
+                    Text(
+                        line,
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (workspace.locked) {
                 item(key = "locked") {
                     Card(

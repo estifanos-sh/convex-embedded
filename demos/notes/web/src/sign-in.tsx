@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type ReactElement } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactElement } from "react";
 
 import type { Session, SessionState } from "./lib/session";
 
@@ -9,6 +9,9 @@ import type { Session, SessionState } from "./lib/session";
  */
 export function SignIn(props: { session: Session }): ReactElement {
   const [draft, setDraft] = useState("");
+  useEffect(() => {
+    document.title = "Sign in";
+  }, []);
   return (
     <main className="signIn">
       <form
@@ -18,7 +21,7 @@ export function SignIn(props: { session: Session }): ReactElement {
           props.session.signIn(draft);
         }}
       >
-        <h1 className="largeTitle">Notes</h1>
+        <h1 className="largeTitle">Sign in</h1>
         <p className="lede">Your pages on every device, online or not.</p>
         <input
           className="input"

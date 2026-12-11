@@ -165,7 +165,7 @@ fun standing(connection: Connection, session: SessionState): String? {
     val saved = if (connection.unsent > 0) "${counted(connection.unsent, "edit")} wait on this phone." else "Your edits are saved on this phone."
     val nearby = if (linked > 0) " ${if (linked == 1) "One of your devices is" else "$linked of your devices are"} connected directly." else ""
     return when (phase(connection)) {
-        Phase.Outdated -> "Update Notes to keep syncing. $saved"
+        Phase.Outdated -> "Update to keep syncing. $saved"
         Phase.Stopped -> "Syncing stopped. $saved"
         Phase.Offline -> "Offline. $saved$nearby"
         Phase.Synced, Phase.Unsettled, Phase.Dialed -> nearby.trim().ifEmpty { null }
@@ -184,7 +184,7 @@ fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -
                 Spacer(Modifier.height(12.dp))
                 Text(
                     (if (unsent > 0) "${counted(unsent, "edit")} ${if (unsent == 1) "is" else "are"} saved on this phone. " else "") +
-                        "You can keep writing. Sync starts again when the network returns or Notes reopens.",
+                        "You can keep writing. Sync starts again when the network returns or you reopen the app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

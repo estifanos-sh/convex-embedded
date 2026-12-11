@@ -198,8 +198,8 @@ export function AddScreen({ screen }: { screen: string }) {
     <Pushed screen={screen} title="Add a device">
       <View style={styles.pad}>
         <Text style={[text.prose, styles.muted]}>
-          On the new device, open Notes and sign in as {name}. It shows a code with its mark in the
-          middle: scan it with Scan its code. If this device has no camera, choose Show a code
+          On the new device, open the app and sign in as {name}. It shows a code with its mark in
+          the middle: scan it with Scan its code. If this device has no camera, choose Show a code
           instead and scan that with the new device.
         </Text>
       </View>

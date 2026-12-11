@@ -54,7 +54,7 @@ export function LockedScreen({
   const recover = () =>
     menus.ask({
       title: "Use a recovery code",
-      message: "The code you wrote down when you first used Notes.",
+      message: "The code you wrote down when you made your first private space.",
       placeholder: "XXXXXXX-XXXXXXX-XXXXXX-XXXXXX",
       action: "Add",
       answer: tried,

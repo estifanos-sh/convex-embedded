@@ -1,7 +1,8 @@
 import { useConvexConnectionState } from "convex/react";
-import { memo, useSyncExternalStore, type ReactElement } from "react";
+import { useSyncExternalStore, type ReactElement } from "react";
 
-import { paused, peers } from "./lib/client";
+import { Icon } from "./icon";
+import { paused, peers, router } from "./lib/client";
 import { useFailure } from "./lib/failure";
 import { useProtocol } from "./lib/protocol";
 
@@ -48,18 +49,40 @@ export function useSync(): Sync {
   };
 }
 
-/** The sync state in words. State is words; only a stop reads in the error colour. */
-export function Status(): ReactElement {
+/**
+ * Sync as the mobile apps' badge: its icon and a word or two, always shown, which opens Settings.
+ * State is words; only a stop reads in the error colour.
+ */
+export function Badge(): ReactElement {
   const sync = useSync();
   return (
-    <Said
-      link={sync.link}
-      unsent={sync.unsent}
-      links={sync.links}
-      waiting={sync.waiting}
-      message={sync.message}
-    />
+    <button
+      className="badge"
+      type="button"
+      data-link={sync.link}
+      data-quiet={sync.link === "synced" && sync.links === 0 ? "" : undefined}
+      onClick={() => router.go({ kind: "settings" })}
+    >
+      <Icon name={glyph(sync)} size={18} />
+      <span className="badgeText">{phrase(sync)}</span>
+    </button>
   );
+}
+
+function glyph(sync: Sync): "nearby" | "synced" | "unsettled" | "offline" | "refused" {
+  if (sync.links > 0) return "nearby";
+  switch (sync.link) {
+    case "synced":
+      return "synced";
+    case "unsettled":
+    case "dialed":
+      return "unsettled";
+    case "offline":
+    case "outdated":
+      return "offline";
+    case "stopped":
+      return "refused";
+  }
 }
 
 /** Sync in a word or two, as the badge and the Settings row say it, as the mobile apps do. */
@@ -113,41 +136,3 @@ export function sentences(sync: Sync): string | null {
 function edits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
-
-function said(link: Link, unsent: number): string {
-  switch (link) {
-    case "synced":
-      return "Up to date";
-    case "unsettled":
-      return `Sending ${edits(unsent)}`;
-    case "offline":
-      return unsent > 0
-        ? `Offline. ${edits(unsent)} wait on this browser.`
-        : "Offline. Your notes are on this browser.";
-    case "dialed":
-      return "Connecting";
-    case "outdated":
-      return "Reload to keep syncing: this version is out of date.";
-    case "stopped":
-      return "Syncing stopped.";
-  }
-}
-
-const Said = memo(function Said(props: {
-  link: Link;
-  unsent: number;
-  links: number;
-  waiting: boolean;
-  message: string | null;
-}): ReactElement {
-  const { link, links } = props;
-  return (
-    <div className="status" data-link={link} role="status">
-      <p>{props.waiting && link !== "stopped" ? "Waiting to sign in" : said(link, props.unsent)}</p>
-      {link === "stopped" && props.message !== null ? <p>{props.message}</p> : null}
-      {links > 0 ? (
-        <p>{links === 1 ? "Linked directly to 1 device" : `Linked directly to ${links} devices`}</p>
-      ) : null}
-    </div>
-  );
-});

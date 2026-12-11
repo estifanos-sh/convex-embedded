@@ -201,7 +201,7 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
                                 (minted as? Minted.Failed)?.let { ErrorText(it.message, Modifier.padding(top = 12.dp)) }
                                 Text(
                                     if (LINK.isEmpty()) {
-                                        "This build of Notes has no web address to put in a link. Build it with the deployment it syncs with."
+                                        "This build has no web address to put in a link. Build it with the deployment it syncs with."
                                     } else {
                                         "Share link opens Nearby Share and your messaging apps. Each link adds one person. Turn a link off to stop anyone joining with it."
                                     },
@@ -421,7 +421,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
             Empty(
                 "This invite didn’t open",
                 state.message,
-                action = if (state.again) "Try again" to join::open else "Go to Notes" to workspace::back,
+                action = if (state.again) "Try again" to join::open else "Go to Home" to workspace::back,
             )
         }
         is JoinModel.State.Opened -> {
@@ -435,7 +435,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
                     Empty(
                         "This link doesn’t work anymore",
                         "Someone else joined with it, or it was turned off. Ask for a new one.",
-                        action = "Go to Notes" to workspace::back,
+                        action = "Go to Home" to workspace::back,
                     )
                 }
                 invited is Live.State.Ready -> invited.value?.let { Invitation(workspace, join, it, state.inside) }

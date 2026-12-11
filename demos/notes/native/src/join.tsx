@@ -49,7 +49,7 @@ export function JoinScreen({ screen, text: invite }: { screen: string; text: str
     <Frame screen={screen}>
       {invite === "" ? (
         <Empty body="Open the whole link you were sent." title="This link is missing its last part">
-          <Button label="Go to Notes" onPress={close} />
+          <Button label="Go to Home" onPress={close} />
         </Empty>
       ) : mine && joining.kind === "opened" ? (
         <Invited onClose={close} token={joining.token} />
@@ -99,7 +99,7 @@ function Invited({ token, onClose }: { token: string; onClose: () => void }) {
   if (answer === null)
     return (
       <Empty body={GONE} title="This link doesn’t work anymore">
-        <Button label="Go to Notes" onPress={onClose} />
+        <Button label="Go to Home" onPress={onClose} />
       </Empty>
     );
   return (

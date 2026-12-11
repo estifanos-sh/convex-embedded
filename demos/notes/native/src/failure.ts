@@ -31,7 +31,7 @@ export function said(error: unknown): string {
       case "EMBEDDED_UNHELD":
         return "Waiting for the deployment: connect to finish this.";
       case "EMBEDDED_STORAGE":
-        return "Notes couldn’t open what it keeps on this device. Close Notes and open it again.";
+        return "What this device keeps couldn’t be opened. Close the app and open it again.";
       default:
         return error.message;
     }

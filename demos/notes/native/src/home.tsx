@@ -339,7 +339,7 @@ export function GlassBar() {
 /** Room under the list for the floating controls. */
 export const barRoom = 48 + 2 * space.lg;
 
-/** Android's home head: the menu and search in the top app bar, then the headline. */
+/** Android's home head: the menu and search in the top app bar. */
 export function HomeHead() {
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
@@ -361,9 +361,6 @@ export function HomeHead() {
           size={24}
         />
       </View>
-      <Text accessibilityRole="header" style={[text.large, styles.headline]}>
-        Notes
-      </Text>
     </View>
   );
 }
@@ -548,12 +545,6 @@ function sheet(colors: Palette) {
       alignItems: "center",
       justifyContent: "space-between",
     },
-    headline: {
-      paddingHorizontal: space.xl,
-      paddingTop: space.sm,
-      paddingBottom: space.md,
-      color: colors.content.primary,
-    },
     fab: {
       position: "absolute",
       right: space.lg,
@@ -588,9 +579,6 @@ export function Sidebar() {
   return (
     <View>
       <View style={styles.head}>
-        <Text accessibilityRole="header" style={[text.large, styles.title]}>
-          Notes
-        </Text>
         <MoreButton />
       </View>
       <Pressable
@@ -614,9 +602,8 @@ function sidebarSheet(colors: Palette) {
       paddingTop: space.sm,
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "space-between",
+      justifyContent: "flex-end",
     },
-    title: { color: colors.content.primary },
     search: {
       minHeight: 40,
       marginHorizontal: space.lg,

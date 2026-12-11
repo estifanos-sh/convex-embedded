@@ -12,6 +12,7 @@ import type { Id } from "~convex/_generated/dataModel";
 
 import { Icon } from "./icon";
 import { router, session, titles } from "./lib/client";
+import type { Route } from "./lib/route";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
 import { Join, ScanJoin } from "./join";
@@ -62,6 +63,14 @@ type Overlay =
 
 const none: Overlay = { kind: "none" };
 
+/** The tab's title on each screen but a page, which its own title names. */
+const screens = {
+  home: "Home",
+  trash: "Trash",
+  settings: "Settings",
+  join: "Invitation",
+} satisfies Record<Exclude<Route["kind"], "page">, string>;
+
 function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
   const { viewport } = props;
   const compact = useSyncExternalStore(viewport.subscribe, () => viewport.compact);
@@ -102,6 +111,10 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
   );
 
   useEffect(() => router.subscribe(() => setDrawer(false)), []);
+
+  useEffect(() => {
+    if (route.kind !== "page") document.title = screens[route.kind];
+  }, [route.kind]);
 
   useEffect(() => () => titles.clear(), []);
 
