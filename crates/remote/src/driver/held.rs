@@ -201,6 +201,9 @@ pub(crate) struct Watch {
     waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
     reasked: BTreeSet<Row>,
+    /// docs/spec/sync/peers.yaml, Ranked: the held fields placing others' records as of the last
+    /// hold, the fields a transition's current reads are among.
+    placing: BTreeSet<String>,
     /// docs/spec/sync/remote.yaml, Transited
     seen: u64,
     unread: BTreeSet<QueryId>,
@@ -260,6 +263,7 @@ impl Watch {
             }
         };
         let at = versions.keys().position(|held| held == name);
+        crate::visit(at.map_or(versions.len(), |at| 2 * (at + 1)));
         *follow = Follow::Current { query, versions };
         let at = at.ok_or_else(|| undecoded("follow"))?;
         let wire = Spans::exact(value, "follow answer", &["follow"])?;
@@ -285,7 +289,12 @@ impl Watch {
     ) -> RemoteResult<Vec<(String, Chunks)>> {
         let mut out = Vec::with_capacity(landed.len());
         for (field, value) in landed {
-            let Some((name, _)) = self.wired.iter().find(|(_, wired)| **wired == field) else {
+            let Some((name, _)) = self
+                .wired
+                .iter()
+                .inspect(|_| crate::visit(1))
+                .find(|(_, wired)| **wired == field)
+            else {
                 continue;
             };
             let chunks = chunks(value.bytes(), held.writer, None)?;
@@ -410,27 +419,51 @@ impl Watch {
         Ok(())
     }
 
-    /// docs/spec/sync/remote.yaml, Transited
+    /// docs/spec/sync/remote.yaml, Transited: the held fields placing others' records whose
+    /// chunks read stands answered unchanged at this transition, found among those placing at
+    /// the last hold and those Held marked since, never by a walk of every open read.
     fn current(
         &self,
         session: &mut Session,
         held: &Held,
         answered: &BTreeMap<Want, SubscriberId>,
     ) -> Vec<String> {
-        self.open
+        let every = if held.dirtied().is_none() {
+            held.names()
+        } else {
+            Vec::new()
+        };
+        let candidates: BTreeSet<&String> = self
+            .placing
             .iter()
-            .filter_map(|(want, open)| match want {
-                Want::Chunks(name, ..)
-                    if held.placing(name)
-                        && !answered.contains_key(want)
-                        && !self.withheld.contains(name)
-                        && session.base.lift(open.subscriber).is_some() =>
-                {
-                    Some(name.clone())
-                }
-                Want::Chunks(..) | Want::Status(..) | Want::Markers(_) => None,
-            })
-            .collect()
+            .chain(held.dirtied().into_iter().flatten())
+            .chain(&every)
+            .collect();
+        let mut current = Vec::new();
+        for name in candidates {
+            crate::visit(1);
+            if !held.placing(name) || self.withheld.contains(name) {
+                continue;
+            }
+            let stands = self.chunks_of(name).any(|(want, open)| {
+                !answered.contains_key(want) && session.base.lift(open.subscriber).is_some()
+            });
+            if stands {
+                current.push(name.clone());
+            }
+        }
+        current
+    }
+
+    /// The open chunks reads of `name`, whatever version and writer each asks at.
+    fn chunks_of(&self, name: &str) -> impl Iterator<Item = (&Want, &Open)> {
+        let from = Want::Chunks(name.to_owned(), None, [0; sequence::WRITER]);
+        let to = Want::Chunks(
+            name.to_owned(),
+            Some((u64::MAX, u64::MAX)),
+            [u8::MAX; sequence::WRITER],
+        );
+        self.open.range(from..=to)
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -545,9 +578,11 @@ impl Watch {
             }
         }
         moved |= self.unheld(session, &mut transition);
+        if !moved {
+            return Ok(None);
+        }
         transition.current = self.current(session, held, &answered);
-        moved |= !transition.current.is_empty() && !transition.status.is_empty();
-        Ok(moved.then_some((transition, ahead)))
+        Ok(Some((transition, ahead)))
     }
 
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -655,6 +690,11 @@ impl Watch {
         // docs/spec/fields/feeds.yaml, Reasked
         let mut refollow = std::mem::take(&mut self.reasked);
         for name in names {
+            if held.placing(&name) {
+                self.placing.insert(name.clone());
+            } else {
+                self.placing.remove(&name);
+            }
             let mut next = held.wants(&name);
             let (asker, last) = self
                 .asked
@@ -886,6 +926,7 @@ impl Watch {
         let versions: Versions = self
             .rows
             .iter()
+            .inspect(|_| crate::visit(1))
             .filter(|(_, held)| **held == row)
             .filter_map(|(name, _)| {
                 let (_, wants) = self.asked.get(name)?;
@@ -1311,6 +1352,7 @@ fn markers(
         let field = marker.string("field")?;
         let Some(name) = wired
             .iter()
+            .inspect(|_| crate::visit(1))
             .find_map(|(name, wire)| (*wire == field).then(|| name.clone()))
         else {
             continue;

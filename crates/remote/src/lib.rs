@@ -48,5 +48,19 @@ pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// docs/spec/sync/link.yaml, Counted: the held fields, reads, rows and records the driver's held
+/// bookkeeping visits, which must grow with what moved, never with what it holds.
+#[cfg(feature = "counters")]
+pub static HELD_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// docs/spec/sync/link.yaml, Counted
+#[inline]
+pub(crate) fn visit(count: usize) {
+    #[cfg(feature = "counters")]
+    HELD_VISITED.fetch_add(count as u64, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "counters"))]
+    let _ = count;
+}
+
 pub(crate) type ConvexArgs = ::value::Object;
 pub type RemoteResult<T> = Result<T, RemoteError>;

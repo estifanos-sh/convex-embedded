@@ -943,6 +943,7 @@ impl Held {
     pub fn deferring(&self) -> Vec<String> {
         self.fields
             .iter()
+            .inspect(|_| crate::visit(1))
             .filter(|(_, holding)| holding.deferred.is_some())
             .map(|(name, _)| name.clone())
             .collect()
@@ -1039,6 +1040,13 @@ impl Held {
         }
     }
 
+    /// docs/spec/sync/link.yaml, Folded: the fields marked since the last `changed`, or `None`
+    /// when every field counts as marked.
+    #[must_use]
+    pub const fn dirtied(&self) -> Option<&BTreeSet<String>> {
+        self.dirty.as_ref()
+    }
+
     /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn names(&self) -> Vec<String> {
@@ -1062,6 +1070,7 @@ impl Held {
         let names: BTreeSet<&String> = self
             .retracting
             .iter()
+            .inspect(|_| crate::visit(1))
             .filter(|(_, _, ts)| *ts <= through)
             .map(|(name, _, _)| name)
             .collect();
@@ -1126,7 +1135,12 @@ impl Held {
         let (run, call) = (self.lines.run, self.lines.call);
         let most_runs = (self.lines.contexts.saturating_sub(self.lines.held_back)
             / self.lines.per_run.max(1)) as usize;
-        let named: BTreeSet<String> = self.order.values().map(|(name, _)| name.clone()).collect();
+        let named: BTreeSet<String> = self
+            .order
+            .values()
+            .inspect(|_| crate::visit(1))
+            .map(|(name, _)| name.clone())
+            .collect();
         let mut keyed = BTreeSet::new();
         for name in named {
             if self.keys(fields, &name, None, false)? {
@@ -1715,6 +1729,7 @@ impl Held {
         let deferred: Vec<String> = self
             .fields
             .iter()
+            .inspect(|_| crate::visit(1))
             .filter(|(_, holding)| holding.deferred.is_some())
             .map(|(name, _)| name.clone())
             .collect();
@@ -1893,6 +1908,7 @@ impl Held {
     fn flipping(&self, id: u64) -> bool {
         self.fields
             .values()
+            .inspect(|_| crate::visit(1))
             .any(|holding| holding.flips.values().any(|(_, marker)| *marker == id))
     }
 

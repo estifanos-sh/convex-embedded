@@ -228,6 +228,24 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
         .collect::<Vec<_>>();
     deployment.transition_to(deployment.version.0, &quiet, at);
     deployment.drain()?;
+    // docs/spec/fields/feeds.yaml, Reasked: each row's capability, as a page answering it hands
+    // it, so its held body's read is asked rather than waiting ungranted.
+    let grants: Vec<_> = (0..n)
+        .map(|row| {
+            (
+                "notes".to_owned(),
+                format!("r{row}"),
+                "body".to_owned(),
+                "cap".to_owned(),
+                0,
+            )
+        })
+        .collect();
+    deployment
+        .store
+        .fields()
+        .grant_all(&grants)
+        .map_err(|error| error.to_string())?;
     for row in 0..n {
         typed(&deployment, row)?;
     }
