@@ -277,3 +277,23 @@ Grown:
 Asked:
   rule: No run of a page's query asks for more rows than the device asked for.
   from: [principles.Convex]
+
+Answered:
+  rule: >-
+    One paginated read answers as Convex's `paginate` does (convex-js `query_impl.ts` `paginate`,
+    convex-backend `async_syscall.rs` `query_page`), on the device and the deployment alike: its
+    options refused in Convex's order and text, its cursors read for its scope, and the page it walked
+    answered as `page`, `isDone`, `continueCursor`, `splitCursor` and `pageStatus`. A page with an
+    end, asked or pinned (Pin), runs to it and answers it; a page starting at the end of its range
+    reads nothing; a done page answers the range's end, provisional until a watch pins it
+    (Provisional).
+  from: [Paginated, Pin, Provisional, principles.Convex]
+
+Scoped:
+  rule: >-
+    A cursor is a read's position, a place in its order or its end, written one way (base64url of a
+    JSON record) and scoped to the kind and read that minted it: one that is no cursor, or names
+    another read, is refused with Convex's text (convex-backend `cursor_parse_error`,
+    `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks restart on. Nothing seals a
+    cursor: it positions a read its handler already authorizes, so a forged one discloses nothing.
+  from: [Cursors, principles.Convex, principles.Authorization]

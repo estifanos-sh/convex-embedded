@@ -5,50 +5,49 @@ import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
+import type {
+  Encoded,
+  Faults,
+  Integers,
+  Names,
+  Records,
+} from "../../../../docs/spec/runtime/value.yaml";
+import type { Protocol } from "../../../../docs/spec/runtime/calls.yaml";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
 const TWO_POW_35 = 2 ** 35;
-/** The high groups below which a zigzag value is a safe integer: under 2^53 in all. */
+/** {@link Integers} */
 const SAFE_HIGH = 2 ** 18;
 
-/**
- * What kind of wrong a refused byte string is (`Fault` in `crates/value`), which a codec with its
- * own refusal vocabulary names in its own words by overriding {@link Reader.fault}.
- */
+/** {@link Faults} */
 export type Fault = "truncated" | "nonCanonical" | "overflow" | "trailing" | "malformed";
 
-/**
- * The decoder of the call protocol (`crates/binding`) over one message. It admits only the
- * canonical encoding the Rust reader does, and reads bytes as views of the message, not copies.
- */
+/** {@link Protocol} {@link Encoded} */
 export class Reader {
   #view: DataView | undefined;
   private at = 0;
-  /** The halves of the last 64-bit varint {@link wide} read, 35 bits low and the rest high. */
+  /** {@link Integers} */
   #low = 0;
   #high = 0;
-  /** A run's strings once it read them, none before. */
+  /** {@link Records} */
   #text: Text | undefined;
-  /** Field names read so far by their hash, so a name every row repeats is built once. */
+  /** {@link Names} */
   #names = new Map<number, string>();
   #spots: Spot[] = [];
 
-  /** `see` is handed each string {@link value} reads, as it is read, and picks out the spotted. */
+  /** {@link Encoded} */
   constructor(
     private readonly message: Uint8Array,
     private readonly see?: (text: string) => boolean,
   ) {}
 
-  /** Where each string `see` picked out stands in what {@link value} read, in reading order. */
+  /** {@link Encoded} */
   get spots(): readonly Spot[] {
     return this.#spots;
   }
 
-  /**
-   * Places the spot of a string just read at `holder[key]`. A string is a leaf, so a spot still
-   * unplaced is the last one, of the value just read, and its container places it.
-   */
+  /** {@link Encoded} */
   private place(holder: unknown[] | Record<string, unknown>, key: number | string): void {
     const last = this.#spots[this.#spots.length - 1];
     if (last === undefined || last.holder !== undefined) return;
@@ -56,7 +55,7 @@ export class Reader {
     last.key = key;
   }
 
-  /** A view over the message, made when a float is first read: most messages hold none. */
+  /** {@link Encoded} */
   private get view(): DataView {
     const { message } = this;
     return (this.#view ??= new DataView(message.buffer, message.byteOffset, message.byteLength));
@@ -66,7 +65,7 @@ export class Reader {
     throw new EmbeddedInvariantError(`binding message: expected ${expected} at byte ${this.at}`);
   }
 
-  /** Refuses bytes that are `fault`: a malformed message, unless a codec names it otherwise. */
+  /** {@link Faults} */
   protected fault(_fault: Fault, expected: string): never {
     return this.refuse(expected);
   }
@@ -75,12 +74,12 @@ export class Reader {
     if (this.at !== this.message.length) this.fault("trailing", "the end of the message");
   }
 
-  /** Everything not yet read, as a view. */
+  /** {@link Encoded} */
   get rest(): Uint8Array {
     return this.message.subarray(this.at);
   }
 
-  /** The next `count` bytes, as a view of the message. */
+  /** {@link Encoded} */
   take(count: number): Uint8Array {
     if (this.at + count > this.message.length)
       this.fault("truncated", "the bytes a field declares");
@@ -93,7 +92,7 @@ export class Reader {
     return this.at === this.message.length;
   }
 
-  /** The length of a nested part, read, and where it ends. */
+  /** {@link Encoded} */
   part(): number {
     const length = this.count();
     return this.at + length;
@@ -110,10 +109,7 @@ export class Reader {
     return byte === 1;
   }
 
-  /**
-   * An unsigned varint as `crates/value` reads one: minimal LEB128 within 64 bits. A value past
-   * 2^53 comes back inexact, for a caller that bounds it lower to refuse.
-   */
+  /** {@link Integers} */
   private varint(): number {
     this.wide();
     return this.#high * TWO_POW_35 + this.#low;
@@ -138,7 +134,7 @@ export class Reader {
     return tag;
   }
 
-  /** A zigzag integer that must be safe: the low group carries the sign and six bits. */
+  /** {@link Integers} */
   i64(): number {
     const low = this.byte();
     const rest = low < 0x80 ? 0 : this.continued();
@@ -155,11 +151,7 @@ export class Reader {
     return rest;
   }
 
-  /**
-   * The one LEB128 loop: a 64-bit varint's groups, gathered as numbers into {@link #low} and
-   * {@link #high}, five groups to a half. Hermes allocates for every BigInt operation, so a value
-   * that fits a safe integer is decoded without one.
-   */
+  /** {@link Integers} */
   private wide(): void {
     let low = 0;
     let high = 0;
@@ -180,7 +172,7 @@ export class Reader {
     }
   }
 
-  /** An unsigned 64-bit varint. */
+  /** {@link Integers} */
   u64(): bigint {
     this.wide();
     const low = this.#low;
@@ -188,7 +180,7 @@ export class Reader {
     return high < SAFE_HIGH ? BigInt(high * TWO_POW_35 + low) : (BigInt(high) << 35n) | BigInt(low);
   }
 
-  /** A zigzag 64-bit integer. */
+  /** {@link Integers} */
   bigint(): bigint {
     this.wide();
     const low = this.#low;
@@ -208,7 +200,7 @@ export class Reader {
     return value;
   }
 
-  /** The next bytes as a view of the message: valid while the message is. */
+  /** {@link Encoded} */
   bytes(): Uint8Array {
     const length = this.count();
     const slice = this.message.subarray(this.at, this.at + length);
@@ -225,7 +217,7 @@ export class Reader {
     return this.text(from, end, start);
   }
 
-  /** A string of the run's text: its length in UTF-8 bytes and in UTF-16 units, then its text. */
+  /** {@link Records} */
   string(): string {
     const bytes = this.varint();
     const units = this.varint();
@@ -240,7 +232,7 @@ export class Reader {
     return text.value.substring(from, end);
   }
 
-  /** The text of a string tagged at `start`, which no minted id spells: `Tag.ID` writes those. */
+  /** {@link Encoded} */
   private plain(start: number): string {
     const text = this.str();
     if (Minted.split(text) >= 0) {
@@ -250,7 +242,7 @@ export class Reader {
     return text;
   }
 
-  /** The text of the id that follows `Tag.ID`: its table, then its sixteen bytes. */
+  /** {@link Encoded} */
   private minted(): string {
     const from = this.at;
     const table = this.str();
@@ -262,11 +254,7 @@ export class Reader {
     return text;
   }
 
-  /**
-   * A field name, which Convex holds to non-control ASCII (convex-js `validateObjectField`), so
-   * each byte is its code unit and code unit order is the byte order keys are written in; a byte
-   * past ASCII is refused.
-   */
+  /** {@link Names} */
   name(): string {
     const start = this.at;
     const length = this.count();
@@ -331,12 +319,12 @@ export class Reader {
     return values;
   }
 
-  /** A Convex value in the one encoding `crates/value` writes; see `Value` there. */
+  /** {@link Encoded} */
   value(): ConvexValue {
     return this.nested(0);
   }
 
-  /** A Convex object's fields, each behind its {@link name}, in ascending order. */
+  /** {@link Names} */
   private object(depth: number): Record<string, ConvexValue> {
     const count = this.count();
     const values: Record<string, ConvexValue> = {};
@@ -355,11 +343,7 @@ export class Reader {
     return values;
   }
 
-  /**
-   * Appends the values of the `Tag.RECORDS` run at the reader, past its tag, to `out`: at most
-   * `room` of them, each `read` as a page's records hold one, its strings' text the run's own.
-   * Answers how many it held.
-   */
+  /** {@link Records} */
   private run(room: number, out: ConvexValue[], read: (run: Reader) => ConvexValue): number {
     const start = this.at;
     const count = this.count();
@@ -465,27 +449,21 @@ export class Reader {
   }
 }
 
-/**
- * Where a string a reader's `see` picked out stands in the value read: at `holder[key]`, or the
- * value itself while `holder` is undefined.
- */
+/** {@link Encoded} */
 export interface Spot {
   holder: unknown[] | Record<string, unknown> | undefined;
   key: number | string;
   readonly text: string;
 }
 
-/**
- * A run's strings (`data::Records` in `crates/storage`), how far its values have read them, and
- * how many of their UTF-8 bytes they have not.
- */
+/** {@link Records} */
 interface Text {
   readonly value: string;
   cursor: number;
   unread: number;
 }
 
-/** Stores a decoded key as an own data property, never through the `__proto__` accessor. */
+/** {@link Names} */
 export function put<T>(target: Record<string, T>, key: string, value: T): void {
   if (key === "__proto__") {
     Object.defineProperty(target, key, {

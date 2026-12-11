@@ -657,3 +657,13 @@ Sequencer:
     however short the text, so a short text is not rewritten whole every few batches. `copySpan`:
     level L−1 spans one level-L span composes, so a cover reads fewer than `copySpan` spans a level.
   from: []
+
+Text:
+  rule: >-
+    Each limit is named as `ctx.meta.getTransactionMetrics` reports it (convex-js `TransactionMetrics`)
+    and refused in the text convex-backend writes for it, sizes as `humansize`'s `BINARY` format
+    prints them, read from convex-backend at `dfed7320f1a199b6de3781027e0717c87fe625be` and, for
+    file storage, `868554ba04ea5fe1b4c4b88136146865eeee3432`; a call's arguments and a return
+    past their bound are refused in Convex's text too. The device's meter refuses with that text and
+    the deployment recognises the limit a refusal names by the phrase it opens with.
+  from: [Convex, principles.Convex]

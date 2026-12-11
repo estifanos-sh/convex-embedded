@@ -6,10 +6,7 @@ import { Writer } from "./writer";
 import type { Fingerprint, Unreturned } from "../../../../docs/spec/sync/pages.yaml";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
 
-/**
- * {@link Fingerprint}: rows' plain hashes and fingerprints, one writer and one hash kept for every
- * row a page's answer names, so a row costs its bytes and its blocks and allocates nothing else.
- */
+/** {@link Fingerprint} */
 export class Prints {
   readonly #out = new Writer(256);
   readonly #hasher = new Hasher(Domain.MEMBER);
@@ -18,19 +15,12 @@ export class Prints {
   readonly #words = new DataView(this.#digest.buffer, 0, 8);
   static readonly #BAR = "|".charCodeAt(0);
 
-  /** A row's body but its system fields, under the `plain` domain, as hex. */
+  /** {@link Fingerprint} */
   plain(value: unknown, omitted: readonly string[] = []): string {
     return Hex.encode(this.#hash(Domain.PLAIN, Prints.#body(value, omitted)));
   }
 
-  /**
-   * {@link Answered}: a row a record wrote, `null` once deleted, by the {@link Sip} hash under its
-   * record's key of its name and then its body but its system fields as the value encoding writes
-   * it, so it costs the body's encoding and no SHA-256 block. A row the record inserted is named by
-   * its place among the record's inserts, a zero byte and that count; any other by its id as the
-   * value encoding writes a string, whose length is never zero. Each string and field name of the
-   * body `spelling` holds is hashed as the text it maps to.
-   */
+  /** {@link Answered} */
   wrote(
     sip: Sip,
     name: string | number,
@@ -58,7 +48,7 @@ export class Prints {
     return rest;
   }
 
-  /** The first 8 bytes of the row's `member` digest. */
+  /** {@link Fingerprint} */
   member(
     table: string,
     rowId: string,
@@ -66,7 +56,7 @@ export class Prints {
     merge: readonly Record<string, unknown>[],
     files: readonly (readonly [string, string | null])[],
   ): Uint8Array {
-    // Its fields in the order the encoding writes them, so the writer sorts none.
+    // docs/spec/runtime/value.yaml, Encoded
     return this.#hash(Domain.MEMBER, {
       files,
       merge: merge.map(({ cap: _sealed, ...manifest }) => manifest),
@@ -76,11 +66,7 @@ export class Prints {
     }).slice(0, 8);
   }
 
-  /**
-   * {@link Unreturned}: a withheld row's fingerprint, the two 32-bit lanes of cyrb53 over its
-   * `WithheldRow` text's UTF-16 units, `table|rowId`, the second lane first; valid until this
-   * writer's next hash.
-   */
+  /** {@link Unreturned} {@link Fingerprint} */
   withheld(table: string, rowId: string): Uint8Array {
     let first = 0xdeadbeef;
     let second = 0x41c6ce57;

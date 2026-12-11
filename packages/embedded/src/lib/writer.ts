@@ -4,6 +4,9 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, errorMessage } fr
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
+import type { Buffer, Encoded, Integers, Names } from "../../../../docs/spec/runtime/value.yaml";
+import type { Failure } from "../../../../docs/spec/errors/names.yaml";
+import type { Protocol } from "../../../../docs/spec/runtime/calls.yaml";
 
 const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
@@ -13,27 +16,20 @@ const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const HOSTED = 2 + LIMITS.longestId;
 
-/**
- * Where a writer's bytes live: `grow` answers a buffer of at least `needed` bytes that begins with
- * the `kept` bytes `buffer` began with. A room in memory another party moves (a WebAssembly
- * module's, which growing detaches) answers its buffer again when the writer's view went empty.
- */
+/** {@link Buffer} */
 export interface Room {
   grow(buffer: Uint8Array<ArrayBuffer>, kept: number, needed: number): Uint8Array<ArrayBuffer>;
 }
 
-/** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
+/** {@link Protocol} {@link Buffer} */
 export class Writer {
   private buffer: Uint8Array<ArrayBuffer>;
   #view: DataView | undefined;
   private at = 0;
-  /** What {@link value} writes each string and field name it holds as, while it writes: hosted
-   * ids alone, so text of any other length is never looked up. */
+  /** {@link Encoded} */
   #spelled: ReadonlyMap<string, string> | undefined;
   #hosted = 0;
-  /** The last fields {@link keys} found out of order and none respelled, and their order, which
-   * the next object of the same fields in the same order (a run's inserts of one literal) takes
-   * again. */
+  /** {@link Encoded} */
   #sorted: { readonly from: readonly string[]; readonly to: readonly string[] } | undefined;
 
   constructor(
@@ -44,7 +40,7 @@ export class Writer {
       room === undefined ? new Uint8Array(capacity) : room.grow(new Uint8Array(0), 0, capacity);
   }
 
-  /** A view over the buffer, made when a float is first written: most messages hold none. */
+  /** {@link Buffer} */
   private get view(): DataView {
     return (this.#view ??= new DataView(
       this.buffer.buffer,
@@ -53,14 +49,14 @@ export class Writer {
     ));
   }
 
-  /** The bytes `write` writes: a codec that builds its encoding from parts writes each with one. */
+  /** {@link Buffer} */
   static encode(write: (out: Writer) => void, capacity = 16): Uint8Array<ArrayBuffer> {
     const out = new Writer(capacity);
     write(out);
     return out.finish();
   }
 
-  /** `request` with `tail` after it, for a transport that carries a call as one buffer. */
+  /** {@link Protocol} */
   static join(request: Uint8Array, tail: Uint8Array | undefined): Uint8Array {
     if (tail === undefined) return request;
     const joined = new Uint8Array(request.length + tail.length);
@@ -69,7 +65,7 @@ export class Writer {
     return joined;
   }
 
-  /** A failure, answered as its message. */
+  /** {@link Failure} */
   static failure(error: unknown): Uint8Array {
     const out = new Writer();
     out.byte(1);
@@ -82,22 +78,19 @@ export class Writer {
     return this.buffer.subarray(0, this.at);
   }
 
-  /**
-   * Zeroes the buffer where it lies, whatever was written to it since it was last cleared: the
-   * room's buffer is asked for again should the module's memory have grown and detached the view.
-   */
+  /** {@link Buffer} */
   wipe(): void {
     this.reserve(0);
     this.buffer.fill(0);
   }
 
-  /** Empties the writer back to its first `length` bytes, keeping its buffer for what is written next. */
+  /** {@link Buffer} */
   clear(length = 0): void {
     this.at = length;
     if (length === 0) this.#hosted = 0;
   }
 
-  /** The bytes written since the writer was last emptied. */
+  /** {@link Buffer} */
   get length(): number {
     return this.at;
   }
@@ -108,8 +101,7 @@ export class Writer {
 
   private reserve(bytes: number): void {
     const needed = this.at + bytes;
-    // A room's buffer reads empty once the module's memory grew and detached it, so even a turn
-    // with no inputs asks the room for its buffer again before `finish` slices it.
+    // docs/spec/runtime/value.yaml, Buffer
     if (needed <= this.buffer.length && this.buffer.length !== 0) return;
     if (this.room === undefined) {
       const grown = new Uint8Array(Math.max(needed, this.buffer.length * 2));
@@ -128,7 +120,7 @@ export class Writer {
     this.byte(value ? 1 : 0);
   }
 
-  /** An unsigned varint of a nonnegative integer below 2^53: minimal LEB128. */
+  /** {@link Integers} */
   private varint(value: number): void {
     this.reserve(8);
     while (value >= 0x80) {
@@ -151,7 +143,7 @@ export class Writer {
     this.varint(value);
   }
 
-  /** A nonnegative integer below 2^53 as eight big-endian bytes. */
+  /** {@link Integers} */
   u64be(value: number): void {
     this.reserve(8);
     const buffer = this.buffer;
@@ -169,11 +161,7 @@ export class Writer {
     this.at = at + 8;
   }
 
-  /**
-   * A safe integer, zigzag encoded; a fraction is truncated toward zero, as N-API reads a number
-   * as an integer. Its zigzag value can pass 2^53, so the low group is written from the halved
-   * magnitude and the sign, and the rest from what the group leaves.
-   */
+  /** {@link Integers} */
   i64(input: number): void {
     const value = Math.trunc(input);
     if (!Number.isSafeInteger(value)) {
@@ -190,10 +178,7 @@ export class Writer {
     this.varint(rest);
   }
 
-  /**
-   * A 64-bit integer, zigzag encoded as `i64` writes one. Hermes allocates for every BigInt
-   * operation, so a safe value is written as a number.
-   */
+  /** {@link Integers} */
   bigint(value: bigint): void {
     if (value >= MIN_SAFE && value <= MAX_SAFE) {
       this.i64(Number(value));
@@ -202,10 +187,7 @@ export class Writer {
     this.u64(BigInt.asUintN(64, (value << 1n) ^ (value >> 63n)));
   }
 
-  /**
-   * An unsigned 64-bit integer as minimal LEB128, the one spelling `crates/value` writes. A value
-   * past 2^53 is written from its two 32-bit halves, so no group costs a BigInt operation.
-   */
+  /** {@link Integers} */
   u64(value: bigint): void {
     if (value <= MAX_SAFE) {
       this.varint(Number(value));
@@ -214,8 +196,7 @@ export class Writer {
     let low = Number(BigInt.asUintN(32, value));
     let high = Number(value >> 32n);
     this.reserve(10);
-    // The value passes 2^53, so it takes at least eight groups: four whole ones from `low`, the
-    // fifth straddling both halves, and the rest from `high`.
+    // docs/spec/runtime/value.yaml, Integers
     for (let group = 0; group < 4; group++) {
       this.buffer[this.at++] = (low & 0x7f) | 0x80;
       low >>>= 7;
@@ -241,20 +222,14 @@ export class Writer {
     this.raw(value);
   }
 
-  /** Bytes as they stand, with no length before them: a fixed-width field. */
+  /** {@link Encoded} */
   raw(value: Uint8Array): void {
     this.reserve(value.length);
     this.buffer.set(value, this.at);
     this.at += value.length;
   }
 
-  /**
-   * UTF-8 text behind its byte length, encoded in place. Text encodes to at least a byte per UTF-16
-   * unit, so a byte a unit is reserved first, which ASCII fills exactly, and only the units
-   * `encodeInto` could not fit reserve three bytes each: a room holding a frame grows by what the
-   * frame wrote, not by three times its units. The prefix is sized for the unit count; only text
-   * whose encoding needs a wider prefix than that moves forward to make room.
-   */
+  /** {@link Buffer} */
   str(value: string): void {
     let at = this.at;
     const width = Writer.width(value.length);
@@ -286,20 +261,14 @@ export class Writer {
     this.at = at + written;
   }
 
-  /** The bytes a varint of `value` takes. */
+  /** {@link Integers} */
   static width(value: number): number {
     let width = 1;
     for (let rest = value; rest >= 0x80; rest = Math.floor(rest / 0x80)) width++;
     return width;
   }
 
-  /**
-   * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
-   * out, every NaN is written as one, a string a device mints as an id is written as its table
-   * and sixteen bytes (`Minted`), and an object's fields go in ascending UTF-8 order. Each string
-   * and field name `spelling` holds, a hosted id, is written as the text it maps to, its fields in
-   * that text's order.
-   */
+  /** {@link Encoded} */
   value(value: unknown, spelling?: ReadonlyMap<string, string>): void {
     this.#spelled = spelling;
     try {
@@ -309,10 +278,7 @@ export class Writer {
     }
   }
 
-  /**
-   * A row's body as {@link value} writes the row, its fields but `_id`, `_creationTime` and those
-   * `omitted` names left out, so no copy of the row is made to leave them out.
-   */
+  /** {@link Encoded} */
   body(row: object, omitted: readonly string[], spelling?: ReadonlyMap<string, string>): void {
     this.#spelled = spelling;
     try {
@@ -405,8 +371,7 @@ export class Writer {
     }
   }
 
-  /** The object's present fields in the order an object writes their names, a {@link body}'s
-   * system fields and `omitted` left out. */
+  /** {@link Encoded} */
   private keys(value: object, omitted?: readonly string[]): readonly string[] {
     const keys: string[] = [];
     let ordered = true;
@@ -421,12 +386,12 @@ export class Writer {
         continue;
       const name = this.#spell(key);
       if (name !== key) respelled = true;
-      // A stored object holds its fields in ascending order already, so most need no sort.
+      // docs/spec/runtime/value.yaml, Encoded
       if (ordered && keys.length > 0 && last > name) ordered = false;
       last = name;
       keys.push(key);
     }
-    // Field names are ASCII (`field`), whose code unit order is UTF-8 byte order.
+    // docs/spec/runtime/value.yaml, Names
     if (ordered) return keys;
     if (respelled) return keys.sort((a, b) => compare(this.#spell(a), this.#spell(b)));
     const sorted = this.#sorted;
@@ -461,11 +426,7 @@ export class Writer {
     }
   }
 
-  /**
-   * A field name behind its byte length. Convex holds every field name to non-control ASCII
-   * (convex-js `validateObjectField`), so its code units are its bytes, copied one by one; a unit
-   * past ASCII is refused in Convex's words.
-   */
+  /** {@link Names} */
   private field(key: string): void {
     const length = key.length;
     this.reserve(length + 8);

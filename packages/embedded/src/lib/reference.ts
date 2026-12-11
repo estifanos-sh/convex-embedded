@@ -1,14 +1,11 @@
 import type { FunctionReference, FunctionType, FunctionVisibility } from "convex/server";
 
 import { EmbeddedInvalidArgumentError } from "./error";
+import type { References } from "../../../../docs/spec/runtime/modules.yaml";
 
 type AnyReference = FunctionReference<FunctionType, FunctionVisibility>;
 
-/**
- * Convex function references by name, without `convex/server`: a browser bundle then loads only
- * what the app's `convex/browser` client already does. The symbol is the registry one Convex
- * itself reads, so these references are Convex's own.
- */
+/** {@link References} */
 export class Reference {
   static readonly NAME = Symbol.for("functionName");
 

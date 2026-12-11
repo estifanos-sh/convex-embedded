@@ -1,9 +1,7 @@
 import { EmbeddedInvalidArgumentError } from "./error";
+import type { Url } from "../../../../docs/spec/sync/driver.yaml";
 
-/**
- * A deployment URL as Convex's clients accept one (`validateDeploymentUrl` in convex 1.48), refused
- * in Convex's words unless the application passed `skipConvexDeploymentUrlCheck`.
- */
+/** {@link Url} */
 export class DeploymentUrl {
   static decode(this: void, input: unknown): string {
     if (input === undefined)

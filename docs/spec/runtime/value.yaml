@@ -1,0 +1,80 @@
+# Value: the one encoding of a Convex value every side writes, read and written alike by
+# `crates/value` and the package's TypeScript, its canonical text, and the digests over both.
+
+Encoded:
+  rule: >-
+    A Convex value has one encoding, `crates/value` `Value::encode`'s, which every codec writes and
+    reads byte for byte: an absent value or field is left out, every NaN is the one NaN whose high
+    word is `0x7ff80000` and low word zero, a string spelling a minted id (storage/ids.md, Minted)
+    is `Tag.ID` with its table as text and then its sixteen bytes and never written another way,
+    and an object's fields go in ascending UTF-8 order. A string or field name a writer's spelling
+    maps, a hosted id (storage/ids.md, Spelled), is written as the text it maps to, an object's
+    fields in that text's order. A reader admits only that canonical encoding and hands out bytes
+    and strings as views of the message, never copies.
+  from: [principles.OnePath, principles.Cost]
+
+Integers:
+  rule: >-
+    An unsigned integer is minimal LEB128 within 64 bits, a signed one zigzag; a fixed-width
+    integer is eight big-endian bytes. A number is truncated toward zero, as N-API reads one, and a
+    value that fits a safe integer is read and written as a number, never a BigInt, since Hermes
+    allocates for every BigInt operation; a varint read past 2^53 comes back inexact for a caller
+    bounding it lower to refuse.
+  from: [Encoded, principles.Cost]
+
+Names:
+  rule: >-
+    A field name is non-control ASCII, as Convex holds it (convex-js `validateObjectField`), so its
+    code units are its bytes and their order the order fields are written in; a unit past ASCII is
+    refused in Convex's words. A decoded key is stored as an own data property, never through the
+    `__proto__` accessor, and a pointer segment reads only a property the tree holds itself.
+  from: [Encoded, principles.Convex]
+
+Records:
+  rule: >-
+    A `Tag.RECORDS` run is values copied as a page answered them: their count, their records, then
+    their strings' text, read into at most the room its reader is handed. Only a collaborative
+    field's write carries one.
+  from: [Encoded, principles.Cost]
+
+Faults:
+  rule: >-
+    A refused byte string is `truncated`, `nonCanonical`, `overflow`, `trailing` or `malformed`
+    (`Fault` in `crates/value`): a malformed message unless a codec with its own refusal vocabulary
+    names it in its own words.
+  from: [Encoded, principles.Typed]
+
+Buffer:
+  rule: >-
+    A writer appends to one growing buffer, kept between messages and emptied back to a length, so
+    a codec that builds an encoding from parts writes each into it. Text is encoded in place behind
+    its byte length, a byte reserved a UTF-16 unit and three only for each unit that did not fit,
+    the prefix moving forward only when the encoding needs a wider one. A buffer in memory another
+    party moves, a WebAssembly module's that growing detaches, is asked for again once its view
+    reads empty, and a writer holding a secret zeroes it where it lies.
+  from: [Encoded, principles.Cost]
+
+Canonical:
+  rule: >-
+    A value's canonical text has one spelling: keys in code-point order, which is their UTF-8 byte
+    order (written out, since an object puts integer-like keys first), numbers as ECMAScript prints
+    them and strings as `JSON.stringify` escapes them; every key is data, so a `__proto__` field is
+    spelled. A value's digest is its encoding's under a declared domain (sync/contracts.yaml,
+    Hasher), and a row's plain digest leaves its system fields and named fields out.
+  from: [Encoded, sync/contracts.Hasher]
+
+Hashed:
+  rule: >-
+    SHA-256 and HMAC-SHA256 (RFC 2104) run in plain synchronous JavaScript, so every host hashes
+    alike; a hash's state between whole blocks is kept, a keyed hash's pads and domain absorbed
+    once serve every message under its key, and a hash started again keeps its buffers. Each
+    64-bit word is held as an pair of int32 halves, which V8 keeps unboxed, and a part crossing a block is
+    copied byte by byte, allocating no view. The one spelling of a digest is lowercase hex.
+  from: [Canonical, sync/contracts.Hasher, principles.Cost]
+
+Revision:
+  rule: >-
+    A revision's content address hashes its row and values as every replica names them, the row and
+    each id inside its values by lineage id, so one state of one row has one id on the device and
+    the deployment alike (mutations/revisions.yaml, Content).
+  from: [Canonical, mutations/revisions.Content, fields/lineage.Row]

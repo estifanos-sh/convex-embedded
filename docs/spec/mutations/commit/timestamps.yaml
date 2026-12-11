@@ -47,3 +47,9 @@ Refused:
     A client's or scheduled call's arguments, a `.filter` literal, a search filter value and a
     top-level query's return refuse it `EMBEDDED_INVALID_ARGUMENT`.
   from: [Written, principles.Convex, principles.Typed]
+
+Shared:
+  rule: >-
+    Convex decodes every `$commitTs` to one shared instance, and a write's placeholder is found by
+    identity with it.
+  from: [principles.Convex]

@@ -1,23 +1,20 @@
 import { LIMITS } from "./limits";
 import { Reader } from "./reader";
 import { Writer } from "./writer";
+import type { Spelled } from "../../../../docs/spec/storage/ids.md";
 
 const BASE32 = "0123456789abcdefghjkmnpqrstvwxyz";
 
-/**
- * A deployment table number and the hosted ids it spells (convex-backend `crates/value/src/id_v6.rs`):
- * base32 text of the number's varint, sixteen bytes and their Fletcher-16 checksum, in one
- * canonical spelling.
- */
+/** {@link Spelled} */
 export class TableNumber {
   constructor(readonly number: number) {}
 
-  /** The length of every hosted id of the table; the store's `hosted_length` agrees. */
+  /** {@link Spelled} */
   get length(): number {
     return Math.ceil(((Writer.width(this.number) + 18) * 8) / 5);
   }
 
-  /** The table number `id` carries, or `undefined` when the text is no hosted id. */
+  /** {@link Spelled} */
   static decode(id: string): number | undefined {
     if (id.length < LIMITS.shortestId || id.length > LIMITS.longestId) return undefined;
     const bytes: number[] = [];
@@ -47,7 +44,7 @@ export class TableNumber {
     return bytes[at + 16] === low && bytes[at + 17] === high ? table : undefined;
   }
 
-  /** The hosted id of table `number` spelling `internal`, sixteen bytes. */
+  /** {@link Spelled} */
   static encode(number: number, internal: Uint8Array): string {
     const bytes = [
       ...Writer.encode((out) => {

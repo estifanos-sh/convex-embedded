@@ -57,3 +57,10 @@ Await:
     A top-level await fails the build `EMBEDDED_DEFINITION` "Top-level awaits in source files are
     unsupported", the pack compiler evaluating every module, and fails any call that meets one.
   from: [principles.Convex]
+
+References:
+  rule: >-
+    A function reference built by name carries the registry symbol Convex itself reads, so it is
+    Convex's own, and building one never loads `convex/server`: a browser bundle loads only what
+    the application's `convex/browser` client does.
+  from: [principles.Convex, principles.Cost]

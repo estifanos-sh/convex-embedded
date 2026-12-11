@@ -5,24 +5,18 @@ import { base64url, unbase64url } from "./base64";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
+import type { Provisional, Scoped } from "../../../../docs/spec/queries/pagination.yaml";
 
-/** What a cursor pages: a kind of read, so a cursor of one kind never names a place in another. */
+/** {@link Scoped} */
 export type CursorKind = "query" | "revisions" | "devtools";
 
-/** One value of a cursor's position: a field of the order its read walks, `undefined` when missing. */
+/** {@link Scoped} */
 export interface CursorEntry {
   readonly field: string;
   readonly value: unknown;
 }
 
-/**
- * A paged read's position, scoped to the read it continues: a place in its order, or its end,
- * which a done page answers and which may name the page it pinned at (`pin`). Every cursor of the
- * package is one, written one way (base64url of a JSON record), and read back only for the scope
- * that minted it: a cursor of another read is refused as Convex refuses one of another query.
- * Nothing seals it: a cursor positions a read its handler already authorizes, so a forged one
- * discloses nothing that read would not.
- */
+/** {@link Scoped} */
 export class Cursor {
   private constructor(
     readonly scope: string,
@@ -30,7 +24,7 @@ export class Cursor {
     readonly pin: string | undefined,
   ) {}
 
-  /** The scope of a read of `kind` described by `read`, as every cursor of that read carries it. */
+  /** {@link Scoped} */
   static scope(kind: CursorKind, read: string): string {
     return Hex.encode(new Hasher(Domain.CURSOR_SCOPE).text(kind).text(read).finish()).slice(0, 32);
   }
@@ -39,7 +33,7 @@ export class Cursor {
     return new Cursor(scope, position, undefined);
   }
 
-  /** The end of the read's range; `pin` names the page whose end it stands at, until it pins. */
+  /** {@link Provisional} */
   static end(scope: string, pin?: string): Cursor {
     return new Cursor(scope, undefined, pin);
   }
@@ -48,7 +42,7 @@ export class Cursor {
     return this.position === undefined;
   }
 
-  /** The position's values in order, `undefined` at the end. */
+  /** {@link Scoped} */
   get key(): unknown[] | undefined {
     return this.position?.map(({ value }) => value);
   }
@@ -63,7 +57,7 @@ export class Cursor {
     return base64url(JSON.stringify(body));
   }
 
-  /** The cursor `value` spells, or `undefined` for anything that is not one. */
+  /** {@link Scoped} */
   static decode(value: unknown): Cursor | undefined {
     if (typeof value !== "string") return undefined;
     try {
@@ -87,11 +81,7 @@ export class Cursor {
     }
   }
 
-  /**
-   * The cursor a request for a read of `scope` carries: one that is not a cursor, or that another
-   * read minted, is refused with Convex's own text (convex-backend `cursor_parse_error`,
-   * `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks read to restart the query.
-   */
+  /** {@link Scoped} */
   static read(text: string | null | undefined, scope: string): Cursor | undefined {
     if (text === null || text === undefined) return undefined;
     const cursor = Cursor.decode(text);

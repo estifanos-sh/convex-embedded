@@ -1,14 +1,12 @@
 import { reportListenerError } from "./error";
+import type { Signal as Observable } from "../../../../docs/engineering/shape.yaml";
 
 export type Listener<T> = (value: T) => void;
 
-/** The subscribe side of a signal: what a port exposes to observers. */
+/** {@link Observable} */
 export type Source<T> = Pick<Signal<T>, "subscribe">;
 
-/**
- * One observed value. `write` hands the value to every listener; a deferred signal instead hands
- * it once, after the current task, to the listeners present at write time.
- */
+/** {@link Observable} */
 export class Signal<T> {
   private readonly listeners = new Set<Listener<T>>();
   private readonly queued = new Set<Listener<T>>();

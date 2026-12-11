@@ -11,7 +11,9 @@ filed under it or a missing row.
 
 A row this device inserts is filed under its minted id until the insert settles: `<table>|<36 hex>`,
 16 bytes and a Fletcher-16 of the table's UTF-8 and them, so no other text or table's id reads as one;
-a hosted id naming it lands meanwhile as the minted id, so indexes, filters and pages match.
+a hosted id naming it lands meanwhile as the minted id, so indexes, filters and pages match. Its
+table is not empty and holds no `|`, and the check is summed over the UTF-8 `TextEncoder` writes
+(a lone surrogate as U+FFFD), its low sum in the low byte.
 
 ## Settled
 

@@ -1,16 +1,13 @@
-// A replicated handler temporarily replaces Date.now; the host's clock must keep reading time,
-// so this module must be loaded before any handler runs.
+import type { Time } from "../../../../docs/engineering/shape.yaml";
+// docs/spec/runtime/globals.yaml, Drawn
 const wall = Date.now;
 
-/** Monotonic milliseconds for durations and deadlines. */
+/** {@link Time} */
 export function getTimerTime(): number {
   return globalThis.performance.now();
 }
 
-/**
- * Epoch milliseconds for timestamps that leave the process, such as trace spans. Mutation
- * handlers never read this: their time is the store clock, replayed through entropy.
- */
+/** {@link Time} */
 export function getWallTime(): number {
   return wall();
 }

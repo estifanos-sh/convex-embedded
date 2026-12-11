@@ -1,4 +1,5 @@
-/** The value encoding's tags, as `crates/value/src/value.rs` declares them. */
+import type { Encoded } from "../../../../docs/spec/runtime/value.yaml";
+/** {@link Encoded} */
 export const Tag = {
   NULL: 0,
   INT64: 1,
@@ -10,13 +11,10 @@ export const Tag = {
   ARRAY: 7,
   OBJECT: 8,
   COMMIT_TS: 9,
-  /** A string of the shape `Minted` reads, and every one: its table, then its bytes. */
+  // docs/spec/runtime/value.yaml, Encoded
   ID: 10,
-  /**
-   * A run of values copied as a page answered them: their count, their records, then their
-   * strings' text. Only a collaborative field's write carries one (`Writer.stored`).
-   */
+  // docs/spec/runtime/value.yaml, Records
   RECORDS: 11,
-  /** The high word of the one NaN a value encodes; its low word is zero. */
+  // docs/spec/runtime/value.yaml, Encoded
   NAN_HIGH: 0x7ff8_0000,
 } as const;

@@ -1,14 +1,13 @@
 import { record } from "./record";
+import type { Names } from "../../../../docs/spec/runtime/value.yaml";
 
-/** A property the tree itself holds: a pointer segment never reaches a prototype. */
+/** {@link Names} */
 const own = (value: unknown, part: string): unknown => {
   const fields = record(value);
   return fields !== undefined && Object.hasOwn(fields, part) ? fields[part] : undefined;
 };
 
-/** An RFC 6901 JSON pointer over a value tree. */
 export class Pointer {
-  /** The pointer's segments, unescaped. */
   readonly parts: readonly string[];
 
   constructor(pointer: string) {
@@ -21,7 +20,6 @@ export class Pointer {
             .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
   }
 
-  /** The tree with `value` at the pointer; the root pointer is the value itself. */
   write(root: unknown, value: unknown): unknown {
     const last = this.parts.at(-1);
     if (last === undefined) return value;

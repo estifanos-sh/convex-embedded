@@ -6,19 +6,16 @@ import { Domain } from "./domain";
 import { Prints } from "./prints";
 import { Writer } from "./writer";
 import type { Fingerprint } from "../../../../docs/spec/sync/pages.yaml";
+import type { Canonical, Revision } from "../../../../docs/spec/runtime/value.yaml";
 
-/** The digest of a Convex value's one encoding, the bytes `crates/value` `Value::encode` writes. */
+/** {@link Canonical} */
 export function hashValue(domain: Domain, value: unknown): string {
   const out = new Writer();
   out.value(value);
   return Hex.encode(new Hasher(domain).fixed(out.finish()).finish());
 }
 
-/**
- * A revision's content address: the hash of its row and values as every replica names them, the
- * row and each id inside its values by lineage id, so one state of one row has one id on the
- * device and the deployment alike.
- */
+/** {@link Revision} */
 export function revisionAddress(row: {
   table: string;
   lineage: string;
@@ -34,12 +31,12 @@ export function revisionAddress(row: {
   }).slice(0, 32);
 }
 
-/** The digest of a row's plain fields: its system fields and `omittedFields` left out. */
+/** {@link Canonical} */
 export function hashDocument(value: unknown, omittedFields: Iterable<string> = []): string {
   return new Prints().plain(value, [...omittedFields]);
 }
 
-/** {@link Fingerprint}: the first 8 bytes of the row's `member` digest. */
+/** {@link Fingerprint} */
 export function fingerprint(
   table: string,
   rowId: string,
@@ -51,13 +48,11 @@ export function fingerprint(
 }
 
 export function canonicalJson(value: unknown): string {
-  // Callers hand over arguments and rows already validated as Convex values; the conversion throws
-  // on anything else, so the claim is checked at runtime. It keeps every key as data, so a
-  // document's `__proto__` field is hashed rather than dropped.
+  // docs/spec/runtime/value.yaml, Canonical
   return canonicalText(Value.convexJson(value));
 }
 
-/** Code-point order, which is the byte order of the keys' UTF-8: what `crates/remote` sorts by. */
+/** {@link Canonical} */
 const byCodePoint = (left: string, right: string): number => {
   const a = Array.from(left);
   const b = Array.from(right);
@@ -68,11 +63,7 @@ const byCodePoint = (left: string, right: string): number => {
   return a.length - b.length;
 };
 
-/**
- * The one spelling of a value's canonical text: keys in code-point order
- * (written out, since an object would put integer-like keys first), numbers as ECMAScript prints
- * them, strings as `JSON.stringify` escapes them.
- */
+/** {@link Canonical} */
 export function canonicalText(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalText).join(",")}]`;
   const fields = record(value);

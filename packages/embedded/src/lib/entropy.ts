@@ -1,5 +1,6 @@
 import { Hex } from "./digest";
 import { EmbeddedInvalidArgumentError } from "./error";
+import type { Drawn } from "../../../../docs/spec/runtime/globals.yaml";
 
 const INTEGER_VIEWS = new Set([
   "Int8Array",
@@ -20,14 +21,11 @@ function rejectFill(message: string, name: string): never {
   throw error;
 }
 
-/**
- * A replay's `Math.random` and `crypto` draws: the device engine's generator (`crates/runtime`,
- * `Random`), a 32-bit counter hashed to a word a draw, so the replay draws what its device drew.
- */
+/** {@link Drawn} */
 export class EntropyStream {
   constructor(public state: number) {}
 
-  /** The stream a replicated mutation's seed starts. */
+  /** {@link Drawn} */
   static seeded(this: void, seed: string): EntropyStream {
     let state = 2_166_136_261;
     for (let index = 0; index < seed.length; index += 1) {
@@ -88,17 +86,14 @@ export async function withEntropy<T>(
   const realNow = Date.now;
   const realRandom = Math.random;
   const crypto = globalThis.crypto;
-  // Each member is put back as the very property it was, never rebound: a host that installs them
-  // as own properties (Expo's crypto on Hermes) would otherwise gain one more bound layer, and its
-  // name one more "bound ", every replicated mutation.
+  // docs/spec/runtime/globals.yaml, Drawn
   const uuid = crypto ? Object.getOwnPropertyDescriptor(crypto, "randomUUID") : undefined;
   const fill = crypto ? Object.getOwnPropertyDescriptor(crypto, "getRandomValues") : undefined;
   const realDate = Date;
   const dateDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Date");
   const frozen = Math.trunc(mutationTime);
   Date.now = () => frozen;
-  // The device's `Date` (`crates/runtime`, `date`) reads the run's clock for `new Date()` and
-  // `Date()` and builds the original's instance whatever `new.target` is; so does this.
+  // docs/spec/runtime/globals.yaml, Drawn
   globalThis.Date = new Proxy(realDate, {
     construct: (target, args) => Reflect.construct(target, args.length === 0 ? [frozen] : args),
     apply: (target) => new target(frozen).toString(),

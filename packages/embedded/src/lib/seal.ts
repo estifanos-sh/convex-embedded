@@ -3,9 +3,9 @@ import { Hasher, Hex } from "./digest";
 import { Keyed } from "./domain";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
-/** {@link Capability}: a capability, the first 16 bytes of the keyed seal of its three parts. */
+/** {@link Capability} */
 export class Seal {
-  /** Bytes a capability or a handle keeps of its seal. */
+  /** {@link Capability} */
   static readonly BYTES = 16;
 
   readonly #hasher: Hasher;

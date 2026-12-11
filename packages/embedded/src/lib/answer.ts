@@ -6,36 +6,29 @@ import { Cursor, type CursorEntry } from "./cursor";
 import { EmbeddedInvalidArgumentError } from "./error";
 import { Hasher, Hex } from "./digest";
 import { Domain } from "./domain";
+import type { Answered, Pin, Provisional } from "../../../../docs/spec/queries/pagination.yaml";
 
-/** One page a read walked: its rows, whether its range ran out, where it ends and splits. */
+/** {@link Answered} */
 export interface Walk<Row> {
   readonly page: Row[];
   readonly exhausted: boolean;
-  /** Where a page that did not run out continues: past its last row, or the last a limit cut. */
+  /** {@link Answered} */
   readonly last?: readonly CursorEntry[] | undefined;
   readonly middle?: readonly CursorEntry[] | undefined;
   readonly status: PaginationResult<unknown>["pageStatus"];
 }
 
-/** What a watch's journal holds of a paginated read: where its end and its chained starts pinned. */
+/** {@link Pin} */
 export interface Journal {
   pinned?(key: string): string | undefined;
   anchor?(pin: string): string | undefined;
 }
 
-/**
- * One paginated read as Convex's `paginate` answers it (convex-js `query_impl.ts` `paginate`,
- * convex-backend `async_syscall.rs` `query_page`), on the device and the deployment alike: its
- * options checked with Convex's text, its cursors read for its scope, and the page a read walked
- * answered as `page`, `isDone`, `continueCursor`, `splitCursor` and `pageStatus`. A page with an
- * end (the caller's `endCursor`, or the one its watch pinned) runs to it and answers it; a done
- * page answers the end of the range, provisional until its watch pins it (`pin`), and a page
- * chained from that provisional end starts where it pinned.
- */
+/** {@link Answered} */
 export class Answer {
   private constructor(
     readonly scope: string,
-    /** The read's range and start cursor, which a watch pins its end under. */
+    /** {@link Pin} */
     readonly key: string,
     readonly start: Cursor | undefined,
     readonly end: Cursor | undefined,
@@ -52,7 +45,7 @@ export class Answer {
     return new Answer(scope, key, start, Cursor.read(endCursor, scope), endCursor);
   }
 
-  /** Convex's refusals of a page's options, in its order and with its text. */
+  /** {@link Answered} */
   static check(options: PaginationOptions): void {
     const { numItems }: { numItems: unknown } = options;
     if (typeof numItems !== "number" || numItems < 0)
@@ -81,22 +74,22 @@ export class Answer {
     if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal, true);
   }
 
-  /** The name a paginated read's end is pinned under, wherever a cursor names it. */
+  /** {@link Pin} */
   static pin(key: string): string {
     return Hex.encode(new Hasher(Domain.QUERY_KEY).text(key).finish());
   }
 
-  /** The end of the done page `key` of a read of `scope` reads, wherever that page first pins. */
+  /** {@link Provisional} */
   static provisional(scope: string, key: string): string {
     return Cursor.end(scope, Answer.pin(key)).encode();
   }
 
-  /** Whether the page runs to a fixed end. */
+  /** {@link Pin} */
   get pinned(): boolean {
     return this.end !== undefined;
   }
 
-  /** The answer of a page that starts at the end of its range, which reads nothing. */
+  /** {@link Answered} */
   get exhausted(): PaginationResult<never> | undefined {
     if (this.start?.end !== true) return undefined;
     return {
@@ -108,7 +101,7 @@ export class Answer {
     };
   }
 
-  /** The answer of the page `walk` read. */
+  /** {@link Answered} */
   page<Row>(walk: Walk<Row>): PaginationResult<Row> {
     const { exhausted, last, middle } = walk;
     const continueCursor =

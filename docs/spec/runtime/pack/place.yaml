@@ -61,3 +61,10 @@ Pruned:
     sealed. A file that will not go stays until the next placing, since nothing reads a file no
     manifest names.
   from: [Kept, Copied]
+
+Served:
+  rule: >-
+    A Metro development server serves the device pack's files under `/convex-embedded/pack/`, each
+    by its name in the pack, to a React Native app whose JavaScript it serves; a host that reads
+    the package's own `dist` finds it from the package root above the module.
+  from: [Placed]

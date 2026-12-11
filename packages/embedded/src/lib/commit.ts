@@ -2,7 +2,7 @@ import { CommitTsPlaceholder, jsonToConvex } from "convex/values";
 
 import { EmbeddedInvariantError } from "./error";
 
-// Convex decodes every `$commitTs` to one shared instance; identity comparisons rely on that.
+// docs/spec/mutations/commit/timestamps.yaml, Shared
 const placeholder = jsonToConvex({ $commitTs: null });
 if (!(placeholder instanceof CommitTsPlaceholder)) {
   throw new EmbeddedInvariantError("convex/values did not decode $commitTs to its placeholder");

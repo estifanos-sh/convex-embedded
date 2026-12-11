@@ -1,16 +1,11 @@
 import { Hasher } from "./digest";
 import { Domain } from "./domain";
 import type { Answered } from "../../../../docs/spec/sync/push.yaml";
+import type { Hashed } from "../../../../docs/spec/runtime/value.yaml";
 
 const encoder = new TextEncoder();
 
-/**
- * {@link Answered}: SipHash-1-3 (Aumasson and Bernstein, "SipHash: a fast short-input PRF", 2012;
- * one compression round a word, three to finish, as Rust's own `HashMap` keys it) under the key
- * the first sixteen bytes of the `remote/record-print-key` digest of a record's seed's UTF-8, as
- * `Sip` in `crates/value` computes it. Each 64-bit word is held as two int32 halves, high and low,
- * which V8 keeps unboxed; a word is read little-endian through one view of the bytes.
- */
+/** {@link Answered} {@link Hashed} */
 export class Sip {
   readonly #key = new Int32Array(4);
   readonly #out = new Uint8Array(8);
@@ -20,7 +15,7 @@ export class Sip {
     for (let word = 0; word < 4; word += 1) this.#key[word] = Sip.#word(digest, word * 4);
   }
 
-  /** The hash of `bytes`, its eight bytes little-endian, valid until this key's next hash. */
+  /** {@link Answered} */
   hash(bytes: Uint8Array): Uint8Array {
     const key = this.#key;
     const k0l = key[0] ?? 0;
@@ -106,7 +101,7 @@ export class Sip {
     return out;
   }
 
-  /** The little-endian 32-bit word of `bytes` at `at`. */
+  /** {@link Hashed} */
   static #word(this: void, bytes: Uint8Array, at: number): number {
     return (
       (bytes[at] ?? 0) |

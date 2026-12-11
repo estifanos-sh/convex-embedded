@@ -252,3 +252,9 @@ Clocks:
     (`crates/value/src/limits.rs`) from `CLOCKS_DECLARATION`, which the core's clocks wait by. It bounds nothing the
     deployment checks, so no contract digests it.
   from: [Backoff, Silence]
+
+Url:
+  rule: >-
+    A deployment URL is accepted as Convex's clients accept one (convex `validateDeploymentUrl`)
+    and refused in Convex's words, unless the application passed `skipConvexDeploymentUrlCheck`.
+  from: [principles.Convex]

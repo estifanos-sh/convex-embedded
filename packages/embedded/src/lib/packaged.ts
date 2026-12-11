@@ -1,10 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Served } from "../../../../docs/spec/runtime/pack/place.yaml";
 
 const PACKAGE = "@estifanos-sh/convex-embedded";
 
-/** The package's own file at `parts` under `dist`, found from the package root above this module. */
+/** {@link Served} */
 export function packaged(...parts: string[]): string | undefined {
   for (let at = path.dirname(fileURLToPath(import.meta.url)); ; at = path.dirname(at)) {
     try {
@@ -15,9 +16,7 @@ export function packaged(...parts: string[]): string | undefined {
           return existsSync(found) ? found : undefined;
         }
       }
-    } catch {
-      // no manifest in this directory
-    }
+    } catch {}
     if (path.dirname(at) === at) return undefined;
   }
 }

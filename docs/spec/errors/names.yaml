@@ -20,3 +20,25 @@ Failure:
     application's error), `refusal`, words, the thrown error's `name`, and `ConvexError` `data`,
     which without a code marks a `ConvexError`.
   from: [principles.Typed]
+
+Hosted:
+  rule: >-
+    Deployment code throws a code as a `ConvexError` whose data carries it, its refusal and its
+    words, since Convex forwards a `ConvexError`'s data and redacts every other error; a refused
+    write, capability, directory row, removed reader or replica id is one such `ConvexError`, as
+    the device refuses it (errors/redaction.yaml, Data).
+  from: [errors/redaction.Data, errors/codes.Typed]
+
+Deployed:
+  rule: >-
+    A watch or action the deployment failed throws what convex-js's client throws
+    (`createHybridErrorStacktrace`, `forwardData`): its redacted `message` behind the function's
+    path prefixed `Q`, `M` or `A`, a `ConvexError` carrying the handler's `data`, else a plain
+    `Error`. An error a nested run already redacted reaches its caller redacted no further.
+  from: [errors/redaction.Redacted, principles.Convex]
+
+Listener:
+  rule: >-
+    A subscriber's failure is reported and never reaches the code that notified it, so one
+    listener that throws leaves the rest to run.
+  from: [principles.Deterministic]

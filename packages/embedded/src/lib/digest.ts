@@ -1,4 +1,6 @@
 import { Domain, Keyed } from "./domain";
+import type { Hashed } from "../../../../docs/spec/runtime/value.yaml";
+import type { Hasher as Framed } from "../../../../docs/spec/sync/contracts.yaml";
 
 const INITIAL = new Int32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -6,12 +8,7 @@ const INITIAL = new Int32Array([
 
 const BLOCK = 64;
 
-/**
- * The one hash: every digest is `H(domain, framed parts)` under a domain the generated registry
- * names (`src/lib/domain.ts`, from `src/contract/digest.ts`), as `crates/value` `Hasher` derives it,
- * byte for byte. SHA-256 in plain synchronous JavaScript, so every host and every caller hashes
- * the same way, and the state between whole blocks can be kept and resumed.
- */
+/** {@link Framed} {@link Hashed} */
 export class Hasher {
   readonly #words = INITIAL.slice();
   readonly #schedule = new Int32Array(64);
@@ -19,14 +16,14 @@ export class Hasher {
   #view: DataView | undefined;
   #held = 0;
   #length = 0;
-  /** A keyed hash's outer hash, its key's outer pad absorbed. */
+  /** {@link Hashed} */
   #outer: Hasher | undefined;
 
   constructor(domain: Domain) {
     this.fixed(domain.bytes);
   }
 
-  /** HMAC-SHA256 under `secret` (RFC 2104), its message the domain and the parts. */
+  /** {@link Hashed} */
   static keyed(this: void, domain: Keyed, secret: Uint8Array): Hasher {
     const key = new Uint8Array(BLOCK);
     key.set(secret.length > BLOCK ? Hasher.#raw().fixed(secret).finish() : secret);
@@ -35,10 +32,7 @@ export class Hasher {
     return hasher.fixed(domain.bytes);
   }
 
-  /**
-   * A hash standing where this one stands, absorbing on its own: a keyed hash's pads and domain,
-   * absorbed once, serve every message under its key.
-   */
+  /** {@link Hashed} */
   copy(): Hasher {
     const out = Hasher.#raw();
     out.#words.set(this.#words);
@@ -49,7 +43,7 @@ export class Hasher {
     return out;
   }
 
-  /** This hash started again under `domain`, its buffers kept: a hash per call allocates none. */
+  /** {@link Hashed} */
   reset(domain: Domain): this {
     this.#words.set(INITIAL);
     this.#held = 0;
@@ -58,19 +52,19 @@ export class Hasher {
     return this.fixed(domain.bytes);
   }
 
-  /** A variable-length part: its length as a big-endian u32, then its bytes. */
+  /** {@link Framed} */
   bytes(part: Uint8Array): this {
     const length = new Uint8Array(4);
     new DataView(length.buffer).setUint32(0, part.length);
     return this.fixed(length).fixed(part);
   }
 
-  /** A variable-length part spelled as its UTF-8. */
+  /** {@link Framed} */
   text(part: string): this {
     return this.bytes(new TextEncoder().encode(part));
   }
 
-  /** A fixed-width part, or the next bytes of a stream: no length. */
+  /** {@link Framed} */
   fixed(part: Uint8Array): this {
     const length = part.length;
     let at = 0;
@@ -78,7 +72,7 @@ export class Hasher {
     const pending = this.#pending;
     if (this.#held > 0) {
       at = Math.min(BLOCK - this.#held, length);
-      // A byte loop, not `set` of a subarray: a part crossing a block allocates no view.
+      // docs/spec/runtime/value.yaml, Hashed
       for (let index = 0; index < at; index++) pending[this.#held + index] = part[index] ?? 0;
       this.#held += at;
       if (this.#held < BLOCK) return this;
@@ -117,7 +111,7 @@ export class Hasher {
     return (this.#view ??= new DataView(this.#pending.buffer));
   }
 
-  /** A hash with nothing written: a content domain writes no spelling. */
+  /** {@link Framed} */
   static #raw(): Hasher {
     return new Hasher(Domain.FILE);
   }
@@ -134,8 +128,7 @@ export class Hasher {
     return out;
   }
 
-  // Words are held as int32 (`| 0`): V8 keeps them unboxed, where uint32 (`>>> 0`) past 2^31 is a
-  // heap number.
+  // docs/spec/runtime/value.yaml, Hashed
   #block(view: DataView, offset: number): void {
     const schedule = this.#schedule;
     for (let index = 0; index < 16; index += 1) schedule[index] = view.getInt32(offset + index * 4);
@@ -183,7 +176,7 @@ export class Hasher {
   }
 }
 
-/** Lowercase hex, the only spelling the product writes. */
+/** {@link Hashed} */
 export class Hex {
   static encode(this: void, bytes: Uint8Array | ArrayBuffer): string {
     let out = "";
@@ -192,7 +185,7 @@ export class Hex {
     return out;
   }
 
-  /** The bytes lowercase `text` spells, two digits each, or `undefined` for any other text. */
+  /** {@link Hashed} */
   static decode(this: void, text: string): Uint8Array | undefined {
     if (text.length % 2 !== 0) return undefined;
     const out = new Uint8Array(text.length / 2);

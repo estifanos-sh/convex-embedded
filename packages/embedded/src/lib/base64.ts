@@ -1,4 +1,5 @@
 import { EmbeddedInvalidArgumentError } from "./error";
+import type { Scoped } from "../../../../docs/spec/queries/pagination.yaml";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -47,7 +48,7 @@ export function unbase64(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Text as URL-safe, unpadded base64. */
+/** {@link Scoped} */
 export function base64url(text: string): string {
   return base64(new TextEncoder().encode(text))
     .replaceAll("+", "-")

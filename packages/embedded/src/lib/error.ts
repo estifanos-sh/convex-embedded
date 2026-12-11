@@ -9,25 +9,49 @@ import {
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
 import type { Cause, Failure } from "../storage/call";
 import type { Reopen } from "../../../../docs/spec/storage/end.md";
+import type { Data, Redacted } from "../../../../docs/spec/errors/redaction.yaml";
+import type {
+  Convex,
+  Deployed,
+  Embedded,
+  Failure as Recorded,
+  Hosted,
+  Listener,
+} from "../../../../docs/spec/errors/names.yaml";
+import type {
+  Argument,
+  Definition,
+  Inadmissible,
+  Invariant,
+  PeerRefused,
+  Rejected,
+  Settled,
+  Stable,
+  Stale,
+  Typed,
+} from "../../../../docs/spec/errors/codes.yaml";
+import type { Appended } from "../../../../docs/spec/sync/keys.yaml";
+import type { Held, Unsupported } from "../../../../docs/spec/storage/opfs.md";
+import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 
-/** @internal */
+/** {@link Recorded} */
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** `error` as an `Error`, typed when it was not one. @internal */
+/** {@link Typed} */
 export function asError(error: unknown): Error {
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
 }
 
-/** Runs `call`, leaving what it throws: a subscriber's failure never reaches the one that notified it. @internal */
+/** {@link Listener} */
 export function callSafely(call: () => void): void {
   try {
     call();
   } catch {}
 }
 
-/** @internal */
+/** {@link Listener} */
 export function reportListenerError(error: unknown): void {
   if ("reportError" in globalThis && typeof globalThis.reportError === "function") {
     globalThis.reportError(error);
@@ -40,17 +64,10 @@ export function reportListenerError(error: unknown): void {
 
 export { EMBEDDED_ERROR_CODES };
 
-/**
- * A stable machine-readable code carried by an {@link EmbeddedError}, and by the `data.code` of the
- * `ConvexError` the deployment throws for the same failure. Each code's meaning is listed at
- * `/reference/errors`.
- *
- * @remarks Persist or branch on the code, not on an error message.
- * @public
- */
+/** {@link Typed} {@link Stable} */
 export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 
-/** The error code `name` is, or `undefined`. */
+/** {@link Typed} */
 const embeddedErrorCode = (name: unknown): EmbeddedErrorCode | undefined =>
   Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === name);
 
@@ -74,38 +91,15 @@ export const EMBEDDED_CONNECTION_ERROR_CODES = [
   ...EMBEDDED_RESIDUAL_ERROR_CODES,
 ] as const;
 
-/**
- * An error raised by Convex Embedded with a machine-readable {@link EmbeddedErrorCode}. An
- * application's own error is rethrown as its handler threw it, never wrapped in one.
- *
- * @extends Error
- * @remarks Inspect {@link code} for recovery decisions; `message` is diagnostic text. Its `name`
- * is `"ConvexEmbeddedError"` unless a subclass overrides it.
- * @public
- */
+/** {@link Typed} {@link Embedded} */
 export class EmbeddedError extends Error {
   readonly code: EmbeddedErrorCode;
-  /**
-   * The bound an `EMBEDDED_INADMISSIBLE` write crossed, or why an `EMBEDDED_INVALID_ARGUMENT` read
-   * refused its capability: the same code the deployment's `ConvexError` carries as
-   * `data.refusal`; absent for every other error.
-   */
+  /** {@link Inadmissible} {@link Capability} */
   readonly refusal?: AdmissionCode | CapabilityCode;
-  /**
-   * The `ConvexError` data the application's handler threw when the deployment refused an
-   * `EMBEDDED_REJECTED` write, as a Convex client reads it from `ConvexError.data`; absent when the
-   * handler threw any other error, which Convex redacts, and for every other code.
-   */
+  /** {@link Rejected} */
   readonly data?: Value;
 
-  /**
-   * Creates an Embedded error.
-   *
-   * @param code Stable category for application recovery logic.
-   * @param message Optional diagnostic text; defaults to the category's mapped message.
-   * @param options Native error options such as `cause`, the `refusal` an inadmissible write or
-   * a refused capability names, and a rejected write's `ConvexError` `data`.
-   */
+  /** {@link Typed} */
   constructor(
     code: EmbeddedErrorCode,
     message: string = EMBEDDED_ERROR_CODES[code],
@@ -119,14 +113,7 @@ export class EmbeddedError extends Error {
   }
 }
 
-/**
- * The error a failure the core reported is: its lexicon code's class, an application's
- * `ConvexError` for data without a code (as the deployment's query refused it when it names that
- * query's `path`), or the application's own error by its `name`. A coded failure that names the
- * error a handler threw keeps that `name`, which is Convex's where Convex throws plain `Error`.
- *
- * @internal
- */
+/** {@link Recorded} {@link Convex} */
 export function embeddedFailure(
   failure: Failure,
   cause?: unknown,
@@ -138,8 +125,7 @@ export function embeddedFailure(
     if (path !== undefined) return deployedError(source, path, message, data);
     if (data !== undefined) return new ConvexError(data);
     if (name === undefined) return new EmbeddedError("EMBEDDED_STORAGE", message, { cause });
-    // An application's own error is the application's to type; it answers a retry as it was thrown.
-    // oxlint-disable-next-line shape/no-untyped-error
+    // docs/spec/errors/names.yaml, Failure
     const error = new Error(message);
     error.name = name;
     return error;
@@ -170,12 +156,7 @@ function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): Embed
   });
 }
 
-/**
- * The error a call that never reached the core's reply failed with: a native module's error, whose
- * message is the failure's record as JSON, or any other error as it is.
- *
- * @internal
- */
+/** {@link Recorded} */
 export function storageError(error: unknown): Error {
   if (error instanceof Error) {
     const failure = bridgeFailure(error.message);
@@ -206,18 +187,12 @@ function bridgeFailure(text: string): Failure | undefined {
   }
 }
 
-/** A cause the core reported on a tick as the error it names. @internal */
+/** {@link Recorded} */
 export function causeError(cause: Cause): EmbeddedError {
   return new EmbeddedError(embeddedErrorCode(cause.code) ?? "EMBEDDED_REPLICATION", cause.message);
 }
 
-/**
- * The error a query's watch or an action throws when the deployment failed it: the one convex-js's
- * client throws (`createHybridErrorStacktrace`, `forwardData`), its redacted `message` behind the
- * function's path, a `ConvexError` carrying the `data` the handler threw, else a plain `Error`.
- *
- * @internal
- */
+/** {@link Deployed} */
 export function deployedError(
   source: HostedSource,
   path: string,
@@ -226,8 +201,7 @@ export function deployedError(
 ): Error {
   const text = `[CONVEX ${source}(${path})] ${message}\n  Called by client`;
   if (data === undefined) {
-    // Convex's client throws a deployment's untyped failure as a plain `Error`.
-    // oxlint-disable-next-line shape/no-untyped-error
+    // docs/spec/errors/names.yaml, Deployed
     return new Error(text);
   }
   const error = new ConvexError<Value>(text);
@@ -235,13 +209,10 @@ export function deployedError(
   return error;
 }
 
-/**
- * What failed on the deployment, as Convex's client prefixes its errors: a query, a mutation or
- * an action.
- */
+/** {@link Deployed} */
 export type HostedSource = "Q" | "M" | "A";
 
-/** @internal */
+/** {@link Settled} */
 export class IndeterminateMutationError extends EmbeddedError {
   constructor(
     message = "Mutation was accepted but its final result is indeterminate.",
@@ -252,12 +223,7 @@ export class IndeterminateMutationError extends EmbeddedError {
   }
 }
 
-/**
- * A call on a store instance that a failed durable sync ended. The core reopens the same storage
- * ({@link Reopen}); the call itself did nothing and may be issued again.
- *
- * @internal
- */
+/** {@link Reopen} */
 export class StoreEndedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_STORE_ENDED, options?: ErrorOptions) {
     super("EMBEDDED_STORE_ENDED", message, options);
@@ -265,12 +231,7 @@ export class StoreEndedError extends EmbeddedError {
   }
 }
 
-/**
- * This browsing context offers no Origin Private File System the store can use, so the client does
- * not open: `check` names what it lacks.
- *
- * @internal
- */
+/** {@link Unsupported} */
 export class StorageUnavailableError extends EmbeddedError {
   constructor(
     readonly check: "opfs-missing" | "opfs-refused" | "sync-access-missing",
@@ -284,13 +245,7 @@ export class StorageUnavailableError extends EmbeddedError {
 
 const STORE_HELD = "ConvexEmbeddedStoreHeldError";
 
-/**
- * A store file the browser refused because a context that has ended still holds it: WebKit grants
- * an ended worker's locks before it has closed every access handle that worker held, and no event
- * says when it has. It crosses a worker by its name.
- *
- * @internal
- */
+/** {@link Held} */
 export class StoreHeldError extends EmbeddedError {
   constructor(options?: ErrorOptions) {
     super(
@@ -310,7 +265,7 @@ export class StoreHeldError extends EmbeddedError {
   }
 }
 
-/** @internal */
+/** {@link Embedded} */
 export class EmbeddedClosedError extends EmbeddedError {
   constructor(message = "ConvexEmbeddedClient has already been closed.") {
     super("EMBEDDED_CLOSED", message);
@@ -318,7 +273,7 @@ export class EmbeddedClosedError extends EmbeddedError {
   }
 }
 
-/** @internal */
+/** {@link Embedded} */
 export class EmbeddedOfflineError extends EmbeddedError {
   constructor(message = "This Convex function requires a configured hosted deployment.") {
     super("EMBEDDED_OFFLINE", message);
@@ -326,7 +281,7 @@ export class EmbeddedOfflineError extends EmbeddedError {
   }
 }
 
-/** @internal */
+/** {@link Embedded} */
 export class EmbeddedUnsupportedError extends EmbeddedError {
   constructor(message: string = EMBEDDED_ERROR_CODES.EMBEDDED_UNSUPPORTED) {
     super("EMBEDDED_UNSUPPORTED", message);
@@ -334,37 +289,20 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
   }
 }
 
-/**
- * Input a developer passed that the called API does not accept: a missing document, an ID of
- * another table, a system field written, a value its validator refuses, a malformed plan.
- *
- * @remarks Where Convex answers the same input with a documented error, the message keeps
- * Convex's text.
- * @internal
- */
+/** {@link Argument} {@link Convex} */
 export class EmbeddedInvalidArgumentError extends EmbeddedError {
-  /** @param convex Convex refuses this input with a plain `Error`, whose name this error then has. */
+  /** {@link Convex} */
   constructor(message: string, convex = false) {
     super("EMBEDDED_INVALID_ARGUMENT", message);
     this.name = convex ? "Error" : "ConvexEmbeddedInvalidArgumentError";
   }
 }
 
-/**
- * A write refused by a bound it crossed, named by the one refusal vocabulary both sides share: the
- * device's form of the deployment's `ConvexError` with `{ code: "EMBEDDED_INADMISSIBLE", refusal
- * }`.
- *
- * @internal
- */
+/** {@link Inadmissible} */
 export class EmbeddedInadmissibleError extends EmbeddedError {
   declare readonly refusal: AdmissionCode;
 
-  /**
-   * `options.message` is the deployment's own text for a refusal it names, such as a limit's;
-   * `options.convex` says Convex raises the bound with a plain `Error`, whose name this error then
-   * has.
-   */
+  /** {@link Inadmissible} {@link Convex} */
   constructor(
     refusal: AdmissionCode,
     options?: ErrorOptions & { message?: string; convex?: boolean },
@@ -379,11 +317,7 @@ export class EmbeddedInadmissibleError extends EmbeddedError {
   }
 }
 
-/**
- * A broken engine or binding assumption no caller can reach; its message names what broke.
- *
- * @internal
- */
+/** {@link Invariant} */
 export class EmbeddedInvariantError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_INVARIANT", message, options);
@@ -391,11 +325,7 @@ export class EmbeddedInvariantError extends EmbeddedError {
   }
 }
 
-/**
- * A schema definition the runtime cannot use, or an application the bundler cannot build.
- *
- * @internal
- */
+/** {@link Definition} */
 export class EmbeddedDefinitionError extends EmbeddedError {
   constructor(message: string, options?: ErrorOptions) {
     super("EMBEDDED_DEFINITION", message, options);
@@ -403,20 +333,10 @@ export class EmbeddedDefinitionError extends EmbeddedError {
   }
 }
 
-/**
- * The code of a settle's fold whose stale view judged a row its transaction reads otherwise
- * (docs/spec/errors/codes.yaml, Stale): it crosses only the deployment's own nested call.
- *
- * @internal
- */
+/** {@link Stale} */
 export const EMBEDDED_SNAPSHOT_STALE = "EMBEDDED_SNAPSHOT_STALE";
 
-/**
- * The error deployment code throws: Convex forwards a `ConvexError`'s data to the caller, and
- * redacts any other error, so the code crosses the wire only this way.
- *
- * @internal
- */
+/** {@link Hosted} */
 export function hostedError(
   code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE,
   message: string,
@@ -424,11 +344,7 @@ export function hostedError(
   return new ConvexError({ code, message });
 }
 
-/**
- * The `ConvexError` deployment code throws for a capability a sequenced read refused.
- *
- * @internal
- */
+/** {@link Hosted} */
 export function capabilityRefused(
   refusal: CapabilityCode,
   message: string,
@@ -436,26 +352,14 @@ export function capabilityRefused(
   return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, refusal });
 }
 
-/**
- * The `ConvexError` deployment code throws for a refused directory row
- * (docs/spec/errors/codes.yaml, PeerRefused): its `reason` is `identity`, the one a deployment
- * meets.
- *
- * @internal
- */
+/** {@link Hosted} {@link PeerRefused} */
 export function peerRefused(
   message: string,
 ): ConvexError<{ code: "EMBEDDED_PEER_REFUSED"; reason: "identity"; message: string }> {
   return new ConvexError({ code: "EMBEDDED_PEER_REFUSED", reason: "identity", message });
 }
 
-/**
- * The `ConvexError` deployment code throws for a keyring read by a caller one of whose account
- * roots the audience's log ordered a `Remove` of (docs/spec/sync/keys.yaml, Appended): `removed`
- * is that log through the `Remove`, as a read answers it, which the caller's device verifies.
- *
- * @internal
- */
+/** {@link Hosted} {@link Appended} */
 export function removedRefused<Removed extends Value>(
   message: string,
   removed: Removed,
@@ -463,11 +367,7 @@ export function removedRefused<Removed extends Value>(
   return new ConvexError({ code: "EMBEDDED_INVALID_ARGUMENT", message, removed });
 }
 
-/**
- * The `ConvexError` deployment code throws for a replica id that is not one.
- *
- * @internal
- */
+/** {@link Hosted} */
 export function replicaRefused(): ConvexError<{
   code: EmbeddedErrorCode | typeof EMBEDDED_SNAPSHOT_STALE;
   message: string;
@@ -478,11 +378,7 @@ export function replicaRefused(): ConvexError<{
   );
 }
 
-/**
- * The `ConvexError` deployment code throws for a write past a bound, as the device refuses it.
- *
- * @internal
- */
+/** {@link Hosted} {@link Inadmissible} */
 export function inadmissible(
   refusal: AdmissionCode,
 ): ConvexError<{ code: "EMBEDDED_INADMISSIBLE"; refusal: AdmissionCode }>;
@@ -498,12 +394,7 @@ export function inadmissible(refusal: AdmissionCode, message?: string) {
   );
 }
 
-/**
- * The `ConvexError` deployment code throws for a device-shaped error: a refused write or capability
- * keeps its refusal, as the deployment's own answer carries it.
- *
- * @internal
- */
+/** {@link Hosted} */
 export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, string>> {
   const admission = ADMISSION_CODES.find((known) => known === error.refusal);
   if (error.code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
@@ -514,11 +405,7 @@ export function hostedFailure(error: EmbeddedError): ConvexError<Record<string, 
   return hostedError(error.code, error.message);
 }
 
-/**
- * An error a nested run already redacted, rethrown to its caller, which redacts it no further.
- *
- * @internal
- */
+/** {@link Deployed} */
 export class RedactedError extends Error {
   constructor(message: string) {
     super(message);
@@ -526,19 +413,7 @@ export class RedactedError extends Error {
   }
 }
 
-/**
- * What a client may read of an error deployment code caught from an application handler, as
- * Convex's production redaction gives it (convex-backend `application/src/redaction.rs`,
- * `RedactedJsError::into_error_payload`): the message is `Server Error` behind the request's id
- * where the function can read one, whatever was thrown, since production blocks logging for
- * every error alike; a `ConvexError` alone also keeps its `data`, which Convex sends its client
- * apart as `errorData`, and an `EmbeddedError` is ours and keeps the data of the `ConvexError`
- * it is hosted as. The error goes whole to the deployment's log. A function cannot learn whether
- * its deployment redacts (the backend decides per request, by deployment and caller), so every
- * deployment redacts.
- *
- * @internal
- */
+/** {@link Redacted} {@link Data} */
 export function redacted(
   error: unknown,
   requestId?: string,
@@ -552,12 +427,7 @@ export function redacted(
   return { message };
 }
 
-/**
- * The error names a store instance that ended: a commit whose durable sync failed, or any call on
- * the instance after it. A reset lets go of such an instance before it deletes the store.
- *
- * @internal
- */
+/** {@link Reopen} */
 export function storeReopen(error: unknown): boolean {
   return (
     error instanceof EmbeddedError &&
