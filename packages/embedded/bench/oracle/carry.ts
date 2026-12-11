@@ -405,8 +405,13 @@ export class Carry {
       undefined,
       [...this.#unborn].map((rowId) => ({ table: TABLE, rowId })),
     ]);
+    const bases = {
+      stale: (): boolean => true,
+      stood: async (table: string, rowId: string) =>
+        await deployment.stood(ctx.version, table, rowId),
+    };
     for (const entries of records) {
-      await run.read(entries);
+      await run.read(entries, bases);
       await handle(run);
       run.add({
         counter: entries[0]?.counter ?? 0,

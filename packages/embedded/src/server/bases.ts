@@ -351,6 +351,12 @@ export class Bases {
     return { row: id === null ? null : await this.ctx.db.get(table, id), stale: false };
   }
 
+  /** {@link Snapshot}: a row the record names and has not written as the stale snapshot holds it,
+   * none where that snapshot is not the transaction's own. */
+  async stood(table: string, rowId: string): Promise<GenericDocument | null | undefined> {
+    return (await (this.#snapped ??= this.#snap())).get(key(table, rowId));
+  }
+
   /** {@link Snapshot}, {@link Room}: every row the record names and has not written, in one read. */
   async #snap(): Promise<ReadonlyMap<string, GenericDocument | null>> {
     if (this.prepared?.seen !== undefined)

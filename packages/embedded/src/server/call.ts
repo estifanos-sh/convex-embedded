@@ -207,9 +207,9 @@ export class Call {
   /** {@link Cut}: the record whose run wrote through the hosted path a held field an earlier record
    * of the call logged, which the call ends before ({@link Overtaken}). */
   #overtaken: number | undefined;
-  /** {@link Carried}: a run of the call carried held fields to its `fields.push`, whose `S` no
-   * later run's stale read holds (docs/spec/runtime/meta.yaml, Stale), so no record runs after. */
-  #folded = false;
+  /** {@link RunsLaw}, {@link Carried}: the call made its one run, whose writes no later run's stale
+   * read holds (docs/spec/runtime/meta.yaml, Stale), so no record runs after it. */
+  #made = false;
   /** {@link RunsLaw}: the most records the call hands its next run. */
   #reach = Number.POSITIVE_INFINITY;
   #formed = 0;
@@ -482,7 +482,7 @@ export class Call {
     } catch (error) {
       return await this.#failed(error, at, pushed, false, failed, fields);
     }
-    if (this.#folded) return "end";
+    if (this.#made) return "end";
     if (plan.stale(at, at)) plan.prepared.delete(at);
     if (!plan.prepared.has(at)) await plan.prepare(at, room, this.#through ?? -1);
     return await this.#shared(at, pushed, {
@@ -542,9 +542,7 @@ export class Call {
         refs,
         names: new Set([
           ...refs,
-          ...[...fields, ...(record.held ?? [])].map(
-            ({ table, rowId }) => `${table}\u0000${rowId}`,
-          ),
+          ...[...fields, ...(bound ?? [])].map(({ table, rowId }) => `${table}\u0000${rowId}`),
         ]),
         bytes: DocumentSize.value(entry),
       });
@@ -706,7 +704,7 @@ export class Call {
     for (let index = at; index < at + done.answers.length; index += 1) plan.prepared.delete(index);
     if (done.refused !== undefined) plan.prepared.clear();
     if (done.refused !== undefined) this.#carried.set(at + done.refused.at, done.refused);
-    if (done.answers.some(({ folded }) => folded === true)) this.#folded = true;
+    this.#made = true;
     return done.answers.length - 1;
   }
 

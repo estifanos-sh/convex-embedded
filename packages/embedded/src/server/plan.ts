@@ -21,7 +21,13 @@ import type { Runs as RunsLaw } from "../../../../docs/spec/mutations/replay.yam
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
 type Pushed = Batch["records"][number];
-type Walked = { at: number; fields: RecordField[]; beside: Beside[]; inserting: string[] };
+type Walked = {
+  at: number;
+  fields: RecordField[];
+  beside: Beside[];
+  inserting: string[];
+  held: readonly { table: string; rowId: string }[];
+};
 
 /** A record prepared to run with the records after it: the view its walk answered, the rows it
  * names and, of each field, the record before it in the walk. */
@@ -129,8 +135,9 @@ export class Plan {
         if (fields.some((row) => this.#missing.has(key(row)))) return { stop: "missing" };
         const inserting = Inserts.minted(pushed.inserts);
         behind = inserting;
+        const held = await lineages.bindFields(pushed.held ?? []);
         return {
-          entry: { at, fields, beside: Bases.beside(this.installation, fields), inserting },
+          entry: { at, fields, beside: Bases.beside(this.installation, fields), inserting, held },
         };
       },
     );
@@ -143,8 +150,8 @@ export class Plan {
     }
     const named = [
       ...new Map(
-        run.flatMap(({ at, fields }) =>
-          [...fields, ...(request.records[at]?.held ?? [])].map(
+        run.flatMap(({ fields, held }) =>
+          [...fields, ...held].map(
             ({ table, rowId }) => [key({ table, rowId }), { table, rowId }] as const,
           ),
         ),
@@ -188,8 +195,8 @@ export class Plan {
     }
     this.prepared.clear();
     const last = new Map<string, number>();
-    for (const [k, { at, fields, beside }] of walked.slice(0, views.length).entries()) {
-      for (const { table, rowId } of [...fields, ...(request.records[at]?.held ?? [])])
+    for (const [k, { at, fields, beside, held }] of walked.slice(0, views.length).entries()) {
+      for (const { table, rowId } of [...fields, ...held])
         this.gathered.set(key({ table, rowId }), {
           table,
           rowId,

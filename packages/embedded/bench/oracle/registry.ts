@@ -11,7 +11,7 @@
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
  * in a mutation of its own, as Convex's scheduler does once the caller commits.
  */
-import type { UserIdentity } from "convex/server";
+import type { GenericDocument, UserIdentity } from "convex/server";
 import { convexToJson, jsonToConvex, type Value } from "convex/values";
 
 import * as chunks from "../../src/component/chunks";
@@ -151,6 +151,16 @@ export class Registry {
   /** Whether `name` is a function of the component, not the application's. */
   component(name: string): boolean {
     return this.#components.has(name.slice(0, name.lastIndexOf(":")));
+  }
+
+  /** `doc` typed as a Convex document: the oracle's own documents are built as Convex's. */
+  static document(this: void, doc: unknown): GenericDocument | null {
+    const held: GenericDocument | null = Reflect.apply(
+      (input: GenericDocument | null) => input,
+      undefined,
+      [doc],
+    );
+    return held;
   }
 
   /** `value` typed as a Convex value: the oracle's own values are built as Convex's. */

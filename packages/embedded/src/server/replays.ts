@@ -401,11 +401,13 @@ export class Replays {
     const held = carry ?? Replays.#carry(ctx, this.mutation.installation, replay);
     const minting = new Set(Inserts.minted(pushed.inserts));
     const minters = new Map([...taken].map(([id, localId]) => [localId, id] as const));
-    await held?.read(
-      [...pushed.fields, ...(pushed.held ?? [])].flatMap(({ table, rowId }) =>
-        minting.has(rowId) ? [] : [{ table, rowId: minters.get(rowId) ?? rowId }],
-      ),
-    );
+    if (held !== undefined && run.source !== undefined)
+      await held.read(
+        (pushed.held ?? []).flatMap(({ table, rowId }) =>
+          minting.has(rowId) ? [] : [{ table, rowId: minters.get(rowId) ?? rowId }],
+        ),
+        run.source,
+      );
     for (const { table, rowId, name } of pushed.held ?? []) {
       const row = { table, rowId: minters.get(rowId) ?? rowId };
       if (held?.born(row) === true) run.capture.bear(table, row.rowId, name);

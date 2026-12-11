@@ -9,7 +9,9 @@ import { DocumentSize } from "../lib/size";
 import { Schema } from "../sequence/schema";
 import { Values } from "../sequence/values";
 import { HeldKind } from "./held";
+import type { Bases } from "./bases";
 import type { Installation } from "./installation";
+import { Unpushed } from "../component/chunked/unpushed";
 import { Folds } from "./folds";
 import { entryOf, Settles, valueOf } from "./settles";
 import type { Born, Hold, Snapshot, Woken } from "../../../../docs/spec/fields/log.yaml";
@@ -56,15 +58,26 @@ export class Carry {
     return this.#records.length > 0 || this.#forget.length > 0;
   }
 
-  /** {@link Snapshot}, {@link Born}: `rows` read before the record naming them runs, each once a
-   * run, a row a record of the call inserted once it holds what the insert stored. */
-  async read(rows: readonly { table: string; rowId: string }[]): Promise<void> {
+  /** {@link Snapshot}, {@link Born}: `rows` as `bases` reads them before the record naming them
+   * runs, each once a run: on the stale snapshot, which ends the call where it is not the
+   * transaction's own, unless the call wrote the row, a row a record of the call inserted once it
+   * holds what the insert stored. */
+  async read(
+    rows: readonly { table: string; rowId: string }[],
+    bases: Pick<Bases, "stood" | "stale">,
+  ): Promise<void> {
     for (const row of rows) {
       const key = Carry.#key(row);
       const read = this.#rows.get(key);
       if (read !== undefined && (read !== null || !this.#born.has(key))) continue;
       const id = this.ctx.db.normalizeId(row.table, row.rowId);
-      this.#rows.set(key, id === null ? null : await this.ctx.db.get(row.table, id));
+      const stood = bases.stale(row.table, row.rowId)
+        ? await bases.stood(row.table, row.rowId)
+        : id === null
+          ? null
+          : await this.ctx.db.get(row.table, id);
+      if (stood === undefined) throw Unpushed.encode({ kind: "unsnapshot" });
+      this.#rows.set(key, stood);
     }
   }
 
@@ -129,8 +142,8 @@ export class Carry {
 
   /** {@link Versioned}: each fold the push answered written into its row, its value where shown,
    * every other held field the run left back as its row held it before the run, and each settle
-   * it leaves woken: a row read before the run holds the version entries it read, for no handler
-   * writes them, so only a row the call inserted is read again. */
+   * it leaves woken: the row is read in the transaction that patches it, so another writer's entry
+   * on it orders the push. */
   async enter({ entered, woken }: Pick<HeadsAnswer, "entered" | "woken">): Promise<void> {
     const patches = new Map<
       string,
@@ -162,13 +175,7 @@ export class Carry {
     for (const [key, { table, rowId, patch, versions }] of patches) {
       if (this.#gone.has(key)) continue;
       const id = this.ctx.db.normalizeId(table, rowId);
-      const read = this.#rows.get(key);
-      const row =
-        id === null
-          ? null
-          : read === undefined || read === null
-            ? await this.ctx.db.get(table, id)
-            : read;
+      const row = id === null ? null : await this.ctx.db.get(table, id);
       if (id === null || row === null) continue;
       const embedded =
         Object.keys(versions).length === 0

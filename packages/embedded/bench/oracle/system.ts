@@ -1128,6 +1128,8 @@ export class System {
         ...db,
         patch: async (table: string, id: string, patch: Record<string, Value>) => {
           if (table !== PLACE.table) return await db.patch(table, id, patch);
+          // The row lives in `#rows`; an empty patch reads it as Convex's patch does and writes nothing.
+          await db.patch(table, id, {});
           const before = this.#stored ?? this.#row;
           const entry = entryOf({ embedded: patch.embedded ?? null }, PLACE.name) ?? before.entry;
           const value = patch[PLACE.name];
@@ -1148,8 +1150,13 @@ export class System {
     try {
       const ran: { record: Kept; effect: Intent[]; moved: boolean }[] = [];
       const receipts: Receipts = Reflect.construct(Receipts, [ctx.db, device.writer]);
+      const bases = {
+        stale: (): boolean => true,
+        stood: async (table: string, rowId: string) =>
+          checked !== ctx.version ? undefined : await this.#deployment.stood(checked, table, rowId),
+      };
       for (const record of run) {
-        await carry.read([PLACE]);
+        await carry.read([PLACE], bases);
         const held = System.#held(record, tie);
         const value = argued.get(record.counter) ?? record.declared;
         const declared = digest(value);

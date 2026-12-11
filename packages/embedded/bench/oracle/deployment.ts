@@ -8,7 +8,7 @@
  * `runMutation` in the caller's transaction behind a savepoint its throw drops; and a scheduled settle as a job id, which the
  * history's settle step stands for.
  */
-import { getFunctionName, makeFunctionReference } from "convex/server";
+import { type GenericDocument, getFunctionName, makeFunctionReference } from "convex/server";
 
 import {
   bodies,
@@ -34,6 +34,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { Folds } from "../../src/server/folds";
 import { Settles } from "../../src/server/settles";
 import { Pull } from "../../src/server/pull";
+import { Registry } from "./registry";
 import { Returns } from "./returns";
 import type { Ctx, Versions } from "./store";
 import type { Snapshot } from "../../../../docs/spec/fields/log.yaml";
@@ -177,6 +178,15 @@ export class Deployment {
   }
 
   /** `ctx` as a function's context: its stale reads at `stale`. */
+  /** {@link Snapshot}: a row as the stale snapshot at `version` holds it, as the run's stale read
+   * of its rows reads it. */
+  async stood(version: number, table: string, rowId: string): Promise<GenericDocument | null> {
+    return await this.store.read(version, async (read) => {
+      const id = read.db.normalizeId(table, rowId);
+      return id === null ? null : Registry.document(await read.db.get(table, id));
+    });
+  }
+
   ctx(ctx: Ctx, stale: number): object {
     return {
       db: ctx.db,
