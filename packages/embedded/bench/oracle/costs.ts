@@ -2,7 +2,8 @@
  * Cost is correctness (owner, 12-10): every root operation a history commits is judged as its
  * values are. A transaction whose read a write committed past its snapshot lands in conflicts
  * (docs/spec/fields/log.yaml, Root, Spelled: a fold conflicts with no push, and two writers' pushes
- * never conflict); a push or a settle's step whose application calls the component more than once
+ * never conflict), but a push's read of an application row it rewrites, which two plain patches
+ * of one row meet alike (owner ruling 12-11, principles.Convex); a push or a settle's step whose application calls the component more than once
  * crosses the boundary too often (one call an operation, 11-09); and one that reads or writes
  * more documents of a table than what it touches allows is over its bound (principles.Cost).
  */
@@ -105,7 +106,12 @@ export class Costs {
 
   /** Each conflict the store met since the last look, a failure each. */
   conflicts(step: number): string[] {
-    const met = this.store.conflicts.slice(this.#seen);
+    const met = this.store.conflicts
+      .slice(this.#seen)
+      .filter(
+        ({ read, reader, rewrote }) =>
+          !(rewrote && reader === "push" && !COMPONENT.has(read.table)),
+      );
     this.#seen = this.store.conflicts.length;
     return met.map(({ read, write, reader, writer }) =>
       this.add(

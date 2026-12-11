@@ -62,7 +62,7 @@ export type Read = (
       readonly desc: boolean;
       until?: Doc;
     }
-) & { readonly by?: string; readonly site?: Site };
+) & { readonly by?: string; readonly site?: Site; readonly rewrite?: true };
 
 /** A document a transaction wrote: as it stood before (none for an insert) and after (none for a
  * delete), and the function that wrote it. */
@@ -82,6 +82,8 @@ export interface Conflict {
   readonly write: Write;
   readonly reader: string;
   readonly writer: string;
+  /** The reader's transaction rewrote the document read, or began to and rolled back. */
+  readonly rewrote: boolean;
 }
 
 const rank = (value: unknown): number => {
@@ -521,7 +523,7 @@ class Txn {
    * the document as `held` is, then writes nothing, as theirs returns. */
   #rewrites(table: string, id: string, held: Doc): void {
     this.interval(`${table}\0_id\0${id}`);
-    this.reads.push({ table, id, by: this.versions.by, site: Versions.site() });
+    this.reads.push({ table, id, by: this.versions.by, site: Versions.site(), rewrite: true });
     this.used.documentsRead += 1;
     this.charge("read", table);
     this.used.bytesRead += DocumentSize.value(held);
@@ -835,12 +837,23 @@ export class Versions implements HostedIds {
   /** The conflicts `reads`, made on `snapshot`, meet in the commits past it. */
   #met(reads: readonly Read[], snapshot: number): Conflict[] {
     const out: Conflict[] = [];
+    const rewritten = new Set(
+      reads.flatMap((read) => (read.rewrite === true ? [`${read.table}\0${read.id}`] : [])),
+    );
+    const rewrote = (read: Read): boolean =>
+      !("index" in read) && rewritten.has(`${read.table}\0${read.id}`);
     for (let version = snapshot + 1; version <= this.now; version += 1) {
       const writes = this.#writes[version] ?? [];
       for (const read of this.overlap(reads, writes)) {
         const write = writes.find((each) => this.overlap([read], [each]).length > 0);
         if (write !== undefined)
-          out.push({ read, write, reader: this.op, writer: this.#ops[version] ?? "" });
+          out.push({
+            read,
+            write,
+            reader: this.op,
+            writer: this.#ops[version] ?? "",
+            rewrote: rewrote(read),
+          });
       }
     }
     for (const read of reads) {
@@ -858,7 +871,7 @@ export class Versions implements HostedIds {
           after: then ?? undefined,
           by: writer,
         };
-        out.push({ read, write, reader: this.op, writer });
+        out.push({ read, write, reader: this.op, writer, rewrote: rewrote(read) });
         break;
       }
     }
