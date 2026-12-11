@@ -2,19 +2,23 @@ use crate::{Digest, Hasher, Keyed};
 
 /// docs/engineering/shape.yaml, Entropy
 pub struct Entropy {
-    secret: Digest,
+    /// docs/spec/sync/keys.yaml, Entropy
+    keyed: Hasher,
     counter: u64,
 }
 
 impl Entropy {
     #[must_use]
     pub fn new(secret: Digest) -> Self {
-        Self { secret, counter: 0 }
+        Self {
+            keyed: Hasher::keyed(Keyed::DEVICE_ENTROPY, &secret),
+            counter: 0,
+        }
     }
 
     #[must_use]
     pub fn read(&mut self) -> Digest {
-        let mut hash = Hasher::keyed(Keyed::DEVICE_ENTROPY, &self.secret);
+        let mut hash = self.keyed.clone();
         hash.fixed(&self.counter.to_le_bytes());
         let draw = hash.finish();
         self.counter = self.counter.wrapping_add(1);
