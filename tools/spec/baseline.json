@@ -36,7 +36,7 @@
     "packages/embedded/src/storage": 0,
     "packages/embedded/src/worker": 0,
     "packages/kotlin": 0,
-    "packages/platforms/react-native/android": 73,
+    "packages/platforms/react-native/android": 0,
     "packages/platforms/react-native/cpp": 0,
     "packages/platforms/react-native/ios": 0,
     "packages/swift": 0
@@ -103,7 +103,6 @@
     "spec/fields/merge.yaml#Foreign",
     "spec/fields/sequencer.yaml#Window",
     "spec/files/hosted.yaml#Union",
-    "spec/files/reads.yaml#Heap",
     "spec/files/storage.yaml#Delete",
     "spec/files/storage.yaml#Digest",
     "spec/files/upload.yaml#Release",

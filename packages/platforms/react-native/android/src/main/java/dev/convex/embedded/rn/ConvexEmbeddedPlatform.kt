@@ -26,15 +26,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import org.json.JSONObject
 
-/**
- * What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`), which reaches
- * it through the library (`crates/host/src/abi/jni/android.rs`): each store's effects through the
- * Android library's `Platform`, as the library's own stores perform theirs, and the ends only React
- * Native has: the key read before the open, files in the cache directory and React Native's blob
- * module, over the store the library opened under each handle. Each operation that answers ends once
- * through `Library.settle` (a key read through `Library.slotted`) with its `token`, from whichever
- * thread finished.
- */
+/// docs/spec/runtime/native.yaml, Platform, Once, Answered; docs/spec/runtime/host.yaml, Attached
 class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private val stores = ConcurrentHashMap<Long, Store>()
   private val background = Executors.newCachedThreadPool()
@@ -55,12 +47,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return resolved.absolutePath
   }
 
-  /**
-   * Settles the key of the store at [store] through `Library.slotted`, read from its slot or drawn
-   * and filled there before the library reads any byte of the store (docs/spec/storage/cipher.md,
-   * Key); the key is wiped once handed over, and a read refused is answered as its typed failure
-   * record, which the store's open rejects with.
-   */
+  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/native.yaml, Failure, Unbacked, Pooled; docs/spec/runtime/host.yaml, Wiped
   fun key(store: String, token: Long) {
     background.execute {
       val key = try {
@@ -78,12 +65,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
   }
 
-  /** The store [handle] opened at [store]: the library's platform performs its effects from here on. */
+  /// docs/spec/runtime/native.yaml, Platform
   fun opened(handle: Long, store: String) {
     stores[handle] = Store(handle, store, Files.open(files), context).also { it.watch() }
   }
 
-  /** The effects of a turn of the store [handle] that the platform performs, read before this returns. */
+  /// docs/spec/runtime/native.yaml, Turn; docs/spec/runtime/host.yaml, Direct
   fun perform(handle: Long, effects: ByteBuffer) {
     val reply = ByteArray(effects.remaining())
     effects.get(reply)
@@ -116,7 +103,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     Library.settle(token, true, null, 0.0)
   }
 
-  /** Settles the blob's id and size, a refusal's text with size -1, or neither when absent. */
+  /// docs/spec/runtime/native.yaml, Answered, Copied; docs/spec/files/reads.yaml, Heap
   fun exportBlob(handle: Long, op: Int, size: Long, token: Long) = perform(token) {
     val store = open(handle)
     if (size > Int.MAX_VALUE) return@perform refuse(token, heapRefusal(size))
@@ -132,13 +119,13 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
   }
 
-  /** Removes every slot beside the store at [store], which a reset of that store clears. */
+  /// docs/spec/runtime/native.yaml, Cleared, Unbacked
   fun slotClear(store: String, token: Long) = perform(token) {
     Slot(store, context.noBackupFilesDir).clear()
     Library.settle(token, true, null, 0.0)
   }
 
-  /** `VmRSS` and `VmHWM` from `/proc/self/status`, which the kernel reports in kB, in bytes. */
+  /// docs/spec/runtime/native.yaml, Resident
   fun memory(): DoubleArray {
     check(BuildConfig.DIAGNOSTICS) { "memory() is part of the diagnostics build." }
     val status = File("/proc/self/status").readLines()
@@ -153,7 +140,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   private fun open(handle: Long): Store =
     stores[handle] ?: throw IllegalStateException("Native store is closed.")
 
-  /** Runs `body` on a background thread, ending `token` with its failure if it throws. */
+  /// docs/spec/runtime/native.yaml, Pooled, Once
   private fun perform(token: Long, body: () -> Unit) {
     background.execute {
       try {
@@ -169,22 +156,16 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   private fun fail(token: Long, message: String) = Library.settle(token, false, message, 0.0)
 
-  /**
-   * The text of `limitExceeded` for a file whose bytes the Java heap cannot hold: an allocation
-   * that fails leaves the heap as it was, so the refusal writes nothing and the app runs on.
-   */
+  /// docs/spec/files/reads.yaml, Heap; docs/spec/runtime/native.yaml, Failure
   private fun heapRefusal(size: Long): String =
     "A $size-byte file does not fit the Android Java heap's growth limit of " +
       "${Runtime.getRuntime().maxMemory()} bytes, where React Native holds a Blob's bytes."
 
-  /** React Native's blob module, which holds the bytes of every `Blob` JavaScript sees. */
+  /// docs/spec/runtime/native.yaml, Resolved
   private fun blobs(): BlobModule = context.getNativeModule(BlobModule::class.java)
     ?: throw IllegalStateException("React Native's blob module is unavailable.")
 
-  /**
-   * The blob module once every call queued on it has run: `new Blob(parts)` writes its bytes by a
-   * call it runs later on the native modules thread, which nothing orders before this one.
-   */
+  /// docs/spec/runtime/native.yaml, Resolved
   private fun written(): BlobModule {
     val settled = CountDownLatch(1)
     context.runOnNativeModulesQueueThread { settled.countDown() }
@@ -192,10 +173,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return blobs()
   }
 
-  /**
-   * One store the library opened under [handle]: the Android library's `Platform` performs the effects
-   * its core asks of Android on the store's own thread, and [files] holds what `getUrl` handed out.
-   */
+  /// docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/kotlin.yaml, Serial
   private class Store(
     override val handle: Long,
     path: String,
@@ -226,30 +204,23 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
       }
     }
 
-    /** Hands the replication client the device's reachability until [close]. */
+    /// docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/kotlin.yaml, Reachable
     fun watch() = network.start()
 
-    /** Starts each effect of [reply] in order on the store's thread; a seed it carried is wiped once read (docs/spec/sync/keys.yaml, Slot). */
+    /// docs/spec/runtime/native.yaml, Turn; docs/spec/runtime/host.yaml, Wiped; docs/spec/sync/keys.yaml, Slot
     fun perform(reply: ByteArray) {
       val effects = Platform.effects(reply)
       if (effects.any { it is CoreEffect.Fill }) reply.fill(0)
       executor.execute { for (effect in effects) platform.perform(effect) }
     }
 
-    /**
-     * A `file://` URL of the file the transfer `op` reads, whose `size` bytes the store holds, or
-     * null when it no longer holds them all.
-     */
+    /// docs/spec/runtime/native.yaml, Copied; docs/spec/runtime/host.yaml, Chunked
     fun exportFile(op: Int, size: Long, contentType: String?): String? {
       val file = files.next(contentType)
       return if (Library.exportFile(handle, op, size, file.absolutePath)) file.toURI().toString() else null
     }
 
-    /**
-     * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
-     * transfer `op` fills, in pieces of `chunk` bytes (the last one shorter). The blob module
-     * answers the whole blob's own array, which the library reads each piece out of once.
-     */
+    /// docs/spec/runtime/native.yaml, Resolved; docs/spec/runtime/host.yaml, Chunked
     fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, op: Int, chunk: Int) {
       val data = blobs.resolve(blobId, 0, -1)
       if (data == null || offset < 0 || size < 0 || offset + size > data.size) {
@@ -270,11 +241,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 }
 
-/**
- * The files `getUrl` handed out for one store, in a cache directory of its own. Each lives until
- * the runtime releases its URL (no watch names it, its file was deleted, or the partition moved)
- * or the store closes; a process starts by removing what an earlier one left.
- */
+/// docs/spec/runtime/native.yaml, Copied
 private class Files private constructor(private val directory: File) {
   fun next(contentType: String?): File {
     directory.mkdirs()

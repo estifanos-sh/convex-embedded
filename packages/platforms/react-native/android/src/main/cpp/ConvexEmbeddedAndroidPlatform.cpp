@@ -15,7 +15,7 @@ namespace convex_embedded {
 
 namespace {
 
-/// What the library's Android platform (`crates/host/src/abi/jni/android.rs`) settles an operation with.
+/// docs/spec/runtime/native.yaml, Answered; docs/spec/runtime/host.yaml, Attached
 using Settled = std::function<void(bool ok, std::optional<std::string> text, double number)>;
 
 std::optional<std::string> text(CemSlice slice) {
@@ -38,23 +38,21 @@ void settled(void *context, bool ok, CemSlice answer, double number) noexcept {
 
 using Keyed = Answer<std::vector<uint8_t>>;
 
-/// Ends a key read: the key, or its failure's text, the typed failure record the open rejects with.
-/// The library wipes the key it lent once this returns (docs/spec/storage/cipher.md, Key).
+/// docs/spec/runtime/native.yaml, Failure; docs/spec/runtime/host.yaml, Wiped; docs/spec/storage/cipher.md, Key
 void keyed(void *context, bool ok, CemSlice answer, double) noexcept {
   std::unique_ptr<Keyed> done(static_cast<Keyed *>(context));
   if (!ok || answer.ptr == nullptr) return (*done)(text(answer).value_or("the slot failed"), {});
   (*done)(std::string(), std::vector<uint8_t>(answer.ptr, answer.ptr + answer.len));
 }
 
-/// Throws the failure a `cem_android_*` call wrote when it answered `false`.
+/// docs/spec/runtime/host.yaml, Lent; docs/spec/runtime/native.yaml, Boundary
 void check(bool ok, const Buffer &error) {
   if (ok) return;
   throw std::runtime_error(error.empty() ? std::string("the Android platform failed")
                                          : error.text());
 }
 
-/// Hands `done` to `call` as its callback's context, which that callback frees once it ends the
-/// operation. A call that answers `false` never calls it, so the context is freed here instead.
+/// docs/spec/runtime/native.yaml, Owned; docs/spec/runtime/host.yaml, Lent
 template <typename Context, typename Call>
 void hand(Context done, Call call) {
   auto context = std::make_unique<Context>(std::move(done));
@@ -66,7 +64,7 @@ void hand(Context done, Call call) {
   check(false, error);
 }
 
-/// `hand` for an operation `settled` ends.
+/// docs/spec/runtime/native.yaml, Owned, Answered
 template <typename Call>
 void start(Settled done, Call call) {
   hand<Settled>(std::move(done), call);
@@ -89,7 +87,7 @@ class AndroidPlatform final : public Platform {
     return Origin{"", assets};
   }
 
-  /// Android keeps no Keychain access group: `group` is iOS's alone.
+  /// docs/spec/runtime/native.yaml, Unbacked
   void key(const std::string &store, const std::optional<std::string> &, Keyed done) override {
     hand<Keyed>(std::move(done), [&](void *context, CemBuffer *error) {
       return cem_android_key(slice(store), context, keyed, error);

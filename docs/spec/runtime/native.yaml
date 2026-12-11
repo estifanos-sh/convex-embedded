@@ -157,8 +157,8 @@ Blobs:
 
 Exported:
   rule: >-
-    The files `getUrl` and a read's Blob hand out for a store share one export of each file, in a
-    cache directory of the store's own: each URL is a link of its own to it and each Blob maps it
+    On iOS the files `getUrl` and a read's Blob hand out for a store share one export of each file,
+    in a cache directory of the store's own: each URL is a link of its own to it and each Blob maps it
     read-only, so its pages are the kernel's to drop and read again and a Blob costs the app no
     memory of its own. A URL lives until the runtime releases it or the store closes, the export
     until nothing links or maps it, and a platform starts by removing what an earlier one left; a
@@ -180,3 +180,57 @@ Linked:
     exposes, 4.x, which types an executed call's `body` nullable where 5.x does not; a response
     `execute` returns always has one, so the library reads it as present on both.
   from: [Platform]
+
+Packaged:
+  rule: >-
+    React Native hands an Android library its `ReactApplicationContext` only through a package, and
+    the C++ module has no way to reach it, so `ConvexEmbeddedPackage` makes the platform over that
+    context, attaches it and the application's assets to the library (runtime/host.yaml, Attached)
+    and registers no module of its own.
+  from: [Module, runtime/host.Attached]
+
+Answered:
+  rule: >-
+    Android's platform settles an operation through the library with a flag, a text and a number:
+    a failure's text with the flag false; otherwise a file's URL, a blob's id and size, a refusal's
+    text with size -1, or no text when the store no longer holds the file whole. A key read settles
+    apart, with the key or its failure's typed record (Failure).
+  from: [Once, Failure, runtime/host.Attached]
+
+Pooled:
+  rule: >-
+    Each operation Android's platform settles (a key read, a file's export, a blob's import and
+    export, a reset's slots) runs on a thread of the platform's own pool, never React Native's or a
+    store's, since it may wait on the store's thread (runtime/host.yaml, Chunked); whatever it
+    throws settles it once with its failure's text.
+  from: [Answered, runtime/host.Chunked, runtime/kotlin.Jni]
+
+Unbacked:
+  rule: >-
+    Android keeps a store's key and principals' slots as files beside the store in the
+    application's `noBackupFilesDir` (runtime/kotlin.yaml, Slotted); it has no Keychain access
+    group, so `keychainAccessGroup` is iOS's alone.
+  from: [Platform, runtime/kotlin.Slotted, storage/cipher.Key]
+
+Resolved:
+  rule: >-
+    On Android `new Blob(parts)` writes its bytes by a call React Native runs later on its native
+    modules thread, which nothing orders before an import, so an import reads the blob module only
+    once a call it queued there ran. The module answers the whole blob's own array, which the
+    library reads each chunk of once into the transfer's stage.
+  from: [Platform, runtime/host.Chunked, principles.Events, principles.Cost]
+
+Copied:
+  rule: >-
+    On Android each URL `getUrl` hands out is a file of its own, the store's bytes exported whole
+    and named with the extension of its content type, in a cache directory of the store's own
+    (files/reads.yaml, Local); a read's Blob is a copy in the Java heap (files/reads.yaml, Heap). A
+    file lives until the runtime releases its URL or the store closes, and a platform starts by
+    removing what an earlier one left.
+  from: [Platform, files/reads.Local, files/reads.Heap]
+
+Resident:
+  rule: >-
+    On Android the memory the diagnostics read is `/proc/self/status`'s `VmRSS` and `VmHWM`, which
+    the kernel reports in kB, in bytes; a build without diagnostics refuses the call.
+  from: [Memory]
