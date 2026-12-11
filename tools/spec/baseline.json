@@ -17,7 +17,7 @@
     "crates/value": 0,
     "packages/embedded/src": 75,
     "packages/embedded/src/browser": 680,
-    "packages/embedded/src/bun": 30,
+    "packages/embedded/src/bun": 0,
     "packages/embedded/src/bundler": 0,
     "packages/embedded/src/client": 0,
     "packages/embedded/src/component": 2903,

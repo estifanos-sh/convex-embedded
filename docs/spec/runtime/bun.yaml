@@ -1,0 +1,33 @@
+# Bun: the Bun client, its worker thread and how that worker loads the addon (runtime/addon.yaml,
+# Native).
+
+Threaded:
+  rule: >-
+    The Bun client takes the Node client's options and behaves as it does, on a worker thread of its
+    own (runtime/thread.yaml, Worker) that loads the Bun addon (Loaded) and hands it to the store
+    binding as an opaque module. Constructing it starts nothing; `open()` or the first call starts
+    the worker (runtime/client.yaml, Opened), and the instance owns its store until `close()`
+    resolves (runtime/client.yaml, Closed).
+  from: [runtime/thread.Worker, runtime/client.Opened, runtime/client.Closed, runtime/addon.Native]
+
+Loaded:
+  rule: >-
+    The Bun worker loads the addon `CONVEX_EMBEDDED_NATIVE` names, which must be an absolute path
+    ending `.node`, else the one its platform package (`@estifanos-sh/convex-embedded-<target>`, an
+    optional dependency at the package's own version) ships for its target, `linux-<arch>-gnu` on
+    Linux and `<platform>-<arch>` elsewhere; of those only `darwin-arm64` carries an addon, so a
+    Linux machine loads a source-built one. Any other path, a platform package that does not load
+    and a target no package names are refused `EMBEDDED_RUNTIME` naming the remedy;
+    `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints on standard error which addon it loaded. The refusal is
+    the class the package's own `bun` entry exports, so a caller's `instanceof EmbeddedError` holds
+    as for every other failure.
+  from: [runtime/addon.Native, principles.Typed]
+
+Literal:
+  rule: >-
+    Each packaged addon is named by a literal `require` specifier, since `bun build --compile` embeds
+    only a file it resolves statically (runtime/bundler.yaml, Carried), and its module is transpiled
+    alone, never bundled, since every bundler in the chain rewrites a bare `require` into a
+    `createRequire` that resolves at run time; so the literal calls reach the published
+    `dist/bun/native.mjs` unchanged, which the worker imports as `@estifanos-sh/convex-embedded/bun/native`.
+  from: [Loaded, runtime/bundler.Carried]

@@ -1,18 +1,8 @@
-/**
- * The Bun worker loads its addon through this module: the one `CONVEX_EMBEDDED_NATIVE` names, or
- * the packaged one for this platform. Every packaged branch below names its addon with a literal
- * `require` specifier: `bun build --compile` can only embed a file it resolves statically, and
- * `vp pack` transpiles this module rather than bundling it because every bundler in the chain
- * rewrites a bare `require` into a `createRequire` call that resolves at runtime. The literal `require` calls must survive to the published file,
- * `dist/bun/native.mjs`, each naming the addon in its platform package
- * (`@estifanos-sh/convex-embedded-<target>`), an optional dependency installed at this package's version.
- *
- * Transpiled alone, this module reaches the typed error through the package's own `bun` entry, so a
- * caller's `instanceof EmbeddedError` holds for the class every other failure throws.
- */
+/** {@link Loaded} {@link Literal} */
 import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
+import type { Literal, Loaded, Threaded } from "../../../../docs/spec/runtime/bun.yaml";
 
-/** The loaded Bun addon, an opaque module the Bun worker hands to the store binding. */
+/** {@link Threaded} */
 export const native: unknown = requirePlatformAddon();
 
 function traced(addon: unknown, source: string): unknown {
