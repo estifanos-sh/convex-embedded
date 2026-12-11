@@ -111,7 +111,6 @@ internal class Sockets(private val owner: Owner) {
 
     private fun gone(reason: String, code: Long? = null) {
       val was = link.getAndSet(Link.Dropped)
-      Platform.mark("gone $was $code $reason")
       ready.countDown()
       owner.scope.launch {
         if ((state as? State.Primed)?.line === this@Line) state = State.Idle
@@ -135,8 +134,8 @@ internal class Sockets(private val owner: Owner) {
   }
 
   fun connect(socket: Long, url: String, convexClientHeader: String) {
+    Platform.mark("dial")
     val was = state
-    Platform.mark("dial $socket host $was")
     state = State.Down
     when (was) {
       is State.Held -> drop(was.line, null, null)
@@ -167,7 +166,7 @@ internal class Sockets(private val owner: Owner) {
   private fun open(held: Line) {
     val was = held.link.get() as? Link.Dialed ?: return
     if (!held.link.compareAndSet(was, Link.Open(was.socket))) return
-    Platform.mark("connected ${was.socket}")
+    Platform.mark("connected")
     owner.give(CoreInput.Connected(was.socket))
     held.ready.countDown()
   }
@@ -177,31 +176,30 @@ internal class Sockets(private val owner: Owner) {
    * here, once; a socket the host no longer holds had its end reported when it was let go of.
    */
   fun send(socket: Long, message: String) {
-    val held = (state as? State.Held)?.line ?: return Platform.mark("unsent $socket host $state")
+    val held = (state as? State.Held)?.line ?: return
     val reason = "FailedToSendMessage: websocket is not connected"
     when (val now = held.link.get()) {
       is Link.Open, is Link.Framed -> {
-        if (now.socket != socket) return Platform.mark("unsent $socket line $now")
-        if (held.web.send(message)) return Platform.mark("sent $socket")
-        Platform.mark("unsent $socket refused")
+        if (now.socket != socket) return
+        if (held.web.send(message)) {
+          if (now is Link.Open) Platform.mark("sent")
+          return
+        }
         drop(held, null, null)
         owner.give(CoreInput.Closed(socket, reason))
       }
       is Link.Dialed -> {
-        Platform.mark("unsent $socket line $now")
         if (now.socket != socket) return
         drop(held, null, null)
         owner.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
       }
-      Link.Primed, Link.Accepted, Link.Dropped -> Platform.mark("unsent $socket line $now")
+      Link.Primed, Link.Accepted, Link.Dropped -> Unit
     }
   }
 
   fun close(socket: Long) {
-    val held = (state as? State.Held)?.line ?: return Platform.mark("close $socket host $state")
-    val now = held.link.get()
-    Platform.mark("close $socket line $now")
-    if (now.socket == socket) drop(held, null, null)
+    val held = (state as? State.Held)?.line ?: return
+    if (held.link.get().socket == socket) drop(held, null, null)
   }
 
   fun closeAll() {
@@ -226,7 +224,6 @@ internal class Sockets(private val owner: Owner) {
     }
     if (owned) state = State.Down
     val was = held.link.getAndSet(Link.Dropped)
-    Platform.mark("drop $was")
     held.ready.countDown()
     when (was) {
       Link.Accepted, is Link.Open, is Link.Framed -> held.web.close(code ?: 1000, reason)
