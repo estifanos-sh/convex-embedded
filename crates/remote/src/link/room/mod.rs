@@ -589,14 +589,22 @@ impl Stream {
         self.counts.cells += cells;
         self.counts.offered += u64::try_from(offered).unwrap_or(u64::MAX);
         self.counts.logged += u64::try_from(logged).unwrap_or(u64::MAX);
-        order
-            .facts
-            .render(&renders)
-            .map_or_else(Moved::default, |(rows, rendered)| Moved {
-                rows,
-                placed: rendered.placed,
-                left: rendered.left,
-            })
+        let Some((rows, rendered)) = order.facts.render(&renders) else {
+            return Moved::default();
+        };
+        for render in renders.iter().filter(|render| {
+            rendered
+                .unlanded
+                .iter()
+                .any(|(table, id)| *table == render.table && *id == render.id)
+        }) {
+            order.unshowing(&render.table, &render.row);
+        }
+        Moved {
+            rows,
+            placed: rendered.placed,
+            left: rendered.left,
+        }
     }
 
     /// docs/spec/sync/peers.yaml, Released

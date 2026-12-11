@@ -20,6 +20,10 @@
 //!   the two devices carries the room's stream.
 //! - `planted`: Alice plants two nodes in the vault row's own tree (`vaults:plant`), online, which
 //!   both devices show.
+//! - `unlanded`: both offline, Alice moves the tree's second node first; Bob, who never wrote the
+//!   tree, holds none of its chunks, so her record waits for them and he shows `[1, 2]` until both
+//!   return (Placed). Alice moves it back online, and Bob plants a third node the deployment then
+//!   prunes, so his device holds the tree's chunks from here on.
 //! - `offline`: both leave the deployment; each writes a sealed row (`vaults:write`), which shows
 //!   on its own device, and its frame crosses the link with its body, the insert whole to the
 //!   co-member as to every member of the room, so each device shows both rows
@@ -1061,6 +1065,14 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         world.peers.push(peer);
     }
     world.settle()?;
+    // A vault before the scenario's, so the scenario's id is no particular one: a room record's
+    // place in a held field never rests on how its keys happen to sort.
+    world.call(
+        0,
+        CallKind::Mutation,
+        "vaults:create",
+        &object(&[("run", Value::String("unrelated".to_owned()))]),
+    )?;
     world.call(
         0,
         CallKind::Mutation,
@@ -1072,7 +1084,8 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     let vault = world
         .socket
         .rows("vaults")?
-        .first()
+        .iter()
+        .find(|row| row["run"] == RUN)
         .and_then(|row| row["_id"].as_str())
         .map(|id| Value::String(id.to_owned()))
         .ok_or("the deployment holds no vault")?;
@@ -1230,6 +1243,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
             world.peers.get(1).and_then(pages),
         ),
     );
+    unlanded(&mut world, &vault, judged)?;
     for at in 0..2 {
         world.network(at, false)?;
     }
@@ -2235,6 +2249,42 @@ fn prune(world: &mut World, vault: &Value, n: f64) -> Result<(), String> {
         .write("paired:prune", &serde_json::json!({ "id": id, "n": n }))
         .map(drop)
         .and_then(|()| world.settle())
+}
+
+/// `unlanded`: both offline, Alice moves the tree's second node first. Bob never wrote the tree,
+/// so he holds none of its chunks, and Alice's record is keyed on the deployment's head, not on a
+/// seed of his row: it waits, Bob showing `[1, 2]` until both return, then `[2, 1]`, never a
+/// fold over keys Alice never held. Alice then moves it back online, and Bob plants and the
+/// deployment prunes a third node online, so his device holds the tree's chunks from here on
+/// (docs/spec/sync/peers.yaml, Placed).
+fn unlanded(world: &mut World, vault: &Value, judged: &mut Judged) -> Result<(), String> {
+    for at in 0..2 {
+        world.network(at, false)?;
+    }
+    let before = world.transmitted;
+    let wrote = world.call(0, CallKind::Mutation, "vaults:move", &moved(2.0, vault));
+    let crossed = world.transmitted - before;
+    let offline = world.peers.get(1).and_then(pages);
+    for at in 0..2 {
+        world.network(at, true)?;
+    }
+    let returned = world.peers.get(1).and_then(pages);
+    judged.check(
+        "unlanded",
+        wrote.is_ok() && crossed > 0 && offline == Some(vec![1, 2]) && returned == Some(vec![2, 1]),
+        format!(
+            "alice moved 2 first offline: {}; {crossed} byte(s) crossed the link; bob, holding none of the tree's chunks, showed {offline:?} offline and {returned:?} once both returned",
+            wrote.as_ref().map_or_else(Clone::clone, |_| "written".to_owned()),
+        ),
+    );
+    world.call(0, CallKind::Mutation, "vaults:move", &moved(1.0, vault))?;
+    world.call(
+        1,
+        CallKind::Mutation,
+        "vaults:plant",
+        &object(&[("vault", vault.clone()), ("n", Value::Float64(3.0))]),
+    )?;
+    prune(world, vault, 3.0)
 }
 
 fn moved(n: f64, vault: &Value) -> Value {

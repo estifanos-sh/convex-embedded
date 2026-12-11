@@ -2231,7 +2231,11 @@ fn typing(dir: &Path, keystrokes: usize) -> Ran<(usize, [u64; 3], u64)> {
         let (counter, rows) = body.write(&rich(&text))?;
         let record = held_push(&x, "body", counter);
         let measured = storage::operated(&mut || {
-            room.carried(1, &record, &[(body.writer, None, rows.clone())]);
+            room.carried(
+                1,
+                &record,
+                &[(body.writer, None, rows.clone(), body.field.origin())],
+            );
             room.show(&again, &none)
                 .map_err(storage::StorageError::Invariant)?;
             Ok(())
@@ -2298,7 +2302,11 @@ fn edited(dir: &Path, length: usize) -> Ran<([u64; 3], String)> {
     let (counter, rows) = body.write(&rich(&text))?;
     let record = held_push(&x, "body", counter);
     let measured = storage::operated(&mut || {
-        room.carried(1, &record, &[(body.writer, None, rows.clone())]);
+        room.carried(
+            1,
+            &record,
+            &[(body.writer, None, rows.clone(), body.field.origin())],
+        );
         room.show(&again, &none)
             .map_err(storage::StorageError::Invariant)?;
         Ok(())
@@ -2510,7 +2518,11 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
             text.push('y');
             let (written, rows) = theirs.write(&rich(&text))?;
             let record = held_push(&x, "body", written);
-            room.carried(1, &record, &[(theirs.writer, None, rows)]);
+            room.carried(
+                1,
+                &record,
+                &[(theirs.writer, None, rows, theirs.field.origin())],
+            );
         }
         let mut mine = "z".repeat(50);
         let mut own = Authored::seeded("body", 0, &rich(&mine), "")?;
@@ -2521,7 +2533,7 @@ fn claimed_collaborative() -> Ran<Vec<String>> {
             let (written, rows) = own.write(&rich(&mine))?;
             let mut record = held_push(&x, "body", written);
             record.mutation_id = format!("own-{at}");
-            let held = [(own.writer, None, rows)];
+            let held = [(own.writer, None, rows, own.field.origin())];
             let stream = room.ends.get_mut(0).ok_or("queried: no reading end")?;
             super::framed(stream, |event, stream| {
                 frames(
@@ -3067,7 +3079,11 @@ fn held_rows(dir: &Path) -> Ran<Vec<String>> {
     let send = |room: &mut Room, author: &mut Authored, value: &Value| -> Ran<(i64, Vec<u8>)> {
         let (counter, rows) = author.write(value)?;
         let record = held_push(&x, author.name, counter);
-        room.carried(1, &record, &[(author.writer, None, rows.clone())]);
+        room.carried(
+            1,
+            &record,
+            &[(author.writer, None, rows.clone(), author.field.origin())],
+        );
         room.show(&again, &none)?;
         Ok((counter, rows))
     };
@@ -3183,7 +3199,11 @@ fn landed_reopened(dir: &Path) -> Ran<Vec<String>> {
     let mut tally = Authored::new("tally", 1)?;
     let (counter, rows) = tally.write(&Value::Float64(2.0))?;
     let record = held_push(&x, tally.name, counter);
-    room.carried(1, &record, &[(tally.writer, None, rows)]);
+    room.carried(
+        1,
+        &record,
+        &[(tally.writer, None, rows, tally.field.origin())],
+    );
     room.show(&again, &BTreeSet::new())?;
     let author = room.author(1);
     let turn = room
@@ -3280,7 +3300,7 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
     room.carried(
         1,
         &held_push(&x, "tally", counter),
-        &[(tally.writer, None, rows)],
+        &[(tally.writer, None, rows, tally.field.origin())],
     );
     room.show(&again, &BTreeSet::new())?;
     let read = tallied(held_read(&store, &x, "tally")?.as_ref());
@@ -3549,7 +3569,11 @@ fn held_cost(dir: &Path, nodes: usize) -> Ran<([u64; 3], String)> {
         let (counter, rows) = pages.write(&moved(&at, v, under))?;
         let record = held_push(&x, "pages", counter);
         let counts = storage::operated(&mut || {
-            room.carried(1, &record, &[(pages.writer, None, rows.clone())]);
+            room.carried(
+                1,
+                &record,
+                &[(pages.writer, None, rows.clone(), pages.field.origin())],
+            );
             if let Some(end) = room.ends.first_mut() {
                 drop(end.again(&again));
             }

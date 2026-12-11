@@ -54,6 +54,14 @@ pub struct Rendered {
     pub moved: bool,
     pub placed: Vec<PlacedHeld>,
     pub left: Vec<LeftHeld>,
+    /// docs/spec/sync/peers.yaml, Placed
+    pub unlanded: Vec<(String, String)>,
+}
+
+/// docs/spec/sync/peers.yaml, Placed
+pub(super) enum Placement {
+    Placed { moved: bool },
+    Unlanded,
 }
 
 /// Where a held field renders: its row's table and id on this device, and its name there.
@@ -1553,21 +1561,18 @@ impl Txn<'_> {
             .iter()
             .zip(framed)
             .map(|(row, rows)| {
-                let index = holds
-                    .fields
-                    .get(&row.field)
-                    .and_then(|field| field.dictionary_of(row.counter));
-                (writer, index, rows)
+                let field = holds.fields.get(&row.field);
+                let index = field.and_then(|field| field.dictionary_of(row.counter));
+                (writer, index, rows, field.and_then(Field::origin))
             })
             .collect())
     }
 
     /// docs/spec/sync/peers.yaml, Ranked, Placed: the room records other accounts' frames stand
     /// placed with at the held field `field` of the row `id` of `table`, each filed as a room
-    /// record under the room's `principal` and folded over the field's view, a field this device
-    /// holds no state of seeded from its row as it stands. Each record so held is handed to the
-    /// replication driver's held state, which reads the field's chunks and its writer's index
-    /// (Indexed) as it does a session member's. Each the room took back since (`dropped`: a
+    /// record under the room's `principal` and folded over the field's view. Each record so held
+    /// is handed to the replication driver's held state, which reads the field's chunks and its
+    /// writer's index (Indexed) as it does a session member's. Each the room took back since (`dropped`: a
     /// verdict, a `Remove`, a conviction or a cut) leaves at once; each a landing's marks decided
     /// or a switched row held out (`taken`) is handed to the held state, which takes it out in the
     /// transition its field's chunks read at or past that landing land (Released); both join
@@ -1576,29 +1581,36 @@ impl Txn<'_> {
     pub(super) fn held_room(
         &self,
         (table, id, field): (&str, &str, &str),
-        principal: [u8; sequence::chunk::rank::PRINCIPAL],
+        (principal, inserted): ([u8; sequence::chunk::rank::PRINCIPAL], bool),
         placed: &[crate::room::Placed],
         (taken, dropped): (&[Left], &[Left]),
         rendered: &mut Rendered,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<Placement, StorageError> {
         let name = super::reference(table, id, field);
         {
             let mut holds = self.holds()?;
             holds.touch(&name);
             if !holds.fields.contains_key(&name) {
                 if placed.is_empty() {
-                    return Ok(false);
+                    return Ok(Placement::Placed { moved: false });
                 }
                 let kind = self.fields_kind(table, field)?;
                 if !self::holds(&kind) {
-                    return Ok(false);
+                    return Ok(Placement::Placed { moved: false });
                 }
                 let seed = self
                     .doc_before(table, id)?
                     .and_then(|mut doc| doc.remove(field));
-                holds
-                    .fields
-                    .insert(name.clone(), Field::seed(&kind, seed.as_ref(), &name)?);
+                let seeded = Field::seed(&kind, seed.as_ref(), &name)?;
+                let named = seeded.origin();
+                if !inserted
+                    && !placed
+                        .iter()
+                        .any(|record| record.seed.is_some() && record.seed == named)
+                {
+                    return Ok(Placement::Unlanded);
+                }
+                holds.fields.insert(name.clone(), seeded);
                 holds.places.insert(
                     name.clone(),
                     HeldPlace {
@@ -1655,7 +1667,9 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        Ok(!written.committed.is_empty())
+        Ok(Placement::Placed {
+            moved: !written.committed.is_empty(),
+        })
     }
 
     /// `work` over the held field `name` where it moves no view (a mint keys its records), in

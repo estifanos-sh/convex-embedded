@@ -39,6 +39,7 @@ impl Txn<'_> {
             let shown = self.room_show(&row.table, &row.id, &row.cells, &mut written)?;
             rendered.placed.extend(shown.placed);
             rendered.left.extend(shown.left);
+            rendered.unlanded.extend(shown.unlanded);
             if shown.moved {
                 rendered.moved = true;
                 moved.push((row.table.clone(), row.id.clone()));
@@ -147,13 +148,18 @@ impl Txn<'_> {
                 dropped,
             } = shown
             {
-                rendered.moved |= self.held_room(
+                match self.held_room(
                     (table, id, field),
-                    *principal,
+                    (*principal, inserted),
                     placed,
                     (taken, dropped),
                     &mut rendered,
-                )?;
+                )? {
+                    super::held::Placement::Placed { moved } => rendered.moved |= moved,
+                    super::held::Placement::Unlanded => {
+                        rendered.unlanded.push((table.to_owned(), id.to_owned()));
+                    }
+                }
             }
         }
         if !logged.is_empty() {

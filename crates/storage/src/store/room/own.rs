@@ -114,24 +114,26 @@ impl Named {
             let value = sum.is_none().then(|| Value::Bytes(field.row.clone()));
             (&field.table, &field.row_id, &field.field, sum, value)
         });
-        let records =
-            push.held
-                .iter()
-                .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
-                .map(|(record, spelled)| {
-                    let value = spelled.filter(|(_, _, rows)| !rows.is_empty()).map(
-                        |(writer, index, rows)| {
-                            let mut parts = vec![
-                                Value::Bytes(writer.0.to_vec()),
-                                Value::Int64(record.counter),
-                                Value::Bytes(rows.clone()),
-                            ];
-                            parts.extend(index.map(|index| Value::Int64(i64::from(index))));
-                            Value::Array(parts)
-                        },
-                    );
-                    (&record.table, &record.row_id, &record.name, None, value)
-                });
+        let records = push
+            .held
+            .iter()
+            .zip(held.iter().map(Some).chain(std::iter::repeat(None)))
+            .map(|(record, spelled)| {
+                let value = spelled.filter(|(_, _, rows, _)| !rows.is_empty()).map(
+                    |(writer, index, rows, seed)| {
+                        Value::Array(vec![
+                            Value::Bytes(writer.0.to_vec()),
+                            Value::Int64(record.counter),
+                            Value::Bytes(rows.clone()),
+                            index.map_or(Value::Null, |index| Value::Int64(i64::from(index))),
+                            seed.map_or(Value::Null, |seed| {
+                                Value::Bytes(seed.to_be_bytes().to_vec())
+                            }),
+                        ])
+                    },
+                );
+                (&record.table, &record.row_id, &record.name, None, value)
+            });
         logged.chain(records)
     }
 

@@ -58,8 +58,12 @@ Placed:
     waits on the first it lacks, and that row's arrival, by a frame or the feed, wakes it alone, so
     frames in any order cost what they file; where the first it lacks is a row the log never holds
     (fields/log.yaml, Spent), it waits on its own row, whose arrival by the feed finds it fed. A field the member has not landed waits for its
-    landing, unless the frame inserts its row or the member's row holds none of it
-    (fields/disclosure.yaml, Absent); a dot the member holds placed, fed, settled or spent is
+    landing, unless the frame inserts its row or, for a held field, a record placed there names
+    the seed it was keyed on and the member's row holds that field's value of the same digest
+    (fields/log.yaml, Unlanded; fields/merge.yaml, Born), a field the row holds none of being the
+    empty value's (fields/disclosure.yaml, Absent): only then is the field seeded from the row,
+    whose first state is the one the record keyed on, and a held record keyed on a started head
+    waits for the landing, so no record folds over keys its author never held; a dot the member holds placed, fed, settled or spent is
     skipped, and the feed's later rows of it settle, replace or refuse it as they do an own pending
     row. A frame's writes to one row, its plain fields and its field-log rows there, place whole in
     one commit, once each of those rows files and once the author's immediately preceding frame
@@ -89,8 +93,9 @@ Placed:
     the answer's stands, so the row shows once in either order, and the member keeps the minted id's
     cell as adopted: a later write or delete its author's frames make to the minted id places
     nothing and holds no cell, the deployment's answers to the author's records carrying it. A held
-    field's record (a set, count, map, keyed list or tree) goes in the frame as the rows it was
-    keyed into when written, its writers spelled as names (fields/ids.yaml, Named): name 0 the
+    field's record (a set, count, map, keyed list or tree) goes in the frame with the digest of
+    the seed its field's head stood on when written, none where a started answer laid it, as the
+    rows it was keyed into when written, its writers spelled as names (fields/ids.yaml, Named): name 0 the
     writer its record pushes under, and each name past it a writer the row's table states by its
     author's place and its tie, the author's own retired writers under the author's place, so a
     member reads each name as the writer it is whichever index it holds that writer under (Indexed).

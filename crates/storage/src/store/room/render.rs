@@ -55,9 +55,8 @@ pub enum Shown {
     },
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: a room record of a held field as its frame carries it: its
-/// writer and counter, its frame's room rank, its rows as its frame spells them, and the index the
-/// field's dictionary gave its writer where its author's view held one (Indexed).
+/// docs/spec/sync/peers.yaml, Ranked, Placed: a room record of a held field as its frame carries
+/// it: its writer, counter, room rank, rows, its writer's index (Indexed) and seed digest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
     pub writer: sequence::Writer,
@@ -65,12 +64,12 @@ pub struct Placed {
     pub rank: Rank,
     pub rows: Vec<u8>,
     pub index: Option<u32>,
+    pub seed: Option<u128>,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed: an own held record as a room frame carries it: the
-/// writer it pushes under, that writer's dictionary index where the field holds one, and its rows
-/// spelled for rooms.
-pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>);
+/// docs/spec/sync/peers.yaml, Ranked, Indexed, Placed: an own held record as a room frame carries
+/// it.
+pub type Framed = (sequence::Writer, Option<u32>, Vec<u8>, Option<u128>);
 
 /// docs/spec/sync/peers.yaml, Released: how a write moved at its cell since the last render:
 /// placed, or taken out, then with whether its frame still stood (a landing's marks decided it)
@@ -107,6 +106,8 @@ pub(super) fn note(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Render {
     pub table: String,
+    /// The row as the room names it.
+    pub row: String,
     pub id: String,
     pub cells: Vec<(String, Shown)>,
 }
@@ -311,22 +312,38 @@ struct Carries {
 }
 
 /// docs/spec/sync/peers.yaml, Ranked, Indexed
-fn record_of(value: Option<&Value>) -> Option<(sequence::Writer, i64, &Vec<u8>, Option<u32>)> {
+type Record<'a> = (
+    sequence::Writer,
+    i64,
+    &'a Vec<u8>,
+    Option<u32>,
+    Option<u128>,
+);
+
+fn record_of(value: Option<&Value>) -> Option<Record<'_>> {
     let Some(Value::Array(record)) = value else {
         return None;
     };
-    let (writer, counter, rows, index) = match record.as_slice() {
-        [
-            Value::Bytes(writer),
-            Value::Int64(counter),
-            Value::Bytes(rows),
-        ] => (writer, counter, rows, None),
-        [
-            Value::Bytes(writer),
-            Value::Int64(counter),
-            Value::Bytes(rows),
-            Value::Int64(index),
-        ] => (writer, counter, rows, Some(u32::try_from(*index).ok()?)),
+    let [
+        Value::Bytes(writer),
+        Value::Int64(counter),
+        Value::Bytes(rows),
+        index,
+        seed,
+    ] = record.as_slice()
+    else {
+        return None;
+    };
+    let index = match index {
+        Value::Int64(index) => Some(u32::try_from(*index).ok()?),
+        Value::Null => None,
+        _ => return None,
+    };
+    let seed = match seed {
+        Value::Bytes(seed) => Some(u128::from_be_bytes(
+            <[u8; 16]>::try_from(seed.as_slice()).ok()?,
+        )),
+        Value::Null => None,
         _ => return None,
     };
     Some((
@@ -334,6 +351,7 @@ fn record_of(value: Option<&Value>) -> Option<(sequence::Writer, i64, &Vec<u8>, 
         *counter,
         rows,
         index,
+        seed,
     ))
 }
 
@@ -412,6 +430,7 @@ impl Order<'_, '_> {
             }
             let render = Render {
                 table,
+                row,
                 id: state.id,
                 cells,
             };
@@ -553,13 +572,15 @@ impl Order<'_, '_> {
             .iter()
             .filter(|(author, ..)| *author != me)
             .filter_map(|key| {
-                let (writer, counter, rows, index) = record_of(room.value(key.0, key.1, key.2))?;
+                let (writer, counter, rows, index, seed) =
+                    record_of(room.value(key.0, key.1, key.2))?;
                 Some(Placed {
                     writer,
                     counter,
                     rank: super::presence::ranked(room, key.0, key.1, 0)?,
                     rows: rows.clone(),
                     index,
+                    seed,
                 })
             })
             .collect();
