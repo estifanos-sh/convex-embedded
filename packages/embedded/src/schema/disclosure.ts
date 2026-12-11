@@ -30,7 +30,7 @@ export interface Rows {
 /** {@link Released} */
 interface Handed {
   readonly table: string;
-  readonly rows: Record<string, unknown>[];
+  readonly rows: object[];
   readonly ids: string[];
   readonly times: number[];
 }
@@ -76,30 +76,30 @@ export class Disclosure {
     if (roots.length === 0) return;
     const handed: Handed = { table, rows: [], ids: [], times: [] };
     this.#handed.push(handed);
-    const waiting: (PropertyDescriptor | undefined)[] = [];
+    const waiting: PropertyDescriptor[] = [];
     const keyed: (Unread | undefined)[] = [];
     for (let index = 0; index < documents.length; index += 1) {
-      const row = record(documents[index]);
-      const id = row?._id;
-      const time = row?._creationTime;
-      if (row === undefined || typeof id !== "string" || typeof time !== "number") continue;
+      const row = documents[index];
+      if (typeof row !== "object" || row === null || Array.isArray(row)) continue;
+      const id: unknown = Reflect.get(row, "_id");
+      const time: unknown = Reflect.get(row, "_creationTime");
+      if (typeof id !== "string" || typeof time !== "number") continue;
       const at = handed.rows.length;
       let held = false;
-      for (const [place, root] of roots.entries()) {
-        if (!Object.hasOwn(row, root.key)) continue;
+      for (let place = 0; place < roots.length; place += 1) {
+        const root = roots[place];
+        if (root === undefined || !Object.hasOwn(row, root.key)) continue;
         held = true;
-        const key: Unread = keyed[place] ?? {
-          handed,
-          root,
-          rows: [],
-          carried: new Map(),
-          assigned: undefined,
-          asked: false,
-        };
-        keyed[place] = key;
+        let key = keyed[place];
+        if (key === undefined) {
+          key = { handed, root, rows: [], carried: new Map(), assigned: undefined, asked: false };
+          keyed[place] = key;
+          waiting[place] = this.#accessor(key);
+        }
         key.rows.push(at);
-        if (unbuilt[index * roots.length + place] !== true) key.carried.set(at, row[root.key]);
-        Object.defineProperty(row, root.key, (waiting[place] ??= this.#accessor(key)));
+        if (unbuilt[index * roots.length + place] !== true)
+          key.carried.set(at, Reflect.get(row, root.key));
+        Object.defineProperty(row, root.key, waiting[place]);
       }
       if (!held) continue;
       handed.rows.push(row);
@@ -139,14 +139,16 @@ export class Disclosure {
     const { handed, root } = waiting;
     const { table } = handed;
     for (const field of root.names) this.#mark(table, field);
-    const at = handed.rows.findIndex((row) => row === self);
+    const at = handed.rows.indexOf(self);
     const own = record(self)?._id;
     const reader = at >= 0 ? handed.ids[at] : typeof own === "string" ? own : undefined;
     const ids: string[] = [];
     const times: number[] = [];
     const unasked = new Set<number>();
-    for (const index of waiting.rows) {
-      const row = handed.rows[index];
+    const { rows } = waiting;
+    for (let place = 0; place < rows.length; place += 1) {
+      const index = rows[place];
+      const row = index === undefined ? undefined : handed.rows[index];
       if (row === undefined || waiting.assigned?.has(row) || waiting.carried.has(index)) continue;
       const id = handed.ids[index] ?? "";
       if (waiting.asked && id !== reader) {
@@ -165,8 +167,9 @@ export class Disclosure {
     const { values: read, pending } =
       ids.length > 0 ? this.#rows.read(table, ids, times, root.names, reader) : Disclosure.#none;
     const left: number[] = [];
-    for (const index of waiting.rows) {
-      const row = handed.rows[index];
+    for (let place = 0; place < rows.length; place += 1) {
+      const index = rows[place];
+      const row = index === undefined ? undefined : handed.rows[index];
       if (row === undefined || waiting.assigned?.has(row)) continue;
       const id = handed.ids[index] ?? "";
       if (pending.has(id) || unasked.has(index)) left.push(index);
