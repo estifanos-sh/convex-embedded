@@ -88,6 +88,8 @@
 //!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
 //! - `left`: Carol joins a vault by link and leaves it; later links, to it and to a vault she
 //!   never joined, open for her (docs/spec/sync/keys.yaml, Added, Invited).
+//! - `returns`: Bob, restored, creates a vault at a counter his earlier copy spent: it is kept
+//!   `rejected` on his device, and his next create lands (docs/spec/sync/reclaim.yaml, Settled).
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -1594,6 +1596,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     restored(&mut world, &backup, judged)?;
     launched(&mut world, pack, dir, judged)?;
     left(&mut world, judged)?;
+    returns(&mut world, judged)?;
     world.socket.close();
     Ok(())
 }
@@ -2849,4 +2852,72 @@ fn listed() -> Option<Vec<(String, String, String)>> {
         .filter(|row| row.get("side").and_then(serde_json::Value::as_str) == Some("paired"))
         .map(|row| Some((text(row, "step")?, text(row, "owner")?, text(row, "cause")?)))
         .collect()
+}
+
+/// `returns`: Bob, restored from a backup that predates writes his earlier copy pushed, comes back
+/// online and creates a vault, a record at a counter the deployment admitted from the copy and
+/// whose receipt it retired: it is answered `acked`, which settles it refused
+/// `EMBEDDED_REPLAY_RECLAIMED` and keeps it on his device as a `rejected` revision, never vanished,
+/// and his next create, under the fresh writer the reclaim rotated to, lands
+/// (docs/spec/sync/reclaim.yaml, Settled, Reclaimed, Rotate; docs/spec/mutations/admission.yaml,
+/// Retired; docs/spec/mutations/revisions.yaml, Origin; principles.NoLoss).
+fn returns(world: &mut World, judged: &mut Judged) -> Result<(), String> {
+    let create = |world: &mut World, run: &str| {
+        world.call(
+            1,
+            CallKind::Mutation,
+            "vaults:create",
+            &object(&[("run", Value::String(run.to_owned()))]),
+        )
+    };
+    let deployed = |world: &mut World, run: &str| -> Result<bool, String> {
+        Ok(world
+            .socket
+            .rows("vaults")?
+            .into_iter()
+            .any(|row| row["run"].as_str() == Some(run)))
+    };
+    world.network(1, true)?;
+    let first = format!("{RUN}-returns");
+    let created = create(world, &first);
+    let landed = deployed(world, &first)?;
+    let second = format!("{RUN}-returned");
+    let again = create(world, &second);
+    let after = deployed(world, &second)?;
+    world.network(1, false)?;
+    let revised = match &created {
+        Ok(id) => world
+            .call(
+                1,
+                CallKind::Query,
+                "vaults:revised",
+                &object(&[("id", id.clone())]),
+            )
+            .ok(),
+        Err(_) => None,
+    };
+    let kept = revised.as_ref().is_some_and(|revised| {
+        let Value::Array(revisions) = revised else {
+            return false;
+        };
+        revisions.iter().any(|revision| {
+            revision.get("origin") == Some(&Value::String("rejected".to_owned()))
+                && matches!(revision.get("code"), Some(Value::String(code)) if code.starts_with("EMBEDDED_"))
+        })
+    });
+    let said = |answer: &Result<Value, String>| {
+        answer
+            .as_ref()
+            .map_or_else(Clone::clone, |_| "returned".to_owned())
+    };
+    judged.check(
+        "returns",
+        created.is_ok() && (landed || kept) && again.is_ok() && after,
+        format!(
+            "bob, restored, created a vault online: {}; the deployment holds it {landed}, his store's revisions of it {revised:?}; his next create: {}, the deployment holds it {after}",
+            said(&created),
+            said(&again),
+        ),
+    );
+    Ok(())
 }

@@ -2,7 +2,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
-import { replicated } from "./_embedded/vaults";
+import { replicated, revisions } from "./_embedded/vaults";
 import { attachment, pay } from "./schema";
 
 /** A vault of `run`, its caller its first member. */
@@ -261,5 +261,14 @@ export const files = replicated.query({
         };
       }),
     );
+  },
+});
+
+/** The origin and code of every revision of vault `id`, newest first, as its device holds them. */
+export const revised = replicated.query({
+  args: { id: v.id("vaults") },
+  handler: async (ctx, { id }) => {
+    const listed = await revisions("vaults").list(ctx, id, { numItems: 16, cursor: null });
+    return listed.page.map(({ origin, code }) => ({ origin, code: code ?? null }));
   },
 });

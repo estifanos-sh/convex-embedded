@@ -39,6 +39,7 @@ export const { replicated, revisions } = new Module<typeof schema>({
       plant: "mutation",
       relocate: "mutation",
       remove: "mutation",
+      revised: "query",
       sweep: "internal mutation",
       touch: "mutation",
       uploadUrl: "mutation",
