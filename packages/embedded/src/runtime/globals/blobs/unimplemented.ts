@@ -1,7 +1,5 @@
-/**
- * Convex's `throwNotImplementedMethodError` (`udf-runtime/src/helpers.ts`): what its runtime
- * leaves out of a web class fails the function with this text, uncatchably (`Uncatchable`).
- */
+import type { Uncaught } from "../../../../../../docs/spec/runtime/shim.yaml";
+/** {@link Uncaught} */
 export class Unimplemented {
   constructor(
     readonly operation: string,

@@ -3,34 +3,28 @@ import type { ValidatorJSON } from "convex/values";
 import { encodeFields, encodeValidator } from "../schema/meta";
 import type { Guarded, Viewed } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 import type { Lazy } from "../../../../docs/spec/runtime/modules.yaml";
+import type { Own, Recorded } from "../../../../docs/spec/runtime/shim.yaml";
+import type { Call } from "../../../../docs/spec/fields/sealed.yaml";
 
-/** What kind of function a registration is, as Convex names it. */
+/** {@link Recorded} */
 export type Kind = "query" | "mutation" | "action";
 
-/**
- * What the deployment holds that the pack names and never holds: its functions and tables, and
- * the index ranges each module's reused context adds to a call, by the Convex module id a device
- * names the call by.
- */
+/** {@link Recorded} */
 export interface Hosted {
   functions: Record<string, Kind>;
   tables: string[];
   contexts: Record<string, number>;
 }
 
-/** The module id prefix of the embedded component's functions. */
+/** {@link Recorded} */
 const COMPONENT = "_component/embedded/";
-/** The push's settle module, whose held fields' check a device predicts ({@link Viewed}). */
+/** {@link Recorded} {@link Viewed} */
 const SETTLE = "_settle";
 
-/** Where a function runs: on the device and the deployment, or on the device alone. */
+/** {@link Recorded} */
 export type Placement = "replicated" | "local";
 
-/**
- * One function the pack registers: its kind, where it runs, and its handler. Its validators are
- * read only when the pack compiler describes the pack (`describe`); a device reads that record
- * from the pack and never asks for them.
- */
+/** {@link Recorded} */
 export class Registered {
   constructor(
     readonly kind: Kind,
@@ -40,11 +34,7 @@ export class Registered {
     private readonly value: object,
   ) {}
 
-  /**
-   * The registration `value` is: Convex's (the handler function carrying `isQuery`,
-   * `isMutation` or `isAction` and its handler as own properties, `__embeddedHandler` for a
-   * replicated one), or a device-only function's (`{ kind, handler, visibility }`).
-   */
+  /** {@link Recorded} */
   static decode(this: void, value: unknown): Registered | undefined {
     if (typeof value === "object" && value !== null) {
       const kind = Registered.kind(Reflect.get(value, "kind"));
@@ -80,18 +70,14 @@ export class Registered {
     );
   }
 
-  /**
-   * The declared arguments' validator as the JSON text Convex's own `exportArgs` prints, which the
-   * pack carries as text, as a deployment does: a value would cap how deep it nests.
-   */
+  /** {@link Recorded} */
   get args(): string | null {
     return typeof this.value === "function"
       ? Registered.exported(Reflect.get(this.value, "exportArgs"))
       : Registered.validators(Reflect.get(this.value, "args"), true);
   }
 
-  /** Each argument a replicated mutation declared a collaborative whole value, by its merge kind:
-   * the arguments a device diffs its held fields against. */
+  /** {@link Recorded} */
   get declared(): Record<string, string> | null {
     const declared: unknown = Reflect.get(this.value, "__embeddedDeclared");
     if (typeof declared !== "object" || declared === null) return null;
@@ -101,8 +87,7 @@ export class Registered {
     return Object.keys(out).length === 0 ? null : out;
   }
 
-  /** Each argument a replicated mutation declared sealed: its audience argument, and the table
-   * field its validator sits at (docs/spec/fields/sealed.yaml, Call). */
+  /** {@link Recorded} {@link Call} */
   get sealed(): Record<string, Record<string, string>> | null {
     const sealed: unknown = Reflect.get(this.value, "__embeddedSealed");
     if (typeof sealed !== "object" || sealed === null) return null;
@@ -117,7 +102,7 @@ export class Registered {
     return Object.keys(out).length === 0 ? null : out;
   }
 
-  /** The declared return value's validator, as the text `exportReturns` prints. */
+  /** {@link Recorded} */
   get returns(): string | null {
     return typeof this.value === "function"
       ? Registered.exported(Reflect.get(this.value, "exportReturns"))
@@ -128,7 +113,7 @@ export class Registered {
     return value === "query" || value === "mutation" || value === "action" ? value : undefined;
   }
 
-  /** A device-only function's declared validators as the text Convex's own `exportArgs` prints. */
+  /** {@link Recorded} */
   private static validators(declared: unknown, args: boolean): string | null {
     if (typeof declared !== "object" || declared === null) return null;
     const isValidator = typeof Reflect.get(declared, "kind") === "string";
@@ -139,7 +124,7 @@ export class Registered {
     return JSON.stringify({ type: "object", value: fields } satisfies ValidatorJSON);
   }
 
-  /** The text of a registration's `exportArgs()` or `exportReturns()`. */
+  /** {@link Recorded} */
   private static exported(read: unknown): string | null {
     if (typeof read !== "function") return null;
     const text: unknown = Reflect.apply(read, undefined, []);
@@ -147,27 +132,18 @@ export class Registered {
   }
 }
 
-/** A module's evaluation, by the pack module that holds it: its exports (`__native.module.evaluate`). */
+/** {@link Recorded} */
 type Loader = (file: string) => Record<string, unknown>;
 
-/** What the pack compiler records of one function. */
+/** {@link Recorded} */
 export type Described = Record<string, unknown>;
 
-/**
- * The pack's functions by Convex path: `module:export`, a default export at `module`. A module
- * evaluates at the first call that names one of its functions, as Convex loads only the called
- * function's module ({@link Lazy}).
- */
+/** {@link Recorded} {@link Lazy} */
 export class Registry {
   private readonly functions = new Map<string, Registered>();
-  /** Each module not evaluated yet, by its Convex module id: the pack module that holds it. */
+  /** {@link Recorded} */
   private readonly unloaded: Map<string, string>;
-  /**
-   * {@link Guarded}: the index ranges each module's reused context adds to a call, by its Convex
-   * module id: a deployment module's as the build counted it, and none for the runtime's own
-   * (`evaluated`), which no deployment holds, so a record naming one is refused there before any
-   * module loads.
-   */
+  /** {@link Recorded} {@link Own} {@link Guarded} */
   private readonly contexts: Readonly<Record<string, number>>;
 
   constructor(
@@ -184,15 +160,7 @@ export class Registry {
     for (const [module, exports] of Object.entries(evaluated)) this.register(module, exports);
   }
 
-  /**
-   * Every function of the pack as the pack compiler records it: its path, kind, visibility,
-   * placement, validators; then each of the deployment's own functions the pack names but never
-   * runs, by path and kind, which a replicated mutation may schedule, each of its tables, kind
-   * `table`, and each module of the embedded component, kind `context`, with its counted context,
-   * which a device predicts the deployment's own calls of ({@link Guarded}), the push
-   * endpoint's, by its name, which starts every replay's transaction, and the push's settle
-   * module's, whose `checking` a held field's check calls ({@link Viewed}). It evaluates every module, which only the pack compiler asks.
-   */
+  /** {@link Recorded} {@link Guarded} {@link Viewed} */
   describe(): Described[] {
     for (const module of this.unloaded.keys()) this.load(module);
     return [
@@ -221,10 +189,7 @@ export class Registry {
     ];
   }
 
-  /**
-   * The function at `path`, its module evaluated first if no call reached it yet;
-   * `module:default` names a default export as `module` does.
-   */
+  /** {@link Recorded} {@link Lazy} */
   resolve(path: string): Registered {
     const name = path.endsWith(":default") ? path.slice(0, -":default".length) : path;
     const colon = name.indexOf(":");
@@ -232,7 +197,7 @@ export class Registry {
     return this.found(name);
   }
 
-  /** Evaluates `module` unless it has been. */
+  /** {@link Recorded} {@link Lazy} */
   private load(module: string): void {
     const file = this.unloaded.get(module);
     if (file === undefined) return;

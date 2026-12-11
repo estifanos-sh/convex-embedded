@@ -2,11 +2,9 @@ import { Blob } from "./blob";
 import { File } from "./file";
 import { stringOf } from "./string";
 import { named } from "../events/name";
+import type { Frozen } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * The DOM's `FormData` as Convex's runtime defines it (`udf-runtime/src/21_formdata.ts`): names
- * are kept as given, uncoerced; a value is a `File` or its well-formed text.
- */
+/** {@link Frozen} */
 export class FormData {
   private _entries: unknown[][] = [];
 

@@ -3,14 +3,15 @@ import { Jwk } from "./jwk";
 import type { Held, Material, Usage } from "./key";
 import type { Format, KeyData, Made } from "./secret";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** The usages a private and a public key of `curve` may have, and a JWK's `use`. */
+/** {@link Keyed} */
 const roles = (curve: OkpCurve): { private: Usage[]; public: Usage[]; use: string } =>
   curve === "Ed25519"
     ? { private: ["sign"], public: ["verify"], use: "sig" }
     : { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
 
-/** Ed25519 and X25519 keys, as Convex's `ed25519.rs` and `x25519.rs` define them. */
+/** {@link Keyed} */
 export class Edwards {
   constructor(readonly native: NativeCrypto) {}
 
@@ -56,7 +57,7 @@ export class Edwards {
     return Edwards.made(curve, secret, x, extractable, usages);
   }
 
-  /** A 32-byte JWK member, or `null`. */
+  /** {@link Keyed} */
   private member(text: string | undefined): Uint8Array | null {
     const bytes = text === undefined ? null : this.native.decode(text);
     return bytes !== null && bytes.length === 32 ? bytes : null;
@@ -125,7 +126,7 @@ export class Edwards {
     });
   }
 
-  /** X25519's shared secret between `base`, a private key, and `peer`'s public key. */
+  /** {@link Keyed} */
   derive(base: Material, peer: Material): Uint8Array {
     if (base.kind !== "x25519-private") {
       throw new DOMException("Base key must be an X25519 private key", "InvalidAccessError");

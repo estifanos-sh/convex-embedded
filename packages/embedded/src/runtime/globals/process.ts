@@ -1,15 +1,12 @@
 import { Op } from "../context/port";
 import type { Globals } from "./globals";
+import type { Environment } from "../../../../../docs/spec/runtime/globals.yaml";
 
-/** Convex's environment variable names (`common/src/types/environment_variables.rs`). */
+/** {@link Environment} */
 const NAME = /^[a-zA-Z_]+[a-zA-Z0-9_]*$/;
 const LONGEST = 256;
 
-/**
- * `process` (`udf-runtime/src/setup.ts` `setupMisc`): an object whose one key is `env`, a proxy
- * that reads each string key as an environment variable through the port's synchronous
- * `Op.environment` when it is asked for, and refuses a name Convex refuses with Convex's text.
- */
+/** {@link Environment} */
 export class Process {
   constructor(readonly globals: Globals) {}
 
@@ -21,7 +18,7 @@ export class Process {
           if (typeof key !== "string") return Reflect.get(target, key, receiver);
           const value = this.variable(key);
           if (value !== null) return value;
-          // Libraries look for `undefined`; `inspect` is what `console` prints the proxy through.
+          // docs/spec/runtime/globals.yaml, Environment
           return key === "inspect" ? () => "[process.env]" : undefined;
         },
       },

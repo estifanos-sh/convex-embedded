@@ -4,16 +4,12 @@ import { Event } from "./events/event";
 import { named } from "./events/name";
 import { adopt, EventTarget } from "./events/target";
 import type { Globals } from "./globals";
+import type { Dispatched } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** The global object's class: Convex's global object is an event target. */
+/** {@link Dispatched} */
 class Window extends EventTarget {}
 
-/**
- * `Event`, `EventTarget`, `AbortController` and `AbortSignal` (`udf-runtime/src/02_event.ts`,
- * `03_abort_signal.ts`): the global object becomes a `Window`, an event target; the abort classes
- * are `abortcontroller-polyfill` 1.7.6's, as Convex's are, so a signal is the polyfill's own
- * emitter and no `EventTarget`.
- */
+/** {@link Dispatched} */
 export class Events {
   constructor(readonly globals: Globals) {}
 
@@ -24,7 +20,7 @@ export class Events {
     named(AbortSignal, "AbortSignal");
     tag(Window, "Window");
     adopt(global);
-    // QuickJS tags its global object `global`; Convex's is untagged, so it reads as its `Window`.
+    // docs/spec/runtime/shim.yaml, Defined
     Reflect.deleteProperty(global, Symbol.toStringTag);
     Object.setPrototypeOf(global, Window.prototype);
     Object.assign(global, { Event, EventTarget });

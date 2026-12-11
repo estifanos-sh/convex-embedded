@@ -4,19 +4,15 @@ import { checked } from "./values";
 import { Op, type Port } from "./port";
 import type { Disclosed } from "./disclosed";
 import { QueryInitializer } from "./query";
+import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Accessors } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-/**
- * `ctx.db` as Convex's `setupReader` and `setupWriter` build it (`convex/server/impl/
- * database_impl.ts`, convex 1.51, Apache-2.0), with their texts and both call shapes: `get(id)` and
- * `get(table, id)`, and the same for `patch`, `replace` and `delete`. A handler receives
- * `surface()`: Convex's `ctx.db` is a plain object of functions, which an application may spread
- * or wrap, so it gets one too, its keys in Convex's order.
- */
+/** {@link Surfaced} */
 export class Database {
-  /** `ctx.db.system`: the same reader over the system tables. */
+  /** {@link Surfaced} */
   readonly system: Database | undefined;
 
-  /** `disclosing` answers the disclosure of the run under way. */
+  /** {@link Surfaced} */
   constructor(
     protected readonly port: Port,
     protected readonly isSystem = false,
@@ -52,7 +48,7 @@ export class Database {
     return new Table(this.port, tableName, this.isSystem, this.disclosing());
   }
 
-  /** The functions a surface holds, made once: a run's `ctx.db` is a new object of them. */
+  /** {@link Surfaced} */
   private readonly reads = {
     get: (first: unknown, second?: unknown) => this.get(first, second),
     query: (tableName: string) => this.query(tableName),
@@ -60,7 +56,7 @@ export class Database {
     table: (tableName: string) => this.table(tableName),
   };
 
-  /** `ctx.db` (and `ctx.db.system`) as Convex shapes it: `get`, `query`, `normalizeId`, `system`, `table`. */
+  /** {@link Surfaced} */
   surface(): Record<string, unknown> {
     const { get, query, normalizeId, table } = this.reads;
     return this.system === undefined
@@ -71,7 +67,7 @@ export class Database {
 
 const undisclosed = (): Disclosed | undefined => undefined;
 
-/** `db.get`: the row `id` names, of `table` when given, its collaborative fields disclosed. */
+/** {@link Surfaced} {@link Accessors} */
 async function read(
   port: Port,
   system: boolean,
@@ -92,7 +88,7 @@ async function read(
   return disclosing.rows(disclosed, [row], answer?.unbuilt)[0];
 }
 
-/** `ctx.db` in a mutation: the reader and its writes. */
+/** {@link Surfaced} */
 export class Writer extends Database {
   readonly vars: { commitTs: unknown };
 
@@ -133,7 +129,7 @@ export class Writer extends Database {
     table: (tableName: string) => this.table(tableName),
   };
 
-  /** `ctx.db` in a mutation, as Convex shapes it. */
+  /** {@link Surfaced} */
   override surface(): Record<string, unknown> {
     const { get, query, normalizeId, system } = super.surface();
     const { insert, patch, replace, table } = this.writes;
@@ -152,7 +148,7 @@ export class Writer extends Database {
   }
 }
 
-/** `ctx.db.table(name)`: the table's reads. */
+/** {@link Surfaced} */
 export class Table {
   constructor(
     protected readonly port: Port,
@@ -178,7 +174,7 @@ export class Table {
   }
 }
 
-/** `ctx.db.table(name)` in a mutation: the table's reads and writes. */
+/** {@link Surfaced} */
 export class TableWriter extends Table {
   async insert(value: unknown): Promise<unknown> {
     return await insert(this.port, this.tableName, value);
@@ -206,10 +202,7 @@ async function insert(port: Port, table: string, value: unknown): Promise<unknow
   return await checked(value, () => port.write(Op.insert, { table, value }));
 }
 
-/**
- * A patch's value carries `undefined` for each top-level field it removes, which Convex sends as
- * `$undefined` and the value encoding cannot hold: those names travel as `unset`.
- */
+/** {@link Surfaced} */
 async function patch(port: Port, table: unknown, id: unknown, value: unknown): Promise<void> {
   required(id, 1, "patch", "id");
   required(value, 2, "patch", "value");

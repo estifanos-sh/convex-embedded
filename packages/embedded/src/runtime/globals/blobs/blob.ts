@@ -4,11 +4,12 @@ import { streams } from "../../chunks";
 
 import { stringOf } from "./string";
 import { named } from "../events/name";
+import type { Frozen } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What a `Blob` holds: bytes, a stream read once, or another blob. */
+/** {@link Frozen} */
 type Part = BlobReference | BlobStreamReference | Blob;
 
-/** Bytes a blob holds, frozen at construction. */
+/** {@link Frozen} */
 class BlobReference {
   #data: ArrayBuffer;
 
@@ -33,7 +34,7 @@ class BlobReference {
   }
 }
 
-/** A stream of a known size a blob reads once, as Convex's body and storage blobs are. */
+/** {@link Frozen} */
 class BlobStreamReference {
   _stream: ReadableStream<Uint8Array> | null;
   _size: number;
@@ -101,7 +102,7 @@ const readable = (iterator: AsyncIterator<Uint8Array>): ReadableStream<Uint8Arra
     },
   });
 
-/** Whether the `byteLength` getter of `prototype` accepts `input`: Convex's brand check. */
+/** {@link Frozen} */
 const branded = (prototype: object, input: unknown): boolean => {
   const getter: unknown = Reflect.get(
     Object.getOwnPropertyDescriptor(prototype, "byteLength") ?? {},
@@ -119,10 +120,10 @@ const branded = (prototype: object, input: unknown): boolean => {
 const shared = (input: unknown): boolean =>
   typeof SharedArrayBuffer !== "undefined" && branded(SharedArrayBuffer.prototype, input);
 
-/** A part as a blob keeps it (Convex's `convertBlobPart`): a blob or bytes as given, else text. */
+/** {@link Frozen} */
 export type BlobPart = Blob | ArrayBuffer | ArrayBufferView | string;
 
-/** `input` as Convex's `convertBlobPart` converts a blob part. */
+/** {@link Frozen} */
 export const decodeBlobPart = (input: unknown): BlobPart => {
   if (input instanceof Blob || input instanceof ArrayBuffer) return input;
   if (ArrayBuffer.isView(input)) {
@@ -135,7 +136,7 @@ export const decodeBlobPart = (input: unknown): BlobPart => {
   return stringOf(input);
 };
 
-/** `input` as Convex's `convertBlobParts` reads a sequence of parts: through its iterator. */
+/** {@link Frozen} */
 const decodeBlobParts = (input: unknown): BlobPart[] => {
   if (input === null || (typeof input !== "object" && typeof input !== "function")) {
     throw new TypeError("Blob parts must be a sequence");
@@ -160,7 +161,7 @@ const decodeBlobParts = (input: unknown): BlobPart[] => {
 
 const PRINTABLE = /^[\x20-\x7E]*$/;
 
-/** The DOM's `Blob` as Convex's runtime defines it (`udf-runtime/src/09_file.ts`). */
+/** {@link Frozen} */
 export class Blob {
   _parts: Part[];
   _size: number;
@@ -252,7 +253,7 @@ export class Blob {
     return readable(chunks(this._parts));
   }
 
-  // https://w3c.github.io/FileAPI/#process-blob-parts
+  // docs/spec/runtime/shim.yaml, Frozen
   static _processBlobParts(parts: BlobPart[], endings: string): { parts: Part[]; size: number } {
     const processed: Part[] = [];
     let size = 0;
@@ -282,7 +283,7 @@ export class Blob {
     return (!type || !PRINTABLE.test(type) ? "" : type).toLowerCase();
   }
 
-  /** A blob of `size` bytes `stream` yields, locked at once as Convex locks a body it reads. */
+  /** {@link Frozen} */
   static fromStream(stream: ReadableStream<Uint8Array>, size: number, type?: string): Blob {
     const blob = new Blob([], { type });
     blob._parts = [new BlobStreamReference(readable(stream[Symbol.asyncIterator]()), size)];

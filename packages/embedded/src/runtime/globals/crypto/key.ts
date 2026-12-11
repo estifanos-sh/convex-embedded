@@ -1,7 +1,8 @@
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 export const HASHES = ["SHA-1", "SHA-256", "SHA-384", "SHA-512"] as const;
 export type Hash = (typeof HASHES)[number];
 
-/** Convex's `KeyUsage`, in its declared order, which its `unknown variant` errors list. */
+/** {@link Keyed} */
 export const USAGES = [
   "encrypt",
   "decrypt",
@@ -21,12 +22,7 @@ export type AesName = "AES-CTR" | "AES-CBC" | "AES-GCM";
 export type RsaName = "RSASSA-PKCS1-v1_5" | "RSA-PSS" | "RSA-OAEP";
 export type EcName = "ECDSA" | "ECDH";
 
-/**
- * What a key computes with, which the shim alone reads: a secret's bytes, an RSA private key as
- * its PKCS #1 `RSAPrivateKey` and a public one as its modulus and exponent, an EC private key as
- * its scalar and point and a public one as its uncompressed SEC1 point, an Ed25519 or X25519
- * private key as its 32 secret bytes and its public key.
- */
+/** {@link Keyed} */
 export type Material =
   | { kind: "hmac"; hash: Hash; length: number; secret: Uint8Array }
   | { kind: "aes"; name: AesName; length: number; secret: Uint8Array }
@@ -51,7 +47,7 @@ export type Material =
 
 export type KeyType = "secret" | "private" | "public";
 
-/** A key as Convex's op layer holds it (`crypto_key.rs` `CryptoKey`). */
+/** {@link Keyed} */
 export interface Held {
   readonly material: Material;
   readonly type: KeyType;
@@ -59,16 +55,10 @@ export interface Held {
   readonly usages: readonly Usage[];
 }
 
-/** The algorithm a key shows, as Convex's ops serialize it: a null-prototype record. */
+/** {@link Keyed} */
 export type Shown = Record<string, unknown>;
 
-/**
- * `CryptoKey` (`isolate/src/udf_runtime.rs`): a class whose constructor throws, and whose
- * instances carry what they compute with where only this keyring reads it. `type`,
- * `extractable`, `algorithm` and `usages` are each a read-only, permanent own property, as
- * Convex defines them on its keys; changing the arrays and records they hold changes nothing a
- * key computes.
- */
+/** {@link Keyed} */
 export class Keyring {
   readonly type: () => never;
   readonly #mint: (held: Held) => object;
@@ -78,8 +68,7 @@ export class Keyring {
     let mint = (_held: Held): object => ({});
     let read = (_value: unknown): Held | undefined => undefined;
 
-    // The keys' class, which nothing outside the keyring reaches: its prototype is the one
-    // `CryptoKey` shows, and its constructor is `CryptoKey`'s.
+    // docs/spec/runtime/shim.yaml, Keyed
     class Key {
       readonly #held: Held;
 
@@ -93,7 +82,7 @@ export class Keyring {
           typeof value === "object" && value !== null && #held in value ? value.#held : undefined;
       }
     }
-    // Convex's `CryptoKey` is a V8 function template whose callback throws, called or constructed.
+    // docs/spec/runtime/shim.yaml, Keyed; docs/spec/runtime/shim.yaml, Uncaught
     function CryptoKey(): never {
       throw new TypeError("Illegal constructor");
     }
@@ -115,7 +104,7 @@ export class Keyring {
     this.#read = read;
   }
 
-  /** A new key holding `held`, showing `algorithm`. */
+  /** {@link Keyed} */
   mint(held: Held, algorithm: Shown): object {
     const key = this.#mint(held);
     const define = (name: string, value: unknown): void => {
@@ -133,14 +122,14 @@ export class Keyring {
     return key;
   }
 
-  /** `fields` as a null-prototype record, the shape Convex's ops give a key's algorithm. */
+  /** {@link Keyed} */
   static record(fields: Shown): Shown {
     const out = { ...fields };
     Reflect.setPrototypeOf(out, null);
     return out;
   }
 
-  /** What `value` holds when it is a key this keyring made; Convex's `not of type CryptoKey`. */
+  /** {@link Keyed} */
   read(value: unknown): Held {
     const held = this.#read(value);
     if (held === undefined) throw new TypeError("not of type CryptoKey");

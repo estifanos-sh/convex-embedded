@@ -2,15 +2,12 @@ import { inspect } from "../../chunks";
 
 import { opString } from "../text/serde";
 import { named } from "../events/name";
+import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A header name's characters, the `http` crate's `HeaderName::from_bytes` admits. */
+/** {@link Fetched} */
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
-/**
- * The fetch standard's `Headers` as Convex's runtime defines it (`udf-runtime/src/20_headers.ts`):
- * a list of pairs in insertion order, names lowercased and checked as the `http` crate checks them
- * (`op_headers_normalize_name`), values kept as given.
- */
+/** {@link Fetched} */
 export class Headers {
   private _headersList: [string, string][];
 
@@ -113,7 +110,7 @@ Object.defineProperty(Headers.prototype, Symbol.toStringTag, {
   configurable: true,
 });
 
-/** A pair's first two items, read as array destructuring reads them: through its iterator. */
+/** {@link Fetched} */
 const pairOf = (pair: unknown): [unknown, unknown] => {
   const source: unknown = Object(pair);
   const method: unknown =

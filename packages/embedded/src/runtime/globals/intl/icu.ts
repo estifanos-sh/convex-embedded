@@ -1,7 +1,8 @@
 import type { IntlNatives } from "./natives";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A service whose available locales `IntlNatives.available` resolves against, by its name in `crates/icu/src/locale.rs`. */
+/** {@link Located} */
 export const enum Service {
   Collator = "collator",
   Number = "number",
@@ -11,17 +12,13 @@ export const enum Service {
   Segmenter = "segmenter",
 }
 
-/** A resolved locale: its language id and the Unicode extension keywords a service kept. */
+/** {@link Located} */
 export interface Resolved {
   base: string;
   keywords: Map<string, string>;
 }
 
-/**
- * What a constructor is called with when the language makes it on an application's behalf: the
- * shared `Icu` and the method V8 names in the errors it throws (`String.prototype.localeCompare`
- * for its collator).
- */
+/** {@link Located} */
 export class Caller {
   constructor(
     readonly icu: Icu,
@@ -33,21 +30,17 @@ export class Caller {
   }
 }
 
-/** The locale V8 answers inside Convex's runtime when none is requested or available. */
+/** {@link Located} */
 export const DEFAULT_LOCALE = "en-US";
 
-/**
- * The locale half of ECMA-402 as V8 computes it (`src/objects/intl-objects.cc`): language tags
- * canonicalized, locale lists, `LookupMatcher` (V8's best fit matcher is off), and the Unicode
- * extension keywords a service keeps. `tag` decodes an `Intl.Locale`, which `Locale` installs.
- */
+/** {@link Located} */
 export class Icu {
   constructor(
     readonly natives: IntlNatives,
     readonly tag: (value: unknown) => string | undefined,
   ) {}
 
-  /** ECMA-402's `CanonicalizeUnicodeLocaleId` of a string, or V8's `RangeError`. */
+  /** {@link Located} */
   canonical(tag: string): string {
     if (!Icu.structural(tag)) throw new RangeError(`Invalid language tag: ${tag}`);
     if ((/^[a-z]{2}$/.test(tag) && !LEGACY.has(tag)) || tag === "fil") return tag;
@@ -56,7 +49,7 @@ export class Icu {
     return out;
   }
 
-  /** ECMA-402's `CanonicalizeLocaleList`. */
+  /** {@link Located} */
   locales(value: unknown, one = false): string[] {
     if (value === undefined) return [];
     if (value === null) throw new TypeError("Cannot convert undefined or null to object");
@@ -82,11 +75,7 @@ export class Icu {
     return seen;
   }
 
-  /**
-   * ECMA-402's `ResolveLocale` with the lookup matcher: the first requested locale with an
-   * available prefix (or the default), and the keywords of its Unicode extension that are
-   * `relevant` and valid, as `LookupAndValidateUnicodeExtensions` keeps them.
-   */
+  /** {@link Located} */
   resolve(service: Service, requested: string[], relevant: string[]): Resolved {
     for (const locale of requested) {
       const { base, extension } = split(locale);
@@ -117,7 +106,7 @@ export class Icu {
     return out;
   }
 
-  /** Whether `value` is a valid value of the extension `key` for `base`. */
+  /** {@link Located} */
   valid(base: string, key: string, value: string): boolean {
     switch (key) {
       case "hc":
@@ -133,7 +122,7 @@ export class Icu {
     }
   }
 
-  /** ECMA-402's `SupportedLocales` with the lookup matcher. */
+  /** {@link Located} */
   supported(service: Service, locales: unknown, options: unknown, method: string): string[] {
     const requested = this.locales(locales);
     new Options(Options.coerce(options, method).object, method).string(
@@ -144,12 +133,12 @@ export class Icu {
     return requested.filter((locale) => this.natives.available(service, split(locale).base) !== "");
   }
 
-  /** V8's `JSLocale::StartsWithUnicodeLanguageId`. */
+  /** {@link Located} */
   static structural(tag: string): boolean {
     return structural(tag);
   }
 
-  /** A resolved locale as a language tag, its keywords sorted, a `true` value left out. */
+  /** {@link Located} */
   static format(resolved: Resolved): string {
     const keys = [...resolved.keywords.keys()].sort();
     if (keys.length === 0) return resolved.base;
@@ -163,10 +152,10 @@ export class Icu {
   }
 }
 
-/** The deprecated and legacy two-letter languages V8 sends through ICU's canonicalization. */
+/** {@link Located} */
 const LEGACY = new Set(["in", "iw", "ji", "jw", "mo", "sh", "tl", "no"]);
 
-/** A tag without its extensions, and its first Unicode extension's subtags. */
+/** {@link Located} */
 function split(tag: string): { base: string; extension: string } {
   const subtags = tag.split("-");
   let at = 1;
@@ -184,7 +173,7 @@ function split(tag: string): { base: string; extension: string } {
   return { base, extension };
 }
 
-/** V8's `JSLocale::StartsWithUnicodeLanguageId`. */
+/** {@link Located} */
 function structural(tag: string): boolean {
   if (tag === "") return false;
   const subtags = tag.split("-");

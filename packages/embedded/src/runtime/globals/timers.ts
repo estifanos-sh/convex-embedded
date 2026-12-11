@@ -1,17 +1,13 @@
 import { Effect } from "../context/port";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
+import type { Timed } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `setTimeout`, `setInterval`, `clearTimeout` and `clearInterval` (`udf-runtime/src/02_timers.ts`):
- * a timer sleeps through the port's `Effect.sleep` until the wall-clock time it wakes at, then
- * runs its handler if it was not cleared. Ids count up and are never reused. A query or mutation
- * may start a timer, but its sleep rejects, which fails the function as Convex's does.
- */
+/** {@link Timed} */
 export class Timers {
   private readonly active = new Map<unknown, number>();
   private next = 1;
-  /** The engine's `Date`, whose instance made bare reads the run's wall clock. */
+  /** {@link Timed} */
   private readonly date = Date;
 
   private readonly uncatchable: Uncatchable;
@@ -21,7 +17,7 @@ export class Timers {
   }
 
   install(): void {
-    // Each is named by its key: the bundler renames a local that shadows a global it reads.
+    // docs/spec/runtime/shim.yaml, Defined
     Object.assign(globalThis, {
       setTimeout: (handler: unknown, timeoutMs: unknown, ...args: unknown[]): number =>
         this.start("setTimeout", handler, timeoutMs, args, false, undefined),
@@ -65,7 +61,7 @@ export class Timers {
     return id;
   }
 
-  /** Convex's `sleep` async op: the wake time is whole milliseconds past `now`, as its `u64`. */
+  /** {@link Timed} */
   private async sleep(name: string, delay: number, now: number): Promise<unknown> {
     if (this.globals.engine.natives.run.kind() !== "action") {
       throw new Error(

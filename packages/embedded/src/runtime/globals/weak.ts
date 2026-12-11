@@ -1,5 +1,6 @@
 import type { Globals } from "./globals";
 import { intrinsic } from "./intrinsic";
+import type { Strong } from "../../../../../docs/spec/runtime/shim.yaml";
 
 const OriginalTypeError = TypeError;
 const OriginalWeakSet = WeakSet;
@@ -7,15 +8,15 @@ const add = intrinsic(WeakSet.prototype, "add", "value");
 const remove = intrinsic(WeakSet.prototype, "delete", "value");
 const keyFor = Symbol.keyFor;
 
-/** `value` as a key a weak collection can hold, or `undefined` (the spec's `CanBeHeldWeakly`). */
+/** {@link Strong} */
 const weak = (value: unknown): WeakKey | undefined => {
   if ((typeof value === "object" && value !== null) || typeof value === "function") return value;
-  // A registered symbol has no identity of its own and is never collected.
+  // docs/spec/runtime/shim.yaml, Strong
   if (typeof value === "symbol" && keyFor(value) === undefined) return value;
   return undefined;
 };
 
-/** A `WeakRef` that holds its target strongly: collection is a decision Convex keeps from a run. */
+/** {@link Strong} */
 class WeakRef {
   #target: WeakKey;
 
@@ -30,7 +31,7 @@ class WeakRef {
   }
 }
 
-/** A `FinalizationRegistry` whose cleanup callback is never called. */
+/** {@link Strong} */
 class FinalizationRegistry {
   #tokens: WeakSet<WeakKey> = new OriginalWeakSet();
 
@@ -38,7 +39,7 @@ class FinalizationRegistry {
     if (typeof cleanup !== "function") throw new OriginalTypeError("cleanup must be callable");
   }
 
-  // The token is a rest, so that `register.length` is 2, as the spec's.
+  // docs/spec/runtime/shim.yaml, Strong
   register(target: unknown, heldValue: unknown, ...rest: [unregisterToken?: unknown]): void {
     const tokens = this.#tokens;
     const [unregisterToken] = rest;
@@ -63,7 +64,7 @@ for (const [type, name] of [
   [WeakRef, "WeakRef"],
   [FinalizationRegistry, "FinalizationRegistry"],
 ] as const) {
-  // The bundler renames a class that shadows a global it reads.
+  // docs/spec/runtime/shim.yaml, Defined
   Object.defineProperty(type, "name", { value: name });
   Object.defineProperty(type.prototype, Symbol.toStringTag, {
     value: name,
@@ -73,11 +74,7 @@ for (const [type, name] of [
   });
 }
 
-/**
- * `WeakRef` and `FinalizationRegistry` as Convex's runtime defines them
- * (`udf-runtime/src/00_weakref.ts`): garbage collection is a non-deterministic decision, so a
- * reference is strong and a registry's cleanup never runs.
- */
+/** {@link Strong} */
 export class Weak {
   constructor(readonly globals: Globals) {}
 

@@ -1,7 +1,8 @@
 import { Builtins } from "./builtins";
 import { NumberFormat } from "./number";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A segment as `Segments` answers it. */
+/** {@link Located} */
 export interface SegmentData {
   segment: string;
   index: number;
@@ -9,7 +10,7 @@ export interface SegmentData {
   isWordLike?: boolean;
 }
 
-/** What `Segments` is made with, which no application can construct. */
+/** {@link Located} */
 class Made {
   constructor(
     readonly text: string,
@@ -18,11 +19,7 @@ class Made {
   ) {}
 }
 
-/**
- * A string's segments (V8's `JSSegments`, `src/objects/js-segments.cc`): `containing` and the
- * iterator over the boundaries `__native.intl.segments` found, flat as
- * `[start, wordLike, …, length]`.
- */
+/** {@link Located} */
 export class Segments {
   readonly #text: string;
   readonly #flat: number[];
@@ -39,18 +36,18 @@ export class Segments {
     return new Segments(new Made(text, flat, words));
   }
 
-  /** `value` when it is a segments object, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): Segments {
     if (typeof value === "object" && value !== null && #flat in value) return value;
     throw Builtins.incompatible(method, value);
   }
 
-  /** The count of segments. */
+  /** {@link Located} */
   static count(self: Segments): number {
     return (self.#flat.length - 1) / 2;
   }
 
-  /** The segment at a position in the order of segments (V8's `CreateSegmentDataObject`). */
+  /** {@link Located} */
   static data(self: Segments, at: number): SegmentData {
     const start = self.#flat[at * 2] ?? 0;
     const end = self.#flat[at * 2 + 2] ?? self.#text.length;

@@ -11,15 +11,10 @@ import {
 import { record } from "../../lib/record";
 import type { Disclosed } from "./disclosed";
 import { Op, type Port } from "./port";
+import type { Ahead, Built } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Accessors } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-/**
- * A query as Convex's `QueryInitializerImpl` and `QueryImpl` run it (`convex/server/impl/
- * query_impl.ts`, convex 1.51, Apache-2.0), with their texts and their one-use chaining. A port
- * call answers every row the core has read for the stream, a chunk that doubles as an iteration
- * asks past it, and `collect`, `take`, `first` and `unique` ask for the rest at once, as Convex's
- * own executor reads ahead of its `queryStreamNext`: a row costs no crossing of its own, and the
- * rows a call answered are disclosed together. `paginate` reads a page in one.
- */
+/** {@link Built} {@link Ahead} */
 
 const MAX_QUERY_OPERATORS = 256;
 const FILTERS = new FilterBuilder(Expression.serialize);
@@ -41,13 +36,13 @@ interface Serialized {
   operators: Operator[];
 }
 
-/** A stream being read: the rows its last port call answered, how far the handler took them. */
+/** {@link Ahead} */
 interface Streamed {
   readonly kind: "streamed";
   readonly stream: unknown;
   rows: unknown[];
   at: number;
-  /** Whether the core answered the stream's last rows, and closed it. */
+  /** {@link Ahead} */
   ended: boolean;
 }
 
@@ -57,7 +52,7 @@ type QueryState =
   | { kind: "closed" }
   | { kind: "consumed" };
 
-/** `ctx.db.query(table)`: the query before its source is chosen. */
+/** {@link Built} */
 export class QueryInitializer {
   constructor(
     private readonly port: Port,
@@ -141,7 +136,7 @@ export class QueryInitializer {
   }
 }
 
-/** A query with its source chosen, chained once and read once. */
+/** {@link Built} */
 export class Query implements AsyncIterableIterator<unknown> {
   private state: QueryState;
   private readonly table: string;
@@ -279,10 +274,7 @@ export class Query implements AsyncIterableIterator<unknown> {
     return first;
   }
 
-  /**
-   * The stream's next rows, as the handler receives them: each holding its collaborative fields
-   * built on first read, in every row the call answered.
-   */
+  /** {@link Ahead} {@link Accessors} */
   private async read(executing: Streamed, all: boolean): Promise<void> {
     const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
     const rows = Array.isArray(answer?.rows) ? answer.rows : [];

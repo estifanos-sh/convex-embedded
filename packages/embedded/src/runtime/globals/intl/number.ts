@@ -2,18 +2,19 @@ import { Builtins } from "./builtins";
 import { Digits, type DigitSettings } from "./digits";
 import { Caller, Icu, Service } from "./icu";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A number the natives take: a `Number`, or the exact decimal string of any other. */
+/** {@link Located} */
 export type Mathematical = number | string;
 
-/** A part of a formatted number. */
+/** {@link Located} */
 export interface NumberPart {
   type: string;
   value: string;
   source?: string;
 }
 
-/** The units ECMA-402 sanctions (`IsSanctionedSingleUnitIdentifier`). */
+/** {@link Located} */
 const UNITS = [
   "acre",
   "bit",
@@ -62,10 +63,7 @@ const UNITS = [
   "year",
 ];
 
-/**
- * `Intl.NumberFormat` as V8 builds it (`src/objects/js-number-format.cc`): its options read in
- * V8's order with V8's texts, and its numbers formatted by `__native.intl.format`.
- */
+/** {@link Located} */
 export class NumberFormat {
   readonly #icu: Icu;
   readonly #index: number;
@@ -169,7 +167,7 @@ export class NumberFormat {
     this.#resolved = out;
   }
 
-  /** The rounding fields `resolvedOptions` reports last. */
+  /** {@link Located} */
   static rounding(digits: DigitSettings, out: Record<string, unknown>): void {
     out.roundingIncrement = digits.roundingIncrement;
     out.roundingMode = digits.roundingMode;
@@ -182,7 +180,7 @@ export class NumberFormat {
     out.trailingZeroDisplay = digits.trailingZeroDisplay;
   }
 
-  /** ECMA-402's `IsWellFormedUnitIdentifier`. */
+  /** {@link Located} */
   static unit(unit: string): boolean {
     if (UNITS.includes(unit)) return true;
     const at = unit.indexOf("-per-");
@@ -190,10 +188,7 @@ export class NumberFormat {
     return UNITS.includes(unit.slice(0, at)) && UNITS.includes(unit.slice(at + 5));
   }
 
-  /**
-   * ECMA-402's `ToIntlMathematicalValue`: a `BigInt` or a numeric string exactly, as the decimal
-   * string the natives read; anything else as a `Number`.
-   */
+  /** {@link Located} */
   static value(input: unknown): Mathematical {
     const primitive =
       (typeof input === "object" && input !== null) || typeof input === "function"
@@ -206,11 +201,7 @@ export class NumberFormat {
     return Number(primitive);
   }
 
-  /**
-   * A string as V8 reads it (`IntlMathematicalValue::From`): its double decides `NaN` and the
-   * infinities, a non-decimal literal past the safe integers is read as a `BigInt`, and any other
-   * finite literal is formatted exactly.
-   */
+  /** {@link Located} */
   static parse(text: string): Mathematical {
     const trimmed = text.trim();
     if (trimmed === "") return 0;
@@ -223,7 +214,7 @@ export class NumberFormat {
     return trimmed.replace(/^\+/, "");
   }
 
-  /** ECMA-262's `ToNumber`, V8's texts for what it refuses. */
+  /** {@link Located} */
   static number(value: unknown): number {
     const primitive =
       (typeof value === "object" && value !== null) || typeof value === "function"
@@ -236,13 +227,13 @@ export class NumberFormat {
     return Number(primitive);
   }
 
-  /** `value` when it is a number format, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): NumberFormat {
     if (typeof value === "object" && value !== null && #index in value) return value;
     throw Builtins.incompatible(method, method === "UnwrapNumberFormat" ? undefined : value);
   }
 
-  /** The parts of a number, as `formatToParts` answers them. */
+  /** {@link Located} */
   static parts(format: NumberFormat, value: Mathematical): NumberPart[] {
     const flat = format.#icu.natives.format(format.#index, value);
     const out: NumberPart[] = [];
@@ -251,7 +242,7 @@ export class NumberFormat {
     return out;
   }
 
-  /** A formatted number. */
+  /** {@link Located} */
   static text(format: NumberFormat, value: Mathematical): string {
     return format.#icu.natives
       .format(format.#index, value)

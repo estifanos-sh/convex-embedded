@@ -5,8 +5,9 @@ import { PlainMonthDay } from "./plain-month-day";
 import { PlainTime } from "./plain-time";
 import { PlainYearMonth } from "./plain-year-month";
 import { ZonedDateTime } from "./zoned-date-time";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** The Temporal classes `Intl.DateTimeFormat` formats. */
+/** {@link Laid} */
 export type TemporalKind =
   | "Instant"
   | "ZonedDateTime"
@@ -16,11 +17,7 @@ export type TemporalKind =
   | "PlainYearMonth"
   | "PlainMonthDay";
 
-/**
- * A Temporal value's ISO fields: its date (1970-01-01 for an instant or a time) and time (midnight
- * for a date), its calendar (`iso8601` for an instant or a time), and for an instant or a zoned
- * value its epoch milliseconds, for a zoned value its time zone.
- */
+/** {@link Laid} */
 export interface TemporalSlots {
   kind: TemporalKind;
   isoYear: number;
@@ -37,9 +34,9 @@ export interface TemporalSlots {
   timeZone?: string;
 }
 
-/** Decodes a Temporal value for `Intl.DateTimeFormat` (V8's `HandleDateTimeTemporal*`). */
+/** {@link Laid} */
 export class TemporalFields {
-  /** `value`'s fields when it is a Temporal value `Intl.DateTimeFormat` formats. */
+  /** {@link Laid} */
   static decode(value: unknown): TemporalSlots | undefined {
     return (
       Instant.brand.slots(value) ??

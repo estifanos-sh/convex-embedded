@@ -3,8 +3,9 @@ import { Digits } from "./digits";
 import { type Icu, Service } from "./icu";
 import { NumberFormat } from "./number";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** `Intl.PluralRules` as V8 builds it (`src/objects/js-plural-rules.cc`). */
+/** {@link Located} */
 export class PluralRules {
   readonly #icu: Icu;
   readonly #index: number;
@@ -48,7 +49,7 @@ export class PluralRules {
     throw Builtins.incompatible(`Intl.PluralRules.prototype.${method}`, value);
   }
 
-  /** ECMA-262's `ToNumber`, which refuses a `BigInt` and a `Symbol`. */
+  /** {@link Located} */
   static number(value: unknown): number {
     if (typeof value === "bigint") throw new TypeError("Cannot convert a BigInt value to a number");
     if (typeof value === "symbol") throw new TypeError("Cannot convert a Symbol value to a number");

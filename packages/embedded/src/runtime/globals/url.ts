@@ -1,10 +1,11 @@
 import type { NativeUrl, UrlPart, UrlParts } from "../engine";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
+import type { Parsed } from "../../../../../docs/spec/runtime/shim.yaml";
 
 type Pair = [string, string];
 
-/** The escapes `object-inspect` writes for the control characters that have one. */
+/** {@link Parsed} */
 const ESCAPES = new Map([
   [8, "b"],
   [9, "t"],
@@ -13,14 +14,7 @@ const ESCAPES = new Map([
   [13, "r"],
 ]);
 
-/**
- * `URL` and `URLSearchParams` as the Convex runtime the gate deploys to defines them
- * (`udf-runtime/src/00_url.ts`), parsed by `__native.url` with the `url` crate's URL Standard
- * getters and setters as Convex's ops parse. The classes keep Convex's shape where an application
- * can see it: `URL`'s state is private, `URLSearchParams` holds its pairs and its owner's update
- * under symbol keys and iterates through live `URLSearchParams Iterator`s, both have `inspect()`
- * (which `console` prints through), and every argument is converted to a USVString.
- */
+/** {@link Parsed} */
 export class Urls {
   constructor(readonly globals: Globals) {}
 
@@ -218,8 +212,7 @@ export class Urls {
       #urlInfo: UrlParts;
       #searchParams: URLSearchParams;
 
-      // V8's texts for a getter called on another object, naming the fields as Convex's bundle
-      // names them.
+      // docs/spec/runtime/shim.yaml, Parsed
       static #parts(url: URL): UrlParts {
         if (!(#urlInfo in url)) {
           throw new TypeError(
@@ -423,19 +416,19 @@ export class Urls {
   }
 }
 
-/** A value as a USVString, as Convex's `toUSVString` makes one (a template literal's string). */
+/** {@link Parsed} */
 function usv(value: unknown): string {
   if (typeof value === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
   return String(value).toWellFormed();
 }
 
-/** What a `for...of` over `iterator` yields, closing it when the loop ends early. */
+/** {@link Parsed} */
 function* steps(iterator: unknown): Generator<unknown, void, undefined> {
   if (iterator === null || (typeof iterator !== "object" && typeof iterator !== "function")) {
     throw new TypeError("Result of the Symbol.iterator method is not an object");
   }
   const next: unknown = Reflect.get(iterator, "next");
-  // A failure of the protocol itself leaves the iterator open; the consumer's leaving closes it.
+  // docs/spec/runtime/shim.yaml, Parsed
   let finished = false;
   try {
     for (;;) {
@@ -458,7 +451,7 @@ function* steps(iterator: unknown): Generator<unknown, void, undefined> {
   }
 }
 
-/** `[...value]`, with V8's error for a value that is not iterable. */
+/** {@link Parsed} */
 function spread(value: unknown): unknown[] {
   const method: unknown =
     value === null || value === undefined ? undefined : Reflect.get(Object(value), Symbol.iterator);
@@ -466,7 +459,7 @@ function spread(value: unknown): unknown[] {
   return [...steps(Reflect.apply(method, value, []))];
 }
 
-/** A string as `object-inspect` prints one, which Convex's `inspect()` methods call. */
+/** {@link Parsed} */
 function quote(text: string): string {
   const escaped: string[] = [];
   for (const char of text) {

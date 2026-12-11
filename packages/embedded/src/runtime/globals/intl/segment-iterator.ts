@@ -1,12 +1,13 @@
 import { Builtins } from "./builtins";
 import { type SegmentData, Segments } from "./segments";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What `SegmentIterator` is made with, which no application can construct. */
+/** {@link Located} */
 class Made {
   constructor(readonly segments: Segments) {}
 }
 
-/** `%SegmentIteratorPrototype%` (V8's `JSSegmentIterator`): the segments of a `Segments`, in order. */
+/** {@link Located} */
 export class SegmentIterator {
   readonly #segments: Segments;
   #at = 0;

@@ -18,14 +18,9 @@ import { Codec } from "./text";
 import { Timers } from "./timers";
 import { Urls } from "./url";
 import { Weak } from "./weak";
+import type { Defined } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * The global object as Convex's runtime shapes it before an application module runs
- * (`npm-packages/udf-runtime/src/setup.ts` in convex-backend): the web platform's classes and
- * functions it documents (<https://docs.convex.dev/functions/runtimes>), its deterministic
- * `Date`, `Math.random` and `performance`, and none of what it leaves out. Each area installs
- * itself from its own file; QuickJS's own globals Convex lacks are removed.
- */
+/** {@link Defined} */
 export class Globals {
   constructor(
     readonly engine: Engine,
@@ -34,8 +29,7 @@ export class Globals {
 
   install(): void {
     const global = globalThis;
-    // Convex's runtime defines `self` as the global object and no `global`, and has no
-    // `queueMicrotask`; QuickJS defines `queueMicrotask`.
+    // docs/spec/runtime/shim.yaml, Defined
     Reflect.deleteProperty(global, "queueMicrotask");
     Object.defineProperty(global, "self", {
       value: global,
@@ -43,7 +37,7 @@ export class Globals {
       enumerable: true,
       configurable: true,
     });
-    // Convex's order (`udf-runtime/src/setup.ts`): later areas build on earlier ones.
+    // docs/spec/runtime/shim.yaml, Defined
     new Weak(this).install();
     new Urls(this).install();
     new Cryptography(this).install();

@@ -20,13 +20,14 @@ import {
 } from "./fetch/response";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
+import type { Fetched } from "../../../../../docs/spec/runtime/shim.yaml";
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
-/** The redirects `fetch` follows before it refuses, Convex's. */
+/** {@link Fetched} */
 const MOST_REDIRECTS = 20;
 const BODY_HEADERS = ["Content-Encoding", "Content-Language", "Content-Location", "Content-Type"];
 
-/** A fetch's answer as the core gives it (`port.ts`, `Effect.fetch`). */
+/** {@link Fetched} */
 interface Answer {
   status: number;
   statusText: string;
@@ -35,7 +36,7 @@ interface Answer {
   url: string;
 }
 
-/** A failed fetch as Convex's `fetchFailure` words it: the target without its query or hash. */
+/** {@link Fetched} */
 const failure = (url: string, error: unknown): unknown => {
   if (typeof error === "object" && error !== null && Reflect.get(error, "name") === "AbortError")
     return error;
@@ -69,13 +70,7 @@ const decodeAnswer = (input: unknown): Answer => {
   };
 };
 
-/**
- * `Headers`, `FormData`, `Request`, `Response` and `fetch` (`udf-runtime/src/20_headers.ts`,
- * `21_formdata.ts`, `23_request.ts`, `23_response.ts`, `26_fetch.ts`). `fetch` exists in every function, as in
- * Convex's runtime, and works in an action alone: there it is the port's `fetch` effect; a query
- * or mutation is refused it, as Convex refuses the async operation, in a `TypeError` naming the
- * target.
- */
+/** {@link Fetched} */
 export class Fetch {
   constructor(readonly globals: Globals) {}
 
@@ -92,7 +87,7 @@ export class Fetch {
   }
 }
 
-/** Convex's `fetch`: one request at a time through the port, following redirects in JavaScript. */
+/** {@link Fetched} */
 class Fetcher {
   constructor(
     readonly port: Port,
@@ -144,7 +139,7 @@ class Fetcher {
     throw new TypeError("fetch too many redirects");
   }
 
-  /** One request without redirects, Convex's `fetchWithoutRedirect`. */
+  /** {@link Fetched} */
   private async once(request: RequestObject): Promise<ResponseObject> {
     const sent = await this.send(request);
     let answer: Answer;
@@ -169,7 +164,7 @@ class Fetcher {
     return response;
   }
 
-  /** The request as the port's `fetch` takes it, its body read whole, as Convex's `convexV8ObjectFromRequest`. */
+  /** {@link Fetched} */
   private async send(request: RequestObject): Promise<object> {
     const headers = [...request.headers.entries()];
     const declared = request[length];
@@ -178,8 +173,7 @@ class Fetcher {
     }
     const stream = request.body;
     let body: ArrayBuffer | null = null;
-    // Convex hands the body to the deployment as a stream it reads on its own: the stream is
-    // locked at once, and a query's or mutation's refusal never waits for its end.
+    // docs/spec/runtime/shim.yaml, Fetched
     if (stream !== null && this.natives.run.kind() !== "action") {
       stream.getReader();
     } else if (stream !== null) {

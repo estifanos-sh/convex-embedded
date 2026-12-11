@@ -12,8 +12,9 @@ import { PlainMonthDay } from "./plain-month-day";
 import { PlainTime } from "./plain-time";
 import { PlainYearMonth } from "./plain-year-month";
 import { ZonedDateTime } from "./zoned-date-time";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What a Temporal class is constructed with when the shim makes it from a value it computed. */
+/** {@link Laid} */
 export class Made {
   constructor(
     readonly core: Core,
@@ -21,10 +22,10 @@ export class Made {
   ) {}
 }
 
-/** The groups of units an option may name (V8's `UnitGroup`). */
+/** {@link Laid} */
 export type Group = "date" | "time" | "datetime";
 
-/** Which fields `PrepareCalendarFields` reads. */
+/** {@link Laid} */
 export interface Wanted {
   day?: boolean;
   month?: boolean;
@@ -72,19 +73,14 @@ const MODES = [
   "halfEven",
 ] as const;
 
-/**
- * The half of V8's `Temporal` that reads arguments (`src/objects/js-temporal-objects.cc`):
- * numbers converted as `ToIntegerWithTruncation` and its kin, property bags read in V8's field
- * order (`PrepareCalendarFields`), options read in each method's order, with V8's texts for what
- * it refuses; and the conversions (`ToTemporalDate` and the others) every class shares.
- */
+/** {@link Laid} */
 export class Core {
   constructor(
     readonly natives: TemporalNatives,
     readonly icu: Icu,
   ) {}
 
-  /** A value's ISO fields as `TemporalFields` answers them. */
+  /** {@link Laid} */
   slots(kind: TemporalKind, value: object): TemporalSlots {
     const [
       isoYear = 1970,
@@ -119,19 +115,19 @@ export class Core {
     return slots;
   }
 
-  /** A string the natives answered. */
+  /** {@link Laid} */
   static text(value: unknown): string {
     return typeof value === "string" ? value : "";
   }
 
-  /** ECMAScript's `ToString`. */
+  /** {@link Laid} */
   static string(value: unknown): string {
     if (typeof value === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
     const text: unknown = Reflect.apply(String, undefined, [value]);
     return typeof text === "string" ? text : "";
   }
 
-  /** A calendared value's calendar identifier. */
+  /** {@link Laid} */
   calendarId(value: object): string {
     return Core.text(this.natives.temporalGet(value, "calendarId"));
   }
@@ -144,13 +140,13 @@ export class Core {
     return new TypeError(`Temporal error: ${text}`);
   }
 
-  /** `value` when it is an object (ECMAScript's `IsJSReceiver`). */
+  /** {@link Laid} */
   static receiver(value: unknown): object | undefined {
     if ((typeof value === "object" && value !== null) || typeof value === "function") return value;
     return undefined;
   }
 
-  /** ECMAScript's `ToNumber`, which refuses a BigInt or a Symbol. */
+  /** {@link Laid} */
   static number(value: unknown): number {
     const primitive = Core.receiver(value) === undefined ? value : Core.primitive(value, "number");
     if (typeof primitive === "bigint")
@@ -160,7 +156,7 @@ export class Core {
     return Number(primitive);
   }
 
-  /** V8's `ToIntegerIfIntegral`. */
+  /** {@link Laid} */
   static integral(value: unknown): number {
     const number = Core.number(value);
     if (!Number.isFinite(number) || Math.trunc(number) !== number)
@@ -168,26 +164,26 @@ export class Core {
     return number;
   }
 
-  /** V8's `ToIntegerWithTruncation`. */
+  /** {@link Laid} */
   static truncation(value: unknown): number {
     const number = Core.number(value);
     if (!Number.isFinite(number)) throw Core.range("Expected finite integer.");
     return Math.trunc(number);
   }
 
-  /** V8's `ToIntegerWithTruncationOrZero`. */
+  /** {@link Laid} */
   static truncationOrZero(value: unknown): number {
     return value === undefined ? 0 : Core.truncation(value);
   }
 
-  /** V8's `ToPositiveIntegerWithTruncation`. */
+  /** {@link Laid} */
   static positive(value: unknown): number {
     const integer = Core.truncation(value);
     if (integer <= 0) throw Core.range("Expected positive integer.");
     return integer;
   }
 
-  /** ECMAScript's `ToPrimitive`. */
+  /** {@link Laid} */
   static primitive(value: unknown, hint: "string" | "number" = "string"): unknown {
     if (Core.receiver(value) === undefined) return value;
     const object = Core.receiver(value) ?? {};
@@ -209,10 +205,7 @@ export class Core {
     throw new TypeError("Cannot convert object to primitive value");
   }
 
-  /**
-   * `toLocaleString`: `value` formatted as V8's `TemporalToLocaleString` formats it with a new
-   * `Intl.DateTimeFormat`, or, for a duration, with a new `Intl.DurationFormat`.
-   */
+  /** {@link Laid} */
   localized(
     value: object,
     locales: unknown,
@@ -225,7 +218,7 @@ export class Core {
     return DurationFormat.localized(this.icu, value, locales, options, method);
   }
 
-  /** V8's `ToMonthCode`. */
+  /** {@link Laid} */
   static monthCode(value: unknown): string {
     const code = Core.primitive(value);
     if (typeof code !== "string") throw Core.type("Month code out of range.");
@@ -233,7 +226,7 @@ export class Core {
     return code;
   }
 
-  /** V8's `ToOffsetString`. */
+  /** {@link Laid} */
   offset(value: unknown): string {
     const offset = Core.primitive(value);
     if (typeof offset !== "string") throw Core.type("Offset must be string.");
@@ -241,7 +234,7 @@ export class Core {
     return offset;
   }
 
-  /** V8's `ToTemporalTimeZoneIdentifier`: the identifier of a time zone or of a zoned value's. */
+  /** {@link Laid} */
   timeZone(value: unknown): string {
     const zoned = ZonedDateTime.brand.value(value);
     if (zoned !== undefined) return Core.text(this.natives.temporalGet(zoned, "timeZoneId"));
@@ -250,7 +243,7 @@ export class Core {
     return Core.text(this.natives.temporalParse("TimeZone", value, null));
   }
 
-  /** The calendar of a Temporal value that has one. */
+  /** {@link Laid} */
   calendarOf(value: unknown): string | undefined {
     const held =
       PlainDate.brand.value(value) ??
@@ -261,7 +254,7 @@ export class Core {
     return held === undefined ? undefined : this.calendarId(held);
   }
 
-  /** V8's `ToTemporalCalendarIdentifier`. */
+  /** {@link Laid} */
   calendar(value: unknown): string {
     const own = this.calendarOf(value);
     if (own !== undefined) return own;
@@ -272,7 +265,7 @@ export class Core {
     return id;
   }
 
-  /** V8's `GetTemporalCalendarIdentifierWithISODefault`. */
+  /** {@link Laid} */
   calendarOrIso(item: object): string {
     const own = this.calendarOf(item);
     if (own !== undefined) return own;
@@ -280,7 +273,7 @@ export class Core {
     return calendar === undefined ? "iso8601" : this.calendar(calendar);
   }
 
-  /** V8's `CanonicalizeCalendar`, for a constructor's calendar argument. */
+  /** {@link Laid} */
   canonical(value: unknown): string {
     if (value === undefined) return "iso8601";
     if (typeof value !== "string") throw Core.type("Calendar must be string.");
@@ -289,7 +282,7 @@ export class Core {
     return id;
   }
 
-  /** V8's `PrepareCalendarFields`: the fields `wanted` names, read in alphabetical order. */
+  /** {@link Laid} */
   fields(
     calendar: string,
     item: object,
@@ -333,7 +326,7 @@ export class Core {
     return out;
   }
 
-  /** V8's `ToTemporalTimeRecord`. */
+  /** {@link Laid} */
   static time(item: object, partial: boolean): TemporalRecord {
     const out: TemporalRecord = partial
       ? {}
@@ -349,7 +342,7 @@ export class Core {
     return out;
   }
 
-  /** V8's `IsPartialTemporalObject`: `value` when it is a property bag `with` takes. */
+  /** {@link Laid} */
   static partial(value: unknown): object | undefined {
     const object = Core.receiver(value);
     if (object === undefined) return undefined;
@@ -367,7 +360,7 @@ export class Core {
     return Reflect.get(object, "timeZone") === undefined ? object : undefined;
   }
 
-  /** A string option of `values` in an options value that is not read when `undefined`. */
+  /** {@link Laid} */
   private static choose(
     options: unknown,
     name: string,
@@ -382,7 +375,7 @@ export class Core {
     return new Options(object, method).string(name, values, fallback);
   }
 
-  /** V8's `ToTemporalOverflowHandleUndefined`. */
+  /** {@link Laid} */
   static overflow(options: unknown, method: string): string {
     return Core.choose(options, "overflow", ["constrain", "reject"], "constrain", method);
   }
@@ -401,7 +394,7 @@ export class Core {
     return Core.choose(options, "offset", ["prefer", "use", "ignore", "reject"], fallback, method);
   }
 
-  /** V8's `GetZDTOptions`: disambiguation, offset and overflow. */
+  /** {@link Laid} */
   static zoned(options: unknown, method: string): TemporalRecord {
     return {
       disambiguation: Core.disambiguation(options, method),
@@ -410,7 +403,7 @@ export class Core {
     };
   }
 
-  /** V8's `GetTemporalUnitValuedOption`, its plural names singular. */
+  /** {@link Laid} */
   static unit(options: Options, name: string, required: boolean): string | undefined {
     const value = options.get(name);
     if (value === undefined && !required) return undefined;
@@ -424,7 +417,7 @@ export class Core {
     return unit;
   }
 
-  /** V8's `ValidateTemporalUnitValue`. */
+  /** {@link Laid} */
   static validate(unit: string | undefined, group: Group, extra?: string): void {
     if (unit === undefined || unit === extra) return;
     if (unit === "auto") throw Core.range("Auto unit not allowed here");
@@ -433,7 +426,7 @@ export class Core {
       throw Core.range("Found date unit, expect time unit");
   }
 
-  /** V8's `GetRoundingIncrementOption`. */
+  /** {@link Laid} */
   static increment(options: Options): number {
     const value = options.get("roundingIncrement");
     if (value === undefined) return 1;
@@ -446,7 +439,7 @@ export class Core {
     return options.string("roundingMode", MODES, fallback);
   }
 
-  /** V8's `GetTemporalFractionalSecondDigitsOption`: a digit count, or `undefined` for auto. */
+  /** {@link Laid} */
   static digits(options: Options): number | undefined {
     const value = options.get("fractionalSecondDigits");
     if (value === undefined) return undefined;
@@ -463,7 +456,7 @@ export class Core {
     return digits;
   }
 
-  /** A `toString`'s rounding: `fractionalSecondDigits`, `roundingMode` and `smallestUnit`. */
+  /** {@link Laid} */
   static rounding(options: Options): TemporalRecord {
     const out: TemporalRecord = {};
     const digits = Core.digits(options);
@@ -479,7 +472,7 @@ export class Core {
     return options.string("calendarName", ["auto", "always", "never", "critical"], "auto");
   }
 
-  /** V8's `GetDifferenceSettingsWithoutChecks`. */
+  /** {@link Laid} */
   static difference(value: unknown, method: string): TemporalRecord {
     const options = Options.object(value, method);
     const out: TemporalRecord = {};
@@ -492,7 +485,7 @@ export class Core {
     return out;
   }
 
-  /** A `round` argument: a string is its smallest unit, otherwise an object. */
+  /** {@link Laid} */
   static roundTo(
     value: unknown,
     method: string,
@@ -507,7 +500,7 @@ export class Core {
     return new Options(object, method);
   }
 
-  /** V8's `ToTemporalDuration`. */
+  /** {@link Laid} */
   duration(item: unknown): object {
     const own = Duration.brand.value(item);
     if (own !== undefined) return own;
@@ -519,7 +512,7 @@ export class Core {
     return this.natives.temporalMake("PartialDuration", Core.durationFields(item));
   }
 
-  /** V8's `ToTemporalPartialDurationRecord`. */
+  /** {@link Laid} */
   static durationFields(value: unknown): TemporalRecord {
     const item = Core.receiver(value);
     if (item === undefined) throw Core.type("Must provide a duration.");
@@ -553,7 +546,7 @@ export class Core {
     return out;
   }
 
-  /** V8's `ToTemporalInstant`. */
+  /** {@link Laid} */
   instant(item: unknown): object {
     const own = Instant.brand.value(item);
     if (own !== undefined) return own;
@@ -565,14 +558,14 @@ export class Core {
     return this.object(this.natives.temporalParse("Instant", text, null));
   }
 
-  /** An object the natives answered. */
+  /** {@link Laid} */
   object(value: unknown): object {
     const object = Core.receiver(value);
     if (object === undefined) throw new TypeError("Temporal error: Internal error: no value.");
     return object;
   }
 
-  /** V8's `ToTemporalTime`. */
+  /** {@link Laid} */
   time(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       const parsed = this.object(this.natives.temporalParse("PlainTime", item, null));
@@ -596,7 +589,7 @@ export class Core {
     return this.natives.temporalMake("TimePartial", record);
   }
 
-  /** V8's `ToTemporalDate`. */
+  /** {@link Laid} */
   date(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       this.natives.temporalParse("PlainDate", item, null);
@@ -621,7 +614,7 @@ export class Core {
     return this.natives.temporalMake("DatePartial", record);
   }
 
-  /** V8's `ToTemporalDateTime`. */
+  /** {@link Laid} */
   dateTime(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       this.natives.temporalParse("PlainDateTime", item, null);
@@ -660,7 +653,7 @@ export class Core {
     return this.natives.temporalMake("DateTimePartial", record);
   }
 
-  /** V8's `ToTemporalYearMonth`. */
+  /** {@link Laid} */
   yearMonth(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       this.natives.temporalParse("PlainYearMonth", item, null);
@@ -680,7 +673,7 @@ export class Core {
     return this.natives.temporalMake("YearMonthPartial", record);
   }
 
-  /** V8's `ToTemporalMonthDay`. */
+  /** {@link Laid} */
   monthDay(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       this.natives.temporalParse("PlainMonthDay", item, null);
@@ -700,7 +693,7 @@ export class Core {
     return this.natives.temporalMake("MonthDayPartial", record);
   }
 
-  /** V8's `ToTemporalZonedDateTime`. */
+  /** {@link Laid} */
   zonedDateTime(item: unknown, options: unknown, method: string): object {
     if (typeof item === "string") {
       this.natives.temporalParse("ZonedDateTime", item, null);
@@ -725,7 +718,7 @@ export class Core {
     return this.natives.temporalMake("ZonedPartial", record);
   }
 
-  /** V8's `GetTemporalRelativeToOptionHandleUndefined`: a date or zoned value, or `undefined`. */
+  /** {@link Laid} */
   relativeTo(options: object): object | undefined {
     const value: unknown = Reflect.get(options, "relativeTo");
     if (value === undefined) return undefined;

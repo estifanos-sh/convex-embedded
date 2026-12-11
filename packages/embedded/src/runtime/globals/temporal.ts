@@ -12,8 +12,10 @@ import { PlainTime } from "./temporal/plain-time";
 import { PlainYearMonth } from "./temporal/plain-year-month";
 import { type Getter, Surface } from "./temporal/surface";
 import { ZonedDateTime } from "./temporal/zoned-date-time";
+import type { Laid } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Temporal } from "../../../../../docs/spec/runtime/globals.yaml";
 
-/** The getters of a calendar date's day, in V8's order, as `[name, receiver check]`. */
+/** {@link Laid} */
 const DAY: Getter[] = [
   ["day", "day"],
   ["dayOfWeek", "dayOfWeek"],
@@ -41,12 +43,7 @@ const TIME: Getter[] = [
 
 const named = (names: string[]): Getter[] => names.map((name) => [name, name]);
 
-/**
- * `Temporal` as Convex's V8 defines it (`src/init/bootstrapper.cc` `InitializeTemporal`), each class
- * computed with `temporal_rs` by `__native.intl`; `Temporal.Now` replaced as Convex replaces it
- * (`udf-runtime/src/00_temporal.ts`): its instant is `Date.now()`'s, its time zone `UTC`; and
- * `Date.prototype.toTemporalInstant`.
- */
+/** {@link Laid} {@link Temporal} */
 export class Temporals {
   readonly core: Core;
 
@@ -329,10 +326,7 @@ export class Temporals {
     this.date();
   }
 
-  /**
-   * `Temporal.Now` as Convex replaces it: its own functions over the run's clock, `timeZoneId`
-   * V8's (the default time zone, `UTC`), and no enumerable keys.
-   */
+  /** {@link Laid} {@link Temporal} */
   private now(temporal: object): void {
     const core = this.core;
     const clock = Date.now;
@@ -364,7 +358,7 @@ export class Temporals {
     Reflect.set(temporal, "Now", now);
   }
 
-  /** `value[name](...args)`, looked up when called as Convex's `Temporal.Now` does. */
+  /** {@link Laid} {@link Temporal} */
   private static invoke(value: unknown, name: string, args: unknown[]): unknown {
     const target = Core.receiver(value) ?? {};
     const method: unknown = Reflect.get(target, name);
@@ -372,7 +366,7 @@ export class Temporals {
     return Reflect.apply(method, target, args);
   }
 
-  /** `Date.prototype.toTemporalInstant` (V8's `DatePrototypeToTemporalInstant`). */
+  /** {@link Laid} */
   private date(): void {
     const core = this.core;
     const getTime: unknown = Reflect.get(Date.prototype, "getTime");

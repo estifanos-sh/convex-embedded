@@ -4,13 +4,14 @@ import { Core, Made } from "./core";
 import { Duration } from "./duration";
 import type { TemporalRecord } from "./natives";
 import { ZonedDateTime } from "./zoned-date-time";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.Instant";
 
-/** The epoch nanoseconds a Temporal instant may be (ECMA-262's time value range). */
+/** {@link Laid} */
 const LIMIT = 8_640_000_000_000_000_000_000n;
 
-/** `Temporal.Instant` (V8's `JSTemporalInstant`). */
+/** {@link Laid} */
 export class Instant {
   readonly #core: Core;
   readonly #value: object;
@@ -31,7 +32,7 @@ export class Instant {
     this.#value = Instant.nanoseconds(context, Instant.bigint(epochNanoseconds));
   }
 
-  /** V8's `BigInt::FromObject`. */
+  /** {@link Laid} */
   static bigint(value: unknown): bigint {
     const primitive = Core.receiver(value) === undefined ? value : Core.primitive(value);
     switch (typeof primitive) {
@@ -52,13 +53,13 @@ export class Instant {
     }
   }
 
-  /** V8's `GetI128FromBigInt`: epoch nanoseconds within an instant's range. */
+  /** {@link Laid} */
   static checked(ns: bigint): bigint {
     if (ns < -LIMIT || ns > LIMIT) throw Core.range("Nanoseconds out of range.");
     return ns;
   }
 
-  /** V8's `CreateTemporalInstantWithValidityCheck`. */
+  /** {@link Laid} */
   static nanoseconds(core: Core, ns: bigint): object {
     return core.natives.temporalMake("Instant", { ns: Instant.checked(ns).toString() });
   }

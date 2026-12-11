@@ -4,10 +4,11 @@ import { Core, Made } from "./core";
 import { Duration } from "./duration";
 import type { TemporalRecord } from "./natives";
 import { PlainDate } from "./plain-date";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.PlainYearMonth";
 
-/** `Temporal.PlainYearMonth` (V8's `JSTemporalPlainYearMonth`). */
+/** {@link Laid} */
 export class PlainYearMonth {
   readonly #core: Core;
   readonly #value: object;

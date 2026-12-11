@@ -1,7 +1,8 @@
 import { Blob } from "./blob";
 import { named } from "../events/name";
+import type { Frozen } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** The DOM's `File` as Convex's runtime defines it (`udf-runtime/src/09_file.ts`). */
+/** {@link Frozen} */
 export class File extends Blob {
   _fileName: string;
   _lastModified: unknown;

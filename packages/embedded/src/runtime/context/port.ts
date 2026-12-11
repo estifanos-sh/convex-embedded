@@ -1,127 +1,99 @@
 import type { EnginePort } from "../engine";
+import type { Asked } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * The handler port's operations as the shim asks them, each Convex's syscall of the same name
- * (`convex/server/impl`), its argument the syscall's with Convex values in place of their JSON:
- * the numbers are the port surface the core answers and the `script` contract digests.
- */
+/** {@link Asked} */
 export const Op = {
-  /**
-   * `1.0/get`: `{ id, table?, system }` to `{ row, table, unbuilt }`, the document or `null`, the
-   * table the core found it in (a hosted id does not spell it), and in a query which of its
-   * collaborative keys it holds unbuilt (`unbuilt` of `next`).
-   */
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/disclosure.yaml, Unbuilt
   get: 0,
-  /** `1.0/queryStream`, synchronous: `{ query }` to a stream's number. */
+  // docs/spec/runtime/shim.yaml, Asked
   stream: 1,
-  /**
-   * `1.0/queryStreamNext`: `{ stream, all }` to `{ rows, done, unbuilt }`, every row the core read
-   * for the stream, the rest of it with `all`; `done` once the stream has ended, which closes it.
-   * In a query each collaborative key a row holds unbuilt stands in it as `null`, and `unbuilt`
-   * says which, row by row, each row's keys in name order (`Disclosure.watch`).
-   */
+  // docs/spec/runtime/shim.yaml, Asked, Ahead; docs/spec/fields/disclosure.yaml, Unbuilt
   next: 2,
-  /** `1.0/queryCleanup`, synchronous: `{ stream }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   cleanup: 3,
-  /**
-   * `1.0/queryPage`: `{ query, cursor, endCursor, pageSize, maximumRowsRead, maximumBytesRead }`
-   * to the page, with `unbuilt` of its rows as `next` answers it.
-   */
+  // docs/spec/runtime/shim.yaml, Asked; docs/spec/fields/disclosure.yaml, Unbuilt
   page: 4,
-  /** `1.0/count`: `{ table }` to a number. */
+  // docs/spec/runtime/shim.yaml, Asked
   count: 5,
-  /** `1.0/db/normalizeId`, synchronous: `{ table, id }` to an id or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   normalize: 6,
-  /** `1.0/getUserIdentity`: the run's identity or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   identity: 7,
-  /** `1.0/storageGetUrl`: `{ storageId }` to a URL or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileUrl: 8,
-  /** `1.0/storageGetMetadata`: `{ storageId }` to metadata or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileMetadata: 9,
-  /** `environmentVariables/get`, synchronous: `{ name }` to a string or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   environment: 10,
-  /** `1.0/getFunctionMetadata`: `{ name, componentPath }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   functionMetadata: 11,
-  /** `1.0/getTransactionMetrics`. */
+  // docs/spec/runtime/shim.yaml, Asked
   transactionMetrics: 12,
-  /** `1.0/getDeploymentMetadata`. */
+  // docs/spec/runtime/shim.yaml, Asked
   deploymentMetadata: 13,
-  /** `1.0/getSnapshotTs`, synchronous: a bigint. */
+  // docs/spec/runtime/shim.yaml, Asked
   snapshot: 14,
-  /** `1.0/getRequestMetadata`. */
+  // docs/spec/runtime/shim.yaml, Asked
   requestMetadata: 15,
-  /** `1.0/insert`: `{ table, value }` to the new id. */
+  // docs/spec/runtime/shim.yaml, Asked
   insert: 16,
-  /** `1.0/shallowMerge`: `{ id, table?, value, unset }`, `unset` the top-level fields to remove. */
+  // docs/spec/runtime/shim.yaml, Asked
   patch: 17,
-  /** `1.0/replace`: `{ id, table?, value }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   replace: 18,
-  /** `1.0/remove`: `{ id, table? }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   delete: 19,
-  /** `1.0/schedule`: `{ name, ts, args }` to the job's id. */
+  // docs/spec/runtime/shim.yaml, Asked
   schedule: 20,
-  /** `1.0/cancel_job`: `{ id }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   cancel: 21,
-  /** `1.0/storageDelete`: `{ storageId }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileDelete: 22,
-  /** `1.0/storageGenerateUploadUrl`: an upload URL. */
+  // docs/spec/runtime/shim.yaml, Asked
   uploadUrl: 23,
-  /** A nested query or mutation's start, synchronous: `{ kind, name, args }` to its arguments. */
+  // docs/spec/runtime/shim.yaml, Asked, Nested
   nest: 24,
-  /** A nested call's end, synchronous: `{ result }` to the result as its validator admits it. */
+  // docs/spec/runtime/shim.yaml, Asked, Nested
   unnest: 25,
-  /** A nested mutation that threw, synchronous: its writes are rolled back. */
+  // docs/spec/runtime/shim.yaml, Asked, Nested
   rewind: 26,
-  /** A line the run logged, synchronous: `{ level, text }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   log: 27,
-  /** The collaborative fields each table declares, synchronous: `{ table: [{ field, optional }] }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   tables: 28,
-  /** The rows `ids` and `times` name with `fields` built, synchronous: `{ table, ids, times, fields }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   built: 30,
-  /** Records a collaborative field the handler read, synchronous: `{ table, field }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   disclose: 31,
-  /**
-   * The steps of a restore between its calls, synchronous: `{ step: "held", table, rowId, held }`
-   * to the retain call the row it overwrites needs, or `null`; `{ step: "refused", revision }` to
-   * the revision with its ids as this replica holds them.
-   */
+  // docs/spec/runtime/shim.yaml, Asked
   revision: 32,
-  /** `1.0/storageStore` in a mutation: `{ bytes, contentType, sha256 }` to the storage id. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileStore: 33,
-  /** `1.0/storageGet` in a mutation: `{ storageId }` to `{ bytes, contentType }` or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileGet: 34,
-  /** `1.0/signJwt`: `{ claims, expiresInSeconds }`, which no device holds the key to answer. */
+  // docs/spec/runtime/shim.yaml, Asked
   signJwt: 35,
-  /**
-   * The device's keys, which `_embedded/keys` alone asks, synchronous: `{ step: "state" }` and
-   * `{ step: "devices" }` to what its queries return, `{ step: "unlock", value }` and
-   * `{ step: "remove", device }` to `null` once the act they start ends.
-   */
+  // docs/spec/runtime/shim.yaml, Asked, Own
   keys: 36,
 } as const;
 
-/** The effects an action awaits, each answered by the core with [`Engine::complete`]. */
+/** {@link Asked} */
 export const Effect = {
-  /**
-   * `fetch`: `{ url, method, headers, body }` (`headers` the request's name and value pairs,
-   * `body` its bytes or `null`) to `{ status, statusText, headers, body, url }` (`headers` pairs
-   * in the order the response holds them, `body` its whole bytes). Redirects are not followed:
-   * `fetch` follows them itself, as Convex's runtime does.
-   */
+  // docs/spec/runtime/shim.yaml, Asked, Fetched
   fetch: 0,
-  /** A timer: `{ until }`, the wall-clock time it wakes at, on the scheduled-job clock. */
+  // docs/spec/runtime/shim.yaml, Asked, Timed
   sleep: 1,
-  /** `1.0/actions/query`, `mutation`, `action`: `{ kind, name, args }` to the result. */
+  // docs/spec/runtime/shim.yaml, Asked
   call: 2,
-  /** `1.0/actions/schedule`: `{ name, ts, args }` to the job's id. */
+  // docs/spec/runtime/shim.yaml, Asked
   schedule: 3,
-  /** `1.0/actions/cancel_job`: `{ id }`. */
+  // docs/spec/runtime/shim.yaml, Asked
   cancel: 4,
-  /** `1.0/storageStore`: `{ bytes, contentType, sha256 }` to the storage id. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileStore: 5,
-  /** `1.0/storageGet`: `{ storageId }` to `{ bytes, contentType }` or `null`. */
+  // docs/spec/runtime/shim.yaml, Asked
   fileGet: 6,
 } as const;
 
-/** The port as the shim's receivers call it. */
+/** {@link Asked} */
 export type Port = EnginePort;

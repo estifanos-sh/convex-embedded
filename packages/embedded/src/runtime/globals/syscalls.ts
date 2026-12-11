@@ -1,7 +1,7 @@
 import type { Globals } from "./globals";
 import type { Handles } from "../../../../../docs/spec/errors/unsupported.yaml";
 
-/** `Convex`, whose every read throws before `performAsyncSyscall` rewraps it: {@link Handles}. */
+/** {@link Handles} */
 export class Syscalls {
   constructor(readonly globals: Globals) {}
 

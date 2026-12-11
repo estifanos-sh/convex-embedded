@@ -1,12 +1,7 @@
 import { opString, typeName } from "../text/serde";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * How Convex's Web Crypto ops read their arguments: through serde_v8 (`serde_v8/de.rs` 0.311), with
- * its words for a value of the wrong type (`serde_v8/error.rs`), V8's `Value::type_repr` names,
- * serde's own `unknown variant` and `missing field` texts, and its loose conversions (a boolean is
- * `true` alone, an integer saturates, a field set to `undefined` is absent). Every failure is the
- * plain `Error` Convex's `InvalidArgument` metadata surfaces as.
- */
+/** {@link Keyed} */
 export class Serde {
   static fail(message: string): never {
     throw new Error(message);
@@ -16,12 +11,12 @@ export class Serde {
     return Serde.fail(`serde_v8 error: invalid type; expected: ${type}, got: ${typeName(value)}`);
   }
 
-  /** A string, or a `String` object's text. */
+  /** {@link Keyed} */
   static text(this: void, value: unknown): string {
     return opString(value);
   }
 
-  /** An unsigned integer of `bits`: a number saturates, a bigint wraps, as Rust's `as` casts. */
+  /** {@link Keyed} */
   static unsigned(value: unknown, bits: 8 | 16 | 32): number {
     const most = 2 ** bits - 1;
     if (typeof value === "number") {
@@ -32,7 +27,7 @@ export class Serde {
     return Serde.expected("integer", value);
   }
 
-  /** A `usize`, which a number saturates to and a bigint wraps to. */
+  /** {@link Keyed} */
   static size(this: void, value: unknown): number {
     if (typeof value === "number") {
       if (Number.isNaN(value) || value <= 0) return 0;
@@ -42,12 +37,12 @@ export class Serde {
     return Serde.expected("integer", value);
   }
 
-  /** `value`, or `undefined` for serde's `None` (`null` or `undefined`). */
+  /** {@link Keyed} */
   static optional<T>(value: unknown, read: (value: unknown) => T): T | undefined {
     return value === null || value === undefined ? undefined : read(value);
   }
 
-  /** A copy of the bytes an `ArrayBuffer` or a view over one holds. */
+  /** {@link Keyed} */
   static buffer(this: void, value: unknown): Uint8Array {
     if (ArrayBuffer.isView(value)) {
       if (Serde.resizable(value.buffer)) {
@@ -68,10 +63,7 @@ export class Serde {
     return "resizable" in buffer && buffer.resizable === true;
   }
 
-  /**
-   * A unit variant of an enum: a string naming it, or an object of one own key naming it, as
-   * serde_v8's `deserialize_enum` reads one.
-   */
+  /** {@link Keyed} */
   static variant<T extends string>(value: unknown, variants: readonly T[]): T {
     let tag: unknown;
     if (typeof value === "string" || value instanceof String) {
@@ -93,7 +85,7 @@ export class Serde {
     return found;
   }
 
-  /** serde's `OneOf`: what an `unknown variant` error says was expected. */
+  /** {@link Keyed} */
   private static expecting(variants: readonly string[]): string {
     const quoted = variants.map((variant) => `\`${variant}\``);
     if (quoted.length === 0) return "there are no variants";
@@ -102,7 +94,7 @@ export class Serde {
     return `expected one of ${quoted.join(", ")}`;
   }
 
-  /** A sequence: a JavaScript array, read element by element. */
+  /** {@link Keyed} */
   static sequence<T>(value: unknown, read: (value: unknown) => T): T[] {
     if (!Array.isArray(value)) return Serde.expected("array", value);
     const out: T[] = [];
@@ -110,7 +102,7 @@ export class Serde {
     return out;
   }
 
-  /** A struct's fields as serde_v8 reads them: by name through the prototype chain. */
+  /** {@link Keyed} */
   static struct(value: unknown): Struct {
     if ((typeof value !== "object" && typeof value !== "function") || value === null) {
       return Serde.expected("object", value);
@@ -118,16 +110,12 @@ export class Serde {
     return new Struct(value);
   }
 
-  /** serde's error for a struct field `name` that is absent. */
+  /** {@link Keyed} */
   static missing(name: string): never {
     return Serde.fail(`missing field \`${name}\``);
   }
 
-  /**
-   * An algorithm identifier that is a name alone, a string or an object with a `name` key, read
-   * as Convex's `nullary_algorithm` visitor reads one (its name uppercased), then matched against
-   * `variants`.
-   */
+  /** {@link Keyed} */
   static nullary<T extends string>(value: unknown, variants: readonly T[]): T {
     const name = Serde.nullaryName(value).replace(/[a-z]/g, (letter) => letter.toUpperCase());
     return Serde.variant(name, variants);
@@ -160,7 +148,7 @@ export class Serde {
     return name ?? Serde.missing("name");
   }
 
-  /** serde's `Unexpected` text for a number serde_v8 hands its visitor. */
+  /** {@link Keyed} */
   private static number(value: number): string {
     if (Number.isInteger(value) && value >= 0 && value <= 2 ** 32 - 1 && !Object.is(value, -0)) {
       return `integer \`${value}\``;
@@ -172,11 +160,11 @@ export class Serde {
   }
 }
 
-/** An object serde_v8 reads a struct from: each field its own property or an inherited one. */
+/** {@link Keyed} */
 export class Struct {
   constructor(readonly value: object) {}
 
-  /** Field `name` read by `read`, or `undefined` when it is absent or `undefined`. */
+  /** {@link Keyed} */
   read<T>(name: string, read: (value: unknown) => T): T | undefined {
     const value: unknown = Reflect.get(this.value, name);
     return value === undefined ? undefined : read(value);

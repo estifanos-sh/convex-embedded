@@ -10,13 +10,14 @@ import {
   type Usage,
 } from "./key";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 export type Format = "raw" | "pkcs8" | "spki" | "jwk";
 
-/** Key data as `importKey` reads it: bytes, or a JWK. */
+/** {@link Keyed} */
 export type KeyData = Uint8Array | Jwk;
 
-/** A key's held state and the algorithm it shows. */
+/** {@link Keyed} */
 export interface Made {
   held: Held;
   shown: Shown;
@@ -42,17 +43,14 @@ const AES_SUFFIX: Record<AesName, string> = {
 const AES_USAGES: readonly Usage[] = ["encrypt", "decrypt", "wrapKey", "unwrapKey"];
 const DERIVE_USAGES: readonly Usage[] = ["deriveKey", "deriveBits"];
 const AES_LENGTHS = [128, 192, 256];
-/** Convex's `DERIVE_BITS_MAX`: 64 KiB, in bits. */
+/** {@link Keyed} */
 const DERIVE_BITS_MAX = 8 * 65536;
 const GCM_TAGS = [32, 64, 96, 104, 112, 120, 128];
 
-/** Where a length that must not be zero comes from, which decides the error Convex throws. */
+/** {@link Keyed} */
 export type LengthSite = "import" | "generate" | "derive";
 
-/**
- * HMAC, AES-CBC, AES-CTR, AES-GCM, PBKDF2 and HKDF keys and what they compute, as Convex's
- * `hmac.rs`, `aes.rs`, `pbkdf2.rs` and `hkdf.rs` define them; the arithmetic is `__native.crypto`'s.
- */
+/** {@link Keyed} */
 export class Secrets {
   constructor(readonly native: NativeCrypto) {}
 
@@ -60,7 +58,7 @@ export class Secrets {
     return Keyring.record({ name: hash });
   }
 
-  /** Convex's `HmacImportParams::get_key_length`, its zero refused as `site` refuses it. */
+  /** {@link Keyed} */
   static hmacLength(hash: Hash, length: number | undefined, site: LengthSite): number {
     if (length === undefined) return BLOCK_BITS[hash];
     if (length === 0) {
@@ -72,7 +70,7 @@ export class Secrets {
     return length;
   }
 
-  /** Convex's `AesKeyGenParams::get_key_length`. */
+  /** {@link Keyed} */
   static aesLength(length: number): number {
     if (!AES_LENGTHS.includes(length)) {
       throw new DOMException("AES key length must be 128, 192, or 256 bits", "OperationError");
@@ -216,7 +214,7 @@ export class Secrets {
     }
   }
 
-  /** A secret key's export: its bytes raw, or its JWK. */
+  /** {@link Keyed} */
   export(format: Format, held: Held): ArrayBuffer | Record<string, unknown> {
     const material = held.material;
     if (material.kind !== "hmac" && material.kind !== "aes") return {};
@@ -242,8 +240,7 @@ export class Secrets {
     if (counter.length !== 16) throw new DOMException("counter must be 16 bytes", "OperationError");
     if (length === 0 || length > 128)
       throw new DOMException("invalid counter length", "OperationError");
-    // Convex bounds the data by `16usize.checked_shl(length)`, whose high bits a shift past 60
-    // drops: a 60 to 63 bit counter admits no data, and one of 64 bits or more admits any.
+    // docs/spec/runtime/shim.yaml, Keyed
     const limit = length + 4 >= 64 ? 0 : 2 ** (length + 4);
     if (length < 64 && data.length > limit) {
       throw new DOMException("too much data for counter length", "OperationError");
@@ -319,7 +316,7 @@ export class Secrets {
     return new Uint8Array(this.native.hkdf(hash, material.secret, salt, info, bits / 8));
   }
 
-  /** A derivation's length, which PBKDF2 and HKDF require whole bytes of. */
+  /** {@link Keyed} */
   private static derivedLength(length: number | undefined): number {
     if (length === undefined) throw new DOMException("length cannot be null", "OperationError");
     if (length % 8 !== 0)

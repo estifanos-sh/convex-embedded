@@ -20,6 +20,7 @@ import { Rsa } from "./rsa";
 import { type Format, type KeyData, type Made, Secrets } from "./secret";
 import { Serde, type Struct } from "./serde";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const FORMATS = ["raw", "pkcs8", "spki", "jwk"] as const;
 const FORMAT_NAMES: Record<Format, string> = {
@@ -46,7 +47,7 @@ const DIGESTS: Record<string, Hash> = {
   "sha-512": "SHA-512",
 };
 
-/** What `importKey` and `generateKey` read an algorithm as (Convex's `ImportKeyAlgorithm`, `KeyGenParams`). */
+/** {@link Keyed} */
 type KeyAlgorithm =
   | { kind: "rsa"; name: RsaName; hash: Hash; modulusLength: number; exponent: Uint8Array }
   | { kind: "ec"; name: EcName; curve: Curve }
@@ -56,13 +57,13 @@ type KeyAlgorithm =
   | { kind: "pbkdf2" | "hkdf" }
   | { kind: "okp"; curve: OkpCurve };
 
-/** What `deriveBits` and `deriveKey` read an algorithm as (Convex's `KeyDeriveParams`). */
+/** {@link Keyed} */
 type Derivation =
   | { kind: "pbkdf2"; hash: Hash; iterations: number; salt: Uint8Array }
   | { kind: "hkdf"; hash: Hash; salt: Uint8Array; info: Uint8Array }
   | { kind: "ecdh" | "x25519"; peer: Held };
 
-/** What `encrypt` and `decrypt` read an algorithm as (Convex's `EncryptDecryptAlgorithm`). */
+/** {@link Keyed} */
 type Cipher =
   | { kind: "rsa-oaep"; label: Uint8Array | undefined }
   | { kind: "aes-ctr"; counter: Uint8Array; length: number }
@@ -74,13 +75,13 @@ type Cipher =
       tagLength: number | undefined;
     };
 
-/** What `sign` and `verify` read an algorithm as (Convex's `SignVerifyAlgorithm`). */
+/** {@link Keyed} */
 type Scheme =
   | { kind: "RSASSA-PKCS1-v1_5" | "RSA-PSS"; salt: number }
   | { kind: "ecdsa"; hash: Hash }
   | { kind: "hmac" | "ed25519" };
 
-/** What `deriveKey` makes (Convex's `DerivedKeyAlgorithm`). */
+/** {@link Keyed} */
 type Derived =
   | { kind: "hmac"; hash: Hash; length: number | undefined }
   | { kind: "aes"; name: AesName; length: number }
@@ -94,13 +95,7 @@ const unrecognized = (name: string): never => {
   throw new DOMException(`Unrecognized or invalid algorithm ${name}`, "NotSupportedError");
 };
 
-/**
- * `crypto.subtle`'s operations as Convex's ops perform them (`isolate/src/ops/subtle_crypto`, and
- * the newer release the gate deploys to): each reads its arguments in order through serde_v8,
- * checks the key against the algorithm and its usages, and computes through `__native.crypto`.
- * Cryptographic randomness is refused where Convex's `crypto_rng` refuses it, before what Convex
- * checks after drawing it.
- */
+/** {@link Keyed} */
 export class Subtle {
   readonly keyring = new Keyring();
   readonly secrets: Secrets;
@@ -118,7 +113,7 @@ export class Subtle {
     this.edwards = new Edwards(native);
   }
 
-  /** Convex's `get_name`: an algorithm's name, ASCII-lowercased. */
+  /** {@link Keyed} */
   static named(value: unknown): string {
     let text: string;
     if (typeof value === "string") {
@@ -419,7 +414,7 @@ export class Subtle {
     }
   }
 
-  /** An AES key's material; any other key is the wrong one for an AES algorithm. */
+  /** {@link Keyed} */
   private static aes(material: Material): Material {
     return material.kind === "aes" ? material : invalid();
   }
@@ -516,7 +511,7 @@ export class Subtle {
     return unrecognized(name);
   }
 
-  /** Whether `material` is a key `params` derives from (Convex's `invalid algorithm for key` otherwise). */
+  /** {@link Keyed} */
   private static derives(params: Derivation, material: Material): void {
     const fits =
       params.kind === "ecdh"
@@ -546,7 +541,7 @@ export class Subtle {
     }
   }
 
-  /** A key agreement's secret cut to `length` bits, or whole when `length` is null. */
+  /** {@link Keyed} */
   private static truncated(secret: Uint8Array, length: number | undefined): Uint8Array {
     if (length === undefined) return secret;
     if (length % 8 !== 0)

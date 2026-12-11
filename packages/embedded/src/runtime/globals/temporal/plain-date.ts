@@ -6,10 +6,11 @@ import { PlainDateTime } from "./plain-date-time";
 import { PlainMonthDay } from "./plain-month-day";
 import { PlainYearMonth } from "./plain-year-month";
 import { ZonedDateTime } from "./zoned-date-time";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.PlainDate";
 
-/** `Temporal.PlainDate` (V8's `JSTemporalPlainDate`). */
+/** {@link Laid} */
 export class PlainDate {
   readonly #core: Core;
   readonly #value: object;
@@ -41,7 +42,7 @@ export class PlainDate {
     this.#value = context.natives.temporalMake("PlainDate", { year, month, day, calendar: id });
   }
 
-  /** V8's `IsValidIsoDate`. */
+  /** {@link Laid} */
   static iso(year: number, month: number, day: number): boolean {
     if (month < 1 || month > 12 || year < -(2 ** 31) || year >= 2 ** 31) return false;
     const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);

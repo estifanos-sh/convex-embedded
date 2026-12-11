@@ -3,6 +3,7 @@ import { Jwk } from "./jwk";
 import { type Hash, type Held, type Material, type RsaName, type Shown, type Usage } from "./key";
 import { type Format, type KeyData, type Made, Secrets } from "./secret";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const JWK_ALGS: Record<RsaName, Record<Hash, string>> = {
   "RSASSA-PKCS1-v1_5": {
@@ -22,13 +23,13 @@ const JWK_ALGS: Record<RsaName, Record<Hash, string>> = {
 const PRIMES = ["p", "q", "dp", "dq", "qi"] as const;
 const I32_MAX = 2 ** 31 - 1;
 
-/** The usages a private and a public key of `name` may have, and a JWK's `use`. */
+/** {@link Keyed} */
 const roles = (name: RsaName): { private: Usage[]; public: Usage[]; use: string } =>
   name === "RSA-OAEP"
     ? { private: ["decrypt", "unwrapKey"], public: ["encrypt", "wrapKey"], use: "enc" }
     : { private: ["sign"], public: ["verify"], use: "sig" };
 
-/** The bits of an unsigned big-endian integer. */
+/** {@link Keyed} */
 const bits = (bytes: Uint8Array): number => {
   let at = 0;
   while (at < bytes.length && bytes[at] === 0) at += 1;
@@ -36,7 +37,7 @@ const bits = (bytes: Uint8Array): number => {
   return first === undefined ? 0 : (bytes.length - at - 1) * 8 + (32 - Math.clz32(first));
 };
 
-/** RSASSA-PKCS1-v1_5, RSA-PSS and RSA-OAEP keys, as Convex's `rsa.rs` defines them. */
+/** {@link Keyed} */
 export class Rsa {
   constructor(readonly native: NativeCrypto) {}
 
@@ -181,7 +182,7 @@ export class Rsa {
     });
   }
 
-  /** A signature by RSASSA-PKCS1-v1_5, or by RSA-PSS (`salt` given), whose salt draws entropy. */
+  /** {@link Keyed} */
   sign(
     material: Material,
     name: "RSASSA-PKCS1-v1_5" | "RSA-PSS",

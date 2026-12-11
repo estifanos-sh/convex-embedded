@@ -1,0 +1,310 @@
+# Shim: the JavaScript the device's engine runs around an application's handlers, which shapes the
+# global object, `ctx` and the registry as Convex's runtime does and asks the core for the rest.
+
+Installed:
+  rule: >-
+    The pack's composition root evaluates before any application module, and the module installing
+    the globals evaluates first within it, since only module order runs code that early and any
+    module may construct a global Convex defines (`TextEncoder`, `URL`) at its top level. The engine
+    (`crates/runtime`) defines `__port`, `__native` and the entry `__script` before the entry module
+    runs; the shim takes the first two once and deletes them from the global object before any
+    application module runs, so only the shim reaches the port and the natives. A built-in method
+    the shim calls is read when the shim loads, so what an application replaces later never
+    reaches a global that holds it.
+  from: [runtime/handlers.Engine, principles.Authorization]
+
+Defined:
+  rule: >-
+    The global object is shaped as Convex's runtime shapes it before an application module runs
+    (`udf-runtime/src/setup.ts`), area by area in its order: the web classes and functions it
+    documents, each defined as Convex's own source defines it (its texts, arities, property
+    attributes, symbol-keyed state, brand checks, key order and visible quirks), its deterministic
+    `Date`, `Math.random` and `performance`, and nothing it leaves out: QuickJS's own globals V8
+    lacks are removed (`global`, `queueMicrotask`, the global object's `global` tag, call-site
+    tags), `self` is the global object, and the global object is an untagged `Window`, an event
+    target. A class keeps its source name as Convex's bundle does with esbuild's `keepNames`, and a
+    global is installed by its key, so the shim's own bundler renaming a local cannot rename it.
+  from: [runtime/handlers.Engine, principles.Convex]
+  source:
+    - name: convex-backend udf-runtime
+      what: the runtime globals Convex defines around a function, file by file
+      url: https://github.com/get-convex/convex-backend/tree/main/npm-packages/udf-runtime/src
+    - name: Convex runtimes
+      what: the web APIs a Convex function may use
+      url: https://docs.convex.dev/functions/runtimes
+
+Uncaught:
+  rule: >-
+    Convex's uncatchable developer error (`throwUncatchableDeveloperError`) ends the run with its
+    message as the failure's whole text, past every catch, through `__native.run.fail`; a method
+    Convex's runtime leaves out of a web class (`throwNotImplementedMethodError`), and the
+    construction of `Crypto` or `SubtleCrypto`, fail the function so, in Convex's text.
+  from: [Defined, principles.Convex]
+
+Chunked:
+  rule: >-
+    The modules Convex's runtime imports at startup, `object-inspect` (which `console` and the
+    streams' `inspect()` format through) and `web-streams-polyfill` 3.3's thirteen Web Streams
+    classes, are chunks of the shim evaluated when first reached: each stream class is a global,
+    writable, configurable and not enumerable as the polyfill defines it, whose first read
+    evaluates the chunk. The chunk is the ponyfill, whose evaluation defines no global that would
+    read them again, in its ES2018 build, which QuickJS-ng runs faster and compiles smaller than
+    the default ES5 one, and a check that a value is a stream evaluates no chunk, since before it
+    evaluates no stream exists.
+  from: [Defined, principles.Cost, runtime/modules.Lazy]
+  source:
+    - name: web-streams-polyfill
+      what: the Web Streams classes Convex's runtime defines
+      url: https://github.com/MattiasBuelens/web-streams-polyfill
+    - name: object-inspect
+      what: how Convex's `console` formats a value
+      url: https://github.com/inspect-js/object-inspect
+
+Asked:
+  rule: >-
+    Every member of `ctx` is one call of the handler port, whose operations are Convex's syscalls of
+    the same name (`convex/server/impl`), each argument the syscall's with Convex values in place
+    of their JSON, numbered as the core answers them and as the `script` contract digests. A read
+    answers from the run's version at once and its promise settles once the jobs queued before it
+    have run, as Convex settles a run's async syscalls in one batch after its microtasks drain; a
+    write stages and settles as a read; Convex's synchronous syscalls answer synchronously; and an
+    action's `fetch`, timers, nested calls, scheduling and file bytes are effects the core performs
+    and answers later. The port also carries what the device adds: a nested call's start, end and
+    rollback, a logged line, the collaborative fields each table declares and their disclosure, a
+    restore's steps and the device's keys.
+  from: [runtime/handlers.Owned, runtime/calls.Protocol, principles.Convex]
+
+Surfaced:
+  rule: >-
+    `ctx`, `ctx.db`, `ctx.storage` and `ctx.scheduler` are built as Convex's `invokeQuery`,
+    `invokeMutation` and `invokeAction`, `setupReader`, `setupWriter`, the storage and scheduler
+    setups build them (convex 1.51), with their texts, call shapes (`get(id)` and
+    `get(table, id)`) and key order: each a plain object of functions made once, so a run gets new
+    objects an application may spread, wrap or replace without changing a later run. A query reads,
+    a mutation also writes, schedules, deletes files and stores and gets file bytes inside its
+    transaction, and an action does these as effects it awaits. A call's arguments are an object,
+    `{}` when left out, and a function reference is addressed as Convex's `getFunctionAddress`
+    says. A patch's removed fields, which Convex sends as `$undefined` and the value encoding cannot
+    hold, travel as the names `unset`.
+  from: [Asked, principles.Convex]
+  source:
+    - name: convex `convex/server/impl`
+      what: how Convex builds `ctx` and its members
+      url: https://github.com/get-convex/convex-js/tree/main/src/server/impl
+
+Nested:
+  rule: >-
+    A query's or a mutation's nested `runQuery` and `runMutation` runs the function inside the
+    caller's run, between the port's `nest` and `unnest`, which check its arguments and its result
+    as the core checks a run's, with a `ctx` of its own kind; a mutation that throws has its writes
+    rolled back, a component function the device answers itself answers through the port, and a
+    restore keeps the row it overwrites whenever the two differ, so restoring that copy undoes it.
+    An action's calls are effects the core runs as runs of their own, and a `ConvexError` one threw
+    is thrown to the action with its data.
+  from: [Asked, mutations/nested.Serial, mutations/nested.Random, principles.Convex]
+
+Built:
+  rule: >-
+    The query, filter, index range and search builders run as Convex's do (`query_impl.ts`,
+    `filter_builder_impl.ts`, `index_range_builder_impl.ts`, `search_filter_builder_impl.ts`), with
+    their texts, their argument checks and their one-use chaining, bounded to Convex's 256
+    operators, and serialize to the shapes Convex's syscalls take, carrying Convex values where
+    Convex carries JSON: an `undefined` operand is the node `{ $undefined: null }`, an `undefined`
+    bound's or search filter's value is left out, and an operand that is no Convex value is refused
+    as the call is made.
+  from: [Surfaced, Checked, principles.Convex]
+
+Ahead:
+  rule: >-
+    A query stream's port call answers every row the core has read for it, and the next asks past
+    them in a chunk that doubles, while `collect`, `take`, `first` and `unique` ask for the rest at
+    once, as Convex's executor reads ahead of `queryStreamNext`: no row costs a crossing of its
+    own, the rows one call answered are disclosed together, the stream closes once the core says it
+    ended, and `paginate` reads its page in one call.
+  from: [Asked, principles.Cost, fields/disclosure.Accessors]
+
+Checked:
+  rule: >-
+    A value that is no Convex value is refused in `convexToJson`'s words, where Convex refuses it:
+    by `ctx` before its syscall, by a builder as the call is made, by a scheduler before the job,
+    and by the runner at a function's return, where the engine would refuse it in words of its own.
+    A value is rebuilt with its keys defined, never assigned, so a `__proto__` key arrives as data.
+  from: [principles.Convex, runtime/value.Names]
+
+Recorded:
+  rule: >-
+    The registry holds the pack's functions by Convex path (`module:export`, a default export at
+    `module`), each module evaluated at the first call naming one of its functions. A registration
+    is Convex's (its handler function carrying `isQuery`, `isMutation` or `isAction`, and
+    `__embeddedHandler` when replicated) or a device-only function's (`{ kind, handler,
+    visibility }`), and runs on the device and the deployment or on the device alone. Its
+    validators are read only when the pack compiler describes the pack, as the JSON text Convex's
+    `exportArgs` and `exportReturns` print, carried as text since a value would cap how deep it
+    nests, beside each argument a replicated mutation declares collaborative or sealed. The
+    description, which evaluates every module, also names what the pack names and the deployment
+    alone holds: its functions a replicated mutation may schedule, its tables, the embedded
+    component's modules with the index ranges each one's reused context adds, the push endpoint and
+    the settle module.
+  from:
+    [
+      runtime/modules.Lazy,
+      runtime/limits/transactions.Guarded,
+      runtime/limits/transactions.Viewed,
+      fields/sealed.Call,
+    ]
+
+Own:
+  rule: >-
+    The runtime's own functions are device-only functions of modules no deployment holds,
+    `_embedded/keys` and `$devtools`, which the core runs like any other: the keys' functions ask
+    the port's `keys` operation, which no other module reaches, and the devtools' row editor
+    replaces a device table's document by its fields or erases it, its edit of a replicated row
+    refused as any local function's write to one. A record naming one of these modules is refused
+    by the deployment before any module loads, since no reused context of theirs is counted.
+  from: [Recorded, errors/unsupported.Devtools, sync/keys.Unlocked]
+
+Computed:
+  rule: >-
+    What the shim computes in Rust is `__native`, one object a module: the run's clock and seeded
+    generator, the run on the stack (its kind, whether a top level is evaluating, its uncatchable
+    failure, whether a value is a `Proxy`), the continuation data promise jobs carry, text
+    encodings, URL and multipart parsing, Web Crypto's arithmetic, ICU4C and `temporal_rs`, the
+    pack's modules and the shim's chunks; each computes as the Convex op of the same purpose
+    computes and throws that op's error with its text.
+  from: [Installed, runtime/handlers.Owned, principles.Convex]
+
+Cloned:
+  rule: >-
+    `structuredClone` computes as V8's serializer and deserializer do in Convex's op, as one walk:
+    each object is cloned once, so sharing and cycles are kept and a typed array clones its whole
+    buffer; data properties are read as V8's `GetDataProperty` reads them and own enumerable string
+    keys once each in order; an error by its name, message, stack and cause; what V8 refuses (a
+    `Proxy`, a transfer, a refused builtin told by its prototype's tag, a detached buffer, a
+    `SharedArrayBuffer`'s plain `Error`) is refused with V8's text, through intrinsics an
+    application cannot replace.
+  from: [Defined, runtime/globals.Clone]
+
+Logged:
+  rule: >-
+    `console` formats each argument with `object-inspect`, as Convex's runtime does, and hands the
+    line to the core through the port's synchronous `log`, as Convex prints it (`[LEVEL] ` and the
+    messages joined by spaces), cut to Convex's longest line, 32,768 UTF-8 bytes counting a lone
+    surrogate as the U+FFFD it is sent as, at a character boundary; `time`, `timeLog` and
+    `timeEnd` print as Convex's ops print, on the engine's clock, and the namespace's prototype is
+    an empty object of its own.
+  from: [Defined, Chunked]
+
+Stacks:
+  rule: >-
+    `Error.prepareStackTrace` is Convex's, printing a stack as Convex's `JsError` prints its frames,
+    one `    at` line a frame, no header, the runtime's own frames at either end left out, over call
+    sites that answer what V8's do; the device prints the bundle's locations where Convex prints
+    source-mapped ones, and `Error.captureStackTrace` leaves an accessor as V8's does.
+  from: [Defined]
+
+Continued:
+  rule: >-
+    `AsyncLocalStorage` and `AsyncResource` run over the engine's continuation data, which a promise
+    job captures when made and runs under, as Convex builds them over V8's continuation-preserved
+    embedder data: a store set in a `run` is the one every job made inside it reads, across awaits
+    and timers.
+  from: [Defined, Computed]
+
+Dispatched:
+  rule: >-
+    `Event` and `EventTarget` are Convex's (from Deno): state under its symbol keys in its order,
+    `isTrusted` one shared getter, and no target with a parent, so an event's path is its target
+    alone; the abort classes are `abortcontroller-polyfill` 1.7.6's, as Convex's are, so a signal is
+    the polyfill's emitter and no `EventTarget`.
+  from: [Defined]
+
+Keyed:
+  rule: >-
+    `crypto` and `crypto.subtle` act as Convex's ops (`isolate/src/ops/subtle_crypto`): each reads
+    its arguments in order as serde_v8 reads them, with its loose conversions and its texts, every
+    failure the plain `Error` Convex's `InvalidArgument` surfaces as; checks the key against the
+    algorithm and its usages as Convex's checks do; and computes through `__native.crypto`.
+    `CryptoKey` constructs nothing, and a key's material is held where only the shim reads it, its
+    `type`, `extractable`, `algorithm` and `usages` read-only permanent own properties.
+    `getRandomValues` and `randomUUID` draw from the run's seeded generator, while cryptographic
+    randomness (a generated key, a signature's nonce or salt) is refused outside an action where
+    Convex's `crypto_rng` refuses it, before what Convex checks after drawing.
+  from: [Defined, Computed, runtime/globals.Drawn, runtime/modules.Kind]
+
+Fetched:
+  rule: >-
+    `Headers`, `FormData`, `Request`, `Response` and `fetch` are Convex's: headers a list of pairs
+    in insertion order, names lowercased and checked as the `http` crate checks them; a body of a
+    known length kept as its stream, locked at once and read later, any other read whole; a
+    multipart body parsed by the deployment's parser and an url-encoded one by the `url` crate.
+    `fetch` exists in every function and works in an action alone, one request at a time through
+    the port's effect, following up to 20 redirects itself; a query or mutation is refused it as
+    Convex refuses the async operation, in a `TypeError` naming the target without its query or
+    hash, never waiting on its body.
+  from: [Defined, Asked, runtime/handlers.Action]
+
+Frozen:
+  rule: >-
+    `Blob`, `File` and `FormData` are Convex's: a blob holds bytes frozen at construction, another
+    blob, or a stream of known size read once and locked at once, parts converted as Convex's
+    `convertBlobPart` converts them; a form keeps names as given and a value as a `File` or its
+    well-formed text.
+  from: [Defined]
+
+Timed:
+  rule: >-
+    `performance.now()` and `timeOrigin` read the engine's clock at Convex's 0.1 ms precision, which
+    holds a query's `now()` at its start and advances a mutation's and an action's, and a bare
+    `Date` reads the run's wall clock. A timer sleeps through the port's `sleep` effect until the
+    wall-clock time it wakes at, whole milliseconds past now, and runs its handler unless cleared;
+    ids count up and are never reused, and a query's or a mutation's sleep rejects, failing it as
+    Convex's does.
+  from: [Defined, runtime/handlers.Action, runtime/globals.Drawn, principles.Deterministic]
+
+Strong:
+  rule: >-
+    Garbage collection is a decision Convex keeps from a run: a `WeakRef` holds its target strongly,
+    a `FinalizationRegistry` never calls its cleanup, and a registered symbol, which has no identity
+    of its own, is no weak key.
+  from: [Defined, principles.Deterministic]
+
+Encoded:
+  rule: >-
+    `TextEncoder`, `TextDecoder`, their streams, `atob` and `btoa` compute through `__native.text` as
+    Convex's ops do, with Convex's shape: private state, its getters and methods, `atob` and `btoa`
+    enumerable methods that construct nothing, a non-string argument failing as serde_v8 fails, and
+    a decoder stream's flush dropping an incomplete tail rather than writing U+FFFD.
+  from: [Defined, Computed]
+
+Parsed:
+  rule: >-
+    `URL` and `URLSearchParams` parse through `__native.url`, the `url` crate's URL Standard getters
+    and setters as Convex's ops parse, with Convex's shape: `URL`'s state private, the search
+    params' pairs and owner under symbol keys iterated through live iterators, `inspect()` printing
+    as `object-inspect` does, and every argument converted to a USVString.
+  from: [Defined, Computed]
+
+Located:
+  rule: >-
+    `Intl` and every locale-sensitive method compute as Convex's V8 does with its full ICU data and
+    `TZ=UTC` (default locale `en-US`, default time zone `UTC`), through `__native.intl`: locales
+    canonicalized and resolved by ECMA-402's lookup matcher, as V8's best fit matcher is off; each
+    service's options read once each, in V8's order, with V8's texts; and each built-in shaped as
+    V8's bootstrapper shapes it (properties writable, configurable and not enumerable, a fixed
+    constructor `length` and `prototype`, a receiver check's `TypeError`). A formatter is an index
+    the natives make once per locale and options, and `Date.prototype.toLocale*` with no options
+    keeps one per locale string.
+  from: [Defined, runtime/intl.Data, principles.Cost]
+  source:
+    - name: V8 `src/objects/intl-objects.cc`
+      what: the locale half of ECMA-402 V8 computes
+      url: https://github.com/v8/v8/blob/main/src/objects/intl-objects.cc
+
+Laid:
+  rule: >-
+    `Temporal`'s classes are laid out as V8's `InitializeTemporal` lays them out and read their
+    arguments as V8 does (its integer conversions, property bags in its field order, each method's
+    options in order, its texts), each value an engine object owning its `temporal_rs` value;
+    `Temporal.Now` is replaced as Convex replaces it, its own functions over the run's clock with no
+    enumerable keys.
+  from: [runtime/globals.Temporal, Located]

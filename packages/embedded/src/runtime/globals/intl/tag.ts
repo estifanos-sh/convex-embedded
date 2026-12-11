@@ -1,8 +1,5 @@
-/**
- * A well-formed language tag in parts: its language id, its Unicode extension's attributes and
- * keywords, and its other extensions and private use kept as written. A keyword whose value is
- * `true` holds `""`, as UTS 35's canonical form writes it.
- */
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
+/** {@link Located} */
 export class Tag {
   constructor(
     public language: string,
@@ -14,7 +11,7 @@ export class Tag {
     readonly others: string[],
   ) {}
 
-  /** The parts of a tag the natives canonicalized, which is therefore well-formed. */
+  /** {@link Located} */
   static parse(tag: string): Tag {
     const subtags = tag.split("-");
     const language = subtags[0] ?? "und";
@@ -56,14 +53,14 @@ export class Tag {
     return new Tag(language, script, region, variants, attributes, keywords, others);
   }
 
-  /** The language id: language, script, region and variants. */
+  /** {@link Located} */
   get base(): string {
     return [this.language, this.script, this.region, ...this.variants]
       .filter((part) => part !== "")
       .join("-");
   }
 
-  /** The tag, its keywords sorted and its extensions in singleton order. */
+  /** {@link Located} */
   toString(): string {
     const extensions = [...this.others];
     if (this.attributes.length > 0 || this.keywords.size > 0) {

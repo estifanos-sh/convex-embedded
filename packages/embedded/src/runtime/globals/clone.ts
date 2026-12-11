@@ -2,11 +2,12 @@ import type { NativeRun } from "../engine";
 import type { Globals } from "./globals";
 import { intrinsic, type Intrinsic } from "./intrinsic";
 import { Uncatchable } from "./uncatchable";
+import type { Cloned } from "../../../../../docs/spec/runtime/shim.yaml";
 
 const getter = (target: object, name: PropertyKey): Intrinsic => intrinsic(target, name, "get");
 const method = (target: object, name: PropertyKey): Intrinsic => intrinsic(target, name, "value");
 
-/** `value`'s slot as `read` answers it, or `undefined` when `value` has no such slot. */
+/** {@link Cloned} */
 const slot = (read: Intrinsic, value: object): unknown => {
   try {
     return Reflect.apply(read, value, []);
@@ -16,7 +17,7 @@ const slot = (read: Intrinsic, value: object): unknown => {
 };
 
 const typed = Object.getPrototypeOf(Uint8Array.prototype);
-/** Each typed array's constructor by the name its `Symbol.toStringTag` getter answers. */
+/** {@link Cloned} */
 const views = new Map<unknown, unknown>(
   [
     "Int8Array",
@@ -34,7 +35,7 @@ const views = new Map<unknown, unknown>(
   ].map((name) => [name, Reflect.get(globalThis, name)]),
 );
 
-/** What V8's serializer reads of a value, through intrinsics an application cannot replace. */
+/** {@link Cloned} */
 const intrinsics = {
   Array,
   ArrayBuffer,
@@ -77,7 +78,7 @@ const intrinsics = {
   copy: method(typed, "set"),
 };
 
-/** The prototype of an iterator helper (`[].values().map(f)`). */
+/** {@link Cloned} */
 function helper(): unknown {
   const values: object = [].values();
   const map: unknown = Reflect.get(values, "map");
@@ -86,10 +87,7 @@ function helper(): unknown {
     : undefined;
 }
 
-/**
- * The prototypes whose objects V8's serializer refuses, which the shim tells by the tag their
- * prototype gives (a promise has no slot a script can read without effects).
- */
+/** {@link Cloned} */
 const refused = new Set<unknown>(
   [
     Promise.prototype,
@@ -104,10 +102,10 @@ const refused = new Set<unknown>(
   ].filter((prototype) => prototype !== undefined),
 );
 
-/** The detached buffer's text (V8's `kDataCloneErrorDetachedArrayBuffer`). */
+/** {@link Cloned} */
 const DETACHED = "An ArrayBuffer is detached and could not be cloned.";
 
-/** A data property of `value`, as V8's `GetDataProperty` finds one: an accessor answers nothing. */
+/** {@link Cloned} */
 const data = (value: object, key: PropertyKey): unknown => {
   for (let at: object | null = value; at !== null; at = Object.getPrototypeOf(at)) {
     const found = Object.getOwnPropertyDescriptor(at, key);
@@ -116,7 +114,7 @@ const data = (value: object, key: PropertyKey): unknown => {
   return undefined;
 };
 
-/** `value` as V8's `NoSideEffectsToString` prints a value it cannot clone. */
+/** {@link Cloned} */
 const described = (value: unknown): string => {
   if (typeof value === "symbol") return String(value);
   if (typeof value === "function") return Reflect.apply(intrinsics.functionText, value, []);
@@ -133,12 +131,12 @@ const described = (value: unknown): string => {
   return Array.isArray(value) ? "[object Array]" : "[object Object]";
 };
 
-/** Makes `structuredClone` refuse the objects of a class whose prototype is `prototype`. */
+/** {@link Cloned} */
 export function refuse(prototype: object): void {
   refused.add(prototype);
 }
 
-/** The prototype `value`'s `Symbol.toStringTag` comes from, as a refused builtin's would. */
+/** {@link Cloned} */
 const tagged = (value: object): unknown => {
   for (let at: object | null = value; at !== null; at = Object.getPrototypeOf(at)) {
     if (Object.getOwnPropertyDescriptor(at, Symbol.toStringTag) !== undefined) return at;
@@ -146,11 +144,7 @@ const tagged = (value: object): unknown => {
   return undefined;
 };
 
-/**
- * One `structuredClone` call: V8's `ValueSerializer` and `ValueDeserializer` as one walk
- * (`crates/isolate/src/ops/structured_clone.rs` runs both). Each object is cloned once, so the
- * clone keeps the source's sharing and cycles; a typed array clones its whole buffer.
- */
+/** {@link Cloned} */
 class Walk {
   private readonly seen = new Map<object, unknown>();
 
@@ -196,7 +190,7 @@ class Walk {
     return this.object(value);
   }
 
-  /** Whether `value` is an error object (`Error.isError`), as V8's `JS_ERROR_TYPE`. */
+  /** {@link Cloned} */
   private static erroneous(value: object): boolean {
     return Reflect.apply(intrinsics.isError, intrinsics.Error, [value]) === true;
   }
@@ -258,7 +252,7 @@ class Walk {
     return clone;
   }
 
-  /** Own enumerable string-keyed properties, each read once in order; one a getter removed is skipped. */
+  /** {@link Cloned} */
   private properties(source: object, clone: object): void {
     for (const key of Object.keys(source)) {
       if (Object.getOwnPropertyDescriptor(source, key) === undefined) continue;
@@ -294,7 +288,7 @@ class Walk {
     return clone;
   }
 
-  /** V8's `WriteJSError` and `ReadJSError`: the name picks the prototype, then message, stack and cause. */
+  /** {@link Cloned} */
   private error(source: object): Error {
     const message = Object.getOwnPropertyDescriptor(source, "message");
     const cause = Object.getOwnPropertyDescriptor(source, "cause");
@@ -329,19 +323,14 @@ class Walk {
   }
 }
 
-/**
- * `structuredClone` (`udf-runtime/src/02_structured_clone.ts`), computed as V8's serializer and
- * deserializer compute it in Convex's op: what clones, how, and the TypeError (a
- * `SharedArrayBuffer`'s plain Error) and text for what cannot be cloned. Transfer is refused as
- * Convex refuses it, as it refuses a `Proxy`.
- */
+/** {@link Cloned} */
 export class Clone {
   constructor(readonly globals: Globals) {}
 
   install(): void {
     const run = this.globals.engine.natives.run;
     const uncatchable = new Uncatchable(run);
-    // Named by its key: the bundler renames a local that shadows a global it reads.
+    // docs/spec/runtime/shim.yaml, Defined
     Object.assign(globalThis, {
       structuredClone: function (value: unknown, options?: unknown): unknown {
         if (options !== undefined) uncatchable.fail("structuredClone with transfer not supported");

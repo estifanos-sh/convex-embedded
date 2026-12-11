@@ -1,6 +1,7 @@
 import { Builtins } from "./builtins";
 import { Icu, Service } from "./icu";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const TYPES = ["language", "region", "script", "currency", "calendar", "dateTimeField"] as const;
 const STYLES = ["long", "short", "narrow"] as const;
@@ -19,16 +20,12 @@ const FIELDS = [
   "timeZoneName",
 ];
 
-/** V8's `MessageTemplate::kInvalidArgument`, which `of` throws for a malformed code. */
+/** {@link Located} */
 const INVALID = "invalid_argument";
 
 const KINDS = ["language", "region", "script", "currency", "calendar", "dateTimeField"] as const;
 
-/**
- * `Intl.DisplayNames` as V8 builds it (`src/objects/js-display-names.cc`): its options read in
- * V8's order, and names written by ICU4C's `LocaleDisplayNames`, `ucurr_getName` and the date
- * time pattern generator.
- */
+/** {@link Located} */
 export class DisplayNames {
   readonly #icu: Icu;
   readonly #index: number;
@@ -58,7 +55,7 @@ export class DisplayNames {
     );
   }
 
-  /** `value` when it is a display names, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): DisplayNames {
     if (typeof value === "object" && value !== null && #type in value) return value;
     throw Builtins.incompatible(method, value);
@@ -87,7 +84,7 @@ export class DisplayNames {
     if (self.#type === "language") out.languageDisplay = self.#languageDisplay;
     return out;
   }
-  /** `Intl.DisplayNames.prototype.of`. */
+  /** {@link Located} */
   of(code: unknown): string | undefined {
     const self = DisplayNames.receive(this, "Intl.DisplayNames.prototype.of");
     const text = Options.toText(code);

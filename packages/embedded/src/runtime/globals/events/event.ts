@@ -1,8 +1,7 @@
 import { named } from "./name";
+import type { Dispatched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-// Convex's `Event` keeps its state in symbol-keyed own properties (`udf-runtime/src/02_event.ts`,
-// from Deno), which `Object.getOwnPropertySymbols` and the console show: these are its keys, in
-// its order.
+// docs/spec/runtime/shim.yaml, Dispatched
 export const canceled = Symbol("[[canceledFlag]]");
 export const stopped = Symbol("[[stopPropagationFlag]]");
 export const halted = Symbol("[[stopImmediatePropagationFlag]]");
@@ -12,7 +11,7 @@ const trusted = Symbol("[[isTrusted]]");
 export const path = Symbol("[[path]]");
 export const attributes = Symbol("[[attributes]]");
 
-/** An event's attributes: its init dictionary's own fields spread among Convex's. */
+/** {@link Dispatched} */
 export interface Attributes {
   [key: string]: unknown;
   type: unknown;
@@ -25,19 +24,19 @@ export interface Attributes {
   timeStamp: unknown;
 }
 
-/** One target on an event's path while it dispatches. */
+/** {@link Dispatched} */
 export interface Step {
   item: unknown;
   target: unknown;
   relatedTarget: unknown;
 }
 
-// One getter shared by every event, as Convex defines `isTrusted` on each instance.
+// docs/spec/runtime/shim.yaml, Dispatched
 const isTrusted = function (this: unknown): unknown {
   return this instanceof Event ? this[trusted] : undefined;
 };
 
-/** The DOM's `Event` as Convex's runtime defines it. */
+/** {@link Dispatched} */
 export class Event {
   [canceled] = false;
   [stopped]: unknown = false;

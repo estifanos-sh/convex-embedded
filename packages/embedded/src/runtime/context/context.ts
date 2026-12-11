@@ -10,10 +10,12 @@ import { Turn } from "./turn";
 import { decodeValue } from "./values";
 import type { Random, Serial } from "../../../../../docs/spec/mutations/nested.yaml";
 import type { Principal } from "../../../../../docs/spec/sync/auth/partitions.yaml";
+import type { Nested, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
+import type { Accessors, Unbuilt } from "../../../../../docs/spec/fields/disclosure.yaml";
 
 type Visibility = "public" | "internal";
 
-/** What `ctx.runQuery` and `ctx.runMutation` take beside the arguments. */
+/** {@link Nested} */
 interface NestedOptions {
   transactionLimits?: unknown;
   useStaleSnapshot?: boolean;
@@ -21,7 +23,7 @@ interface NestedOptions {
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
 
-/** An action's call of another function: a `ConvexError` it threw is thrown here with its data. */
+/** {@link Nested} */
 async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   try {
     return await port.effect(Effect.call, argument);
@@ -32,7 +34,7 @@ async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   }
 }
 
-/** A `ctx`'s parts made once: each run's `ctx` is new objects holding their functions. */
+/** {@link Surfaced} */
 interface Parts {
   actionStorage: ActionStorage;
   actionScheduler: Scheduler;
@@ -44,25 +46,12 @@ interface Parts {
   vectorSearch: () => Promise<never>;
 }
 
-/**
- * The `ctx` each kind of handler receives, as Convex's `invokeQuery`, `invokeMutation` and
- * `invokeAction` build it (`convex/server/impl/registration_impl.ts`, convex 1.48, Apache-2.0):
- * every member one port call or effect. A query's or a mutation's nested `runQuery` and
- * `runMutation` run the function here, inside the caller's run, between the port's `nest` and
- * `unnest`, which check its arguments and its result as the core checks a run's; an action's
- * calls are effects the core runs as runs of their own.
- *
- * Each run gets a `ctx` of new plain objects, as Convex's is, so a run that replaces a member
- * changes no later run's; a query's or a mutation's reach the port through the run's own turn.
- */
+/** {@link Surfaced} */
 export class Context {
   private readonly parts: Parts;
-  /** What the collaborative fields each table declares, which the core answers once. */
+  /** {@link Accessors} {@link Unbuilt} */
   private declared: ReturnType<typeof Disclosed.declared> | undefined;
-  /**
-   * The disclosure of the run now: a query's rows build their collaborative fields on read, a
-   * mutation's those a page stripped.
-   */
+  /** {@link Accessors} {@link Unbuilt} */
   disclosing: Disclosed | undefined;
   private readonly disclosed = (): Disclosed | undefined => this.disclosing;
 
@@ -95,10 +84,7 @@ export class Context {
     };
   }
 
-  /**
-   * Begins a run of `registered`, ending the last one's disclosure: a query's rows disclose the
-   * fields its handler reads, and a mutation's refuse a field a page stripped only when read.
-   */
+  /** {@link Accessors} {@link Unbuilt} */
   begin(registered: Registered): void {
     this.disclosing?.close();
     this.disclosing = undefined;
@@ -154,13 +140,7 @@ export class Context {
     };
   }
 
-  /**
-   * A nested query or mutation, run inside the caller's: the port checks the call and answers
-   * the function's name and checked arguments, or the answer of a component function the device
-   * answers itself ({@link Principal}), the handler runs with a `ctx` of its own kind,
-   * and the port checks its result, or rolls back its writes when it throws ({@link Random}),
-   * each call of a run begun once the one before it settled ({@link Serial}).
-   */
+  /** {@link Nested} {@link Principal} {@link Random} {@link Serial} */
   private nested(
     turn: Turn,
     kind: Kind,
@@ -236,10 +216,7 @@ export class Context {
     return this.port.sync(Op.unnest, { result: result === undefined ? null : result });
   }
 
-  /**
-   * Every restore keeps the row it overwrites when the two differ, a refused write's included, so
-   * a restore is undone by restoring that copy.
-   */
+  /** {@link Nested} */
   private async displace(restore: unknown, depth: number): Promise<void> {
     const held = await this.call(
       "query",
@@ -281,5 +258,5 @@ function meta(port: Port, kind: Kind, visibility: Visibility): Record<string, un
       };
 }
 
-/** The path Convex's component reference proxy gives the embedded component's `rev` module. */
+/** {@link Nested} */
 const EMBEDDED = "_reference/childComponent/embedded/rev";

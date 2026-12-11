@@ -1,6 +1,7 @@
 import type { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** ECMA-402's digit options, resolved (`SetNumberFormatDigitOptions`). */
+/** {@link Located} */
 export interface DigitSettings {
   minimumIntegerDigits: number;
   minimumFractionDigits: number;
@@ -11,13 +12,13 @@ export interface DigitSettings {
   roundingMode: string;
   roundingPriority: string;
   trailingZeroDisplay: string;
-  /** How the number rounds: `fraction`, `significant`, `more` or `less` precision. */
+  /** {@link Located} */
   rounding: "fraction" | "significant" | "more" | "less";
 }
 
 const INCREMENTS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
 
-/** Reads and resolves the digit options, in V8's order and with its texts (`intl-objects.cc`). */
+/** {@link Located} */
 export class Digits {
   static read(
     read: Options,
@@ -144,7 +145,7 @@ export class Digits {
     return Math.floor(number);
   }
 
-  /** The settings as the natives' options string. */
+  /** {@link Located} */
   static spec(digits: DigitSettings): string {
     return [
       `minimumIntegerDigits=${digits.minimumIntegerDigits}`,
@@ -159,7 +160,7 @@ export class Digits {
     ].join(";");
   }
 
-  /** The digit fields `resolvedOptions` reports, in V8's order. */
+  /** {@link Located} */
   static resolved(
     digits: DigitSettings,
     out: Record<string, unknown>,

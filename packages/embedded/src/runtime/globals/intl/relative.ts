@@ -2,8 +2,9 @@ import { Builtins } from "./builtins";
 import { Icu, Service } from "./icu";
 import { NumberFormat } from "./number";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A part of a formatted relative time. */
+/** {@link Located} */
 export interface RelativePart {
   type: string;
   value: string;
@@ -13,11 +14,7 @@ export interface RelativePart {
 const STYLES = ["long", "short", "narrow"] as const;
 const UNITS = ["second", "minute", "hour", "day", "week", "month", "quarter", "year"];
 
-/**
- * `Intl.RelativeTimeFormat` as V8 builds it (`src/objects/js-relative-time-format.cc`): its
- * options read in V8's order, and times written by ICU4C's `RelativeDateTimeFormatter`, the
- * named offsets of `numeric: "auto"` or the number in its plural category's pattern.
- */
+/** {@link Located} */
 export class RelativeTimeFormat {
   readonly #icu: Icu;
   readonly #index: number;
@@ -50,13 +47,13 @@ export class RelativeTimeFormat {
     this.#numberingSystem = icu.natives.numbering(tag);
   }
 
-  /** `value` when it is a relative time format, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): RelativeTimeFormat {
     if (typeof value === "object" && value !== null && #index in value) return value;
     throw Builtins.incompatible(method, value);
   }
 
-  /** `RelativeDateTimeFormatter::formatToValue` (or `formatNumericToValue`), as parts. */
+  /** {@link Located} */
   static parts(
     self: RelativeTimeFormat,
     value: unknown,

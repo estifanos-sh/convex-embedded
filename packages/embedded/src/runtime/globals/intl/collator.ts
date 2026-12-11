@@ -1,8 +1,9 @@
 import { Builtins } from "./builtins";
 import { Caller, Icu, type Resolved, Service } from "./icu";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** `Intl.Collator.prototype.resolvedOptions()`'s fields. */
+/** {@link Located} */
 export interface CollatorResolved {
   locale: string;
   usage: string;
@@ -13,11 +14,7 @@ export interface CollatorResolved {
   caseFirst: string;
 }
 
-/**
- * `Intl.Collator` as V8 builds it (`src/objects/js-collator.cc` `JSCollator::New`): options read
- * in V8's order, the `co`, `kn` and `kf` keywords resolved against the options, and a search
- * collator built from the locale's `search` collation.
- */
+/** {@link Located} */
 export class Collator {
   readonly #icu: Icu;
   readonly #index: number;
@@ -84,10 +81,7 @@ export class Collator {
     };
   }
 
-  /**
-   * The collation a locale sorts by when none is requested: CLDR's default for Chinese is not
-   * the standard order (`pinyin`, or `stroke` where Traditional Chinese is written).
-   */
+  /** {@link Located} */
   private static default(icu: Icu, resolved: Resolved): string {
     if (resolved.keywords.get("co") !== undefined) return "default";
     const likely = icu.natives.maximize(resolved.base);
@@ -95,12 +89,12 @@ export class Collator {
     return likely.startsWith("zh-Hant") ? "stroke" : "pinyin";
   }
 
-  /** The collator's comparison; for `String.prototype.localeCompare`. */
+  /** {@link Located} */
   static order(collator: Collator, left: string, right: string): number {
     return collator.#icu.natives.compare(collator.#index, left, right);
   }
 
-  /** `value` when it is a collator, else V8's `TypeError` naming `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): Collator {
     if (typeof value === "object" && value !== null && #index in value) return value;
     throw Builtins.incompatible(method, value);

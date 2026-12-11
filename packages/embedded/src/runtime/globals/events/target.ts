@@ -1,7 +1,8 @@
 import { attributes, dispatched, Event, halted, passive, path } from "./event";
 import { named } from "./name";
+import type { Dispatched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A listener's options as `addEventListener` normalizes them. */
+/** {@link Dispatched} */
 interface Options {
   [key: string]: unknown;
   capture: unknown;
@@ -12,7 +13,7 @@ interface Listener {
   options: Options;
 }
 
-/** What Convex keeps on an event target, under a symbol without a description. */
+/** {@link Dispatched} */
 interface Data {
   assignedSlot: boolean;
   hasActivationBehavior: boolean;
@@ -31,7 +32,7 @@ const fresh = (): Data => ({
   mode: "",
 });
 
-/** Convex's `requiredArguments` (`udf-runtime/src/helpers.ts`). */
+/** {@link Dispatched} */
 export const required = (length: number, needed: number, prefix: string): void => {
   if (length < needed) {
     throw new TypeError(
@@ -40,7 +41,7 @@ export const required = (length: number, needed: number, prefix: string): void =
   }
 };
 
-/** A value as the property key indexing with it converts it to. */
+/** {@link Dispatched} */
 const key = (value: unknown): PropertyKey =>
   typeof value === "symbol" || typeof value === "number" ? value : String(value);
 
@@ -52,7 +53,7 @@ const normalize = (options: unknown): Options =>
 const same = (listener: Listener, options: Options, callback: unknown): boolean =>
   listener.options.capture === options.capture && listener.callback === callback;
 
-/** `this`, or the global object for a method called bare, as Convex's `this ?? globalThis`. */
+/** {@link Dispatched} */
 const receiver = (self: EventTarget | undefined): EventTarget => {
   if (self !== undefined && self !== null) return self;
   const global: unknown = globalThis;
@@ -60,10 +61,7 @@ const receiver = (self: EventTarget | undefined): EventTarget => {
   throw new TypeError("The global object is no event target.");
 };
 
-/**
- * The DOM's `EventTarget` as Convex's runtime defines it (`udf-runtime/src/02_event.ts`, from
- * Deno): no target has a parent, so an event's path is its target alone.
- */
+/** {@link Dispatched} */
 export class EventTarget {
   [data]: Data = fresh();
 
@@ -98,7 +96,7 @@ export class EventTarget {
     if (callback === null) return;
     const name = key(type);
     const held = listeners[name];
-    // As Convex's: every listener of the callback goes, whatever its capture.
+    // docs/spec/runtime/shim.yaml, Dispatched
     if (Reflect.has(listeners, name)) {
       listeners[name] = (held ?? []).filter((listener) => listener.callback !== callback);
     } else if (!held) {
@@ -129,7 +127,7 @@ export class EventTarget {
   }
 }
 
-/** Makes `global` an event target, as Convex's `setEventTargetData` does. */
+/** {@link Dispatched} */
 export const adopt = (global: object): void => {
   Reflect.set(global, data, fresh());
 };
@@ -141,7 +139,7 @@ Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, {
   configurable: true,
 });
 
-/** The DOM's dispatch over a path of one target (`https://dom.spec.whatwg.org/#concept-event-dispatch`). */
+/** {@link Dispatched} */
 const dispatch = (target: EventTarget, event: Event): boolean => {
   event[dispatched] = true;
   const related: unknown = Reflect.has(event, "relatedTarget")

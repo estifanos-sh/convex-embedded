@@ -3,25 +3,22 @@ import { Builtins } from "./builtins";
 import { Caller, Icu, Service } from "./icu";
 import { NumberFormat } from "./number";
 import { Options } from "./options";
+import type { Located, Timed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A part of a formatted date. */
+/** {@link Located} */
 export interface DatePart {
   type: string;
   value: string;
   source?: string;
 }
 
-/** Which fields a formatter must show (V8's `RequiredOption`). */
+/** {@link Located} */
 export type DateRequired = "date" | "time" | "any";
 
-/** Which fields a formatter shows when none is asked for (V8's `DefaultsOption`). */
+/** {@link Located} */
 export type DateDefaults = "date" | "time" | "all";
 
-/**
- * How the language constructs a formatter on an application's behalf (`Date.prototype.toLocale*`
- * and the Temporal `toLocaleString`s): the method its errors name, the fields it requires and
- * defaults to, and a `ZonedDateTime`'s own time zone.
- */
+/** {@link Located} */
 export interface DateRequest {
   icu: Icu;
   method: string;
@@ -44,14 +41,14 @@ const ZONE_NAMES = [
   "shortGeneric",
 ] as const;
 
-/** A component option: its property, values, and the skeleton each value asks for. */
+/** {@link Located} */
 interface Component {
   name: string;
   values: readonly string[];
   skeleton: Record<string, string>;
 }
 
-/** V8's `BuildPatternItems`: the components in the order V8 reads them, the hour left out. */
+/** {@link Located} */
 const COMPONENTS: Component[] = [
   { name: "weekday", values: TEXTS, skeleton: { narrow: "EEEEE", long: "EEEE", short: "EEE" } },
   { name: "era", values: TEXTS, skeleton: { narrow: "GGGGG", long: "GGGG", short: "GGG" } },
@@ -80,7 +77,7 @@ const COMPONENTS: Component[] = [
   },
 ];
 
-/** What `resolvedOptions` reads back from a pattern (V8's `PatternItems`), longest first. */
+/** {@link Located} */
 const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
   [
     "weekday",
@@ -181,7 +178,7 @@ const PATTERN_ITEMS: Array<[string, Array<[string, string]>]> = [
   ],
 ];
 
-/** The hour skeleton of each hour cycle, two digits then numeric (V8's `GetPatternData`). */
+/** {@link Located} */
 const HOURS: Record<string, [string, string]> = {
   h11: ["KK", "K"],
   h12: ["hh", "h"],
@@ -190,7 +187,7 @@ const HOURS: Record<string, [string, string]> = {
   "": ["jj", "j"],
 };
 
-/** The skeleton characters of the components an application asked for (V8's `ExplicitComponentsSet`). */
+/** {@link Located} */
 const EXPLICIT: Record<string, string> = {
   weekday: "Ec",
   era: "G",
@@ -205,18 +202,12 @@ const EXPLICIT: Record<string, string> = {
   fractionalSecondDigits: "S",
 };
 
-/** The pattern a formatter writes one Temporal kind with, made when first asked for. */
+/** {@link Located} */
 interface Variant {
   index: number;
 }
 
-/**
- * `Intl.DateTimeFormat` as V8 builds it (`src/objects/js-date-time-format.cc`
- * `CreateDateTimeFormat`): options read in V8's order with V8's texts, the pattern chosen by
- * `__native.intl.dateFormat` as ICU4C's pattern generator chooses it, and Convex's
- * `patchDateTimeFormat` applied (`format` and `formatToParts` of `undefined` read the run's
- * clock).
- */
+/** {@link Located} */
 export class DateTimeFormat {
   readonly #icu: Icu;
   readonly #index: number;
@@ -376,17 +367,13 @@ export class DateTimeFormat {
     return context;
   }
 
-  /** `value` when it is a date format, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): DateTimeFormat {
     if (typeof value === "object" && value !== null && #index in value) return value;
     throw Builtins.incompatible(method, value);
   }
 
-  /**
-   * A Temporal value's `toLocaleString` (V8's `TemporalToLocaleString` and
-   * `TemporalZonedDateTimeToLocaleString`): a formatter made with the fields its kind requires
-   * and defaults to, a zoned value's in its own time zone and formatted as its instant.
-   */
+  /** {@link Located} */
   static localized(
     icu: Icu,
     value: object,
@@ -419,14 +406,14 @@ export class DateTimeFormat {
       .join("");
   }
 
-  /** A formatted date or Temporal value. */
+  /** {@link Located} */
   static text(format: DateTimeFormat, value: unknown): string {
     return DateTimeFormat.flat(format, value)
       .filter((_, at) => at % 2 === 1)
       .join("");
   }
 
-  /** The parts of a date or Temporal value, as `formatToParts` answers them. */
+  /** {@link Located} */
   static parts(format: DateTimeFormat, value: unknown): DatePart[] {
     const flat = DateTimeFormat.flat(format, value);
     const out: DatePart[] = [];
@@ -435,7 +422,7 @@ export class DateTimeFormat {
     return out;
   }
 
-  /** V8's `HandleDateTimeValue`, then the formatter of the value's kind writing it. */
+  /** {@link Located} */
   private static flat(format: DateTimeFormat, value: unknown): string[] {
     const { index, ms } = format.#value(value);
     return format.#icu.natives.formatDate(index, ms);
@@ -486,7 +473,7 @@ export class DateTimeFormat {
     return { index: variant.index, ms };
   }
 
-  /** V8's `GetSimpleDateTimeForTemporal`: the formatter of a Temporal kind, or none. */
+  /** {@link Located} */
   #variant(kind: TemporalKind): Variant | undefined {
     if (this.#variants.has(kind)) return this.#variants.get(kind);
     const skeleton = this.#temporalSkeleton(kind);
@@ -503,7 +490,7 @@ export class DateTimeFormat {
     return variant;
   }
 
-  /** V8's `GetSkeletonForPatternKind`. */
+  /** {@link Located} */
   #temporalSkeleton(kind: TemporalKind): string {
     const best = this.#skeleton;
     if (this.#dateStyle !== undefined || this.#timeStyle !== undefined) {
@@ -602,7 +589,7 @@ export class DateTimeFormat {
     return DateTimeFormat.range(self, start, end);
   }
 
-  /** V8's `FormatRangeCommonWithTemporalSupport`. */
+  /** {@link Located} */
   private static range(self: DateTimeFormat, start: unknown, end: unknown): DatePart[] {
     if (start === undefined || end === undefined) throw new TypeError("Invalid time value");
     const x = TemporalFields.decode(start);
@@ -623,20 +610,20 @@ export class DateTimeFormat {
   }
 }
 
-/** The run's clock, as Convex's `patchDateTimeFormat` reads it. */
+/** {@link Located} {@link Timed} */
 const clock = Date.now;
 
 function now(): number {
   return Reflect.apply(clock, Date, []);
 }
 
-/** ECMA-262's `TimeClip`. */
+/** {@link Located} */
 function clip(value: number): number {
   if (!Number.isFinite(value) || Math.abs(value) > 8.64e15) return Number.NaN;
   return Math.trunc(value) + 0;
 }
 
-/** The region subtag of a language tag, or `""`. */
+/** {@link Located} */
 function region(tag: string): string {
   for (const subtag of tag.split("-").slice(1)) {
     if (/^(?:[A-Z]{2}|[0-9]{3})$/.test(subtag)) return subtag;
@@ -644,7 +631,7 @@ function region(tag: string): string {
   return "";
 }
 
-/** The epoch milliseconds of an ISO date and time read as UTC. */
+/** {@link Located} */
 function utc(
   year: number,
   month: number,
@@ -663,7 +650,7 @@ function utc(
   return days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + ms;
 }
 
-/** V8's `CalendarEquals`: whether a Temporal calendar is the formatter's. */
+/** {@link Located} */
 function sameCalendar(temporal: string, format: string): boolean {
   if (temporal === format) return true;
   if (format === "islamic")
@@ -673,7 +660,7 @@ function sameCalendar(temporal: string, format: string): boolean {
   return false;
 }
 
-/** V8's `EqualventSkeletonchar`. */
+/** {@link Located} */
 function equivalent(ch: string): string {
   switch (ch) {
     case "L":
@@ -691,7 +678,7 @@ function equivalent(ch: string): string {
   }
 }
 
-/** V8's `AdjustDateTimeStyleFormat`: the skeleton's characters of the allowed fields. */
+/** {@link Located} */
 function adjust(skeleton: string, allowed: string): string {
   let all = allowed;
   for (const ch of allowed) all += equivalent(ch);
@@ -700,7 +687,7 @@ function adjust(skeleton: string, allowed: string): string {
     .join("");
 }
 
-/** V8's `GetDateTimeFormat`, over skeleton characters; `""` for none. */
+/** {@link Located} */
 function formatOptions(
   options: string,
   any: boolean,

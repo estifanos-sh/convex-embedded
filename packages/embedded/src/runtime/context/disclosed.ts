@@ -3,15 +3,11 @@ import { record } from "../../lib/record";
 import { Op, type Port } from "./port";
 import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure.yaml";
 
-/**
- * What a query's rows disclose ({@link Accessors}, {@link Lazy}): each row the handler receives holds
- * its collaborative fields as accessors recording the first read, so an edit of a field no run
- * reads never runs the query again.
- */
+/** {@link Accessors} {@link Lazy} */
 export class Disclosed {
   readonly #disclosure: Disclosure;
   readonly #declared: Map<string, readonly Declared[]>;
-  /** A mutation's: only a row lacking a required field holds accessors. */
+  /** {@link Accessors} {@link Lazy} */
   readonly #lacking: boolean;
 
   constructor(port: Port, declared: Map<string, readonly Declared[]>, lacking: boolean) {
@@ -49,7 +45,7 @@ export class Disclosed {
     this.#disclosure = new Disclosure(rows);
   }
 
-  /** The collaborative fields every table declares, which the core answers once. */
+  /** {@link Accessors} {@link Lazy} */
   static declared(port: Port): Map<string, readonly Declared[]> {
     const out = new Map<string, readonly Declared[]>();
     for (const [table, fields] of Object.entries(record(port.sync(Op.tables, {})) ?? {})) {
@@ -67,10 +63,7 @@ export class Disclosed {
     return out;
   }
 
-  /**
-   * `rows`, one read's, as the handler receives them, in place: each collaborative key the core
-   * answered `unbuilt` built in all of them on its first read.
-   */
+  /** {@link Accessors} {@link Lazy} */
   rows<T>(table: string, rows: T[], unbuilt: unknown): T[] {
     const declared = this.#declared.get(table);
     const flags = Array.isArray(unbuilt) ? unbuilt : [];
@@ -79,7 +72,7 @@ export class Disclosed {
     return rows;
   }
 
-  /** Ends the run: its rows no longer reach each other through their accessors. */
+  /** {@link Accessors} {@link Lazy} */
   close(): void {
     this.#disclosure.close();
   }

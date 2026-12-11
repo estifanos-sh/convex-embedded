@@ -1,20 +1,13 @@
 import { refuse } from "../clone";
 import { Builtins } from "../intl/builtins";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A getter V8 installs: its property, and the method its receiver check names. */
+/** {@link Laid} */
 export type Getter = [name: string, check: string];
 
-/**
- * How V8 lays out a Temporal class (`src/init/bootstrapper.cc` `InitializeTemporal`): a
- * constructor that refuses a call without `new`, its static functions, and a prototype holding
- * its getters and then its methods in V8's order, each of V8's `length`.
- */
+/** {@link Laid} */
 export class Surface {
-  /**
-   * The constructor an application sees for `implementation`, made with `context` before the
-   * application's arguments and `new.target`'s prototype; called without `new` it refuses as V8
-   * does, naming `refused` (V8 names `PlainYearMonth` for `PlainMonthDay`).
-   */
+  /** {@link Laid} */
   static define<C>(
     implementation: new (context: C, ...args: unknown[]) => object,
     context: C,
@@ -40,7 +33,7 @@ export class Surface {
     return constructor;
   }
 
-  /** A static function of the constructor. */
+  /** {@link Laid} */
   static statics(
     constructor: object,
     functions: Array<[string, number, (...args: unknown[]) => unknown]>,
@@ -50,10 +43,7 @@ export class Surface {
     }
   }
 
-  /**
-   * Lays out `prototype`: `getters` (each read through `read`), then the class's own methods
-   * reordered as `methods` lists them with V8's lengths, then its `Symbol.toStringTag`.
-   */
+  /** {@link Laid} */
   static layout(
     prototype: object,
     tag: string,

@@ -7,10 +7,11 @@ import type { TemporalRecord } from "./natives";
 import { PlainDate } from "./plain-date";
 import { PlainDateTime } from "./plain-date-time";
 import { PlainTime } from "./plain-time";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.ZonedDateTime";
 
-/** `Temporal.ZonedDateTime` (V8's `JSTemporalZonedDateTime`). */
+/** {@link Laid} */
 export class ZonedDateTime {
   readonly #core: Core;
   readonly #value: object;

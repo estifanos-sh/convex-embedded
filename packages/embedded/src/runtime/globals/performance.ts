@@ -2,6 +2,7 @@ import type { NativeClock } from "../engine";
 import { EventTarget, required } from "./events/target";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
+import type { Timed } from "../../../../../docs/spec/runtime/shim.yaml";
 
 interface MarkOptions {
   startTime?: number;
@@ -15,7 +16,7 @@ interface MeasureOptions {
   detail?: unknown;
 }
 
-/** Convex's precision (`isolate/src/ops/time.rs` `secs_as_dom_high_res_ms`): down to 0.1 ms. */
+/** {@link Timed} */
 const coarse = (ms: number): number => Math.floor(ms * 10) / 10;
 
 const tag = (type: { prototype: object }, name: string): void => {
@@ -27,13 +28,7 @@ const tag = (type: { prototype: object }, name: string): void => {
   });
 };
 
-/**
- * `performance`, `Performance` and its entries (`udf-runtime/src/27_performance.ts`, from Deno's
- * User Timing): `now()` and `timeOrigin` from the engine's clock (`__native.clock`), which keeps
- * a query's `now()` at its start and advances a mutation's and an action's, marks and measures
- * kept on the one `performance`, each detail a structured clone. `Performance` is an
- * `EventTarget`; the constructors are illegal to call from outside.
- */
+/** {@link Timed} */
 export class Performances {
   constructor(readonly globals: Globals) {}
 
@@ -65,7 +60,7 @@ export class Performances {
         return this.#duration;
       }
 
-      // A rest of parameters, so that `PerformanceEntry.length` is 0, as Convex's.
+      // docs/spec/runtime/shim.yaml, Timed
       constructor(
         ...args: [
           name?: unknown,

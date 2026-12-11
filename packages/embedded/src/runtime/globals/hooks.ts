@@ -1,19 +1,15 @@
 import type { NativeContext } from "../engine";
 import type { Globals } from "./globals";
+import type { Continued } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `AsyncLocalStorage` and `AsyncResource` (`udf-runtime/src/04_async_hooks.ts`), over the
- * engine's continuation data (`__native.context`), which a promise job captures when it is made
- * and runs under, as Convex builds them over V8's continuation-preserved embedder data: a store
- * set in a `run` is the store every job made inside it reads, across awaits and timers.
- */
+/** {@link Continued} */
 export class Hooks {
   constructor(readonly globals: Globals) {}
 
   install(): void {
     const native: NativeContext = this.globals.engine.natives.context;
 
-    /** The stores the code on the stack runs under, each storage's value. */
+    /** {@link Continued} */
     class Frame {
       constructor(readonly stores: ReadonlyMap<object, unknown>) {}
     }
@@ -154,13 +150,13 @@ export class Hooks {
   }
 }
 
-/** Calls `fn` as Convex's `fn(...args)` and `fn.apply(thisArg, args)` do: a TypeError if it is no function. */
+/** {@link Continued} */
 const call = (fn: unknown, thisArg: unknown, args: unknown[]): unknown => {
   if (typeof fn !== "function") throw new TypeError(`${typeof fn} is not a function`);
   return Reflect.apply(fn, thisArg, args);
 };
 
-/** `fn.apply(thisArg, args)` as Convex's `AsyncResource` writes it: the method is read, so any value with an `apply` is called. */
+/** {@link Continued} */
 const applied = (fn: unknown, thisArg: unknown, args: unknown[]): unknown => {
   if (fn === undefined || fn === null) {
     throw new TypeError(`Cannot read properties of ${String(fn)} (reading 'apply')`);

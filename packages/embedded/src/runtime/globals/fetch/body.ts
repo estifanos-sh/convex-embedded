@@ -6,12 +6,9 @@ import { Blob, type BlobPart, decodeBlobPart } from "../blobs/blob";
 import { FormData } from "../blobs/form";
 import { stringOf } from "../blobs/string";
 import type { Forms } from "./forms";
+import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * A request's or response's body as a blob, as Convex's `_blob` reads it
- * (`udf-runtime/src/23_request.ts`): a body of a known length is the stream itself, read later;
- * any other is read whole now.
- */
+/** {@link Fetched} */
 export const collect = async (
   stream: ReadableStream<Uint8Array> | null,
   length: number | null,
@@ -32,11 +29,11 @@ export const collect = async (
   return new Blob(chunks, { type });
 };
 
-/** Convex's message for a body read twice. */
+/** {@link Fetched} */
 export const used = (method: string, owner: string): TypeError =>
   new TypeError(`Failed to execute '${method}' on '${owner}': body stream already read`);
 
-/** `bytes` as the byte stream Convex's `extractStream` makes of a body the deployment holds. */
+/** {@link Fetched} */
 export const extract = (bytes: Uint8Array): ReadableStream<Uint8Array> => {
   let pending = bytes.byteLength > 0;
   return new (streams().ReadableStream)<Uint8Array>({
@@ -51,22 +48,22 @@ export const extract = (bytes: Uint8Array): ReadableStream<Uint8Array> => {
   });
 };
 
-/** A body `new Request` and `new Response` take, as Convex's `convertBodyInit` converts it. */
+/** {@link Fetched} */
 export type BodyInit = FormData | ReadableStream<Uint8Array> | object | BlobPart;
 
-/** The global `URLSearchParams` at the call, which Convex's body checks against. */
+/** {@link Fetched} */
 const decodeSearchParams = (input: unknown): object | undefined => {
   const params: unknown = Reflect.get(globalThis, "URLSearchParams");
   return typeof params === "function" && input instanceof params ? input : undefined;
 };
 
-/** `input` as Convex's `convertBodyInit` (`udf-runtime/src/22_body.ts`) converts a body. */
+/** {@link Fetched} */
 export const decodeBody = (input: unknown): BodyInit =>
   input instanceof FormData
     ? input
     : (readable(input) ?? decodeSearchParams(input) ?? decodeBlobPart(input));
 
-/** A body's stream, content type and length, as Convex's `extractBody` makes them. */
+/** {@link Fetched} */
 export interface Extracted {
   stream: ReadableStream<Uint8Array>;
   contentType: string | null;

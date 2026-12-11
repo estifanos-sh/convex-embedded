@@ -1,15 +1,9 @@
 import { refusal } from "./values";
+import type { Built, Checked } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * Convex's query builders as a handler calls them (`convex/server/impl` `filter_builder_impl.ts`,
- * `index_range_builder_impl.ts`, `search_filter_builder_impl.ts`, convex 1.51, Apache-2.0), with
- * their texts: each serializes to the shape Convex's syscalls take, carrying Convex values where
- * Convex carries their JSON. The value encoding holds no `undefined`: an `undefined` operand is
- * the node `{ $undefined: null }` beside `$literal`, and an `undefined` bound's or search
- * filter's `value` is left out.
- */
+/** {@link Built} */
 
-/** A filter expression: the serialized tree it stands for. */
+/** {@link Built} */
 export class Expression<T = unknown> {
   constructor(readonly tree: T) {}
 
@@ -19,7 +13,7 @@ export class Expression<T = unknown> {
   }
 }
 
-/** The `q` a `.filter(q => ...)` predicate receives; `encode` serializes one operand. */
+/** {@link Built} */
 export class FilterBuilder<T = unknown> {
   constructor(private readonly encode: (operand: unknown) => T) {}
 
@@ -65,14 +59,14 @@ export class FilterBuilder<T = unknown> {
   }
 }
 
-/** One bound of an index range: `{ type, fieldPath, value }`. */
+/** {@link Built} */
 export interface RangeBound {
   type: "Eq" | "Gt" | "Gte" | "Lt" | "Lte";
   fieldPath: string;
   value: unknown;
 }
 
-/** The `q` a `.withIndex(name, q => ...)` range receives; each builder is used once. */
+/** {@link Built} */
 export class RangeBuilder {
   private consumed = false;
 
@@ -118,12 +112,12 @@ export class RangeBuilder {
   }
 }
 
-/** One filter of a search: the text it searches, or a field it requires equal. */
+/** {@link Built} */
 export type SearchFilter =
   | { type: "Search"; fieldPath: unknown; value: unknown }
   | { type: "Eq"; fieldPath: unknown; value: unknown };
 
-/** The `q` a `.withSearchIndex(name, q => ...)` filter receives; each builder is used once. */
+/** {@link Built} */
 export class SearchBuilder {
   private consumed = false;
 
@@ -142,7 +136,7 @@ export class SearchBuilder {
   eq(...args: unknown[]): SearchBuilder {
     const [fieldName, value] = args;
     required(fieldName, 1, "eq", "fieldName");
-    // Convex checks the value only when the call did not pass exactly two arguments.
+    // docs/spec/runtime/shim.yaml, Built
     if (args.length !== 2) required(value, 2, "search", "value");
     this.consume();
     return new SearchBuilder([
@@ -166,10 +160,7 @@ export class SearchBuilder {
   }
 }
 
-/**
- * An operand as Convex's builders take it, which `convexOrUndefinedToJson` converts as the call
- * is made: one that is no Convex value is refused then, in its words.
- */
+/** {@link Built} {@link Checked} */
 function literal(operand: unknown): unknown {
   if (operand === undefined) return operand;
   const error = refusal(operand);
@@ -177,14 +168,14 @@ function literal(operand: unknown): unknown {
   return operand;
 }
 
-/** Convex's `validateArg`: a missing argument is a `TypeError` naming it. */
+/** {@link Built} */
 export function required(arg: unknown, index: number, method: string, name: string): void {
   if (arg === undefined) {
     throw new TypeError(`Must provide arg ${index} \`${name}\` to \`${method}\``);
   }
 }
 
-/** Convex's `validateArgIsNonNegativeInteger`. */
+/** {@link Built} */
 export function natural(arg: unknown, index: number, method: string, name: string): void {
   if (typeof arg !== "number" || !Number.isInteger(arg) || arg < 0) {
     throw new TypeError(`Arg ${index} \`${name}\` to \`${method}\` must be a non-negative integer`);

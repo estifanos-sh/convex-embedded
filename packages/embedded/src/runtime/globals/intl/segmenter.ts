@@ -2,16 +2,14 @@ import { Builtins } from "./builtins";
 import { Icu, Service } from "./icu";
 import { Options } from "./options";
 import { Segments } from "./segments";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const GRANULARITIES = ["grapheme", "word", "sentence"] as const;
 
-/** A segmenter's granularity. */
+/** {@link Located} */
 export type Granularity = (typeof GRANULARITIES)[number];
 
-/**
- * `Intl.Segmenter` as V8 builds it (`src/objects/js-segmenter.cc`): its options read in V8's
- * order, and strings segmented by ICU4C's break iterators.
- */
+/** {@link Located} */
 export class Segmenter {
   readonly #icu: Icu;
   readonly #index: number;
@@ -29,7 +27,7 @@ export class Segmenter {
     this.#index = icu.natives.segmenter(this.#locale, GRANULARITIES.indexOf(this.#granularity));
   }
 
-  /** `value` when it is a segmenter, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): Segmenter {
     if (typeof value === "object" && value !== null && #granularity in value) return value;
     throw Builtins.incompatible(method, value);

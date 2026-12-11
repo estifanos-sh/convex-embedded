@@ -1,10 +1,11 @@
 import type { Usage } from "./key";
 import { Serde } from "./serde";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const text = (value: unknown): string | undefined => Serde.optional(value, Serde.text);
 
-/** A JSON Web Key as Convex's ops read one (`subtle_crypto/jwk.rs` `JsonWebKey`), and its checks. */
+/** {@link Keyed} */
 export class Jwk {
   constructor(
     readonly kty: string | undefined,
@@ -27,7 +28,7 @@ export class Jwk {
     readonly k: string | undefined,
   ) {}
 
-  /** The members of `value`, read in the struct's order, each optional. */
+  /** {@link Keyed} */
   static decode(value: unknown): Jwk {
     const fields = Serde.struct(value);
     const member = (name: string): string | undefined => fields.read(name, text);
@@ -89,13 +90,13 @@ export class Jwk {
     }
   }
 
-  /** Convex's `check_ext`: an extractable key's JWK may not say it is not. */
+  /** {@link Keyed} */
   extractable(extractable: boolean): void {
     if (this.ext === false && extractable)
       throw new DOMException('JWK "ext" must be true', "DataError");
   }
 
-  /** Convex's `check_key_ops_and_use`. */
+  /** {@link Keyed} */
   usable(usages: readonly Usage[], use: string): void {
     if (usages.length > 0 && this.use !== undefined && this.use !== use) {
       throw new DOMException(`JWK "use" must be ${JSON.stringify(use)}`, "DataError");
@@ -115,7 +116,7 @@ export class Jwk {
     }
   }
 
-  /** Convex's `check_alg_oneof`: an `alg` the JWK names is one of `expected`. */
+  /** {@link Keyed} */
   algorithm(expected: readonly string[]): void {
     if (this.alg !== undefined && !expected.includes(this.alg)) {
       const names = expected.map((name) => JSON.stringify(name)).join(" or ");
@@ -123,10 +124,7 @@ export class Jwk {
     }
   }
 
-  /**
-   * An exported key's JWK: its members in the order Convex's `JsonWebKey` serializes them, absent
-   * ones left out, `key_ops` and `ext` the key's own.
-   */
+  /** {@link Keyed} */
   static export(
     usages: readonly Usage[],
     extractable: boolean,

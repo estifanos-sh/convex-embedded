@@ -5,20 +5,13 @@ import type { Globals } from "./globals/globals";
 import { devtools, DEVTOOLS } from "./devtools";
 import { Keys, KEYS } from "./keys";
 import { type Hosted, Registry } from "./registry";
+import type { Installed, Recorded } from "../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * The device pack's shim over the globals `./installed` installed: the entry module registers
- * each function module by the pack module that holds it, which evaluates when a call first
- * reaches it, and enters the engine at `__script.run`: the function at a Convex path, called with
- * the `ctx` of its kind.
- */
+/** {@link Recorded} {@link Installed} */
 export class Script {
   constructor(readonly globals: Globals) {}
 
-  /**
-   * Registers `files`, each a Convex module id's pack module, beside `hosted`, the deployment's
-   * own functions and tables, and enters the engine through them.
-   */
+  /** {@link Recorded} {@link Installed} */
   start(files: Record<string, string>, hosted: Hosted): void {
     const natives = this.globals.engine.natives.module;
     const registry = new Registry(

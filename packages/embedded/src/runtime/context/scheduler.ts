@@ -1,20 +1,16 @@
 import { required } from "./expression";
 import { checked } from "./values";
 import { Effect, Op, type Port } from "./port";
+import type { Checked, Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `ctx.scheduler` as Convex's `setupMutationScheduler` and `setupActionScheduler` build it
- * (`convex/server/impl/scheduler_impl.ts`, convex 1.51, Apache-2.0): a mutation schedules as one
- * of its writes, an action as an effect it awaits. A handler receives `surface()`, a plain
- * object of functions, as Convex's `ctx.scheduler` is.
- */
+/** {@link Surfaced} */
 export class Scheduler {
   constructor(
     private readonly port: Port,
     private readonly action: boolean,
   ) {}
 
-  /** The functions a surface holds, made once: a run's `ctx.scheduler` is a new object of them. */
+  /** {@link Surfaced} */
   private readonly calls = {
     runAfter: (delayMs: unknown, reference: unknown, args?: unknown) =>
       this.runAfter(delayMs, reference, args),
@@ -50,7 +46,7 @@ export class Scheduler {
     else await this.port.write(Op.cancel, { id });
   }
 
-  /** Refused as Convex's `convexToJson(functionArgs)` refuses arguments that are no Convex value. */
+  /** {@link Checked} */
   private async schedule(job: { ts: number; args: unknown }): Promise<unknown> {
     return await checked(job.args, () =>
       this.action ? this.port.effect(Effect.schedule, job) : this.port.write(Op.schedule, job),
@@ -61,10 +57,7 @@ export class Scheduler {
 const FUNCTION_NAME = Symbol.for("functionName");
 const REFERENCE_PATH = Symbol.for("toReferencePath");
 
-/**
- * Where a function reference points, as Convex's `getFunctionAddress` says it: a path at `name`,
- * a component function's handle at `functionHandle`, or a component reference at `reference`.
- */
+/** {@link Surfaced} */
 export function address(reference: unknown): Record<string, unknown> {
   if (typeof reference === "string") {
     return reference.startsWith("function://")
@@ -80,7 +73,7 @@ export function address(reference: unknown): Record<string, unknown> {
   throw new Error(`${String(reference)} is not a functionReference`);
 }
 
-/** Convex's `parseArgs`: a call's arguments are an object, `{}` when left out. */
+/** {@link Surfaced} */
 export function argsOf(args: unknown): unknown {
   if (args === undefined) return {};
   if (

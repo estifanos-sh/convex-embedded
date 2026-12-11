@@ -11,8 +11,9 @@ import type { Forms } from "./forms";
 import { named } from "../events/name";
 import { Headers } from "./headers";
 import type { Uncatchable } from "../uncatchable";
+import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What `new Request` and `fetch` read of their options. */
+/** {@link Fetched} */
 export interface RequestOptions {
   method?: unknown;
   headers?: unknown;
@@ -23,10 +24,10 @@ export interface RequestOptions {
 
 const METHODS = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]);
 
-/** Convex keeps a request's declared length under a symbol (`[[contentLength]]`). */
+/** {@link Fetched} */
 export const length = Symbol("[[contentLength]]");
 
-/** What `fetch` reads of a `Request`. */
+/** {@link Fetched} */
 export interface RequestObject {
   readonly url: string;
   readonly method: string;
@@ -51,7 +52,7 @@ const validate = (input: string): string => {
   return url.href;
 };
 
-/** The fetch standard's `Request` as Convex's runtime defines it (`udf-runtime/src/23_request.ts`). */
+/** {@link Fetched} */
 export class Requests {
   constructor(
     readonly forms: Forms,

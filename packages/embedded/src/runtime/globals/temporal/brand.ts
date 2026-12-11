@@ -1,15 +1,16 @@
 import { Builtins } from "../intl/builtins";
 import type { Core } from "./core";
 import type { TemporalKind, TemporalSlots } from "./fields";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What a Temporal class's private fields hold, read through its own brand check. */
+/** {@link Laid} */
 export interface Slot<T> {
   readonly self: T;
   readonly core: Core;
   readonly value: object;
 }
 
-/** The brand check and receiver reads one Temporal class shares with the rest. */
+/** {@link Laid} */
 export class Brand<T> {
   constructor(
     readonly name: string,
@@ -21,7 +22,7 @@ export class Brand<T> {
     return this.probe(value)?.value;
   }
 
-  /** The ISO fields of the value, for `Intl.DateTimeFormat`. */
+  /** {@link Laid} */
   slots(value: unknown): TemporalSlots | undefined {
     const slot = this.probe(value);
     return slot === undefined || this.kind === undefined

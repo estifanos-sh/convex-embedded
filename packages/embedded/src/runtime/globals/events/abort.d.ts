@@ -1,5 +1,4 @@
-// `abortcontroller-polyfill` 1.7.6 ships no types; the classes it exports as Convex's runtime
-// imports them (`udf-runtime/src/03_abort_signal.ts`).
+// docs/spec/runtime/shim.yaml, Dispatched
 declare module "abortcontroller-polyfill/dist/abortcontroller" {
   export class AbortSignal {
     aborted: boolean;

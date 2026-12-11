@@ -1,92 +1,67 @@
 import type { TemporalNatives } from "../temporal/natives";
 import type { Service } from "./icu";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `__native.intl` (`crates/runtime/src/native/intl`): ICU4C over Convex's ICU data, called with
- * plain, resolved values. A formatter is an index the natives answer once per locale and options
- * and take back on each use.
- */
+/** {@link Located} */
 export interface IntlNatives extends TemporalNatives {
-  /** The canonical form of a structurally valid language tag, or `""` where V8 throws. */
+  /** {@link Located} */
   canonical(tag: string): string;
   maximize(tag: string): string;
   minimize(tag: string): string;
-  /** The longest prefix of `tag` the service resolves to, or `""`. */
+  /** {@link Located} */
   available(service: Service, tag: string): string;
-  /** Whether ICU accepts `value` for the Unicode extension `key` (`nu`, `ca`, `co`) of `base`. */
+  /** {@link Located} */
   valid(key: string, value: string, base: string): boolean;
-  /** `Intl.supportedValuesOf(key)`, or `null` for a key it refuses. */
+  /** {@link Located} */
   values(key: string): string[] | null;
-  /** The calendars commonly used where a locale is. */
+  /** {@link Located} */
   calendars(tag: string): string[];
-  /** The numbering system a locale writes numbers in. */
+  /** {@link Located} */
   numbering(tag: string): string;
-  /** `"rtl"` or `"ltr"`. */
+  /** {@link Located} */
   direction(tag: string): string;
-  /** The first day of a locale's week, then its weekend's days, `1` Monday to `7` Sunday. */
+  /** {@link Located} */
   week(tag: string): number[];
-  /** A region's canonical time zones, sorted. */
+  /** {@link Located} */
   zones(region: string): string[];
-  /** The separator `Intl.DurationFormat` joins clock fields with in a locale. */
+  /** {@link Located} */
   timeSeparator(tag: string): string;
-  /** The hour cycle a locale's times use. */
+  /** {@link Located} */
   cycle(tag: string): string;
-  /** The collation types a locale lists. */
+  /** {@link Located} */
   collations(tag: string): string[];
-  /**
-   * A collator for `tag` (its `co`, `kn` and `kf` keywords resolved) and an options string
-   * (`key=value;…`: `sensitivity`, and `punctuation` `1` to ignore it, `0` not to): its index,
-   * whether it ignores punctuation and whether it is numeric (`"1"` or `"0"`), its case first,
-   * and its sensitivity.
-   */
+  /** {@link Located} */
   collator(tag: string, spec: string): [number, string, string, string, string];
   compare(collator: number, left: string, right: string): number;
-  /**
-   * A number formatter for a resolved locale and an options string (`key=value;…`, its
-   * `numberingSystem` the options' own): its index and its numbering system.
-   */
+  /** {@link Located} */
   number(locale: string, spec: string): [number, string];
-  /** A number's parts, flat: `[type, value, type, value, …]`. */
+  /** {@link Located} */
   format(formatter: number, value: number | string): string[];
-  /** A range's parts, flat: `[type, value, source, …]`. */
+  /** {@link Located} */
   range(formatter: number, start: number | string, end: number | string): string[];
-  /** The fraction digits ISO 4217 gives a currency. */
+  /** {@link Located} */
   currencyDigits(code: string): number;
-  /** Plural rules for a locale, cardinal or ordinal, rounding as `spec` says: its index, then its categories. */
+  /** {@link Located} */
   plurals(tag: string, ordinal: boolean, spec: string): [number, ...string[]];
   select(rules: number, value: number): string;
   selectRange(rules: number, start: number, end: number): string;
-  /**
-   * A date formatter for a locale and an options string (`skeleton`, or `date` and `time`
-   * styles; `cycle`, `calendar`, `numbering`, `zone`; `plain=1` to match a skeleton as ICU's
-   * `createInstanceForSkeleton` does): its index, pattern, calendar, numbering system, and the
-   * skeleton of its pattern.
-   */
+  /** {@link Located} */
   dateFormat(tag: string, spec: string): [number, string, string, string, string];
-  /** An instant's parts in a date formatter, flat: `[type, value, type, value, …]`. */
+  /** {@link Located} */
   formatDate(formatter: number, ms: number): string[];
-  /** The parts of the range between two instants in a date formatter, flat: `[type, value, source, …]`. */
+  /** {@link Located} */
   formatDateRange(formatter: number, start: number, end: number): string[];
-  /** A list formatter (`type` `0` conjunction, `1` disjunction, `2` unit; `style` `0` long, `1` short, `2` narrow). */
+  /** {@link Located} */
   list(locale: string, type: number, style: number): number;
-  /** A list's parts, flat: `[type, value, type, value, …]`. */
+  /** {@link Located} */
   formatList(formatter: number, items: string[]): string[];
-  /** A relative time formatter (`style` `0` long, `1` short, `2` narrow). */
+  /** {@link Located} */
   relative(tag: string, style: number): number;
-  /**
-   * A relative time's parts (`unit` `0` second to `7` year; `automatic` names the offsets ICU
-   * has a word for), flat: `[type, value, unit, …]`, `""` for a literal's unit.
-   */
+  /** {@link Located} */
   formatRelative(formatter: number, value: number, unit: number, automatic: boolean): string[];
-  /**
-   * The display names of a locale and an options string (`style=0|1|2` long, short, narrow;
-   * `dialect` and `substitute`, `1` or `0`).
-   */
+  /** {@link Located} */
   names(locale: string, spec: string): number;
-  /**
-   * The name of a canonical code (`type` `0` language, `1` region, `2` script, `3` currency, `4`
-   * calendar, `5` date field), or `null`.
-   */
+  /** {@link Located} */
   nameOf(
     names: number,
     type: number,
@@ -94,10 +69,10 @@ export interface IntlNatives extends TemporalNatives {
     style: number,
     substitute: boolean,
   ): string | null;
-  /** A segmenter (`granularity` `0` grapheme, `1` word, `2` sentence). */
+  /** {@link Located} */
   segmenter(locale: string, granularity: number): number;
-  /** The segments of a string's UTF-16 code units, flat as `[start, wordLike, …, length]`. */
+  /** {@link Located} */
   segments(segmenter: number, units: Uint16Array): number[];
-  /** A time zone's id as `resolvedOptions` answers it, or `""` for one V8 refuses. */
+  /** {@link Located} */
   timeZone(name: string): string;
 }

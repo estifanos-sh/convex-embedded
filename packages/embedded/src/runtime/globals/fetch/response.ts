@@ -8,8 +8,9 @@ import { collect, decodeBody, extractBody, used } from "./body";
 import type { Forms } from "./forms";
 import { named } from "../events/name";
 import { Headers } from "./headers";
+import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** What `new Response` reads of its options. */
+/** {@link Fetched} */
 export interface ResponseOptions {
   status?: unknown;
   statusText?: unknown;
@@ -17,12 +18,12 @@ export interface ResponseOptions {
   url?: unknown;
 }
 
-// Convex's symbol-keyed response state (`udf-runtime/src/23_response.ts`), in its order.
+// docs/spec/runtime/shim.yaml, Fetched
 const length = Symbol("[[contentLength]]");
 export const redirected = Symbol("[[redirected]]");
 export const kind = Symbol("[[responseType]]");
 
-/** What `fetch` reads and sets of a `Response`. */
+/** {@link Fetched} */
 export interface ResponseObject {
   readonly status: number;
   readonly headers: Headers;
@@ -35,7 +36,7 @@ export type ResponseConstructor = new (
   options?: ResponseOptions | null,
 ) => ResponseObject;
 
-/** The fetch standard's `Response` as Convex's runtime defines it (`udf-runtime/src/23_response.ts`). */
+/** {@link Fetched} */
 export class Responses {
   constructor(readonly forms: Forms) {}
 

@@ -2,6 +2,7 @@ import type { Natives } from "../../engine";
 import { Blob } from "../blobs/blob";
 import { File } from "../blobs/file";
 import { FormData } from "../blobs/form";
+import type { Fetched } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const CRLF = "\r\n";
 const LONE_BREAK = /\r(?!\n)|(?<!\r)\n/g;
@@ -14,15 +15,11 @@ const escape = (text: string): string =>
     found === "\n" ? "%0A" : found === "\r" ? "%0D" : found === '"' ? "%22" : "",
   );
 
-/**
- * A body as form data and form data as a body, as Convex's `parseFormData` and `formDataToBlob`
- * (`udf-runtime/src/21_formdata.ts`) make them: a multipart body is parsed by the deployment, an
- * async operation a query or mutation is refused, and an url-encoded one by the `url` crate.
- */
+/** {@link Fetched} */
 export class Forms {
   constructor(readonly natives: Natives) {}
 
-  /** `form` as a `multipart/form-data` body, its boundary drawn from `Math.random`. */
+  /** {@link Fetched} */
   encode(form: FormData): Blob {
     const boundary = `${Math.random()}${Math.random()}`.replace(".", "").slice(-28);
     const parts: unknown[] = [];
@@ -44,7 +41,7 @@ export class Forms {
     return new Blob(parts, { type: `multipart/form-data; boundary=${boundary}` });
   }
 
-  /** `body` read as form data of `contentType`. */
+  /** {@link Fetched} */
   async decode(body: Blob | null, contentType: string | null): Promise<FormData> {
     if (contentType === null) throw new TypeError("Missing content type");
     const mime = this.natives.url.mime(contentType);

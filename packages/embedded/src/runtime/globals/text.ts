@@ -5,15 +5,9 @@ import { inspect, streams } from "../chunks";
 import type { NativeText } from "../engine";
 import type { Globals } from "./globals";
 import { opString } from "./text/serde";
+import type { Encoded } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `TextEncoder`, `TextDecoder`, their streams, `atob` and `btoa` (`udf-runtime/src/08_text_encoding.ts`),
- * computed by `__native.text` as Convex's `textEncoder/*`, `atob` and `btoa` ops compute them
- * (`isolate/src/ops/text.rs`). The classes keep Convex's shape: private state only, getters and
- * methods of its names and arities, `atob` and `btoa` methods (no constructors), and its quirks an
- * application can see (a non-string reaches an op and fails as `serde_v8` fails, a decoder
- * stream's flush drops an incomplete tail).
- */
+/** {@link Encoded} */
 export class Codec {
   constructor(readonly globals: Globals) {}
 
@@ -37,8 +31,7 @@ export class Codec {
         }
         const space = dest.length;
         const { bytes, read, written } = native.into(opString(input), space);
-        // A spoofed `length` lets the bytes outgrow the array; `set` then fails with V8's text,
-        // which QuickJS's `set` words otherwise.
+        // docs/spec/runtime/shim.yaml, Encoded
         const capacity =
           typeof typedLength === "function" ? Reflect.apply(typedLength, dest, []) : space;
         if (bytes.length > capacity) {
@@ -97,7 +90,7 @@ export class Codec {
       }
     }
 
-    // Methods, as Convex defines them: neither has a `prototype` nor constructs.
+    // docs/spec/runtime/shim.yaml, Encoded
     const { atob, btoa } = {
       atob(this: void, encoded: unknown): string {
         if (arguments.length === 0) throw new TypeError('The "input" argument must be specified');
@@ -133,8 +126,7 @@ export class Codec {
               return Promise.reject(error);
             }
           },
-          // Convex's flush and cancel call `decode()` with no bytes, which answers "" without
-          // ending the decoder: an incomplete tail is dropped, never a U+FFFD.
+          // docs/spec/runtime/shim.yaml, Encoded
           flush: (controller) => {
             try {
               const final = this.#decoder.decode();
@@ -251,7 +243,7 @@ export class Codec {
     tag(TextDecoderStream, "TextDecoderStream");
     tag(TextEncoderStream, "TextEncoderStream");
     const global = globalThis;
-    // QuickJS defines `atob` and `btoa` itself, not enumerable; Convex assigns its own, enumerable.
+    // docs/spec/runtime/shim.yaml, Encoded
     const defined = { atob, btoa, TextEncoder, TextDecoder, TextDecoderStream, TextEncoderStream };
     for (const [name, value] of Object.entries(defined)) {
       Reflect.deleteProperty(global, name);
@@ -265,14 +257,14 @@ export class Codec {
   }
 }
 
-/** `text.toString()` as Convex's `encode` coerces a non-string, with V8's texts for its failures. */
+/** {@link Encoded} */
 const stringify = (text: unknown): unknown => {
   if (typeof text === "string") return text;
   if (text === null || text === undefined) {
     throw new TypeError(`Cannot read properties of ${String(text)} (reading 'toString')`);
   }
   const method: unknown = Reflect.get(Object(text), "toString", text);
-  // `t`: the parameter's name in Convex's minified runtime, which V8's text carries.
+  // docs/spec/runtime/shim.yaml, Encoded
   if (typeof method !== "function") throw new TypeError("t.toString is not a function");
   return Reflect.apply(method, text, []);
 };
@@ -287,7 +279,7 @@ const detachedGetter: unknown = Reflect.get(
   "get",
 );
 
-/** V8's text where `copyBuffer` constructs a view over a detached buffer. */
+/** {@link Encoded} */
 const attached = (buffer: unknown): void => {
   if (typeof detachedGetter !== "function") return;
   let detached: unknown = false;
@@ -301,7 +293,7 @@ const attached = (buffer: unknown): void => {
   }
 };
 
-/** Convex's `copyBuffer`: a copy of the bytes a view or buffer holds, read through its globals. */
+/** {@link Encoded} */
 const copy = (input: unknown): Uint8Array => {
   if (ArrayBuffer.isView(input)) {
     attached(input.buffer);
@@ -316,7 +308,7 @@ const copy = (input: unknown): Uint8Array => {
   return view.slice();
 };
 
-/** Convex's class name (its bundle keeps names) and its `Symbol.toStringTag`. */
+/** {@link Encoded} */
 const tag = (constructor: { prototype: object }, name: string): void => {
   Object.defineProperty(constructor, "name", { value: name });
   Object.defineProperty(constructor.prototype, Symbol.toStringTag, {

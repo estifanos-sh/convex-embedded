@@ -1,18 +1,12 @@
 import { required } from "./expression";
 import { Effect, Op, type Port } from "./port";
+import type { Surfaced } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `ctx.storage` as Convex's `setupStorageReader`, `setupStorageWriter` and
- * `setupStorageActionWriter` build it (`convex/server/impl/storage_impl.ts`, convex 1.48,
- * Apache-2.0): a query reads URLs and metadata; a mutation also deletes, makes upload URLs, and
- * stores and gets blobs inside its transaction, each a port call; an action stores and gets them
- * as effects it awaits. A handler receives `surface()`, a plain object of functions in Convex's key
- * order, as Convex's `ctx.storage` is.
- */
+/** {@link Surfaced} */
 export class Storage {
   constructor(protected readonly port: Port) {}
 
-  /** The functions a surface holds, made once: a run's `ctx.storage` is a new object of them. */
+  /** {@link Surfaced} */
   protected readonly reads = {
     getUrl: (storageId: unknown) => this.getUrl(storageId),
     getMetadata: (storageId: unknown) => this.getMetadata(storageId),
@@ -33,7 +27,7 @@ export class Storage {
   }
 }
 
-/** `ctx.storage` in a mutation. */
+/** {@link Surfaced} */
 export class StorageWriter extends Storage {
   private readonly writes = {
     generateUploadUrl: () => this.generateUploadUrl(),
@@ -64,7 +58,7 @@ export class StorageWriter extends Storage {
     return StorageWriter.blob(await this.port.read(Op.fileGet, { storageId }));
   }
 
-  /** What `store(blob, options)` hands the core, as Convex's `storageStore` takes it. */
+  /** {@link Surfaced} */
   protected static async stored(
     blob: unknown,
     options: { sha256?: string } | undefined,
@@ -77,7 +71,7 @@ export class StorageWriter extends Storage {
     return { bytes: await blob.arrayBuffer(), contentType: blob.type, sha256: options?.sha256 };
   }
 
-  /** The Blob a `get` answers: the file's bytes and type, or `null`. */
+  /** {@link Surfaced} */
   protected static blob(answer: unknown): Blob | null {
     if (typeof answer !== "object" || answer === null || !("bytes" in answer)) return null;
     const { bytes } = answer;
@@ -87,7 +81,7 @@ export class StorageWriter extends Storage {
   }
 }
 
-/** `ctx.storage` in an action. */
+/** {@link Surfaced} */
 export class ActionStorage extends StorageWriter {
   override async store(blob: unknown, options?: { sha256?: string }): Promise<unknown> {
     return await this.port.effect(Effect.fileStore, await StorageWriter.stored(blob, options));

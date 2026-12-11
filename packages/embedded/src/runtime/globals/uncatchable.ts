@@ -1,11 +1,8 @@
 import type { NativeRun } from "../engine";
 import { Unimplemented } from "./blobs/unimplemented";
+import type { Uncaught } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * Convex's uncatchable developer error (`udf-runtime/src/helpers.ts`
- * `throwUncatchableDeveloperError`): the function fails with the message alone, whatever catches
- * it, through the engine's `__native.run.fail`.
- */
+/** {@link Uncaught} */
 export class Uncatchable {
   constructor(private readonly run: NativeRun) {}
 
@@ -13,7 +10,7 @@ export class Uncatchable {
     return this.run.fail(message);
   }
 
-  /** Convex's `throwNotImplementedMethodError`. */
+  /** {@link Uncaught} */
   unimplemented(operation: string, owner: string): never {
     return this.fail(new Unimplemented(operation, owner).message);
   }

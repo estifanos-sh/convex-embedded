@@ -7,9 +7,10 @@ import type {
   Unlock,
   Unlocked,
 } from "../../../../docs/spec/sync/keys.yaml";
+import type { Own } from "../../../../docs/spec/runtime/shim.yaml";
 import { Op, type Port } from "./context/port";
 
-/** The module id the device's keys are read and moved under, beside `_embedded/keyrings`. */
+/** {@link Own} */
 export const KEYS = "_embedded/keys";
 
 const state = v.object({
@@ -23,15 +24,11 @@ const state = v.object({
 
 const devices = v.array(v.object({ device: v.string(), name: v.string(), current: v.boolean() }));
 
-/**
- * `_embedded/keys`: the device's own keys as device-only functions the core answers through the
- * port's `keys` operation, which no other module reaches. {@link Unlocked}, {@link Unlock},
- * {@link Approved}, {@link Leave}, {@link Invited}.
- */
+/** {@link Own} {@link Unlocked} {@link Unlock} {@link Approved} {@link Leave} {@link Invited} */
 export class Keys {
   constructor(private readonly port: Port) {}
 
-  /** The registrations, by export name. */
+  /** {@link Own} */
   get module(): Record<string, object> {
     const port = this.port;
     return {

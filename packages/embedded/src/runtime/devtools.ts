@@ -1,6 +1,7 @@
 import type { Devtools } from "../../../../docs/spec/errors/unsupported.yaml";
+import type { Own } from "../../../../docs/spec/runtime/shim.yaml";
 
-/** The module the runtime's own functions are registered under. */
+/** {@link Own} */
 export const DEVTOOLS = "$devtools";
 
 interface Db {
@@ -16,11 +17,7 @@ interface Args {
   fields: Record<string, unknown>;
 }
 
-/**
- * What the devtools' row editor does to the store, as local mutations the core runs like any
- * other: a device table's document replaced by its editor's fields, or erased. A replicated row's
- * edit is the core's refusal of a local function's write to it ({@link Devtools}).
- */
+/** {@link Own} {@link Devtools} */
 export const devtools = {
   replace: {
     kind: "mutation",

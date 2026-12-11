@@ -1,8 +1,9 @@
 import { Builtins } from "./builtins";
 import { Icu, Service } from "./icu";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A part of a formatted list. */
+/** {@link Located} */
 export interface ListPart {
   type: string;
   value: string;
@@ -11,10 +12,7 @@ export interface ListPart {
 const TYPES = ["conjunction", "disjunction", "unit"] as const;
 const STYLES = ["long", "short", "narrow"] as const;
 
-/**
- * `Intl.ListFormat` as V8 builds it (`src/objects/js-list-format.cc`): its options read in V8's
- * order, and lists joined by ICU4C's `ListFormatter`.
- */
+/** {@link Located} */
 export class ListFormat {
   readonly #icu: Icu;
   readonly #index: number;
@@ -38,13 +36,13 @@ export class ListFormat {
     );
   }
 
-  /** `value` when it is a list format, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): ListFormat {
     if (typeof value === "object" && value !== null && #index in value) return value;
     throw Builtins.incompatible(method, value);
   }
 
-  /** ECMA-402's `StringListFromIterable`. */
+  /** {@link Located} */
   static strings(iterable: unknown): string[] {
     if (iterable === undefined) return [];
     const out: string[] = [];
@@ -78,7 +76,7 @@ export class ListFormat {
     }
   }
 
-  /** ICU4C's `ListFormatter::formatStringsToValue`, as parts. */
+  /** {@link Located} */
   static parts(format: ListFormat, items: string[]): ListPart[] {
     const flat = items.length === 0 ? [] : format.#icu.natives.formatList(format.#index, items);
     const out: ListPart[] = [];

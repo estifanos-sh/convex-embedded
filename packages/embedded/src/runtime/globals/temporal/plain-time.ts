@@ -2,10 +2,11 @@ import { Options } from "../intl/options";
 import { Brand } from "./brand";
 import { Core, Made } from "./core";
 import { Duration } from "./duration";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.PlainTime";
 
-/** `Temporal.PlainTime` (V8's `JSTemporalPlainTime`). */
+/** {@link Laid} */
 export class PlainTime {
   readonly #core: Core;
   readonly #value: object;
@@ -46,7 +47,7 @@ export class PlainTime {
     });
   }
 
-  /** V8's `IsValidTime` of `[hour, minute, second, millisecond, microsecond, nanosecond]`. */
+  /** {@link Laid} */
   static valid(fields: number[]): boolean {
     const maxima = [23, 59, 59, 999, 999, 999];
     return fields.every((field, at) => field >= 0 && field <= (maxima[at] ?? 0));

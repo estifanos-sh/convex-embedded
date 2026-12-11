@@ -13,13 +13,9 @@ import { RelativeTimeFormat } from "./intl/relative";
 import { SegmentIterator } from "./intl/segment-iterator";
 import { Segmenter } from "./intl/segmenter";
 import { Segments } from "./intl/segments";
+import type { Located } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * `Intl` and every locale-sensitive method of the language, as Convex's V8 defines them with its
- * full ICU data and `TZ=UTC` (its default locale `en-US`, its default time zone `UTC`), computed
- * by `__native.intl` with ICU4C. Each constructor is a class under `intl/`, made with the shared
- * `Icu` (the natives and the locale half of ECMA-402) as its first argument.
- */
+/** {@link Located} */
 export class Locales {
   readonly icu: Icu;
   #collator: Collator | undefined;
@@ -70,10 +66,7 @@ export class Locales {
     this.dates();
   }
 
-  /**
-   * `Date.prototype.toLocaleString`, `toLocaleDateString` and `toLocaleTimeString` (V8's
-   * `ToLocaleDateTime`), a formatter kept for each locale string when no options are given.
-   */
+  /** {@link Located} */
   private dates(): void {
     const icu = this.icu;
     const cache = this.#dates;
@@ -102,7 +95,7 @@ export class Locales {
     }
   }
 
-  /** A `Date`'s time value, or V8's `TypeError` for any other receiver. */
+  /** {@link Located} */
   private static time(value: unknown, valueOf: () => number, method: string): number {
     if (typeof value !== "object" || value === null) throw Builtins.incompatible(method, value);
     try {
@@ -112,10 +105,7 @@ export class Locales {
     }
   }
 
-  /**
-   * `%SegmentsPrototype%` and `%SegmentIteratorPrototype%`: the iterator method of segments, and
-   * the iterators' prototype chain to `%IteratorPrototype%`.
-   */
+  /** {@link Located} */
   private segments(): void {
     const iterator = function (this: unknown): SegmentIterator {
       return SegmentIterator.made(Segments.receive(this, "%Segments.prototype%[@@iterator]"));
@@ -136,7 +126,7 @@ export class Locales {
     Builtins.tag(SegmentIterator.prototype, "Segmenter String Iterator");
   }
 
-  /** `Number.prototype.toLocaleString` and `BigInt.prototype.toLocaleString`. */
+  /** {@link Located} */
   private numbers(): void {
     const icu = this.icu;
     const owner = (): NumberFormat => {
@@ -191,7 +181,7 @@ export class Locales {
     );
   }
 
-  /** Defines `Intl[name]` for `implementation`, with its `supportedLocalesOf` and tag. */
+  /** {@link Located} */
   private service(
     intl: object,
     implementation: new (icu: Icu, ...args: unknown[]) => object,
@@ -218,7 +208,7 @@ export class Locales {
     Builtins.method(intl, name, constructor);
   }
 
-  /** `String.prototype.localeCompare` and the locale case mappings. */
+  /** {@link Located} */
   private strings(): void {
     const icu = this.icu;
     const owner = (): Collator => {

@@ -29,7 +29,7 @@
     "packages/embedded/src/native": 140,
     "packages/embedded/src/node": 190,
     "packages/embedded/src/peer": 0,
-    "packages/embedded/src/runtime": 1222,
+    "packages/embedded/src/runtime": 0,
     "packages/embedded/src/schema": 0,
     "packages/embedded/src/sequence": 1828,
     "packages/embedded/src/server": 2678,

@@ -3,14 +3,15 @@ import { inspect } from "../chunks";
 import type { NativeClock } from "../engine";
 import { Op } from "../context/port";
 import type { Globals } from "./globals";
+import type { Logged } from "../../../../../docs/spec/runtime/shim.yaml";
 
 type Level = "LOG" | "INFO" | "WARN" | "ERROR" | "DEBUG";
 
-/** Convex's longest line, in UTF-8 bytes (`common/src/log_lines.rs` `MAX_LOG_LINE_LENGTH`). */
+/** {@link Logged} */
 const LONGEST = 32_768;
 const TRUNCATED = " (truncated due to length)";
 
-/** The UTF-8 length of `text`, a lone surrogate counted as the U+FFFD it is sent as. */
+/** {@link Logged} */
 const bytes = (text: string): number => {
   let total = 0;
   for (const point of text) {
@@ -20,7 +21,7 @@ const bytes = (text: string): number => {
   return total;
 };
 
-/** The longest prefix of `text` whose UTF-8 length is at most `room`, as Rust's `floor_char_boundary`. */
+/** {@link Logged} */
 const prefix = (text: string, room: number): string => {
   let used = 0;
   let end = 0;
@@ -33,18 +34,12 @@ const prefix = (text: string, room: number): string => {
   return text.slice(0, end);
 };
 
-/** A label as Convex's `toString(label, "default")` makes it. */
+/** {@link Logged} */
 const named = (value: unknown): string => (value === undefined ? "default" : text(value));
 
 const text = (value: unknown): string => String(value);
 
-/**
- * `console` (`udf-runtime/src/02_console.ts`): each argument formatted by `object-inspect`, as
- * Convex's runtime formats it, and the line handed to the core through the port's synchronous
- * `Op.log` as Convex's log line prints (`[LEVEL] ` and the messages joined by spaces, cut to its
- * longest line). `time`, `timeLog` and `timeEnd` print as Convex's ops print
- * (`isolate/src/ops/console.rs`), measured on the engine's clock.
- */
+/** {@link Logged} */
 export class Console {
   private readonly timers = new Map<string, number>();
 
@@ -95,7 +90,7 @@ export class Console {
         lap(label, [], true);
       },
     };
-    // Its prototype is an empty object of its own, as the Console standard's namespace object's is.
+    // docs/spec/runtime/shim.yaml, Logged; docs/spec/runtime/shim.yaml, Defined
     Object.setPrototypeOf(console, {});
     Object.defineProperty(console, Symbol.toStringTag, {
       value: "console",
@@ -136,7 +131,7 @@ export class Console {
     this.write("INFO", [`${name}: ${at - started}ms`, ...extra]);
   }
 
-  /** One line, cut as Convex cuts a developer's line (`LogLine::new_developer_log_line`). */
+  /** {@link Logged} */
   private write(level: Level, messages: string[]): void {
     const total = messages.reduce((sum, text) => sum + bytes(text) + 1, 0) - 1;
     let text: string;

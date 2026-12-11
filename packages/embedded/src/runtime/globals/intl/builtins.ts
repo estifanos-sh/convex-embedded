@@ -1,12 +1,9 @@
 import { refuse } from "../clone";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/**
- * How V8 shapes the built-ins it defines (`src/init/bootstrapper.cc`): properties writable,
- * configurable and not enumerable, a prototype's `Symbol.toStringTag`, constructors of a fixed
- * `length` whose `prototype` is fixed, and the receiver its `TypeError`s name.
- */
+/** {@link Located} */
 export class Builtins {
-  /** Defines `value` on `target` as V8 defines a built-in method or value. */
+  /** {@link Located} */
   static method(target: object, name: PropertyKey, value: unknown): void {
     Object.defineProperty(target, name, {
       value,
@@ -16,7 +13,7 @@ export class Builtins {
     });
   }
 
-  /** Sets `function`'s `name` and `length` as a built-in's. */
+  /** {@link Located} */
   static named<T extends object>(target: T, name: string, length: number): T {
     Object.defineProperty(target, "name", { value: name, configurable: true });
     Object.defineProperty(target, "length", { value: length, configurable: true });
@@ -27,12 +24,7 @@ export class Builtins {
     Object.defineProperty(prototype, Symbol.toStringTag, { value: tag, configurable: true });
   }
 
-  /**
-   * The constructor `name` an application sees for `implementation`, which it constructs with
-   * `context` before the application's arguments and with `new.target`'s prototype (so subclasses
-   * work); when `callable` it is also called without `new` as the legacy `Intl` constructors are,
-   * otherwise it refuses as V8 does.
-   */
+  /** {@link Located} */
   static define<C>(
     implementation: new (context: C, ...args: unknown[]) => object,
     context: C,
@@ -59,11 +51,7 @@ export class Builtins {
     return constructor;
   }
 
-  /**
-   * A value as V8's `Object::NoSideEffectsToString` writes it into a message: `#<Name>` for an
-   * object whose `toString` is `Object.prototype.toString` and whose constructor has a name, else
-   * `[object Tag]` with its `Symbol.toStringTag`.
-   */
+  /** {@link Located} */
   static receiver(value: unknown): string {
     if (typeof value === "string") return value;
     if (typeof value === "symbol") return value.toString();
@@ -79,7 +67,7 @@ export class Builtins {
     return Object.prototype.toString.call(value);
   }
 
-  /** A value as V8's `RenderCallSite` names one it has no source text for: its type, and a primitive's value. */
+  /** {@link Located} */
   static site(value: unknown): string {
     if (value === null) return "object null";
     if (typeof value === "number" || typeof value === "boolean")
@@ -88,7 +76,7 @@ export class Builtins {
     return typeof value;
   }
 
-  /** V8's `TypeError` for a method called on a receiver that is not its class's. */
+  /** {@link Located} */
   static incompatible(method: string, value: unknown): TypeError {
     return new TypeError(
       `Method ${method} called on incompatible receiver ${Builtins.receiver(value)}`,
@@ -96,7 +84,7 @@ export class Builtins {
   }
 }
 
-/** V8's `JSReceiver::GetDataProperty`: a data property along the prototype chain, never a getter's. */
+/** {@link Located} */
 function data(target: object, key: PropertyKey): unknown {
   for (let at: object | null = target; at !== null; at = Reflect.getPrototypeOf(at)) {
     const descriptor = Reflect.getOwnPropertyDescriptor(at, key);

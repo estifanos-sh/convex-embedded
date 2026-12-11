@@ -4,8 +4,9 @@ import { Caller, Icu, Service } from "./icu";
 import { ListFormat } from "./list";
 import { NumberFormat, type NumberPart } from "./number";
 import { Options } from "./options";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
-/** A part of a formatted duration. */
+/** {@link Located} */
 export interface DurationPart {
   type: string;
   value: string;
@@ -16,7 +17,7 @@ type Style = "long" | "short" | "narrow" | "digital";
 type FieldStyle = "long" | "short" | "narrow" | "numeric" | "2-digit" | "fractional";
 type Display = "auto" | "always";
 
-/** A unit's resolved style and display. */
+/** {@link Located} */
 interface Field {
   style: FieldStyle;
   display: Display;
@@ -37,7 +38,7 @@ const UNITS = [
 
 const TEXT = ["long", "short", "narrow"] as const;
 
-/** Each unit's values and the style a digital duration gives it (V8's `GetDurationUnitOptions` calls). */
+/** {@link Located} */
 const VALUES: Record<(typeof UNITS)[number], readonly FieldStyle[]> = {
   years: TEXT,
   months: TEXT,
@@ -51,21 +52,17 @@ const VALUES: Record<(typeof UNITS)[number], readonly FieldStyle[]> = {
   nanoseconds: ["long", "short", "narrow", "numeric"],
 };
 
-/** A duration's fields, as numbers. */
+/** {@link Located} */
 type Record10 = Record<(typeof UNITS)[number], number>;
 
-/** A formatted unit: its type, its number's parts, and whether it continues the previous one. */
+/** {@link Located} */
 interface Piece {
   type: string;
   parts: NumberPart[];
   join: boolean;
 }
 
-/**
- * `Intl.DurationFormat` as V8 builds it (`src/objects/js-duration-format.cc`): its options read
- * in V8's order, each unit written by an `Intl.NumberFormat` (a unit's style, or digits joined
- * by the locale's time separator), the units joined by `Intl.ListFormat`'s unit list.
- */
+/** {@link Located} */
 export class DurationFormat {
   readonly #icu: Icu;
   readonly #locale: string;
@@ -120,7 +117,7 @@ export class DurationFormat {
     this.#digits = read.number("fractionalDigits", 0, 9);
   }
 
-  /** V8's `GetDurationUnitOptions`. */
+  /** {@link Located} */
   private static field(
     read: Options,
     unit: (typeof UNITS)[number],
@@ -164,13 +161,13 @@ export class DurationFormat {
     return { style, display: chosen };
   }
 
-  /** `value` when it is a duration format, else V8's `TypeError` for `method`. */
+  /** {@link Located} */
   static receive(value: unknown, method: string): DurationFormat {
     if (typeof value === "object" && value !== null && #tag in value) return value;
     throw Builtins.incompatible(method, value);
   }
 
-  /** `Temporal.Duration.prototype.toLocaleString` (V8's `JSDurationFormat::TemporalToLocaleString`). */
+  /** {@link Located} */
   static localized(
     icu: Icu,
     value: unknown,
@@ -182,14 +179,14 @@ export class DurationFormat {
     return DurationFormat.text(format, value);
   }
 
-  /** A duration's text. */
+  /** {@link Located} */
   static text(format: DurationFormat, value: unknown): string {
     return DurationFormat.parts(format, value)
       .map((part) => part.value)
       .join("");
   }
 
-  /** V8's `ToTemporalDurationAsRecord`. */
+  /** {@link Located} */
   #record(value: unknown): Record10 {
     const natives = this.#icu.natives;
     const duration = new Core(natives, this.#icu).duration(value);
@@ -209,7 +206,7 @@ export class DurationFormat {
     };
   }
 
-  /** V8's `PartitionDurationFormatPattern`, as parts. */
+  /** {@link Located} */
   static parts(self: DurationFormat, value: unknown): DurationPart[] {
     const record = self.#record(value);
     const pieces = self.#pieces(record);
@@ -247,7 +244,7 @@ export class DurationFormat {
     return out;
   }
 
-  /** V8's `DurationRecordToListOfFormattedNumber`. */
+  /** {@link Located} */
   #pieces(record: Record10): Piece[] {
     const out: Piece[] = [];
     const negative = UNITS.some((unit) => record[unit] < 0);

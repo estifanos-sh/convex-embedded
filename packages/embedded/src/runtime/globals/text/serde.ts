@@ -1,8 +1,5 @@
-/**
- * The string a Convex op argument must be, read as `serde_v8` reads one: a string, or a `String`
- * object's value; anything else fails as Convex's ops fail, a plain `Error` naming its type as
- * `serde_v8`'s `value_to_type_str` names it.
- */
+import type { Encoded } from "../../../../../../docs/spec/runtime/shim.yaml";
+/** {@link Encoded} */
 export const opString = (value: unknown): string => {
   if (typeof value === "string") return value;
   const boxed = brand(Reflect.get(String.prototype, "valueOf"), value);
@@ -17,7 +14,7 @@ const getter = (target: unknown, key: PropertyKey): unknown =>
     ? Reflect.get(Object.getOwnPropertyDescriptor(target, key) ?? {}, "get")
     : undefined;
 
-/** `method` called on `value`, or `undefined` where its brand check throws. */
+/** {@link Encoded} */
 const brand = (method: unknown, value: unknown): unknown => {
   if (typeof method !== "function") return undefined;
   try {
@@ -37,7 +34,7 @@ const branded = (method: unknown, value: unknown): boolean => {
   }
 };
 
-/** The typed arrays V8's `type_repr` names; any other is a `TypedArray`. */
+/** {@link Encoded} */
 const TYPED_ARRAYS: ReadonlySet<string> = new Set([
   "BigUint64Array",
   "BigInt64Array",

@@ -1,8 +1,9 @@
 import { Subtle } from "./crypto/subtle";
 import type { Globals } from "./globals";
 import { Uncatchable } from "./uncatchable";
+import type { Keyed, Uncaught } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** Convex's `requiredArguments` (`udf-runtime/src/helpers.ts`). */
+/** {@link Keyed} */
 const required = (length: number, needed: number, prefix: string): void => {
   if (length < needed) {
     throw new TypeError(
@@ -25,13 +26,7 @@ const INTEGER_ARRAYS = [
 
 const METHOD = { enumerable: true, configurable: true, writable: true };
 
-/**
- * `crypto`, `Crypto`, `CryptoKey` and `SubtleCrypto` as the Convex runtime the gate deploys to
- * defines them (`udf-runtime/src/00_crypto.ts`, `isolate/src/udf_runtime.rs`): `Crypto` and
- * `SubtleCrypto` refuse construction uncatchably and keep their prototypes' property attributes,
- * `getRandomValues` and `randomUUID` draw from the run's seeded generator, and `crypto.subtle`'s
- * operations are `Subtle`'s.
- */
+/** {@link Keyed} {@link Uncaught} */
 export class Cryptography {
   constructor(readonly globals: Globals) {}
 

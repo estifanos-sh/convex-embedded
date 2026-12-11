@@ -2,11 +2,12 @@ import { Builtins } from "./builtins";
 import { Icu } from "./icu";
 import { Options } from "./options";
 import { Tag } from "./tag";
+import type { Located } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const BAD = "Incorrect locale information provided";
 const EMPTY = "First argument to Intl.Locale constructor can't be empty or missing";
 
-/** The options `Intl.Locale` writes into its tag's Unicode extension, in V8's order. */
+/** {@link Located} */
 const KEYWORDS: Array<[string, string, readonly string[] | undefined]> = [
   ["calendar", "ca", undefined],
   ["collation", "co", undefined],
@@ -19,10 +20,7 @@ const KEYWORDS: Array<[string, string, readonly string[] | undefined]> = [
 
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-/**
- * `Intl.Locale` as V8 builds it (`src/objects/js-locale.cc`): the tag canonicalized, the
- * options' subtags and keywords applied, and canonicalized again.
- */
+/** {@link Located} */
 export class Locale {
   readonly #icu: Icu;
   readonly #tag: string;
@@ -85,7 +83,7 @@ export class Locale {
     this.#parts = Tag.parse(final);
   }
 
-  /** The tag of `value` when it is an `Intl.Locale`. */
+  /** {@link Located} */
   static tag(value: unknown): string | undefined {
     return typeof value === "object" && value !== null && #tag in value ? value.#tag : undefined;
   }
@@ -95,7 +93,7 @@ export class Locale {
     throw Builtins.incompatible(`Intl.Locale.prototype.${method}`, value);
   }
 
-  /** A keyword's value as V8's `UnicodeKeywordValue` answers it. */
+  /** {@link Located} */
   #keyword(method: string, key: string): string | undefined {
     const value = Locale.receive(this, method).#parts.keywords.get(key);
     if (value === undefined) return undefined;

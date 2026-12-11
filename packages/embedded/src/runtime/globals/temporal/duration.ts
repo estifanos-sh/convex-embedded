@@ -2,6 +2,7 @@ import { Options } from "../intl/options";
 import { Brand } from "./brand";
 import { Core, Made } from "./core";
 import type { TemporalRecord } from "./natives";
+import type { Laid } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const NAME = "Temporal.Duration";
 
@@ -18,7 +19,7 @@ const FIELDS = [
   "nanoseconds",
 ] as const;
 
-/** `Temporal.Duration` (V8's `JSTemporalDuration`). */
+/** {@link Laid} */
 export class Duration {
   readonly #core: Core;
   readonly #value: object;
@@ -63,7 +64,7 @@ export class Duration {
     return core.natives.temporalCall("compare", left, right, relativeTo, {});
   }
 
-  /** The `relativeTo` option of `options`, which may be `undefined`. */
+  /** {@link Laid} */
   static relative(core: Core, options: unknown): object | undefined {
     if (options === undefined) return undefined;
     const object = Core.receiver(options);

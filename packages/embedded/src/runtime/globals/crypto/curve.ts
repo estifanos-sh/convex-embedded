@@ -3,17 +3,18 @@ import { Jwk } from "./jwk";
 import { type Curve, type EcName, type Hash, type Held, type Material, type Usage } from "./key";
 import type { Format, KeyData, Made } from "./secret";
 import { Usages } from "./usages";
+import type { Keyed } from "../../../../../../docs/spec/runtime/shim.yaml";
 
 const JWK_ALGS: Record<Curve, string> = { "P-256": "ES256", "P-384": "ES384", "P-521": "ES512" };
 const SIZES: Record<Curve, number> = { "P-256": 32, "P-384": 48, "P-521": 66 };
 
-/** The usages a private and a public key of `name` may have, and a JWK's `use`. */
+/** {@link Keyed} */
 const roles = (name: EcName): { private: Usage[]; public: Usage[]; use: string } =>
   name === "ECDSA"
     ? { private: ["sign"], public: ["verify"], use: "sig" }
     : { private: ["deriveKey", "deriveBits"], public: [], use: "enc" };
 
-/** ECDSA and ECDH keys on P-256, P-384 and P-521, as Convex's `ec.rs` defines them. */
+/** {@link Keyed} */
 export class Curves {
   constructor(readonly native: NativeCrypto) {}
 
@@ -118,7 +119,7 @@ export class Curves {
     });
   }
 
-  /** An ECDSA signature, `r` and `s` of the curve's size each, whose nonce draws entropy. */
+  /** {@link Keyed} */
   sign(material: Material, hash: Hash, data: Uint8Array): ArrayBuffer {
     if (material.kind !== "ec-private")
       throw new DOMException("invalid algorithm for key", "InvalidAccessError");
@@ -136,7 +137,7 @@ export class Curves {
     return this.native.ecVerify(material.curve, hash, material.point, signature, data);
   }
 
-  /** ECDH's shared secret between `base`, a private key, and `peer`'s public key. */
+  /** {@link Keyed} */
   derive(base: Material, peer: Material): Uint8Array {
     if (base.kind !== "ec-private") {
       throw new DOMException("Base key must be an EC private key", "InvalidAccessError");

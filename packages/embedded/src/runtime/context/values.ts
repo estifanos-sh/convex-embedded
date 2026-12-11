@@ -1,18 +1,14 @@
 import { convexToJson, type Value } from "convex/values";
+import type { Checked } from "../../../../../docs/spec/runtime/shim.yaml";
 
-/** Convex's value walk over any input, which checks its input at runtime as it walks. */
+/** {@link Checked} */
 interface Walk {
   check(value: unknown): unknown;
 }
 
 const VALUES: Walk = { check: convexToJson };
 
-/**
- * Convex's error for `value` when it is no Convex value, in `convexToJson`'s words, or `undefined`
- * when it is one: Convex's ctx refuses such a value before its syscall, its builders as the call
- * is made, and its runner a function's return, in these words, where the engine refuses it in
- * words of its own.
- */
+/** {@link Checked} */
 export function refusal(value: unknown): Error | undefined {
   try {
     VALUES.check(value);
@@ -22,7 +18,7 @@ export function refusal(value: unknown): Error | undefined {
   }
 }
 
-/** `write()`, refused as Convex refuses it when the engine cannot encode `value`. */
+/** {@link Checked} */
 export function checked<T>(value: unknown, write: () => T): T {
   try {
     return write();
@@ -31,10 +27,7 @@ export function checked<T>(value: unknown, write: () => T): T {
   }
 }
 
-/**
- * `input` as a Convex value, rebuilt, or `undefined` when it is none. Keys are defined, never
- * assigned, so a `__proto__` key arrives as data.
- */
+/** {@link Checked} */
 export function decodeValue(input: unknown): Value | undefined {
   if (
     input === null ||
