@@ -1,6 +1,7 @@
 import Combine
 import ConvexMobile
-import CryptoKit
+import AuthenticationServices
+import Security
 import SwiftUI
 
 /// A value the build wrote into the bundle from the repository's `.env.local`, empty for none.
@@ -42,73 +43,266 @@ struct Invitation: Identifiable, Equatable {
   }
 }
 
-/// A signed-in name and the token that proves it.
+/// A signed-in Convex Auth user: their id, the name they signed up with, and the access token
+/// that proves the session.
 struct Account: Equatable, Sendable {
+  let user: String
   let name: String
   let token: String
 }
 
-/// The demo's sign-in, as `demos/notes/lib/signin.ts` signs it: a fixed development key pair signs
-/// an ES256 token naming whoever the user says they are, so sign-in works offline with no account
-/// service. Anyone holding the demo holds the key, so the token proves a name, never an account;
-/// end-to-end encryption still holds under it, since a second device of a name is locked until a
-/// device of that name approves it.
+/// Convex Auth's username and passkey sign-in (`convex/auth.ts`), its ceremonies this device's:
+/// the deployment's `start` mutation says whether the name is new, the system's passkey sheet makes
+/// or uses a passkey for the deployment's `RP_ID` (this app's `webcredentials` domain), and the
+/// `finish` mutation answers the session. The session is kept in the Keychain, so a launch, and a
+/// launch offline, signs in again with no ceremony; a forced fetch refreshes it.
 final class SignIn: AuthProvider, @unchecked Sendable {
   typealias T = Account
 
-  static let issuer = "https://demo.convex-embedded.dev"
-  static let audience = "convex-embedded-demo"
-  private static let keyId = "demo"
-  private static let secret = "0aYELDSi-YdtIPa81QlSg2QKER6Au2eHtvLYnsSweLk"
-  private static let lifetime = 24 * 60 * 60
-  private static let saved = "dev.convex.embedded.notes.name"
-
-  /// The name the next `login` signs.
+  private let deployment: String
+  /// The name the next `login` signs in or up as.
   var name = ""
 
-  /// The name this device signed in with last, until it signs out.
-  static var remembered: String? { UserDefaults.standard.string(forKey: saved) }
+  init(deployment: String) { self.deployment = deployment }
+
+  /// Whether this device holds a session, until it signs out.
+  static var remembered: Bool { Session.read() != nil }
 
   func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
-    let account = try Self.sign(name)
-    UserDefaults.standard.set(name, forKey: Self.saved)
-    return account
+    let name = self.name
+    let start = try await call("auth:startSignInWithUsernamePasskey", ["username": .string(name)])
+    guard start["success"] == .bool(true), let options = start["options"] else {
+      throw Failure(message: Self.said(start["userError"]))
+    }
+    let finished: JSON
+    if start["step"] == .string("register") {
+      let response = try await Ceremony.register(options)
+      finished = try await call(
+        "auth:finishSignUpWithUsernamePasskey", ["username": .string(name), "response": response])
+    } else {
+      let response = try await Ceremony.authenticate(options)
+      finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
+    }
+    guard finished["status"] == .string("complete"), let session = Session(finished["tokens"], name: name)
+    else { throw Failure(message: Self.said(finished["userError"])) }
+    session.write()
+    return session.account
   }
 
+  /// The session this device holds, refreshed: a rotated session replaces it, a session the
+  /// deployment no longer has signs out, and a deployment out of reach keeps the one held, whose
+  /// writes wait until a later refresh reaches it.
   func loginFromCache(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
-    guard let name = Self.remembered else { throw Failure(message: "Nobody is signed in on this device.") }
-    return try Self.sign(name)
+    guard let held = Session.read() else { throw Failure(message: "Nobody is signed in on this device.") }
+    let answer: JSON
+    do {
+      answer = try await call("auth:refreshSession", ["refreshToken": .string(held.refreshToken)])
+    } catch is URLError {
+      return held.account
+    }
+    guard answer["kind"] == .string("rotated"), let fresh = Session(answer["tokens"], name: held.name)
+    else {
+      Session.clear()
+      throw Failure(message: "This device's session ended. Sign in again.")
+    }
+    fresh.write()
+    return fresh.account
   }
 
   func logout() async throws {
-    UserDefaults.standard.removeObject(forKey: Self.saved)
+    if let held = Session.read() {
+      _ = try? await call("auth:signOut", ["refreshToken": .string(held.refreshToken)])
+    }
+    Session.clear()
   }
 
   func extractIdToken(from authResult: Account) -> String { authResult.token }
 
-  private static func sign(_ name: String) throws -> Account {
-    let issued = Int(Date().timeIntervalSince1970)
-    let header: [String: Any] = ["alg": "ES256", "typ": "JWT", "kid": keyId]
-    let claims: [String: Any] = [
-      "iss": issuer, "aud": audience, "sub": name.lowercased(), "name": name, "iat": issued,
-      "exp": issued + lifetime,
-    ]
-    let head = encode(try JSONSerialization.data(withJSONObject: header))
-    let body = encode(try JSONSerialization.data(withJSONObject: claims))
-    let signed = "\(head).\(body)"
-    guard let seed = decode(secret) else { throw Failure(message: "The signing key is malformed.") }
-    let key = try P256.Signing.PrivateKey(rawRepresentation: seed)
-    let signature = try key.signature(for: Data(signed.utf8))
-    return Account(name: name, token: "\(signed).\(encode(signature.rawRepresentation))")
+  /// A public mutation through the deployment's HTTP API, as Convex Auth's own clients call its
+  /// sign-in mutations: they answer before the client's socket holds a token.
+  private func call(_ path: String, _ args: [String: JSON]) async throws -> JSON {
+    guard let url = URL(string: deployment)?.appending(path: "api/mutation") else {
+      throw Failure(message: "This build names no deployment.")
+    }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONEncoder().encode(
+      JSON.object(["path": .string(path), "args": .object(args), "format": .string("json")]))
+    let (data, _) = try await URLSession.shared.data(for: request)
+    let reply = try JSONDecoder().decode(JSON.self, from: data)
+    guard reply["status"] == .string("success"), let value = reply["value"] else {
+      throw Failure(message: reply["errorMessage"]?.shown ?? "The deployment refused the sign-in.")
+    }
+    return value
   }
 
-  /// Base64url without padding, as a JWT's parts are written.
-  private static func encode(_ data: Data) -> String {
+  /// What a `userError` says to a person.
+  private static func said(_ error: JSON?) -> String {
+    switch error?["error"] {
+    case .string("USERNAME_TAKEN"): "That name is taken. Sign in with its passkey, or pick another."
+    case .string("INVALID_NAME"), .string("INVALID_USERNAME"): "Names are letters, digits, dots, dashes and underscores."
+    case .string("CANCELLED"): "The passkey was not used."
+    case .string(let code): "Sign-in failed: \(code)."
+    default: "Sign-in failed."
+    }
+  }
+}
+
+/// The session Convex Auth minted, as the Keychain holds it.
+private struct Session: Codable {
+  let user: String
+  let name: String
+  let accessToken: String
+  let refreshToken: String
+
+  private static let query: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "TrestleInc.Embedded.session",
+    kSecAttrAccount as String: "session",
+  ]
+
+  init?(_ tokens: JSON?, name: String) {
+    guard case .string(let user)? = tokens?["userId"], case .string(let access)? = tokens?["accessToken"],
+      case .string(let refresh)? = tokens?["refreshToken"]
+    else { return nil }
+    self.user = user
+    self.name = name
+    accessToken = access
+    refreshToken = refresh
+  }
+
+  var account: Account { Account(user: user, name: name, token: accessToken) }
+
+  static func read() -> Session? {
+    var asked = query
+    asked[kSecReturnData as String] = true
+    var found: AnyObject?
+    guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess, let data = found as? Data
+    else { return nil }
+    return try? JSONDecoder().decode(Session.self, from: data)
+  }
+
+  func write() {
+    guard let data = try? JSONEncoder().encode(self) else { return }
+    Self.clear()
+    var item = Self.query
+    item[kSecValueData as String] = data
+    item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    SecItemAdd(item as CFDictionary, nil)
+  }
+
+  static func clear() { SecItemDelete(query as CFDictionary) }
+}
+
+/// The system passkey sheet, driven by the WebAuthn JSON options a `start` mutation answers and
+/// answering the JSON response its `finish` mutation takes (`vRegistrationResponseJSON`,
+/// `vAuthenticationResponseJSON` in `@convex-dev/auth`).
+@MainActor
+private final class Ceremony: NSObject, ASAuthorizationControllerDelegate,
+  ASAuthorizationControllerPresentationContextProviding
+{
+  private var answer: CheckedContinuation<ASAuthorization, Error>?
+  private let window: UIWindow
+
+  private init(window: UIWindow) { self.window = window }
+
+  /// The window the sheet shows over: the app's key window.
+  private static func shown() throws -> Ceremony {
+    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+    guard let window = windows.first(where: \.isKeyWindow) else {
+      throw Failure(message: "There is no window to show the passkey sheet in.")
+    }
+    return Ceremony(window: window)
+  }
+
+  static func register(_ options: JSON) async throws -> JSON {
+    guard case .string(let rp)? = options["rp"]?["id"], let challenge = bytes(options["challenge"]),
+      let user = bytes(options["user"]?["id"]), case .string(let name)? = options["user"]?["name"]
+    else { throw Failure(message: "The deployment's passkey options are malformed.") }
+    let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rp)
+    let request = provider.createCredentialRegistrationRequest(challenge: challenge, name: name, userID: user)
+    request.userVerificationPreference = .required
+    if case .array(let excluded)? = options["excludeCredentials"] {
+      request.excludedCredentials = excluded.compactMap { bytes($0["id"]) }.map {
+        ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
+      }
+    }
+    guard let made = try await shown().perform(request).credential
+      as? ASAuthorizationPlatformPublicKeyCredentialRegistration,
+      let attestation = made.rawAttestationObject
+    else { throw Failure(message: "The passkey was not made.") }
+    let id = text(made.credentialID)
+    return .object([
+      "id": .string(id), "rawId": .string(id), "type": .string("public-key"),
+      "clientExtensionResults": .object([:]),
+      "response": .object([
+        "clientDataJSON": .string(text(made.rawClientDataJSON)),
+        "attestationObject": .string(text(attestation)),
+        "transports": .array([.string("internal"), .string("hybrid")]),
+      ]),
+    ])
+  }
+
+  static func authenticate(_ options: JSON) async throws -> JSON {
+    guard case .string(let rp)? = options["rpId"], let challenge = bytes(options["challenge"]) else {
+      throw Failure(message: "The deployment's passkey options are malformed.")
+    }
+    let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: rp)
+    let request = provider.createCredentialAssertionRequest(challenge: challenge)
+    request.userVerificationPreference = .required
+    if case .array(let allowed)? = options["allowCredentials"] {
+      request.allowedCredentials = allowed.compactMap { bytes($0["id"]) }.map {
+        ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)
+      }
+    }
+    guard let used = try await shown().perform(request).credential
+      as? ASAuthorizationPlatformPublicKeyCredentialAssertion
+    else { throw Failure(message: "The passkey was not used.") }
+    let id = text(used.credentialID)
+    var response: [String: JSON] = [
+      "clientDataJSON": .string(text(used.rawClientDataJSON)),
+      "authenticatorData": .string(text(used.rawAuthenticatorData)),
+      "signature": .string(text(used.signature)),
+    ]
+    if let handle = used.userID, !handle.isEmpty { response["userHandle"] = .string(text(handle)) }
+    return .object([
+      "id": .string(id), "rawId": .string(id), "type": .string("public-key"),
+      "clientExtensionResults": .object([:]), "response": .object(response),
+    ])
+  }
+
+  private func perform(_ request: ASAuthorizationRequest) async throws -> ASAuthorization {
+    try await withCheckedThrowingContinuation { continuation in
+      answer = continuation
+      let controller = ASAuthorizationController(authorizationRequests: [request])
+      controller.delegate = self
+      controller.presentationContextProvider = self
+      controller.performRequests()
+    }
+  }
+
+  func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+    answer?.resume(returning: authorization)
+    answer = nil
+  }
+
+  func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+    let cancelled = (error as? ASAuthorizationError)?.code == .canceled
+    answer?.resume(throwing: cancelled ? Failure(message: "The passkey was not used.") : error)
+    answer = nil
+  }
+
+  func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor { window }
+
+  /// Base64url without padding, as WebAuthn's JSON writes binary.
+  private static func text(_ data: Data) -> String {
     data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: "=", with: "")
   }
 
-  private static func decode(_ text: String) -> Data? {
+  private static func bytes(_ value: JSON?) -> Data? {
+    guard case .string(let text)? = value else { return nil }
     var base = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
     while base.count % 4 != 0 { base += "=" }
     return Data(base64Encoded: base)
@@ -158,7 +352,7 @@ final class AppModel {
   @ObservationIgnored private var following: AnyCancellable?
 
   init(deploymentUrl: String, siteUrl: String) {
-    let provider = SignIn()
+    let provider = SignIn(deployment: deploymentUrl)
     self.provider = provider
     site = siteUrl.isEmpty ? nil : siteUrl
     client = ConvexClientWithAuth(
@@ -183,14 +377,14 @@ final class AppModel {
         }
     }
     guard case .restore = auth else { return }
-    guard SignIn.remembered != nil else {
+    guard SignIn.remembered else {
       auth = .signedOut
       return
     }
     let result = await client.loginFromCache()
     guard case .restore = auth else { return }
     switch result {
-    case .success(let account): auth = .signedIn(Workspace(app: self, name: account.name))
+    case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
     case .failure: auth = .signedOut
     }
   }
@@ -214,7 +408,7 @@ final class AppModel {
     let result = await client.login()
     guard case .entry(entry) = auth else { return }
     switch result {
-    case .success(let account): auth = .signedIn(Workspace(app: self, name: account.name))
+    case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
     case .failure(let error): auth = .failed(describe(error))
     }
   }

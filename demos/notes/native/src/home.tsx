@@ -39,7 +39,7 @@ const PAGE = 32;
 const RECENT = 5;
 
 function useName(): string {
-  return useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+  return useSyncExternalStore(account.state.subscribe, () => account.name);
 }
 
 /**

@@ -1,52 +1,46 @@
-import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
-
-import { device } from "./device";
-
-import { SCALAR, SignIn } from "../../lib/signin";
 import { Signal } from "../../lib/signal";
 
 /**
- * Who the demo is signed in as: `name` is who the user said they are, `accepted` whether the
- * deployment has accepted the token for it, which a device learns once it reaches the deployment
- * and keeps while offline.
+ * Where sign-in stands, as the app's root reads Convex Auth (`app.tsx`): unread while the
+ * provider reads the session this device holds; signed out with the sign-in a username starts,
+ * whether one is waiting for its passkey and why the last was refused; signed in as the user
+ * `people.me` names, with the sign-out.
  */
-export type AccountState = { readonly name: string | null; readonly accepted: boolean };
+export type AccountState =
+  | { readonly kind: "unread" }
+  | {
+      readonly kind: "signedOut";
+      readonly pending: boolean;
+      readonly refused: string | null;
+      readonly signIn: (username: string) => void;
+    }
+  | {
+      readonly kind: "signedIn";
+      readonly user: string;
+      readonly name: string;
+      readonly signOut: () => void;
+    };
 
 /**
- * The demo's sign-in, kept across launches so a signed-in device stays signed in offline. Hermes
- * has no WebCrypto, so the token's signature is the device module's (`lib/signin.ts`, `SCALAR`).
+ * Who the demo is signed in as, for the screens, menus and drills outside the root: a passkey
+ * sign-in and a sign-out run through the root's Convex Auth hooks, so a drill's sign-in is a tap's.
  */
 export class Account {
-  readonly state = new Signal<AccountState>({ name: null, accepted: false });
+  readonly state = new Signal<AccountState>({ kind: "unread" });
 
-  constructor(private readonly client: ConvexEmbeddedClient) {}
-
-  /** Signs in again as the name this device last signed in with, if any. */
-  open(): void {
-    const name = device.name();
-    if (name !== null) this.signIn(name);
-  }
-
-  signIn(name: string): void {
-    const trimmed = name.trim();
-    if (trimmed === "") return;
-    const signIn = new SignIn(trimmed);
-    device.remember(trimmed);
-    this.state.write({ name: trimmed, accepted: false });
-    this.client.setAuth(
-      async () => {
-        const signed = signIn.signed(Date.now());
-        return `${signed}.${device.sign(signed, SCALAR)}`;
-      },
-      (accepted) => {
-        if (this.state.get().name === trimmed) this.state.write({ name: trimmed, accepted });
-      },
-    );
+  signIn(username: string): void {
+    const now = this.state.get();
+    if (now.kind === "signedOut" && username.trim() !== "") now.signIn(username.trim());
   }
 
   signOut(): void {
-    device.remember(null);
-    this.state.write({ name: null, accepted: false });
-    this.client.clearAuth();
+    const now = this.state.get();
+    if (now.kind === "signedIn") now.signOut();
+  }
+
+  /** The signed-in user's name, `""` while nobody is. */
+  get name(): string {
+    const now = this.state.get();
+    return now.kind === "signedIn" ? now.name : "";
   }
 }

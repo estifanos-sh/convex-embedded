@@ -1,3 +1,4 @@
+import { api } from "$convex/_generated/api";
 import { useQuery } from "convex/react";
 import { useContext, useEffect, useState } from "react";
 import { KeyboardAvoidingView, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -6,23 +7,43 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Shelf } from "./bodies";
 import { QueryBoundary } from "./boundary";
 import { account, drill } from "./client";
+import { useSignInWithUsernamePasskey } from "./passkey";
 import { devices } from "./keys";
 import { DeviceMark } from "./mark";
 import { ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
 import { Button, Field } from "./ui";
 
+import { explain } from "../../lib/passkey";
+
 /** The size of the mark at the head of the first screen. */
 const MARK = 56;
 
 /**
- * The first screen: the name this device signs in as, under this device's own mark, made from its
- * key the moment the store opened, the same mark its other devices will show for it.
+ * The first screen: a username and a passkey (`convex/auth.ts`), under this device's own mark, made
+ * from its key the moment the store opened, the same mark its other devices will show for it. A
+ * free username makes an account with a new passkey, a taken one asks for its passkey. The sign-in
+ * is published to `account`, so a drill's `name:` step signs in as a tap does.
  */
 export function SignInScreen() {
   const colors = usePalette();
   const styles = sheets[useScheme()];
   const insets = useSafeAreaInsets();
   const [name, setName] = useState("");
+  const [refused, setRefused] = useState<string | null>(null);
+  const { signIn, pending } = useSignInWithUsernamePasskey(api.auth);
+  useEffect(() => {
+    account.state.write({
+      kind: "signedOut",
+      pending,
+      refused,
+      signIn: (username) => {
+        setRefused(null);
+        void signIn({ username }).then((result) => {
+          if (result.status === "error") setRefused(explain(result.userError));
+        });
+      },
+    });
+  }, [pending, refused, signIn]);
   const submit = () => account.signIn(name);
   const bodies = useContext(Shelf);
   useEffect(() => {
@@ -50,22 +71,32 @@ export function SignInScreen() {
         <Text style={[text.prose, styles.lede]}>Your pages on every device, online or not.</Text>
         <View style={styles.form}>
           <Field
-            accessibilityLabel="Your name"
-            autoCapitalize="words"
-            autoComplete="name"
+            accessibilityLabel="Username"
+            autoCapitalize="none"
+            autoComplete="username"
             autoCorrect={false}
             onChangeText={setName}
             onSubmitEditing={submit}
-            placeholder="Your name"
+            placeholder="Username"
             returnKeyType="go"
             style={styles.field}
-            textContentType="name"
+            textContentType="username"
             value={name}
           />
-          <Button disabled={name.trim() === ""} label="Continue" onPress={submit} />
+          <Button
+            disabled={name.trim() === "" || pending}
+            label={pending ? "Waiting for your passkey…" : "Continue with a passkey"}
+            onPress={submit}
+          />
         </View>
+        {refused === null ? null : (
+          <Text accessibilityRole="alert" style={[text.footnote, styles.refused]}>
+            {refused}
+          </Text>
+        )}
         <Text style={[text.footnote, styles.footnote]}>
-          Signing in with the same name on another device lets you add it.
+          A new username makes an account with a passkey on this device; a taken one asks for its
+          passkey.
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -90,6 +121,7 @@ function sheet(colors: Palette) {
     form: { marginTop: space.xxxl, maxWidth: 440, gap: space.md },
     field: ios ? { backgroundColor: colors.background.primary } : {},
     footnote: { marginTop: space.md, maxWidth: 440, color: colors.content.secondary },
+    refused: { marginTop: space.md, maxWidth: 440, color: colors.content.error },
   });
 }
 

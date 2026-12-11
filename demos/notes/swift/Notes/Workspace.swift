@@ -55,6 +55,8 @@ struct Refused: Equatable, Identifiable {
 /// and recent pages, the device's keys, and each page opened, held for the session.
 @MainActor @Observable
 final class Workspace {
+  /// The signed-in Convex Auth user, as a `members` row names them.
+  let user: String
   let name: String
   let client: ConvexClient
   let spaces: Pages<SpaceEntry>
@@ -73,8 +75,9 @@ final class Workspace {
   @ObservationIgnored private(set) weak var app: AppModel?
   @ObservationIgnored private var opened: [String: PageModel] = [:]
 
-  init(app: AppModel, name: String) {
+  init(app: AppModel, user: String, name: String) {
     self.app = app
+    self.user = user
     self.name = name
     client = app.client
     spaces = Pages(client, "spaces:list", numItems: 64)
@@ -90,8 +93,6 @@ final class Workspace {
 
   var pinned: Set<String> { Set(pins.results.map(\.id)) }
 
-  /// The principal the demo's sign-in names for this user, as `convex/lib/access.ts` derives it.
-  var user: String { "\(SignIn.issuer)|\(name.trimmingCharacters(in: .whitespaces).lowercased())" }
 
   /// The device's lock as the screens read it, nil while the keys load.
   var lock: KeysState.Kind? { keys.value?.kind }

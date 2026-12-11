@@ -47,7 +47,7 @@ class Composition {
     path: "embedded-demo.store",
     ...(this.telemetry === undefined ? {} : { otel: this.telemetry }),
   });
-  readonly account = new Account(this.client);
+  readonly account = new Account();
   readonly linked = Linked.open(this.client);
   readonly navigator = new Navigator();
   readonly menus = new Menus();
@@ -56,7 +56,6 @@ class Composition {
 
   constructor() {
     void this.client.open().catch(() => undefined);
-    this.account.open();
     AppState.addEventListener("change", (state) => {
       if (state !== "active") this.telemetry?.flush();
     });

@@ -1,5 +1,6 @@
 package dev.convex.embedded.notes
 
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
@@ -31,7 +32,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * (`adb shell am start -n dev.convex.embedded.notes/.NotesActivity -e drill <steps>`). Steps are
  * separated by `;`:
  *
- * - `signin:<name>` signs in;
+ * - `signin:<name>` signs in or up as `name` with a passkey; the system's passkey sheet waits for
+ *   its tap, which the drill's runner gives (`bench/p2p.ts`);
  * - `seed` writes this device's part of the screenshot workspace once `convex run seed:run` wrote
  *   the rest: a private space, sealed here, and the favorites;
  * - `open:<title>` opens the page of that title; `home` closes every screen;
@@ -63,10 +65,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
  */
 object Drill {
-    suspend fun run(app: AppModel, steps: String) {
+    suspend fun run(app: AppModel, activity: Context, steps: String) {
         for (step in steps.split(';').map { it.trim() }.filter { it.isNotEmpty() }) {
             try {
-                step(app, step)
+                step(app, activity, step)
                 Log.i(TAG, "drill $step done")
             } catch (error: CancellationException) {
                 throw error
@@ -76,10 +78,10 @@ object Drill {
         }
     }
 
-    private suspend fun step(app: AppModel, step: String) {
+    private suspend fun step(app: AppModel, activity: Context, step: String) {
         val (verb, rest) = step.split(':', limit = 2).let { it[0] to it.getOrNull(1).orEmpty() }
         if (verb == "signin") {
-            app.signIn(rest)
+            app.signIn(rest, activity)
             (app.auth as? AppModel.Auth.Failed)?.let { Log.i(TAG, "drill signin ${it.message}") }
             return
         }

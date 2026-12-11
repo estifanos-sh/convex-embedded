@@ -62,8 +62,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -188,14 +190,15 @@ private fun Drawer(workspace: Workspace, close: () -> Unit) {
 }
 
 /**
- * Sign-in by name (`demos/notes/lib/signin.ts`): a name, not an account. A second device signing
- * in under a name already used is added by one of that name's devices.
+ * Sign-in with a username and a passkey (`convex/auth.ts`): a free username makes an account with a
+ * new passkey, a taken one asks for its passkey.
  */
 @Composable
 fun SignInScreen(app: AppModel) {
     val scope = rememberCoroutineScope()
+    val activity = LocalContext.current
     var name by remember { mutableStateOf("") }
-    val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim()) } }
+    val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim(), activity) } }
     val failure = (app.auth as? AppModel.Auth.Failed)?.message
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
@@ -209,19 +212,19 @@ fun SignInScreen(app: AppModel) {
             TextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Your name") },
+                label = { Text("Username") },
                 singleLine = true,
                 isError = failure != null,
                 supportingText = failure?.let { failure -> { Text(failure) } },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Go),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(24.dp))
-            Primary("Continue", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
+            Primary("Continue with a passkey", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
             Spacer(Modifier.height(16.dp))
             Text(
-                "Signing in with the same name on another device lets you add it.",
+                "A new username makes an account with a passkey on this device; a taken one asks for its passkey.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

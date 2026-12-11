@@ -95,4 +95,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // The system's own prompt before this phone adds another: `rememberAuthenticationLauncher`.
     implementation("androidx.biometric:biometric-compose:1.4.0")
+    // Passkeys: Credential Manager, and Google Password Manager as its provider below Android 14.
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
 }

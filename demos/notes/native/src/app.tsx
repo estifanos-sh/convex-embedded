@@ -1,5 +1,7 @@
 import { api } from "$convex/_generated/api";
-import { ConvexProvider, usePaginatedQuery, useQuery } from "convex/react";
+import { ConvexAuthProvider, useAuthActions } from "@convex-dev/auth/react";
+import { useConvexAuth, usePaginatedQuery, useQuery } from "convex/react";
+import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
@@ -57,24 +59,59 @@ import { Banner, Button, Empty } from "./ui";
 export function App() {
   return (
     <SafeAreaProvider>
-      <ConvexProvider client={client}>
+      <ConvexAuthProvider
+        client={client}
+        api={{
+          refreshSession: api.auth.refreshSession,
+          signOut: api.auth.signOut,
+          isAuthenticated: api.auth.isAuthenticated,
+        }}
+        storage={secure}
+        ambientSignIns={[]}
+      >
         <Root />
         {ios ? null : <MenuHost />}
-      </ConvexProvider>
+      </ConvexAuthProvider>
       <StatusBar style="auto" />
     </SafeAreaProvider>
   );
 }
 
-/** Signed out, the sign-in; signed in, the workspace for that name, behind its lock. */
+/** The session Convex Auth keeps on this device, in the Keychain or the Android Keystore. */
+const secure = {
+  getItem: SecureStore.getItemAsync,
+  setItem: SecureStore.setItemAsync,
+  removeItem: SecureStore.deleteItemAsync,
+};
+
+/** Signed out, the sign-in; signed in, the workspace of the user `people.me` names, behind its lock. */
 function Root() {
-  const { name } = useSyncExternalStore(account.state.subscribe, account.state.get);
-  if (name === null) return <SignInScreen />;
+  const { isLoading, isAuthenticated } = useConvexAuth();
+  const { signOut } = useAuthActions();
+  if (isLoading) return null;
+  if (!isAuthenticated) return <SignInScreen />;
   return (
     <QueryBoundary fallback={(error, retry) => <Failed error={error} onRetry={retry} />}>
-      <Signed key={name} />
+      <Named signOut={signOut} />
     </QueryBoundary>
   );
+}
+
+/** The workspace once the deployment named the signed-in user, which `account` then holds. */
+function Named({ signOut }: { signOut: () => Promise<void> }) {
+  const me = useQuery(api.people.me, {});
+  useEffect(() => {
+    if (me === undefined || me === null) return;
+    account.state.write({
+      kind: "signedIn",
+      user: me.user,
+      name: me.name,
+      signOut: () => void signOut(),
+    });
+    return () => account.state.write({ kind: "unread" });
+  }, [me?.user, me?.name, signOut]);
+  if (me === undefined || me === null) return null;
+  return <Signed key={me.user} />;
 }
 
 function Signed() {

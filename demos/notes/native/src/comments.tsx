@@ -31,7 +31,7 @@ export function CommentsSheet({
   const create = useMutation(api.comments.create);
   const react = useMutation(api.comments.react);
   const remove = useMutation(api.comments.remove);
-  const me = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+  const me = useSyncExternalStore(account.state.subscribe, () => account.name);
   const [draft, setDraft] = useState("");
   const [failure, setFailure] = useState<Failure | null>(null);
   const fail = (error: unknown) => setFailure(decodeFailure(error));

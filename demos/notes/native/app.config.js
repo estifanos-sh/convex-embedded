@@ -9,6 +9,11 @@ const notes = process.env.NOTES_URL ?? env.NOTES_URL;
 // A build installed beside another of this app (a lane's, on a shared simulator) takes its own
 // identifier: `CONVEX_EMBEDDED_DEMO_SUFFIX=.name` appends to the bundle id and the package.
 const suffix = process.env.CONVEX_EMBEDDED_DEMO_SUFFIX ?? "";
+// The domain the deployment's passkeys belong to (`convex/auth.ts`, `RP_ID`), which this app's
+// passkey ceremonies name; `?mode=developer` (`RP_MODE`) lets a development build read a domain's
+// association straight from it, as a simulator drill's local domain needs.
+const rp = process.env.RP_ID ?? env.RP_ID ?? "embedded.trestle.space";
+const mode = process.env.RP_MODE ?? env.RP_MODE ?? "";
 
 /**
  * `app.json` and what the repository's `.env.local` decides at build time: with `NOTES_URL`, the
@@ -23,7 +28,10 @@ module.exports = ({ config }) => {
     ios: {
       ...config.ios,
       bundleIdentifier: `${config.ios.bundleIdentifier}${suffix}`,
-      ...(host === undefined ? {} : { associatedDomains: [`applinks:${host}`] }),
+      associatedDomains: [
+        `webcredentials:${rp}${mode}`,
+        ...(host === undefined ? [] : [`applinks:${host}`]),
+      ],
     },
     android: {
       ...config.android,

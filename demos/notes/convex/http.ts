@@ -179,13 +179,14 @@ const CORS: Record<string, string> = {
 };
 
 // The domain the passkeys belong to (`auth.ts`, `RP_ID`) vouches for the apps that may use them
-// and open its invite links (`/join`): the iOS app by its team and bundle, the Android app by its
-// package and signing certificates. A domain pointed at this deployment serves both from here;
-// with no app named, each file names none.
-const BUNDLE = "TrestleInc.Embedded";
+// and open its invite links (`/join`): the iOS apps (Swift's and React Native's) by their team and
+// bundles, the Android apps by their packages and signing certificates. A domain pointed at this
+// deployment serves both from here; with no app named, each file names none.
+const BUNDLES = ["TrestleInc.Embedded", "dev.convex.embedded.demo"];
 
 const association = httpAction(async () => {
-  const apps = env.APPLE_TEAM_ID === undefined ? [] : [`${env.APPLE_TEAM_ID}.${BUNDLE}`];
+  const team = env.APPLE_TEAM_ID;
+  const apps = team === undefined ? [] : BUNDLES.map((bundle) => `${team}.${bundle}`);
   return json({
     webcredentials: { apps },
     applinks: { details: [{ appIDs: apps, components: [{ "/": "/join" }] }] },

@@ -44,12 +44,10 @@ data class Refusal(val page: String, val space: String, val title: String, val r
  * One signed-in user's workspace: their spaces and each one's page tree, this device's favorites
  * and recent pages, the device's keys, the pages opened, and where the screen is.
  */
-class Workspace(val app: AppModel, val name: String) {
+/** [user] is the signed-in Convex Auth user, as a `members` row names them. */
+class Workspace(val app: AppModel, val user: String, val name: String) {
     val client = app.client
     val scope = app.scope
-
-    /** The signed-in principal, as a `members` row names it. */
-    val user = SignIn.principal(name)
 
     val spaces = client.pages<SpaceEntry>(scope, "spaces:list", numItems = 32.0) { it.space.id }.whole()
     val pins = client.pages<PageRow>(scope, "local/pins:pinned", numItems = 64.0) { it.id }

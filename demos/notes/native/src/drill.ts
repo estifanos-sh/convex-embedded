@@ -94,7 +94,7 @@ export class Drill {
 
   async #step([verb, id = "", text = ""]: string[], bodies: Bodies): Promise<void> {
     if (verb === "name") {
-      if (this.account.state.get().name !== id) this.account.signIn(id);
+      if (this.account.name !== id) this.account.signIn(id);
       return;
     }
     if (verb === "join") {

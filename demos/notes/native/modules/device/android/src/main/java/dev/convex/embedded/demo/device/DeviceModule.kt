@@ -9,7 +9,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
-import android.util.Base64
 import android.util.Log
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
@@ -23,18 +22,9 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.math.BigInteger
-import java.security.AlgorithmParameters
-import java.security.KeyFactory
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
-import java.security.spec.ECParameterSpec
-import java.security.spec.ECPrivateKeySpec
 import java.util.UUID
 
 private const val PICK = 0x6e6f
-private const val NAME = "notes.name"
-private const val URL = Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
 
 class DeviceModule : Module() {
   private var pending: Promise? = null
@@ -111,26 +101,6 @@ class DeviceModule : Module() {
       clipboard.setPrimaryClip(ClipData.newPlainText("Blocks", text))
     }
 
-    // ES256 over `input` by the P-256 key whose scalar `key` holds, base64url: the JWS signature,
-    // r and s, which WebCrypto writes in the browser and Hermes has no API for.
-    Function("sign") { input: String, key: String ->
-      val parameters = AlgorithmParameters.getInstance("EC")
-      parameters.init(ECGenParameterSpec("secp256r1"))
-      val curve = parameters.getParameterSpec(ECParameterSpec::class.java)
-      val scalar = BigInteger(1, Base64.decode(key, URL))
-      val private = KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(scalar, curve))
-      val signer = Signature.getInstance("SHA256withECDSA")
-      signer.initSign(private)
-      signer.update(input.toByteArray(Charsets.UTF_8))
-      Base64.encodeToString(raw(signer.sign()), URL)
-    }
-
-    Function("name") { -> preferences().getString(NAME, null) }
-
-    Function("remember") { name: String? ->
-      preferences().edit().apply { if (name == null) remove(NAME) else putString(NAME, name) }.apply()
-    }
-
     Function("log") { line: String -> Log.i("drill", line) }
   }
 
@@ -140,21 +110,6 @@ class DeviceModule : Module() {
     val window = activity.window
     val keys = window.callback as? Keys ?: Keys(activity, window.callback).also { window.callback = it }
     keys.backspace = { sendEvent("backspace") }
-  }
-
-  private fun preferences() = context.getSharedPreferences("notes", Context.MODE_PRIVATE)
-
-  /** A DER `SEQUENCE { r, s }` as JWS writes it: r then s, each 32 bytes. */
-  private fun raw(der: ByteArray): ByteArray {
-    val out = ByteArray(64)
-    var at = 2 + (if (der[1].toInt() and 0x80 != 0) der[1].toInt() and 0x7f else 0)
-    for (half in 0..1) {
-      val length = der[at + 1].toInt()
-      val value = der.copyOfRange(at + 2, at + 2 + length).dropWhile { it == 0.toByte() }
-      value.toByteArray().copyInto(out, 32 * half + 32 - value.size)
-      at += 2 + length
-    }
-    return out
   }
 
   private fun jpeg(bytes: ByteArray): ByteArray {

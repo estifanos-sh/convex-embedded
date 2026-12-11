@@ -58,7 +58,7 @@ class NotesActivity : ComponentActivity() {
         get() = (application as NotesApplication).app
 
     private fun drill(intent: Intent) {
-        intent.getStringExtra("drill")?.let { steps -> app.scope.launch { Drill.run(app, steps) } }
+        intent.getStringExtra("drill")?.let { steps -> app.scope.launch { Drill.run(app, this@NotesActivity, steps) } }
     }
 
     /**
@@ -78,12 +78,12 @@ class NotesApplication : android.app.Application() {
 }
 
 /**
- * The app's one composition root: the client signed in by name, the replication link, the peer
+ * The app's one composition root: the client signed in with a passkey, the replication link, the peer
  * session with this user's other devices, and the signed-in [Workspace].
  */
 class AppModel(private val context: Context) {
     val scope: CoroutineScope = MainScope() + Dispatchers.Main.immediate
-    private val signIn = SignIn(context.getSharedPreferences("notes", Context.MODE_PRIVATE))
+    private val signIn = SignIn(context.getSharedPreferences("notes", Context.MODE_PRIVATE), BuildConfig.DEPLOYMENT_URL)
     private val telemetry = BuildConfig.SITE_URL.takeIf { it.isNotEmpty() }?.let { Telemetry(it, BuildConfig.DEPLOYMENT_URL, context) }
     val client = ConvexClientWithAuth(BuildConfig.DEPLOYMENT_URL, signIn, exporter = telemetry)
     val connection = Connection(scope, client, deployed = BuildConfig.DEPLOYMENT_URL.isNotEmpty())
@@ -95,14 +95,14 @@ class AppModel(private val context: Context) {
      * starts, so it never signs out the user who signed in meanwhile.
      */
     sealed interface Auth {
-        /** Signing in again as the name this device signed in with last. */
+        /** Signing in again with the session this device holds. */
         data object Restore : Auth
 
         data object SignedOut : Auth
 
         data class Failed(val message: String) : Auth
 
-        /** Signing in as a name just given. */
+        /** Signing in or up as a username just given, with a passkey. */
         class Entry : Auth
 
         data class SignedIn(val workspace: Workspace) : Auth
@@ -111,7 +111,7 @@ class AppModel(private val context: Context) {
         data class Exit(val done: Job) : Auth
     }
 
-    var auth by mutableStateOf<Auth>(if (signIn.name != null) Auth.Restore else Auth.SignedOut)
+    var auth by mutableStateOf<Auth>(if (signIn.remembered) Auth.Restore else Auth.SignedOut)
         private set
 
     /** The signed-in user's workspace; null while not signed in. */
@@ -144,8 +144,8 @@ class AppModel(private val context: Context) {
         if (auth == Auth.Restore) scope.launch { start(Auth.Restore, client.loginFromCache()) }
     }
 
-    /** Signs in as [name]: the device signs its own token, so this works offline. */
-    suspend fun signIn(name: String) {
+    /** Signs in or up as [name] with a passkey, its sheet shown over [activity]. */
+    suspend fun signIn(name: String, activity: Context) {
         var now = auth
         while (now is Auth.Exit) {
             now.done.join()
@@ -160,7 +160,7 @@ class AppModel(private val context: Context) {
         auth = entry
         signIn.name = name
         val result = try {
-            client.login(context)
+            client.login(activity)
         } catch (error: CancellationException) {
             if (auth === entry) auth = Auth.SignedOut
             throw error
@@ -168,12 +168,12 @@ class AppModel(private val context: Context) {
         start(entry, result)
     }
 
-    private fun start(asked: Auth, result: Result<String>) {
+    private fun start(asked: Auth, result: Result<Account>) {
         if (auth !== asked) return
         auth = result.fold(
-            { name ->
+            { account ->
                 Auth.SignedIn(
-                    Workspace(this, name).also { opened ->
+                    Workspace(this, account.user, account.name).also { opened ->
                         invited?.let { opened.go(Route.Join(it)) }
                         invited = null
                     },

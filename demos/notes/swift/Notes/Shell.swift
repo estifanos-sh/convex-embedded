@@ -21,8 +21,8 @@ struct RootScreen: View {
   }
 }
 
-/// Sign-in by name, signed on this device. A second device signing in as the same name is locked
-/// until one of that name's devices adds it.
+/// Sign-in with a username and a passkey (`convex/auth.ts`): a free username makes an account with
+/// a new passkey, a taken one asks for its passkey.
 private struct SignInScreen: View {
   let app: AppModel
   @State private var name = ""
@@ -42,9 +42,10 @@ private struct SignInScreen: View {
       Text("Your pages on every device, online or not.")
         .font(.body).foregroundStyle(Theme.contentSecondary)
         .padding(.top, Theme.spaceXs)
-      TextField("Your name", text: $name)
+      TextField("Username", text: $name)
         .font(.body)
-        .textContentType(.name)
+        .textContentType(.username)
+        .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .submitLabel(.go)
         .focused($focused)
@@ -54,7 +55,7 @@ private struct SignInScreen: View {
         .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
         .padding(.top, Theme.spaceXxl)
       Button(action: submit) {
-        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue") }
+        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue with a passkey") }
       }
       .buttonStyle(Ink())
       .disabled(blank || entered)
@@ -62,7 +63,7 @@ private struct SignInScreen: View {
       if let failure = app.signInFailure {
         Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
       }
-      Text("Signing in with the same name on another device lets you add it.")
+      Text("A new username makes an account with a passkey on this device; a taken one asks for its passkey.")
         .font(.footnote).foregroundStyle(Theme.contentSecondary)
         .padding(.top, Theme.spaceMd)
       Spacer()

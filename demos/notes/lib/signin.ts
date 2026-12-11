@@ -1,10 +1,9 @@
 /**
  * A development sign-in: a fixed key pair signs a token naming whoever the caller says they are.
  * Anyone holding the repository holds the private key, so the identity it proves is a name, never
- * an account. The notes deployment no longer trusts it (`convex/auth.config.ts` accepts Convex
- * Auth's tokens alone, which the web app's passkey sign-in mints); the bench's application
- * (`packages/embedded/bench/linear/convex/auth.config.ts`) and the native apps, until their
- * passkey sign-in lands, still sign with it.
+ * an account. The notes deployment does not trust it (`convex/auth.config.ts` accepts Convex
+ * Auth's tokens alone, which every notes app's passkey sign-in mints); the bench's application
+ * (`packages/embedded/bench/linear/convex/auth.config.ts`) signs with it.
  */
 export const ISSUER = "https://demo.convex-embedded.dev";
 export const AUDIENCE = "convex-embedded-demo";
@@ -17,9 +16,6 @@ const PUBLIC_KEY = {
 };
 const PRIVATE_KEY = { ...PUBLIC_KEY, d: "0aYELDSi-YdtIPa81QlSg2QKER6Au2eHtvLYnsSweLk" };
 const KEY_ID = "demo";
-
-/** The private key's scalar, base64url, for a host whose JavaScript has no WebCrypto to sign with. */
-export const SCALAR = PRIVATE_KEY.d;
 
 /** The key set an `auth.config.ts` names, as the data URL Convex reads a JWKS from. */
 export const JWKS = `data:text/plain;charset=utf-8;base64,${btoa(

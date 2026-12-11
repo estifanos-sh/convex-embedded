@@ -24,7 +24,7 @@ import type { Space } from "../../lib/workspace";
 const LISTED = 28;
 
 function useName(): string {
-  return useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
+  return useSyncExternalStore(account.state.subscribe, () => account.name);
 }
 
 /** Where sync stands, in one word or two, as the Settings row's title. */
