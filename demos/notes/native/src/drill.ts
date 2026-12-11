@@ -1,5 +1,8 @@
 import { api } from "$convex/_generated/api";
+import type { Id } from "$convex/_generated/dataModel";
 import type { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
+import type { ConnectionState } from "convex/browser";
+import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import { Platform } from "react-native";
 
 import type { Account } from "./account";
@@ -7,13 +10,14 @@ import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
-import { state, unlock } from "./keys";
+import { decodeRequest, state, unlock } from "./keys";
 import type { Joins } from "./joins";
+import type { Linked } from "./linked";
 import type { Navigator } from "./navigator";
 
 import { solid } from "../../lib/kinds";
 import { Signal } from "../../lib/signal";
-import type { Space } from "../../lib/workspace";
+import { spaceName, title, type Space } from "../../lib/workspace";
 
 /**
  * What a `convex-embedded-demo://drill/<steps>` link asks the app to do by itself, through the
@@ -25,8 +29,13 @@ import type { Space } from "../../lib/workspace";
  * `keys.unlock`, as a scan does; `dump` logs each shared space's pages, each its title and its
  * blocks' text; `write:<title>:<text>` makes a page of that title in the first shared space and
  * writes `text` into its one block a key at a time;
+ * `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
+ * the space of that name, its one block `text`; `open:<title>` opens the shared page of that title;
+ * `idle` waits for the socket open and no write unsettled, `offline` for the socket lost, `linked`
+ * for a link to another device; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
+ * first block of `mine` while it watches `theirs`' (`#exchange`), as the Swift app's does;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
- * text, a key a frame, waiting for no write; `open:<page>` opens the page; `enter:<page>:<text>`
+ * text, a key a frame, waiting for no write; `enter:<page>:<text>`
  * opens it, presses Enter at the end of its title and types `text` on the line that opens there, a
  * key a frame, all in the one field ({@link Lead}); `merge:<page>:<at>` presses Enter at `at` in the
  * line under the title and Backspace at the start of the block that splits off. Steps are joined by
@@ -45,15 +54,24 @@ export class Drill {
     private readonly account: Account,
     private readonly navigator: Navigator,
     private readonly joins: Joins,
+    private readonly linked: Linked,
   ) {}
 
-  /** Runs the link's steps after those of every link before it; a link that is no drill is ignored. */
+  /**
+   * Runs the link's steps after those of every link before it, logging `drill <step> done` after
+   * each; a link that is no drill is ignored.
+   */
   follow(url: string | null, bodies: Bodies): void {
     const steps = /^[a-z-]+:\/\/drill\/(.+)$/.exec(url ?? "")?.[1];
     if (steps === undefined) return;
     this.#last = this.#last.then(async () => {
-      for (const step of steps.split(","))
-        await this.#step(step.split(":").map(decodeURIComponent), bodies);
+      for (const step of steps.split(",")) {
+        const parts = step.split(":").map(decodeURIComponent);
+        await this.#step(parts, bodies).catch((error: unknown) =>
+          device.log(`drill ${parts.join(":")} failed: ${String(error)}`),
+        );
+        device.log(`drill ${parts.join(":")} done`);
+      }
     });
   }
 
@@ -76,15 +94,71 @@ export class Drill {
       return;
     }
     if (verb === "request") {
-      const keys = await this.client.query(state, {});
-      console.info(`drill request ${keys.request ?? "none"}`);
+      const keys = await this.#answer(state, {}, (keys) =>
+        keys.kind === "unlocked" || decodeRequest(keys) !== null ? keys : undefined,
+      );
+      device.log(`drill request ${decodeRequest(keys) ?? "none"}`);
       return;
     }
     if (verb === "unlock") {
       await this.client.mutation(unlock, { value: id }).then(
-        () => console.info("drill unlock ok"),
-        (error: unknown) => console.info(`drill unlock ${String(error)}`),
+        () => device.log("drill unlock ok"),
+        (error: unknown) => device.log(`drill unlock ${String(error)}`),
       );
+      return;
+    }
+    if (verb === "idle") {
+      await this.#connection(
+        (state) => state.isWebSocketConnected && state.inflightMutations === 0,
+      );
+      return;
+    }
+    if (verb === "offline") {
+      await this.#connection((state) => !state.isWebSocketConnected && state.hasEverConnected);
+      return;
+    }
+    if (verb === "linked") {
+      await until(this.linked.state, (state) => state.kind === "open" && state.links >= 1);
+      return;
+    }
+    if (verb === "made") {
+      const [kind, title = ""] = id.split("|");
+      await this.client.mutation(api.spaces.create, {
+        kind: kind === "private" ? "private" : "shared",
+        title,
+      });
+      return;
+    }
+    if (verb === "page") {
+      const [name, title = "", text = ""] = id.split("|");
+      await until(this.spaces, (spaces) => spaces.some((held) => spaceName(held) === name));
+      const space = this.spaces.get().find((held) => spaceName(held) === name)?.space._id;
+      if (space === undefined) return;
+      const page = await this.client.mutation(api.pages.create, {
+        space,
+        parent: null,
+        after: null,
+        title,
+      });
+      await this.client.mutation(api.blocks.insert, {
+        space,
+        page,
+        parent: null,
+        after: null,
+        type: "paragraph",
+        props: {},
+        text,
+      });
+      return;
+    }
+    if (verb === "open") {
+      const found = await this.#titled(id);
+      this.navigator.open(found.space, found.page, false);
+      return;
+    }
+    if (verb === "exchange") {
+      const [mine = "", theirs = "", count = "0", gap = "0"] = id.split("|");
+      await this.#exchange(mine, theirs, Number(count), Number(gap));
       return;
     }
     if (verb === "dump") {
@@ -103,7 +177,7 @@ export class Drill {
           });
           shown.push(`${page.title} => ${blocks.page.map((row) => row.content.text).join(" / ")}`);
         }
-        console.info(`drill dump ${held.space._id}: ${shown.sort().join(" || ")}`);
+        device.log(`dump ${held.space._id}: ${shown.sort().join(" || ")}`);
       }
       return;
     }
@@ -131,7 +205,6 @@ export class Drill {
         await this.client.mutation(api.blocks.type, { id: block, text: shown + key, base: shown });
         shown += key;
       }
-      console.info(`drill write ${id} done`);
       return;
     }
     if (verb === "space") {
@@ -148,8 +221,7 @@ export class Drill {
         ? space.space.home
         : space?.space.pages.find((node) => node.page === id)?.page;
     if (space === undefined || page === undefined) return;
-    if (verb === "enter" || verb === "open") this.navigator.open(space.space._id, page, false);
-    if (verb === "open") return;
+    if (verb === "enter") this.navigator.open(space.space._id, page, false);
     const body = bodies.open(space.space._id, page, space.space.kind === "private");
     await until(body.loaded, (loaded) => loaded);
     if (verb === "burst") {
@@ -158,7 +230,111 @@ export class Drill {
     } else if (verb === "enter") await entered(body.lead, text);
     else if (verb === "merge") await merged(body, Number(text));
   }
+
+  /**
+   * Appends `count` letters to the first block of the page titled `mine`, one every `gap` ms, each
+   * logged `drill wrote <i>` once it landed here, while the first block of `theirs` is watched and
+   * its count of letters logged `drill saw <n>` each time it grows; ends once that count is
+   * `count`.
+   */
+  async #exchange(mine: string, theirs: string, count: number, gap: number): Promise<void> {
+    const [own, other] = await Promise.all([this.#titled(mine), this.#titled(theirs)]);
+    const block = await this.#first(own.page);
+    await this.#first(other.page);
+    const seen = new Promise<void>((resolve, reject) => {
+      const shown = { letters: -1 };
+      const stop = this.client.onUpdate(
+        api.pages.blocks,
+        { id: other.page, paginationOpts: ALL },
+        (blocks) => {
+          const letters = (blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length;
+          if (letters <= shown.letters) return;
+          shown.letters = letters;
+          device.log(`drill saw ${letters}`);
+          if (letters < count) return;
+          stop();
+          resolve();
+        },
+        (error) => {
+          stop();
+          reject(error);
+        },
+      );
+    });
+    let text = block.content.text;
+    for (let at = 0; at < count; at++) {
+      const next = text + LETTERS.charAt(at % LETTERS.length);
+      await this.client.mutation(api.blocks.type, { id: block._id, text: next, base: text });
+      text = next;
+      device.log(`drill wrote ${at + 1}`);
+      if (at + 1 < count) await new Promise((resolve) => setTimeout(resolve, gap));
+    }
+    await seen;
+  }
+
+  /** The page titled `name` in one of the shared spaces, once one of them holds it. */
+  async #titled(name: string): Promise<{ space: Id<"spaces">; page: Id<"pages"> }> {
+    await until(this.spaces, (spaces) => spaces.some((held) => held.space.kind === "shared"));
+    const shared = this.spaces.get().filter((held) => held.space.kind === "shared");
+    return await Promise.race(
+      shared.map((held) =>
+        this.#answer(api.pages.list, { space: held.space._id, paginationOpts: ALL }, (pages) => {
+          const page = pages.page.find((row) => title(row) === name);
+          return page === undefined ? undefined : { space: held.space._id, page: page._id };
+        }),
+      ),
+    );
+  }
+
+  /** The page's first block, once it holds one. */
+  #first(page: Id<"pages">) {
+    return this.#answer(
+      api.pages.blocks,
+      { id: page, paginationOpts: ALL },
+      (blocks) => blocks.page[0],
+    );
+  }
+
+  /** What `accept` makes of the query's first result it does not answer `undefined` for. */
+  #answer<Query extends FunctionReference<"query">, Accepted>(
+    query: Query,
+    args: FunctionArgs<Query>,
+    accept: (result: FunctionReturnType<Query>) => Accepted | undefined,
+  ): Promise<Accepted> {
+    return new Promise((resolve, reject) => {
+      const stop = this.client.onUpdate(
+        query,
+        args,
+        (result) => {
+          const accepted = accept(result);
+          if (accepted === undefined) return;
+          stop();
+          resolve(accepted);
+        },
+        (error) => {
+          stop();
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /** Resolves once the client's connection state is one `done` accepts. */
+  #connection(done: (state: ConnectionState) => boolean): Promise<void> {
+    if (done(this.client.connectionState())) return Promise.resolve();
+    return new Promise((resolve) => {
+      const stop = this.client.subscribeToConnectionState((state) => {
+        if (!done(state)) return;
+        stop();
+        resolve();
+      });
+    });
+  }
 }
+
+/** The letters `exchange` appends, the `i`th write the `i`th of them, wrapping. */
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+const ALL = { numItems: 200, cursor: null };
 
 /** The page's last block of text. */
 function last(body: Body): Block | undefined {

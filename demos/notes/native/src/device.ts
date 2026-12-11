@@ -25,6 +25,12 @@ type DeviceModule = {
    */
   drill(): string | null;
   /**
+   * Writes a drill's line to the system log, which a Release build keeps where React Native drops
+   * `console.info`: iOS's unified log (subsystem `dev.convex.embedded.notes`, category `drill`, as
+   * the Swift app's), Android's logcat (tag `drill`).
+   */
+  log(line: string): void;
+  /**
    * A hardware Backspace with the caret at the start of a text field, on Android: React Native's
    * `onKeyPress` hears only a soft keyboard's, through its input connection, never a key event.
    */

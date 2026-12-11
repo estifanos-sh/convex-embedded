@@ -1,10 +1,12 @@
 import CryptoKit
 import ExpoModulesCore
+import OSLog
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
 private let NAME = "notes.name"
+private let DRILL = Logger(subsystem: "dev.convex.embedded.notes", category: "drill")
 
 private final class SigningKeyException: Exception {
   override var reason: String { "The signing key is not base64url." }
@@ -75,6 +77,10 @@ public final class DeviceModule: Module {
       let arguments = ProcessInfo.processInfo.arguments
       guard let at = arguments.firstIndex(of: "-drill"), at + 1 < arguments.count else { return nil }
       return arguments[at + 1]
+    }
+
+    Function("log") { (line: String) in
+      DRILL.notice("\(line, privacy: .public)")
     }
   }
 }

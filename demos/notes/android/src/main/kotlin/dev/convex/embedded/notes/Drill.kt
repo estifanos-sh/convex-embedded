@@ -6,9 +6,15 @@ import android.view.Choreographer
 import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
+import dev.convex.android.SessionState
 import kotlinx.coroutines.CancellationException
 import kotlin.coroutines.resume
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
@@ -36,7 +42,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * - `peers` logs the session's links and each room member's turns and the user carrying them;
  * - `request` logs the text a locked device asks one of its account's devices to scan;
  *   `unlock:<text>` gives a text to `keys.unlock`, as a scan of it does;
- * - `newspace:<title>` makes a shared space of that title on this device and opens it.
+ * - `newspace:<title>` makes a shared space of that title on this device and opens it;
+ * - `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
+ *   the space of that name, its one block `text`;
+ * - `idle` waits for the socket open and no write unsettled, `offline` for the socket lost, `linked`
+ *   for a link to another device;
+ * - `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the first block of `mine` while it
+ *   watches `theirs`', as the Swift app's does.
  *
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
  */
@@ -137,6 +149,12 @@ object Drill {
                 }
                 Log.i(TAG, "drill peers session ${app.session} rooms $rooms")
             }
+            "made" -> made(workspace, rest)
+            "page" -> page(workspace, rest)
+            "idle" -> until { app.connection.link == Connection.Link.Online && app.connection.unsent == 0 }
+            "offline" -> until { app.connection.link == Connection.Link.Offline }
+            "linked" -> until { ((app.session as? SessionState.Open)?.links ?: 0) >= 1 }
+            "exchange" -> exchange(workspace, rest)
             "newspace" -> {
                 workspace.createSpace(private = false, title = rest)
                 until { workspace.spaces.results.any { workspace.name(it) == rest } || workspace.spaces.failure != null }
@@ -152,18 +170,89 @@ object Drill {
             else -> null
         }
 
-    /** Opens the first page titled [title] across the spaces, once its space's pages are read. */
+    /** Opens the first page titled [title] across the spaces, once one of them holds it. */
     private suspend fun open(workspace: Workspace, title: String) {
-        until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
-        for (entry in workspace.spaces.results) {
-            val space = workspace.space(entry.space.id)
-            until { space.pages.status == Pages.Status.Exhausted || space.pages.failure != null }
-            val found = space.pages.results.firstOrNull { it.name == title && it.trashedAt == null } ?: continue
-            workspace.go(Route.Page(found.id, entry.space.id), replace = true)
-            val page = workspace.page(found.id, entry.space.id)
-            until { page.loaded || page.sealed || page.forged || page.unavailable != null }
-            return
+        val (space, id) = titled(workspace, title)
+        workspace.go(Route.Page(id, space), replace = true)
+        val page = workspace.page(id, space)
+        until { page.loaded || page.sealed || page.forged || page.unavailable != null }
+    }
+
+    /** The space and id of the first page titled [title] in the spaces the workspace holds, once one holds it. */
+    private suspend fun titled(workspace: Workspace, title: String): Pair<String, String> {
+        until { workspace.spaces.results.isNotEmpty() }
+        val spaces = workspace.spaces.results.map { it.space.id to workspace.space(it.space.id) }
+        return snapshotFlow {
+            spaces.firstNotNullOfOrNull { (id, space) ->
+                space.pages.results.firstOrNull { it.name == title && it.trashedAt == null }?.let { id to it.id }
+            }
+        }.filterNotNull().first()
+    }
+
+    /** The first block of the page [id], once it holds one. */
+    private suspend fun first(workspace: Workspace, id: String): BlockRow =
+        workspace.client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to id, "paginationOpts" to ALL))
+            .mapNotNull { it.getOrNull()?.page?.firstOrNull() }
+            .first()
+
+    /** A space of [kind] (`shared` or `private`) named [name]. */
+    private suspend fun made(workspace: Workspace, spec: String) {
+        val (kind, name) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
+        workspace.createSpace(private = kind == "private", title = name)
+        until { workspace.spaces.results.any { workspace.name(it) == name } || workspace.spaces.failure != null }
+    }
+
+    /** A page titled [spec]'s second part in the space its first part names, its one block the third. */
+    private suspend fun page(workspace: Workspace, spec: String) {
+        val parts = spec.split('|', limit = 3).takeIf { it.size == 3 } ?: return
+        until { workspace.spaces.results.any { workspace.name(it) == parts[0] } }
+        val space = workspace.spaces.results.firstOrNull { workspace.name(it) == parts[0] }?.space?.id ?: return
+        val client = workspace.client
+        val page = client.mutation<String>("pages:create", mapOf("space" to space, "parent" to null, "after" to null, "title" to parts[1]))
+        client.mutation<String>(
+            "blocks:insert",
+            mapOf(
+                "space" to space, "page" to page, "parent" to null, "after" to null, "type" to "paragraph",
+                "props" to Body.defaults("paragraph"), "text" to parts[2],
+            ),
+        )
+    }
+
+    /**
+     * Appends `n` letters to the first block of the page titled `mine`, one every `ms`, each logged
+     * `drill wrote <i>` once it landed here, while the first block of `theirs` is watched and its
+     * count of letters logged `drill saw <n>` each time it grows; returns once that count is `n`.
+     */
+    private suspend fun exchange(workspace: Workspace, spec: String) = coroutineScope {
+        val parts = spec.split('|').takeIf { it.size == 4 } ?: return@coroutineScope
+        val count = parts[2].toInt()
+        val gap = parts[3].toLong()
+        val client = workspace.client
+        val own = titled(workspace, parts[0]).second
+        val other = titled(workspace, parts[1]).second
+        val block = first(workspace, own)
+        first(workspace, other)
+        val seen = launch {
+            var shown = -1
+            client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to other, "paginationOpts" to ALL))
+                .mapNotNull { result -> result.getOrNull()?.page?.firstOrNull()?.content?.text?.count { it in 'a'..'z' } }
+                .first { letters ->
+                    if (letters > shown) {
+                        shown = letters
+                        Log.i(TAG, "drill saw $letters")
+                    }
+                    letters >= count
+                }
         }
+        var text = block.content.text
+        for (at in 0 until count) {
+            val next = text + LETTERS[at % LETTERS.length]
+            client.mutation<Unit?>("blocks:type", mapOf("id" to block.id, "text" to next, "base" to text))
+            text = next
+            Log.i(TAG, "drill wrote ${at + 1}")
+            if (at + 1 < count) delay(gap)
+        }
+        seen.join()
     }
 
     /**
@@ -286,4 +375,9 @@ object Drill {
     }
 
     private const val TAG = "perf"
+
+    /** The letters `exchange` appends, its `i`th write the `i`th of them, wrapping. */
+    private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
+
+    private val ALL = mapOf("numItems" to 200.0, "cursor" to null)
 }

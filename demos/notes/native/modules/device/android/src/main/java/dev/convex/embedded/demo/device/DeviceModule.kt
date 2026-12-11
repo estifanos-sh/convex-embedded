@@ -10,6 +10,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Base64
+import android.util.Log
 import android.view.KeyEvent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
@@ -129,6 +130,8 @@ class DeviceModule : Module() {
     Function("remember") { name: String? ->
       preferences().edit().apply { if (name == null) remove(NAME) else putString(NAME, name) }.apply()
     }
+
+    Function("log") { line: String -> Log.i("drill", line) }
   }
 
   /** Hands the activity's hardware Backspaces at a field's start to this module's JS listeners. */

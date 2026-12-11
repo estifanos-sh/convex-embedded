@@ -52,7 +52,7 @@ class Composition {
   readonly navigator = new Navigator();
   readonly menus = new Menus();
   readonly joins = new Joins(this.client);
-  readonly drill = new Drill(this.client, this.account, this.navigator, this.joins);
+  readonly drill = new Drill(this.client, this.account, this.navigator, this.joins, this.linked);
 
   constructor() {
     void this.client.open().catch(() => undefined);
