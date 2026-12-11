@@ -199,6 +199,13 @@
   },
   {
     "side": "deployment",
+    "class": "calls lost | row k1's props holds {\"b\":\"t1\"}, plain Convex {\"a\":\"t3\",\"b\":\"t1\"} | ",
+    "seed": 104,
+    "owner": "wpushone",
+    "cause": "a nested held write that logs (#1), a refused record (#2) and a write to the same field (#3): once #3 runs in its own call, the logged held path loses its write; main loses it the same way when the call splits there, and Strict step 1 (Rendered) deletes the path"
+  },
+  {
+    "side": "deployment",
     "class": "calls cost touched | push read chunkHeads",
     "seed": 1,
     "owner": "wfollow",
