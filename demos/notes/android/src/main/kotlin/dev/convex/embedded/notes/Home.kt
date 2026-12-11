@@ -83,7 +83,7 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
             )
         },
         floatingActionButton = {
-            Pen(Modifier.navigationBarsPadding(), "New page") { choosing = true }
+            if (workspace.spaces.results.isNotEmpty()) Pen(Modifier.navigationBarsPadding(), "New page") { choosing = true }
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
@@ -139,20 +139,22 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
 private fun LazyListScope.spaces(workspace: Workspace, create: () -> Unit) {
     val spaces = workspace.spaces
     val failure = spaces.failure
-    item(key = "spaces") { Subheader("Spaces") }
     when {
         spaces.results.isEmpty() && failure != null -> item(key = "spaces-failed") {
             Empty("Your spaces didn’t load", failure, action = "Try again" to spaces::reopen)
         }
         spaces.status == Pages.Status.LoadingFirstPage -> item(key = "spaces-loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
         spaces.results.isEmpty() -> item(key = "spaces-empty") {
-            Empty("No spaces yet", "A space holds pages. Keep one to yourself, or share it with the people you invite.", action = "New space" to create)
+            Empty("Make your first space", "A space holds your pages. Seal it to your own devices, or share it with people you invite.", action = "New space" to create)
         }
         else -> items(spaces.results, key = { "space:" + it.space.id }) { entry -> SpaceItem(workspace, entry) }
     }
 }
 
-/** A space as Home lists it: its name, and how many pages it holds once all have arrived. */
+/**
+ * A space as Home lists it: a glyph for sealed or shared, its name, and under it the same words,
+ * whether this account only views it, and how many pages it holds once all have arrived.
+ */
 @Composable
 private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
     val space = workspace.space(entry.space.id)
@@ -165,13 +167,23 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
         supportingContent = {
             Text(
                 when {
-                    sealedAway -> "Opens once this phone is added"
+                    sealedAway -> "Sealed · opens once this phone is added"
                     space.pages.failure != null -> "Didn’t load. Open it to try again."
-                    count == null -> "Arriving"
-                    entry.space.private -> counted(count, "sealed page")
-                    else -> counted(count, "page")
+                    else -> listOfNotNull(
+                        if (entry.space.private) "Sealed" else "Shared",
+                        if (entry.member.role == "viewer") "View only" else null,
+                        count?.takeIf { it > 0 }?.let { counted(it, "page") },
+                    ).joinToString(" · ")
                 },
             )
+        },
+        leadingContent = {
+            Box(
+                Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(if (entry.space.private) Icon.sealed else Icon.shared, size = Theme.iconLg)
+            }
         },
         trailingContent = if (count == null && !sealedAway && space.pages.failure == null) {
             { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
