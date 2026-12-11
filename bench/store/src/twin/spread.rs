@@ -58,9 +58,6 @@ pub(super) fn write(device: &mut Device, next: &Value, doc: &Value) -> Out<Optio
     let counter = field
         .write(next, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?;
-    if let Some(counter) = counter {
-        device.held.author(NAME, counter, 0);
-    }
     device.persist()?;
     Ok(counter)
 }

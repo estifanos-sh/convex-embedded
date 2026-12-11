@@ -212,7 +212,6 @@ fn written(device: &mut Device, next: &Value) -> Out<()> {
         .write(next, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?
     {
-        device.held.author(NAME, counter, 0);
         device.queue.push(counter);
     }
     device.persist()

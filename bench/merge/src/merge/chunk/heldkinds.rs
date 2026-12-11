@@ -42,6 +42,31 @@ fn held(error: storage::StorageError) -> String {
     error.to_string()
 }
 
+/// `counters` of `name` minted and carried in one call, as the driver's dispatch mints and flies a
+/// push's records (docs/spec/sync/link.yaml, Called).
+fn flown(
+    device: &mut Held,
+    fields: &mut Fields,
+    name: &str,
+    counters: &[i64],
+) -> Result<remote::held::Call, String> {
+    let mut fence = false;
+    let mut cursor = None;
+    for counter in counters {
+        let (_, _, minted) = device
+            .minted(fields, name, *counter, &mut cursor)
+            .map_err(|e| e.to_string())?;
+        fence |= minted;
+    }
+    let entries: Vec<(String, i64)> = counters
+        .iter()
+        .map(|counter| (name.to_owned(), *counter))
+        .collect();
+    device
+        .fly(fields, &entries, fence)
+        .map_err(|e| e.to_string())
+}
+
 /// The heads a fold answered, and every record it refused.
 type Refusals = (Vec<(Vec<String>, Head)>, BTreeSet<i64>);
 
@@ -1522,11 +1547,7 @@ fn counted(landing: Arrival) -> Out<Value> {
         .write(&value::Value::Float64(1.0), version, 0, Mutation::default())
         .map_err(held)?
         .ok_or("a record")?;
-    device.author(NAME, counter, 1);
-    let call = device
-        .send(&mut fields)
-        .map_err(|e| e.to_string())?
-        .ok_or("a call")?;
+    let call = flown(&mut device, &mut fields, NAME, &[counter])?;
     let records: Vec<(u32, i64, Vec<Edited>)> = call
         .records
         .iter()
@@ -1623,11 +1644,7 @@ fn rawed() -> Out<Value> {
         .write(&value::Value::Float64(1.0), version, 0, Mutation::default())
         .map_err(held)?
         .ok_or("a record")?;
-    device.author(NAME, counter, 1);
-    device
-        .send(&mut fields)
-        .map_err(|e| e.to_string())?
-        .ok_or("a call")?;
+    flown(&mut device, &mut fields, NAME, &[counter])?;
     device
         .answer(
             &mut fields,
@@ -1897,11 +1914,7 @@ fn large(name: &str, kind: &Kind, value: &value::Value, added: &value::Value) ->
         .write(&edited, version, 0, Mutation::default())
         .map_err(held)?
         .ok_or("a record")?;
-    device.author(NAME, counter, 1);
-    let call = device
-        .send(&mut fields)
-        .map_err(|e| e.to_string())?
-        .ok_or("a call")?;
+    let call = flown(&mut device, &mut fields, NAME, &[counter])?;
     let records: Vec<(u32, i64, Vec<Edited>)> = call
         .records
         .iter()
@@ -3088,9 +3101,6 @@ fn objects(tree: bool) -> Out<Value> {
         );
     }
     fields.insert(NAME.to_owned(), seeded);
-    for counter in &counters {
-        device.author(NAME, *counter, 0);
-    }
     let waited = !device
         .keys(&mut fields, NAME, None, false)
         .map_err(|e| e.to_string())?;
@@ -3270,13 +3280,7 @@ fn retracted_bare() -> Out<Value> {
                 .ok_or("a record")?,
         );
     }
-    for counter in &counters {
-        device.author(NAME, *counter, 0);
-    }
-    let call = device
-        .send(&mut fields)
-        .map_err(|e| e.to_string())?
-        .ok_or("a call")?;
+    let call = flown(&mut device, &mut fields, NAME, &counters)?;
     let carried = call.records.len();
     let row = list(&[1, 2]);
     let ran = Page {

@@ -314,9 +314,6 @@ fn fly(flown: &mut Held, field: Chars) -> Out<Chars> {
         .map(|(counter, _)| (VERDICTED.to_owned(), counter))
         .collect();
     flown.hold(VERDICTED);
-    for (_, counter) in &entries {
-        flown.author(VERDICTED, *counter, 1);
-    }
     let mut fields = Fields::new();
     fields.insert(
         VERDICTED.to_owned(),

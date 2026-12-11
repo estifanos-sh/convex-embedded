@@ -90,9 +90,6 @@ fn wrote(device: &mut Device, value: &Value) -> Out<Option<(i64, usize)>> {
         .write(value, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?;
     let commands = counter.map_or(0, |counter| field.commands(counter));
-    if let Some(counter) = counter {
-        device.held.author(NAME, counter, 0);
-    }
     device.persist()?;
     Ok(counter.map(|counter| (counter, commands)))
 }

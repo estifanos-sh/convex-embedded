@@ -137,7 +137,6 @@ impl Nest {
             .write(&next, version, (0, Mutation::default()), &mut || Ok(true))
             .map_err(held)?
             .ok_or("the insert changed nothing")?;
-        device.held.author(NAME, counter, 0);
         device.queue.push(counter);
         device.persist()
     }

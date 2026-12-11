@@ -111,7 +111,6 @@ pub(super) fn written(device: &mut Device, next: &[String]) -> Out<usize> {
         return Ok(0);
     };
     let commands = field.commands(counter);
-    device.held.author(NAME, counter, 0);
     device.queue.push(counter);
     device.persist()?;
     Ok(commands)

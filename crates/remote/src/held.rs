@@ -1,6 +1,6 @@
 //! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sequence::Writer;
 use sequence::chunk::codec::Chunk;
@@ -13,9 +13,7 @@ use sequence::chunk::op::{Followed, Op};
 use sequence::chunk::router::Router;
 use sequence::chunk::text::Span;
 use sequence::chunk::values::{Valued, Values};
-use storage::held::{
-    Chars, Containers, Dot, Field, Head, Mutation, Phase, ROW_BOUND, State, Unkeyed,
-};
+use storage::held::{Chars, Containers, Dot, Field, Head, Mutation, Phase, State, Unkeyed};
 pub use storage::held::{Pair, Version};
 use value::{Hex, Reader, Value};
 
@@ -312,32 +310,6 @@ pub enum Settled {
     },
 }
 
-/// docs/spec/sync/link.yaml, Called
-#[derive(Clone, Copy, Debug)]
-pub struct Lines {
-    /// docs/spec/sync/link.yaml, Called
-    pub run: u64,
-    /// docs/spec/sync/link.yaml, Called
-    pub call: u64,
-    pub contexts: u32,
-    /// docs/spec/sync/link.yaml, Called
-    pub per_run: u32,
-    /// docs/spec/sync/link.yaml, Called
-    pub held_back: u32,
-}
-
-impl Default for Lines {
-    fn default() -> Self {
-        Self {
-            run: 800_000,
-            call: 12_000_000,
-            contexts: 64,
-            per_run: 3,
-            held_back: 3,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 struct Tracked {
     writer: Writer,
@@ -373,32 +345,6 @@ fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
     fields.get_mut(name).ok_or_else(|| broken("a held field"))
 }
 
-/// docs/spec/sync/link.yaml, Called
-fn fit(
-    fields: &mut Fields,
-    counts: &BTreeMap<String, usize>,
-    chosen: &[(u64, String, i64)],
-) -> Out<usize> {
-    let mut cut = chosen.len();
-    for (name, count) in counts {
-        let fits = field(fields, name)?.size(ROW_BOUND)?.min(*count);
-        if fits < *count {
-            let mut seen = 0;
-            for (at, (_, field, _)) in chosen.iter().enumerate() {
-                if field == name {
-                    if seen == fits {
-                        cut = cut.min(at);
-                        break;
-                    }
-                    seen += 1;
-                }
-            }
-        }
-    }
-    Ok(cut)
-}
-
-/// docs/spec/fields/log.yaml, Settled
 fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let settled = refusal(fields, name, counter, code)?;
     if settled.is_some() {
@@ -621,7 +567,6 @@ fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
 pub struct Counts {
     pub calls: u64,
     pub fenced: u64,
-    pub kept: u64,
     pub runs: u64,
     pub records: u64,
     /// docs/spec/sync/link.yaml, Counted
@@ -656,15 +601,9 @@ pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
     fields: BTreeMap<String, Hold>,
-    /// docs/spec/sync/link.yaml, Called
-    order: BTreeMap<u64, (String, i64)>,
-    next: u64,
-    cost: BTreeMap<(String, i64), u64>,
     flight: Option<Flight>,
     /// docs/spec/sync/link.yaml, Called
     flown: Writer,
-    /// docs/spec/sync/link.yaml, Called
-    parts: VecDeque<usize>,
     whole: bool,
     /// docs/spec/sync/link.yaml, Folded
     revised: BTreeSet<u64>,
@@ -691,7 +630,6 @@ pub struct Held {
     deferred: BTreeMap<String, (Chunks, u64)>,
     /// docs/spec/fields/log.yaml, Flipped: how many held records each marker still flips.
     flipping: BTreeMap<u64, usize>,
-    pub lines: Lines,
     pub counts: Counts,
 }
 
@@ -702,12 +640,8 @@ impl Held {
             writer,
             retired: Vec::new(),
             fields: BTreeMap::new(),
-            order: BTreeMap::new(),
-            next: 0,
-            cost: BTreeMap::new(),
             flight: None,
             flown: writer,
-            parts: VecDeque::new(),
             whole: false,
             revised: BTreeSet::new(),
             durable: BTreeSet::new(),
@@ -722,7 +656,6 @@ impl Held {
             retracting: BTreeSet::new(),
             deferred: BTreeMap::new(),
             flipping: BTreeMap::new(),
-            lines: Lines::default(),
             counts: Counts::default(),
         }
     }
@@ -882,11 +815,6 @@ impl Held {
                     }
                 }
             }
-            for (name, _) in self.order.values_mut() {
-                if *name == from {
-                    to.clone_into(name);
-                }
-            }
             for (_, name, _) in self
                 .flight
                 .iter_mut()
@@ -895,15 +823,6 @@ impl Held {
                 if *name == from {
                     to.clone_into(name);
                 }
-            }
-            let costs: Vec<_> = self
-                .cost
-                .range((from.clone(), i64::MIN)..=(from.clone(), i64::MAX))
-                .map(|((_, counter), micros)| (*counter, *micros))
-                .collect();
-            for (counter, micros) in costs {
-                self.cost.remove(&(from.clone(), counter));
-                self.cost.insert((to.clone(), counter), micros);
             }
             if self.lagged.remove(&from) {
                 self.lagged.insert(to.clone());
@@ -920,13 +839,6 @@ impl Held {
     /// docs/spec/sync/link.yaml, Folded
     pub fn waited(&mut self) -> bool {
         std::mem::take(&mut self.waiting)
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    pub fn author(&mut self, name: &str, counter: i64, micros: u64) {
-        self.next += 1;
-        self.order.insert(self.next, (name.to_owned(), counter));
-        self.cost.insert((name.to_owned(), counter), micros);
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -1112,102 +1024,6 @@ impl Held {
     }
 
     /// docs/spec/sync/link.yaml, Called
-    pub fn send(&mut self, fields: &mut Fields) -> Out<Option<Call>> {
-        if self.flight.is_some() {
-            return Ok(None);
-        }
-        if let Some(&part) = self.parts.front() {
-            let chosen: Vec<(u64, String, i64)> = self
-                .order
-                .iter()
-                .take(part)
-                .map(|(seq, (name, counter))| (*seq, name.clone(), *counter))
-                .collect();
-            if !chosen.is_empty() {
-                return self.carry(fields, chosen, false).map(Some);
-            }
-            self.parts.clear();
-        }
-        let (run, call) = (self.lines.run, self.lines.call);
-        let most_runs = (self.lines.contexts.saturating_sub(self.lines.held_back)
-            / self.lines.per_run.max(1)) as usize;
-        let named: BTreeSet<String> = self
-            .order
-            .values()
-            .inspect(|_| crate::visit(1))
-            .map(|(name, _)| name.clone())
-            .collect();
-        let mut keyed = BTreeSet::new();
-        for name in named {
-            if self.keys(fields, &name, None, false)? {
-                keyed.insert(name);
-            }
-        }
-        let mut chosen: Vec<(u64, String, i64)> = Vec::new();
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        let (mut runs, mut in_run, mut total) = (1usize, 0u64, 0u64);
-        let mut batch: Option<Writer> = None;
-        let mut unnamed = None;
-        for (seq, (name, counter)) in &self.order {
-            if !keyed.contains(name) {
-                break;
-            }
-            let writer = self.writer_of(fields, name, *counter)?;
-            if batch.is_some_and(|batch| batch != writer) {
-                break;
-            }
-            if !self.goes(fields, name, writer)? {
-                unnamed = Some(name.clone());
-                break;
-            }
-            batch = Some(writer);
-            let micros = self
-                .cost
-                .get(&(name.clone(), *counter))
-                .copied()
-                .unwrap_or(0);
-            if !chosen.is_empty() && micros > run {
-                break;
-            }
-            if !chosen.is_empty() && in_run + micros > run {
-                if runs == most_runs || total + micros > call {
-                    break;
-                }
-                runs += 1;
-                in_run = 0;
-            }
-            if !chosen.is_empty() && total + micros > call {
-                break;
-            }
-            in_run += micros;
-            total += micros;
-            *counts.entry(name.clone()).or_default() += 1;
-            chosen.push((*seq, name.clone(), *counter));
-        }
-        if let Some(name) = &unnamed {
-            self.name(fields, name)?;
-            self.waiting = true;
-        }
-        let mut fence = false;
-        let writer = batch.unwrap_or(self.writer);
-        for (name, count) in &counts {
-            let held = field(fields, name)?;
-            let pair = self
-                .fields
-                .get(name)
-                .ok_or_else(|| broken("field"))?
-                .pair(held);
-            let minted = held.mint(*count, writer, pair)?;
-            fence |= !minted.is_empty();
-        }
-        chosen.truncate(fit(fields, &counts, &chosen)?);
-        if chosen.is_empty() {
-            return Ok(None);
-        }
-        self.carry(fields, chosen, fence).map(Some)
-    }
-
-    /// docs/spec/sync/link.yaml, Called
     pub fn minted(
         &mut self,
         fields: &mut Fields,
@@ -1340,31 +1156,6 @@ impl Held {
     }
 
     /// docs/spec/sync/link.yaml, Called
-    fn runs(&self, call: &Call) -> Vec<usize> {
-        let line = self.lines.run;
-        let mut runs = Vec::new();
-        let (mut count, mut micros) = (0usize, 0u64);
-        for (name, counter, _) in &call.records {
-            let cost = self
-                .cost
-                .get(&(name.clone(), *counter))
-                .copied()
-                .unwrap_or(0);
-            if count > 0 && micros + cost > line {
-                runs.push(count);
-                count = 0;
-                micros = 0;
-            }
-            count += 1;
-            micros += cost;
-        }
-        if count > 0 {
-            runs.push(count);
-        }
-        runs
-    }
-
-    /// docs/spec/sync/link.yaml, Called
     fn carry(
         &mut self,
         fields: &mut Fields,
@@ -1423,7 +1214,10 @@ impl Held {
             fence,
             whole,
         };
-        call.runs = self.runs(&call);
+        // docs/spec/sync/link.yaml, Called: the call's records run as one.
+        if !call.records.is_empty() {
+            call.runs.push(call.records.len());
+        }
         self.counts.runs += call.runs.len() as u64;
         Ok(call)
     }
@@ -1477,7 +1271,7 @@ impl Held {
         &mut self,
         fields: &mut Fields,
         ts: u64,
-        (seq, name, counter): &(u64, String, i64),
+        (_, name, counter): &(u64, String, i64),
         verdict: Verdict,
         verdicted: &mut Verdicted,
         leaving: &mut BTreeMap<String, Vec<i64>>,
@@ -1486,7 +1280,6 @@ impl Held {
         match verdict {
             Verdict::NotRun => field(fields, name)?.keep(*counter),
             verdict @ (Verdict::Applied | Verdict::Replaced | Verdict::Reminted(_)) => {
-                self.order.remove(seq);
                 if let Verdict::Reminted(rows) = &verdict {
                     let tie = writer.tie();
                     let mut edits = Vec::with_capacity(rows.len());
@@ -1523,7 +1316,6 @@ impl Held {
                     .insert(Dot::own(*counter), Tracked::own(writer, ts, folded));
             }
             Verdict::Retracted => {
-                self.order.remove(seq);
                 self.flip(name, *counter);
                 field(fields, name)?.retracted(*counter);
                 self.holding(name)?.pending.insert(
@@ -1536,7 +1328,6 @@ impl Held {
                 self.retracting.insert((ts, name.clone(), *counter));
             }
             Verdict::Refused(code) => {
-                self.order.remove(seq);
                 self.flip(name, *counter);
                 Self::refuse(fields, verdicted, leaving, (name, *counter), code)?;
                 if code == Code::Rejected {
@@ -1591,7 +1382,6 @@ impl Held {
             .flight
             .take()
             .ok_or_else(|| broken("an answer with no call"))?;
-        let part = self.parts.pop_front();
         let mut done: BTreeSet<String> = flight
             .iter()
             .take(verdicted)
@@ -1603,7 +1393,6 @@ impl Held {
                     field(fields, name)?.keep(*counter);
                 }
                 self.whole = true;
-                self.parts.push_front(part.unwrap_or(flight.len()));
             }
             Answer::Rekeyed => {
                 for (_, name, counter) in flight.iter().skip(verdicted) {
@@ -1614,26 +1403,14 @@ impl Held {
                     holding.ask = true;
                     mark(&mut self.dirty, name);
                 }
-                self.parts.push_front(part.unwrap_or(flight.len()));
             }
-            kept @ (Answer::Kept | Answer::Reclaimed) => {
+            Answer::Kept | Answer::Reclaimed => {
                 for (_, name, counter) in flight.iter().skip(verdicted) {
                     field(fields, name)?.keep(*counter);
-                }
-                if let (Answer::Reclaimed, Some(part)) = (kept, part) {
-                    self.parts.push_front(part);
                 }
             }
             Answer::Ran { ts, chunks, .. } => {
                 settled.extend(self.answered(fields, ts, chunks, &mut done)?);
-                let tail = flight
-                    .iter()
-                    .filter(|(seq, _, _)| self.order.contains_key(seq))
-                    .count();
-                if tail > 0 {
-                    self.counts.kept += tail as u64;
-                    self.parts.push_front(tail);
-                }
             }
         }
         for name in done {
@@ -1824,10 +1601,6 @@ impl Held {
         for counter in counters {
             self.flip(name, *counter);
         }
-        self.order
-            .retain(|_, (field, counter)| field != name || !counters.contains(counter));
-        self.cost
-            .retain(|(field, counter), _| field != name || !counters.contains(counter));
     }
 
     /// docs/spec/fields/merge.yaml, Assigned
@@ -2137,7 +1910,6 @@ impl Held {
         for (name, counter) in released {
             self.flip(&name, counter);
         }
-        self.parts.clear();
         self.retired.push(self.writer);
         self.writer = fresh;
         self.dirty = None;

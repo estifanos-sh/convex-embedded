@@ -214,7 +214,6 @@ fn written(device: &mut Device, next: fn(&Value) -> Value) -> Out<(i64, Value)> 
         })
         .map_err(held)?
         .ok_or("the write changed nothing")?;
-    device.held.author(NAME, counter, 0);
     device.persist()?;
     Ok((counter, plain(&device.read()?)))
 }

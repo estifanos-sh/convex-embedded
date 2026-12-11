@@ -120,7 +120,6 @@ fn written(device: &mut Device, next: &Value) -> Out<i64> {
         .write(next, version, (0, Mutation::default()), &mut || Ok(true))
         .map_err(held)?
         .ok_or("the write changed nothing")?;
-    device.held.author(NAME, counter, 0);
     device.persist()?;
     Ok(counter)
 }

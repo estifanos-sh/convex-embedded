@@ -815,9 +815,6 @@ impl Device {
         queue.sort_unstable();
         let mut driver = Held::resume(self.writer, &resumed);
         driver.hold(NAME);
-        for counter in &queue {
-            driver.author(NAME, *counter, 0);
-        }
         driver.placed(
             field
                 .placed()
@@ -1348,7 +1345,6 @@ impl<'a> System<'a> {
         let seed = self.seeds;
         self.seeds += 1;
         let device = self.device(d)?;
-        device.held.author(NAME, counter, 0);
         device.queue.push(counter);
         device.records.push(Kept {
             counter,
