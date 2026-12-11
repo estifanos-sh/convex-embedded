@@ -686,12 +686,15 @@ try {
         }).length;
       const wentBack = { a: back(a), b: back(b) };
       result.wentBack = wentBack;
-      // Crossed while cut: shown before the deployment returned.
+      // Crossed while cut: shown before the deployment returned. A receiver whose exchange ended
+      // before the return showed every write while cut; its lines' host times carry the skew
+      // estimate, which can put the last within milliseconds past `restored`.
+      const cutFor = (at: number) => (ended[at]?.status === "fulfilled" ? Infinity : restored);
       const ab = latencies(a, b, 0)
-        .filter((one) => one.at < restored)
+        .filter((one) => one.at < cutFor(1))
         .map((one) => one.ms);
       const ba = latencies(b, a, 0)
-        .filter((one) => one.at < restored)
+        .filter((one) => one.at < cutFor(0))
         .map((one) => one.ms);
       result.aToB = { crossed: ab.length, p50: percentile(ab, 0.5), max: percentile(ab, 1) };
       result.bToA = { crossed: ba.length, p50: percentile(ba, 0.5), max: percentile(ba, 1) };
