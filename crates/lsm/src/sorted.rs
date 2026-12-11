@@ -1,7 +1,7 @@
 //! docs/spec/storage/lsm.yaml, Slabs; docs/spec/storage/segments.md, Sorted
 
 use std::cmp::Ordering;
-use std::ops::Bound;
+use std::ops::{Bound, ControlFlow};
 
 use crate::Error;
 use crate::frame::{length, varint};
@@ -50,12 +50,13 @@ struct Restart {
 }
 
 /// docs/spec/storage/lsm.yaml, Slabs
+#[derive(Default)]
 struct Writer {
     slabs: Vec<Vec<u8>>,
-    blocks: Vec<(u32, u32)>,
-    index: Vec<Restart>,
     /// docs/spec/storage/lsm.yaml, Slabs
     left: usize,
+    blocks: Vec<(u32, u32)>,
+    index: Vec<Restart>,
     /// docs/spec/storage/lsm.yaml, Slabs
     block: Vec<u8>,
     /// docs/spec/storage/lsm.yaml, Slabs
@@ -74,22 +75,17 @@ impl Writer {
         let work = usize::try_from(work).unwrap_or(usize::MAX);
         let blocks = work.div_ceil(BLOCK) + 1;
         let restarts = entries.div_ceil(RESTART) + blocks;
-        let room = work.saturating_add(4 * restarts).saturating_add(4 * blocks);
         Self {
-            slabs: vec![Vec::with_capacity(room.min(SLAB))],
-            blocks: Vec::new(),
-            index: Vec::with_capacity(restarts),
-            left: room,
-            block: Vec::with_capacity(2 * BLOCK),
-            restarts: Vec::with_capacity(BLOCK / RESTART),
-            last: Vec::new(),
-            entries: 0,
-            open: Tally::default(),
-            tally: Tally::default(),
+            left: work.saturating_add(4 * restarts).saturating_add(4 * blocks),
+            ..Self::default()
         }
     }
 
     fn push(&mut self, key: &[u8], value: Option<&[u8]>) {
+        // docs/spec/storage/segments.md, Sorted
+        if self.block.capacity() == 0 {
+            self.block.reserve_exact(2 * BLOCK);
+        }
         let shared = if self.entries.is_multiple_of(RESTART) {
             self.restarts.push(length(self.block.len()));
             self.index.push(Restart {
@@ -144,7 +140,7 @@ impl Writer {
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    fn carry(&mut self, older: &Sorted, number: usize) -> Result<(), Error> {
+    fn carry(&mut self, older: &Sorted, number: usize) -> Result<u64, Error> {
         self.close();
         let view = older.view(number);
         let mut tally = Tally::default();
@@ -169,8 +165,9 @@ impl Writer {
                 at: length(view.restart(restart)),
             });
         }
+        let work = tally.work;
         self.lay(older.laid(number), tally);
-        Ok(())
+        Ok(work)
     }
 
     fn lay(&mut self, bytes: &[u8], tally: Tally) {
@@ -209,64 +206,130 @@ impl Writer {
     }
 }
 
-impl Sorted {
+/// docs/spec/storage/segments.md, Sorted
+pub(crate) struct Draft {
+    writer: Writer,
+    walk: Walk,
+    node: Option<u32>,
+    stamp: u64,
+    left: u64,
+}
+
+impl Draft {
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn new(
-        memtable: &Memtable,
-        older: Option<&Self>,
-        ranges: &Ranged,
-        stamp: u64,
-        below: &mut crate::version::Below<'_>,
-    ) -> Result<Self, Error> {
-        let mut writer = Writer::new(
-            older.map_or_default(Self::work) + memtable.work(),
-            older.map_or_default(Self::len) + memtable.len(),
-        );
-        let mut walk = Walk::default();
-        let mut old_head = match older {
-            Some(older) => walk.next(older)?,
-            None => None,
-        };
-        let older_stamp = older.map_or_default(|older| older.stamp);
-        memtable.newest(&mut |key, at, value| {
-            while let (Some(held), Some(older)) = (old_head, older) {
-                match walk.key.as_slice().cmp(key) {
-                    Ordering::Less if walk.first && older.carries(&walk, Some(key), ranges)? => {
-                        writer.carry(older, walk.block)?;
-                        old_head = walk.skip(older)?;
-                    }
-                    Ordering::Less => {
-                        if !ranges.hides(&walk.key, older_stamp) {
-                            writer.push(&walk.key, held.value());
-                        }
-                        old_head = walk.next(older)?;
-                    }
-                    Ordering::Equal => {
-                        old_head = walk.next(older)?;
-                        break;
-                    }
-                    Ordering::Greater => break,
-                }
-            }
-            if !ranges.hides(key, at) && (value.is_some() || below.hides(key)?) {
-                writer.push(key, value);
-            }
-            Ok(())
-        })?;
-        while let (Some(held), Some(older)) = (old_head, older) {
-            if walk.first && older.carries(&walk, None, ranges)? {
-                writer.carry(older, walk.block)?;
-                old_head = walk.skip(older)?;
-                continue;
-            }
-            if !ranges.hides(&walk.key, older_stamp) {
-                writer.push(&walk.key, held.value());
-            }
-            old_head = walk.next(older)?;
+    pub(crate) fn new(sealed: &Memtable, older: Option<&Sorted>, stamp: u64) -> Self {
+        let work = older.map_or_default(Sorted::work) + sealed.work();
+        Self {
+            writer: Writer::new(work, older.map_or_default(Sorted::len) + sealed.len()),
+            walk: Walk::default(),
+            node: sealed.first(),
+            stamp,
+            left: work,
         }
-        Ok(writer.finish(stamp))
     }
 
+    /// docs/spec/storage/maintenance.md, Debt
+    pub(crate) const fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) fn advance(
+        &mut self,
+        sealed: &Memtable,
+        older: Option<&Sorted>,
+        ranges: &Ranged,
+        below: &mut crate::version::Below<'_>,
+        budget: u64,
+    ) -> Result<Option<Sorted>, Error> {
+        #[cfg(feature = "counters")]
+        let _sort = crate::counted::Phase::enter("lsm sort");
+        let older_stamp = older.map_or_default(|older| older.stamp);
+        let mut spent = 0u64;
+        let Self {
+            writer,
+            walk,
+            node,
+            left,
+            stamp,
+        } = self;
+        if let Some(from) = *node {
+            *node = sealed.newest(from, &mut |key, at, value| {
+                while let Some(older) = older {
+                    if spent >= budget {
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    let Some(held) = walk.head(older)? else {
+                        break;
+                    };
+                    match walk.key.as_slice().cmp(key) {
+                        Ordering::Less
+                            if walk.first && older.carries(walk, Some(key), ranges)? =>
+                        {
+                            paid(&mut spent, left, writer.carry(older, walk.block)?);
+                            walk.skip();
+                        }
+                        Ordering::Less => {
+                            if !ranges.hides(&walk.key, older_stamp) {
+                                writer.push(&walk.key, held.value());
+                            }
+                            paid(&mut spent, left, cost(&walk.key, held.value()));
+                            walk.pass();
+                        }
+                        Ordering::Equal => {
+                            paid(&mut spent, left, cost(&walk.key, held.value()));
+                            walk.pass();
+                            break;
+                        }
+                        Ordering::Greater => break,
+                    }
+                }
+                if spent >= budget {
+                    return Ok(ControlFlow::Break(()));
+                }
+                if !ranges.hides(key, at) && (value.is_some() || below.hides(key)?) {
+                    writer.push(key, value);
+                }
+                paid(&mut spent, left, cost(key, value));
+                Ok(ControlFlow::Continue(()))
+            })?;
+            if node.is_some() {
+                return Ok(None);
+            }
+        }
+        if let Some(older) = older {
+            while let Some(held) = walk.head(older)? {
+                if spent >= budget {
+                    return Ok(None);
+                }
+                if walk.first && older.carries(walk, None, ranges)? {
+                    paid(&mut spent, left, writer.carry(older, walk.block)?);
+                    walk.skip();
+                    continue;
+                }
+                if !ranges.hides(&walk.key, older_stamp) {
+                    writer.push(&walk.key, held.value());
+                }
+                paid(&mut spent, left, cost(&walk.key, held.value()));
+                walk.pass();
+            }
+        }
+        let done = std::mem::take(writer);
+        Ok(Some(done.finish(*stamp)))
+    }
+}
+
+fn paid(spent: &mut u64, left: &mut u64, cost: u64) {
+    *spent += cost;
+    *left = left.saturating_sub(cost);
+}
+
+/// docs/spec/storage/segments.md, Weight
+fn cost(key: &[u8], value: Option<&[u8]>) -> u64 {
+    (key.len() + value.map_or_default(<[u8]>::len) + 9) as u64
+}
+
+impl Sorted {
     /// docs/spec/storage/segments.md, Sorted
     fn carries(&self, walk: &Walk, bound: Option<&[u8]>, ranges: &Ranged) -> Result<bool, Error> {
         let next = match self.blocks.get(walk.block + 1) {
@@ -376,6 +439,7 @@ impl Sorted {
                 at: 0,
                 key,
                 first: false,
+                after: 0,
             },
             run,
             keys,
@@ -432,6 +496,8 @@ struct Walk {
     at: usize,
     key: Vec<u8>,
     first: bool,
+    /// docs/spec/storage/segments.md, Sorted
+    after: usize,
 }
 
 impl Walk {
@@ -457,10 +523,35 @@ impl Walk {
         Ok(Some(Kept::new(value)))
     }
 
-    fn skip<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
+    /// docs/spec/storage/segments.md, Sorted
+    fn head<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
+        let mut view = sorted.view(self.block);
+        while self.at >= view.end() {
+            if self.block + 1 >= sorted.blocks() {
+                return Ok(None);
+            }
+            self.block += 1;
+            self.at = 0;
+            view = sorted.view(self.block);
+        }
+        self.first = self.at == 0;
+        let (entry, next) = view.entry(self.at)?;
+        rebuild(&mut self.key, &entry)?;
+        self.after = next;
+        let value = entry
+            .value
+            .map(|value| view.entries().get(value).ok_or_else(overrun))
+            .transpose()?;
+        Ok(Some(Kept::new(value)))
+    }
+
+    const fn pass(&mut self) {
+        self.at = self.after;
+    }
+
+    const fn skip(&mut self) {
         self.block += 1;
         self.at = 0;
-        self.next(sorted)
     }
 }
 

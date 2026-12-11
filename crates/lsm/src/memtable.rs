@@ -36,7 +36,8 @@ const VERSION_WORDS: usize = 6;
 const WRITE: u32 = 1 << 31;
 
 /// docs/spec/storage/segments.md, Sorted
-pub(crate) type Newest<'a> = dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<(), Error> + 'a;
+pub(crate) type Newest<'a> =
+    dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<std::ops::ControlFlow<()>, Error> + 'a;
 /// docs/spec/storage/segments.md, Memtable
 type Slot = OnceLock<Box<[u8]>>;
 
@@ -192,7 +193,8 @@ impl Default for Memtable {
             }),
         };
         let mut cursor = memtable.writer();
-        memtable.node(&mut cursor, &[], LEVELS, NIL);
+        // docs/spec/storage/segments.md, Memtable
+        memtable.node(&mut cursor, &[], LEVELS, NIL, 0);
         drop(cursor);
         memtable
     }
@@ -255,13 +257,13 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn take(&self, cursor: &mut Cursor, words: usize) -> u32 {
+    fn take(&self, cursor: &mut Cursor, words: usize, least: usize) -> u32 {
         if cursor.room - cursor.used >= words {
             let address = (cursor.chunk << OFFSET) | cursor.used;
             cursor.used += words;
             return u32::try_from(address).unwrap_or(NIL);
         }
-        let room = words.max(CHUNK);
+        let room = words.max(least);
         let made = cursor.chunks;
         if let Some(slot) = self.chunks.take(made) {
             slot.get_or_init(|| (0..room).map(|_| AtomicU32::new(0)).collect());
@@ -296,8 +298,15 @@ impl Memtable {
     }
 
     /// docs/spec/storage/lsm.yaml, Listed
-    fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u32) -> u32 {
-        let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4));
+    fn node(
+        &self,
+        cursor: &mut Cursor,
+        key: &[u8],
+        height: usize,
+        chain: u32,
+        least: usize,
+    ) -> u32 {
+        let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4), least);
         let record = self.record(address);
         let shape = u32::try_from((key.len() << 8) | height).unwrap_or(u32::MAX);
         Self::fill(record, NODE_SHAPE, [shape, chain, NIL].into_iter());
@@ -312,7 +321,7 @@ impl Memtable {
 
     /// docs/spec/storage/lsm.yaml, Listed
     fn version(&self, cursor: &mut Cursor, value: Option<Placed>, stamp: u64, older: u32) -> u32 {
-        let address = self.take(cursor, VERSION_WORDS);
+        let address = self.take(cursor, VERSION_WORDS, CHUNK);
         let record = self.record(address);
         let (written, slot, at) = match value {
             Some(Placed { shelf, at, len }) => (len & !WRITE | WRITE, shelf, at),
@@ -527,7 +536,7 @@ impl Memtable {
         }
         let version = self.version(&mut cursor, value, stamp, NIL);
         let height = Self::height(&mut cursor);
-        let node = self.node(&mut cursor, key, height, version);
+        let node = self.node(&mut cursor, key, height, version, CHUNK);
         if height > self.top.load(Ordering::Relaxed) {
             self.top.store(height, Ordering::Relaxed);
         }
@@ -630,14 +639,19 @@ impl Memtable {
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn newest(&self, visit: &mut Newest<'_>) -> Result<(), Error> {
+    pub(crate) fn first(&self) -> Option<u32> {
+        Some(self.next(HEAD, 0)).filter(|node| *node != NIL)
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) fn newest(&self, from: u32, visit: &mut Newest<'_>) -> Result<Option<u32>, Error> {
         let load = |record: &[AtomicU32], at: usize| {
             record
                 .get(at)
                 .map_or_default(|word| word.load(Ordering::Relaxed))
         };
         let mut key = Vec::new();
-        let mut node = self.next(HEAD, 0);
+        let mut node = from;
         while node != NIL {
             let record = self.record(node);
             key.clear();
@@ -658,13 +672,15 @@ impl Memtable {
                         .and_then(|shelf| shelf.get(at..at.saturating_add(len)))
                         .unwrap_or_default()
                 });
-                visit(&key, stamp, value)?;
+                if visit(&key, stamp, value)?.is_break() {
+                    return Ok(Some(node));
+                }
             }
             node = record
                 .get(NODE_LINKS)
                 .map_or(NIL, |link| link.load(Ordering::Acquire));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// docs/spec/storage/lsm.yaml, Listed

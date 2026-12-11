@@ -252,7 +252,12 @@ impl Built {
 
 /// `growth.ts`, `Growth.history`: the same steps, with a `reopen` of the held device ending each
 /// probe round.
-fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static str>>) {
+fn history(
+    kind: Kind,
+    axis: Axis,
+    n: usize,
+    rounds: usize,
+) -> (History, Vec<Option<&'static str>>) {
     let at = |of: Axis, base: usize| if of == axis { n } else { base };
     let (items, cycles, records, pending, writers) = (
         at(Axis::Items, 20),
@@ -287,7 +292,7 @@ fn history(kind: Kind, axis: Axis, n: usize) -> (History, Vec<Option<&'static st
     for _ in 0..pending {
         built.write(1, None);
     }
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds {
         for _ in 1..records {
             built.write(0, None);
         }
@@ -410,8 +415,9 @@ fn run(
     kind: Kind,
     axis: Axis,
     n: usize,
+    rounds: usize,
 ) -> Result<BTreeMap<&'static str, Vec<Sample>>, String> {
-    let (history, labels) = history(kind, axis, n);
+    let (history, labels) = history(kind, axis, n, rounds);
     let mut system = System::new(&history, kind.schema(), model, false);
     system.growth = Some(Meter {
         labels,
@@ -596,8 +602,8 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
                 _ => s,
             };
             let (small, big) = (
-                run(model, kind, axis, sized),
-                run(model, kind, axis, 10 * sized),
+                run(model, kind, axis, sized, ROUNDS),
+                run(model, kind, axis, 10 * sized, ROUNDS),
             );
             let (small, big) = match (small, big) {
                 (Ok(small), Ok(big)) => (small, big),
@@ -653,6 +659,101 @@ pub(super) fn sweep(model: &mut Model, kind: Option<&str>, axis: Option<&str>) -
         } else {
             format!("{reds} red")
         }
+    );
+    reds == 0
+}
+
+/// The multiple of its p50 an operation's most expensive steady round may cost (`twin tails`).
+const TAIL: f64 = 4.0;
+/// The counters `twin tails` judges: counted work. Bytes are reported, never judged, since a
+/// bounded reservation (a run's slab, the outbox's zeros) is bytes held, not work done.
+const COUNTED: [&str; 6] = [
+    "allocations",
+    "engine ops",
+    "engine steps",
+    "file writes",
+    "file reads",
+    "ops sent",
+];
+
+/// `twin tails [kind] [rounds]`: the tail gate's rule over the growth sweep's histories, `rounds`
+/// probe rounds at the items axis's `s`, every round the same size (`neutral` writes), so an
+/// operation's counts are judged as they are, not by units: the held device's unsent records grow
+/// a round at a time and would read as a falling cost. Its first round, a first touch, is left out.
+/// Every counter prints p50, p99, p999, max and mean an operation and the round that paid the max;
+/// a counted one ([`COUNTED`]) whose max exceeds [`TAIL`] times its p50 by at least [`SLACK`]
+/// counts is red. Answers whether none was.
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+pub(super) fn tails(model: &mut Model, kind: Option<&str>, rounds: usize) -> bool {
+    let mut reds = 0;
+    for kind in KINDS
+        .into_iter()
+        .filter(|each| kind.is_none_or(|name| name == each.name()))
+    {
+        let sized = match kind {
+            Kind::Text | Kind::Rich => CHARACTERS,
+            Kind::Map => KEYED,
+            _ => 400,
+        };
+        let samples = match run(model, kind, Axis::Items, sized, rounds) {
+            Ok(samples) => samples,
+            Err(failure) => {
+                reds += 1;
+                println!("tails: RED {} failed its checks: {failure}", kind.name());
+                continue;
+            }
+        };
+        for (op, at) in &samples {
+            for (index, counter) in COUNTERS.iter().enumerate() {
+                let mut units: Vec<(f64, usize)> = at
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(round, sample)| {
+                        (sample.counts.get(index).copied().unwrap_or(0) as f64, round)
+                    })
+                    .collect();
+                if units.iter().all(|(unit, _)| *unit == 0.0) {
+                    continue;
+                }
+                units.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let n = units.len();
+                let q = |per_mille: usize| {
+                    units
+                        .get((n * per_mille / 1000).min(n - 1))
+                        .map_or(0.0, |unit| unit.0)
+                };
+                let (max, round) = units.last().copied().unwrap_or((0.0, 0));
+                let mean = units.iter().map(|unit| unit.0).sum::<f64>() / n as f64;
+                let p50 = q(500);
+                let red = COUNTED.contains(counter) && max > TAIL * p50 && max - p50 >= SLACK;
+                reds += usize::from(red);
+                println!(
+                    "tails: {}{} {op} {counter}: p50 {} p99 {} p999 {} max {} (round {round}), mean {}, max/p50 {} over {n}",
+                    if red { "RED " } else { "" },
+                    kind.name(),
+                    fixed(p50),
+                    fixed(q(990)),
+                    fixed(q(999)),
+                    fixed(max),
+                    fixed(mean),
+                    if p50 == 0.0 {
+                        "from 0".to_owned()
+                    } else {
+                        format!("{:.1}x", max / p50)
+                    },
+                );
+            }
+        }
+    }
+    println!(
+        "tails: device {}, max within {TAIL}x of p50 on {}",
+        if reds == 0 {
+            "no red".to_owned()
+        } else {
+            format!("{reds} red")
+        },
+        COUNTED.join(", ")
     );
     reds == 0
 }

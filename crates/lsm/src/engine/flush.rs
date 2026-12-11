@@ -31,8 +31,7 @@ impl Engine {
         state: &mut State,
         segments: Vec<u64>,
     ) -> Result<Option<Frozen>, Error> {
-        let mut mem = state.live.clone();
-        mem.sort(state.stamp, &mut state.below(self.options.filtered))?;
+        let mem = state.live.clone();
         state.log.order()?;
         let frozen = state
             .frozen
@@ -92,9 +91,8 @@ impl Engine {
                     self.publish(&mut state);
                     return Ok((0, Progress::Unfolded));
                 }
-                let mut mem = state.live.clone();
-                mem.sort(state.stamp, &mut state.below(self.options.filtered))?;
-                state.live = Mem::default();
+                let mut mem = std::mem::take(&mut state.live);
+                mem.hold();
                 state.frozen = Some(Frozen {
                     left: mem.work(),
                     log: None,

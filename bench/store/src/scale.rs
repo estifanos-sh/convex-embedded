@@ -25,5 +25,7 @@ pub mod seal;
 pub mod search;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tails;
 
 pub use bench_trace::{flat, gate, linear, none, one};

@@ -88,6 +88,7 @@ impl Engine {
         state.commits += 1;
         let before = state.log.size();
         let deleted = state.live.memtable.deleted();
+        let held = state.live.memtable.held();
         if let Err(error) = state.log.append(&batch.ops, size, durable) {
             if error == Error::Indeterminate {
                 self.end(&mut state);
@@ -111,7 +112,7 @@ impl Engine {
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         // docs/spec/storage/segments.md, Sorted
-        if state.settle(self.options.filtered).is_err() {
+        if state.settle(held, self.options.filtered).is_err() {
             self.end(&mut state);
             self.publish(&mut state);
             return Err(Error::Indeterminate);
@@ -144,7 +145,7 @@ impl Engine {
     }
 
     /// docs/spec/storage/maintenance.md, Debt
-    pub(super) fn share(work: u64, part: u64, room: u64) -> u64 {
+    pub(crate) fn share(work: u64, part: u64, room: u64) -> u64 {
         if part >= room {
             return work;
         }

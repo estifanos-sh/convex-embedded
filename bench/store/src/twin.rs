@@ -1,5 +1,6 @@
 //! `bench-store twin [count] [from] [all]` (the histories, then the growth sweep, `twin/growth.rs`),
-//! `twin growth [kind] [axis]`, `twin seed <n> [size]`, `twin replay '<json>'`: the
+//! `twin growth [kind] [axis]`, `twin tails [kind] [rounds]` (the tail gate's rule, `twin/growth.rs`),
+//! `twin seed <n> [size]`, `twin replay '<json>'`: the
 //! whole-system oracle's device side (`twin pairs`, `twin rekey` and `twin repointed`: the
 //! hand-built re-keys of `twin/pairs.rs`; `twin removed`: a held field's removal, `twin/removed.rs`; `twin raw`: a held field raw and back after a re-key, `twin/raw.rs`; `twin followed`: an `_id` a read gave
 //! written after a rename of its writer, `twin/followed.rs`; `twin declared`: the argument a push names
@@ -2679,6 +2680,15 @@ pub fn run(args: &[String]) -> ExitCode {
             let kind = args.get(1).map(String::as_str);
             let axis = args.get(2).map(String::as_str);
             return if growth::sweep(&mut model, kind, axis) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Some("tails") => {
+            let kind = args.get(1).map(String::as_str);
+            let rounds = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(200);
+            return if growth::tails(&mut model, kind, rounds) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

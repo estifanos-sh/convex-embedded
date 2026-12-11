@@ -11,21 +11,52 @@ use crate::memtable::Memtable;
 use crate::merge::{Member, Merge};
 use crate::ranged::Ranged;
 use crate::segment::{Lane, Near, RESTART, Reach, Segment};
-use crate::sorted::{Kept, Sorted};
+use crate::sorted::{Draft, Kept, Sorted};
 use crate::staged::{Layer, Staged};
 
 /// docs/spec/storage/segments.md, Sorted
-#[derive(Clone)]
 pub(crate) struct Mem {
     pub(crate) memtable: Arc<Memtable>,
+    /// docs/spec/storage/segments.md, Sorted
+    pub(crate) sealed: Option<Sealed>,
     pub(crate) sorted: Option<Arc<Sorted>>,
     pub(crate) ranges: Ranged,
+}
+
+/// docs/spec/storage/segments.md, Sorted
+pub(crate) enum Sealed {
+    Drafted(Arc<Memtable>, Box<Draft>),
+    Held(Arc<Memtable>),
+}
+
+impl Sealed {
+    pub(crate) fn memtable(&self) -> &Memtable {
+        match self {
+            Self::Drafted(memtable, _) | Self::Held(memtable) => memtable,
+        }
+    }
+}
+
+impl Clone for Mem {
+    fn clone(&self) -> Self {
+        Self {
+            memtable: Arc::clone(&self.memtable),
+            sealed: self.sealed.as_ref().map(|sealed| match sealed {
+                Sealed::Drafted(memtable, _) | Sealed::Held(memtable) => {
+                    Sealed::Held(Arc::clone(memtable))
+                }
+            }),
+            sorted: self.sorted.clone(),
+            ranges: self.ranges.clone(),
+        }
+    }
 }
 
 impl Default for Mem {
     fn default() -> Self {
         Self {
             memtable: Arc::new(Memtable::default()),
+            sealed: None,
             sorted: None,
             ranges: Ranged::default(),
         }
@@ -140,41 +171,55 @@ impl Mem {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.memtable.is_empty() && self.sorted.is_none() && self.ranges.is_empty()
+        self.memtable.is_empty()
+            && self.sealed.is_none()
+            && self.sorted.is_none()
+            && self.ranges.is_empty()
+    }
+
+    pub(crate) fn memtables(&self) -> impl Iterator<Item = &Memtable> {
+        std::iter::once(&*self.memtable).chain(self.sealed.as_ref().map(Sealed::memtable))
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn settle(&mut self, stamp: u64, below: &mut Below<'_>) -> Result<(), Error> {
+    pub(crate) fn settle(
+        &mut self,
+        before: usize,
+        stamp: u64,
+        below: &mut Below<'_>,
+    ) -> Result<(), Error> {
         let held = self.memtable.held();
+        if let Some(Sealed::Drafted(sealed, draft)) = &mut self.sealed {
+            let room = sealed.held().saturating_sub(before) as u64;
+            let part = held.saturating_sub(before) as u64;
+            let budget = crate::engine::Engine::share(draft.left(), part, room).max(1);
+            let Some(sorted) =
+                draft.advance(sealed, self.sorted.as_deref(), &self.ranges, below, budget)?
+            else {
+                return Ok(());
+            };
+            self.sorted = Some(Arc::new(sorted));
+            self.sealed = None;
+        }
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
-        if self.memtable.is_empty() || held < sorted {
+        if self.sealed.is_some() || self.memtable.is_empty() || held < sorted {
             return Ok(());
         }
-        self.sort(stamp, below)
+        let sealed = std::mem::take(&mut self.memtable);
+        let draft = Draft::new(&sealed, self.sorted.as_deref(), stamp);
+        self.sealed = Some(Sealed::Drafted(sealed, Box::new(draft)));
+        Ok(())
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn sort(&mut self, stamp: u64, below: &mut Below<'_>) -> Result<(), Error> {
-        if self.memtable.is_empty() {
-            return Ok(());
-        }
-        #[cfg(feature = "counters")]
-        let _sort = crate::counted::Phase::enter("lsm sort");
-        let sorted = Sorted::new(
-            &self.memtable,
-            self.sorted.as_deref(),
-            &self.ranges,
-            stamp,
-            below,
-        )?;
-        self.sorted = Some(Arc::new(sorted));
-        self.memtable = Arc::new(Memtable::default());
-        Ok(())
+    pub(crate) fn hold(&mut self) {
+        *self = self.clone();
     }
 
     /// docs/spec/storage/segments.md, Weight
     pub(crate) fn work(&self) -> u64 {
-        self.memtable.work() + self.sorted.as_deref().map_or_default(Sorted::work)
+        self.memtables().map(Memtable::work).sum::<u64>()
+            + self.sorted.as_deref().map_or_default(Sorted::work)
     }
 
     /// docs/spec/storage/segments.md, Weight
@@ -184,23 +229,26 @@ impl Mem {
             .as_deref()
             .map_or_default(|sorted| (sorted.deleted(), sorted.deleted_work()));
         (
-            self.memtable.deleted() + deleted,
-            self.memtable.deleted_work() + work,
+            self.memtables().map(Memtable::deleted).sum::<u64>() + deleted,
+            self.memtables().map(Memtable::deleted_work).sum::<u64>() + work,
         )
     }
 
     /// docs/spec/storage/segments.md, Weight
     pub(crate) fn len(&self) -> usize {
-        self.memtable.len() + self.sorted.as_deref().map_or_default(Sorted::len)
+        self.memtables().map(Memtable::len).sum::<usize>()
+            + self.sorted.as_deref().map_or_default(Sorted::len)
     }
 
     fn find(&self, key: &[u8], stamp: u64) -> Result<Found<'_>, Error> {
-        if let Some(spot) = self.memtable.get(key, stamp) {
-            let (at, write) = self.memtable.stamp(spot);
-            if !write || self.ranges.hides(key, at) {
-                return Ok(Found::Deleted);
+        for memtable in self.memtables() {
+            if let Some(spot) = memtable.get(key, stamp) {
+                let (at, write) = memtable.stamp(spot);
+                if !write || self.ranges.hides(key, at) {
+                    return Ok(Found::Deleted);
+                }
+                return Ok(Found::Value(memtable.value(spot)));
             }
-            return Ok(Found::Value(self.memtable.value(spot)));
         }
         if let Some(sorted) = &self.sorted {
             #[cfg(feature = "counters")]
@@ -236,29 +284,30 @@ impl Mem {
                 keys: [spare.keys.pop(), spare.keys.pop()],
             })
         };
-        let fresh = copies(Cursor::Fresh(
-            self.memtable.range(lower, upper, descending, stamp),
-        ));
-        match &self.sorted {
-            Some(sorted) => {
-                members.push(Member::new(fresh, &UNRANGED));
-                let walk = spare.walks.pop().unwrap_or_default();
-                members.push(Member::new(
-                    copies(Cursor::Sorted(
-                        sorted.entries((lower, upper), descending, walk),
-                        sorted.stamp,
-                    )),
-                    &self.ranges,
-                ));
-            }
-            None => members.push(Member::new(fresh, &self.ranges)),
+        let mut layers: Vec<Cursor<'a>> = self
+            .memtables()
+            .map(|memtable| {
+                Cursor::Fresh(memtable, memtable.range(lower, upper, descending, stamp))
+            })
+            .collect();
+        if let Some(sorted) = &self.sorted {
+            let walk = spare.walks.pop().unwrap_or_default();
+            layers.push(Cursor::Sorted(
+                sorted.entries((lower, upper), descending, walk),
+                sorted.stamp,
+            ));
+        }
+        let last = layers.len() - 1;
+        for (at, cursor) in layers.into_iter().enumerate() {
+            let ranges = if at == last { &self.ranges } else { &UNRANGED };
+            members.push(Member::new(copies(cursor), ranges));
         }
     }
 }
 
 /// docs/spec/storage/lsm.yaml, Scanned
 enum Cursor<'a> {
-    Fresh(crate::memtable::Entries<'a>),
+    Fresh(&'a Memtable, crate::memtable::Entries<'a>),
     Sorted(crate::sorted::Entries<'a>, u64),
 }
 
@@ -307,12 +356,12 @@ impl<'a> Copies<'a> {
         let mem: &'a Mem = self.mem;
         key.clear();
         let (held, at) = match &mut self.cursor {
-            Cursor::Fresh(entries) => {
+            Cursor::Fresh(memtable, entries) => {
                 let Some(spot) = entries.next_into(key) else {
                     return Ok(None);
                 };
-                let (at, write) = mem.memtable.stamp(spot);
-                (write.then(|| mem.memtable.value(spot)), at)
+                let (at, write) = memtable.stamp(spot);
+                (write.then(|| memtable.value(spot)), at)
             }
             Cursor::Sorted(entries, stamp) => {
                 let Some(held) = entries.next_into(key)? else {

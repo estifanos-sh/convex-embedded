@@ -127,9 +127,10 @@ where it would keep the allocator's pages dirty after the commit freed its own. 
 sized to a page allocator's size classes (7 KiB, nine to a 64 KiB span), so each takes what it holds
 and not the next class up. The tables naming its chunks and its shelves' slots are racks that never
 move, the `k`th holding `1 << k` entries and made when its first entry is taken, so a table costs
-under twice what it has taken and its first entry costs one: a memtable a sort has just emptied
-costs its first chunk, and the commit that first touches it what it stores, whichever commit that
-is, so no count of a commit's work moves with where the sorts fall.
+under twice what it has taken and its first entry costs one: a memtable a seal has just made costs
+its head, in a chunk its own size, and the commit that first touches it its first whole chunk and
+what it stores, whichever commit that is, so no count of a commit's work moves with where the sorts
+fall.
 
 ## Staged
 
@@ -156,31 +157,38 @@ list of a transaction's outbox frames keeps its room by the same rule.
 A log's writes are one memtable over one sorted run: the run holds each key's newest version once,
 in a segment's block encoding (prefix-shared keys in restart runs, each value after its key), laid
 in slabs made once at their size and filled by whole blocks. Once the memtable holds as many bytes
-as the run, the commit that brought it there sorts it into the run: the run's entries and the
-memtable's newest versions merged, the memtable's winning a key both hold, an entry its log's range
+as the run and no sort is under way, the commit that brought it there seals it, stamped at that
+commit, and a fresh memtable takes the next commits; reads search the fresh memtable, then the sealed
+one, then the run. Each later commit then pays its share of sorting the sealed memtable into the run,
+the sort's work left spread over the bytes the fresh memtable may still take before it holds as many
+as the sealed one (as a commit's debt is paced, storage/maintenance.md, Debt), at least one entry, so
+no commit pays for the sort whole and the sort ends before the next is due. A sort that ends inside a commit lets that commit seal the next memtable. A version a reader pins holds the sealed memtable as it lies; the sort under way stays with the live log, and a seal makes nothing a share will lay. A sort merges the run's
+entries and the
+memtable's newest versions, the memtable's winning a key both hold, an entry its log's range
 deletions hide left out, a deletion of the memtable's left out where it hides nothing below the log
 (the frozen log's newest version of its key, else the entry the newest segment holding the key
 holds, as a merge keeps a deletion only where it hides something older, docs/spec/storage/lsm.yaml, Planned), so the
 run holds no deletion of a key written and deleted since the log began, which would grow it, and
 every later sort, with the history, a block of the run whose keys all lie below the memtable's next key and that
 no range deletion stamped after the run touches laid in whole, its entries and their tally as they
-lie, and the new run stamped at that commit, so a range deletion stamped later
-hides its entries and no earlier one does. A fresh memtable then takes the next commits. A freeze
-sorts the whole memtable, so the frozen log a fold reads is a run alone. The commit's frame has
-landed before its sort, so a sort that fails is not the commit's refusal: it answers
+lie, and the new run stamped at the sealing commit, so a range deletion stamped later
+hides its entries and no earlier one does; the run replaces the sealed memtable once both are
+merged. A freeze takes the log's layers as they lie, a sort under way left, and the fold merges
+them. The commit's frame has
+landed before its share, so a share that fails is not the commit's refusal: it answers
 `Indeterminate` and ends the engine, as a failed sync does, and one in a reopen's replay answers the
 open `Indeterminate`, which the owner retries, never `Corrupt`, which resets the store. A reader pinned before the
 sort keeps the memtable and run it pinned, every version it may read among them; a reader pinned
-after reads at a stamp no entry of the run is newer than. The memtable, which holds every version
-of each key, stays within half of what the two hold; since it holds three to four times the bytes
-the run takes for the same writes, a sort adds about a third to the run, and the sorts write about
-twice the bytes logged (a geometric sum, linear in the bytes logged, never quadratic; 1.8 to 2 in
-`bench-store scale memtable`): a log's writes are resident at about half to four fifths of their
-logged bytes where every version in the memtable held 1.7 to 2 times them, and at most about three
-backlogs of log are resident (the live one and the frozen one while it folds). A point read searches the
-memtable, then the run's restarts by their keys, compared where they lie, and walks one restart
+after reads at a stamp no entry of the run is newer than. The memtables hold every version
+of each key, three to four times the bytes the run takes for the same writes, so a sort adds about
+a third to the run, and the sorts write at most about twice the bytes logged (a geometric sum,
+linear in the bytes logged, never quadratic; 1.2 to 1.5 in `bench-store scale memtable`): a log's
+writes are resident at about 0.4 to 0.7 of their logged bytes, at a peak of 1.2 to 1.8, where every
+version in the memtable held 1.7 to 2 times them, and at most about three backlogs of log are
+resident (the live one and the frozen one while it folds). A point read searches the
+memtables, then the run's restarts by their keys, compared where they lie, and walks one restart
 run; a scan merges the
-memtable and the run, the run carrying the log's range deletions, each value read where it lies and
+memtables and the run, the run carrying the log's range deletions, each value read where it lies and
 each key copied out once.
 
 ## Lengths

@@ -294,16 +294,10 @@ pub(crate) struct State {
 
 impl State {
     /// docs/spec/storage/segments.md, Sorted
-    fn below(&self, filtered: fn(&[u8]) -> bool) -> Below<'_> {
-        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
-        Below::new(frozen, &self.segments, filtered)
-    }
-
-    /// docs/spec/storage/segments.md, Sorted
-    fn settle(&mut self, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
+    fn settle(&mut self, before: usize, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
         let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
         let mut below = Below::new(frozen, &self.segments, filtered);
-        self.live.settle(self.stamp, &mut below)
+        self.live.settle(before, self.stamp, &mut below)
     }
 }
 
@@ -480,6 +474,7 @@ impl Engine {
                     &mut live
                 }
             };
+            let before = into.memtable.held();
             let mut along = into.shelve(ops.iter().filter_map(|op| match op {
                 Framed::Write(_, value) => Some(*value),
                 Framed::Delete(_) | Framed::Range(..) => None,
@@ -490,11 +485,11 @@ impl Engine {
             // docs/spec/storage/segments.md, Sorted
             let settled = match frozen.as_mut() {
                 Some((mem, _, _)) if sequence < manifest.first => {
-                    mem.settle(*stamp, &mut Below::new(None, segments, filtered))
+                    mem.settle(before, *stamp, &mut Below::new(None, segments, filtered))
                 }
                 _ => {
                     let below = frozen.as_ref().map(|(mem, _, _)| mem);
-                    live.settle(*stamp, &mut Below::new(below, segments, filtered))
+                    live.settle(before, *stamp, &mut Below::new(below, segments, filtered))
                 }
             };
             unsorted = settled.is_err();
@@ -513,14 +508,10 @@ impl Engine {
                 format!("batch {next} of the store does not read, and later ones do"),
             ));
         }
-        let frozen = match frozen {
-            Some((mut mem, bytes, generation)) => {
-                mem.sort(*stamp, &mut Below::new(None, segments, filtered))
-                    .map_err(|_| Error::Indeterminate)?;
-                Some((mem, bytes, generation))
-            }
-            None => None,
-        };
+        let frozen = frozen.map(|(mut mem, bytes, generation)| {
+            mem.hold();
+            (mem, bytes, generation)
+        });
         let frozen = frozen.map(|(mem, bytes, generation)| Frozen {
             left: mem.work(),
             log: Some(Log::journaled(
@@ -680,7 +671,10 @@ impl Engine {
         let state = self.state()?;
         let mut tally = [0; 2];
         for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let made = mem.memtable.tally();
+            let made = mem.memtables().fold([0, 0], |[a, b], memtable| {
+                let [c, d] = memtable.tally();
+                [a + c, b + d]
+            });
             let sorted = mem
                 .sorted
                 .as_deref()
@@ -697,7 +691,10 @@ impl Engine {
         let state = self.state()?;
         let mut census = [0; 2];
         for mem in std::iter::once(&state.live).chain(state.frozen.as_ref().map(|held| &held.mem)) {
-            let [keys, versions] = mem.memtable.census();
+            let [keys, versions] = mem.memtables().fold([0, 0], |[a, b], memtable| {
+                let [c, d] = memtable.census();
+                [a + c, b + d]
+            });
             let sorted = mem
                 .sorted
                 .as_deref()
@@ -720,7 +717,10 @@ impl Engine {
         let version = self.pin()?;
         let (mut values, mut sorted_held) = (0, 0);
         for mem in version.mems() {
-            values += mem.memtable.values();
+            values += mem
+                .memtables()
+                .map(crate::memtable::Memtable::values)
+                .sum::<u64>();
             if let Some(sorted) = &mem.sorted {
                 values += sorted.values()?;
                 sorted_held += sorted.held() as u64;
@@ -1077,7 +1077,9 @@ pub struct Sorts {
 #[cfg(feature = "counters")]
 fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Error> {
     let held = |mem: &Mem| {
-        (mem.memtable.held()
+        (mem.memtables()
+            .map(crate::memtable::Memtable::held)
+            .sum::<usize>()
             + mem
                 .sorted
                 .as_deref()
@@ -1087,6 +1089,7 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
     let mut stamp = 0u64;
     let mut out = Sorts::default();
     for batch in batches {
+        let fresh = mem.memtable.held();
         let mut along = mem.shelve(batch.ops.points().filter_map(|(_, value)| value));
         for (key, value) in batch.ops.points() {
             stamp += 1;
@@ -1096,13 +1099,12 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
         let before = held(&mem);
         let run = mem.sorted.clone();
         let start = instructions();
-        mem.settle(stamp, &mut Below::new(None, &[], |_| true))?;
-        let took = instructions() - start;
+        mem.settle(fresh, stamp, &mut Below::new(None, &[], |_| true))?;
+        out.instructions += instructions() - start;
         if let Some(sorted) = mem.sorted.as_ref()
             && !run.as_ref().is_some_and(|run| Arc::ptr_eq(run, sorted))
         {
             out.sorts += 1;
-            out.instructions += took;
             out.written += sorted.held() as u64;
             out.peak = out.peak.max(before + sorted.held() as u64);
         }
@@ -1133,13 +1135,15 @@ pub fn probe(
             mem.write(key, placed, stamp);
         }
     }
-    let sorted = crate::sorted::Sorted::new(
-        &mem.memtable,
-        None,
-        &mem.ranges,
-        stamp,
-        &mut Below::new(None, &[], |_| true),
-    )?;
+    let sorted = crate::sorted::Draft::new(&mem.memtable, None, stamp)
+        .advance(
+            &mem.memtable,
+            None,
+            &mem.ranges,
+            &mut Below::new(None, &[], |_| true),
+            u64::MAX,
+        )?
+        .ok_or_else(|| Error::corrupt("a sorted run", "a whole sort left work"))?;
     let mut keys = Vec::new();
     let mut entries = mem
         .memtable

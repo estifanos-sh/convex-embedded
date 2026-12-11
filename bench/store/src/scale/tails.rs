@@ -1,0 +1,179 @@
+//! `scale tails`: each LSM operation's distribution, counted per operation, beside its wall time.
+//! A commit (the author's cost: its append, its sort and any backpressure payment) and the step a
+//! host runs after it (`Wake::Commit`, as the core's exchange takes one) are measured apart, each
+//! over the commits of two shapes until the log has frozen and folded several times: a held
+//! page's write, 12 keys of about 58 bytes, and replicated inserts, a row and eleven index keys,
+//! 100 rows a commit. For each, p50, p99, p999 and max of allocations, bytes allocated, file
+//! writes, file bytes and wall ns, and the operation that paid the max.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Instant;
+
+use lsm::counted::{Counted, Counts};
+use lsm::{Engine, Error, Io, MemoryIo, Next, Options, Wake};
+
+use crate::HEAP;
+
+const COUNTERS: [&str; 5] = [
+    "allocations",
+    "allocated",
+    "file writes",
+    "file bytes",
+    "ns",
+];
+
+struct Ids(u64);
+
+impl Ids {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut drawn = self.0;
+        drawn = (drawn ^ (drawn >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        drawn = (drawn ^ (drawn >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        drawn ^ (drawn >> 31)
+    }
+}
+
+fn files(counts: &Counts) -> [u64; 2] {
+    counts
+        .read()
+        .iter()
+        .fold([0, 0], |[w, b], t| [w + t.writes, b + t.bytes])
+}
+
+#[derive(Default)]
+struct Series {
+    samples: Vec<[u64; 5]>,
+    phases: Vec<bench_trace::phases::Totals>,
+}
+
+impl Series {
+    fn measure<R>(&mut self, counts: &Counts, run: impl FnOnce() -> R) -> R {
+        bench_trace::phases::clear();
+        let before = files(counts);
+        let began = Instant::now();
+        let (usage, result) = HEAP.measure(run);
+        let ns = u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let after = files(counts);
+        self.samples.push([
+            usage.blocks,
+            usage.allocated,
+            after[0] - before[0],
+            after[1] - before[1],
+            ns,
+        ]);
+        self.phases.push(bench_trace::phases::take());
+        result
+    }
+
+    fn print(&self, label: &str) {
+        let n = self.samples.len();
+        println!("tails {label}: {n} operations");
+        for (at, counter) in COUNTERS.iter().enumerate() {
+            let mut values: Vec<(u64, usize)> = self
+                .samples
+                .iter()
+                .enumerate()
+                .map(|(op, s)| (s[at], op))
+                .collect();
+            values.sort_unstable();
+            let q = |per_mille: usize| {
+                values
+                    .get((n * per_mille / 1000).min(n.saturating_sub(1)))
+                    .map_or(0, |v| v.0)
+            };
+            let (max, op) = values.last().copied().unwrap_or((0, 0));
+            let phased = self.phases.get(op).map_or_else(String::new, |totals| {
+                totals
+                    .iter()
+                    .map(|(label, [entries, blocks, bytes])| {
+                        format!("{label} x{entries} {blocks} allocs {bytes} B")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            });
+            let total: u64 = values.iter().map(|v| v.0).sum();
+            let over = values.iter().filter(|v| v.0 > 2 * q(500).max(1)).count();
+            println!(
+                "tails {label} {counter}: p50 {} p99 {} p999 {} max {max} (op {op}, {} per mille of the total), mean {}, {over} ops above 2x p50; max op's phases: {phased}",
+                q(500),
+                q(990),
+                q(999),
+                max * 1000 / total.max(1),
+                total / n.max(1) as u64,
+            );
+        }
+    }
+}
+
+/// One commit's keys and values.
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn held(ids: &mut Ids, at: usize) -> Rows {
+    let subscription = ids.next().to_be_bytes();
+    (0..12u8)
+        .map(|kind| {
+            let mut key = b"\x07held".to_vec();
+            key.extend_from_slice(&subscription);
+            key.push(kind);
+            key.extend_from_slice(&ids.next().to_be_bytes()[..6]);
+            (key, vec![u8::try_from(at % 251).unwrap_or(0); 20])
+        })
+        .collect()
+}
+
+fn inserts(ids: &mut Ids, _: usize) -> Rows {
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        let id = ids.next().to_be_bytes();
+        let mut doc = b"\x02doc\x00\x11".to_vec();
+        doc.extend_from_slice(&id);
+        rows.push((doc, vec![0x61; 120]));
+        for index in 0..11u8 {
+            let mut key = b"\x03idx\x00\x11".to_vec();
+            key.push(index);
+            key.extend_from_slice(&ids.next().to_be_bytes()[..4]);
+            key.extend_from_slice(&id);
+            rows.push((key, id.to_vec()));
+        }
+    }
+    rows
+}
+
+fn shape(label: &str, commits: usize, make: fn(&mut Ids, usize) -> Rows) -> Result<(), Error> {
+    bench_trace::phased();
+    let counts: &'static Counts = Box::leak(Box::default());
+    let io: Arc<dyn Io> = Arc::new(Counted::new(Arc::new(MemoryIo::new()), counts));
+    let engine = Arc::new(Engine::spooled(io, label, Options::default())?);
+    let mut ids = Ids(7);
+    let (mut commit, mut step) = (Series::default(), Series::default());
+    for at in 0..commits {
+        let rows = make(&mut ids, at);
+        commit.measure(counts, || {
+            let mut txn = engine.transaction();
+            for (key, value) in &rows {
+                txn.write(key, value);
+            }
+            txn.commit(false)
+        })?;
+        let maintenance = engine.maintenance();
+        if let Next::Step { budget } = maintenance.wake(Wake::Commit)? {
+            step.measure(counts, || maintenance.step(budget))?;
+        }
+    }
+    commit.print(&format!("{label} commit"));
+    step.print(&format!("{label} step"));
+    Ok(())
+}
+
+pub fn run() -> ExitCode {
+    let measured = shape("held", 60_000, held).and_then(|()| shape("inserts", 2_000, inserts));
+    match measured {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            println!("tails: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
