@@ -299,17 +299,19 @@ class Socket {
    * footprint; and each session's last push there. */
   readonly #commits: {
     session: Session;
+    /** The replica a push ran for, none for a job. */
+    device?: string;
     job: boolean;
     name: string;
     footprint: Versions["footprint"];
   }[] = [];
-  readonly #pushed = new Map<Session, number>();
+  readonly #pushed = new Map<string, number>();
   /** Each `embedded:push` a device core's session ran: its nested calls, the documents it read and
    * wrote, and the reads Convex's OCC check would find written, by `table.index`, were it run beside
    * each push of another session or job committed since its session's push before it (a device
    * sends its next push once the last is answered; a job its push scheduled runs beside it), with
    * the records it carried and those it answered. */
-  readonly #pushes: (Counted & { session: Session; at: number; since: number | undefined })[] = [];
+  readonly #pushes: (Counted & { device: string; at: number; since: number | undefined })[] = [];
   /** Each scheduled job run, in commit order, with what it spent. */
   readonly settles: Ran[] = [];
   /** Each pull kind's runs, the index ranges and point reads they spent and their component
@@ -548,25 +550,28 @@ class Socket {
           Object(Reflect.get(Object(value), "trace")),
           "segments",
         );
-        this.#push({
-          calls: this.#registry.calls - calls,
-          components: this.#components(called),
-          crossed: this.#crossed(crossing),
-          reads: this.#reads(reading),
-          read: spent?.documentsRead ?? 0,
-          written: spent?.documentsWritten ?? 0,
-          tabled: this.#store.tabled,
-          segments: Object.fromEntries(
-            (Array.isArray(segments) ? segments : []).map((segment: unknown) => [
-              String(Reflect.get(Object(segment), "name")),
-              Number(Reflect.get(Object(segment), "ms")),
-            ]),
-          ),
-          sent:
-            length(Reflect.get(Object(request), "records")) +
-            length(Reflect.get(Object(request), "asked")),
-          answered: length(Reflect.get(Object(value), "answers")),
-        });
+        this.#push(
+          {
+            calls: this.#registry.calls - calls,
+            components: this.#components(called),
+            crossed: this.#crossed(crossing),
+            reads: this.#reads(reading),
+            read: spent?.documentsRead ?? 0,
+            written: spent?.documentsWritten ?? 0,
+            tabled: this.#store.tabled,
+            segments: Object.fromEntries(
+              (Array.isArray(segments) ? segments : []).map((segment: unknown) => [
+                String(Reflect.get(Object(segment), "name")),
+                Number(Reflect.get(Object(segment), "ms")),
+              ]),
+            ),
+            sent:
+              length(Reflect.get(Object(request), "records")) +
+              length(Reflect.get(Object(request), "asked")),
+            answered: length(Reflect.get(Object(value), "answers")),
+          },
+          String(Reflect.get(Object(request), "replicaId")),
+        );
       }
       response = {
         success: true,
@@ -637,19 +642,19 @@ class Socket {
     );
   }
 
-  /** Keeps the push that just committed, with the commits since its session's push before it,
-   * which {@link pushes} checks it against. */
-  #push(counted: Counted): void {
-    const session = this.#session;
+  /** Keeps the push that just committed, with the commits since its device's push before it,
+   * which {@link pushes} checks it against: a device is its replica, whichever seat sent it. */
+  #push(counted: Counted, device: string): void {
     this.#pushes.push({
       ...counted,
-      session,
+      device,
       at: this.#commits.length,
-      since: this.#pushed.get(session),
+      since: this.#pushed.get(device),
     });
-    this.#pushed.set(session, this.#commits.length);
+    this.#pushed.set(device, this.#commits.length);
     this.#commits.push({
-      session,
+      session: this.#session,
+      device,
       job: false,
       name: "embedded:push",
       footprint: this.#store.footprint,
@@ -658,13 +663,13 @@ class Socket {
 
   /** Each push counted, its conflicts found only when asked, outside every answer. */
   get pushes(): (Counted & { push: string[]; settle: string[] })[] {
-    return this.#pushes.map(({ session, at, since, ...counted }) => {
+    return this.#pushes.map(({ device, at, since, ...counted }) => {
       const footprint = this.#commits[at]?.footprint ?? { reads: [], writes: [] };
       const beside = since === undefined ? [] : this.#commits.slice(since + 1, at);
       const conflicts = (job: boolean): string[] => [
         ...new Set(
           beside
-            .filter((commit) => (job ? commit.job : !commit.job && commit.session !== session))
+            .filter((commit) => (job ? commit.job : !commit.job && commit.device !== device))
             .flatMap((commit) =>
               [
                 ...this.#store.overlap(footprint.reads, commit.footprint.writes),

@@ -52,13 +52,6 @@
   },
   {
     "side": "scale",
-    "harness": "core pushed keystroke",
-    "gate": "two devices' pushes into disjoint rows meet no write conflict with each other or a job at depths 1, 19 and 1000",
-    "owner": "wpushtrace",
-    "cause": "two devices' pushes into their own notes conflict on admissions.by_writer: 30 of 1016 pushes (plain) and 34 of 1018 (text) at depth 1000, 2 of 21 (text) at 19; every push reads the by_writer range another device's push writes"
-  },
-  {
-    "side": "scale",
     "harness": "core spaced keystroke",
     "gate": "a keystroke push reads and writes within 1.6x a plain Convex patch of the rows it touches plus the documents the spec names (principles.Cost)",
     "owner": "wfollow / P3",
