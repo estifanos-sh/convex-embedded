@@ -133,6 +133,49 @@ impl Ranged {
         below.filter(|node| key < &*node.upper)
     }
 
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn fragment(&self, key: &[u8]) -> Option<(&[u8], &[u8])> {
+        self.holding(key).map(|node| (&*node.lower, &*node.upper))
+    }
+
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn older(&self, key: &[u8], stamp: u64) -> bool {
+        self.holding(key).is_some_and(|node| node.stamp < stamp)
+    }
+
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn point(&mut self, key: &[u8], stamp: u64) {
+        if self.holding(key).is_some_and(|node| *node.lower == *key) {
+            return;
+        }
+        let mut upper = Vec::with_capacity(key.len() + 1);
+        upper.extend_from_slice(key);
+        upper.push(0);
+        self.paint(key, &upper, stamp);
+    }
+
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn after(&self, key: &[u8], descending: bool) -> Option<&[u8]> {
+        let mut link = &self.root;
+        let mut found: Option<&Node> = None;
+        while let Some(node) = link {
+            let past = if descending {
+                *node.lower < *key
+            } else {
+                *node.lower > *key
+            };
+            if past {
+                found = Some(node);
+            }
+            link = if past == descending {
+                &node.right
+            } else {
+                &node.left
+            };
+        }
+        found.map(|node| &*node.lower)
+    }
+
     /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn hides(&self, key: &[u8], stamp: u64) -> bool {
         self.holding(key).is_some_and(|node| node.stamp > stamp)

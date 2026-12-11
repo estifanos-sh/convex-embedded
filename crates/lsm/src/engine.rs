@@ -1123,7 +1123,7 @@ pub fn probe(
     rounds: usize,
 ) -> Result<Probe, Error> {
     let settled = sorts(&batches, instructions)?;
-    let mem = Mem::default();
+    let mut mem = Mem::default();
     let mut stamp = 0u64;
     let mut logged = 0u64;
     for batch in batches {

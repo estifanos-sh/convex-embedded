@@ -189,7 +189,133 @@ fn outbox(held: usize, rounds: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// A scan past `n` keys a range deletion in memory hides, the next live key beyond them: its
+/// allocations and wall ns, the median of 21 (lsm.yaml, Merged: a hidden source is moved past the
+/// range by its index).
+fn ranges(n: usize) -> Result<(), Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let engine = Arc::new(Engine::spooled(io, "ranges", Options::default())?);
+    let key = |at: usize| format!("k{at:09}").into_bytes();
+    for chunk in (0..n).collect::<Vec<_>>().chunks(1_000) {
+        let mut txn = engine.transaction();
+        for &at in chunk {
+            txn.write(key(at), b"v");
+        }
+        txn.commit(false)?;
+    }
+    let mut txn = engine.transaction();
+    txn.delete_range(key(0), key(n));
+    txn.commit(false)?;
+    let mut txn = engine.transaction();
+    txn.write(key(n), b"live");
+    txn.commit(false)?;
+    let txn = engine.transaction();
+    let lower = key(0);
+    let mut samples = Vec::new();
+    for _ in 0..21 {
+        let began = Instant::now();
+        let (usage, rows) = HEAP.measure(|| {
+            txn.scan(
+                std::ops::Bound::Included(lower.as_slice()),
+                std::ops::Bound::Unbounded,
+                lsm::Order::Asc,
+                1,
+            )
+        });
+        let rows = rows?;
+        samples.push((began.elapsed().as_nanos(), usage.blocks, rows.len()));
+    }
+    samples.sort_unstable();
+    let (ns, blocks, rows) = samples[10];
+    println!(
+        "tails ranges {n} hidden: scan of one live key {ns} ns, {blocks} allocations, {rows} rows"
+    );
+    Ok(())
+}
+
+/// `h` keys under one prefix, then each deleted in a commit of its own and followed by a seek for
+/// the first live key under the prefix, limit 1, as a held field's answers each delete their own
+/// entry and the next answer seeks the first one left: the steps the seeks took, total and the
+/// last's, with the keys in the memtable and again once a fold laid them in a segment.
+fn tombstones(h: usize, folded: bool) -> Result<(), Error> {
+    let io: Arc<dyn Io> = Arc::new(MemoryIo::new());
+    let engine = Arc::new(Engine::spooled(io, "tombstones", Options::default())?);
+    let key = |at: usize| format!("\x05unanswered\x00field\x00{at:09}").into_bytes();
+    let mut txn = engine.transaction();
+    for at in 0..h {
+        txn.write(key(at), b"open");
+    }
+    txn.commit(false)?;
+    if folded {
+        let (mut pad, mut most) = (0u64, 0);
+        loop {
+            let [keys, _] = engine.census()?;
+            if keys < most {
+                break;
+            }
+            most = keys;
+            let mut txn = engine.transaction();
+            for _ in 0..256 {
+                pad += 1;
+                txn.write(format!("\x09pad{pad:012}").into_bytes(), [7u8; 100]);
+            }
+            txn.commit(false)?;
+            let maintenance = engine.maintenance();
+            while let Next::Step { budget } = maintenance.wake(Wake::Commit)? {
+                maintenance.step(budget)?;
+            }
+        }
+    }
+    let lower = b"\x05unanswered\x00".to_vec();
+    let upper = b"\x05unanswered\x01".to_vec();
+    let (mut total, mut last) = (0, 0);
+    for at in 0..h {
+        let mut txn = engine.transaction();
+        txn.delete(key(at));
+        txn.commit(false)?;
+        let before = engine.counters().steps;
+        let txn = engine.transaction();
+        let rows = txn.scan(
+            std::ops::Bound::Included(lower.as_slice()),
+            std::ops::Bound::Excluded(upper.as_slice()),
+            lsm::Order::Asc,
+            1,
+        )?;
+        last = engine.counters().steps - before;
+        total += last;
+        if rows.len() != usize::from(at + 1 < h) {
+            println!("tails tombstones: RED seek {at} found {} rows", rows.len());
+        }
+    }
+    println!(
+        "tails tombstones {h} {}: steps {total} total, {last} the last seek",
+        if folded { "in a segment" } else { "in the memtable" }
+    );
+    Ok(())
+}
+
 pub fn run() -> ExitCode {
+    if std::env::args().any(|arg| arg == "tombstones") {
+        let measured = [(20, false), (200, false), (20, true), (200, true)]
+            .into_iter()
+            .try_for_each(|(h, folded)| tombstones(h, folded));
+        return match measured {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                println!("tails: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if std::env::args().any(|arg| arg == "ranges") {
+        return match ranges(10_000).and_then(|()| ranges(100_000)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                println!("tails: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let measured = shape("held", 60_000, held)
         .and_then(|()| shape("inserts", 2_000, inserts))
         .and_then(|()| outbox(1_000, 20_000))

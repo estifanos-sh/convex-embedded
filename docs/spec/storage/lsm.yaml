@@ -299,8 +299,13 @@ Fragments:
     covering it, in a persistent treap ordered by lower bound: a deletion, newer than every one
     before it, paints its range over the fragments there, copying only the path it changes, so
     every version keeps its fragments for a pointer, and an entry is deleted exactly when its key's
-    fragment is stamped after it. A deletion, a lookup and a step each cost a logarithm of the
-    fragments.
+    fragment is stamped after it. A write into a fragment stamped before it is noted, its key alone,
+    in a treap of the memtable it lands in, which goes with the memtable when it is sealed and is
+    freed with it; a scan's cursor on a key its fragment hides is moved, in the walk's direction,
+    to the next key its memtable noted inside the fragment, else past the fragment's edge, and a
+    run's cursor past the edge (Merged): a scan past a deleted range costs a logarithm, never the
+    keys it hides, and a note lives no longer than the key it names. A deletion, a note, a lookup
+    and a step each cost a logarithm of the fragments.
   from: [storage/segments.Pin, principles.Cost]
 
 Listed:

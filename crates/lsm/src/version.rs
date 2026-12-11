@@ -21,18 +21,26 @@ pub(crate) struct Mem {
     pub(crate) sealed: Option<Sealed>,
     pub(crate) sorted: Option<Arc<Sorted>>,
     pub(crate) ranges: Ranged,
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) pierced: Ranged,
 }
 
 /// docs/spec/storage/segments.md, Sorted
 pub(crate) enum Sealed {
-    Drafted(Arc<Memtable>, Box<Draft>),
-    Held(Arc<Memtable>),
+    Drafted(Arc<Memtable>, Ranged, Box<Draft>),
+    Held(Arc<Memtable>, Ranged),
 }
 
 impl Sealed {
     pub(crate) fn memtable(&self) -> &Memtable {
+        self.layer().0
+    }
+
+    fn layer(&self) -> (&Memtable, &Ranged) {
         match self {
-            Self::Drafted(memtable, _) | Self::Held(memtable) => memtable,
+            Self::Drafted(memtable, pierced, _) | Self::Held(memtable, pierced) => {
+                (memtable, pierced)
+            }
         }
     }
 }
@@ -42,12 +50,13 @@ impl Clone for Mem {
         Self {
             memtable: Arc::clone(&self.memtable),
             sealed: self.sealed.as_ref().map(|sealed| match sealed {
-                Sealed::Drafted(memtable, _) | Sealed::Held(memtable) => {
-                    Sealed::Held(Arc::clone(memtable))
+                Sealed::Drafted(memtable, pierced, _) | Sealed::Held(memtable, pierced) => {
+                    Sealed::Held(Arc::clone(memtable), pierced.clone())
                 }
             }),
             sorted: self.sorted.clone(),
             ranges: self.ranges.clone(),
+            pierced: self.pierced.clone(),
         }
     }
 }
@@ -59,6 +68,7 @@ impl Default for Mem {
             sealed: None,
             sorted: None,
             ranges: Ranged::default(),
+            pierced: Ranged::default(),
         }
     }
 }
@@ -153,7 +163,10 @@ enum Found<'a> {
 }
 
 impl Mem {
-    pub(crate) fn write(&self, key: &[u8], value: Option<crate::memtable::Placed>, stamp: u64) {
+    pub(crate) fn write(&mut self, key: &[u8], value: Option<crate::memtable::Placed>, stamp: u64) {
+        if self.ranges.older(key, stamp) {
+            self.pierced.point(key, stamp);
+        }
         self.memtable.write(key, value, stamp);
     }
 
@@ -189,7 +202,7 @@ impl Mem {
         below: &mut Below<'_>,
     ) -> Result<(), Error> {
         let held = self.memtable.held();
-        if let Some(Sealed::Drafted(sealed, draft)) = &mut self.sealed {
+        if let Some(Sealed::Drafted(sealed, _, draft)) = &mut self.sealed {
             let room = sealed.held().saturating_sub(before) as u64;
             let part = held.saturating_sub(before) as u64;
             let budget = crate::engine::Engine::share(draft.left(), part, room).max(1);
@@ -206,8 +219,9 @@ impl Mem {
             return Ok(());
         }
         let sealed = std::mem::take(&mut self.memtable);
+        let pierced = std::mem::take(&mut self.pierced);
         let draft = Draft::new(&sealed, self.sorted.as_deref(), stamp);
-        self.sealed = Some(Sealed::Drafted(sealed, Box::new(draft)));
+        self.sealed = Some(Sealed::Drafted(sealed, pierced, Box::new(draft)));
         Ok(())
     }
 
@@ -281,13 +295,18 @@ impl Mem {
             Source::Mem(Copies {
                 cursor,
                 mem: self,
+                descending,
                 keys: [spare.keys.pop(), spare.keys.pop()],
             })
         };
-        let mut layers: Vec<Cursor<'a>> = self
-            .memtables()
-            .map(|memtable| {
-                Cursor::Fresh(memtable, memtable.range(lower, upper, descending, stamp))
+        let mut layers: Vec<Cursor<'a>> = std::iter::once((&*self.memtable, &self.pierced))
+            .chain(self.sealed.as_ref().map(Sealed::layer))
+            .map(|(memtable, pierced)| {
+                Cursor::Fresh(
+                    memtable,
+                    pierced,
+                    memtable.range(lower, upper, descending, stamp),
+                )
             })
             .collect();
         if let Some(sorted) = &self.sorted {
@@ -307,7 +326,7 @@ impl Mem {
 
 /// docs/spec/storage/lsm.yaml, Scanned
 enum Cursor<'a> {
-    Fresh(&'a Memtable, crate::memtable::Entries<'a>),
+    Fresh(&'a Memtable, &'a Ranged, crate::memtable::Entries<'a>),
     Sorted(crate::sorted::Entries<'a>, u64),
 }
 
@@ -315,6 +334,7 @@ enum Cursor<'a> {
 pub(crate) struct Copies<'a> {
     cursor: Cursor<'a>,
     mem: &'a Mem,
+    descending: bool,
     keys: [Option<Arc<Copied>>; 2],
 }
 
@@ -356,7 +376,7 @@ impl<'a> Copies<'a> {
         let mem: &'a Mem = self.mem;
         key.clear();
         let (held, at) = match &mut self.cursor {
-            Cursor::Fresh(memtable, entries) => {
+            Cursor::Fresh(memtable, _, entries) => {
                 let Some(spot) = entries.next_into(key) else {
                     return Ok(None);
                 };
@@ -370,7 +390,29 @@ impl<'a> Copies<'a> {
                 (held.value(), *stamp)
             }
         };
-        Ok(Some(held.filter(|_| !mem.ranges.hides(key, at))))
+        if !mem.ranges.hides(key, at) {
+            return Ok(Some(held));
+        }
+        let Some((lower, upper)) = mem.ranges.fragment(key) else {
+            return Ok(Some(None));
+        };
+        let descending = self.descending;
+        let shown = |pierced: &'a Ranged| {
+            pierced
+                .after(key, descending)
+                .filter(|&at| if descending { at >= lower } else { at < upper })
+                .map(Bound::Included)
+        };
+        let fragment = if descending {
+            Bound::Excluded(lower)
+        } else {
+            Bound::Included(upper)
+        };
+        match &mut self.cursor {
+            Cursor::Fresh(_, pierced, entries) => entries.seek(shown(pierced).unwrap_or(fragment)),
+            Cursor::Sorted(entries, _) => entries.seek(fragment),
+        }
+        Ok(Some(None))
     }
 }
 

@@ -687,6 +687,16 @@ impl<'a> Entries<'a> {
         Ok(())
     }
 
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn seek(&mut self, edge: Bound<&'a [u8]>) {
+        if self.descending {
+            self.upper = edge;
+        } else {
+            self.lower = edge;
+        }
+        self.pass = Pass::Fresh;
+    }
+
     /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
         if self.pass == Pass::Fresh {

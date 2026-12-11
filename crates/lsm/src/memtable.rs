@@ -815,7 +815,19 @@ pub(crate) struct Entries<'a> {
     stamp: u64,
 }
 
-impl Entries<'_> {
+impl<'a> Entries<'a> {
+    /// docs/spec/storage/lsm.yaml, Merged
+    pub(crate) fn seek(&mut self, edge: Bound<&'a [u8]>) {
+        let (lower, upper) = if self.descending {
+            (self.lower, edge)
+        } else {
+            (edge, self.upper)
+        };
+        *self = self
+            .memtable
+            .range(lower, upper, self.descending, self.stamp);
+    }
+
     /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Option<Spot> {
         let memtable = self.memtable;
