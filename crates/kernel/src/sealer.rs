@@ -159,6 +159,8 @@ pub(crate) struct Sealer {
     /// docs/spec/sync/peers.yaml, Checked
     merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
+    /// docs/spec/sync/sealer.yaml, Walked
+    named: BTreeSet<String>,
     /// docs/spec/sync/keys.yaml, Sealer
     sealers: BTreeSet<String>,
     /// docs/spec/sync/sealer.yaml, Walked
@@ -336,10 +338,20 @@ impl Sealer {
                 );
             }
         }
+        let named =
+            fields
+                .values()
+                .flatten()
+                .map(|field| field.name.clone())
+                .chain(readers.values().flat_map(|readers: &Readers| {
+                    [readers.field.clone(), readers.audience.clone()]
+                }))
+                .collect();
         Self {
             fields,
             merged,
             readers,
+            named,
             sealers,
             ..Self::default()
         }
@@ -671,20 +683,8 @@ impl Sealer {
         };
         input.byte()?;
         for _ in 0..input.count()? {
-            if named {
-                let key = input.text()?;
-                if self
-                    .fields
-                    .values()
-                    .flatten()
-                    .any(|field| field.name == key)
-                    || self
-                        .readers
-                        .values()
-                        .any(|readers| readers.field == key || readers.audience == key)
-                {
-                    return Ok(true);
-                }
+            if named && self.named.contains(input.text()?) {
+                return Ok(true);
             }
             if self.keyed_in(input, depth + 1)? {
                 return Ok(true);
