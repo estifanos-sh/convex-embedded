@@ -6,37 +6,27 @@ use crate::key::KEY_ID;
 use crate::layout::{Header, Link, Named};
 use crate::{Entropy, Key, Message, SealError};
 
-/// The envelope's version: the one frozen layout of a sealed value or row
-/// (docs/spec/fields/sealed.yaml, Frozen). A later layout is another version beside it, which
-/// every later reader also reads.
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Frozen
 pub const VERSION: u32 = 1;
 pub const NONCE: usize = 12;
 pub const TAG: usize = 16;
-/// The bytes of a sender key's id a value's envelope names it by: a lookup, never an
-/// authenticator, since only the key's own tag opens it.
+/// docs/spec/sync/seal.yaml, Identified
 pub const HANDLE: usize = 8;
-/// What sealing adds to a padded value below a keyring's 128th generation: the version, the
-/// generation, the sender's handle, the nonce and the tag. A row adds the first two and the tag.
+/// docs/spec/sync/seal.yaml, Enveloped
 pub const OVERHEAD: usize = 2 + HANDLE + NONCE + TAG;
-/// The longest header a value's envelope spells: a version and a generation of five varint bytes
-/// each, the handle and the nonce.
+/// docs/spec/sync/seal.yaml, Enveloped
 pub(crate) const HEADER: usize = 10 + HANDLE + NONCE;
 
-/// What each kind of additional data is built under, so no envelope opens in another's place.
+/// docs/spec/sync/seal.yaml, Domains, Enveloped
 const VALUE: &[u8] = b"convex-embedded/seal/value\0";
 const ROW: &[u8] = b"convex-embedded/seal/row\0";
 const LINKED: &[u8] = b"convex-embedded/seal/linked\0";
 
-/// Where a sealed plaintext sits, which decides what its envelope carries and binds
-/// (docs/spec/fields/sealed.yaml, Envelope and Bound).
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Envelope
 pub enum Place<'a> {
-    /// A field's value, with the row id when the call names one as an argument: its envelope
-    /// names its sender and carries a drawn nonce.
+    /// docs/spec/sync/seal.yaml, Enveloped
     Value(Option<&'a str>),
-    /// A row of a sealed field's log: its sender is its writer's, its nonce its counter, and its
-    /// additional data binds its dot and `frontier`, its frontier's canonical spelling (every
-    /// writer but its own, in writer order, with its counter), which its author and every reader
-    /// of its named spelling spell alike (docs/spec/fields/merge.yaml, Named).
+    /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/merge.yaml, Named
     Row {
         row: &'a str,
         writer: &'a [u8; 16],
@@ -45,16 +35,13 @@ pub enum Place<'a> {
     },
 }
 
-/// What a sealed value is bound to (docs/spec/fields/sealed.yaml, Bound): its keyring's root, the
-/// (table, field) the validator sits at, and, per envelope, its place. The first three are one
-/// digest built once per keyring and field.
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Bound
 pub struct Bound {
     digest: Digest,
 }
 
 impl Bound {
-    /// # Errors
-    /// A table or field name past Convex's bounds, `limitExceeded`.
+    /// docs/spec/sync/seal.yaml, Enveloped
     pub fn new(root: &Digest, table: &str, field: &str) -> Result<Self, SealError> {
         if table.len() > Limits::IDENTIFIER_LENGTH {
             return Err(SealError::limit("a sealed field's table"));
@@ -109,12 +96,7 @@ impl Bound {
         }
     }
 
-    /// Seals `plaintext`, a value in the codec or a row's ops, under `key`, a sender key of the
-    /// keyring's generation `generation`: it is padded to its Padmé length
-    /// (docs/spec/fields/sealed.yaml, Padded) and the envelope is appended to `out`, or nothing is.
-    ///
-    /// # Errors
-    /// An envelope past a Convex document's bound, `limitExceeded`.
+    /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Padded
     pub fn seal(
         &self,
         entropy: &mut Entropy,
@@ -176,12 +158,7 @@ impl Bound {
         }
     }
 
-    /// Opens `envelope`, sealed at `place`, under `key`, appending its padded plaintext to `out`
-    /// and answering it; the codec value it holds is self-delimiting, so a reader stops before the
-    /// padding.
-    ///
-    /// # Errors
-    /// An envelope of another version or sender, or one that does not authenticate.
+    /// docs/spec/sync/seal.yaml, Enveloped
     pub fn open<'o>(
         &self,
         place: &Place<'_>,
@@ -233,8 +210,7 @@ impl Bound {
     }
 }
 
-/// The generation and sender handle a value's envelope names, read before any key is looked up:
-/// the opener tries each admitted sender of that generation whose id begins with the handle.
+/// docs/spec/sync/seal.yaml, Enveloped
 #[must_use]
 pub fn sealed_under(envelope: &[u8]) -> Option<(u32, [u8; HANDLE])> {
     let mut input = Reader::new(envelope);
@@ -243,7 +219,7 @@ pub fn sealed_under(envelope: &[u8]) -> Option<(u32, [u8; HANDLE])> {
     (header.version == VERSION).then_some((header.generation, named.sender))
 }
 
-/// The generation a row's envelope names; its sender is its writer's under that generation.
+/// docs/spec/sync/seal.yaml, Enveloped
 #[must_use]
 pub fn generation(envelope: &[u8]) -> Option<u32> {
     let header = Header::decode(&mut Reader::new(envelope)).ok()?;
@@ -256,17 +232,14 @@ pub(crate) fn handle(key: &Key) -> [u8; HANDLE] {
     handle
 }
 
-/// A row's nonce: its counter, which never repeats under its writer's sender key but after a
-/// restore from a backup, where AES-GCM-SIV leaks only equality (docs/spec/fields/sealed.yaml,
-/// Envelope).
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Envelope
 fn counted(counter: u64) -> [u8; NONCE] {
     let mut nonce = [0; NONCE];
     nonce[..8].copy_from_slice(&counter.to_le_bytes());
     nonce
 }
 
-/// Padmé's length for `length` bytes (docs/spec/fields/sealed.yaml, Padded): a slice's length is at
-/// most `isize::MAX`, so the rounding cannot overflow.
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Padded
 pub(crate) const fn padded(length: usize) -> usize {
     if length < 2 {
         return length;
@@ -277,11 +250,7 @@ pub(crate) const fn padded(length: usize) -> usize {
     (length + mask) & !mask
 }
 
-/// The older key sealed under the newer one, for a `Key` entry's `prev`: one wrap of the newest
-/// key opens a keyring's whole history.
-///
-/// # Errors
-/// None in practice.
+/// docs/spec/sync/seal.yaml, Generational
 pub fn link(
     entropy: &mut Entropy,
     root: &Digest,
@@ -300,11 +269,7 @@ pub fn link(
     Ok(Link { nonce, sealed })
 }
 
-/// The key `newer`'s link names, checked against the previous generation's id
-/// (docs/spec/sync/keys.yaml, Recipient).
-///
-/// # Errors
-/// A link that does not open under `newer`, or opens to another key.
+/// docs/spec/sync/seal.yaml, Generational; docs/spec/sync/keys.yaml, Recipient
 pub fn unlink(
     root: &Digest,
     newer: &Key,

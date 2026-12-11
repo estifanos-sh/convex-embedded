@@ -11,7 +11,7 @@
     "crates/relay": 23,
     "crates/remote": 3837,
     "crates/runtime": 1190,
-    "crates/seal": 661,
+    "crates/seal": 0,
     "crates/sequence": 2160,
     "crates/storage": 8160,
     "crates/value": 0,

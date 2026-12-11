@@ -1,11 +1,4 @@
-//! The one text of a code, of a fingerprint and of a request (docs/spec/sync/keys.yaml, Texts): a
-//! code's text is its 128 bits after the spare bits `10`, so its first symbol is a letter from G
-//! to Q, as 26 Crockford base32 symbols in groups of 7, 7, 6 and 6 joined by `-`. A fingerprint is
-//! an account root: its text is the first 128 bits as 40 decimal digits in 8 groups of 5 joined
-//! by spaces. A request's is its 512 bits after the spare bits `000`, 103 symbols in one run, and
-//! an invite's its 256 after `001`, 52 symbols. A code's text holds a letter, a fingerprint's none,
-//! a request's is 103 symbols and an invite's 52, so a value decodes as one of them alone; a QR
-//! carries the same text.
+//! docs/spec/sync/seal.yaml, Spelled; docs/spec/sync/keys.yaml, Texts
 
 use value::Digest;
 use zeroize::Zeroize as _;
@@ -15,20 +8,20 @@ use crate::invite::{INVITE, Invitation};
 use crate::request::{REQUEST, Request};
 
 const SYMBOLS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-/// A code's symbols, its groups, and the two spare bits before its 128.
+/// docs/spec/sync/seal.yaml, Spelled
 const CODE_SYMBOLS: usize = 26;
 const CODE_GROUPS: [usize; 4] = [7, 7, 6, 6];
 const SPARE: u32 = 0b10;
 const DIGITS: usize = 40;
-/// A request's symbols: three spare bits, then its 512, which fill 103 whole.
+/// docs/spec/sync/seal.yaml, Spelled
 const REQUEST_SYMBOLS: usize = 103;
 const REQUEST_SPARE: u32 = 0b000;
-/// An invite's symbols: three spare bits, then its inviter's root prefix and its seed, 256 bits.
+/// docs/spec/sync/seal.yaml, Spelled
 const INVITE_SYMBOLS: usize = 52;
 const INVITE_SPARE: u32 = 0b001;
 const INVITE_BYTES: usize = 16 + INVITE;
 
-/// `bytes` after `lead`'s `bits` bits, as Crockford symbols, the last padded with zero bits.
+/// docs/spec/sync/seal.yaml, Spelled
 fn encode(lead: u32, bits: u32, bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity((bytes.len() * 8).div_ceil(5) + 1);
     let mut held = lead;
@@ -56,7 +49,7 @@ fn symbol(value: u32) -> u8 {
         .unwrap_or(b'0')
 }
 
-/// A symbol's value, Crockford's aliases taken: `O` is 0, `I` and `L` are 1, either case.
+/// docs/spec/sync/seal.yaml, Spelled
 fn value(symbol: u8) -> Option<u32> {
     let symbol = match symbol.to_ascii_uppercase() {
         b'O' => b'0',
@@ -69,7 +62,7 @@ fn value(symbol: u8) -> Option<u32> {
         .and_then(|at| u32::try_from(at).ok())
 }
 
-/// The `N` bytes `symbols` carry after `bits` bits that must read `lead`, every padding bit zero.
+/// docs/spec/sync/seal.yaml, Spelled
 fn decode<const N: usize>(symbols: &[u8], lead: u32, bits: u32) -> Option<[u8; N]> {
     let mut out = [0; N];
     let mut written = 0;
@@ -97,7 +90,7 @@ fn decode<const N: usize>(symbols: &[u8], lead: u32, bits: u32) -> Option<[u8; N
     (written == N && held == 0 && count < 5).then_some(out)
 }
 
-/// `text` without the separators a person or a scanner adds: `-`, spaces and tabs.
+/// docs/spec/sync/seal.yaml, Spelled
 fn compact(text: &str) -> Vec<u8> {
     text.bytes()
         .filter(|byte| *byte != b'-' && !byte.is_ascii_whitespace())
@@ -105,7 +98,7 @@ fn compact(text: &str) -> Vec<u8> {
 }
 
 impl Code {
-    /// This code's text: 26 symbols in groups of 7, 7, 6 and 6 joined by `-`.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn text(&self) -> String {
         let mut symbols = encode(SPARE, 2, self.bytes());
@@ -124,7 +117,7 @@ impl Code {
         text
     }
 
-    /// The code `text` spells, none for anything else.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let mut symbols = compact(text);
@@ -139,7 +132,7 @@ impl Code {
 }
 
 impl Request {
-    /// This request's text: 103 symbols in one run, which a QR carries as it is.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn text(&self) -> String {
         let mut bytes = self.bytes();
@@ -150,7 +143,7 @@ impl Request {
         text
     }
 
-    /// The request `text` spells, none for anything else.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let mut symbols = compact(text);
@@ -165,8 +158,7 @@ impl Request {
 }
 
 impl Invitation {
-    /// This invite's text, the fragment of the link its share carries: 52 symbols in one run,
-    /// after the inviter's account root's first 16 bytes (docs/spec/sync/keys.yaml, Texts).
+    /// docs/spec/sync/seal.yaml, Spelled; docs/spec/sync/keys.yaml, Texts
     #[must_use]
     pub fn text(&self, inviter: &Digest) -> String {
         let mut bytes = [0; INVITE_BYTES];
@@ -179,8 +171,7 @@ impl Invitation {
         text
     }
 
-    /// The invite `text` spells and the fingerprint of the inviter's root it names, none for
-    /// anything else.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn decode(text: &str) -> Option<(Fingerprint, Self)> {
         let mut symbols = compact(text);
@@ -200,8 +191,7 @@ impl Invitation {
     }
 }
 
-/// An account's fingerprint: the first 128 bits of its root, which the digits a person reads out
-/// spell.
+/// docs/spec/sync/seal.yaml, Spelled
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fingerprint {
     prefix: [u8; 16],
@@ -215,13 +205,13 @@ impl Fingerprint {
         Self { prefix }
     }
 
-    /// Whether this is the fingerprint of the account rooted at `root`.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn names(&self, root: &Digest) -> bool {
         root.get(..16) == Some(&self.prefix[..])
     }
 
-    /// The 40 digits, in 8 groups of 5 joined by spaces.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn text(&self) -> String {
         let mut number = u128::from_be_bytes(self.prefix);
@@ -240,7 +230,7 @@ impl Fingerprint {
         text
     }
 
-    /// The fingerprint `text` spells as its 40 digits, none for anything else.
+    /// docs/spec/sync/seal.yaml, Spelled
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let digits = compact(text);

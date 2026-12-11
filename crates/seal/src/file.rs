@@ -6,12 +6,10 @@ use crate::envelope::{HEADER, NONCE, TAG, VERSION, handle, padded};
 use crate::layout::{Header, Named};
 use crate::{Bound, Entropy, Key, Message, SealError};
 
-/// What a file's chunks are bound under, so none opens as a value's or a row's envelope.
+/// docs/spec/sync/seal.yaml, Domains, Streamed
 const FILE: &[u8] = b"convex-embedded/seal/file\0";
 
-/// One file's envelope (docs/spec/fields/sealed.yaml, File): its header, and the cipher and
-/// additional data every chunk and `last` share, so a chunk is sealed or opened with no key
-/// schedule of its own. Which chunk it is, and whether it is `last`, are its nonce's alone.
+/// docs/spec/sync/seal.yaml, Streamed; docs/spec/fields/sealed.yaml, File
 pub struct Stream {
     cipher: Aes256GcmSiv,
     aad: Message,
@@ -21,16 +19,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// The bytes of the file one chunk seals.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub const CHUNK: usize = 64 * 1024;
-    /// The bytes one sealed chunk spans.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub const SEALED: usize = Self::CHUNK + TAG;
 
-    /// A new envelope under `key`, a sender key of the keyring's generation `generation`, its
-    /// nonce drawn from the sealing stream.
-    ///
-    /// # Errors
-    /// None in practice: a header always fits.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn seal(
         bound: &Bound,
         entropy: &mut Entropy,
@@ -55,10 +49,7 @@ impl Stream {
         Self::new(bound, key, named.nonce, header, length)
     }
 
-    /// The envelope whose first bytes are `prefix`, to open under `key`.
-    ///
-    /// # Errors
-    /// A header of another version or sender, or one `prefix` does not hold whole.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn open(bound: &Bound, key: &Key, prefix: &[u8]) -> Result<Self, SealError> {
         let mut input = Reader::new(prefix);
         let read = Header::decode(&mut input).map_err(SealError::layout)?;
@@ -95,22 +86,19 @@ impl Stream {
         })
     }
 
-    /// The header, the envelope's first bytes.
+    /// docs/spec/sync/seal.yaml, Streamed
     #[must_use]
     pub fn header(&self) -> &[u8] {
         &self.header[..self.length]
     }
 
-    /// The chunks a file of `size` bytes seals.
-    ///
-    /// # Errors
-    /// A file past 2³² chunks, `limitExceeded`.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn chunks(size: u64) -> Result<u32, SealError> {
         u32::try_from(size.div_ceil(Self::CHUNK as u64))
             .map_err(|_| SealError::limit("a sealed file"))
     }
 
-    /// The offset of sealed chunk `index` in the envelope.
+    /// docs/spec/sync/seal.yaml, Streamed
     #[must_use]
     pub fn offset(&self, index: u32) -> u64 {
         self.length as u64 + u64::from(index) * Self::SEALED as u64
@@ -125,11 +113,7 @@ impl Stream {
         nonce
     }
 
-    /// Appends chunk `index`, `plaintext` of at most [`Self::CHUNK`] bytes padded with zeros to
-    /// it, sealed.
-    ///
-    /// # Errors
-    /// A chunk longer than [`Self::CHUNK`].
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn chunk(&self, index: u32, plaintext: &[u8], out: &mut Vec<u8>) -> Result<(), SealError> {
         if plaintext.len() > Self::CHUNK {
             return Err(SealError::limit("a sealed file's chunk"));
@@ -140,10 +124,7 @@ impl Stream {
         self.sealed(self.nonce(index, false), start, out)
     }
 
-    /// Appends `last`, the file's `size` and `content_type` behind its `chunks` chunks, sealed.
-    ///
-    /// # Errors
-    /// None in practice.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn last(
         &self,
         chunks: u32,
@@ -181,10 +162,7 @@ impl Stream {
         }
     }
 
-    /// Appends sealed chunk `index`'s [`Self::CHUNK`] bytes, opened.
-    ///
-    /// # Errors
-    /// A chunk that is not [`Self::SEALED`] bytes, or does not authenticate as chunk `index`.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn opened(&self, index: u32, sealed: &[u8], out: &mut Vec<u8>) -> Result<(), SealError> {
         if sealed.len() != Self::SEALED {
             return Err(SealError::malformed("a sealed file's chunk"));
@@ -192,10 +170,7 @@ impl Stream {
         self.unsealed(self.nonce(index, false), sealed, out)
     }
 
-    /// The `size` and content type `last`, sealed behind `chunks` chunks, holds.
-    ///
-    /// # Errors
-    /// A `last` that does not authenticate there, or holds no description.
+    /// docs/spec/sync/seal.yaml, Streamed
     pub fn described(
         &self,
         chunks: u32,

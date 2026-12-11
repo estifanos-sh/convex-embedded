@@ -1,0 +1,301 @@
+# Seal: the cryptography of end-to-end sealing (`crates/seal`), the keys, wraps, envelopes, texts
+# and log verification fields/sealed.yaml and sync/keys.yaml state, each built one way.
+
+Domains:
+  rule: >-
+    Every signature, digest, HPKE info and AEAD additional data the crate makes covers one message:
+    its own NUL-terminated label (`convex-embedded/seal/value\0`, `row\0`, `linked\0`, `file\0`,
+    `wrapped\0`, `coded\0`, `labeled\0`, `invited\0`, `signed-entry\0`, `signed-sender\0`) then the
+    layout written after it, built on the stack with no allocation and at most 512 bytes, the bound
+    an audience root naming Convex's longest identifier and ids fits within and the one bound a
+    signed entry holds an account's principal to (sync/keys.yaml, Rooted); a longer message is
+    refused `limitExceeded`. A device signs only such a message, never unprefixed bytes, so no
+    signature, envelope or wrap made under one label opens or verifies in another's place.
+  from: [sync/keys.Separated, sync/keys.Rooted, fields/sealed.Frozen, principles.OnePath]
+
+Wiped:
+  rule: >-
+    Every secret the crate holds is wiped as it drops or once used: a seed, a code, an invite's
+    seed, a request's secret, a key's secret (a clone wiped as its own), every HKDF expansion and
+    draw copied out, and the plaintext a failed seal or open wrote, which is zeroed and cut away so
+    the output holds nothing of it. Every SHA-256 state a draw's keyed hash or a key's HKDF
+    expansion holds is keyed by a secret and wipes itself as it drops, which the build asserts. A
+    holder clones a secret rather than copying its bytes out.
+  from: [sync/keys.Entropy, sync/keys.Codes, principles.NoLoss]
+
+Drawn:
+  rule: >-
+    The sealing stream is one secret, a draw of the core's `value::Entropy` handed it at open: a
+    draw answers the keyed hash of the secret under `SEAL_DRAW` and replaces the secret with its
+    keyed hash under `SEAL_RATCHET` (sync/keys.yaml, Entropy). `N` bytes are the first `N` of one
+    draw, and HPKE draws its ephemeral key from the same stream through an infallible generator, so
+    no seal reads the OS.
+  from: [sync/keys.Entropy, principles.Deterministic]
+
+Identified:
+  rule: >-
+    A key, a keyring's generation or a sender key, is 32 secret bytes and a 16-byte id, the first 16
+    bytes of the `SEAL_KEY` digest of the input HKDF-SHA256 expands from the secret under `id\0`,
+    so the id commits to the secret and a key the deployment substitutes never matches an id a
+    member signed; its AEAD key and its X25519 scalar are expanded under `aead\0` and `scalar\0`
+    (sync/keys.yaml, Separated), and its holder computes the public half once. The id is what an
+    envelope, a wrap's info and a `Key` entry name it by; a value's envelope names its first 8
+    bytes, a lookup and never an authenticator, since only the key's own tag opens it.
+  from: [sync/keys.Separated, sync/keys.Keyring, fields/sealed.Envelope]
+  source:
+    - name: HMAC-based Extract-and-Expand Key Derivation Function (RFC 5869)
+      what: the id input, AEAD key and scalar expanded from one secret under distinct labels
+      url: https://www.rfc-editor.org/rfc/rfc5869
+
+Devices:
+  rule: >-
+    A device is its replica's Ed25519 seed, the one its host's slot holds (sync/keys.yaml, Slot),
+    from which a `Seed` is drawn for a slot that held none or taken from 32 bytes a slot answered:
+    its Ed25519 key, the endpoint's, signs, and its X25519 key is the same clamped scalar, whose
+    public half anyone derives from the Ed25519 public key by RFC 7748's birational map, so a
+    member's one published key both signs and receives wraps. A key that is not a point has no
+    agreement. The seed also signs its principal's directory digest (sync/peers.yaml, Members),
+    a verdict beside its frames (sync/peers.yaml, Released) and a room frame's digest
+    (sync/peers.yaml, Room), each verified strictly (Verified).
+  from: [sync/keys.Slot, sync/peers.Members, sync/peers.Released, sync/peers.Room]
+  source:
+    - name: Elliptic Curves for Security (RFC 7748)
+      what: X25519, and the birational map between edwards25519 and curve25519
+      url: https://www.rfc-editor.org/rfc/rfc7748
+    - name: Edwards-Curve Digital Signature Algorithm (RFC 8032)
+      what: Ed25519, the device's signing key
+      url: https://www.rfc-editor.org/rfc/rfc8032
+
+Verified:
+  rule: >-
+    A signature is verified strictly (sync/keys.yaml, Strict). A signature is its signer's own,
+    what holds a refused entry against it (sync/keys.yaml, Split), when the signer's key is of
+    large order and the signature holds by Ed25519's plain equation, which only that key's holder
+    satisfies, though a strict verifier may still refuse its `R`. A member, or a request's key, is
+    strong when it is a point on the curve not of small order. A wrap reaches an X25519 key unless
+    that key, its top bit masked as RFC 7748 masks it, is one of the seven of small order
+    libsodium's `has_small_order` lists, whose agreement is all zero.
+  from: [sync/keys.Strict, sync/keys.Split]
+  source:
+    - name: libsodium, has_small_order
+      what: the X25519 points of small order, whose shared secret is all zero
+      url: https://github.com/jedisct1/libsodium/blob/master/src/libsodium/crypto_scalarmult/curve25519/ref10/x25519_ref10.c
+
+Wrapped:
+  rule: >-
+    A wrap seals a key's 32-byte secret to an X25519 recipient by HPKE base mode, single shot,
+    DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, its ephemeral key drawn from the
+    sealing stream (Drawn) and its info the `wrapped\0` message of the keyring's root, the key's id
+    and the recipient, so a wrap moved to another keyring, key or member does not open: 80 bytes,
+    the encapsulated key, the sealed secret and its tag. A recipient that is not a key is refused;
+    an opened wrap is admitted only when its secret's id is the one its log names
+    (sync/keys.yaml, Recipient).
+  from: [Domains, Drawn, Identified, sync/keys.Keyring, sync/keys.Recipient]
+  source:
+    - name: Hybrid Public Key Encryption (RFC 9180)
+      what: base mode, single shot, X25519 with HKDF-SHA256
+      url: https://www.rfc-editor.org/rfc/rfc9180
+    - name: ChaCha20 and Poly1305 for IETF Protocols (RFC 8439)
+      what: the AEAD each wrap seals under
+      url: https://www.rfc-editor.org/rfc/rfc8439
+
+Generational:
+  rule: >-
+    Three secrets are sealed under a generation's AEAD key (AES-256-GCM-SIV, fields/sealed.yaml,
+    Envelope) with a nonce drawn from the sealing stream: a `Key`'s `prev`, the older generation's
+    secret, its additional data the `linked\0` message of the root, the newer id and the older id,
+    so one wrap of the newest opens a keyring's whole history; a `Linked` entry's code, under
+    `coded\0` with the root, the generation's id and the link member's key (sync/keys.yaml,
+    Linked); and a `Labeled` entry's label, a codec string Padmé-padded (fields/sealed.yaml,
+    Padded), under `labeled\0` with the root, the generation's id and the signer (sync/keys.yaml,
+    Labeled). Each opens only under that root, generation and name, and is admitted only once it
+    is what its entry names: an older key whose id is the previous generation's, a code that
+    derives the link member the entry names (sync/keys.yaml, Codes), a label that is a codec
+    string; a label is labelable when its whole `Labeled` entry fits the bound a signed entry
+    holds (Domains), so a host's longer label is refused before any append.
+  from:
+    [
+      Domains,
+      Identified,
+      fields/sealed.Envelope,
+      fields/sealed.Padded,
+      sync/keys.Keyring,
+      sync/keys.Linked,
+      sync/keys.Labeled,
+      sync/keys.Codes,
+    ]
+
+Enveloped:
+  rule: >-
+    An envelope is version 1 (fields/sealed.yaml, Frozen) and its header a version and a
+    generation of at most five varint bytes each, then, for a value, its sender's handle and nonce:
+    sealing adds 38 bytes to a padded value below the 128th generation and 18 to a row. A value's
+    additional data is the `value\0` message of its Bound digest, an optional row id and its header;
+    a row's the `row\0` message of the Bound digest, its row id, writer, counter, the
+    `SEAL_FRONTIER` digest of its frontier's canonical spelling (fields/merge.yaml, Named) and its
+    header, each name past Convex's bound refused `limitExceeded` (fields/sealed.yaml, Bound). Every
+    product seal of a value leaves its row id absent. A row's nonce is its counter (fields/sealed.yaml,
+    Envelope). Sealing pads the plaintext to its Padmé length (fields/sealed.yaml, Padded), which
+    cannot overflow since a slice is at most `isize::MAX` bytes, and appends the whole envelope or
+    nothing; opening appends the padded plaintext, the self-delimiting codec value read before the
+    padding. The generation and handle are read before any key is looked up, the opener trying
+    each admitted sender of that generation whose id begins with the handle; an envelope of
+    another version or sender is malformed, and one that does not authenticate forged.
+  from:
+    [
+      Domains,
+      Identified,
+      Wiped,
+      fields/sealed.Envelope,
+      fields/sealed.Bound,
+      fields/sealed.Padded,
+      fields/sealed.Frozen,
+      fields/merge.Named,
+    ]
+
+Streamed:
+  rule: >-
+    A sealed file's envelope (fields/sealed.yaml, File) holds one cipher and one additional data,
+    the `file\0` message of its Bound digest and its header, which every chunk and `last` share, so
+    a chunk is sealed or opened with no key schedule of its own and none opens as a value's or a
+    row's envelope; which chunk it is, and whether it is `last`, are its nonce's alone. A chunk
+    seals 64 KiB of the file, at most that and padded with zeros to it, and spans 64 KiB and a tag;
+    one sealed of another length is malformed. `last` holds the codec object `{ size, contentType }`,
+    `contentType` absent where none was given, and a `last` whose size names another count of
+    chunks than it is sealed behind is forged.
+  from: [Enveloped, fields/sealed.File, fields/sealed.Padded]
+  source:
+    - name: Hoang, Reyhanitabar, Rogaway, Vizár, Online Authenticated-Encryption and its Nonce-Reuse Misuse-Resistance (CRYPTO 2015)
+      what: STREAM, the chunk's nonce its index and its last flag
+      url: https://eprint.iacr.org/2015/189
+
+Invitations:
+  rule: >-
+    An invite is a 16-byte seed drawn from the sealing stream (sync/keys.yaml, Invited), wiped as
+    it drops, which HKDF-SHA256 expands, unsalted, into its Ed25519 signing key, the X25519 key its
+    escrow is wrapped to and its token, the hex of 16 bytes, no credential, each under its own
+    label (sync/keys.yaml, Separated). A join's proof is the invite key's signature of the
+    `invited\0` message of the `Invite` entry's digest, which covers the log's prefix and so its row
+    and root, and the joining account's root, so a proof made for one log verifies in no other;
+    it is verified strictly (Verified).
+  from: [Domains, Wiped, Verified, sync/keys.Invited, sync/keys.Separated]
+
+Requested:
+  rule: >-
+    A request (sync/keys.yaml, Texts) is a device key, the first 16 bytes of a root and a secret
+    HKDF-SHA256 expands from the device's seed salted by that root, so it is stable across restarts
+    with nothing stored and another for every root, its secret wiped as it drops; it names an
+    account whose root begins with its prefix. An `Approved` proof is HMAC-SHA256 under the secret
+    (sync/keys.yaml, Approved), checked in constant time.
+  from: [Wiped, Verified, sync/keys.Texts, sync/keys.Approved]
+  source:
+    - name: HMAC, Keyed-Hashing for Message Authentication (RFC 2104)
+      what: the proof an `Approved` carries
+      url: https://www.rfc-editor.org/rfc/rfc2104
+
+Spelled:
+  rule: >-
+    A code's, a request's and an invite's text is its bytes after its lead bits as Crockford base32
+    symbols, the last padded with zero bits, and a fingerprint is its root's first 128 bits as
+    digits (sync/keys.yaml, Texts). A decode first drops every `-` and whitespace a person or a
+    scanner adds, reads each symbol with Crockford's aliases in either case, and answers a value
+    only when its lead reads as its kind's and every padding bit is zero.
+  from: [sync/keys.Texts]
+  source:
+    - name: Crockford, Base32
+      what: the symbols and the aliases `O`, `I` and `L`
+      url: https://www.crockford.com/base32.html
+
+Refused:
+  rule: >-
+    Sealing refuses with one error of seven kinds: a length past the Convex bound it is held to
+    (`EMBEDDED_INADMISSIBLE` `limitExceeded`), bytes that are not their frozen layout (a layout the
+    generated decoder refuses among them), a value, wrap or signature that does not authenticate,
+    an entry or sender its log does not admit, an answer that does not extend a kept tip
+    (sync/keys.yaml, Split), and two waits: an entry whose anchor names more of an account log than
+    the verifier holds (sync/keys.yaml, Anchored), and a `Key` whose recipients are not yet read
+    whole (sync/keys.yaml, Staged), each naming what ends it. Every other kind is `EMBEDDED_SEALED`
+    once a call reaches it (fields/sealed.yaml, Envelope).
+  from:
+    [
+      sync/keys.Split,
+      sync/keys.Anchored,
+      sync/keys.Staged,
+      fields/sealed.Envelope,
+      principles.Typed,
+      principles.Explicit,
+    ]
+
+Entries:
+  rule: >-
+    An entry is signed by its device over the `signed-entry\0` message of its body, its op's names
+    bounded first (sync/keys.yaml, Rooted), an audience's anchored to the device's account log as
+    it holds it and an account's to none (sync/keys.yaml, Anchored), a re-append naming the entry it
+    re-appends (sync/keys.yaml, Reappended); its digest, which the next entry's `prev` names, is
+    `SEAL_ENTRY` over its spelling, and its size is its layout's. A sender record is signed over the
+    `signed-sender\0` message of the root, the generation's id, the sender key's id, the writer and
+    the `SEAL_WRAP` digest of its wrap of the sender key to the generation's public half
+    (sync/keys.yaml, Sender). A `Key`'s `members` is the `SEAL_MEMBERS` digest of its (member,
+    recipient) pairs in strictly ascending member order, an account's every member at its place
+    with the agreement of its key.
+  from:
+    [
+      Domains,
+      Wrapped,
+      Devices,
+      sync/keys.Keyring,
+      sync/keys.Sender,
+      sync/keys.Rooted,
+      sync/keys.Anchored,
+      sync/keys.Reappended,
+    ]
+
+Verifier:
+  rule: >-
+    A `Log` is a keyring's log as one device verified it, from its root alone or whole, extended
+    only by an answer that holds its tip (sync/keys.yaml, Split), every check of an entry made
+    before it changes the log and the entries before one refused or waited on kept. Beside it a
+    verifier holds (`Held`) the account logs it verified, by root, by each entry's digest and by
+    each device they ever held, so a signer's accounts are found with no walk of every member; the
+    recipients each audience `Key` filed past the generation before it, once read whole
+    (sync/keys.yaml, Staged); whether each account log is read as far as the deployment last
+    answered, so an entry it lacks is not coming (sync/keys.yaml, Anchored); and, for a successor,
+    the succeeded log as far as it verified it (sync/keys.yaml, Reappended), none where it holds
+    none. The log answers what it verified, each by index: its entries' digests, members, devices
+    and labels, its generations by ordinal and id, each account's recipient, admissions, adders,
+    removers, invites, bases, sealers, its link and its succession.
+  from:
+    [
+      sync/keys.Split,
+      sync/keys.Staged,
+      sync/keys.Anchored,
+      sync/keys.Reappended,
+      sync/keys.Keyring,
+      principles.Cost,
+    ]
+
+Spans:
+  rule: >-
+    A generation holds its id, its public half, its link to the one before and, an account's, the
+    length of its log once its `Key` joined it (sync/keys.yaml, Generation); who signs under it is
+    never copied into it, so a verifier holds the members and their changes, never a member list a
+    generation. An account's devices are spans of tenure, each from the entry adding a device to
+    the one removing it, and a device signs under a generation when it was a device at its `Key` or
+    added before the next, a later removal leaving it. An audience's member accounts are spans of
+    the generations each is wrapped at under one recipient, from the generation keying it to the
+    first past it, closed only by a `Key` that leaves the account out or wraps it afresh, so a
+    `Remove` leaves it open until the next `Key` and a record under the generation it was removed
+    in keeps opening (sync/keys.yaml, Sender); its sealers are spans alike, at the account
+    generation each `Add` names (sync/keys.yaml, Sealer). The account a device signs for under an
+    audience generation is the one it signed an entry of that generation for, else an account
+    wrapped there whose generation it is wrapped at holds the device, read from that account's log
+    as held now, so a log kept since and one verified afresh find the same.
+  from:
+    [
+      Verifier,
+      sync/keys.Generation,
+      sync/keys.Sender,
+      sync/keys.Sealer,
+      sync/keys.Anchored,
+      principles.Cost,
+    ]

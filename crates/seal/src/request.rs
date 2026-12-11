@@ -7,21 +7,17 @@ use zeroize::Zeroize as _;
 use crate::key::strong;
 use crate::{Device, SealError};
 
-/// The labels a request's secret is expanded under and an `Approved` entry's proof is made under
-/// (docs/spec/sync/keys.yaml, Texts, Approved).
+/// docs/spec/sync/seal.yaml, Requested; docs/spec/sync/keys.yaml, Texts, Approved
 const SECRET: &[u8] = b"convex-embedded/seal/request\0";
 const APPROVED: &[u8] = b"convex-embedded/seal/approved\0";
 
-/// The bytes of a root a request names.
+/// docs/spec/sync/seal.yaml, Requested
 const PREFIX: usize = 16;
 const SECRET_WIDTH: usize = 16;
-/// A request's bytes: its key, its root's prefix and its secret.
+/// docs/spec/sync/seal.yaml, Requested
 pub(crate) const REQUEST: usize = 32 + PREFIX + SECRET_WIDTH;
 
-/// A locked device's request (docs/spec/sync/keys.yaml, Texts): its key, the first bytes of the
-/// root of the account its user's log roots, and a secret only its seed and that root expand to,
-/// wiped as it drops. A device of that account that reads it approves the key it names by a proof
-/// under the secret, which only the device showing it can check (Approved).
+/// docs/spec/sync/seal.yaml, Requested; docs/spec/sync/keys.yaml, Texts
 pub struct Request {
     key: [u8; 32],
     prefix: [u8; PREFIX],
@@ -29,11 +25,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// The request `device` shows while its user's log roots `root`: stable across restarts, with
-    /// nothing stored, and another for every root.
-    ///
-    /// # Errors
-    /// None: HKDF expands 16 bytes far below its bound.
+    /// docs/spec/sync/seal.yaml, Requested
     pub fn new(device: &Device, root: &Digest) -> Result<Self, SealError> {
         let mut seed = device.seed();
         let mut secret = [0; SECRET_WIDTH];
@@ -71,36 +63,31 @@ impl Request {
         out
     }
 
-    /// The device key the request names.
+    /// docs/spec/sync/seal.yaml, Requested
     #[must_use]
     pub const fn key(&self) -> &[u8; 32] {
         &self.key
     }
 
-    /// Whether the request names the account rooted at `root`.
+    /// docs/spec/sync/seal.yaml, Requested
     #[must_use]
     pub fn names(&self, root: &Digest) -> bool {
         root.get(..PREFIX) == Some(&self.prefix[..])
     }
 
-    /// Whether the key it names is a point a member may be added under (docs/spec/sync/keys.yaml,
-    /// Strict).
+    /// docs/spec/sync/seal.yaml, Requested, Verified; docs/spec/sync/keys.yaml, Strict
     #[must_use]
     pub fn strong(&self) -> bool {
         strong(&self.key)
     }
 
-    /// The proof an `Approved` of this request's key in the account rooted at `root` carries.
-    ///
-    /// # Errors
-    /// None: HMAC takes a key of any length.
+    /// docs/spec/sync/seal.yaml, Requested
     pub fn proof(&self, root: &Digest) -> Result<[u8; 32], SealError> {
         let mac = self.mac(root)?;
         Ok(mac.finalize().into_bytes().into())
     }
 
-    /// Whether `proof` is the one this request's secret makes for its key in the account rooted
-    /// at `root`, compared in constant time.
+    /// docs/spec/sync/seal.yaml, Requested
     #[must_use]
     pub fn proves(&self, root: &Digest, proof: &[u8; 32]) -> bool {
         self.mac(root)

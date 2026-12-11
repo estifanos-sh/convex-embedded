@@ -3,18 +3,17 @@ use zeroize::Zeroize as _;
 
 use crate::Entropy;
 
-/// A device's Ed25519 seed, as its host's secret slot holds it (docs/spec/sync/keys.yaml, Slot):
-/// the replica's endpoint key and [`crate::Device`]'s, wiped as it drops.
+/// docs/spec/sync/seal.yaml, Devices, Wiped; docs/spec/sync/keys.yaml, Slot
 pub struct Seed([u8; 32]);
 
 impl Seed {
-    /// A seed drawn from the sealing stream, for a slot that held none.
+    /// docs/spec/sync/seal.yaml, Devices
     #[must_use]
     pub fn fresh(entropy: &mut Entropy) -> Self {
         Self(entropy.draw())
     }
 
-    /// The seed a slot answered, its bytes wiped once copied; none unless they are 32.
+    /// docs/spec/sync/seal.yaml, Devices
     #[must_use]
     pub fn take(mut bytes: Vec<u8>) -> Option<Self> {
         let seed = <[u8; 32]>::try_from(bytes.as_slice()).ok().map(Self);
@@ -27,7 +26,7 @@ impl Seed {
         &self.0
     }
 
-    /// The Ed25519 public key the seed signs under, which the endpoint proves on every link.
+    /// docs/spec/sync/seal.yaml, Devices
     #[must_use]
     pub fn key(&self) -> [u8; 32] {
         ed25519_dalek::SigningKey::from_bytes(&self.0)
@@ -35,9 +34,7 @@ impl Seed {
             .to_bytes()
     }
 
-    /// The seed's proof that it holds its key as the principal whose partition key is
-    /// `principal`: its signature of their directory digest, which the deployment checks before
-    /// it writes the device's row (docs/spec/sync/peers.yaml, Members).
+    /// docs/spec/sync/seal.yaml, Devices; docs/spec/sync/peers.yaml, Members
     #[must_use]
     pub fn listed(&self, principal: &str) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
@@ -49,8 +46,7 @@ impl Seed {
         signing.sign(&digest.finish()).to_bytes()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the seed's signature of a verdict it states beside its
-    /// frames, `statement` as the link carries it.
+    /// docs/spec/sync/seal.yaml, Devices; docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn said(&self, statement: &[u8]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
@@ -58,8 +54,7 @@ impl Seed {
         signing.sign(&statement_digest(statement)).to_bytes()
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the seed's signature of a room frame, a note or a proof,
-    /// `digest` its digest under `sync/room-frame` over the room's id.
+    /// docs/spec/sync/seal.yaml, Devices; docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn roomed(&self, digest: &[u8; 32]) -> [u8; 64] {
         use ed25519_dalek::Signer as _;
@@ -75,15 +70,13 @@ fn statement_digest(statement: &[u8]) -> [u8; 32] {
     digest.finish()
 }
 
-/// docs/spec/sync/peers.yaml, Released: whether `signature` is the device key `key`'s of
-/// `statement`, verified strictly (docs/spec/sync/keys.yaml, Strict).
+/// docs/spec/sync/seal.yaml, Devices, Verified; docs/spec/sync/peers.yaml, Released; docs/spec/sync/keys.yaml, Strict
 #[must_use]
 pub fn said_by(key: &[u8; 32], statement: &[u8], signature: &[u8; 64]) -> bool {
     verified(key, &statement_digest(statement), signature)
 }
 
-/// docs/spec/sync/peers.yaml, Room: whether `signature` is the device key `key`'s of the room
-/// frame digest `digest`, verified strictly (docs/spec/sync/keys.yaml, Strict).
+/// docs/spec/sync/seal.yaml, Devices, Verified; docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Strict
 #[must_use]
 pub fn roomed_by(key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
     verified(key, digest, signature)

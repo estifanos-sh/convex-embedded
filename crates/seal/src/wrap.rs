@@ -7,8 +7,7 @@ use crate::key::KEY_ID;
 use crate::layout::Wrap;
 use crate::{Entropy, Holder, Kdf, Kem, Key, Message, SealError, WrapAead};
 
-/// What a wrap's HPKE info binds: its keyring's root, the key's id and the recipient, so a wrap
-/// moved to another keyring, key or member does not open.
+/// docs/spec/sync/seal.yaml, Wrapped
 const WRAPPED: &[u8] = b"convex-embedded/seal/wrapped\0";
 
 fn info(root: &Digest, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<Message, SealError> {
@@ -19,8 +18,7 @@ fn info(root: &Digest, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<Messag
     })
 }
 
-/// The X25519 public keys of small order, the top bit aside as RFC 7748 masks it, as libsodium's
-/// `has_small_order` lists them: an agreement with each is all zero, which HPKE refuses to wrap to.
+/// docs/spec/sync/seal.yaml, Verified
 const SMALL: [[u8; 32]; 7] = [
     [0x00; 32],
     small(0x01, 0x00, 0x00),
@@ -39,7 +37,7 @@ const SMALL: [[u8; 32]; 7] = [
     small(0xee, 0xff, 0x7f),
 ];
 
-/// A key of `first`, then `fill`, then `last`.
+/// docs/spec/sync/seal.yaml, Verified
 const fn small(first: u8, fill: u8, last: u8) -> [u8; 32] {
     let mut out = [fill; 32];
     out[0] = first;
@@ -47,19 +45,14 @@ const fn small(first: u8, fill: u8, last: u8) -> [u8; 32] {
     out
 }
 
-/// Whether a wrap reaches `recipient`: an X25519 key not of small order
-/// (docs/spec/sync/keys.yaml, Strict).
+/// docs/spec/sync/seal.yaml, Verified; docs/spec/sync/keys.yaml, Strict
 pub(crate) fn wrappable(recipient: &[u8; 32]) -> bool {
     let mut masked = *recipient;
     masked[31] &= 0x7f;
     !SMALL.contains(&masked)
 }
 
-/// Wraps `key` of the keyring `root` to the X25519 `recipient`: HPKE base mode (RFC 9180), single
-/// shot, its ephemeral key drawn from the sealing stream.
-///
-/// # Errors
-/// A recipient that is not a key.
+/// docs/spec/sync/seal.yaml, Wrapped
 pub fn wrap(
     entropy: &mut Entropy,
     root: &Digest,
@@ -94,10 +87,7 @@ pub fn wrap(
     })
 }
 
-/// Opens a wrap with the recipient's secret, and checks the key against the id the log names.
-///
-/// # Errors
-/// A wrap that does not open, or whose key is not the named one.
+/// docs/spec/sync/seal.yaml, Wrapped
 pub fn unwrap(
     holder: &Holder,
     root: &Digest,

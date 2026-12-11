@@ -9,19 +9,17 @@ use crate::layout::{Body, Entry, Kind, Op};
 use crate::message::LONGEST;
 use crate::{Device, Entropy, Key, Message, NONCE, SealError, TAG};
 
-/// A code's width: 128 bits, the one factor a code is (docs/spec/sync/keys.yaml, Codes).
+/// docs/spec/sync/keys.yaml, Codes
 pub const CODE: usize = 16;
 
-/// The labels a code's member seed is expanded under, so one code derives a link member and a
-/// recovery member that share nothing, and its text says nothing of its kind.
+/// docs/spec/sync/seal.yaml, Domains; docs/spec/sync/keys.yaml, Codes
 const LINK: &[u8] = b"convex-embedded/seal/link-code\0";
 const RECOVERY: &[u8] = b"convex-embedded/seal/recovery-code\0";
-/// What a `Linked` entry's sealed code and a `Labeled` entry's sealed label are bound under.
+/// docs/spec/sync/seal.yaml, Domains, Generational
 const CODED: &[u8] = b"convex-embedded/seal/coded\0";
 const LABELED: &[u8] = b"convex-embedded/seal/labeled\0";
 
-/// A link or recovery code, wiped as it drops (docs/spec/sync/keys.yaml, Codes); a clone is wiped
-/// as it drops too, so a holder clones one rather than copying its bytes out.
+/// docs/spec/sync/seal.yaml, Wiped; docs/spec/sync/keys.yaml, Codes
 #[derive(Clone)]
 pub struct Code([u8; CODE]);
 
@@ -41,12 +39,7 @@ impl Code {
         &self.0
     }
 
-    /// The member this code derives in the account rooted at `root`: the Ed25519 seed HKDF-SHA256
-    /// expands from it, salted by the root, under `kind`'s label, so a code derives a member of
-    /// one account alone.
-    ///
-    /// # Errors
-    /// A kind no code derives.
+    /// docs/spec/sync/keys.yaml, Codes
     pub fn member(&self, root: &Digest, kind: Kind) -> Result<Device, SealError> {
         let label = match kind {
             Kind::Link => LINK,
@@ -64,12 +57,7 @@ impl Code {
         device
     }
 
-    /// This code sealed for a `Linked` entry naming `key`, its link member, under `generation`,
-    /// the account's generation newest at the entry's place: the drawn nonce and the code with
-    /// its tag.
-    ///
-    /// # Errors
-    /// None in practice.
+    /// docs/spec/sync/seal.yaml, Generational
     pub fn seal(
         &self,
         entropy: &mut Entropy,
@@ -89,11 +77,7 @@ impl Code {
         Ok((nonce, sealed))
     }
 
-    /// The code a `Linked` entry seals, shown only once it opens under `generation` and derives
-    /// the link member `key` the entry names.
-    ///
-    /// # Errors
-    /// A code that does not open, or derives another member.
+    /// docs/spec/sync/seal.yaml, Generational
     pub fn open(
         root: &Digest,
         generation: &Key,
@@ -135,12 +119,7 @@ impl Drop for Code {
     }
 }
 
-/// `text`, a device's label of itself, sealed for the `Labeled` entry `signer` signs under
-/// `generation`, the account's generation newest at its place: a codec string, Padmé-padded
-/// (docs/spec/fields/sealed.yaml, Padded); the drawn nonce, and the padded string with its tag.
-///
-/// # Errors
-/// None in practice: a label past the bound a signed entry holds is refused as it is signed.
+/// docs/spec/sync/seal.yaml, Generational; docs/spec/fields/sealed.yaml, Padded
 pub fn label(
     entropy: &mut Entropy,
     root: &Digest,
@@ -162,8 +141,7 @@ pub fn label(
     Ok((nonce, sealed))
 }
 
-/// Whether the `Labeled` entry sealing `text` fits the bound a signed entry holds, so a host's
-/// label past it is refused typed before any append (docs/spec/sync/keys.yaml, Labeled).
+/// docs/spec/sync/seal.yaml, Generational; docs/spec/sync/keys.yaml, Labeled
 #[must_use]
 pub fn labelable(text: &str) -> bool {
     let mut plain = Writer::measure();
@@ -187,11 +165,7 @@ pub fn labelable(text: &str) -> bool {
             <= LONGEST
 }
 
-/// The label a `Labeled` entry `signer` signed seals under `generation`: one opened under
-/// another signer, root or generation does not authenticate.
-///
-/// # Errors
-/// A label that does not open, or whose plaintext is not a codec string.
+/// docs/spec/sync/seal.yaml, Generational
 pub fn unlabel(
     root: &Digest,
     generation: &Key,

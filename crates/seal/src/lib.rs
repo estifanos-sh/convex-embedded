@@ -1,12 +1,4 @@
-//! End-to-end sealing on the device: a device's keys from its replica's Ed25519 seed; keyrings,
-//! each a signed hash-chain log of members and generations of an X25519 key; HPKE wraps (RFC
-//! 9180) of a generation to each member; sender records, each a sender key a writer drew wrapped
-//! to a generation, naming the writer, and signed; and sealed values and log rows, AES-256-GCM-SIV
-//! envelopes of Padmé-padded plaintexts (docs/spec/fields/sealed.yaml; docs/spec/sync/keys.yaml).
-//!
-//! Every key, nonce and HPKE ephemeral comes from the ratcheted sealing stream ([`Entropy`]); no
-//! call reads the OS. Every layout is generated (`layout`, from
-//! `packages/embedded/src/contract/seal.ts`) and frozen.
+//! docs/spec/sync/seal.yaml, Devices, Wrapped, Enveloped, Drawn; docs/spec/fields/sealed.yaml, Frozen, Layouts; docs/spec/sync/keys.yaml, Keyring
 
 mod code;
 mod entropy;
@@ -43,5 +35,5 @@ type Kem = hpke::kem::X25519HkdfSha256;
 type Kdf = hpke::kdf::HkdfSha256;
 type WrapAead = hpke::aead::ChaCha20Poly1305;
 
-/// HPKE's encapsulated key and the sealed 32-byte key with its tag: a wrap's bytes.
+/// docs/spec/sync/seal.yaml, Wrapped
 pub const WRAPPED: usize = 32 + 32 + TAG;

@@ -2,14 +2,7 @@ use value::{Digest, Refusal};
 
 use crate::key::KEY_ID;
 
-/// What sealing refuses: a length past the Convex bound it is held to (`EMBEDDED_INADMISSIBLE`
-/// `limitExceeded`), bytes that are not their frozen layout, a value, wrap or signature that does
-/// not authenticate, an entry or sender its log does not admit, and an answer that does not extend
-/// a kept tip (docs/spec/sync/keys.yaml, Split), an entry whose anchor names more of an account
-/// log than the verifier holds, which waits for that log (docs/spec/sync/keys.yaml, Anchored), and
-/// a `Key` whose recipients are not yet read whole, which waits for them
-/// (docs/spec/sync/keys.yaml, Staged). Each but the first and the two waits is `EMBEDDED_SEALED`
-/// once a call reaches it (docs/spec/fields/sealed.yaml, Envelope).
+/// docs/spec/sync/seal.yaml, Refused; docs/spec/sync/keys.yaml, Split, Anchored, Staged; docs/spec/fields/sealed.yaml, Envelope
 #[derive(Debug, thiserror::Error)]
 pub enum SealError {
     #[error("{0} is past its bound")]
@@ -85,7 +78,7 @@ impl SealError {
         Self::Unread(key)
     }
 
-    /// A layout the generated decoder refuses.
+    /// docs/spec/sync/seal.yaml, Refused
     #[cold]
     #[optimize(size)]
     #[inline(never)]
