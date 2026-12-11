@@ -1,4 +1,4 @@
-//! Installing a pack and migrating to it.
+//! docs/spec/runtime/kernel.yaml, Installed
 
 use crate::handlers::{Handlers, Root};
 use crate::journal::Refused;
@@ -12,8 +12,7 @@ use super::served;
 use super::{Core, IDLE, Step, failed, handlers, installing, sealer};
 
 impl Core {
-    /// Takes the host's install, refused while another is owed its answer, so the journal holds
-    /// the one the core is setting up.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn install_input(&mut self, now: Time, input: CoreInput) {
         if let CoreInput::Install { call, .. } = input
             && self.owed_install().is_some()
@@ -39,8 +38,7 @@ impl Core {
         }
     }
 
-    /// Installs the pack `root` names once the `files` a development server serves are placed
-    /// beside it; a browser's worker places every file before it installs.
+    /// docs/spec/runtime/kernel.yaml, Installed
     #[cfg_attr(
         not(unix),
         expect(
@@ -77,8 +75,7 @@ impl Core {
         }
     }
 
-    /// Sets the store up for the schema the pack at `root` holds, which the install `call` is
-    /// answered after; a pack that holds none installs at once.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn install(&mut self, now: Time, call: u32, root: Root) {
         let opened = match self.tried(now, &root) {
             Ok(opened) => opened,
@@ -114,8 +111,7 @@ impl Core {
         }
     }
 
-    /// The host's install the core still owes its answer: the pack it places, or the setup for
-    /// its schema.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn owed_install(&self) -> Option<u32> {
         let placing = cfg_select! {
             unix => self.served.as_ref().map(served::Served::call),
@@ -129,7 +125,7 @@ impl Core {
         })
     }
 
-    /// Installs the application's functions from the pack whose manifest is `root`.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn installed(&mut self, now: Time, call: u32, root: &Root, checked: Checked) {
         let options = self.options().cloned();
         match Handlers::open(root, &mut self.entropy, options.as_ref()) {
@@ -155,8 +151,7 @@ impl Core {
         }
     }
 
-    /// Opens the engine of a pack this store has not seen open once: its digest, which the
-    /// install records once it is answered (docs/spec/runtime/handlers.yaml, Touched).
+    /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
     fn tried(&self, now: Time, root: &Root) -> Result<Option<String>, Failure> {
         let mut opened = Ok(None);
         self.store
@@ -164,8 +159,7 @@ impl Core {
         handlers::trial(root, now, opened?.as_deref())
     }
 
-    /// Records `digest` as the pack whose engine opened over this store. A store that refuses
-    /// the record only costs the next install of the pack one more trial.
+    /// docs/spec/runtime/kernel.yaml, Installed
     fn record(&mut self, digest: &str) {
         let mut written = Ok(());
         let job = self
@@ -179,10 +173,7 @@ impl Core {
         }
     }
 
-    /// Refuses the install `call`. While the store stands on the generation the pack that serves
-    /// was answered on, that pack serves on, installed again when an instance's end left nothing
-    /// serving; once a cutover moved the store, the refusal stands and no pack serves, for none
-    /// may migrate it back (docs/spec/storage/end.md, Reopen).
+    /// docs/spec/runtime/kernel.yaml, Installed; docs/spec/storage/end.md, Reopen
     pub(super) fn install_refused(&mut self, now: Time, call: u32, failure: &Failure) {
         self.outbox.settle(call, failed(failure));
         let mut active = Ok(None);
@@ -202,8 +193,7 @@ impl Core {
         }
     }
 
-    /// One unit of the setup, behind any maintenance the store's commits owe, so the migration's
-    /// writes are folded as they land rather than held until it ends.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn migrate(&mut self, now: Time) -> Result<Step, StorageError> {
         let mut stepped = Ok(false);
         self.store.job(&mut |store| {
@@ -242,21 +232,19 @@ impl Core {
                 }
                 self.installed(now, call, &root, checked);
             }
-            // A `Done` unit deletes nothing: the turn takes the maintenance's step instead, so no
-            // exchange comes back to find nothing (docs/spec/storage/maintenance.md, Unit).
+            // docs/spec/runtime/kernel.yaml, Owes; docs/spec/storage/maintenance.md, Unit
             Ok(Unit::Done) => {
                 self.setup = None;
                 return self.maintain();
             }
-            // The reopened instance answers the install the end interrupted
-            // (docs/spec/storage/end.md, Reopen).
+            // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
             Err(_) if self.store.ended() => {}
             Err(error) => {
                 let Some(setup) = self.setup.take() else {
                     return Ok(IDLE);
                 };
                 if setup.answered() {
-                    // The replaced generations are deleted again by the next install's setup.
+                    // docs/spec/storage/migration.md, Replaced
                     self.outbox.effect(&binding::CoreEffect::Trace {
                         span: "store.migration".to_owned(),
                         error: error.message(),

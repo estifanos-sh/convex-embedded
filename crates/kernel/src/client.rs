@@ -1,8 +1,4 @@
-//! The replication client on the core's thread: the driver, the inputs that wait for the store's
-//! gate, and the frames that wait for the driver's credit. Every effect the driver answers with is
-//! released through the outbox, in order; the host performs it and hands back its completion. What
-//! the supervisor acts on (the turns' ticks, the identity read, the driver's end) is kept for it
-//! as the run's [`Report`].
+//! docs/spec/runtime/kernel.yaml, Driven
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -23,12 +19,10 @@ use crate::hosted::Asked;
 use crate::outbox::{On, Outbox};
 use crate::watches::Watches;
 
-/// A frame of the host's socket with the order it arrived in, lent from the buffer it was decoded
-/// from until the turn that does not take it on its credit keeps it.
+/// docs/spec/runtime/kernel.yaml, Driven
 pub(crate) type Arrived<'a> = (u64, u32, Cow<'a, str>);
 
-/// Who a call to the driver answers: no one, the supervisor's identity read, whose answer the
-/// run's report keeps, or the host's call.
+/// docs/spec/runtime/kernel.yaml, Driven
 #[derive(Clone, Copy)]
 pub(crate) enum Caller {
     Nobody,
@@ -64,24 +58,20 @@ pub(crate) struct Client {
     waiting: VecDeque<(u64, Input<'static>)>,
     frames: VecDeque<(u64, u32, String)>,
     state: State,
-    /// The token provider the session authenticates with, and which of its sources.
+    /// docs/spec/runtime/kernel.yaml, Driven
     provider: Option<(u32, u32)>,
-    /// The sources the `Authenticate` inputs waiting for the driver authenticate with, in order.
+    /// docs/spec/runtime/kernel.yaml, Driven
     authenticates: VecDeque<Option<(u32, u32)>>,
-    /// The path of each action the session runs, by its call: an error it ends with names it.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     actions: BTreeMap<u32, (String, Option<u32>)>,
-    /// Each mutation the session runs, by its call, kept whole: one the session ends before its
-    /// answer goes on the next.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     mutations: BTreeMap<u32, Asked>,
-    /// The path of each watch's query the session holds, by the watch, and the provider whose
-    /// client prints the lines of its answers.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     queries: BTreeMap<u32, (String, Option<u32>)>,
     report: Report,
 }
 
-/// What the client's runs did since the supervisor last took it: the turns' ticks folded in
-/// order, the sockets that opened, the identity reads' answers in order, and how the driver
-/// ended.
+/// docs/spec/runtime/kernel.yaml, Supervised
 #[derive(Default)]
 pub(crate) struct Report {
     pub(crate) tick: Option<RemoteTick>,
@@ -89,15 +79,14 @@ pub(crate) struct Report {
     pub(crate) identities: Vec<Negotiation>,
     pub(crate) refused: Option<(u32, u32)>,
     pub(crate) exit: Option<Result<(), RemoteExit>>,
-    /// The mutations the driver ended before sending, in the order they came.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) unsent: Vec<Asked>,
-    /// The console output of the answers received, in order, and whose client prints each.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) logs: Vec<(Owner, remote::sync::Logged)>,
     pub(crate) answers: Vec<(String, String, CoreAnswer)>,
 }
 
-/// The client that prints the lines of a deployment answer: the provider that made the call, or
-/// one the core finds from the author of a record or the watches of a page's retained result.
+/// docs/spec/runtime/kernel.yaml, Supervised
 pub(crate) enum Owner {
     Provider(Option<u32>),
     Record {
@@ -107,9 +96,7 @@ pub(crate) enum Owner {
     Page(String),
 }
 
-/// An answer of the session's identity read: the provider the session authenticated with when it
-/// came, and what the deployment accepted. Every answer is kept, since the driver wrote the
-/// store's identity before it reported one.
+/// docs/spec/runtime/kernel.yaml, Supervised
 pub(crate) struct Negotiation {
     pub(crate) provider: Option<(u32, u32)>,
     pub(crate) answer: Read,
@@ -142,8 +129,7 @@ impl Read {
     }
 }
 
-/// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
-/// answer how until the host stops it), or ended by the host's stop.
+/// docs/spec/runtime/kernel.yaml, Driven
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Live,
@@ -302,32 +288,32 @@ impl Client {
         matches!(self.state, State::Ended { .. } | State::Stopped { .. })
     }
 
-    /// Whether the driver runs and no stop was asked of it.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn running(&self) -> bool {
         self.state == State::Live
     }
 
-    /// Whether inputs wait for the client's next run.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn owed(&self) -> bool {
         !self.waiting.is_empty()
     }
 
-    /// Whether the session's socket is open: Convex's `isWebSocketConnected`.
+    /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) const fn connected(&self) -> bool {
         self.driver.connected()
     }
 
-    /// The session's failed attempts since the deployment last answered it.
+    /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) const fn drops(&self) -> u32 {
         self.driver.drops()
     }
 
-    /// Why the session's last connection ended.
+    /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) fn last_close_reason(&self) -> &str {
         self.driver.last_close_reason()
     }
 
-    /// The mutations and actions in flight, and the wall instant the oldest was requested at.
+    /// docs/spec/runtime/kernel.yaml, Counted
     pub(crate) fn inflight(&self) -> (usize, usize, Option<f64>) {
         self.driver.inflight()
     }
@@ -344,7 +330,7 @@ impl Client {
         self.driver.retire()
     }
 
-    /// The earliest instant one of the driver's clocks comes due at.
+    /// docs/spec/runtime/kernel.yaml, Woken
     pub(crate) fn wake(&self) -> Option<Wake> {
         self.driver.wake()
     }
@@ -361,7 +347,7 @@ impl Client {
         });
     }
 
-    /// The store closes: the driver stops, and an action in flight is indeterminate.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn close(&mut self) {
         self.state = match self.state {
             State::Live | State::Halted { .. } => State::Halted { closed: true },
@@ -371,7 +357,7 @@ impl Client {
         self.stop(Caller::Nobody);
     }
 
-    /// Runs the deployment's action `path` for the host's call `call`.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn action(&mut self, call: u32, path: String, args: Value, provider: Option<u32>) {
         let Value::Object(args) = args else {
             return;
@@ -383,7 +369,7 @@ impl Client {
         });
     }
 
-    /// Runs the deployment's mutation `asked` for the host's call that asked it.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn mutation(&mut self, asked: Asked) {
         let Value::Object(object) = asked.args() else {
             return;
@@ -403,7 +389,7 @@ impl Client {
         });
     }
 
-    /// Adds the deployment's query `path` the watch `watch` reads to the session's query set.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn subscribe(
         &mut self,
         watch: u32,
@@ -425,7 +411,7 @@ impl Client {
         });
     }
 
-    /// Takes the watch `watch` out of the session's query set.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(crate) fn unsubscribe(&mut self, watch: u32) {
         if self.queries.remove(&watch).is_none() {
             return;
@@ -438,7 +424,7 @@ impl Client {
         });
     }
 
-    /// Queues one of the host's inputs for the driver's next run.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn give(&mut self, input: CoreInput<'_>) {
         let input: Input<'static> = match input {
             CoreInput::Connected { socket, failure } => Input::Connected {
@@ -525,8 +511,7 @@ impl Client {
         self.wait(input);
     }
 
-    /// Hands the driver what moved in the watches' hosted scope, and the pull that lines its pages
-    /// up with it.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn scope(&mut self, scope: RemoteScope) {
         self.wait(Input::Call {
             call: Caller::Nobody.id(),
@@ -546,7 +531,7 @@ impl Client {
         });
     }
 
-    /// Pulls; `local_progress` first drains the uploads local writes queued.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn pull(&mut self, local_progress: bool) {
         self.wait(Input::Call {
             call: Caller::Nobody.id(),
@@ -559,13 +544,13 @@ impl Client {
         self.waiting.push_back((self.arrived, input));
     }
 
-    /// Stamps a frame of the host's socket with its place among the inputs that wait.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn arrive<'a>(&mut self, socket: u32, text: Cow<'a, str>) -> Arrived<'a> {
         self.arrived += 1;
         (self.arrived, socket, text)
     }
 
-    /// Keeps the frames a turn did not feed the driver, copied out of the buffers they lent from.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(crate) fn hold<'a>(&mut self, frames: impl IntoIterator<Item = Arrived<'a>>) {
         self.frames.extend(
             frames
@@ -574,10 +559,7 @@ impl Client {
         );
     }
 
-    /// Feeds the driver what is waiting in arrival order, then fires its clocks come due. The
-    /// frames this turn brought are lent from the buffer they arrived in: one the driver has
-    /// granted no credit for waits, copied out when the turn ends, and what arrived after it goes
-    /// first.
+    /// docs/spec/runtime/kernel.yaml, Driven
     #[inline(never)]
     pub(crate) fn run(
         &mut self,
@@ -618,7 +600,7 @@ impl Client {
                 break;
             }
         }
-        // What is left is a frame of the socket the driver holds, waiting for its credit.
+        // docs/spec/runtime/kernel.yaml, Driven
         let held = frames
             .front()
             .is_some_and(|(_, socket, _)| self.driver.holds(*socket));
@@ -633,10 +615,9 @@ impl Client {
         }
     }
 
-    /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
-    /// calls answer the panic, and nothing it held is used again.
+    /// docs/spec/runtime/kernel.yaml, Driven
     fn input(&mut self, now: Time, input: Input<'_>, outbox: &mut Outbox, watches: &mut Watches) {
-        // An ended driver's earlier queued calls must settle before stop lets the core drop it.
+        // docs/spec/runtime/kernel.yaml, Driven
         let input = match input {
             Input::Call {
                 call,
@@ -657,8 +638,7 @@ impl Client {
             }
             input => input,
         };
-        // The session is the new provider's from the input that moves it on: an identity the run
-        // read before it answered the provider it replaced.
+        // docs/spec/runtime/kernel.yaml, Driven
         if let Input::Call {
             command: Command::Authenticate { .. },
             ..
@@ -681,13 +661,13 @@ impl Client {
         }
     }
 
-    /// The clients that print the lines of an answer routed `route`.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     fn owners(&self, route: Route) -> Vec<Owner> {
         match route {
             Route::Call(call) => {
                 let call = u32::try_from(call).ok();
                 let asked = call.and_then(|call| self.mutations.get(&call));
-                // docs/spec/sync/hosted.yaml, Logs: a client outlives the provider that asked.
+                // docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
                 if let Some((mutation, client)) = asked.and_then(Asked::receipt) {
                     return vec![Owner::Record {
                         mutation: mutation.clone(),
@@ -806,7 +786,7 @@ impl Client {
                         closed: state.closed(),
                     },
                 };
-                // No driver reads these frames now: each is let go, so its socket's reader moves on.
+                // docs/spec/runtime/kernel.yaml, Driven
                 for (_, socket, _) in self.frames.drain(..) {
                     outbox.effect(&CoreEffect::Taken { socket });
                 }
@@ -817,7 +797,7 @@ impl Client {
         outbox.effect(&effect);
     }
 
-    /// Publishes each result of the deployment's queries one transition moved, together.
+    /// docs/spec/runtime/kernel.yaml, Driven
     fn results(
         &self,
         results: Vec<(u64, Arc<remote::sync::FunctionResult>)>,
@@ -837,12 +817,7 @@ impl Client {
         }
     }
 
-    /// Answers the deployment's mutation `asked`, or keeps it for the next driver when this one
-    /// ended before its answer: under the number it was sent with, which the core's session
-    /// keeps, so the deployment runs it once. The store's close leaves no next session: one a
-    /// socket took is indeterminate. One that returned waits for every watch of its client's that
-    /// owes an answer for a change up to `at`, the landing that brought its rows among them
-    /// (docs/spec/sync/hosted.yaml, Resolved).
+    /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/sync/hosted.yaml, Resolved
     fn mutated(
         &mut self,
         asked: Asked,
@@ -899,7 +874,7 @@ impl Client {
         }
     }
 
-    /// docs/spec/runtime/tabs.yaml, Hosted.
+    /// docs/spec/runtime/kernel.yaml, Sessioned; docs/spec/runtime/tabs.yaml, Hosted
     fn kept(&mut self, asked: &Asked, answer: &CoreAnswer) {
         if let (Some((mutation, client)), CoreAnswer::Returned { .. } | CoreAnswer::Threw { .. }) =
             (asked.receipt(), answer)
@@ -910,7 +885,7 @@ impl Client {
         }
     }
 
-    /// An id the host's wire cannot carry ends the driver with a typed failure.
+    /// docs/spec/runtime/kernel.yaml, Driven
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -926,7 +901,7 @@ impl Client {
     }
 }
 
-/// A POST's completion as the driver takes it: the reply, or why the host has none.
+/// docs/spec/runtime/kernel.yaml, Driven
 pub(crate) fn uploaded(
     reply: Option<UploadReply>,
     failure: Option<HostFailure>,

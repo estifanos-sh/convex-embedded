@@ -1,4 +1,4 @@
-//! The deployment's answers to appends, entries, recipients, wraps and senders.
+//! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
     Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, Hex, KEY_ID, KeyringEntry,
@@ -8,9 +8,7 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Ordered: an append's answer, which joins this device's entries to
-    /// the log only when it names them the head past the tip they were signed on; otherwise they
-    /// are dropped, the log read to the length answered, and what they settled owed again.
+    /// docs/spec/sync/keys.yaml, Ordered
     #[expect(
         clippy::too_many_lines,
         reason = "one answer, a staged page's or a proposal's, ordered or not, as the deployment returns it"
@@ -109,8 +107,7 @@ impl Keys {
             let length = answered.map_or_else(|| ring.length() + 1, |(_, length)| length);
             ring.behind = ring.behind.max(length);
             self.reowe(owed);
-            // docs/spec/sync/keys.yaml, Staged: the refused `Key`'s staging is signed again on the
-            // tip its answer names; a staging any page of which went unfiled starts afresh.
+            // docs/spec/sync/keys.yaml, Staged
             if let Some(staging) = staging.filter(|staging| staging.pages.is_empty())
                 && let Some(audience) = self.audience(&root)
             {
@@ -141,8 +138,7 @@ impl Keys {
         true
     }
 
-    /// docs/spec/sync/keys.yaml, Staged: the deployment answered the staging page `id` of the
-    /// audience `root`: filed, what it carried is staged; refused, the staging ends at its `Key`.
+    /// docs/spec/sync/keys.yaml, Staged
     pub(super) fn staged(&mut self, root: &Digest, id: u64, filed: bool) {
         let Some(staging) = self
             .audience(root)
@@ -210,8 +206,7 @@ impl Keys {
             if at != ring.length() {
                 continue;
             }
-            // This device's own entry carries the recipients it filed, whether its append is
-            // answered before this read or after; another's are read apart.
+            // docs/spec/sync/keys.yaml, Staged
             let own = ring
                 .proposed
                 .iter()
@@ -235,14 +230,13 @@ impl Keys {
             kept += 1;
         }
         if ring.root() != Some(root) {
-            // docs/spec/sync/keys.yaml, Rooted: an answer of another log under this root's read.
+            // docs/spec/sync/keys.yaml, Rooted
             if !rooted {
                 ring.clear();
             }
             return named;
         }
-        // docs/spec/sync/keys.yaml, Ordered: a read's length bounds what an append's answer
-        // claimed, so neither an error nor an inflated length stops signing on the log for good.
+        // docs/spec/sync/keys.yaml, Ordered
         let read = number(value.get("length"));
         let stalled = ring.behind > ring.length();
         if let Some(read) = read {
@@ -254,16 +248,14 @@ impl Keys {
             return moved;
         };
         self.logs.entry(user).or_default().insert(root);
-        // docs/spec/sync/keys.yaml, Anchored: an audience waiting on this log looks again once a
-        // read names its length, so an entry it lacks is refused rather than waited on forever.
+        // docs/spec/sync/keys.yaml, Anchored
         if let Some(read) = read {
             self.holdings.answered.insert(root, read);
         }
         moved || (read.is_some() && self.waiting.contains_key(&root))
     }
 
-    /// docs/spec/sync/keys.yaml, Staged: a page of the recipients of the audience `root`'s `Key`
-    /// `id`; its last touches the log, whose verification waited on them.
+    /// docs/spec/sync/keys.yaml, Staged
     pub(super) fn recipients_answered(
         &mut self,
         root: Digest,
@@ -303,8 +295,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment names of the audience
-    /// log `root`, read from now on beside it.
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn successor(&mut self, root: &Digest, successor: Digest) -> bool {
         let Some(name) = self.roots.get(root).cloned() else {
             return false;
@@ -462,7 +453,7 @@ impl Keys {
         audience.exhausted.insert((at, handle)) || moved || paged
     }
 
-    /// Keeps what was verified or signed since the last keep, in one commit.
+    /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keep(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         if self.unkept.logs.is_empty()
             && self.unkept.wraps.is_empty()
@@ -497,8 +488,7 @@ impl Keys {
         store.keyrings().keep(&self.partition, &kept)
     }
 
-    /// The appends this device owes now: its account rooted once the deployment answered it has
-    /// none, and each membership whose audience and member it holds.
+    /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn advance(
         &mut self,
         store: &EmbeddedStore,
@@ -506,8 +496,7 @@ impl Keys {
     ) -> Result<bool, StorageError> {
         let mut moved = false;
         let rooting = self.rootings.values().any(|rooting| rooting.name.is_none());
-        // docs/spec/sync/keys.yaml, Unlock: a locked device's invite starts its user over, rooting
-        // a fresh account beside the one the directory answers.
+        // docs/spec/sync/keys.yaml, Unlock
         let over = !self.unlocked() && self.starting_over();
         if (self.account.is_none() || over)
             && self.halted().is_none()
@@ -530,8 +519,7 @@ impl Keys {
             moved |= self.unrootable.is_some();
         }
         self.prune();
-        // docs/spec/sync/keys.yaml, Slot: a restore's predecessor is removed before any other
-        // append.
+        // docs/spec/sync/keys.yaml, Slot
         if let Some(appended) = self.unpredecessor(entropy) {
             self.keep(store)?;
             if appended {
@@ -539,8 +527,7 @@ impl Keys {
             }
             return Ok(appended);
         }
-        // docs/spec/sync/keys.yaml, Leave: a convicted device of this account is removed before
-        // any other append.
+        // docs/spec/sync/keys.yaml, Leave
         if self.unconvict(entropy) {
             self.keep(store)?;
             self.restate();

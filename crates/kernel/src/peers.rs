@@ -1,9 +1,4 @@
-//! The device's P2P (docs/spec/sync/peers.yaml, Scope, Room, Book): the rooms the verified logs
-//! seat it in, its account scope among them while any handle of the session is open, and the
-//! endpoint the core asks the host to hold open while one is. It hands the replication driver what
-//! its directory row says while the endpoint is open, and browses for the keys the seated scopes'
-//! members name, less itself, derived again only on an event: the endpoint opening or closing,
-//! the rooms' members moving, or the key or partition changing.
+//! docs/spec/runtime/kernel.yaml, Listened; docs/spec/sync/peers.yaml, Scope, Room, Book
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -21,7 +16,7 @@ use crate::rooms::{Approval, Reach, Rooms};
 use crate::slot::Slot;
 use crate::watches::Watches;
 
-/// The host's endpoint, or where the core asked it held, open at its home relay when it has one.
+/// docs/spec/runtime/kernel.yaml, Listened
 #[derive(Default)]
 enum Endpoint {
     #[default]
@@ -40,8 +35,7 @@ enum Relay {
     Down(String),
 }
 
-/// docs/spec/sync/peers.yaml, Scope: the session's handles, the account scope seated while any is
-/// open.
+/// docs/spec/sync/peers.yaml, Scope
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Shared {
     #[default]
@@ -51,7 +45,7 @@ enum Shared {
     },
 }
 
-/// docs/spec/sync/peers.yaml, Observed: where the session stood when the core last told the host.
+/// docs/spec/sync/peers.yaml, Observed
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Told {
     open: bool,
@@ -62,29 +56,28 @@ struct Told {
 #[derive(Default)]
 pub(crate) struct Peers {
     endpoint: Endpoint,
-    /// What the device's directory row says, none while the endpoint is closed or the key unheld.
+    /// docs/spec/runtime/kernel.yaml, Listened
     listing: Option<Card>,
-    /// The endpoint opened since the last browse, which browses every key again.
+    /// docs/spec/runtime/kernel.yaml, Listened
     opened: bool,
-    /// The listing moved since the last browse.
+    /// docs/spec/runtime/kernel.yaml, Listened
     stale: bool,
     shared: Shared,
-    /// The session calls the core took, answered at the end of the turn.
+    /// docs/spec/runtime/kernel.yaml, Listened
     owed: Vec<u32>,
-    /// Where the core last asked the host to hold its endpoint: closed, or open at its relay.
+    /// docs/spec/runtime/kernel.yaml, Listened
     listening: Endpoint,
     told: Option<Told>,
     heard: Relay,
-    /// docs/spec/sync/peers.yaml, Room: the device's rooms, and the device key, keyring moves and
-    /// session they were last seated at.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) rooms: Rooms,
     seated: Option<([u8; 32], u64, bool)>,
-    /// docs/spec/sync/peers.yaml, Book: the keys the host's browse holds.
+    /// docs/spec/sync/peers.yaml, Book
     browsing: BTreeSet<[u8; 32]>,
 }
 
 impl Peers {
-    /// The host's endpoint opened at `relay`, or closed.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn endpoint(&mut self, open: bool, relay: Option<String>) {
         self.opened |= open;
         if open {
@@ -99,36 +92,34 @@ impl Peers {
         self.stale = true;
     }
 
-    /// The endpoint's relay came up, or went down for `down`.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn relay(&mut self, down: Option<String>) {
         self.heard = down.map_or(Relay::Up, Relay::Down);
     }
 
-    /// Whether the book holds addresses for `key`: a seated scope's member's.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
         self.rooms.seats(key)
     }
 
-    /// The book found `key`, which a dial may now reach.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn found(&mut self, key: &[u8; 32]) {
         if self.rooms.seats(key) {
             self.rooms.reach();
         }
     }
 
-    /// A directory answer moved the book's members.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn moved(&mut self, moved: bool) {
         self.stale |= moved;
     }
 
-    /// What the device's directory row says now: the endpoint's relay, and the key and proof of
-    /// the slot of the deployment and partition the store stands in.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn listing(&self) -> Option<&Card> {
         self.listing.as_ref()
     }
 
-    /// A handle of the session opened, or closed, answered `call` at the end of the turn: never
-    /// on a peer, the network or the directory.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn share(&mut self, call: u32, open: bool) {
         let handles = match self.shared {
             Shared::Closed => 0,
@@ -151,8 +142,7 @@ impl Peers {
         }
     }
 
-    /// One of the endpoint's link events, the rooms': a link to a key no seated scope names is
-    /// refused `identity` (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn link(&mut self, input: CoreInput<'_>, outbox: &mut Outbox) -> Moved {
         match input {
             CoreInput::Linked { link, key, dialed } => {
@@ -188,8 +178,7 @@ impl Peers {
         Moved::default()
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings, Room: the key records the rooms' streams brought and
-    /// asked; whether a key moved.
+    /// docs/spec/sync/peers.yaml, Keyrings, Room
     pub(crate) fn keyrings(
         &mut self,
         entropy: &mut seal::Entropy,
@@ -203,9 +192,7 @@ impl Peers {
         self.rooms.down(store)
     }
 
-    /// docs/spec/sync/peers.yaml, Carried: the deployment's answers to carried records heard, a
-    /// refusal applied as its author's own; the records custody handed this device go to the
-    /// driver while its lane is up, and its own go to a device of its account while it is down.
+    /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn carry(
         &mut self,
         now: value::Time,
@@ -230,13 +217,12 @@ impl Peers {
         Ok(())
     }
 
-    /// The lane is down: the account scope hands this device's records by custody.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(crate) fn offline(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         self.rooms.custody(store, false).map(drop)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room units the deployment's answers landed since
-    /// this was last asked.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn land(
         &mut self,
         store: &EmbeddedStore,
@@ -251,7 +237,7 @@ impl Peers {
         Ok(moved)
     }
 
-    /// The deployment decided the record `mutation_id`: the rooms hear it.
+    /// docs/spec/sync/peers.yaml, Return
     pub(crate) fn settled(
         &mut self,
         settlement: &remote::RemoteMutationSettlement,
@@ -263,8 +249,7 @@ impl Peers {
         })
     }
 
-    /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers
-    /// whether the listing moved.
+    /// docs/spec/runtime/kernel.yaml, Listened
     #[inline(never)]
     fn list(&mut self, slot: &Slot) -> bool {
         let listed = match (&self.endpoint, slot.listed()) {
@@ -295,9 +280,7 @@ impl Peers {
         !same
     }
 
-    /// The host's endpoint held open while a handle is and the key held, once replication names
-    /// the runtime its links speak, at the home relay the directory names; closed with the last
-    /// handle, and opened again where the home relay moved.
+    /// docs/spec/runtime/kernel.yaml, Listened
     #[inline(never)]
     fn stand(
         &mut self,
@@ -328,7 +311,6 @@ impl Peers {
         Ok(())
     }
 
-    /// Run at the end of every open turn: whether the listing moved, for the next turn's driver.
     /// docs/spec/sync/peers.yaml, Released
     #[inline(never)]
     pub(crate) fn turn(
@@ -378,18 +360,13 @@ impl Peers {
         Ok((moved, rendered))
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear: the store is about to let go of the partition:
-    /// the rooms close without keeping what they hold, answering each one's own last header for
-    /// the clear to keep, and the logs seat them again from the emptied store at the next turn.
+    /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self) -> Vec<(String, remote::link::room::Author)> {
         self.seated = None;
         self.rooms.clear()
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Scope: the rooms the verified logs seat the slot's key in,
-    /// the account scope among them while a handle of the session is open and the account log
-    /// names this device (sync/keys.yaml, Approved), read again only when the key, a keyring or
-    /// the handles moved. The last handle's close unseats the account scope (Closed).
+    /// docs/spec/sync/peers.yaml, Room, Scope; docs/spec/sync/keys.yaml, Approved
     fn seat(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -405,8 +382,7 @@ impl Peers {
         if self.seated == at {
             return Ok(Moved::default());
         }
-        // docs/spec/sync/peers.yaml, Room: a stand that failed part way is stood again at the
-        // next turn, so no room it took out of the held set is lost until the keys move.
+        // docs/spec/sync/peers.yaml, Room
         let Some((key, secret)) = held else {
             let moved = self
                 .rooms
@@ -425,9 +401,7 @@ impl Peers {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: the session, the endpoint and each device of the
-    /// account scope as the structures that hold them stand, with the book's addresses counted by
-    /// family.
+    /// docs/spec/sync/peers.yaml, Observed
     #[inline(never)]
     pub(crate) fn report(&mut self, store: &EmbeddedStore) -> Result<PeersReport, StorageError> {
         let key = self.listing.as_ref().map(|listing| listing.key);
@@ -478,9 +452,7 @@ impl Peers {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Admitted: the relay the endpoint listens at, the first the
-    /// directory names once it lists this device's key and none before, so a relay that admits
-    /// by the directory never sees a connect that raced the device's own row.
+    /// docs/spec/sync/peers.yaml, Admitted
     fn home(store: &EmbeddedStore, slot: &Slot) -> Result<Option<String>, StorageError> {
         let listed = slot.listed().map_or(Ok(false), |(principal, key, _)| {
             Ok::<bool, StorageError>(store.book().wanted(principal)?.contains_key(key))
@@ -491,10 +463,7 @@ impl Peers {
         Ok(store.book().relays()?.into_iter().next())
     }
 
-    /// docs/spec/sync/peers.yaml, Book: the keys browsed for are the seated scopes' members less
-    /// this device, none while no listing is held; a set that moved is answered with `browse`
-    /// naming the keys it gained and lost, and an endpoint that opened, whose browse holds nothing
-    /// yet, with every key gained. A key that left keeps no address in the book.
+    /// docs/spec/sync/peers.yaml, Book
     fn browse(
         &mut self,
         store: &EmbeddedStore,

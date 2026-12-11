@@ -1,7 +1,4 @@
-//! The port's `keys` operation, which the generated module `_embedded/keys` alone calls: its
-//! queries read the device's keys, and its mutations start or continue the one act they wait on
-//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave, Invited). The codes it reads and returns never leave
-//! the device: no step reaches the deployment but the keyring appends the act signs.
+//! docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave, Invited
 
 use value::{Hex, Object, Value};
 
@@ -55,7 +52,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// A read the keys answer once the deployment or the host does: held unpublished.
+    /// docs/spec/runtime/dispatch.yaml, Port; docs/spec/sync/keys.yaml, Unlocked
     fn waits(&mut self) -> Fault {
         self.state.tracker.waiting = true;
         typed(storage::StorageError::Unheld(

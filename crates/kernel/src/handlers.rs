@@ -1,6 +1,4 @@
-//! The application's functions, run in the core: QuickJS-ng holds the pack's modules warm, and
-//! every handler's reads and writes are answered here, in process, from the store
-//! (docs/spec/runtime/handlers.yaml, Owned, Action).
+//! docs/spec/runtime/kernel.yaml, Opened; docs/spec/runtime/handlers.yaml, Owned, Action
 
 #![expect(
     clippy::cast_possible_truncation,
@@ -16,13 +14,13 @@ pub(crate) mod ids;
 mod keys;
 mod meter;
 
-/// `meter_predicted` in `lib.rs`.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_predicted() -> Result<crate::Predicted, storage::StorageError> {
     meter::Meter::predicted()
 }
 
-/// `meter_fielded` in `lib.rs`.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_fielded(
     rows: usize,
@@ -32,7 +30,7 @@ pub(crate) fn meter_fielded(
     meter::Meter::fielded(rows, size, held)
 }
 
-/// `meter_nested` in `lib.rs`.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_nested(
     calls: usize,
@@ -42,13 +40,13 @@ pub(crate) fn meter_nested(
     meter::Meter::nesting(calls, size, context)
 }
 
-/// `meter_inserted` in `lib.rs`.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], storage::StorageError> {
     meter::Meter::inserting(rows, size)
 }
 
-/// `meter_bound` in `lib.rs`.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], storage::StorageError> {
     meter::Meter::binding(ids, step)
@@ -87,8 +85,7 @@ pub(crate) use self::tracker::{Paged, ReadSet};
 
 pub(crate) use self::state::Pins;
 
-/// Convex's refusal of a call naming no function (`crates/udf/src/validation.rs`,
-/// `missing_or_internal_error`).
+/// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -99,32 +96,30 @@ pub(crate) fn missing(name: &str) -> Fault {
     )
 }
 
-/// A replicated mutation's push: the function it names and the runtime it runs under. Its
-/// mutation id is the seed its runs draw from.
+/// docs/spec/runtime/kernel.yaml, Pushed
 pub(crate) struct Push {
     pub(crate) function: String,
     pub(crate) schema_hash: String,
     pub(crate) module_graph_hash: String,
 }
 
-/// What a call asks of the function it names, beside its arguments.
+/// docs/spec/runtime/kernel.yaml, Validated
 #[derive(Default)]
 pub(crate) struct Options {
-    /// The call may name an internal function: it is the runtime's own.
+    /// docs/spec/runtime/kernel.yaml, Validated
     pub(crate) internal: bool,
     pub(crate) replay: Option<storage::RunCall>,
-    /// The id a replicated mutation's push carries, and what it names.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) push: Option<(String, Push)>,
-    /// The scheduled job the call is: its commit completes the job.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) job: Option<String>,
     pub(crate) pins: Pins,
-    /// The token the run's identity was admitted with.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) token: Option<String>,
-    /// The partition and identity the call was granted in.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) partition: String,
     pub(crate) identity: Option<Value>,
-    /// docs/spec/fields/base.yaml, Device: the landing of the last transition the calling client
-    /// applied.
+    /// docs/spec/runtime/kernel.yaml, Acked; docs/spec/fields/base.yaml, Device
     pub(crate) handed: Option<u64>,
 }
 
@@ -135,22 +130,21 @@ pub(crate) struct Call<'a> {
     pub(crate) options: Options,
 }
 
-/// What the core hands a run: the store, the upload URLs it mints, and the host's time.
+/// docs/spec/runtime/kernel.yaml, Owned
 pub(crate) struct Context<'a> {
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) urls: &'a mut Urls,
     pub(crate) now: Time,
-    /// The partition the store stands in now.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) standing: &'a str,
-    /// docs/spec/fields/sealed.yaml, Call: the keys a call's sealed arguments are sealed under,
-    /// and the sealing stream.
+    /// docs/spec/fields/sealed.yaml, Call
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
     pub(crate) sealing: &'a mut seal::Entropy,
-    /// docs/spec/sync/peers.yaml, Effects: the rooms a run's commit frames its record in.
+    /// docs/spec/sync/peers.yaml, Effects
     pub(crate) rooms: &'a mut crate::rooms::Rooms,
 }
 
-/// What a run read, which a watch matches commits against.
+/// docs/spec/runtime/kernel.yaml, Recorded
 #[derive(Clone)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -160,8 +154,7 @@ pub(crate) struct Reads {
     pub(crate) set: ReadSet,
     pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
-    /// The run returned after catching a refusal of a collaborative field the device does not hold
-    /// (docs/spec/fields/disclosure.yaml, Manifest).
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Manifest
     pub(crate) unreached: bool,
     /// docs/spec/queries/watches.yaml, Unreturned
     pub(crate) unreturned: bool,
@@ -191,12 +184,12 @@ impl Reads {
     }
 }
 
-/// How a call ended.
+/// docs/spec/runtime/kernel.yaml, Recorded
 pub(crate) enum Done {
     Returned(Vec<u8>),
-    /// What the handler threw.
+    /// docs/spec/runtime/kernel.yaml, Recorded
     Threw(Fault),
-    /// A refusal in the lexicon's words, as [`fault`] marks it.
+    /// docs/spec/runtime/kernel.yaml, Recorded
     Failed(Fault),
 }
 
@@ -204,29 +197,22 @@ pub(crate) struct Ran {
     pub(crate) done: Done,
     pub(crate) reads: Option<Reads>,
     pub(crate) commit: Option<Commit>,
-    /// What `done` returned, when the run already decoded it: a caller that needs the value takes
-    /// it rather than decoding the bytes again.
+    /// docs/spec/runtime/kernel.yaml, Validated
     pub(crate) value: Option<Value>,
-    /// A mutation refused `EMBEDDED_UNHELD` on a field a held page disclosed that the
-    /// device has not reached yet, or on a sealed argument whose keys are still to be answered: it
-    /// committed and recorded nothing, and while the deployment is reachable it runs again once
-    /// the field lands or the answer moves (docs/spec/fields/disclosure.yaml, Unlanded;
-    /// docs/spec/fields/sealed.yaml, Unkeyed).
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/disclosure.yaml, Unlanded; docs/spec/fields/sealed.yaml, Unkeyed
     pub(crate) loading: bool,
-    /// A mutation whose arguments name a hosted row the store does not hold: it ran nothing, and
-    /// online the deployment decides it (docs/spec/mutations/online.yaml, Unheld).
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/mutations/online.yaml, Unheld
     pub(crate) unheld: bool,
-    /// [`crate::handlers::state::State::members`]: the deployment never decides the call.
+    /// docs/spec/runtime/kernel.yaml, Decided
     pub(crate) members: bool,
 }
 
-/// A call's arguments refused before its handler ran.
+/// docs/spec/runtime/kernel.yaml, Recorded
 struct Refused {
     fault: Fault,
-    /// [`Ran::unheld`].
+    /// docs/spec/runtime/kernel.yaml, Recorded
     unheld: bool,
-    /// [`Ran::loading`]: a sealed argument waits for an answer (docs/spec/fields/sealed.yaml,
-    /// Unkeyed).
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/fields/sealed.yaml, Unkeyed
     loading: bool,
 }
 
@@ -250,14 +236,14 @@ impl From<crate::sealer::Unsealed> for Refused {
     }
 }
 
-/// What a mutation's commit changed.
+/// docs/spec/runtime/kernel.yaml, Recorded
 pub(crate) struct Commit {
     pub(crate) change: WatchChange,
     pub(crate) scheduled: bool,
     pub(crate) pushed: Option<String>,
-    /// [`crate::handlers::state::State::removed`].
+    /// docs/spec/runtime/kernel.yaml, Recorded
     pub(crate) removed: Vec<(String, Value)>,
-    /// [`crate::handlers::state::State::moved`].
+    /// docs/spec/runtime/kernel.yaml, Recorded
     pub(crate) moved: Vec<(String, String, Value)>,
     /// docs/spec/sync/peers.yaml, Released, Ranked
     pub(crate) rendered: remote::link::room::Moved,
@@ -287,7 +273,7 @@ impl Ran {
         Self::done(Done::Failed(failure))
     }
 
-    /// A call made before the application's pack was installed.
+    /// docs/spec/runtime/kernel.yaml, Opened
     pub(crate) fn unready() -> Self {
         Self::failed(fault(
             "EMBEDDED_INVARIANT",
@@ -296,7 +282,7 @@ impl Ran {
     }
 }
 
-/// A `fetch` an action awaits, which the host performs.
+/// docs/spec/runtime/kernel.yaml, Awaited
 pub(crate) struct Wait {
     pub(crate) run: u64,
     pub(crate) effect: u64,
@@ -312,31 +298,30 @@ pub(crate) struct Settled {
 pub(crate) struct Advanced {
     pub(crate) settled: Vec<Settled>,
     pub(crate) waits: Vec<Wait>,
-    /// What the mutations an action ran changed, which no call's answer waits for.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) commits: Vec<Commit>,
 }
 
-/// An action awaiting effects.
+/// docs/spec/runtime/kernel.yaml, Awaited
 struct Active {
     call: u32,
     state: State,
 }
 
-/// The application's engine: made by the first run, from the pack its install verified
-/// (docs/spec/runtime/handlers.yaml, Touched).
+/// docs/spec/runtime/kernel.yaml, Opened; docs/spec/runtime/handlers.yaml, Touched
 enum Script {
-    /// Installed and verified, with the seed every module's top level will draw from.
+    /// docs/spec/runtime/kernel.yaml, Opened
     Placed {
         root: Root,
         seed: [u8; 16],
     },
     Open(runtime::Engine),
-    /// The engine the pack would make refused to open: every run is refused alike.
+    /// docs/spec/runtime/kernel.yaml, Opened
     Refused(Failure),
 }
 
 impl Script {
-    /// The engine, made at `now` if no run made it yet.
+    /// docs/spec/runtime/kernel.yaml, Opened
     fn open(&mut self, now: Now) -> Result<&mut runtime::Engine, Fault> {
         if let Self::Placed { root, seed } = self {
             #[cfg(feature = "counters")]
@@ -379,17 +364,13 @@ pub(crate) struct Handlers {
     runs: FxHashMap<u64, Active>,
     schema_hash: String,
     module_graph_hash: String,
-    /// The actions asleep, by effect, and the wall-clock time each wakes at.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     sleeping: Sleepers,
-    /// The names of the port operations' arguments, which every run's operations decode with.
+    /// docs/spec/runtime/kernel.yaml, Opened
     names: value::Names,
 }
 
-/// Where the application's installed pack lies: its manifest, a path natively and the name the
-/// worker placed it under in a browser, and the ICU data file a host maps as its `icu` section in
-/// place of a copy beside the manifest (the package's own, on Node and Bun); and the public key
-/// the application's build wrote into its code, which every pack it installs is signed with, none
-/// for an application built without one (docs/spec/runtime/pack/signature.yaml, Unsigned).
+/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/runtime/pack/signature.yaml, Unsigned
 #[derive(Clone)]
 pub(crate) struct Root {
     pub(crate) manifest: String,
@@ -399,14 +380,12 @@ pub(crate) struct Root {
     )]
     pub(crate) icu: Option<String>,
     pub(crate) key: Option<pack::Key>,
-    /// The directory the files behind local file URLs are written in, none where the host mints
-    /// them.
+    /// docs/spec/runtime/kernel.yaml, Rooted
     pub(crate) cache: Option<String>,
 }
 
 impl Root {
-    /// # Errors
-    /// `EMBEDDED_DEFINITION` for a key that is not 64 lowercase hexadecimal digits.
+    /// docs/spec/runtime/kernel.yaml, Rooted
     pub(crate) fn new(
         manifest: String,
         icu: Option<String>,
@@ -433,8 +412,7 @@ fn unkeyed() -> Failure {
     definition("the application's pack key is not an Ed25519 public key in hexadecimal")
 }
 
-/// The installed pack `root` names, its manifest verified under the application's key before
-/// anything reads the pack.
+/// docs/spec/runtime/kernel.yaml, Rooted
 fn installed(root: &Root) -> Result<pack::Installed, pack::Error> {
     let opened = opened(root)?;
     if let Some(key) = &root.key {
@@ -465,8 +443,7 @@ fn opened(root: &Root) -> Result<pack::Installed, pack::Error> {
     pack::Installed::open(place, &root, &runtime::ENGINE)
 }
 
-/// The application's pack placed on the device: its manifest's path, which `CoreInput::Install`
-/// names, the hashes the manifest records, and its store's schema as the binding encodes it.
+/// docs/spec/runtime/kernel.yaml, Rooted
 #[cfg(unix)]
 pub struct Placed {
     pub root: String,
@@ -475,12 +452,7 @@ pub struct Placed {
     pub store: Vec<u8>,
 }
 
-/// Places the application's pack `origin` holds in the directory `dir` (`pack::Install`), each
-/// section verified once, before it takes its digest's name.
-///
-/// # Errors
-/// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine
-/// or not what its manifest names, `EMBEDDED_STORAGE` for a directory that refused a write.
+/// docs/spec/runtime/kernel.yaml, Rooted
 #[cfg(unix)]
 pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     let install = pack::Install::open(dir).map_err(|error| refused(&error))?;
@@ -490,13 +462,7 @@ pub fn place(origin: &dyn pack::Origin, dir: &str) -> Result<Placed, Failure> {
     mapped(&install.root().to_string_lossy())
 }
 
-/// The application's pack whose manifest is `root`, where the build put it: a directory of the
-/// application's bundle, or one inside its Android package (`pack::INSIDE`), mapped there and
-/// never copied (docs/spec/runtime/pack/place.yaml, Placed).
-///
-/// # Errors
-/// The pack's own refusal: `EMBEDDED_INVARIANT` for a pack that is incomplete, of another engine,
-/// or stored compressed in a package.
+/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/runtime/pack/place.yaml, Placed
 #[cfg(unix)]
 pub fn mapped(root: &str) -> Result<Placed, Failure> {
     let bundled = Root {
@@ -520,12 +486,10 @@ pub fn mapped(root: &str) -> Result<Placed, Failure> {
     })
 }
 
-/// The `app` section's item the packer writes the store's encoded schema to.
+/// docs/spec/runtime/kernel.yaml, Rooted
 const STORE_SCHEMA: &str = "app/schema";
 
-/// Opens the engine of the pack at `root` once at `now` and drops it, unless `opened` names that
-/// pack, so a pack whose engine refuses to open is refused by its install
-/// (docs/spec/runtime/handlers.yaml, Touched): the digest of the pack whose engine opened.
+/// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
 pub(crate) fn trial(
     root: &Root,
     now: Time,
@@ -546,9 +510,7 @@ pub(crate) fn trial(
     Ok(Some(digest))
 }
 
-/// The schema the installed pack at `root` holds as the packer wrote it, with what the store's
-/// own omits: its sealed and membership fields (docs/spec/fields/sealed.yaml, Call); `None` for a
-/// pack whose application declares no table, which carries it empty.
+/// docs/spec/runtime/kernel.yaml, Rooted; docs/spec/fields/sealed.yaml, Call
 pub(crate) fn pack_schema(root: &Root) -> Result<Option<binding::Schema>, Failure> {
     let name = pack::Name::decode(STORE_SCHEMA)
         .ok_or_else(|| definition(&pack::Error::Malformed(STORE_SCHEMA.to_owned()).to_string()))?;
@@ -589,8 +551,7 @@ fn skewed(schema: &str, graph: &str, options: &RemoteOptions) -> Result<(), Fail
     ))
 }
 
-/// The state a seeded `Math.random` starts from, as the deployment's `seedEntropy` derives it
-/// from a replicated mutation's seed.
+/// docs/spec/runtime/kernel.yaml, Pushed
 fn seed_of(seed: &str) -> [u8; 16] {
     let mut state: u32 = 2_166_136_261;
     for unit in seed.encode_utf16() {
@@ -608,11 +569,7 @@ fn prefix(entropy: &mut Entropy) -> u64 {
     ])
 }
 
-/// Holds a run that pushes a record to its replay, by whether the store's pushes name an epoch and
-/// whether the deployment answered a record of its replica
-/// (docs/spec/runtime/limits/transactions.yaml, Replay), and the counted contexts of the record's
-/// own module, of the component's `fields`, of the push endpoint's module, of the component's
-/// `chunks` and of the push's settle module.
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/runtime/limits/transactions.yaml, Replay
 #[inline(never)]
 fn replays(
     store: &EmbeddedStore,
@@ -630,9 +587,7 @@ fn replays(
     state.meter.replays(args, held, contexts)
 }
 
-/// A thrown failure in the shape the store records it, which the deployment's replay reads.
-/// Whether `failure` is `EMBEDDED_UNHELD` raised while the run met a field a held page
-/// disclosed that the device has not reached: the store's count of such reads moved from `loads`.
+/// docs/spec/runtime/kernel.yaml, Recorded
 fn loading(store: &EmbeddedStore, loads: u64, failure: &Failure) -> bool {
     failure.code.as_deref() == Some("EMBEDDED_UNHELD") && store.fields().loads() != loads
 }
@@ -672,7 +627,7 @@ fn exceeded(message: &str) -> Fault {
     typed(StorageError::Exceeded(message.to_owned()))
 }
 
-/// A size as `humansize`'s `BINARY` writes it, as `Limit.result` in `lib/limit.ts` does.
+/// docs/spec/runtime/kernel.yaml, Validated
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -727,8 +682,7 @@ fn pending(value: &Value) -> bool {
 }
 
 impl Handlers {
-    /// The application's functions the installed pack rooted at `root` holds, verified: its
-    /// engine is made by their first run.
+    /// docs/spec/runtime/kernel.yaml, Opened
     pub(crate) fn open(
         root: &Root,
         entropy: &mut Entropy,
@@ -768,7 +722,7 @@ impl Handlers {
         })
     }
 
-    /// The hashes of the schema and the module graph a replicated mutation's push names.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn hashes(&self) -> (&str, &str) {
         (&self.schema_hash, &self.module_graph_hash)
     }
@@ -778,8 +732,7 @@ impl Handlers {
         skewed(&self.schema_hash, &self.module_graph_hash, options)
     }
 
-    /// The push a call of `name` carries when it names a replicated mutation: the core mints its
-    /// id, which is also the seed its runs draw from, as it takes the call.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn push(&mut self, name: &str) -> Option<(String, Push)> {
         let function = self.registry.get(canonical(name))?;
         if function.kind != Kind::Mutation || function.placement != Placement::Replicated {
@@ -803,7 +756,7 @@ impl Handlers {
         self.registry.placed()
     }
 
-    /// Whether `name` is a deployment's function the pack names, which the device never runs.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn hosted(&self, name: &str) -> bool {
         self.registry.hosted(canonical(name)).is_some()
     }
@@ -814,18 +767,14 @@ impl Handlers {
         self.registry.get(name).is_none() && self.registry.hosted(name).is_none()
     }
 
-    /// Whether `name` is a replicated mutation, which the deployment also runs as a client's call
-    /// of it.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn replicated(&self, name: &str) -> bool {
         self.registry.get(canonical(name)).is_some_and(|function| {
             function.kind == Kind::Mutation && function.placement == Placement::Replicated
         })
     }
 
-    /// Whether the call of `name` with `args` carries a sealed argument, whose plaintext only the
-    /// device's own run may see (docs/spec/fields/sealed.yaml, Unkeyed): an optional sealed
-    /// argument the call leaves out carries none. Arguments that do not decode as an object are
-    /// taken as carrying one.
+    /// docs/spec/runtime/kernel.yaml, Validated; docs/spec/fields/sealed.yaml, Unkeyed
     pub(crate) fn seals(&self, name: &str, args: &[u8]) -> bool {
         let Some(declared) = self
             .registry
@@ -852,37 +801,37 @@ impl Handlers {
             .is_some_and(|function| function.placement == Placement::Local)
     }
 
-    /// The store moved to another identity partition: the ids it mints are minted afresh.
+    /// docs/spec/runtime/kernel.yaml, Pushed
     pub(crate) fn moved(&mut self) {
         let prefix = prefix(&mut self.entropy);
         self.ids.renew(prefix);
     }
 
-    /// The earliest wall-clock time an action asleep wakes at.
+    /// docs/spec/runtime/kernel.yaml, Woken
     pub(crate) fn wake(&self) -> Option<f64> {
         self.sleeping.wake()
     }
 
-    /// Returns the spans the engine's region holds nothing in.
+    /// docs/spec/runtime/kernel.yaml, Trimmed
     pub(crate) fn release(&self) {
         if let Some(engine) = self.script.engine() {
             engine.release();
         }
     }
 
-    /// What the engine's region maps and lends, for the bench's memory floor.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub(crate) fn held(&self) -> value::region::Held {
         self.script.engine().map_or_default(runtime::Engine::held)
     }
 
-    /// What the engine's runtime holds, for the bench's memory floor.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub(crate) fn memory(&self) -> runtime::Memory {
         self.script.engine().map_or_default(runtime::Engine::memory)
     }
 
-    /// The sleeping entries the engine has examined, for the scale gates.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     pub(crate) fn visits(&self) -> u64 {
         self.sleeping.visits()
@@ -892,7 +841,7 @@ impl Handlers {
         Hex::encode(&self.entropy.read()[..8])
     }
 
-    /// Refuses a call of the wrong kind, or of an internal function from outside.
+    /// docs/spec/runtime/kernel.yaml, Validated
     fn callable(name: &str, function: &Function, call: &Call<'_>) -> Result<(), Fault> {
         let local = function.placement == Placement::Local;
         let kind = |kind: Kind| match kind {
@@ -928,9 +877,7 @@ impl Handlers {
         Ok(())
     }
 
-    /// The arguments as the handler receives them: a Convex object whose hosted ids of rows this
-    /// device inserted under the ids it minted are swapped for those, held to the declared
-    /// validator.
+    /// docs/spec/runtime/kernel.yaml, Validated
     fn arguments(
         cx: &mut Context<'_>,
         seals: bool,
@@ -989,10 +936,7 @@ impl Handlers {
                 });
             }
         }
-        // A scheduled job and the runtime's own call carry the envelopes the original call
-        // sealed; an action's `runMutation` records a push of its own, its arguments the action's
-        // plaintext; a call a worker makes under its receipt carries its page's plaintext, carried
-        // to a new term or not (docs/spec/fields/sealed.yaml, Call).
+        // docs/spec/runtime/kernel.yaml, Validated; docs/spec/fields/sealed.yaml, Call
         let original =
             call.options.job.is_none() && (!call.options.internal || call.options.push.is_some());
         let refused = |failure: Failure| Refused::from(Box::new(failure));
@@ -1020,9 +964,7 @@ impl Handlers {
         Ok((args, bytes))
     }
 
-    /// Starts a call. A query or a mutation answers at once; an action answers once it ends,
-    /// and until then names what it awaits. `given` is its arguments already decoded, which the
-    /// run takes rather than decoding them again.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn call(
         &mut self,
         cx: &mut Context<'_>,
@@ -1040,7 +982,7 @@ impl Handlers {
         out
     }
 
-    /// Runs a query or a mutation to its end.
+    /// docs/spec/runtime/kernel.yaml, Recorded
     #[expect(
         clippy::unused_result_ok,
         reason = "the run failed with its own error, which the call is answered with"
@@ -1148,7 +1090,7 @@ impl Handlers {
         }
     }
 
-    /// Opens a mutation's run in the store, answering a replay it already settled.
+    /// docs/spec/runtime/kernel.yaml, Recorded
     #[inline(never)]
     fn start(
         store: &EmbeddedStore,
@@ -1190,8 +1132,7 @@ impl Handlers {
         Ok(Started::Run(started.time))
     }
 
-    /// Runs `name`'s handler in the engine until it settles or awaits an effect: what it awaits
-    /// is answered.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn execute(
         &mut self,
         cx: &mut Context<'_>,
@@ -1289,8 +1230,7 @@ impl Handlers {
         }
     }
 
-    /// What a function returned, held to its declared validator and, when `limited`, Convex's size
-    /// bound, with the value it decoded to meet the validator, if it did.
+    /// docs/spec/runtime/kernel.yaml, Validated
     fn returned(
         &self,
         store: &EmbeddedStore,
@@ -1305,8 +1245,7 @@ impl Handlers {
         }
     }
 
-    /// Holds `bytes` as [`Self::returned`] does, answering the value it decoded to meet the
-    /// declared validator, if it did.
+    /// docs/spec/runtime/kernel.yaml, Validated
     fn checked(
         &self,
         store: &EmbeddedStore,
@@ -1364,10 +1303,7 @@ impl Handlers {
         Ok(decoded)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: each sealed field of a row the pushed run moved to another
-    /// audience, from the one it met the row in to the one it left it in, sealed again to the
-    /// destination and staged over the envelope the run met once its handler returned, as the
-    /// deployment swaps it in after its replay.
+    /// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/sync/peers.yaml, Departed
     #[inline(never)]
     fn swapped(
         cx: &mut Context<'_>,
@@ -1421,7 +1357,7 @@ impl Handlers {
         Ok(swaps)
     }
 
-    /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
+    /// docs/spec/runtime/kernel.yaml, Recorded
     #[expect(
         clippy::unused_result_ok,
         reason = "the run failed with its own error, which the call is answered with"
@@ -1572,7 +1508,7 @@ impl Handlers {
     }
 }
 
-/// The change of row `id` of a system table, which no document image names.
+/// docs/spec/runtime/kernel.yaml, Recorded
 pub(crate) fn system_row(table: &str, id: String) -> WatchedDoc {
     WatchedDoc {
         table: table.to_owned(),
@@ -1582,7 +1518,7 @@ pub(crate) fn system_row(table: &str, id: String) -> WatchedDoc {
     }
 }
 
-/// The rows of the system tables a run's effects write, each by its id.
+/// docs/spec/runtime/kernel.yaml, Recorded
 fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
     let jobs = effects
         .schedules
@@ -1605,9 +1541,7 @@ fn system_rows(effects: &RunEffects) -> Vec<WatchedDoc> {
     jobs.chain(files).collect()
 }
 
-/// What a commit changed, as the watches hear it (docs/spec/queries/watches.yaml, Rerun): the
-/// rows of the system tables its effects wrote, `systems`, by id.
-/// docs/spec/sync/peers.yaml, Ranked
+/// docs/spec/runtime/kernel.yaml, Recorded; docs/spec/queries/watches.yaml, Rerun; docs/spec/sync/peers.yaml, Ranked
 fn reranked(
     store: &storage::EmbeddedStore,
     change: &mut WatchChange,
@@ -1665,7 +1599,7 @@ fn watch_change(
     change
 }
 
-/// How a mutation's start answered.
+/// docs/spec/runtime/kernel.yaml, Recorded
 enum Started {
     Run(f64),
     Answered(Done),
@@ -1679,7 +1613,7 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
 
-/// docs/spec/runtime/tabs.yaml, Receipt.
+/// docs/spec/runtime/tabs.yaml, Receipt
 pub(crate) fn answered(receipt: storage::MutationRecord) -> Done {
     match receipt.status {
         MutationStatus::Committed => Done::Returned(receipt.result.unwrap_or(Value::Null).encode()),
@@ -1711,7 +1645,7 @@ pub(crate) fn keep(
     }
 }
 
-/// The failure a store's [`record`] text holds.
+/// docs/spec/runtime/kernel.yaml, Recorded
 fn unrecorded(recorded: &str) -> Failure {
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(recorded) else {
         return Failure::plain(recorded);
@@ -1734,7 +1668,7 @@ fn unrecorded(recorded: &str) -> Failure {
     }
 }
 
-/// What an effect the core performed is rejected with, as the handler awaiting it receives it.
+/// docs/spec/runtime/kernel.yaml, Awaited
 pub(crate) struct Rejected(Fault);
 
 impl From<Fault> for Rejected {
@@ -1743,16 +1677,16 @@ impl From<Fault> for Rejected {
     }
 }
 
-/// How an effect performed in the core answers: its value now, or a wait for the host.
+/// docs/spec/runtime/kernel.yaml, Awaited
 enum Performed {
     Now(Result<Value, Rejected>),
     Wait(Wait),
-    /// The action's `setTimeout`, which `wake_due` resumes at its time.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     Asleep,
 }
 
 impl Handlers {
-    /// Starts an action: its handler runs until it settles or awaits an effect.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn start_action(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>, out: &mut Advanced) {
         let name = canonical(call.name).to_owned();
         let prepared = match self.registry.get(&name) {
@@ -1818,7 +1752,7 @@ impl Handlers {
         }
     }
 
-    /// Performs what an action awaits as far as the core can, and settles the action once it ends.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn drive(
         &mut self,
         cx: &mut Context<'_>,
@@ -1853,7 +1787,7 @@ impl Handlers {
         }
     }
 
-    /// Ends an action the engine could not carry on.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn fail(&mut self, run: u64, failure: Fault, out: &mut Advanced) {
         if let Some(active) = self.runs.remove(&run) {
             out.settled.push(Settled {
@@ -1863,7 +1797,7 @@ impl Handlers {
         }
     }
 
-    /// An action that ended: its answer.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn settle(&mut self, store: &EmbeddedStore, run: u64, out: &mut Advanced) {
         let Some(mut active) = self.runs.remove(&run) else {
             return;
@@ -1891,7 +1825,7 @@ impl Handlers {
         });
     }
 
-    /// Completes the effect `effect` of action `run` with `answer`, and runs the action on.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn resume(
         &mut self,
         cx: &mut Context<'_>,
@@ -1960,7 +1894,7 @@ impl Handlers {
         Ok(requests)
     }
 
-    /// An effect the host performed for an action: its answer.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn complete(
         &mut self,
         cx: &mut Context<'_>,
@@ -1977,7 +1911,7 @@ impl Handlers {
         out
     }
 
-    /// The actions asleep whose time has passed wake.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn wake_due(&mut self, cx: &mut Context<'_>) -> Advanced {
         let mut out = Advanced::default();
         let now = cx.now.wall_ms();
@@ -1991,7 +1925,7 @@ impl Handlers {
         out
     }
 
-    /// Whether an action is suspended.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn running(&self) -> bool {
         !self.runs.is_empty()
     }
@@ -2036,8 +1970,7 @@ impl Handlers {
         }
     }
 
-    /// An action's `runQuery`, `runMutation` or `runAction`: a call of its own, as the identity
-    /// and in the partition the action began in.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn call_effect(
         &mut self,
         cx: &mut Context<'_>,
@@ -2232,7 +2165,7 @@ impl Handlers {
         Ok(Value::Null)
     }
 
-    /// An action's `ctx.storage.store`: the bytes staged and published as one file.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn store_effect(
         &mut self,
         cx: &mut Context<'_>,
@@ -2297,7 +2230,7 @@ impl Handlers {
         Ok(Value::String(written.storage_id))
     }
 
-    /// An action's `ctx.storage.get`: the file's bytes and type, or `null`.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
         let local = match value::RowId::decode(named) {

@@ -1,5 +1,4 @@
-//! The host's subscribers of the watched queries (docs/spec/queries/watches.yaml, Fan). A store
-//! reopened under the core opens the same watches again under the same ids.
+//! docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,25 +7,24 @@ use value::{Digest, Domain};
 
 use crate::edits::Shape;
 
-/// A watch's subscribers, and the value they hold with its shape.
+/// docs/spec/runtime/kernel.yaml, Subscribed
 type Reached<'a> = (Vec<u32>, Option<(&'a [u8], Option<Shape>)>);
 
-/// The watches the core opens for itself to answer a query call carry this bit, which no host's
-/// subscriber numbering reaches, and no watch a subscriber shares.
+/// docs/spec/runtime/kernel.yaml, Found
 pub(crate) const FIRST: u32 = 1 << 31;
 
 struct Shared {
     provider: u32,
     request: CallRequest,
-    /// Its subscribers, each with whether it asks for the deployment's copy.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     subscribers: BTreeMap<u32, bool>,
-    /// How many of them do.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     hosted: usize,
-    /// What it last published, which every subscriber holds; none while it loads.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     last: Option<(i64, Last)>,
-    /// How often the answer its subscribers were handed last names each file.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     files: BTreeMap<String, u32>,
-    /// What each client's subscribers of it show.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     clients: BTreeMap<u32, Shown>,
 }
 
@@ -46,7 +44,7 @@ struct Owed {
 }
 
 enum Last {
-    /// A value, with its shape when it has one, which the next publication's edits read it by.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Value(Vec<u8>, Option<Shape>),
     Other(Box<CoreAnswer>),
 }
@@ -78,11 +76,11 @@ impl Shared {
     }
 }
 
-/// What a watch's next answer names of files, against the one its subscribers were handed last.
+/// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
 pub(crate) enum Named {
-    /// A whole answer, and every file it names; none for loading or an error.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     Whole(Vec<String>),
-    /// Edits: the files what they put names, and those they took out.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     Edited {
         put: Vec<String>,
         dropped: Vec<String>,
@@ -97,27 +95,27 @@ pub(crate) struct Leases {
     pub(crate) owed: Option<u32>,
 }
 
-/// What a subscriber's arrival asks of the core.
+/// docs/spec/runtime/kernel.yaml, Subscribed
 pub(crate) enum Joined {
-    /// It opened the watch `watch`, which the core runs.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Opened(u32),
-    /// It joined the watch `watch`, which reads the deployment's copy from now on when `scoped`.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     Shared { watch: u32, scoped: Option<bool> },
-    /// It is already subscribed.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Held,
 }
 
-/// What a subscriber's leaving asks of the core.
+/// docs/spec/runtime/kernel.yaml, Subscribed
 pub(crate) enum Left {
-    /// It was the last of the watch `watch`, which closes.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Closed(u32),
-    /// The watch `watch` reads the deployment's copy now when `scoped`.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     Stays { watch: u32, scoped: Option<bool> },
-    /// It held no watch.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     Unknown,
 }
 
-/// The key a watch is shared under: a digest of its provider and its request's encoding.
+/// docs/spec/runtime/kernel.yaml, Subscribed
 fn key(provider: u32, request: &CallRequest) -> Digest {
     let mut key = Writer::default();
     key.u32(provider);
@@ -129,20 +127,18 @@ fn key(provider: u32, request: &CallRequest) -> Digest {
 pub(crate) struct Fan {
     by_subscriber: BTreeMap<u32, u32>,
     by_key: BTreeMap<Digest, u32>,
-    /// Boxed, as `Watches` holds its watches: the ids only grow, so inline its nodes would sit
-    /// half full.
+    /// docs/spec/runtime/kernel.yaml, Boxed
     shared: BTreeMap<u32, Box<Shared>>,
     next: u32,
-    /// The subscribers made as the store's own identity because their provider had no source
-    /// yet, by that provider, with what they asked: its first source makes them again as it.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     early: BTreeMap<(u32, u32), (CallRequest, bool)>,
     early_of: BTreeMap<u32, u32>,
-    /// The provider of the client each subscriber is, whatever identity its watch reads as.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     clients: BTreeMap<u32, u32>,
     by_client: BTreeSet<(u32, u32)>,
     /// docs/spec/queries/watches.yaml, Urls
     leased: BTreeMap<(u32, String), u32>,
-    /// What a join or a leave moved of the clients' leases, until the outbox hands it.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     moved: Vec<(u32, Leases)>,
 }
 
@@ -173,7 +169,7 @@ fn lease(
 }
 
 impl Fan {
-    /// Files `subscriber`, a subscriber of `client`'s, under the watch of `provider` and `request`.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn join(
         &mut self,
         (subscriber, client): (u32, u32),
@@ -237,8 +233,7 @@ impl Fan {
         Joined::Opened(watch)
     }
 
-    /// `subscriber` of `provider`, asking `request`, was made as the store's own identity, its
-    /// provider having no source yet.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn early(
         &mut self,
         subscriber: u32,
@@ -250,8 +245,7 @@ impl Fan {
         self.early_of.insert(subscriber, provider);
     }
 
-    /// `provider` set its first source: the subscribers made as the store's own identity before
-    /// it, each with the input that subscribes it again as `provider`.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn sourced(&mut self, provider: u32) -> Vec<(u32, CoreInput<'static>)> {
         let mut theirs = Vec::new();
         while let Some(key) = self
@@ -279,7 +273,7 @@ impl Fan {
         theirs
     }
 
-    /// Takes `subscriber` off its watch.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn leave(&mut self, subscriber: u32) -> Left {
         self.told(subscriber, None);
         if let Some(provider) = self.early_of.remove(&subscriber) {
@@ -342,20 +336,19 @@ impl Fan {
         left
     }
 
-    /// The answer `subscriber`'s watch last published, which the subscriber that just joined it
-    /// is handed whole.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn held(&self, subscriber: u32) -> Option<(u32, i64, CoreAnswer)> {
         let watch = *self.by_subscriber.get(&subscriber)?;
         let (at, last) = self.shared.get(&watch)?.last.as_ref()?;
         Some((watch, *at, last.answer()))
     }
 
-    /// The provider of the client `subscriber` is, 0 for one no provider made.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn client(&self, subscriber: u32) -> u32 {
         self.clients.get(&subscriber).copied().unwrap_or(0)
     }
 
-    /// The providers of the clients that subscribe to `watch`.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn clients(&self, watch: u32) -> impl Iterator<Item = u32> + '_ {
         self.shared
             .get(&watch)
@@ -364,8 +357,7 @@ impl Fan {
             .filter_map(|subscriber| self.clients.get(subscriber).copied())
     }
 
-    /// Whether any subscriber of `watch` asks for the deployment's copy; `None` for a watch no
-    /// subscriber holds.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     pub(crate) fn hosted(&self, watch: u32) -> Option<bool> {
         Some(self.shared.get(&watch)?.hosted > 0)
     }
@@ -375,16 +367,14 @@ impl Fan {
         self.by_subscriber.get(&subscriber).copied()
     }
 
-    /// Forgets the answer `subscriber`'s watch last published: the watch and the sequence it
-    /// stood at, when it had one.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn forget(&mut self, subscriber: u32) -> Option<(u32, i64)> {
         let watch = *self.by_subscriber.get(&subscriber)?;
         let (at, _) = self.shared.get_mut(&watch)?.last.take()?;
         Some((watch, at))
     }
 
-    /// The subscribers of `watch` and the value they hold with its shape, which the shape is
-    /// taken from, as it publishes: `None` for a watch no subscriber holds.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn reach(&mut self, watch: u32) -> Option<Reached<'_>> {
         let shared = self.shared.get_mut(&watch)?;
         let ids = shared.ids();
@@ -395,8 +385,7 @@ impl Fan {
         Some((ids, value))
     }
 
-    /// `watch` published `answer` at `at`, which each of its subscribers holds from now on, of
-    /// `shape` when the edits that published it left it one.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn published(
         &mut self,
         watch: u32,
@@ -468,15 +457,12 @@ impl Fan {
         }
     }
 
-    /// What joins and leaves moved of the clients' leases since the last ask.
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     pub(crate) fn moved(&mut self) -> Vec<(u32, Leases)> {
         std::mem::take(&mut self.moved)
     }
 
-    /// `watch`'s next answer, released to `reached` by client, names `named`: what each client
-    /// that subscribes to it holds of local URLs from now on, and what it gives up once that
-    /// answer is delivered, or, for edits, once each of its subscribers reached told the core
-    /// (docs/spec/queries/watches.yaml, Urls).
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Urls
     pub(crate) fn name(
         &mut self,
         watch: u32,
@@ -564,8 +550,7 @@ impl Fan {
         moved
     }
 
-    /// The watches the subscribers share, as the inputs that open them in a reopened store: each
-    /// keeps its id, and the answer its subscribers hold, which its next publication edits.
+    /// docs/spec/runtime/kernel.yaml, Subscribed
     pub(crate) fn reopened(&self) -> Vec<CoreInput<'static>> {
         self.shared
             .iter()
@@ -579,17 +564,16 @@ impl Fan {
     }
 }
 
-/// The fan's lease accounting driven by seeded random histories, as the bench's `urls` gate
-/// counts it (docs/spec/queries/watches.yaml, Urls).
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
 #[cfg(feature = "counters")]
 pub struct Bench;
 
-/// What a bench host's subscriber shows, by the files its answer names.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
 #[cfg(feature = "counters")]
 enum Viewed {
     Empty,
     Value(Vec<String>),
-    /// It could not land edits and told the core, showing what it showed before.
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
     Unheld(Vec<String>),
 }
 
@@ -610,7 +594,7 @@ struct Viewer {
     viewed: Viewed,
 }
 
-/// A bench host's histories, with what it counts.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
 #[cfg(feature = "counters")]
 #[derive(Default)]
 struct Host {
@@ -654,13 +638,7 @@ impl Host {
 
 #[cfg(feature = "counters")]
 impl Bench {
-    /// Histories of subscribers of three clients joining and leaving two watches whose answers
-    /// are published whole or as edits naming, dropping and moving files, a quarter of the edits
-    /// failing to land at a subscriber, which tells the core so later: the histories in which,
-    /// once every subscriber told the core what it had to, the URLs a client holds differ from
-    /// those its subscribers' answers name, or the core told it to hold one held or give up one
-    /// not held; the leases a publish that changed no file moved; and the URLs given up while a
-    /// subscriber of their client showed an answer naming them.
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
     #[must_use]
     pub fn urls(cases: u32) -> (u32, usize, usize) {
         let mut seed: u32 = 4_241;
@@ -764,8 +742,7 @@ impl Bench {
         (differ, idle, revoked)
     }
 
-    /// The core heard `subscriber` re-ask after it could not land edits: it hands it its watch's
-    /// last answer whole.
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
     fn told(
         fan: &mut Fan,
         host: &mut Host,
@@ -788,9 +765,7 @@ impl Bench {
         }
     }
 
-    /// The host holds what `moved` holds, hands the publication of `watch` to each of its
-    /// subscribers, a quarter of whom fail to land edits and tell the core so through `told`, then
-    /// gives up what `moved` gives up.
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
     fn deliver(
         host: &mut Host,
         answers: &BTreeMap<u32, Vec<String>>,
@@ -832,9 +807,7 @@ impl Bench {
         }
     }
 
-    /// Publishes one of `fan`'s watches whole or as edits, `answers` holding what each names:
-    /// the watch, whether it published edits, and what it moved of the clients' leases; an edit
-    /// naming no file is counted in `idle` by what it moved.
+    /// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/queries/watches.yaml, Urls
     fn publish(
         fan: &mut Fan,
         answers: &mut BTreeMap<u32, Vec<String>>,

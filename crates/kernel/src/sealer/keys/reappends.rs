@@ -1,26 +1,24 @@
-//! Re-appending, on an adopted successor, the entries this device verified past the prefix its
-//! `Succeeds` states (docs/spec/sync/keys.yaml, Reappended).
+//! docs/spec/sync/keys.yaml, Reappended
 
 use super::{
     Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Entry, KeyringEntry, Keys, Kind, Log,
     Member, Op, Proposed,
 };
 
-/// Why an entry held past a successor's prefix is not re-appended there
-/// (docs/spec/sync/keys.yaml, Reappended).
+/// docs/spec/sync/keys.yaml, Reappended
 #[derive(Clone, Copy)]
 pub(crate) enum Dropped {
-    /// An `Add` of an account the successor names a member, or a `Remove` of one it does not.
+    /// docs/spec/sync/keys.yaml, Reappended
     Applied,
-    /// An `Add` of an account an entry of the successor's own removed.
+    /// docs/spec/sync/keys.yaml, Reappended
     Removed,
-    /// An entry whose signer's account, or an `Invited`'s inviter, the successor names no member.
+    /// docs/spec/sync/keys.yaml, Reappended
     Signer,
-    /// A `Key` past which the successor removed no one, its generation already past every removal.
+    /// docs/spec/sync/keys.yaml, Reappended
     Rotated,
-    /// An `Invite` its log voided or spent.
+    /// docs/spec/sync/keys.yaml, Reappended
     Void,
-    /// An entry of a kind no successor re-appends.
+    /// docs/spec/sync/keys.yaml, Reappended
     Kind,
 }
 
@@ -39,13 +37,11 @@ impl Dropped {
     }
 }
 
-/// One entry's place in the walk: re-appended as its op with the wrap an `Add` owes, else dropped
-/// for its reason, or none for the `Key` that ends a run.
+/// docs/spec/sync/keys.yaml, Reappended
 type Step = Result<(Op, Option<(Digest, [u8; 32])>), Option<Dropped>>;
 
 impl Audience {
-    /// The length of the succeeded log through which this device found nothing to re-append on
-    /// `log` as it stands.
+    /// docs/spec/sync/keys.yaml, Reappended
     fn walked(&self, log: &Log) -> u64 {
         let (through, at) = self.reappending;
         if at == log.length() { through } else { 0 }
@@ -53,9 +49,7 @@ impl Audience {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Reappended: on each adopted successor this account is a member of,
-    /// the entries this device verified past its stated prefix, in their order: a run of them in
-    /// one append, a `Key` as a fresh generation of its own; whether one was appended.
+    /// docs/spec/sync/keys.yaml, Reappended
     pub(super) fn reappend(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
         let owed: Vec<(String, String)> = self
             .audiences
@@ -87,7 +81,7 @@ impl Keys {
         Ok(moved)
     }
 
-    /// The next run of re-appends on the successor `name`, its leading drops counted once.
+    /// docs/spec/sync/sealer.yaml, Counted
     #[expect(
         clippy::too_many_lines,
         reason = "one walk of the held entries and the one append carrying its run"
@@ -139,8 +133,7 @@ impl Keys {
         let start = u64::from(succeeds.length)
             .max(log.reappended())
             .max(audience.walked(log));
-        // docs/spec/sync/keys.yaml, Reappended: an account the successor's own entries removed is
-        // not added back by an entry it never saw.
+        // docs/spec/sync/keys.yaml, Reappended
         let removed: BTreeSet<Digest> = audience
             .ring
             .entries
@@ -198,8 +191,7 @@ impl Keys {
                         ))
                     }
                 }
-                // docs/spec/sync/keys.yaml, Reappended: an `Invited` is its account's own, so it is
-                // re-appended as an `Add` of that account under its inviter.
+                // docs/spec/sync/keys.yaml, Reappended
                 Op::Invited {
                     member,
                     recipient,
@@ -227,8 +219,7 @@ impl Keys {
                         ))
                     }
                 }
-                // docs/spec/sync/keys.yaml, Reappended: a removal is never lost: it applies
-                // whoever signed it, unless the successor names the member no longer.
+                // docs/spec/sync/keys.yaml, Reappended
                 Op::Remove { member } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
                     if held(&moved, &member.key) {
                         Ok((
@@ -270,7 +261,7 @@ impl Keys {
                     wrapped.extend(wrap);
                     run.push((op, from));
                 }
-                // A drop past a run waits for the run to land, so it is counted once.
+                // docs/spec/sync/sealer.yaml, Counted
                 Err(_) if !run.is_empty() => break,
                 Err(Some(why)) => {
                     if let Some(count) = dropped.get_mut(why.at()) {

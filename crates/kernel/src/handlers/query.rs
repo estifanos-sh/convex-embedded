@@ -1,6 +1,4 @@
-//! A handler's queries: Convex's serialized query (`runtime/context/query.ts`) planned over the
-//! store's executor, the rows a mutation staged laid over the store's, iterated a row at a time
-//! (`queryStreamNext`) or read a page at a time (`queryPage`).
+//! docs/spec/runtime/dispatch.yaml, Streamed, Port
 
 use std::cmp::Ordering;
 use std::collections::VecDeque;
@@ -19,7 +17,7 @@ use super::session::{
 use super::state::{Buffer, Search, SearchInputs, Stream, SystemRead};
 use super::tracker::Match;
 
-/// The creation-order index every table has: a read that names no index walks it.
+/// docs/spec/runtime/dispatch.yaml, Streamed
 const CREATION_INDEX: &str = "by_creation_time";
 
 fn order_of(value: Option<&str>) -> Order {
@@ -30,8 +28,7 @@ fn order_of(value: Option<&str>) -> Order {
     }
 }
 
-/// The columns of an order key: the index's fields, then the creation time and id that make every
-/// index a total order.
+/// docs/spec/runtime/dispatch.yaml, Streamed
 fn order_fields(fields: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for field in fields
@@ -53,7 +50,7 @@ pub(crate) fn key_of(document: &Object, fields: &[String]) -> Vec<ColValue> {
         .collect()
 }
 
-/// The key a stored row's fields read now, by its id; `None` when no row holds the id.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 type Current<'a, E> = dyn FnMut(&str) -> Result<Option<Vec<ColValue>>, E> + 'a;
 
 /// docs/spec/sync/pages.yaml, Stand
@@ -127,7 +124,7 @@ fn compare_keys(a: &[ColValue], b: &[ColValue], order: Order) -> Ordering {
     Ordering::Equal
 }
 
-/// Whether `document` falls within every bound, each over the index field at its position.
+/// docs/spec/runtime/dispatch.yaml, Streamed
 fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> bool {
     bounds.iter().enumerate().all(|(index, bound)| {
         let Some(field) = fields.get(index) else {
@@ -137,7 +134,7 @@ fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> boo
     })
 }
 
-/// The store's bounds for an index: equalities on its leading fields, then at most one range.
+/// docs/spec/runtime/dispatch.yaml, Streamed
 fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -292,10 +289,10 @@ fn nearest(stream: &Stream, ends: &[String]) -> Option<Vec<ColValue>> {
         .min_by(|a, b| compare_keys(a, b, stream.order))
 }
 
-/// A search's ranked row: its document, and for a stored one the bytes the store read it as.
+/// docs/spec/runtime/dispatch.yaml, Searched
 type Ranked<'r> = (Object, Option<&'r [u8]>);
 
-/// A watch's journal over the pins a run was handed.
+/// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
 struct Pinned<'a> {
     pins: &'a super::state::Pins,
 }
@@ -311,7 +308,7 @@ impl Journal for Pinned<'_> {
 }
 
 impl Session<'_, '_> {
-    /// The stream a serialized query describes.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     #[expect(
         clippy::too_many_lines,
         reason = "one arm for each source type Convex serializes"
@@ -455,7 +452,7 @@ impl Session<'_, '_> {
         Ok(stream)
     }
 
-    /// Records the reads a stream makes, as its watch matches commits against them.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn track(&mut self, stream: &Stream, windowed: bool) {
         if stream.system {
             self.state.tracker.table(system_key(&stream.def.name));
@@ -502,9 +499,7 @@ impl Session<'_, '_> {
         Ok(Value::Float64(id as f64))
     }
 
-    /// The stream's next rows: every row it holds read, a chunk read first when it holds none,
-    /// and whether it has ended. With `all`, the chunk is the rest of the stream, as a `collect`
-    /// consumes it.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     #[inline(never)]
     pub(super) fn next(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
@@ -554,7 +549,7 @@ impl Session<'_, '_> {
         Ok(Value::Null)
     }
 
-    /// Ends every stream still open: the handler returned without closing them.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     pub(crate) fn close_streams(&mut self) -> Result<(), Fault> {
         let open: Vec<Stream> = self
             .state
@@ -568,7 +563,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// Files the keys a stream walked, once it ends.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn finish_stream(&mut self, stream: &Stream) -> Result<(), Fault> {
         if stream.system || stream.search.is_some() {
             return Ok(());
@@ -586,7 +581,7 @@ impl Session<'_, '_> {
             .map_err(typed)
     }
 
-    /// Reads chunks into the stream's buffer until it holds a row or the stream ends.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     fn fill(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         loop {
             if !stream.buffer.is_empty() {
@@ -627,7 +622,7 @@ impl Session<'_, '_> {
         })
     }
 
-    /// Reads the next chunk of a stream into its buffer.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     fn fetch(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page fetch");
@@ -684,8 +679,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// `rows` of `def` as its handler receives them, each tracked as read: a query's each stored
-    /// one, a mutation's each one, the rows it staged included (docs/spec/fields/log.yaml, Reads).
+    /// docs/spec/fields/log.yaml, Reads
     fn read_rows(&mut self, def: &TableDef, rows: storage::Objects) -> Result<Buffer, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("page rows");
@@ -699,7 +693,7 @@ impl Session<'_, '_> {
         Ok(rows)
     }
 
-    /// The count of a table's rows, which a read charges nothing for.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     #[inline(never)]
     pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
@@ -720,7 +714,7 @@ impl Session<'_, '_> {
         Ok(Value::Float64(total as f64))
     }
 
-    /// A search's ranked rows, a chunk at a time.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     fn fetch_search(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let want = stream
@@ -819,9 +813,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// The ranked rows from the `from`th to the `want`th, each a document and, for a stored one,
-    /// the bytes the store read it as: a row the mutation staged in place of the stored one. The
-    /// rows before `from` are passed over undecoded.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     fn ranked_rows<'r>(
         ranked: &'r storage::SearchRanked,
         staged: &[(String, f64, Vec<u8>)],
@@ -866,7 +858,7 @@ impl Session<'_, '_> {
         Ok(rows)
     }
 
-    /// A search's store inputs as the stream's first read finds them.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     fn search_inputs(&self, stream: &Stream) -> Result<SearchInputs, Fault> {
         let mut inputs = SearchInputs {
             filters: Vec::new(),
@@ -904,7 +896,7 @@ impl Session<'_, '_> {
         Ok(inputs)
     }
 
-    /// One page of a query, as Convex's `queryPage` answers it.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     #[expect(
         clippy::too_many_lines,
         reason = "one pass from cursor to answer, its steps in Convex's order"
@@ -1153,8 +1145,7 @@ impl Session<'_, '_> {
         ))
     }
 
-    /// Where `cursor` stands: at its row's key now, while the row keeps the values the cursor read
-    /// there, else at the key the cursor holds.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     fn standing(
         &mut self,
         stream: &Stream,
@@ -1188,7 +1179,7 @@ impl Session<'_, '_> {
         })
     }
 
-    /// The key `fields` read in the stored row `id` of `def`, from its encoded bytes.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     fn current(
         &mut self,
         def: &TableDef,
@@ -1246,7 +1237,7 @@ impl Session<'_, '_> {
         Ok((inside && past && before).then_some(sent))
     }
 
-    /// Tracks a page's window: the keys past its start up to the key it stops at.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     fn track_window(
         &mut self,
         stream: &Stream,
@@ -1267,7 +1258,7 @@ impl Session<'_, '_> {
         );
     }
 
-    /// One page of a search: its ranked rows past the cursor.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     fn page_search(
         &mut self,
         stream: &mut Stream,
@@ -1343,8 +1334,7 @@ impl Session<'_, '_> {
         ))
     }
 
-    /// A system table's rows are not stored by this runtime's index: they are read as the store
-    /// holds them, in the stream's order, the rows the stream asks for and no more.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn fetch_system(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let take = stream.hint.min(limit - stream.emitted).max(1);
@@ -1362,7 +1352,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// Buffers up to `take` rows: the next of the store's and of the mutation's own by the order.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_emit(
         &mut self,
         stream: &mut Stream,
@@ -1403,7 +1393,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// Whether the stream's range and filters admit a system document.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_admits(stream: &Stream, document: &Object) -> bool {
         matches_bounds(document, &stream.index_fields, &stream.bounds)
             && stream
@@ -1412,10 +1402,7 @@ impl Session<'_, '_> {
                 .all(|filter| filter.passes(document).unwrap_or(false))
     }
 
-    /// Starts the stream's walk at its range's near end, so a bounded range reads what it returns
-    /// (Principle 7): the creation time a creation-time key at or past it holds, or the id itself.
-    /// A key of another type stands below or above every row's alike, so the walk starts at the
-    /// table's start or holds nothing.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_seek(stream: &Stream, read: &mut SystemRead) {
         let (Some((edge, inclusive)), _) = ends(stream) else {
             return;
@@ -1451,8 +1438,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// Whether a system document lies past the stream's range's far end, as every row after it
-    /// in the walk's order does.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_beyond(stream: &Stream, document: &Object) -> bool {
         let (_, Some((edge, inclusive))) = ends(stream) else {
             return false;
@@ -1471,7 +1457,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// The mutation's own jobs and stored files the stream admits, in its order.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_staged(&self, stream: &Stream, fields: &[String]) -> VecDeque<Written> {
         let effects = &self.state.effects;
         let rows: Vec<Vec<u8>> = match stream.def.name.as_str() {
@@ -1503,8 +1489,7 @@ impl Session<'_, '_> {
         staged.into()
     }
 
-    /// Walks the store from where the stream stopped, `take` rows to a read, until a row the
-    /// stream admits is held or the table ends.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_walk(
         &mut self,
         stream: &Stream,
@@ -1622,7 +1607,7 @@ impl Session<'_, '_> {
         Ok(vec![Tag::NULL])
     }
 
-    /// The document of a virtual system table `local` names, as Convex renders it, encoded.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn system_row(&self, table: &str, local: &str) -> Result<Option<Vec<u8>>, Fault> {
         Ok(match table {
             "_storage" if self.state.effects.deletes.contains(local) => None,
@@ -1650,8 +1635,7 @@ impl Session<'_, '_> {
         })
     }
 
-    /// A scheduled job's document, written as the value encoding holds it, its fields in
-    /// ascending order of their names.
+    /// docs/spec/runtime/dispatch.yaml, Systems
     fn job_row(&self, job: &storage::ScheduledJob) -> Vec<u8> {
         let canceled = self.state.effects.cancels.get(&job.job_id);
         let (state, updated) = match canceled {
@@ -1706,8 +1690,7 @@ impl Session<'_, '_> {
     }
 }
 
-/// A system document as the stream that reads it holds it: decoded, which its range and filters
-/// read, beside the bytes the handler receives.
+/// docs/spec/runtime/dispatch.yaml, Systems
 pub(super) struct Written {
     document: Object,
     bytes: Vec<u8>,
@@ -1722,7 +1705,7 @@ impl Written {
     }
 }
 
-/// What `write` writes, in a buffer measured for it.
+/// docs/spec/runtime/dispatch.yaml, Systems
 fn written(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
     let mut measure = Writer::measure();
     write(&mut measure);
@@ -1731,7 +1714,7 @@ fn written(write: &dyn Fn(&mut Writer)) -> Vec<u8> {
     out.finish()
 }
 
-/// `text` as [`Value::String`] writes it: a minted id behind its own tag.
+/// docs/spec/runtime/dispatch.yaml, Systems
 fn string(out: &mut Writer, text: &str) {
     if let Some(id) = Minted::decode(text) {
         id.write(out);
@@ -1758,7 +1741,7 @@ fn sha256_base64(hex: &str) -> String {
     })
 }
 
-/// The table a commit names when a system table's rows change.
+/// docs/spec/runtime/dispatch.yaml, Systems
 fn system_key(table: &str) -> &str {
     if table == "_scheduled_functions" {
         "_scheduled_jobs"
@@ -1767,7 +1750,7 @@ fn system_key(table: &str) -> &str {
     }
 }
 
-/// A page's answer, as `queryPage` answers it: its rows, and which of their keys stand unbuilt.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 fn page_answer(
     rows: &Buffer,
     done: bool,
@@ -1805,11 +1788,10 @@ fn page_answer(
     out.finish()
 }
 
-/// An end of a range: its key and whether the range holds it.
+/// docs/spec/runtime/dispatch.yaml, Tracked, Ends
 type Edge<'a> = Option<(&'a ColValue, bool)>;
 
-/// The stream's leading bound's ends as its walk meets them: the one it starts at, then the one it
-/// stops past.
+/// docs/spec/runtime/dispatch.yaml, Tracked, Ends
 fn ends(stream: &Stream) -> (Edge<'_>, Edge<'_>) {
     let (lower, upper) = match stream.bounds.first() {
         Some(Bound::Eq { value }) => (Some((value, true)), Some((value, true))),
@@ -1830,7 +1812,7 @@ fn ends(stream: &Stream) -> (Edge<'_>, Edge<'_>) {
     }
 }
 
-/// The keys the leading range bound admits, as an interval over the index's first field.
+/// docs/spec/runtime/dispatch.yaml, Tracked, Ends
 fn bound_interval(bounds: &[Bound]) -> Interval {
     match bounds.first() {
         Some(Bound::Range {
@@ -1852,8 +1834,7 @@ fn bound_interval(bounds: &[Bound]) -> Interval {
     }
 }
 
-/// The keys a read walked, as Convex files them: from its start to past the last row it read, or
-/// to its range's end once it ran out; nothing when it read no row and did not run out.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Option<Interval> {
     let last = stream.last.as_ref();
     if !exhausted && last.is_none() {
@@ -1866,8 +1847,7 @@ fn walked(stream: &Stream, after: Option<&Vec<ColValue>>, exhausted: bool) -> Op
     ))
 }
 
-/// The keys past `start` up to `stop` that the stream's bounds admit, in its order: each absent
-/// end the end of its equality prefix narrowed by its range.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 fn between(
     stream: &Stream,
     start: Option<&Vec<ColValue>>,
@@ -1948,8 +1928,7 @@ fn between(
     }
 }
 
-/// A stored file's document, written as the value encoding holds it, its fields in ascending
-/// order of their names.
+/// docs/spec/runtime/dispatch.yaml, Systems
 fn file_row(file: &storage::FileMetadata) -> Vec<u8> {
     let sha256 = sha256_base64(&file.sha256);
     let write = |out: &mut Writer| {
@@ -1981,8 +1960,7 @@ fn unknown_table(table: &str) -> Fault {
     )
 }
 
-/// A `queryPage` size as Convex's serde reads a `usize` from the call's JSON: `None` for `null`,
-/// which is also what JSON makes of NaN and the infinities, else the value or serde's words.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 fn sized(held: Option<&Value>) -> Result<Option<usize>, String> {
     match held {
         None | Some(Value::Null) => Ok(None),
@@ -2002,7 +1980,7 @@ fn sized(held: Option<&Value>) -> Result<Option<usize>, String> {
     }
 }
 
-/// What serde's `Unexpected` calls a JSON value, as Convex's argument errors quote it.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 #[cold]
 #[optimize(size)]
 #[inline(never)]

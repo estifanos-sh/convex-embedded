@@ -1,4 +1,4 @@
-//! The signed records this device writes and the deletes it holds.
+//! docs/spec/sync/keys.yaml, Sender, Added
 
 use super::{
     Deleted, Digest, Found, HANDLE, KEY_ID, KeyringDeleted, Keys, Log, Name, Resolve, Ring,
@@ -6,8 +6,7 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Ordered: a commit queued its push at the sequence `push`: a
-    /// sender record filed since is sealed under from it on, so that push waits on its append.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn bind(&mut self, push: u64) {
         if std::mem::take(&mut self.unbound) {
             let floor = push.saturating_sub(1);
@@ -15,8 +14,7 @@ impl Keys {
         }
     }
 
-    /// The audience whose sender key of the generation `at` this device drew under `handle`: its
-    /// own sender record held there.
+    /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn own(&mut self, at: u32, handle: [u8; HANDLE]) -> Option<(String, String)> {
         let device = self.device.key();
         let mut lower = [0; KEY_ID];
@@ -48,8 +46,7 @@ impl Keys {
         found
     }
 
-    /// Notes the audience of `root` under the handle of the sender record `id` when this device
-    /// signed it.
+    /// docs/spec/fields/sealed.yaml, Served
     pub(super) fn signed_record(&mut self, root: &Digest, id: &[u8; KEY_ID], bytes: &[u8]) {
         let device = self.device.key();
         if sender_of(bytes).is_none_or(|record| record.signer != device) {
@@ -64,10 +61,7 @@ impl Keys {
             .insert(name.clone());
     }
 
-    /// docs/spec/sync/keys.yaml, Rooted and Trusted: refuses sealing to the audience `name` unless
-    /// its verified root names the row and admits this account, a member this device trusts
-    /// admitted it, and no removal or fresh generation of its own is owed, unanswered or
-    /// unverified, nor its account's newer generation not yet re-keyed to.
+    /// docs/spec/sync/keys.yaml, Rooted, Trusted
     pub(super) fn sealable(
         &self,
         name: &(String, String),
@@ -117,8 +111,7 @@ impl Keys {
                 wait("verified keyring")
             });
         };
-        // docs/spec/sync/keys.yaml, Succeeded: a split log waits for the successor its own append
-        // or the deployment's answer brings.
+        // docs/spec/sync/keys.yaml, Succeeded
         if held.ring.split {
             return Err(if held.next.is_some() || !held.refused {
                 wait("keyring the deployment's log agrees with")
@@ -147,17 +140,13 @@ impl Keys {
                 Unopened::Unheld("keyring a member this device trusts admitted it to")
             });
         }
-        // docs/spec/fields/sealed.yaml, Unkeyed: a `Key` held whose recipients are not yet read
-        // whole seals nothing under the generation before it.
+        // docs/spec/fields/sealed.yaml, Unkeyed
         if !held.ring.reading.is_empty() {
             return Err(wait(
                 "keyring whose newest generation's recipients are read",
             ));
         }
-        // docs/spec/sync/keys.yaml, Generation: a `Remove` the log holds past its newest `Key`
-        // waits for the generation a member's device then keys past it. A removal this device
-        // owes or holds unordered is no wait: it seals under the newest ordered generation until
-        // the deployment orders it (Added).
+        // docs/spec/sync/keys.yaml, Generation
         if log.removing()
             || held
                 .ring
@@ -185,7 +174,7 @@ impl Keys {
         Ok(())
     }
 
-    /// The pending deletes the store held, each user's directory row asked for again.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn undeleted(&mut self, held: Vec<KeyringDeleted>) {
         for deleted in held {
             self.users.entry(deleted.user.clone()).or_insert(None);
@@ -203,9 +192,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the user of `table`'s audience row `row` whose membership
-    /// row `member` was delivered deleted, its directory row asked for so its accounts are known,
-    /// kept pending whether or not the log has read its `Add` yet.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn deleted(
         &mut self,
         table: &str,
@@ -229,8 +216,7 @@ impl Keys {
         );
     }
 
-    /// Keeps the delete of `key`'s user's membership row `member` pending from the log length `at`,
-    /// none while no log was held; a user the directory answered no account for owes no wait.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn pend(
         &mut self,
         key: (String, String, String),
@@ -268,9 +254,7 @@ impl Keys {
         });
     }
 
-    /// docs/spec/sync/keys.yaml, Added: a membership row `member` of `user` in `table`'s audience
-    /// row `row` was delivered live: a delete of another row of that user there is no longer
-    /// pending, for the user is a member again.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn delivered(&mut self, table: &str, row: &str, user: &str, member: &str) {
         let key = (table.to_owned(), row.to_owned(), user.to_owned());
         self.rows

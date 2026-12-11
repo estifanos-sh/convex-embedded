@@ -1,16 +1,4 @@
-//! The device's key (docs/spec/sync/keys.yaml, Slot): the Ed25519 seed of the deployment the store
-//! was started against and the partition it stands in, kept in the host's secret slot for that
-//! deployment's principal. The core asks for it whenever the store stands in a deployment and
-//! partition whose slot it has not read, draws a seed from the sealing stream only when the slot
-//! answers empty, and has it written once. A slot that fails is not asked again until the store
-//! stands in another deployment or partition, or opens again.
-//!
-//! Beside it, the recovery code's slot of kind `recovery` (docs/spec/sync/keys.yaml, Recovery):
-//! read while the keys owe the account's root or a reset, and once an open on the device that
-//! added the account's current recovery member, its 32 bytes the code and the first 16 of the
-//! root it was minted for; emptied when it names another root, then filled with a fresh code
-//! where one is owed, and emptied when the shown code is typed back or the device leaves its
-//! account. Both share the one `op` their answers name.
+//! docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot, Recovery
 
 use binding::{CoreEffect, HostFailure, Writer};
 use seal::{CODE, Code, Entropy, Seed};
@@ -20,8 +8,7 @@ use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
 
-/// Whose slot a state is: the deployment's origin, the partition's key, and the store's name
-/// relative to its container.
+/// docs/spec/runtime/kernel.yaml, Slotted
 struct Owner {
     deployment: String,
     key: String,
@@ -29,9 +16,7 @@ struct Owner {
 }
 
 impl Owner {
-    /// The device slot's name: a digest of its kind, the deployment, the partition's key and the
-    /// store's name, so a principal two deployments share holds a key in each and two stores never
-    /// share one, and every host can file it under any name it stores.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     fn device(&self) -> String {
         let mut name = Hasher::new(Domain::SEAL_SLOT);
         name.bytes(b"device")
@@ -41,8 +26,7 @@ impl Owner {
         Hex::encode(&name.finish())
     }
 
-    /// The recovery slot's name, of no store, so the user's other devices find it where their
-    /// host syncs it (docs/spec/sync/keys.yaml, Slot).
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
     fn recovery(&self) -> String {
         let mut name = Hasher::new(Domain::SEAL_SLOT);
         name.bytes(b"recovery")
@@ -56,14 +40,13 @@ impl Owner {
 enum State {
     #[default]
     Unread,
-    /// The slot of `owner` was asked for under `op`.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Asked {
         op: u32,
         owner: Owner,
         count: u32,
     },
-    /// That slot was empty: `seed`, drawn for it, is written to the slot `name` under `op`, its
-    /// `fill` still to be released while `owed`.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Filled {
         op: u32,
         owner: Owner,
@@ -72,8 +55,7 @@ enum State {
         count: u32,
         owed: bool,
     },
-    /// The seed of `owner`, which signs under `public`, and its directory proof for the
-    /// partition (docs/spec/sync/peers.yaml, Members).
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/peers.yaml, Members
     Held {
         owner: Owner,
         seed: Seed,
@@ -83,8 +65,7 @@ enum State {
     Failed {
         owner: Owner,
     },
-    /// The device left its account: the slot of `owner` is emptied under `op`, and the next read
-    /// finds it absent and fills a fresh device's seed (docs/spec/sync/keys.yaml, Leave).
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Leave
     Left {
         op: u32,
         owner: Owner,
@@ -92,26 +73,26 @@ enum State {
     },
 }
 
-/// The recovery code's slot, for the account root `root`.
+/// docs/spec/runtime/kernel.yaml, Slotted
 #[derive(Default)]
 enum Recovery {
     #[default]
     Unread,
-    /// Asked under `op`; with `mint`, an empty slot is filled with a fresh code.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Asked {
         op: u32,
         root: Digest,
         name: String,
         mint: bool,
     },
-    /// It held a code of another root, or the code a reset replaces, emptied before `mint`.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Cleared {
         op: u32,
         root: Digest,
         name: String,
         mint: bool,
     },
-    /// A fresh `code` written to it, its `fill` still to be released while `owed`.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Filled {
         op: u32,
         root: Digest,
@@ -129,17 +110,17 @@ enum Recovery {
     Failed {
         root: Digest,
     },
-    /// Emptied with the device's slot as the device leaves its account.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Left {
         op: u32,
         failed: Option<String>,
     },
 }
 
-/// What an `emptied` answer ended for the keys.
+/// docs/spec/runtime/kernel.yaml, Slotted
 pub(crate) enum Emptied {
     Nothing,
-    /// Both slots of a device that left its account, or the failure of one.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     Left(Result<(), String>),
 }
 
@@ -161,23 +142,20 @@ impl Recovery {
 pub(crate) struct Slot {
     state: State,
     recovery: Recovery,
-    /// The op of the last `slot` or `fill` asked, which its answer names.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     op: u32,
-    /// The public key the host was last told the store holds, none until it was told one.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     told: Option<[u8; 32]>,
-    /// The origin of the deployment the host's `start` named last, none before one did: no slot is
-    /// asked for before it.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     deployment: Option<String>,
-    /// Whether the reply of the turn under way holds the seed of a `fill`, which every edge that
-    /// carries it wipes once it read it; cleared as each turn begins.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) sealed: bool,
-    /// The store's name relative to its container: the last component of the path it was opened
-    /// at, which an update or a reinstall that moves the container keeps.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     store: String,
 }
 
 impl Slot {
-    /// The slots of the store opened at `path`.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn new(path: &str) -> Self {
         Self {
             store: path.rsplit('/').next().unwrap_or(path).to_owned(),
@@ -185,8 +163,7 @@ impl Slot {
         }
     }
 
-    /// The store was started against the deployment at `origin`, whose slots it stands in from
-    /// the end of this turn.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn deploy(&mut self, origin: String) {
         self.deployment = Some(origin);
     }
@@ -202,16 +179,13 @@ impl Slot {
         }
     }
 
-    /// Whether `owner` is the deployment and partition the store stands in.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     fn stands(&self, owner: &Owner, store: &EmbeddedStore) -> bool {
         self.deployment.as_deref() == Some(owner.deployment.as_str())
             && store.identity().named(&owner.key)
     }
 
-    /// Asks for the slot of the deployment and partition the store stands in, unless it is the one
-    /// read or being read, and tells the host the key the store holds there whenever that differs
-    /// from what it was last told. A seed being written is let finish first, so no slot is ever
-    /// filled twice. Run at the end of every turn, after everything that can move the store.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     #[inline(never)]
     pub(crate) fn stand(&mut self, store: &EmbeddedStore, outbox: &mut Outbox) {
         if let Some(deployment) = &self.deployment
@@ -254,8 +228,7 @@ impl Slot {
         }
     }
 
-    /// The slot asked under `op` answered `secret`, or failed; an answer to a read since let go of
-    /// is dropped, its secret wiped.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn slotted(
         &mut self,
         op: u32,
@@ -303,8 +276,7 @@ impl Slot {
         }
     }
 
-    /// The fill asked under `op` was written, or failed: a seed whose write failed is wiped, never
-    /// used, so no key this device signs with is one its slot lost.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn filled(&mut self, op: u32, failure: Option<HostFailure>, outbox: &mut Outbox) {
         if matches!(self.recovery, Recovery::Filled { op: asked, owed: false, .. } if asked == op) {
             if let Recovery::Filled { root, code, .. } = std::mem::take(&mut self.recovery) {
@@ -337,7 +309,7 @@ impl Slot {
         }
     }
 
-    /// The room the `fill`s still owed take in a reply, 0 when none is.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn owed(&self) -> usize {
         let device = match &self.state {
             State::Filled {
@@ -354,9 +326,7 @@ impl Slot {
         device + recovery
     }
 
-    /// The recovery slot of the store's partition, wanted for the account root `root`: read once,
-    /// and its code answered once it holds one minted for that root; with `mint`, as the keys owe
-    /// a root or a reset, an empty slot is filled with a fresh code.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn recover(
         &mut self,
         root: &Digest,
@@ -397,8 +367,7 @@ impl Slot {
         }
     }
 
-    /// The code the recovery slot holds for `root`, the one a reset's typed code derived, emptied
-    /// and replaced by a fresh one.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn renew(&mut self, root: &Digest, outbox: &mut Outbox) {
         let (State::Held { owner, .. }, Recovery::Held { root: held, .. }) =
             (&self.state, &self.recovery)
@@ -423,8 +392,7 @@ impl Slot {
         };
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the device's slot and its recovery slot emptied, each
-    /// under its own `op`; the device's seed is wiped once its slot answers.
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Leave
     pub(crate) fn leave(&mut self, outbox: &mut Outbox) {
         if matches!(self.state, State::Left { .. }) {
             return;
@@ -437,8 +405,7 @@ impl Slot {
             }
         };
         self.op = self.op.wrapping_add(1);
-        // docs/spec/sync/keys.yaml, Leave: the recovery slot is emptied only where its host syncs
-        // none, so a leaving device asks its own slot alone.
+        // docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Leave
         outbox.effect(&CoreEffect::Empty {
             op: self.op,
             name: owner.recovery(),
@@ -461,8 +428,7 @@ impl Slot {
         };
     }
 
-    /// The recovery slot read answered: a code minted for the root wanted is held, one of another
-    /// root emptied, and an empty slot filled with a fresh code.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     fn read(
         &mut self,
         secret: Option<Vec<u8>>,
@@ -522,9 +488,7 @@ impl Slot {
         }
     }
 
-    /// The `empty` asked under `op` removed the slot, or failed: a stale recovery slot emptied is
-    /// filled with a fresh code where one is owed; a shown code's ends its confirmation; and a
-    /// leaving device's two end its leaving once both answered.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn emptied(
         &mut self,
         op: u32,
@@ -570,8 +534,7 @@ impl Slot {
         }
     }
 
-    /// One of a leaving device's two slots answered: its leaving ends once neither is still
-    /// emptying, failed if either failed.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     fn left(
         &mut self,
         held: Option<String>,
@@ -596,9 +559,7 @@ impl Slot {
         Emptied::Left(failed.map_or(Ok(()), Err))
     }
 
-    /// Writes the `fill` still owed into `out`, last in its reply, which keeps [`Self::owed`] bytes
-    /// of room for it: the seed's one copy outside the core is that reply, which no later write
-    /// moves.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn release(&mut self, out: &mut Writer<'_>) {
         self.release_recovery(out);
         let State::Filled {
@@ -659,7 +620,7 @@ impl Slot {
         }
     }
 
-    /// The seed of the deployment and partition the store stands in, once its slot answered it.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn seed(&self, store: &EmbeddedStore) -> Option<&Seed> {
         match &self.state {
             State::Held { owner, seed, .. } if self.stands(owner, store) => Some(seed),
@@ -675,8 +636,7 @@ impl Slot {
         }
     }
 
-    /// Whether the slot of the store's partition is still to answer, so a key sealed under it may
-    /// yet load.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn answering(&self, store: &EmbeddedStore) -> bool {
         self.deployment.is_some()
             && self.seed(store).is_none()
@@ -694,8 +654,7 @@ impl Slot {
         };
     }
 
-    /// The partition's key, the device's key and its directory proof, as the turn's last
-    /// [`Self::stand`] told the host the store holds the key.
+    /// docs/spec/runtime/kernel.yaml, Slotted
     pub(crate) fn listed(&self) -> Option<(&str, &[u8; 32], &[u8; 64])> {
         match &self.state {
             State::Held {

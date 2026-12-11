@@ -1,16 +1,10 @@
-//! Ranges over index keys and the readers filed under them, so a written row's key reaches the
-//! readers whose range holds it in a logarithmic factor of their number plus those it reaches: a
-//! treap ordered by lower end, each node knowing the highest upper end beneath it.
+//! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::cmp::Ordering;
 
 use storage::ColValue;
 
-/// One end of a range: a key prefix and the side of every key extending it that the end stands
-/// on. A lower end that includes its prefix stands before every key extending it, one that
-/// excludes it after them all; an upper end the other way round. An end never equals a key, so a
-/// key is inside a range or outside it. The empty prefix stands before every key, or after them
-/// all: an unbounded end.
+/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, Debug)]
 pub(crate) struct End {
     pub(crate) key: Vec<ColValue>,
@@ -32,7 +26,7 @@ impl End {
         }
     }
 
-    /// Whether this end stands after `key`.
+    /// docs/spec/runtime/dispatch.yaml, Ends
     pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
         for (at, part) in self.key.iter().enumerate() {
             let held = key.get(at).unwrap_or(&ColValue::Undefined);
@@ -44,7 +38,7 @@ impl End {
         self.after
     }
 
-    /// Where this end stands against `other`: ends with equal keys and sides compare equal.
+    /// docs/spec/runtime/dispatch.yaml, Ends
     fn compare(&self, other: &Self) -> Ordering {
         for (left, right) in self.key.iter().zip(&other.key) {
             match left.compare(right) {
@@ -76,7 +70,7 @@ struct Node<T> {
     priority: u32,
     left: Option<Box<Node<T>>>,
     right: Option<Box<Node<T>>>,
-    /// The highest upper end in the subtree.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     reach: End,
 }
 
@@ -101,7 +95,7 @@ impl<T> Intervals<T> {
         self.len
     }
 
-    /// Files `reader` under `[lower, upper]`; the id returned removes it.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn add(&mut self, reader: T, lower: Option<End>, upper: Option<End>) -> u64 {
         self.next += 1;
         let upper = upper.unwrap_or_else(End::last);
@@ -131,7 +125,7 @@ impl<T> Intervals<T> {
         }
     }
 
-    /// Calls `found` with every reader whose range holds `key`.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn stab<'a>(&'a self, key: &[ColValue], found: &mut dyn FnMut(&'a T)) {
         if let Some(root) = self.root.as_deref() {
             visit(root, key, found);
@@ -157,7 +151,7 @@ fn visit<'a, T>(node: &'a Node<T>, key: &[ColValue], found: &mut dyn FnMut(&'a T
     }
 }
 
-/// A deterministic priority: the id's bits mixed, so the treap's shape is a function of ids.
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn mix(id: u64) -> u32 {
     let id = u32::try_from(id & u64::from(u32::MAX)).unwrap_or(u32::MAX);
     let mixed = (id ^ (id >> 16)).wrapping_mul(0x045d_9f3b);

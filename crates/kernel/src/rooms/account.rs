@@ -72,10 +72,7 @@ impl Approval {
 }
 
 impl super::Rooms {
-    /// docs/spec/sync/peers.yaml, Carried: the account scope told whether the lane is `up`; down,
-    /// the device's queued records handed in counter order to the device of its account that
-    /// takes them, up to the first that travels only with its author; and the records its account's
-    /// devices handed it, with the room frames each one's author signed, for its host to push.
+    /// docs/spec/sync/peers.yaml, Carried
     pub(crate) fn custody(
         &mut self,
         store: &storage::EmbeddedStore,
@@ -132,8 +129,7 @@ impl super::Rooms {
             .collect())
     }
 
-    /// docs/spec/sync/peers.yaml, Carried: the frames of the record `counter` of the replica
-    /// `replica` the rooms hold, as its push carries them.
+    /// docs/spec/sync/peers.yaml, Carried
     fn carried(&self, replica: &[u8; 16], counter: u64) -> Vec<storage::room::Pushed> {
         let principal = remote::link::room::Principal::replica(replica, counter);
         self.held

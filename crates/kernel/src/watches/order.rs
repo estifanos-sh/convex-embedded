@@ -1,8 +1,8 @@
-//! A document's field at a dotted path.
+//! docs/spec/runtime/dispatch.yaml, Expressed
 
 use value::Value;
 
-/// The field at the dotted `path` of `document`: a missing field is `None`.
+/// docs/spec/runtime/dispatch.yaml, Expressed
 pub(super) fn field<'a>(document: &'a Value, path: &str) -> Option<&'a Value> {
     let mut cursor = document;
     for segment in path.split('.') {

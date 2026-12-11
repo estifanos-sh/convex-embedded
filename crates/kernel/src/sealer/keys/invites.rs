@@ -1,8 +1,4 @@
-//! An audience's invites as this device mints and redeems them (docs/spec/sync/keys.yaml, Invited,
-//! Trusted): `keys.invite` signs an `Invite` with its escrow and hands the link to the host's
-//! share once the log orders it; `keys.unlock` of an invite's text pins the inviter's root for that
-//! audience alone, files the join, and, once the application's join admits it, reads the escrow
-//! and appends this account's own `Invited`. Every wait ends on a keyring answer.
+//! docs/spec/sync/keys.yaml, Invited, Trusted, Join
 
 use seal::layout::{Entry, Kind, Op, Wrap};
 use seal::{Entropy, Fingerprint, Invitation};
@@ -12,30 +8,25 @@ use value::{Digest, Hex, Object, Value};
 use super::acts::{Act, Entered, Linked, Moved};
 use super::{Audience, Found, Keys, Proposed, args, bytes_of, encoded, fixed, read, text, wrap_of};
 
-/// The `_embedded/keyrings` mutation a join is filed through, and the query its escrow is read by.
+/// docs/spec/sync/keys.yaml, Invited
 pub(super) const JOIN: &str = "_embedded/keyrings:join";
 const ESCROW: &str = "_embedded/keyrings:escrow";
 
-/// What presents an invite's share on a host: the platform's share sheet carrying the link
-/// `<url>#<text>`, whose fragment no server receives, beside the token its call answers, by which
-/// the host finds the caller (docs/spec/sync/keys.yaml, Invited).
+/// docs/spec/sync/keys.yaml, Invited
 pub trait Share {
     fn share(&mut self, link: &str, token: &str);
 }
 
-/// A join this device's `keys.unlock` of an invite's text filed, completed by its own `Invited`,
-/// kept in the store until it is.
+/// docs/spec/sync/keys.yaml, Join
 pub(crate) struct Join {
-    /// The text it was unlocked with, which the store keeps in its place.
+    /// docs/spec/sync/keys.yaml, Join
     text: String,
-    /// Whether it started this user over: a locked device's invite roots a fresh account first
-    /// (docs/spec/sync/keys.yaml, Unlock).
+    /// docs/spec/sync/keys.yaml, Unlock
     over: bool,
     invitation: Invitation,
-    /// The inviter's root as the text names it: the log is admitted only when the `Invite` is
-    /// signed by a device of a root it names.
+    /// docs/spec/sync/keys.yaml, Invited
     inviter: Fingerprint,
-    /// What its escrow read last answered.
+    /// docs/spec/sync/keys.yaml, Join
     escrow: Option<Escrow>,
     stage: Stage,
 }
@@ -94,9 +85,7 @@ impl Join {
     }
 }
 
-/// An invite `keys.invite` drew and shared, until the log orders its `Invite` or the deployment
-/// refuses it: every append of it signs this one seed, so a link already shared stays the one the
-/// log orders (docs/spec/sync/keys.yaml, Invited).
+/// docs/spec/sync/keys.yaml, Invited
 pub(crate) struct Minted {
     invitation: Invitation,
     key: [u8; 32],
@@ -146,7 +135,7 @@ fn refused(code: &'static str, message: &str) -> Moved {
     Moved::Refused(code, message.to_owned())
 }
 
-/// A refusal the deployment answered a join or an escrow read with, as its own code.
+/// docs/spec/sync/keys.yaml, Invited
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -159,8 +148,7 @@ fn answered(code: &str, message: String) -> Moved {
     Moved::Refused(code, message)
 }
 
-/// docs/spec/sync/keys.yaml, Invited: an absolute URL with no fragment of its own: a scheme, its
-/// `:` and a body, nothing a share would split.
+/// docs/spec/sync/keys.yaml, Invited
 fn absolute(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once(':') else {
         return false;
@@ -176,9 +164,7 @@ fn absolute(url: &str) -> bool {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Invited: the invite act on the audience row `name`, started or
-    /// continued; the link goes to the host's share in the run that drew its seed, and the call
-    /// answers the token and that link once the log orders and this device verifies the `Invite`.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn invite(
         &mut self,
         entropy: &mut Entropy,
@@ -234,8 +220,7 @@ impl Keys {
             _ => (Moved::Waits, false),
         };
         match moved {
-            // docs/spec/sync/keys.yaml, Invited: a link already shared keeps its seed until the
-            // log orders its `Invite` or the deployment refuses it, offline or not.
+            // docs/spec/sync/keys.yaml, Invited
             Moved::Waits if !online && !shared => refused(
                 "EMBEDDED_UNHELD",
                 "the deployment is out of reach, which orders the audience's invite",
@@ -248,10 +233,7 @@ impl Keys {
         }
     }
 
-    /// The invite act once its audience's log is held: its seed drawn, kept in the store and its
-    /// link shared within the run of the call that asked, before anything reaches the deployment,
-    /// or the one a call before the last open shared on that audience shared again; then
-    /// registered.
+    /// docs/spec/sync/keys.yaml, Invited
     fn minting(
         &mut self,
         entropy: &mut Entropy,
@@ -312,10 +294,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: the `Invite` of `held` on the audience `name`, appended on
-    /// its one seed until the log orders it, which ends it (`Done`); signed again on the tip
-    /// another append moved to; and refused as the deployment refused it on a tip that did not
-    /// move, the refusal held until the call it answers ends.
+    /// docs/spec/sync/keys.yaml, Invited
     fn registering(
         &mut self,
         entropy: &mut Entropy,
@@ -369,8 +348,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: the joins and the shared invites the store kept, taken
-    /// back at an open.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn retake(&mut self, joins: Vec<KeyringJoin>, minted: Vec<KeyringMint>) {
         for join in joins {
             self.rejoin(join);
@@ -380,8 +358,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: an invite the store kept from a call before this open,
-    /// whose link is out, taken back to be registered under its one seed.
+    /// docs/spec/sync/keys.yaml, Invited
     fn remint(&mut self, mint: KeyringMint) {
         let invitation = Invitation::new(mint.seed);
         let (Ok(key), Ok(token)) = (invitation.key(), invitation.token()) else {
@@ -406,10 +383,7 @@ impl Keys {
         );
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: each invite a call before this open shared, registered
-    /// with no call waiting on it; one the log ordered is let go, from the store too, and one the
-    /// deployment refused is held, with its refusal, for the next `keys.invite` call on its audience
-    /// to answer. Whether an append was signed or an invite ended.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn register(&mut self, entropy: &mut Entropy) -> bool {
         if self.account.is_none() {
             return false;
@@ -432,8 +406,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: the deployment refused the append `id`; an invite's is
-    /// kept, so its call ends as refused unless the log moved past the tip it was signed on.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn invite_refused(&mut self, id: u64, refusal: &remote::KeyringRefusal) {
         let acting = match self.act.as_mut() {
             Some(Act::Invite {
@@ -459,9 +432,7 @@ impl Keys {
         }
     }
 
-    /// Signs the `Invite` of `invitation`, its public key `key`, on the audience `name` with, keyed,
-    /// one wrap of its newest generation to the invite's recipient, and appends it registering its
-    /// token: the append's number and the tip it was signed on.
+    /// docs/spec/sync/keys.yaml, Invited
     fn mint(
         &mut self,
         entropy: &mut Entropy,
@@ -530,8 +501,7 @@ impl Keys {
         Ok(Some((appended, prev)))
     }
 
-    /// Files `bytes`, signed past `prev` on the audience `name`'s log `held` long, as this
-    /// device's proposal there, with `wraps` and what `extra` adds to the call.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn propose_on(
         &mut self,
         name: &(String, String),
@@ -581,9 +551,7 @@ impl Keys {
         Ok(appended)
     }
 
-    /// docs/spec/sync/keys.yaml, Unlock: an unlocked device's invite text files its join, the
-    /// call ending once the deployment keeps it; a locked device's starts its user over: a fresh
-    /// account rooted, then the join filed, the call ending once its `Invited` is ordered.
+    /// docs/spec/sync/keys.yaml, Unlock
     pub(super) fn entering(
         &self,
         text: &str,
@@ -613,9 +581,7 @@ impl Keys {
         })
     }
 
-    /// The join act on the invite `token`: its escrow read answers the audience, whose log is
-    /// admitted only holding that `Invite` signed by a device of the root the text names; the
-    /// join is filed once, and the call ends when the deployment keeps it.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn enter(
         &mut self,
         token: &str,
@@ -658,9 +624,7 @@ impl Keys {
         }
     }
 
-    /// Files the join `token`, once its escrow read answered the audience and the log holds the
-    /// `Invite` its text names live: from its call, or, for a join the store kept across a
-    /// restart, from the turn.
+    /// docs/spec/sync/keys.yaml, Invited
     fn file(&mut self, token: &str) -> Moved {
         let unlocked = self.unlocked();
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
@@ -737,15 +701,14 @@ impl Keys {
         refused("EMBEDDED_INVALID_ARGUMENT", message)
     }
 
-    /// Lets the join `token` go, from the store too.
+    /// docs/spec/sync/keys.yaml, Join
     fn forget_join(&mut self, token: &str) {
         if self.entering.remove(token).is_some() {
             self.unkept.unjoined.push(token.to_owned());
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: a join the store kept, taken back at an open; one whose
-    /// text no longer decodes is let go.
+    /// docs/spec/sync/keys.yaml, Invited
     fn rejoin(&mut self, join: KeyringJoin) {
         let Some((inviter, invitation)) = Invitation::decode(&join.text) else {
             self.unkept.unjoined.push(join.token);
@@ -757,13 +720,12 @@ impl Keys {
         );
     }
 
-    /// docs/spec/sync/keys.yaml, Unlock: whether a join this device holds starts its user over.
+    /// docs/spec/sync/keys.yaml, Unlock
     pub(super) fn starting_over(&self) -> bool {
         self.entering.values().any(|entering| entering.over)
     }
 
-    /// The escrow reads every join this device holds asks: answered with the audience before the
-    /// join, and with its escrow once the application's join admitted it.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn invite_reads(
         &self,
         reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
@@ -785,8 +747,7 @@ impl Keys {
         }
     }
 
-    /// The deployment answered the escrow read of `token`: the audience it names is read from
-    /// its root, and, admitted, the escrow it holds.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn escrowed(&mut self, token: &str, value: &Value) -> bool {
         let root = value
             .get("root")
@@ -836,8 +797,7 @@ impl Keys {
         moved
     }
 
-    /// The escrow read of `token` refused: a join not yet filed ends refused as the deployment
-    /// refused it.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn unescrowed(&mut self, token: &str, refusal: &remote::KeyringRefusal) -> bool {
         let Some(entering) = self.entering.get_mut(token) else {
             return false;
@@ -852,7 +812,7 @@ impl Keys {
         true
     }
 
-    /// The join `id` filed was kept, or refused.
+    /// docs/spec/sync/keys.yaml, Join
     pub(super) fn filed(
         &mut self,
         id: u64,
@@ -883,10 +843,7 @@ impl Keys {
         Some(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: each join the application's join admitted, completed by
-    /// this account's own `Invited`, signed by this device anchored in its account's log, with, in
-    /// a keyed audience, one wrap of the newest generation the escrow opens to its account's newest
-    /// generation; a join whose `Invited` the log ordered is let go.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn complete(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
@@ -933,8 +890,7 @@ impl Keys {
         moved
     }
 
-    /// Whether the join `token` appended its `Invited` (`Some(true)`), ended (`Some(false)`), or
-    /// still waits (`None`).
+    /// docs/spec/sync/keys.yaml, Join
     fn completion(
         &mut self,
         entropy: &mut Entropy,
@@ -981,8 +937,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let public = *public;
         let anchor = self.position(own)?;
-        // docs/spec/sync/keys.yaml, Invited: the inviter's account log as this device holds it,
-        // which every verifier reads the invite's void at.
+        // docs/spec/sync/keys.yaml, Invited
         let inviter = log
             .inviter(&invite)
             .ok_or(seal::SealError::Malformed("an invite's signer"))?;
@@ -1032,14 +987,12 @@ impl Keys {
         Ok(Some(true))
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted: whether a link pin of the audience `name` names `by`,
-    /// the inviter's root an invite text this device unlocked named, counting there alone.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn link_pins(&self, name: &(String, String), by: &Digest) -> bool {
         self.links.get(name) == Some(by)
     }
 
-    /// The token of the join this device holds on the audience rooted at `root`, which its reads of
-    /// that log carry while it is no member (docs/spec/sync/keys.yaml, Invited).
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn joining(&self, root: &Digest) -> Option<&str> {
         self.entering
             .iter()
@@ -1052,21 +1005,19 @@ impl Keys {
             .map(|(token, _)| token.as_str())
     }
 
-    /// Whether an invite owes its share a link.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn sharing(&self) -> bool {
         !self.shares.is_empty()
     }
 
-    /// Hands each link an invite owes its share to `host`.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn present(&mut self, host: &mut dyn Share) {
         for (link, token) in self.shares.drain(..) {
             host.share(&link, &token);
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: the escrows a fresh generation `key` of the audience
-    /// rooted at `root` owes each live invite of `escrowed`, its entry's digest and recipient:
-    /// rows of the invite's digest and its wrap, riding the `Key`'s call.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(super) fn escrows(
         &mut self,
         entropy: &mut Entropy,
@@ -1087,15 +1038,13 @@ impl Keys {
         Ok(escrows)
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored: each keyless audience this account is a member of owes
-    /// an `Anchor{}` past the removal of a device of it, kept until it is appended.
+    /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn owe_anchors(&mut self, own: &Digest) {
         for (name, audience) in &self.audiences {
             let (Some(log), Some(named)) = (&audience.ring.log, audience.ring.name()) else {
                 continue;
             };
-            // A keyless log admits nobody `rooted` reads, for that waits on a first `Key`: its
-            // members are the accounts it names.
+            // docs/spec/sync/keys.yaml, Anchored
             let member = log.names(named)
                 && log
                     .members()
@@ -1109,7 +1058,7 @@ impl Keys {
         }
     }
 
-    /// An owed `Anchor{}` let go, from the store too.
+    /// docs/spec/sync/keys.yaml, Anchored
     fn unanchor(&mut self, name: &(String, String)) {
         if self.anchors.remove(name) {
             self.unkept.anchored.push(KeyringAudience {
@@ -1119,8 +1068,7 @@ impl Keys {
         }
     }
 
-    /// Appends each `Anchor{}` owed, once the account's log holds the removal it follows and the
-    /// audience's log is settled.
+    /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn reanchor(&mut self) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;

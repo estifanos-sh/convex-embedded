@@ -1,4 +1,4 @@
-//! Sealing a write under its audience's key, and the sender a file is sealed as.
+//! docs/spec/fields/sealed.yaml, Call
 
 use super::{
     Audience, Bound, Digest, Entropy, HANDLE, Hex, Holder, KEY_ID, Key, KeyringSender,
@@ -6,7 +6,7 @@ use super::{
 };
 
 impl Keys {
-    /// The generation `at` of the audience, opened from the newest through each `Key`'s link.
+    /// docs/spec/sync/sealer.yaml, Opened
     pub(super) fn generation(audience: &mut Audience, at: u32) -> Option<&(Key, Holder)> {
         let mut next = *audience.opened.range(at..).next()?.0;
         let root = audience.ring.root()?;
@@ -23,8 +23,7 @@ impl Keys {
         audience.opened.get(&at)
     }
 
-    /// docs/spec/fields/sealed.yaml, Call: `plaintext` sealed to the audience row `audience` as
-    /// `place`'s field, under this device's sender key of its newest generation.
+    /// docs/spec/fields/sealed.yaml, Call
     pub(crate) fn seal(
         &mut self,
         entropy: &mut Entropy,
@@ -50,10 +49,7 @@ impl Keys {
         Ok(out)
     }
 
-    /// What sealing to the audience row `audience` as `place`'s field binds and seals under: its
-    /// Bound, its newest generation and this device's sender key of it; what it waits on loads
-    /// while `asking` and the deployment has not answered it (docs/spec/fields/sealed.yaml,
-    /// Unkeyed).
+    /// docs/spec/fields/sealed.yaml, Unkeyed
     pub(crate) fn sealing(
         &mut self,
         entropy: &mut Entropy,
@@ -123,10 +119,7 @@ impl Keys {
         Ok((bound, at, sender))
     }
 
-    /// docs/spec/sync/keys.yaml, Sealer: what a sealer seals a record under: the audience's newest
-    /// generation's public half alone, a sender key drawn for this record and signed, so the device
-    /// holds no key of any record it sealed before; only while a member account its own account
-    /// log pins added it, and no removal waits on a re-key.
+    /// docs/spec/sync/keys.yaml, Sealer
     pub(super) fn sealing_as_sealer(
         &mut self,
         entropy: &mut Entropy,
@@ -196,8 +189,7 @@ impl Keys {
         Ok((bound, at, key))
     }
 
-    /// Files this device's sender record `record` of `key` under the generation `at`, `generation`
-    /// its keyring's root and id: held, kept and appended (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn file_sender(
         &mut self,
         name: &(String, String),

@@ -1,4 +1,4 @@
-//! What the keyring reads ask, and how each is settled.
+//! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
     Account, Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found,
@@ -7,9 +7,7 @@ use super::{
 };
 
 impl Keys {
-    /// The reads this device holds: its own account roots, each audience's root, entries, its
-    /// wrap and the sender records a value waits on, each member account's log through the
-    /// audience naming it, and each user's directory row a membership waits on.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(crate) fn reads(&self) -> BTreeMap<String, remote::KeyringRead> {
         let mut reads = BTreeMap::new();
         reads.insert("find".to_owned(), read(FIND, Object::new()));
@@ -119,15 +117,14 @@ impl Keys {
         true
     }
 
-    /// An audience log's entries, this account's wrap of it and its members' account logs.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn read_log(
         &self,
         audience: &Audience,
         hex: &str,
         reads: &mut BTreeMap<String, remote::KeyringRead>,
     ) {
-        // docs/spec/sync/keys.yaml, Invited: a joiner no member yet reads the audience's log, and
-        // each member's account log through it, by its invite's token.
+        // docs/spec/sync/keys.yaml, Invited
         let token = fixed::<32>(hex).and_then(|root| self.joining(&root));
         let named = |mut args: Object| {
             if let Some(token) = token {
@@ -158,8 +155,7 @@ impl Keys {
                 ),
             );
         }
-        // docs/spec/sync/keys.yaml, Staged: each `Key` held without its recipients reads them from
-        // the last member read, so a page filed is read once.
+        // docs/spec/sync/keys.yaml, Staged
         for (id, (_, rows)) in &audience.ring.reading {
             let key = Hex::encode(id);
             let after = rows.last().map(|row| Hex::encode(&row.member));
@@ -194,8 +190,7 @@ impl Keys {
         }
     }
 
-    /// The reads of one audience log `audience`: with `whole`, its entries, this account's wrap and
-    /// its members' account logs; always the sender records a value waits on.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn read_audience(
         &self,
         audience: &Audience,
@@ -209,9 +204,7 @@ impl Keys {
         if whole {
             self.read_log(audience, &hex, reads);
         }
-        // docs/spec/sync/keys.yaml, Sender: a handle's read pages the records its handle
-        // prefixes, in id order from the prefix, past each whole page of them, so a record filed
-        // after the last one held under a lower id is read all the same.
+        // docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
         for (at, handles) in &audience.missing {
             let Some((id, _)) = audience
                 .ring
@@ -248,7 +241,7 @@ impl Keys {
         std::mem::take(&mut self.appends)
     }
 
-    /// Takes the deployment's answers: each verified before the store keeps it.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(crate) fn answered(
         &mut self,
         store: &EmbeddedStore,
@@ -259,7 +252,7 @@ impl Keys {
         Ok(moved)
     }
 
-    /// Takes the deployment's answers, each verified before it moves a log.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn took(&mut self, answers: Vec<remote::KeyringAnswer>) -> bool {
         let mut moved = false;
         let mut answering = false;
@@ -289,8 +282,7 @@ impl Keys {
                 } => moved |= self.read_refused(&key, &refusal),
             }
         }
-        // docs/spec/sync/keys.yaml, Ordered: a sender record an append errored on is sent again
-        // with the next answer the deployment gives, never in a loop of its own.
+        // docs/spec/sync/keys.yaml, Ordered
         if answering {
             for unsent in std::mem::take(&mut self.resending) {
                 let bytes = self.held_record(&unsent);
@@ -360,9 +352,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: each log's ordered entries of this device's, once the
-    /// log verifies them: the memberships they carry paid and the generation they open taken at its
-    /// verified ordinal; dropped and owed again once the log refuses them or splits.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn settle(&mut self) {
         let mut settled = Vec::new();
         for (name, audience) in &mut self.audiences {
@@ -434,7 +424,7 @@ impl Keys {
         }
     }
 
-    /// The bytes of this device's own sender record `unsent` the keys hold.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn held_record(&mut self, unsent: &KeyringUnsent) -> Option<Vec<u8>> {
         let audience = self.audience(&unsent.root)?;
         let log = audience.ring.log.as_ref()?;
@@ -446,9 +436,7 @@ impl Keys {
             .cloned()
     }
 
-    /// docs/spec/sync/keys.yaml, Held: a read the deployment refused ends the wait on it, so what
-    /// it held back refuses rather than loading: an audience's `EMBEDDED_UNHELD`, this device's
-    /// own account's with that refusal (docs/spec/sync/keys.yaml, Unlocked).
+    /// docs/spec/sync/keys.yaml, Held, Unlocked; docs/spec/sync/sealer.yaml, Asked
     pub(super) fn read_refused(&mut self, key: &str, refusal: &remote::KeyringRefusal) -> bool {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         match kind {
@@ -488,9 +476,7 @@ impl Keys {
                     self.blind = Some(refused(refusal));
                     return true;
                 }
-                // docs/spec/sync/keys.yaml, Appended: a read refused for this account's `Remove`
-                // carries the log through it, verified as an answer is, so the room it seated
-                // leaves (docs/spec/sync/peers.yaml, Room).
+                // docs/spec/sync/keys.yaml, Appended; docs/spec/sync/peers.yaml, Room
                 let removed = kind == "entries"
                     && refusal
                         .removed
@@ -529,14 +515,12 @@ impl Keys {
             }),
             _ => false,
         };
-        // docs/spec/sync/keys.yaml, Held: an answer of this device's own account ends a refused
-        // read of it.
+        // docs/spec/sync/keys.yaml, Held
         let seen = own && self.blind.take().is_some();
         self.read_taken(key, value) || recovered || seen
     }
 
-    /// Whether `key` read a keyring a refused read had failed: its answer is the event that ends
-    /// the refusal, so what waited on it is delivered again.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn recovered(&mut self, key: &str) -> bool {
         let (kind, rest) = key.split_once(':').unwrap_or((key, ""));
         let audience = match kind {

@@ -1,0 +1,164 @@
+# Sealer: the core's keyrings, keys and sealing of sealed fields, as one partition's keys are held,
+# verified, opened, owed and turned on the device (`crates/kernel/src/sealer`).
+
+Declared:
+  rule: >-
+    The sealer knows a schema's sealed fields (each with the field naming its audience row, that
+    row's table, and whether it holds a file's id, fields/sealed.yaml, File) and its membership
+    tables (each `e.readers` or `e.sealers` field with the user and audience fields it names,
+    sync/keys.yaml, Sealer), read once from the schema; a schema that seals nothing runs none of
+    it. A table holds memberships, whose inserts and deletes the deployment never decides
+    (sync/keys.yaml, Added), exactly when a membership field sits in it, and the tables a room of
+    an audience table may hold are that table and every table a sealed field of which names it,
+    each with its collaborative fields (sync/peers.yaml, Checked).
+  from: [fields/sealed.Audience, sync/keys.Sealer, sync/keys.Added, sync/peers.Checked]
+
+Stood:
+  rule: >-
+    The keys of a partition are loaded once, when the store first stands in it or moves to
+    another, from what the store holds of it under the seed the device slot answered: every log
+    verified from its root, every generation this device was wrapped opened under its key, out of
+    line from the turn that checks it (docs/engineering/size.yaml, Compiles). A load that fails
+    is kept as what `keys.state` answers until a load succeeds or the store moves, its own code
+    for a store's failure and `EMBEDDED_INVARIANT` for a seed that is no device key, which the
+    slot's own check holds (errors/codes.yaml, Invariant). Whether the deployment is reachable,
+    the slot is still to answer and the session's identity read answered the partition the store
+    stands in are the keys' inputs, each moved by its own event, and decide whether unloaded keys
+    load or refuse (sync/keys.yaml, Unlocked); unloaded keys hold no read, so no answer of the
+    deployment loads them. A partition's host label, refused `limitExceeded` past what a
+    `Labeled` entry holds, is the one its last `start` named (sync/keys.yaml, Labeled).
+  from: [sync/keys.Unlocked, sync/keys.Held, sync/keys.Slot, errors/codes.Invariant]
+
+Restated:
+  rule: >-
+    A read of `_embedded/keys` is tracked under the table key `_keys`, which moves whenever what
+    the module reads moves: a keyring answer, an append this device signed, the slot's answer, an
+    act's end, or the deployment's reachability, the slot's or the identity's answer; a call of
+    `unlock` or `remove` moves it when it signed an append or ended, never while it waits. Each
+    call starts or continues the one act the keys hold, which every later run of that call reads
+    until it ends, and ends as done, as an answer (an invite's token and link, a join's audience
+    row and token) or as waiting on what the deployment or the host still owes.
+  from: [sync/keys.Unlocked, sync/keys.Unlock, principles.Events, principles.Explicit]
+
+Walked:
+  rule: >-
+    An answer is opened only when its encoding, read without building it, holds a record keyed by
+    a sealed field or by a membership row's user or audience; each document of a table with sealed
+    fields is then opened in place (fields/sealed.yaml, Delivered), and an answer none of whose
+    values moved is handed on as it was. The deployment table number of each table with sealed
+    fields is read once per answer opened, since a page or settlement may change a number between
+    answers, and an id names a row of a sealed or membership table by it.
+  from: [fields/sealed.Delivered, principles.Cost]
+
+Withheld:
+  rule: >-
+    A delivery whose sealed values wait on a key the deployment has not answered is held by the
+    sealer, and a watch's newest publication refused for a key is kept; once a key moves, every
+    held delivery and kept refusal is handed back to deliver, or to wait or refuse again
+    (fields/sealed.yaml, Unkeyed). A watch's publication supersedes every earlier one of it held or
+    refused, so none lands after it; and a sealed file's read that loaded for a key runs the watches
+    again at that key's answer.
+  from: [fields/sealed.Unkeyed, principles.Deterministic, principles.Events]
+
+Noted:
+  rule: >-
+    Every membership row a turn changes is noted, by table and hosted id, with the audience row
+    and user it names, and kept in the store when it moved, so a restart forgets none
+    (sync/keys.yaml, Added); a row delivered live ends a pending delete of another row of that
+    user in that audience. A row only a deployment's record delivered deleted is a delete: one a
+    settlement or a release stops holding is none (storage/ids.md, Settled). Deletes delivered
+    while no keys are held are kept and handed to the keys once they load.
+  from: [sync/keys.Added, storage/ids.Settled, principles.NoLoss]
+
+Owes:
+  rule: >-
+    What a device owes an audience is derived from its queue: each queued push's membership rows
+    inserted, from their after-images, and deleted, from the row as it stood before (the image an
+    earlier queued push left, or the deployment's copy), so a debt lasts exactly while its record
+    does (storage/outbox.md); an open rebuilds them so, and a commit adds its own. One owe is its
+    audience, user, membership row and owing push, a removal or not, removals ordered first, so a
+    row deleted and another inserted in one push leaves the user a member. A row whose entry the
+    deployment ordered stays settled while a queued push names it and is swept once none does;
+    owes an append carried and the deployment did not order are owed again; and an owe leaves the
+    owed set only once the append carrying it is staged, so an append that fails to sign leaves it
+    owed and no audience's failure stops another's (sync/keys.yaml, Ordered).
+  from: [sync/keys.Added, sync/keys.Ordered, principles.NoLoss]
+
+Holdings:
+  rule: >-
+    Each log is held as its entries decoded beside their bytes as they arrived, with the verified
+    state its root reached once every account it names is held: the prefix the store keeps or is
+    handed, the accounts it names, each `Key`'s recipients read whole or still being read, this
+    device's entries out of the log until ordered and those ordered but not yet verified
+    (sync/keys.yaml, Ordered), the length the deployment last answered, which the log is read to
+    before this device signs on it, and, once split, the signers of the entries an answer held in
+    place of kept ones (sync/keys.yaml, Split, Succeeded). A read of a log starts at the kept
+    tip's own place, so an answer holding another entry there is seen; a log is verified from its
+    root once, then extended by the entries past its tip, keeping those before one it refuses or
+    waits on. The holdings index every verified account log's entry digests by root and its
+    devices, whichever path verified it, so an anchor is read in one lookup (sync/keys.yaml,
+    Anchored), and an account log verified past what the store keeps is kept once an audience
+    admits it.
+  from: [sync/keys.Held, sync/keys.Split, sync/keys.Ordered, sync/keys.Anchored, principles.Cost]
+
+Opened:
+  rule: >-
+    Every key opened lives only in memory (sync/keys.yaml, Held): the account's newest generation,
+    opened under the device key, and each older one reached through the link of the one after it,
+    kept by its public half for an audience not yet re-keyed past a removal; an audience's
+    generations by ordinal, its sender records by id as they arrived, its verified sender keys by
+    whole id, and this device's own sender key of its newest generation. A generation is opened
+    once, from the newest through each `Key`'s link; a sender record no log entry can admit and no
+    signature or wrap verifies is never opened again; a handle a read answered without a new
+    record is Unkeyed, and a handle a value waits on holds its read until a record opens it
+    (sync/keys.yaml, Sender).
+  from: [sync/keys.Held, sync/keys.Sender, sync/keys.Generation, principles.Cost]
+
+Asked:
+  rule: >-
+    The keys hold, as reads the driver keeps, exactly what they wait on: this user's own account
+    roots, each audience's root, entries and this account's wrap of it, each member account's log
+    through the audience naming it, the sender records a value waits on, the recipients of each
+    `Key` held without them, from the last member read, the wraps an act reads, each escrow a join
+    asks, and each user's directory row a membership waits on; a joiner no member yet reads by its
+    invite's token (sync/keys.yaml, Invited). A read answers at most 256 entries, recipients or
+    sender records and the next starts where it ended. Each answer is verified before it moves a
+    log or the store keeps it; a refused read ends the wait on it, and the next answer of what it
+    read ends the refusal and delivers again what waited (sync/keys.yaml, Held).
+  from: [sync/keys.Held, sync/keys.Staged, sync/keys.Sender, principles.Events]
+
+Turn:
+  rule: >-
+    A keyring turn takes the deployment's answers, verifies them, then signs what they let this
+    device append, in one order: its account's root, once `find` answered none or a locked
+    device's invite starts its user over, after the recovery slot answered (sync/keys.yaml,
+    Recovery); a restore's predecessor's `Remove` or a convicted device's, each alone in its turn
+    before anything else (sync/keys.yaml, Slot, Leave); then a pin's heal, re-appends, owed adds,
+    re-keys of stale and lagging audiences, owed removals, joins completed, anchors, invites
+    registered, the link, the label and successors. What a turn verified or signed is kept in one
+    commit at its end, and the keys count each keep that wrote an entry, a wrap or a sender record,
+    so a session tells its links its tips again only when one moved (sync/peers.yaml, Keyrings).
+    The keys number their appends from 1; a reopen's sender records resent while no keys are loaded
+    are numbered from 2^63, apart from them (sync/keys.yaml, Ordered).
+  from: [sync/keys.Ordered, sync/keys.Slot, sync/keys.Leave, sync/peers.Keyrings]
+
+Streamed:
+  rule: >-
+    A sealed file is sealed and read a store chunk at a time: sealing streams its bytes into a
+    stage and refiles them under the envelope with its upload (fields/sealed.yaml, Attached), and a
+    URL's read keeps the store chunk it read last, since a sealed chunk most often begins in the one
+    the chunk before it ended in, reading and opening each sealed chunk it spans once, so a read
+    costs the chunks it reads (fields/sealed.yaml, Served). A file's header is read from its first
+    bytes, at most a value's header long; a read whose envelope the store no longer holds ends.
+  from: [fields/sealed.File, fields/sealed.Served, fields/sealed.Attached, principles.Cost]
+
+Counted:
+  rule: >-
+    The keys count the work an open and each act cost: entries verified, keys unwrapped, values
+    opened and sealed, keys wrapped, pending deletes and account logs a turn looked at, owes looked
+    at, generations taken as the account's newest, lookups' visits, and entries re-appended or
+    dropped by why; and the sealed reads refused since the store opened, which the keys report
+    (sync/keys.yaml, Observed). Built with the bench's `counters` feature alone, a harness handle
+    (`kernel::Sealing`, which `bench-core scale sealer` drives) loads, extends, seals, opens and
+    turns the keys with no store or deployment as a turn does; no shipped build holds it.
+  from: [sync/keys.Observed, principles.Cost]

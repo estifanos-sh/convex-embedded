@@ -1,4 +1,4 @@
-//! Forming a hosted call's arguments and evaluating its answer.
+//! docs/spec/runtime/dispatch.yaml, Formed
 
 use super::super::heard::Inbox;
 use super::super::retained::Hold;
@@ -18,7 +18,7 @@ use super::{
 };
 
 impl Watches {
-    /// Files `watch` under each of the rows `touched` names that it is not filed under yet.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn file(&mut self, watch: Watch, touched: BTreeSet<(String, String)>) {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
@@ -34,12 +34,7 @@ impl Watches {
         }
     }
 
-    /// The hosted subscription's arguments for `watch`: each local id its validator types and
-    /// the pagination cursor's boundary row mapped to their hosted ids, and the end its
-    /// arguments' `endCursor` or its journal pinned its paginated read at. `None` while an id or
-    /// cursor row they name has no hosted twin yet; a pinned end whose row has none is left out
-    /// until it does. `touched` gains every row,
-    /// by table and local id, whose mapping it read, since only a change to that row moves it.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn form(
         &self,
         watch: Watch,
@@ -134,7 +129,7 @@ impl Watches {
         }))
     }
 
-    /// Swaps each id `args` names for its hosted twin, `false` while one has none yet.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn hosted_args(
         &self,
         args: &mut Value,
@@ -166,9 +161,7 @@ impl Watches {
         Ok(true)
     }
 
-    /// The hosted id of the row this device minted `id` for, its deleted row's included: `None`
-    /// until its insert settles. A settled row is filed under its hosted id with `id` kept as its
-    /// lineage, so no mapping is keyed by `id` any more.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn hosted_id(
         &self,
         table: &str,
@@ -177,14 +170,13 @@ impl Watches {
         Ok(self.store.id().resolve(table, id)?.hosted())
     }
 
-    /// Whether a write still pending may give the row this device minted `id` for a hosted twin.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn pending(&self, table: &str, id: value::RowId<'_>) -> Result<bool, StorageError> {
         let filing = self.store.id().resolve(table, id)?;
         self.store.id().pending(table, &filing)
     }
 
-    /// The hosted boundary a device cursor stands after: its row and the index values it read
-    /// there, mapped to hosted ids, or the end of the range.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn boundary(
         &self,
         cursor: Option<&Cursor>,
@@ -260,9 +252,7 @@ impl Watches {
         Ok(Boundary::Row(Value::Object(row)))
     }
 
-    /// The run `run` of `watch` ended with `outcome` (`None`: the identity it reads as is not
-    /// admitted): what it answers, from its value and the deployment's copy of what it read,
-    /// leaves through the outbox behind the commits it must not overtake.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(in super::super) fn evaluated(
         &mut self,
         watch: Watch,
@@ -273,8 +263,7 @@ impl Watches {
             return Shown::Unloaded;
         };
         let scoped = self.rescope(watch, false);
-        // Replication ended with a failure no restart outlives: that is the copy a watch that
-        // reads one answers, as Convex's client answers a query the deployment failed.
+        // docs/spec/runtime/dispatch.yaml, Served
         if let Some(failure) = self.hosts.terminal.as_ref().filter(|_| scoped) {
             let shown = Shown::Error(binding::CoreAnswer::Failed {
                 failure: failure.clone(),
@@ -324,8 +313,7 @@ impl Watches {
         }
     }
 
-    /// What a run that returned `bytes` answers once the subscription it reads is current: the
-    /// deployment's refusal of it, or the answer served from the run and the retained result.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn hosted(
         &mut self,
         watch: Watch,
@@ -368,10 +356,7 @@ impl Watches {
             .map(Ok)
     }
 
-    /// Whether the device's own commit answers the run (docs/spec/queries/watches.yaml, Overlay,
-    /// `OwnWrites`, Refused), and whether it read an archived row
-    /// (docs/spec/mutations/revisions.yaml, Listed). Each row is asked of the store once, then
-    /// again only once a write of this device reaches it, or while it is an edit.
+    /// docs/spec/runtime/dispatch.yaml, Served, Readback; docs/spec/queries/watches.yaml, Overlay, `OwnWrites`, Refused; docs/spec/mutations/revisions.yaml, Listed
     pub(super) fn own(
         &mut self,
         watch: Watch,
@@ -403,7 +388,7 @@ impl Watches {
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
         let (held, archived) = view.edits.read(&store, &reads.set.docs)?;
-        // docs/spec/queries/watches.yaml, OwnWrites: a formed subscription the store holds no copy of
+        // docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, OwnWrites
         let bare = match key {
             Some(key)
                 if current.is_none() && refused.is_none() && (held == Hold::Edit || archived) =>

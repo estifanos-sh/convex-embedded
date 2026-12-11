@@ -1,4 +1,4 @@
-//! The scope a hosted watch holds, and its enrolment.
+//! docs/spec/runtime/dispatch.yaml, Scoped
 
 use super::super::Watches;
 use super::super::scope::{Held, Watch};
@@ -12,8 +12,7 @@ use value::{Domain, Object, Value};
 use super::{Described, Last, Lens, SPAN, unpaged};
 
 impl Watches {
-    /// Asks every watch its scope again and drops every formed subscription. A watch it scopes
-    /// anew runs again, as does one healing.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn forget(&mut self) {
         let watches: Vec<Watch> = self.watched.keys().copied().collect();
         for watch in watches {
@@ -30,14 +29,12 @@ impl Watches {
         }
     }
 
-    /// The watches that answer into the retained result `key`.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
         self.hosts.scope.holders(key)
     }
 
-    /// The host moved whether `watch` reads the deployment's copy: whether it reads that copy
-    /// from now on where it did not, `None` for a watch it does not run. A watch that does
-    /// publishes its next answer, whatever it last published, which was not that copy.
+    /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
     pub(crate) fn scoped(&mut self, watch: Watch, hosted: bool, left: bool) -> Option<bool> {
         let entry = self.watched.get_mut(&watch)?;
         if entry.view.hosted == hosted {
@@ -56,12 +53,12 @@ impl Watches {
         Some(scoped)
     }
 
-    /// Whether the store replicates, so a watch asked for the deployment's copy reads it.
+    /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
     pub(crate) const fn replicating(&self) -> bool {
         self.hosts.replicates
     }
 
-    /// Whether `watch` reads the deployment's copy now, enrolling it accordingly.
+    /// docs/spec/runtime/dispatch.yaml, Reach, Scoped
     pub(in super::super) fn rescope(&mut self, watch: Watch, left: bool) -> bool {
         let scoped = self.hosts.replicates
             && self
@@ -77,8 +74,7 @@ impl Watches {
             return;
         }
         if scoped {
-            // A done answer pinned while no hosted copy existed said only what the device held;
-            // kept, it would pin the hosted page at the end of the range and pull the whole table.
+            // docs/spec/runtime/dispatch.yaml, Pinned
             if let Some(entry) = self.watched.get_mut(&watch) {
                 let before = entry.view.ends.clone();
                 entry
@@ -119,7 +115,7 @@ impl Watches {
         }
     }
 
-    /// Replaces the subscription kept for `watch`, keeping the scope and its indexes in step.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn keep(&mut self, watch: Watch, described: Option<Described>) {
         let scoped = self.hosts.scoped.contains(&watch);
         let Some(entry) = self.watched.get_mut(&watch) else {
@@ -132,7 +128,7 @@ impl Watches {
             .described
             .as_ref()
             .and_then(|described| described.held.as_ref());
-        // A subscription formed again as it was holds as it did: the client hears nothing of it.
+        // docs/spec/runtime/dispatch.yaml, Scoped
         let unmoved = matches!((old, new), (Some(old), Some(new)) if old.same(new));
         if scoped
             && !unmoved
@@ -155,9 +151,7 @@ impl Watches {
         }
     }
 
-    /// The hosted subscription `watch` forms in the partition the store stands in, kept when it
-    /// could be formed; the result key it answers into, `None` for a function of the device
-    /// alone or one not formed yet.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn describe(
         &mut self,
         watch: Watch,
@@ -193,8 +187,7 @@ impl Watches {
         let mut touched = BTreeSet::new();
         let walk = registry.declared(function)?.walk.as_ref();
         let formed = self.form(watch, walk, &mut touched);
-        // A watch's arguments and boundary name the same rows whatever their mappings, so it
-        // stays filed under them until it closes; one not formed waits on their mapping.
+        // docs/spec/runtime/dispatch.yaml, Formed
         self.file(watch, touched);
         let Some(formed) = formed? else {
             return Ok(None);

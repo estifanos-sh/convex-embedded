@@ -1,23 +1,4 @@
-//! The device's rooms (docs/spec/sync/peers.yaml, Room, Projected, Observed): one session for each
-//! audience this device trusts whose verified log admits its account, its members and this device's
-//! room author read from the logs its keys verified alone, never from a directory row. A record's
-//! room frame is built and signed by the device key in the commit of its write, one for each room
-//! the record wrote rows of, carrying nothing of another table or room; a frame crosses whole to
-//! every member, for the room is the boundary of what crosses between them, and never to an account
-//! a membership delete this device holds removed. Every frame a room holds is kept in the store
-//! in the transaction of the event that takes or writes it, an own frame in the commit of its
-//! write, and taken again as the room opens (docs/spec/storage/durability.md, Marker), and an
-//! ordered `Remove` the logs hold decides the removed account's frames.
-//!
-//! Each room is a stream of its own on the endpoint's one link between two keys (Room): the
-//! link's dialer opens one for each room whose members name the far key and writes the room's id
-//! on it first; the acceptor takes a stream whose first bytes name a room it holds, and a stream
-//! naming a room past the id bound refuses its link `limit`. A link whose key no principal member
-//! but a room member holds is the rooms' alone: the session never takes it.
-//!
-//! A room member of another principal is dialed by the book as a principal member is: its home
-//! relay is the one the directory answered this room's ask with (Homes), and the core dials it on
-//! the events that can make it reachable (Dialed).
+//! docs/spec/sync/peers.yaml, Room, Projected, Observed; docs/spec/storage/durability.md, Marker
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -51,7 +32,7 @@ pub use self::bench::Bench;
 #[cfg(feature = "counters")]
 pub use self::report::REPORTS;
 
-/// An audience row: its table and hosted id.
+/// docs/spec/sync/peers.yaml, Room
 type Audience = (String, String);
 
 /// docs/spec/sync/peers.yaml, Scope
@@ -72,17 +53,17 @@ impl Scope {
     }
 }
 
-/// The endpoint as the rooms' dials see it: closed, or open at its relay where it has one.
+/// docs/spec/sync/peers.yaml, Dialed
 #[derive(Clone, Copy)]
 pub enum Reach<'a> {
     Closed,
     Open(Option<&'a str>),
 }
 
-/// What the store holds of a row by its table and hosted id: its value, none while it holds none.
+/// docs/spec/sync/peers.yaml, Room
 pub(crate) type Image<'a> = &'a dyn Fn(&str, &str) -> Result<Option<Value>, StorageError>;
 
-/// [`Image`] over the store: the row's id resolved to the one the store files it under.
+/// docs/spec/sync/peers.yaml, Room
 pub(crate) fn stored(
     store: &EmbeddedStore,
     table: &str,
@@ -94,7 +75,7 @@ pub(crate) fn stored(
     }
 }
 
-/// The id the store files the row `row` of `table` under, by whichever id names it.
+/// docs/spec/sync/peers.yaml, Room
 fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
     RowId::decode(row)
         .and_then(|id| store.id().resolve(table, id).ok())
@@ -104,7 +85,7 @@ fn filed(store: &EmbeddedStore, table: &str, row: &str) -> Option<String> {
 struct Room {
     root: Digest,
     members: Vec<Member>,
-    /// The user each member account's verified log roots, by its root.
+    /// docs/spec/sync/peers.yaml, Observed
     users: BTreeMap<Digest, String>,
     stream: Stream,
 }
@@ -126,8 +107,7 @@ impl Room {
             .find(|member| member.devices.iter().any(|device| device.key == *key))
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: the room author `author` as the report names a device,
-    /// its user and its key, where the logs seat it.
+    /// docs/spec/sync/peers.yaml, Observed
     fn device(&self, author: Author) -> Option<PeersDevice> {
         let (member, device) = self.member(author)?;
         Some(PeersDevice {
@@ -136,13 +116,13 @@ impl Room {
         })
     }
 
-    /// Whether its members name the device `key`.
+    /// docs/spec/sync/peers.yaml, Room
     fn seats(&self, key: &[u8; 32]) -> bool {
         self.holder(key).is_some()
     }
 }
 
-/// A room's stream on a link: the link, its stream, and the room.
+/// docs/spec/sync/peers.yaml, Room
 #[derive(Clone)]
 struct Carried {
     link: u32,
@@ -179,8 +159,7 @@ impl Channel {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Dialed: a dial out holds the link the endpoint began for it, none
-/// until the endpoint's `Dialed` names one; that link's open or end ends the dial.
+/// docs/spec/sync/peers.yaml, Dialed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dial {
     Asked,
@@ -209,57 +188,44 @@ fn unasked(wanted: &mut BTreeMap<[u8; 32], Dial>, asks: &dyn Fn(&[u8; 32]) -> bo
 pub(crate) struct Rooms {
     held: BTreeMap<Scope, Room>,
     links: BTreeMap<u32, Link>,
-    /// Each room stream by the handle its room's `Stream` names it as.
+    /// docs/spec/sync/peers.yaml, Room
     carried: BTreeMap<u32, Carried>,
     next: u32,
     effects: Vec<CoreEffect>,
     marker: marker::Marker,
     seed: Option<seal::Seed>,
-    /// Messages and dials the streams asked for that no link or book address carries: a member
-    /// no principal link reaches and no directory row homes (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) unsent: u64,
-    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays, and
-    /// the relays the book holds for them.
+    /// docs/spec/sync/peers.yaml, Homes
     asks: Vec<Home>,
     homes: BTreeMap<[u8; 32], Option<String>>,
     /// docs/spec/sync/peers.yaml, Dialed
     wanted: BTreeMap<[u8; 32], Dial>,
-    /// An event that can make a member reachable came since the streams last asked their dials
-    /// (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/sync/peers.yaml, Dialed
     redial: bool,
-    /// The rooms' members moved since the wanted keys were last browsed for.
+    /// docs/spec/sync/peers.yaml, Homes
     moved: bool,
-    /// docs/spec/sync/peers.yaml, Observed: the report as the rooms stood when it was last built,
-    /// none once an input moved them since.
+    /// docs/spec/sync/peers.yaml, Observed
     reported: Option<report::Reported>,
-    /// docs/spec/sync/peers.yaml, Room, Keyrings: the sealer's keeps the streams were last told
-    /// the tips of, none since a stream opened.
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     told: Option<u64>,
-    /// The device key the rooms were last seated at.
+    /// docs/spec/sync/peers.yaml, Room
     me: [u8; 32],
-    /// docs/spec/sync/peers.yaml, Observed: why the latest link was refused, until an account
-    /// scope's stream opens.
+    /// docs/spec/sync/peers.yaml, Observed
     pub(crate) refusal: Option<&'static str>,
-    /// The principal the device's directory row lists it under, whose rows home the account
-    /// scope's devices (docs/spec/sync/peers.yaml, Homes).
+    /// docs/spec/sync/peers.yaml, Homes
     pub(crate) principal: Option<String>,
-    /// docs/spec/sync/peers.yaml, Carried: the last queued push custody handed, by its commit
-    /// sequence and mutation id.
+    /// docs/spec/sync/peers.yaml, Carried
     custodied: Option<(i64, String)>,
 }
 
 impl Rooms {
-    /// Whether a room is held, so a commit has a room to frame its record in.
+    /// docs/spec/sync/peers.yaml, Projected
     pub(crate) fn framing(&self) -> bool {
         self.seed.is_some() && !self.held.is_empty()
     }
 
-    /// The rooms the keys seat this device `key` in now: each opened with the frames the store
-    /// kept of it taken again, its members followed as the logs move them, a delete it holds
-    /// withholding at once and each ordered `Remove` deciding its account's frames; a room it is no
-    /// longer seated in closed. A room opened again on a successor root takes the streams its
-    /// links already carry, so a succession keeps every live link (docs/spec/sync/peers.yaml, Room). `secret` is the device's seed, which signs its frames and keys
-    /// each room's witness order.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn stand(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -286,9 +252,7 @@ impl Rooms {
                     room
                 }
                 replaced => {
-                    // docs/spec/sync/peers.yaml, Forked, Released: the stream on the old root keeps
-                    // what it took and sends what it queued, its own turns and verdicts among them,
-                    // before its successor opens from the store.
+                    // docs/spec/sync/peers.yaml, Forked, Released
                     if let Some(mut old) = replaced {
                         old.stream.fault()?;
                         Self::release(
@@ -343,9 +307,7 @@ impl Rooms {
         Ok(moved)
     }
 
-    /// The stream of the room `seat` opens at the device `key`, whose seed is `secret`: what the
-    /// store kept of it and the claims the queued pushes carry taken again in one event, and the
-    /// streams its links already carry.
+    /// docs/spec/sync/peers.yaml, Room
     fn opened(
         &self,
         store: &Arc<EmbeddedStore>,
@@ -377,12 +339,7 @@ impl Rooms {
         Ok((stream, moved))
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Released: a room the logs no longer seat this device in
-    /// closes: its stream keeps what it took and sends what it queued; then, where the device's
-    /// key stands, every row it met renders as the deployment's copy under this device's own
-    /// writes (a switched row's render, the room's writes held by no row) and the store lets go of
-    /// all it kept of the room but this device's own last header, so a later seat resumes its
-    /// chain.
+    /// docs/spec/sync/peers.yaml, Room, Released
     fn unseat(&mut self, store: &EmbeddedStore, room: &mut Room) -> Result<Moved, StorageError> {
         Self::release(
             store,
@@ -416,10 +373,7 @@ impl Rooms {
         Ok(moved)
     }
 
-    /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
-    /// answered, the store synced where it fenced a burst carrying its own before the bytes queued
-    /// after the fence, and each message it asked put on its room's stream on its link
-    /// (`carried`); answers the dials it asked.
+    /// docs/spec/storage/durability.md, Marker, Savepoint
     fn release(
         store: &EmbeddedStore,
         stream: &mut Stream,
@@ -458,12 +412,7 @@ impl Rooms {
         Ok(dials)
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/sync/peers.yaml, Forked: the store
-    /// is about to let go of the partition, so every room closes without keeping what it holds,
-    /// answering each room and this device's room author there, whose frame records the clear
-    /// reads from the store and keeps, so the own chain resumes past its last as the logs seat the
-    /// device again, whether or not a failed event left the room's order dropped. Every link a room stream rode ends, so a room seated
-    /// again opens fresh streams rather than one its far end holds mid-message.
+    /// docs/spec/sync/auth/partitions.yaml, Clear; docs/spec/sync/peers.yaml, Forked
     pub(crate) fn clear(&mut self) -> Vec<(String, Author)> {
         let anchors = self
             .held
@@ -492,9 +441,7 @@ impl Rooms {
         anchors
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: each held audience room's ask of its co-members' home
-    /// relays, this device `key` left out, and the wanted keys no held room names any more let go.
-    /// The account scope asks none: its devices' homes are the principal's own directory rows.
+    /// docs/spec/sync/peers.yaml, Homes
     fn ask(&mut self, key: &[u8; 32]) {
         self.asks = self
             .held
@@ -522,10 +469,7 @@ impl Rooms {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment decided this device's record
-    /// `mutation_id`; rejected, each room's frame of it leaves the room's order in this turn, its
-    /// rows rendering back over the deployment's last answer, the verdict kept beside the frame
-    /// and, signed by the device key, sent round the room.
+    /// docs/spec/sync/peers.yaml, Released
     pub(crate) fn settled(
         &mut self,
         principal: Principal,
@@ -544,9 +488,7 @@ impl Rooms {
         moved
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Carried: the deployment answered the record
-    /// `principal` rejected, this device's own or one of its account's it carried: each room's
-    /// frame of it leaves the room's order in this turn, the device key signing the verdict.
+    /// docs/spec/sync/peers.yaml, Released, Carried
     pub(crate) fn refused(&mut self, principal: Principal) -> Moved {
         self.reported = None;
         let mut moved = Moved::default();
@@ -562,9 +504,7 @@ impl Rooms {
         moved
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the streams the rooms seated now want on each link this
-    /// end dialed, asked; and each parked stream whose room the logs now seat, the far key among
-    /// its members, taken with the bytes it held.
+    /// docs/spec/sync/peers.yaml, Room
     fn unpark(&mut self) -> Moved {
         let dialed: Vec<u32> = self
             .links
@@ -606,18 +546,17 @@ impl Rooms {
         moved
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: each held room's ask, which the driver subscribes to
-    /// while the endpoint is open.
+    /// docs/spec/sync/peers.yaml, Homes
     pub(crate) fn asks(&self) -> &[Home] {
         &self.asks
     }
 
-    /// Whether the rooms' members moved since this was last asked.
+    /// docs/spec/sync/peers.yaml, Homes
     pub(crate) const fn moved(&mut self) -> bool {
         std::mem::replace(&mut self.moved, false)
     }
 
-    /// Every key the rooms' members name but this device's, which the book browses for.
+    /// docs/spec/sync/peers.yaml, Homes
     pub(crate) fn keys(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
         let keys: BTreeSet<[u8; 32]> = self
             .held
@@ -629,8 +568,7 @@ impl Rooms {
         keys.into_iter()
     }
 
-    /// docs/spec/sync/peers.yaml, Scope, Observed: the links that carry the account scope's
-    /// stream, each to one of this account's devices.
+    /// docs/spec/sync/peers.yaml, Scope, Observed
     pub(crate) fn accounted(&self) -> u32 {
         let links: BTreeSet<u32> = self
             .carried
@@ -641,8 +579,7 @@ impl Rooms {
         u32::try_from(links.len()).unwrap_or(u32::MAX)
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each device of the account scope but this one, its
-    /// home relay, and its link where one is open.
+    /// docs/spec/sync/peers.yaml, Observed
     pub(crate) fn devices(&self) -> Vec<([u8; 32], Option<String>, Option<PeersLink>)> {
         self.held
             .iter()
@@ -661,7 +598,7 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: the links to a key no seated scope names.
+    /// docs/spec/sync/peers.yaml, Observed
     pub(crate) fn strangers(&self) -> Vec<PeersLink> {
         self.links
             .iter()
@@ -688,15 +625,12 @@ impl Rooms {
         }
     }
 
-    /// An event that can make a member reachable: the endpoint opened, the book found it, or a
-    /// link ended (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) const fn reach(&mut self) {
         self.redial = true;
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: the book's homes for the rooms held, and for the account
-    /// scope's devices the principal's own directory rows, read again when a directory answer moved
-    /// them; a move is an event a dial may now reach.
+    /// docs/spec/sync/peers.yaml, Homes
     pub(crate) fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let mut homes = BTreeMap::new();
         for ask in &self.asks {

@@ -1,4 +1,4 @@
-//! A core's stalls, suspension, crashes and close.
+//! docs/spec/runtime/kernel.yaml, Freed
 
 use crate::handlers::Handlers;
 use remote::{Cause, Wake};
@@ -17,8 +17,7 @@ impl Core {
         }
     }
 
-    /// Fences the store, then lets its lease go at its process's suspension, the core handed
-    /// nothing until [`Self::resume`] (docs/spec/storage/owner.yaml, Suspended).
+    /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/storage/owner.yaml, Suspended
     #[cfg(not(target_arch = "wasm32"))]
     pub fn suspend(&self) -> Result<(), StorageError> {
         self.edge()?;
@@ -28,9 +27,7 @@ impl Core {
         Ok(())
     }
 
-    /// Takes the store's lease again, waiting for any holder. When another open took it
-    /// meanwhile, the instance ends here and the core reopens the path, carrying what it was asked
-    /// (docs/spec/storage/end.md, Reopen).
+    /// docs/spec/runtime/kernel.yaml, Freed; docs/spec/storage/end.md, Reopen
     #[cfg(not(target_arch = "wasm32"))]
     pub fn resume(&mut self) -> Result<(), StorageError> {
         self.store.resume()?;
@@ -38,26 +35,25 @@ impl Core {
         Ok(())
     }
 
-    /// Ends the store instance under the core as a panicking store job does, which the reopen
-    /// gates drive the core's reopen with.
+    /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn crash(&self) {
         drop(self.store.panicked(&"the reopen gate ended the instance"));
     }
 
-    /// Ends the store instance under the core as the engine's finding its bytes corrupt does.
+    /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn corrupted(&self) {
         self.store.corrupted();
     }
 
-    /// Ends the store instance under the core as a failed durable sync does.
+    /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub fn unsynced(&self) {
         self.store.unsynced();
     }
 
-    /// Ends the store instance as `corrupted` does once `commits` more mutations have committed.
+    /// docs/spec/runtime/kernel.yaml, Freed
     #[cfg(feature = "counters")]
     pub const fn corrupt_after(&mut self, commits: u32) {
         self.corrupting = Some(commits);
@@ -74,15 +70,13 @@ impl Core {
         }
     }
 
-    /// Frees a core whose host asked no `Close`, or never saw it answered: the client ends with
-    /// it, its effects never performed, and the store closes here to its end, in the units a
-    /// `Close` takes. A core whose `Close` was answered is already closed.
+    /// docs/spec/runtime/kernel.yaml, Freed
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
         self.client = ClientState::default();
         self.calls.clear();
         let stop = match self.phase {
-            // A close whose unit failed short of its end left the store fenced: it goes on here.
+            // docs/spec/runtime/kernel.yaml, Freed
             Phase::Closed(_) => {
                 return match self.store.close() {
                     Err(StorageError::Ended) => Ok(()),
@@ -97,11 +91,7 @@ impl Core {
         self.store.close()
     }
 
-    /// The earliest instant the core must be woken at: a scheduled job's run time, a finished job's
-    /// expiry, an action's own time,
-    /// the replication client's clocks, or the reconnect backoff a wanted start waits for. A wall
-    /// instant is read against `now`'s monotonic one, and the host re-arms at every idle turn, so
-    /// a wall-clock step is corrected at the next.
+    /// docs/spec/runtime/kernel.yaml, Woken
     pub(super) fn wake(&mut self, now: Time) -> Result<Option<Wake>, StorageError> {
         let scheduled = [
             self.schedule.wake(now, &self.store)?,

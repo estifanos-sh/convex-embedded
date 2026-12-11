@@ -1,4 +1,4 @@
-//! Tabs arriving at and leaving the core, and their coordination.
+//! docs/spec/runtime/kernel.yaml, Fenced
 
 use crate::outbox::On;
 use crate::scope::{Attachment, Claim};
@@ -11,8 +11,7 @@ use super::served;
 use super::{Core, Phase, Stop, Stored, done, failed, provider_of, scope, signed, stage};
 
 impl Core {
-    /// A client of the store arrived: the core numbers its provider, which its calls and watches
-    /// are made as.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     #[inline(never)]
     pub(super) fn arrive(&mut self, call: u32, hosted: bool) {
         let provider = self.number(hosted);
@@ -33,9 +32,7 @@ impl Core {
         provider
     }
 
-    /// An input of the scope's workers (docs/spec/runtime/tabs.yaml, Judge): a worker attached to this
-    /// term, so its client arrives and each request it carried is judged; a client acknowledged
-    /// answers or ended; a worker ended; a term was heard.
+    /// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/runtime/tabs.yaml, Judge
     #[inline(never)]
     pub(super) fn coordinated(&mut self, input: CoreInput) {
         match input {
@@ -115,7 +112,7 @@ impl Core {
         }
     }
 
-    /// Writes the receipts as `work` does; a failure is the turn's.
+    /// docs/spec/runtime/kernel.yaml, Fenced
     pub(super) fn receipts(
         &mut self,
         work: &mut dyn FnMut(&EmbeddedStore) -> Result<(), StorageError>,
@@ -137,8 +134,7 @@ impl Core {
         }
     }
 
-    /// `client` acknowledged the landing `landed`, or left with none: the held fields' floor
-    /// follows the least live acknowledgement (build5.md §9.2).
+    /// docs/spec/runtime/kernel.yaml, Acked
     pub(super) fn acked(&mut self, client: u32, landed: Option<u64>) {
         let floor = self.acks.floor();
         match landed {
@@ -153,8 +149,7 @@ impl Core {
         }
     }
 
-    /// The client of `provider` left: what waited on it is left, and with no client that
-    /// replicates left, replication stops.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
     pub(super) fn leave(&mut self, provider: u32) {
         self.journal.retired(provider);
@@ -168,15 +163,14 @@ impl Core {
         self.outbox.depart(provider);
     }
 
-    /// The page of `provider` was shown or hidden (docs/spec/sync/auth/claims.yaml, Shown).
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/claims.yaml, Shown
     pub(super) fn show(&mut self, provider: u32, visible: bool) {
         if let Some(stamped) = self.identity.show(provider, visible) {
             self.journal.shown(provider, visible, stamped);
         }
     }
 
-    /// The application set the token source of `provider`, the `generation`th when a reopen sets
-    /// it again.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(super) fn set_source(
         &mut self,
         provider: u32,
@@ -198,8 +192,7 @@ impl Core {
             .set(provider, source, fresh, generation, &mut stage)
         {
             self.journal.set(provider, source, fresh, generation);
-            // The subscribers made as the store's own identity before this first source are
-            // made again as the provider, reading loading until its identity is admitted.
+            // docs/spec/runtime/kernel.yaml, Subscribed
             if first {
                 for (subscriber, input) in self.outbox.fan.sourced(provider) {
                     self.watch(CoreInput::Unwatch { watch: subscriber });
@@ -332,7 +325,7 @@ impl Core {
         }
     }
 
-    /// The host's close: the store stops once what it holds is answered.
+    /// docs/spec/runtime/kernel.yaml, Freed
     #[inline(never)]
     fn closes(&mut self, call: u32) {
         #[cfg(unix)]
@@ -354,8 +347,7 @@ impl Core {
         }
     }
 
-    /// Refuses every query call a watch of the core's own still answers: the store stops. One the
-    /// reopen carries is asked again of the reopened instance.
+    /// docs/spec/runtime/kernel.yaml, Found
     pub(super) fn end_firsts(&mut self) {
         if !self.carrying() {
             for watch in self.outbox.end_firsts(&failed(&self.refused().into())) {

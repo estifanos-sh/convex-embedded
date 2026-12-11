@@ -1,4 +1,4 @@
-//! A hosted watch's pages: their bounds, writes and settlement.
+//! docs/spec/runtime/dispatch.yaml, Scoped, Formed, Pinned
 
 use super::super::Watches;
 use super::super::scope::Watch;
@@ -131,7 +131,7 @@ impl Watches {
         view.ends.is_empty()
     }
 
-    /// Whether `watch` is answered from the result a landing rewrote (`paged`).
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(in super::super) fn copies(&self, watch: Watch) -> bool {
         self.hosts.copied.contains(&watch)
     }
@@ -174,9 +174,7 @@ impl Watches {
         whole
     }
 
-    /// docs/spec/queries/watches.yaml, Unsettled: whether `watch` waits on a write of this device,
-    /// its last answer not a value, kept over a run that loaded, or its run answering over a
-    /// refusal.
+    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Unsettled
     pub(in super::super) fn waits(&self, watch: Watch) -> bool {
         self.watched.get(&watch).is_some_and(|entry| {
             !matches!(entry.view.last, Last::Value(_))
@@ -190,15 +188,14 @@ impl Watches {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, Holds: whether `watch`'s last run loaded while it kept its
-    /// last answer.
+    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
     pub(in super::super) fn hold(&mut self, watch: Watch, holds: bool) {
         if let Some(entry) = self.watched.get_mut(&watch) {
             entry.view.ran = if holds { Ran::Held } else { Ran::Answered };
         }
     }
 
-    /// Whether a run of `watch` that answers `undefined` now is kept.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(in super::super) fn loading(&self, watch: Watch) -> bool {
         self.online()
             && self.hosts.scoped.contains(&watch)
@@ -207,9 +204,7 @@ impl Watches {
             })
     }
 
-    /// Hands the client what moved in the scope: everything, to a client that holds none of it.
-    /// A client takes a scope write only behind its rows' pass, and lines its pages up with it
-    /// on the pull that follows.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn write(&mut self, lens: &Lens<'_>, client: &mut Client) {
         if !self.hosts.scoped.is_empty() {
             self.settled(lens);
@@ -250,13 +245,12 @@ impl Watches {
         self.hosts.closed += u64::try_from(ends).unwrap_or(u64::MAX);
     }
 
-    /// Whether the client owes a scope write the watches moved.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn unwritten(&self) -> bool {
         self.hosts.scope.moved() || self.hosts.fresh
     }
 
-    /// `settle` as one store job: a subscription that cannot be formed now waits for the event
-    /// that maps a row it names.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn settled(&mut self, lens: &Lens<'_>) {
         if self.hosts.pending.is_empty() && self.hosts.identity.as_deref() == Some(lens.partition) {
             return;
@@ -269,8 +263,7 @@ impl Watches {
         store.job(&mut |_| self.settle(lens)).ok();
     }
 
-    /// Forms the subscription of every scoped watch that has none kept: only the pending ones,
-    /// unless the identity partition moved, which moves every subscription.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn settle(&mut self, lens: &Lens<'_>) {
         if self.hosts.identity.as_deref() != Some(lens.partition) {
             self.hosts.identity = Some(lens.partition.to_owned());

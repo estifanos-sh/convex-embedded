@@ -1,7 +1,4 @@
-//! The readers of each table, row, scan equality and window of index keys, so a change reaches
-//! exactly the readers its write set hits without visiting any other: each entry carries what
-//! decides a hit on it, the reader's disclosed fields for a row and the scan's predicate for an
-//! equality or a window.
+//! docs/spec/runtime/dispatch.yaml, Readers
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +21,7 @@ struct Filed {
     matcher: Matcher,
 }
 
-/// A [`ReadMatch`] converted once when filed, so no write converts it per candidate.
+/// docs/spec/runtime/dispatch.yaml, Readers
 struct Matcher {
     fields: Vec<String>,
     bounds: Vec<storage::Bound>,
@@ -43,7 +40,7 @@ impl Matcher {
         }
     }
 
-    /// Whether this is the conversion of `matcher`.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn converts(&self, matcher: &ReadMatch) -> bool {
         self.fields == matcher.fields
             && self.bounds.len() == matcher.bounds.len()
@@ -117,23 +114,20 @@ type Scans = BTreeMap<Vec<u8>, BTreeMap<Reader, Vec<Matcher>>>;
 
 #[derive(Default)]
 pub(crate) struct Readers {
-    /// The number of each table a reader read, given when first read and kept: `tables` and
-    /// `rows` hold a table's readers at its number, so filing a read never allocates its name
-    /// again, and the numbers count the tables the application reads, never its rows or readers.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     numbers: ByTable<usize>,
     tables: Vec<Filers>,
-    /// The tables a refile's old and new reads name, a buffer every refile reuses.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     marks: Vec<(usize, bool)>,
     whole: ByTable<Filers>,
-    /// The readers of each table read wholesale by each collaborative field they disclosed of it:
-    /// a change to some of a row's collaborative fields moves no key, so only these see it.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     whole_fields: ByTable<ByTable<Filers>>,
     rows: Vec<ByRow<Filers>>,
-    /// The readers of each row by each collaborative field they disclosed of its table.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fields: ByTable<ByRow<ByField>>,
     points: ByTable<ByTable<Scans>>,
     windows: ByTable<ByTable<Index>>,
-    /// The id each window was filed under and its lower end, so it leaves exactly that.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     filed: BTreeMap<(Reader, usize), (u64, Option<End>)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: ByRow<Filers>,
@@ -177,9 +171,7 @@ impl Readers {
         self.delete_unnamed(reader, &reads.unnamed);
     }
 
-    /// Moves `reader` from what `old` read to what `new` read, touching only what differs: a rerun
-    /// that reads the rows it read before re-files none of them. A `new` that is not a copy's
-    /// leaves the copy's `shown` filed, which only the next copy replaces.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
         if old.disclosed != new.disclosed {
             self.delete_read(reader, old);
@@ -275,8 +267,7 @@ impl Readers {
         }
     }
 
-    /// Moves `reader` from the tables `old` read to those `new` read, leaving only those `new`
-    /// does not read and entering only those `old` did not.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn refile_tables(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet) {
         let mut marks = std::mem::take(&mut self.marks);
         for (table, read) in tables(old)
@@ -360,7 +351,7 @@ impl Readers {
         extend(into, self.unnamed.get(id));
     }
 
-    /// The number of `table`, given it when first read.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn number(&mut self, table: &str) -> usize {
         if let Some(number) = self.numbers.get(table) {
             return *number;
@@ -395,14 +386,14 @@ impl Readers {
         }
     }
 
-    /// The readers of anything in `table`.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn table(&self, table: &str) -> Option<&Filers> {
         self.numbers
             .get(table)
             .and_then(|number| self.tables.get(*number))
     }
 
-    /// The readers of `table`'s rows by id.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn rows_of(&self, table: &str) -> Option<&ByRow<Filers>> {
         self.numbers
             .get(table)
@@ -607,7 +598,7 @@ impl Readers {
         self.windows.contains_key(table) || self.points.contains_key(table)
     }
 
-    /// Adds to `into` every reader whose read set `change` hits.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn reach(&self, change: &WatchChange, into: &mut Set) {
         for table in &change.tables {
             extend(into, self.table(table));
@@ -694,7 +685,7 @@ impl Readers {
     }
 }
 
-/// A written document's columns, each decoded once per write however many candidates read it.
+/// docs/spec/runtime/dispatch.yaml, Readers
 struct Held<'d, 'm> {
     document: &'d Value,
     columns: Vec<(&'m str, ColValue)>,
@@ -708,7 +699,7 @@ impl<'d, 'm> Held<'d, 'm> {
         }
     }
 
-    /// Whether the document meets every bound of `matcher` on its index fields.
+    /// docs/spec/runtime/dispatch.yaml, Readers
     fn meets(&mut self, matcher: &'m Matcher) -> bool {
         matcher.bounds.iter().enumerate().all(|(at, bound)| {
             let path = matcher.fields.get(at).map_or_default(String::as_str);
@@ -737,7 +728,7 @@ fn end(end: &ReadEnd) -> End {
     }
 }
 
-/// A column's identity: equal keys exactly when [`ColValue::compare`] finds the values equal.
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn key(value: &ColValue) -> Vec<u8> {
     match value {
         ColValue::Undefined => vec![0],
@@ -761,7 +752,7 @@ fn tables(reads: &ReadSet) -> impl Iterator<Item = &str> {
         .chain(reads.windows.iter().map(|read| read.table.as_str()))
 }
 
-/// The collaborative fields `reads` disclosed of `table`, found once per table read.
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn named<'a>(reads: &'a ReadSet, table: &str) -> Vec<&'a String> {
     reads
         .disclosed
@@ -771,7 +762,7 @@ fn named<'a>(reads: &'a ReadSet, table: &str) -> Vec<&'a String> {
         .collect()
 }
 
-/// The ids only `old` holds and those only `new` holds, both sorted.
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn differ(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<Arc<str>>, Vec<Arc<str>>) {
     let (mut gone, mut came) = (Vec::new(), Vec::new());
     let (mut left, mut right) = (old.iter().peekable(), new.iter().peekable());
@@ -805,8 +796,7 @@ fn differ(old: &[Arc<str>], new: &[Arc<str>]) -> (Vec<Arc<str>>, Vec<Arc<str>>) 
     (gone, came)
 }
 
-/// The rows only `old` holds and those only `new` holds, a row whose shown fields changed in both,
-/// all sorted by table and id.
+/// docs/spec/runtime/dispatch.yaml, Readers
 fn differ_shown(old: &[ReadShown], new: &[ReadShown]) -> (Vec<ReadShown>, Vec<ReadShown>) {
     let (mut gone, mut came) = (Vec::new(), Vec::new());
     let (mut left, mut right) = (old.iter().peekable(), new.iter().peekable());

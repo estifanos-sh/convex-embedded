@@ -1,9 +1,4 @@
-//! Sealed fields on the device (docs/spec/fields/sealed.yaml, Call, Delivered and Unkeyed): the
-//! keyrings the signed-in user's partition holds, verified once and extended by each answer
-//! (docs/spec/sync/keys.yaml, Held); a call's sealed arguments sealed before its handler runs,
-//! and each answer's sealed fields opened before the host sees it. The deployment is reached only
-//! through the keyring reads this asks the driver to hold and the appends it signs, and each wait
-//! ends on that read's or append's answer.
+//! docs/spec/fields/sealed.yaml, Call, Delivered, Unkeyed; docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Declared
 
 mod files;
 mod keys;
@@ -27,8 +22,7 @@ pub(crate) use keys::{Listed, Moved, Read, Seated, Status, Wanted};
 pub use unsent::Resent;
 use unsent::Unsent;
 
-/// The links a turn's minted invites owe the host's share, each released as a `share` effect
-/// (docs/spec/sync/keys.yaml, Invited).
+/// docs/spec/sync/keys.yaml, Invited
 #[derive(Default)]
 pub(crate) struct Shares(pub(crate) Vec<(String, String)>);
 
@@ -38,26 +32,24 @@ impl Share for Shares {
     }
 }
 
-/// The table key a read of `_embedded/keys` is tracked under, which a move of what it reads
-/// changes (docs/spec/sync/keys.yaml, Unlocked).
+/// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Restated
 pub(crate) const KEYS: &str = "_keys";
 
 /// docs/spec/sync/peers.yaml, Projected
 pub(crate) type Hosted = Box<dyn Fn(&str, &str) -> Option<String>>;
 
-/// A sealed field as the schema declares it.
+/// docs/spec/sync/sealer.yaml, Declared
 struct Field {
     name: String,
-    /// The field naming its audience row, and that row's table.
+    /// docs/spec/sync/sealer.yaml, Declared
     audience: String,
     table: String,
     validator: Validator,
-    /// Whether it holds a file's id, whose bytes are sealed in its place
-    /// (docs/spec/fields/sealed.yaml, File).
+    /// docs/spec/fields/sealed.yaml, File
     file: bool,
 }
 
-/// A membership table's `e.readers` field.
+/// docs/spec/sync/sealer.yaml, Declared
 struct Readers {
     field: String,
     audience: String,
@@ -66,8 +58,7 @@ struct Readers {
 }
 
 impl Readers {
-    /// Whether a write that made the membership row `before` into `after` names another user or
-    /// another audience (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     fn moves(&self, before: &Value, after: &Value) -> bool {
         [&self.field, &self.audience]
             .into_iter()
@@ -75,8 +66,7 @@ impl Readers {
     }
 }
 
-/// A call's sealed argument left unsealed: its refusal, and whether it waits for an answer the
-/// deployment is still to give while it is reachable (docs/spec/fields/sealed.yaml, Unkeyed).
+/// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) struct Unsealed {
     pub(crate) failure: Box<Failure>,
     pub(crate) loading: bool,
@@ -91,11 +81,10 @@ impl From<Failure> for Unsealed {
     }
 }
 
-/// A sealed field a move sealed again (docs/spec/sync/peers.yaml, Departed): its name, the
-/// envelope the run met and the one sealed again.
+/// docs/spec/sync/peers.yaml, Departed
 pub(crate) type Resealed = (String, Vec<u8>, Vec<u8>);
 
-/// A delivery whose sealed values wait on a key the deployment has not answered yet.
+/// docs/spec/sync/sealer.yaml, Withheld
 pub(crate) enum Withheld {
     Publish {
         watch: u32,
@@ -149,7 +138,7 @@ impl Held {
     }
 }
 
-/// What opening an answer's sealed fields made of it.
+/// docs/spec/sync/sealer.yaml, Walked
 enum Opened {
     Same,
     Changed(CoreAnswer),
@@ -163,66 +152,54 @@ enum Opened {
 )]
 pub(crate) struct Sealer {
     fields: BTreeMap<String, Vec<Field>>,
-    /// Each table's collaborative fields (docs/spec/sync/peers.yaml, Checked).
+    /// docs/spec/sync/peers.yaml, Checked
     merged: BTreeMap<String, BTreeSet<String>>,
     readers: BTreeMap<String, Readers>,
-    /// The membership tables of `e.sealers` fields (docs/spec/sync/keys.yaml, Sealer).
+    /// docs/spec/sync/keys.yaml, Sealer
     sealers: BTreeSet<String>,
-    /// The deployment table number of each table with sealed fields the store holds, read once
-    /// per answer opened: a page or settlement may change a number between answers.
+    /// docs/spec/sync/sealer.yaml, Walked
     numbers: Option<BTreeMap<u32, String>>,
     store: Option<Arc<EmbeddedStore>>,
     held: Held,
-    /// Whether a session runs, so a key not yet answered loads rather than refuses.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) online: bool,
-    /// Whether the device key's slot is still to answer, so a store's keys may yet load.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) keying: bool,
-    /// Whether the session's identity read answered the partition the store stands in, so the
-    /// store names the user it holds, or no user, as the deployment accepts it.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) identified: bool,
-    /// The partition the keys were last stood in, which a move of the store leaves until the turn's
-    /// next stand asks its slot.
+    /// docs/spec/sync/sealer.yaml, Stood
     stood: Option<String>,
-    /// A keyring answer moved: what it lets this device append leaves in the turn this one owes.
+    /// docs/spec/sync/sealer.yaml, Turn
     keyed: bool,
-    /// Keys were loaded since the driver was last told what they read, so it hands them the
-    /// answers it took before them again (docs/spec/sync/keys.yaml, Held).
+    /// docs/spec/sync/keys.yaml, Held
     reloaded: bool,
     waiting: Vec<Withheld>,
-    /// docs/spec/fields/sealed.yaml, Unkeyed: each watch's newest publication refused for a key,
-    /// delivered again once a key moves.
+    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/sealer.yaml, Withheld
     refused: BTreeMap<u32, Withheld>,
-    /// A sealed file's read loaded for a key the deployment has not answered: its answer runs
-    /// the watches again.
+    /// docs/spec/sync/sealer.yaml, Withheld
     file_waited: bool,
-    /// docs/spec/sync/keys.yaml, Added: each membership row this device was delivered, by table
-    /// and hosted id, and the audience row and user it names.
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     members: BTreeMap<(String, String), (String, String)>,
-    /// The membership rows noted, and those delivered deleted, since the store last kept them.
+    /// docs/spec/sync/sealer.yaml, Noted
     remembered: Vec<KeyringMember>,
     unmembered: Vec<KeyringMember>,
-    /// The deletes delivered while no keys were held, which the keys load once they are.
+    /// docs/spec/sync/sealer.yaml, Noted
     deletes: Vec<KeyringDeleted>,
-    /// The host's label of this device its last `start` named.
+    /// docs/spec/sync/sealer.yaml, Stood
     label: String,
-    /// What `_embedded/keys` reads moved since the watches last heard (docs/spec/sync/keys.yaml,
-    /// Unlocked).
+    /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Restated
     restated: bool,
-    /// This device's removal of itself emptied its slots and let its keys go: the call that
-    /// asked it is done.
+    /// docs/spec/sync/keys.yaml, Leave
     left: bool,
-    /// docs/spec/sync/keys.yaml, Observed: the sealed reads refused since the store opened,
-    /// `EMBEDDED_SEALED` `forged` and `shape`, and `EMBEDDED_UNHELD`.
+    /// docs/spec/sync/keys.yaml, Observed; docs/spec/sync/sealer.yaml, Counted
     forged: u64,
     shape: u64,
     pending: u64,
-    /// docs/spec/sync/keys.yaml, Ordered: the sender records a reopen found unanswered, appended
-    /// again while the keys are not loaded.
+    /// docs/spec/sync/keys.yaml, Ordered
     unsent: Option<Unsent>,
 }
 
-/// The refusal of a call whose sealed argument to the audience row `row` of `table` stayed
-/// unsealed for `unsealed`.
+/// docs/spec/fields/sealed.yaml, Unkeyed
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -283,8 +260,7 @@ const UNHELD: &str = "EMBEDDED_UNHELD";
 /// docs/spec/sync/keys.yaml, Observed
 const REPLICATION: &str = "EMBEDDED_REPLICATION";
 
-/// Keys a store's logs and the slot's seed could not be loaded from: the seed is no device key, an
-/// assumption the slot's own check holds (docs/spec/errors/codes.yaml, Invariant).
+/// docs/spec/errors/codes.yaml, Invariant; docs/spec/sync/sealer.yaml, Stood
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -303,7 +279,7 @@ fn unheld(message: &str) -> Failure {
 }
 
 impl Sealer {
-    /// The sealed and membership fields `schema` declares.
+    /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn new(schema: Option<&binding::Schema>) -> Self {
         let mut fields: BTreeMap<String, Vec<Field>> = BTreeMap::new();
         let mut readers = BTreeMap::new();
@@ -365,8 +341,7 @@ impl Sealer {
         }
     }
 
-    /// The host's label of this device a `start` named, refused `limitExceeded` past what a
-    /// `Labeled` entry holds (docs/spec/sync/keys.yaml, Labeled).
+    /// docs/spec/sync/keys.yaml, Labeled; docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn label(&mut self, label: &str) -> Result<(), Failure> {
         if !seal::labelable(label) {
             return Err(unlabelable());
@@ -378,13 +353,12 @@ impl Sealer {
         Ok(())
     }
 
-    /// Whether the schema seals anything, without which nothing here runs.
+    /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn sealing(&self) -> bool {
         !self.fields.is_empty()
     }
 
-    /// The keys of the partition `store` stands in, loaded from what it holds when it moved or
-    /// none were: every log verified and every generation opened under `seed` once.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn stand(&mut self, store: &Arc<EmbeddedStore>, seed: Option<&seal::Seed>) -> bool {
         if !self.sealing() {
             return false;
@@ -452,9 +426,7 @@ impl Sealer {
         Ok(met)
     }
 
-    /// The keys of `partition` loaded from what `store` holds, every log verified and every
-    /// generation opened under `seed`: once a partition, so out of line from the turn's check
-    /// (docs/engineering/size.yaml, Compiles).
+    /// docs/engineering/size.yaml, Compiles; docs/spec/sync/sealer.yaml, Stood
     #[inline(never)]
     fn load(&mut self, store: &Arc<EmbeddedStore>, partition: String, seed: &seal::Seed) -> bool {
         let user = match principal(store) {
@@ -516,8 +488,7 @@ impl Sealer {
         self.held.keys().is_some()
     }
 
-    /// The keys could not load for `failure`, which `keys.state` answers from now on: a failure
-    /// that moved is the event that runs its reads again.
+    /// docs/spec/sync/sealer.yaml, Stood
     fn fail(&mut self, code: &'static str, failure: Failure) -> bool {
         if self.held.failure().is_none_or(|(_, held)| *held != failure) {
             self.held = Held::Failed { code, failure };
@@ -526,9 +497,7 @@ impl Sealer {
         false
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the counter of the first queued record past what a
-    /// `Remove` this device owes lets go, held back until that `Remove` is ordered; none while
-    /// it owes none.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn withheld(
         &self,
         store: &EmbeddedStore,
@@ -562,19 +531,14 @@ impl Sealer {
         Ok(next.map(|queued| queued.push.counter))
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the memberships each push this device queued and the
-    /// deployment has not answered inserted or deleted, owed again at open, so a debt lasts exactly
-    /// while its record does (docs/spec/storage/outbox.md).
+    /// docs/spec/sync/sealer.yaml, Owes; docs/spec/sync/keys.yaml, Added
     fn queued(&mut self, store: &EmbeddedStore) {
         if let Some(keys) = self.held.keys_mut() {
             queued(&self.readers, store, keys);
         }
     }
 
-    /// docs/spec/fields/sealed.yaml, Call and Unkeyed: seals each of `sealed`'s arguments in `args`
-    /// in place, each `(argument, audience argument, table and field)`, refusing the call
-    /// `EMBEDDED_UNHELD` when the audience's keyring, its newest generation or this device's
-    /// sender key is not held, loading while a session runs and an answer is still to come.
+    /// docs/spec/fields/sealed.yaml, Call, Unkeyed
     #[inline(never)]
     pub(crate) fn seal(
         &mut self,
@@ -675,9 +639,7 @@ impl Sealer {
         Ok(())
     }
 
-    /// Whether the encoded `value` holds a record keyed by a sealed field or by a membership
-    /// row's user or audience, read off the encoding without building it: an answer holding none
-    /// has nothing for the sealer to open or note.
+    /// docs/spec/sync/sealer.yaml, Walked
     fn names(&self, value: &[u8]) -> bool {
         self.keyed_in(&mut Reader::new(value), 0).unwrap_or(true)
     }
@@ -716,9 +678,7 @@ impl Sealer {
         Ok(false)
     }
 
-    /// docs/spec/fields/sealed.yaml, Delivered: what `answer` becomes with every sealed field of
-    /// each document it carries opened or refused: `Same` when none moved, `Unloaded` while a key
-    /// it waits on loads.
+    /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
     fn opened(&mut self, answer: &CoreAnswer) -> Opened {
         let CoreAnswer::Returned { value } = answer else {
             return Opened::Same;
@@ -744,10 +704,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/fields/sealed.yaml, Delivered: `value`, the answer of a device action's
-    /// `runQuery` or `runMutation`, with every sealed field of each document it carries opened, as
-    /// the application's answer is; a key still loading refuses it `EMBEDDED_UNHELD`, as a sealed
-    /// argument of that call does, since the action awaits a value.
+    /// docs/spec/fields/sealed.yaml, Delivered; docs/spec/sync/sealer.yaml, Walked
     pub(crate) fn open(&mut self, value: &mut Value) -> Result<(), Failure> {
         if !self.sealing() {
             return Ok(());
@@ -766,9 +723,7 @@ impl Sealer {
         Ok(())
     }
 
-    /// What delivering `waiting` hands on now: `None` while it waits on a key, held here. A
-    /// watch's publication supersedes every earlier one of it held or refused, so none lands
-    /// after it (principles.Deterministic).
+    /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn deliver(&mut self, waiting: Withheld) -> Option<Withheld> {
         if !self.sealing() {
             return Some(waiting);
@@ -812,8 +767,7 @@ impl Sealer {
         })
     }
 
-    /// Drops what `watch` published before, held for a key or refused for one: its newer
-    /// publication stands in their place.
+    /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn supersede(&mut self, watch: u32) {
         self.refused.remove(&watch);
         self.waiting.retain(
@@ -821,17 +775,14 @@ impl Sealer {
         );
     }
 
-    /// The deliveries held for a key, and each watch's publication refused for one, handed back
-    /// once a key moved: each delivers, or waits or refuses again.
+    /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn unheld(&mut self) -> Vec<Withheld> {
         let mut unheld = std::mem::take(&mut self.waiting);
         unheld.extend(std::mem::take(&mut self.refused).into_values());
         unheld
     }
 
-    /// docs/spec/sync/keys.yaml, Added: a row a turn changed: a membership row this device holds
-    /// is noted, and one a deployment's record delivered deleted while the audience's log names
-    /// its user a member makes sealing to that audience wait for the `Remove`.
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     pub(crate) fn changed(&mut self, store: &EmbeddedStore, row: &remote::ChangedRow) {
         let (table, id) = (row.table.as_str(), row.id.as_str());
         // docs/spec/sync/peers.yaml, Keyrings
@@ -846,8 +797,7 @@ impl Sealer {
             return;
         };
         let held = hosted(store, table, id).unwrap_or_else(|| id.to_owned());
-        // A row a settlement or a release stops holding is no delete: only a deployment's record
-        // of one is (docs/spec/storage/ids.md, Settled).
+        // docs/spec/storage/ids.md, Settled; docs/spec/sync/sealer.yaml, Noted
         if row.deleted {
             let Some((audience, user)) = self.members.remove(&(table.to_owned(), held.clone()))
             else {
@@ -891,9 +841,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the membership row `id` of `table` held naming `audience`
-    /// and `user`, kept in the store when it moved, and a delete of another row of that user there
-    /// no longer pending.
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Noted
     fn member(
         &mut self,
         store: &EmbeddedStore,
@@ -925,7 +873,7 @@ impl Sealer {
         }
     }
 
-    /// Whether `value` holds a document of a table with sealed fields, each opened in place.
+    /// docs/spec/sync/sealer.yaml, Walked
     fn walk(
         &mut self,
         store: &EmbeddedStore,
@@ -969,7 +917,7 @@ impl Sealer {
         Ok(moved)
     }
 
-    /// The table with sealed fields, or the membership table, `id` names a row of.
+    /// docs/spec/sync/sealer.yaml, Walked
     fn table_of(&mut self, store: &EmbeddedStore, id: &str) -> Option<String> {
         match RowId::decode(id)? {
             RowId::Minted { table, .. } => (self.fields.contains_key(table)
@@ -1086,31 +1034,26 @@ impl Sealer {
                 .any(|field| field.table == table)
     }
 
-    /// Whether `table` holds memberships, whose inserts the deployment never decides.
+    /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn membership(&self, table: &str) -> bool {
         self.readers.contains_key(table)
     }
 
-    /// The user and audience fields of the membership table `table`, none for another table.
+    /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn named(&self, table: &str) -> Option<[String; 2]> {
         self.readers
             .get(table)
             .map(|readers| [readers.field.clone(), readers.audience.clone()])
     }
 
-    /// The fields of `table` that name the audience a sealed field of it seals to.
+    /// docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn audienced(&self, table: &str) -> Vec<&str> {
         self.fields.get(table).map_or_else(Vec::new, |fields| {
             fields.iter().map(|field| field.audience.as_str()).collect()
         })
     }
 
-    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed: each sealed
-    /// field of `table`'s row that a run moved from the audience row `before` names to the one
-    /// `after` names, still holding the envelope the run met, opened and sealed again to the
-    /// destination's newest generation, as `(field, envelope met, envelope sealed again)`. A
-    /// destination this device holds no generation of refuses the move
-    /// `EMBEDDED_INVALID_ARGUMENT`; a key still to be answered while a session runs loads.
+    /// docs/spec/fields/sealed.yaml, Audience; docs/spec/sync/peers.yaml, Departed
     #[inline(never)]
     pub(crate) fn reseal(
         &mut self,
@@ -1197,8 +1140,7 @@ impl Sealer {
         Ok(swaps)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: whether this device holds keys to owe a membership's
-    /// `Add` or `Remove` to: not while `keys.state` loads, refused with what it answers.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn owable(&self) -> Result<bool, Failure> {
         if !self.sealing() || self.held.keys().is_some() {
             return Ok(true);
@@ -1206,12 +1148,7 @@ impl Sealer {
         self.unloaded().map(|()| false)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's
-    /// own commit `rows` inserted names, which it adds once it holds both, and each row `removed`
-    /// held before the commit deleted it, which it removes; a row the deployment delivered never
-    /// reaches this, and a write to a row the deployment filed is no insert, unless it moved the
-    /// row to another user or audience than `moved` holds it named before: then it removes the
-    /// row as it was and adds it as it is; each owed by the queued push `pushed` names.
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn committed(
         &mut self,
         store: &EmbeddedStore,
@@ -1278,8 +1215,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: keeps what this turn's commits owe, online or not, so a
-    /// close before the session answers loses no membership.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn keep(&mut self) -> Result<(), storage::StorageError> {
         let Some(store) = self.store.as_ref() else {
             return Ok(());
@@ -1299,13 +1235,12 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: how many keeps moved a keyring this device holds, one
-    /// past it once keys load and 0 before, so their load moves it too.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn moves(&self) -> u64 {
         self.held.keys().map_or_default(|keys| keys.moves + 1)
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: what this device holds of each keyring.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn tips(&self) -> Result<Vec<remote::link::wire::Tip>, storage::StorageError> {
         match (self.held.keys(), self.store.as_ref()) {
             (Some(keys), Some(store)) => keys.tips(store),
@@ -1313,8 +1248,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: the key records a peer's tips show it lacks, and
-    /// whether it holds what this device lacks.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn lacks(
         &self,
         far: &[remote::link::wire::Tip],
@@ -1325,8 +1259,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: a peer's sender ranges of the keyring `root`,
-    /// answered with the records it lacks and this device's ranges.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn ranged(
         &self,
         root: &[u8; 32],
@@ -1338,8 +1271,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: a link's key records, taken as the deployment's
-    /// answers of them are, and what they let this device append signed; whether a key moved.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn linked(
         &mut self,
         entropy: &mut Entropy,
@@ -1357,8 +1289,7 @@ impl Sealer {
         Ok(linked || advanced)
     }
 
-    /// One keyring turn: the deployment's answers taken, what they let this device append signed,
-    /// and whether a key moved.
+    /// docs/spec/sync/sealer.yaml, Turn
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,
@@ -1378,9 +1309,7 @@ impl Sealer {
         Ok(answered || advanced)
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: while the keys are not loaded, the sender records the
-    /// store holds unanswered are appended again from their kept bytes, opened once a partition,
-    /// and their answers end the hold on the pushes. Whether the hold ended.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn unsent_turn(
         &mut self,
         answers: &[remote::KeyringAnswer],
@@ -1392,7 +1321,7 @@ impl Sealer {
         }
     }
 
-    /// The unanswered sender records of the partition the store stands in, read once it is.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn unsent_open(&mut self) -> Result<(), storage::StorageError> {
         let (Some(store), Some(partition)) = (self.store.as_ref(), self.stood.as_deref()) else {
             return Ok(());
@@ -1408,9 +1337,7 @@ impl Sealer {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Unlocked: what `keys.state` answers, none while it waits on an
-    /// answer the deployment or the slot may still give, refused `EMBEDDED_UNHELD` once neither
-    /// can.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(crate) fn status(&self) -> Result<Option<Status>, Failure> {
         if !self.sealing() {
             return Err(keyless());
@@ -1421,7 +1348,7 @@ impl Sealer {
         }
     }
 
-    /// What `keys.devices` answers, as `keys.state` does.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(crate) fn devices(&mut self) -> Result<Option<Vec<Listed>>, Failure> {
         if !self.sealing() {
             return Err(keyless());
@@ -1482,17 +1409,12 @@ impl Sealer {
         }
     }
 
-    /// Whether the deployment or the device key's slot may still answer what the keys wait on.
+    /// docs/spec/sync/sealer.yaml, Stood
     fn answerable(&self) -> bool {
         self.online || self.keying
     }
 
-    /// What unloaded keys answer: the failure that kept them from loading; loading while they may
-    /// still load, their slot still to answer, the store moved since the keys last stood, or,
-    /// online, the session's identity read still to answer the partition the store stands in; and
-    /// refused `EMBEDDED_UNHELD` past all three, signed out or offline. Unloaded keys hold no
-    /// read, so nothing the deployment sends after its identity answer loads them
-    /// (docs/spec/sync/keys.yaml, Unlocked).
+    /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Stood
     fn unloaded(&self) -> Result<(), Failure> {
         if let Some((_, failure)) = self.held.failure() {
             return Err(failure.clone());
@@ -1511,8 +1433,7 @@ impl Sealer {
         ))
     }
 
-    /// The deployment's reachability, the slot's answer or the session's identity answer moved,
-    /// which what `_embedded/keys` reads depends on.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn reached(&mut self, online: bool, keying: bool, identified: bool) {
         if self.online != online || self.keying != keying || self.identified != identified {
             self.restated = true;
@@ -1522,14 +1443,13 @@ impl Sealer {
         self.identified = identified;
     }
 
-    /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued.
+    /// docs/spec/sync/keys.yaml, Unlock
     pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str) -> Moved {
         let online = self.online;
         self.moving(|keys| keys.unlock(entropy, text, online))
     }
 
-    /// docs/spec/sync/keys.yaml, Invited: the invite act on the audience row `audience`, whose
-    /// link `url` carries.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn invite(
         &mut self,
         entropy: &mut Entropy,
@@ -1542,8 +1462,7 @@ impl Sealer {
         self.moving(|keys| keys.invite(entropy, name, url, online))
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the rooms of this device `device`, from the logs its keys
-    /// verified.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seated(&self, store: &Arc<EmbeddedStore>, device: &[u8; 32]) -> Vec<Seated> {
         let mut seated = self.held.keys().map_or_default(|keys| keys.seated(device));
         for seat in &mut seated {
@@ -1586,9 +1505,7 @@ impl Sealer {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Checked: the tables whose rows a room of the audience table
-    /// `audience` may hold, each with its collaborative fields: the audience table and every table
-    /// a sealed field of which names it.
+    /// docs/spec/sync/peers.yaml, Checked
     pub(crate) fn tables(&self, audience: &str) -> remote::link::room::Tables {
         self.merged
             .iter()
@@ -1658,8 +1575,7 @@ impl Sealer {
         )
     }
 
-    /// The audience table and hosted row the id `id` names: a row of a table a membership table
-    /// names as its audience.
+    /// docs/spec/sync/sealer.yaml, Declared
     fn audience_of(&self, store: &EmbeddedStore, id: &str) -> Option<(String, String)> {
         let mut tables = self.readers.values().map(|readers| readers.table.as_str());
         let table = match RowId::decode(id)? {
@@ -1672,11 +1588,7 @@ impl Sealer {
         Some((table, row))
     }
 
-    /// Hands each link a minted invite owes to `host`'s share, once the store keeps its seed: the
-    /// link leaves the device, so a restart registers it (docs/spec/sync/keys.yaml, Invited).
-    ///
-    /// # Errors
-    /// A store that could not keep the seed, which presents nothing.
+    /// docs/spec/sync/keys.yaml, Invited
     pub(crate) fn present(&mut self, host: &mut dyn Share) -> Result<(), storage::StorageError> {
         if self.held.keys().is_some_and(Keys::sharing) {
             self.keep()?;
@@ -1687,8 +1599,7 @@ impl Sealer {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a room's proof convicts,
-    /// as the rooms hold them this turn; a set that moved keys a turn, which removes them.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn convicted(&mut self, devices: BTreeSet<[u8; 32]>) {
         if let Some(keys) = self.held.keys_mut()
             && keys.convict(devices)
@@ -1697,7 +1608,7 @@ impl Sealer {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn remove(&mut self, entropy: &mut Entropy, device: &str) -> Moved {
         if std::mem::take(&mut self.left) {
             return Moved::Done;
@@ -1726,13 +1637,12 @@ impl Sealer {
         moved
     }
 
-    /// What the recovery slot is asked this turn (docs/spec/sync/keys.yaml, Recovery).
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
         self.held.keys_mut()?.recovery_wanted()
     }
 
-    /// The recovery slot holds `code` for the account root `root`, or none; whether the keys took
-    /// it as the code their account's root waited on, which the next keyring advance signs.
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn slotted(&mut self, root: &value::Digest, code: Option<&seal::Code>) -> bool {
         let Some(keys) = self.held.keys_mut() else {
             return false;
@@ -1742,8 +1652,7 @@ impl Sealer {
         rooting
     }
 
-    /// This device's slots were emptied after its removal: its keys are let go, and the next held
-    /// seed is a fresh device's.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn left(&mut self, result: Result<(), String>) {
         let Some(keys) = self.held.keys_mut() else {
             return;
@@ -1756,24 +1665,23 @@ impl Sealer {
         self.restated = true;
     }
 
-    /// Whether what `_embedded/keys` reads moved since this was last asked.
+    /// docs/spec/sync/sealer.yaml, Restated
     pub(crate) fn restated(&mut self) -> bool {
         let keys = self.held.keys_mut().is_some_and(Keys::restated);
         std::mem::take(&mut self.restated) | keys
     }
 
-    /// Whether a keyring answer moved since this was last asked.
+    /// docs/spec/sync/sealer.yaml, Turn
     pub(crate) fn keyed(&mut self) -> bool {
         std::mem::take(&mut self.keyed)
     }
 
-    /// Whether a sealed file's read loaded for a key since this was last asked.
+    /// docs/spec/sync/sealer.yaml, Withheld
     pub(crate) fn file_waited(&mut self) -> bool {
         std::mem::take(&mut self.file_waited)
     }
 
-    /// What the driver holds and sends for the keys, none while no key is held, and whether the
-    /// keys were loaded since it was last told.
+    /// docs/spec/sync/sealer.yaml, Asked; docs/spec/sync/keys.yaml, Held
     pub(crate) fn wanted(
         &mut self,
     ) -> (
@@ -1793,9 +1701,7 @@ impl Sealer {
     }
 }
 
-/// docs/spec/sync/keys.yaml, Added: what `store`'s queued pushes owe `keys`: each membership row a
-/// push inserted, from its after-image, and each one a push deleted, from the row as it stood
-/// before, the image an earlier queued push left of it or the deployment's own copy.
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut Keys) {
     let envelope = store.remote().envelope();
     let mut images: BTreeMap<(String, String), Value> = BTreeMap::new();
@@ -1883,9 +1789,7 @@ fn queued(readers: &BTreeMap<String, Readers>, store: &EmbeddedStore, keys: &mut
     keys.sweep(&named);
 }
 
-/// docs/spec/sync/keys.yaml, Added: the membership `doc`, the row `member` of its membership table,
-/// owed to `keys` by the queued push of commit sequence `push` as an `Add` of the user it names,
-/// or with `removed` its `Remove`, from the length of the audience's log this device holds now.
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 fn owe(
     keys: &mut Keys,
     store: &EmbeddedStore,
@@ -1914,7 +1818,7 @@ fn owe(
     });
 }
 
-/// The hosted id of `table`'s row `id`, once the deployment filed one.
+/// docs/spec/sync/sealer.yaml, Noted
 fn hosted(store: &EmbeddedStore, table: &str, id: &str) -> Option<String> {
     let row = RowId::decode(id)?;
     let hosted_id = matches!(row, RowId::Hosted { .. });
@@ -1926,8 +1830,7 @@ fn hosted(store: &EmbeddedStore, table: &str, id: &str) -> Option<String> {
         .or_else(|| hosted_id.then(|| id.to_owned()))
 }
 
-/// The name an account root gives the signed-in user, as the deployment's keyrings module does:
-/// its Convex Auth user, else its token's identifier.
+/// docs/spec/sync/keys.yaml, Module, Rooted
 fn principal(store: &EmbeddedStore) -> Result<Option<String>, storage::StorageError> {
     if let Some(user) = store.identity().user()? {
         return Ok(Some(user));

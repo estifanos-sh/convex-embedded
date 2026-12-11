@@ -1,4 +1,4 @@
-//! A commit's frames, the answers landed in a room, and what the rooms tell the sealer and the store.
+//! docs/spec/sync/peers.yaml, Projected, Room, Keyrings
 
 use super::{
     BTreeSet, CoreEffect, Dial, EmbeddedStore, Image, Moved, Outbox, Principal, Reach, Rooms,
@@ -6,12 +6,7 @@ use super::{
 };
 
 impl Rooms {
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded: the commit of the record `mutation`, whose
-    /// run wrote `written`, inside that commit's transaction, `event`: each room it wrote rows of
-    /// frames its projection, signed by the device key, and claims the foreign records placed
-    /// undecided at the cells it overwrote; the frame's record, the records its own held writes
-    /// rank by, and the frames and claims its push carries (`y`, `z`) until its settle, are all
-    /// written in that commit. A room whose order failed in it fails the commit.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded
     pub(crate) fn committed(
         &mut self,
         event: &storage::room::Event<'_, '_>,
@@ -27,8 +22,7 @@ impl Rooms {
         self.projected(event, (&push, &written), replica)
     }
 
-    /// [`Self::committed`], given the record `push`, what its run wrote, `written`, and the
-    /// replica that wrote it.
+    /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         &mut self,
         event: &storage::room::Event<'_, '_>,
@@ -197,11 +191,7 @@ impl Rooms {
         })
     }
 
-    /// At a turn's end: each room's failed event answered, the store synced where a stream fenced
-    /// a burst carrying its own before the bytes queued after the fence
-    /// (docs/spec/storage/durability.md, Marker), and each message on its room's stream.
-    ///
-    /// `endpoint` is the endpoint's relay while it is open.
+    /// docs/spec/storage/durability.md, Marker
     pub(crate) fn drain(
         &mut self,
         store: &EmbeddedStore,
@@ -252,8 +242,7 @@ impl Rooms {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Keyrings: tells every room's links its audience's tip when
-    /// a keep moved a keyring since they were last told, or a stream opened.
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub(super) fn tell(&mut self, outbox: &Outbox) -> Result<Moved, StorageError> {
         let mut moved = Moved::default();
         let keeps = outbox.sealer.moves();
@@ -268,10 +257,7 @@ impl Rooms {
         Ok(moved)
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Keyrings: the key records the rooms' links brought, taken
-    /// by the one verifier as the deployment's answers of the same reads, and each link's tips and
-    /// sender ranges answered with what it lacks of the room's audience (and with this end's tips
-    /// where its log holds what this end lacks and its tips asked no reply); whether a key moved.
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub(crate) fn keyrings(
         &mut self,
         entropy: &mut seal::Entropy,
@@ -314,12 +300,7 @@ impl Rooms {
         Ok((keyed, moved))
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: each own departure a room found lost withdraws this
-    /// device's arrival naming it, in whichever room holds that arrival.
-    ///
-    /// docs/spec/storage/durability.md, Savepoint: one event, so a departure judged lost is never
-    /// committed as judged while its withdrawal failed; the rolled-back rooms are seated again and
-    /// judge it again.
+    /// docs/spec/sync/peers.yaml, Departed; docs/spec/storage/durability.md, Savepoint
     pub(super) fn withdraw(&mut self, store: &EmbeddedStore) -> Result<Moved, StorageError> {
         let Some(seed) = &self.seed else {
             return Ok(Moved::default());

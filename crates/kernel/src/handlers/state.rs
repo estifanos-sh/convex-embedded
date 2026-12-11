@@ -1,5 +1,4 @@
-//! What one run holds while its handler runs: the function frames it is inside, its meter and
-//! tracker, the streams its queries opened, and what its commit carries beside its rows.
+//! docs/spec/runtime/dispatch.yaml, Run, Port
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -17,64 +16,57 @@ use super::meter::{Mark, Meter};
 use super::registry::{Placement, Scope, scope_of};
 use super::tracker::Tracker;
 
-/// One function the run is inside: the one it was called as, then each nested call.
+/// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) struct Frame {
     pub(crate) name: String,
     pub(crate) scope: Scope,
     pub(crate) placement: Placement,
-    /// The point a nested mutation's failure rolls back to.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) mark: Option<(u32, Mark, EffectsMark, Staged)>,
-    /// For a call of an application mutation, the call it is of its caller's and the bytes of its
-    /// arguments (docs/spec/mutations/nested.yaml, Framed).
+    /// docs/spec/mutations/nested.yaml, Framed
     pub(crate) call: Option<(Call, usize)>,
-    /// How many times the function called each application mutation.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) calls: FxHashMap<String, u32>,
-    /// The limits in force before this call narrowed them.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) limits: Option<[u64; super::meter::COUNT]>,
-    /// For a query run on a stale snapshot: whether the caller was a mutation, and the meter it
-    /// held, which come back when the call ends.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) stale: Option<(bool, Meter)>,
-    /// For a query function, whether it read a page, itself or through a query it called; a
-    /// mutation holds none, Convex allowing it any number (`MultiplePaginatedDatabaseQueries`).
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) paged: Option<bool>,
 }
 
-/// The revision calls a replicated mutation made, which its push names so the deployment's run
-/// holds each revision under the id the device gave it.
+/// docs/spec/runtime/dispatch.yaml, Revised
 pub(crate) struct Replay {
     pub(crate) created_at: f64,
     pub(crate) mutation_id: String,
     pub(crate) checkpoints: Vec<Checkpoint>,
-    /// Each file the run stored, by its ordinal among them.
+    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
     pub(crate) files: Vec<File>,
 }
 
-/// How many checkpoints and files a replay held.
+/// docs/spec/runtime/dispatch.yaml, Nested, Revised
 #[derive(Clone, Copy)]
 pub(crate) struct Staged {
     pub(crate) checkpoints: usize,
     pub(crate) files: usize,
 }
 
-/// What a mutation defers to its outermost commit: the jobs, cancels, file deletes and files
-/// stored it carries, and the upload URLs its push counts.
+/// docs/spec/runtime/dispatch.yaml, Run
 #[derive(Default)]
 pub(crate) struct Effects {
     pub(crate) schedules: Keyed<ScheduledJob>,
     pub(crate) cancels: Keyed<JobCompletion>,
     pub(crate) deletes: Keyed<String>,
     pub(crate) uploads: u32,
-    /// Each file stored, by the id the device minted for it: its metadata and bytes.
+    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
     pub(crate) files: Keyed<(FileMetadata, Vec<u8>)>,
 }
 
-/// Items in the order they were pushed, each found by its id in O(1): the first pushed under an id
-/// answers for it.
+/// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) struct Keyed<T> {
     items: Vec<T>,
     first: FxHashMap<Arc<str>, usize>,
-    /// The ids in `first`, in the order of the positions they hold, so a truncation removes only
-    /// the ids it drops.
+    /// docs/spec/runtime/dispatch.yaml, Run
     firsts: Vec<Arc<str>>,
 }
 
@@ -151,8 +143,7 @@ impl Effects {
         }
     }
 
-    /// The files the run stored that it did not delete again, and the deletes of the files it
-    /// did not store, which its commit carries out.
+    /// docs/spec/runtime/dispatch.yaml, Run, Fetched
     pub(crate) fn files_kept(&mut self) -> (Vec<(FileMetadata, Vec<u8>)>, Vec<String>) {
         let (files, unstored): (Vec<_>, Vec<_>) = self
             .files
@@ -181,7 +172,7 @@ impl Effects {
     }
 }
 
-/// A query being iterated: its source, the position it walked to, and the rows read ahead.
+/// docs/spec/runtime/dispatch.yaml, Streamed
 pub(crate) struct Stream {
     pub(crate) def: Arc<TableDef>,
     pub(crate) system: bool,
@@ -195,11 +186,7 @@ pub(crate) struct Stream {
     pub(crate) after: Option<Vec<ColValue>>,
     pub(crate) last: Option<Vec<ColValue>>,
     pub(crate) buffer: Buffer,
-    /// The rows its next read asks for, doubling from one while it is iterated: a chunk goes to
-    /// the handler whole, and Convex charges and files only the rows its iterator returned
-    /// (convex-backend `IndexRange::start_next`), so a handler that stops early is charged at
-    /// most twice what it took. A read that consumes all it asks for (`collect`, `take`, a
-    /// search's page) asks for its limit at once.
+    /// docs/spec/runtime/dispatch.yaml, Streamed
     pub(crate) hint: usize,
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,
@@ -207,9 +194,7 @@ pub(crate) struct Stream {
     pub(crate) system_read: SystemRead,
 }
 
-/// How far a system table's stream has walked the store, and the documents it holds past that: the
-/// store's rows read ahead, then the mutation's own, each in the stream's order. The walk resumes
-/// past the creation time and id it stopped at, or at them where it sought its range's near end.
+/// docs/spec/runtime/dispatch.yaml, Systems
 #[derive(Default)]
 pub(crate) struct SystemRead {
     pub(crate) time: Option<i64>,
@@ -220,9 +205,7 @@ pub(crate) struct SystemRead {
     pub(crate) staged: Option<VecDeque<super::query::Written>>,
 }
 
-/// Rows read and not yet handed to the handler, each as the value encoding writes the document
-/// it receives, with `width` flags a row of which collaborative keys stand in it unbuilt
-/// (`Session::hand`).
+/// docs/spec/runtime/dispatch.yaml, Handed
 #[derive(Default)]
 pub(crate) struct Buffer {
     bytes: Vec<u8>,
@@ -232,7 +215,7 @@ pub(crate) struct Buffer {
 }
 
 impl Buffer {
-    /// The rows of `objects`, their bytes taken as they stand.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn adopt(objects: storage::Objects) -> Self {
         let (bytes, ends) = objects.into_parts();
         Self {
@@ -243,7 +226,7 @@ impl Buffer {
         }
     }
 
-    /// Appends `rows`, taking them whole while this holds none.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn append(&mut self, rows: Self) {
         if self.is_empty() {
             *self = rows;
@@ -256,7 +239,7 @@ impl Buffer {
         self.width = rows.width;
     }
 
-    /// Each row's bytes, in order.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn rows(&self) -> impl Iterator<Item = &[u8]> {
         self.ends.iter().enumerate().map(|(place, &end)| {
             let start = place
@@ -266,7 +249,7 @@ impl Buffer {
         })
     }
 
-    /// Replaces the rows with those `bytes` holds, ending at `ends`.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn replace(&mut self, bytes: Vec<u8>, ends: Vec<usize>) {
         self.bytes = bytes;
         self.ends = ends;
@@ -280,18 +263,18 @@ impl Buffer {
         self.ends.is_empty()
     }
 
-    /// Appends a row as its bytes stand.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn row(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
         self.ends.push(self.bytes.len());
     }
 
-    /// The rows' bytes, end to end: a lone row's encoding.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn bytes(self) -> Vec<u8> {
         self.bytes
     }
 
-    /// Drops the first `rows` rows.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn skip(&mut self, rows: usize) {
         let rows = rows.min(self.ends.len());
         let Some(cut) = rows.checked_sub(1).map(|at| self.ends[at]) else {
@@ -306,7 +289,7 @@ impl Buffer {
             .drain(..(rows * self.width).min(self.unbuilt.len()));
     }
 
-    /// Keeps the first `rows` rows.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn truncate(&mut self, rows: usize) {
         if rows >= self.ends.len() {
             return;
@@ -317,14 +300,14 @@ impl Buffer {
         self.unbuilt.truncate(rows * self.width);
     }
 
-    /// Writes the rows as an array of them.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn write_rows(&self, out: &mut Writer) {
         out.byte(Tag::ARRAY);
         out.count(self.ends.len());
         out.raw(&self.bytes);
     }
 
-    /// Writes the flags as an array of booleans.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn write_unbuilt(&self, out: &mut Writer) {
         out.byte(Tag::ARRAY);
         out.count(self.unbuilt.len());
@@ -340,22 +323,18 @@ impl Buffer {
     }
 }
 
-/// A search query: its index, its text, and its equality filters.
+/// docs/spec/runtime/dispatch.yaml, Searched
 pub(crate) struct Search {
     pub(crate) index: String,
     pub(crate) query: String,
     pub(crate) filters: Vec<(String, Value)>,
-    /// How many ranked results this stream has taken.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     pub(crate) taken: usize,
-    /// What every chunk's read is handed, encoded at the stream's first.
+    /// docs/spec/runtime/dispatch.yaml, Searched
     pub(crate) inputs: Option<SearchInputs>,
 }
 
-/// A search's store inputs: its filter fields, their values' encoding, and the rows the mutation
-/// staged over the table and the ids it deleted, each staged row its id, creation time and
-/// fields' encoding. They are the mutation's writes as the stream's first read finds them: Convex's
-/// `SearchQuery` ranks once, at its first `next`, so a write between chunks reaches a later
-/// stream and never this one, and every chunk re-ranks over the same rows.
+/// docs/spec/runtime/dispatch.yaml, Searched
 pub(crate) struct SearchInputs {
     pub(crate) filters: Vec<String>,
     pub(crate) values: Vec<u8>,
@@ -363,14 +342,14 @@ pub(crate) struct SearchInputs {
     pub(crate) deleted: Vec<String>,
 }
 
-/// How a run ended.
+/// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) enum Finished {
     Returned(Vec<u8>),
     Threw(Box<Failure>),
     Exceeded(String),
 }
 
-/// What a watch's earlier runs pinned its paginated reads at: Convex's query journal.
+/// docs/spec/runtime/dispatch.yaml, Pinned
 #[derive(Default, Clone)]
 pub(crate) struct Pins {
     pub(crate) ends: BTreeMap<String, String>,
@@ -389,25 +368,21 @@ pub(crate) struct State {
     pub(crate) frames: Vec<Frame>,
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,
-    /// Whether the store's run is open: the handler is a mutation, and reads see its writes.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) mutation: bool,
     /// docs/spec/fields/disclosure.yaml, Withheld
     pub(crate) forwarded: bool,
-    /// The run inserted into or deleted from a membership table, so the deployment never decides
-    /// its call (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) members: bool,
-    /// Each membership row the run deleted, by table, as it was before.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) removed: Vec<(String, Value)>,
-    /// Each membership row the run patched or replaced and did not delete, by table and id, as it
-    /// was before the run first wrote it.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) moved: Vec<(String, String, Value)>,
-    /// docs/spec/sync/peers.yaml, Departed: each row of a table with sealed fields the run wrote an
-    /// audience field of, by table and id, as it was before the run first wrote it, and whether
-    /// the application's own scope wrote it.
+    /// docs/spec/sync/peers.yaml, Departed
     pub(crate) audienced: Vec<(String, String, Value, bool)>,
-    /// The run is a device-only function's.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) device: bool,
-    /// The run's `_embedded/keys` act waits on an answer, which runs it again once it lands.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) keyed: bool,
     pub(crate) meter: Meter,
     pub(crate) tracker: Tracker,
@@ -415,15 +390,12 @@ pub(crate) struct State {
     pub(crate) streams: FxHashMap<u64, Stream>,
     pub(crate) next_stream: u64,
     pub(crate) effects: Effects,
-    /// The files the run read whose bytes it counted, by the device's id: Convex counts a
-    /// transaction's download of a file once.
+    /// docs/spec/runtime/dispatch.yaml, Fetched
     pub(crate) fetched: FxHashSet<String>,
-    /// The length of each replicated table's hosted ids, read once a run: only a page or
-    /// settlement, which never lands inside a run, changes it.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) hosted: FxHashMap<String, usize>,
     pub(crate) replay: Option<Replay>,
-    /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal that fails the run whole,
-    /// whatever its handler caught.
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
     pub(crate) late: Option<String>,
     pub(crate) logs: usize,
     pub(crate) finished: Option<Finished>,
@@ -434,8 +406,7 @@ pub(crate) struct State {
 }
 
 impl State {
-    /// The run of the function `name` in `placement`, for the identity and partition it was
-    /// granted in.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn new(
         run: RunId,
         name: &str,
@@ -485,7 +456,7 @@ impl State {
         }
     }
 
-    /// How the handler ended, but for a refusal that failed the run whole.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn outcome(&mut self) -> Option<Finished> {
         self.late
             .take()
@@ -493,8 +464,7 @@ impl State {
             .or_else(|| self.finished.take())
     }
 
-    /// The record's mutation and what its push carries beside its rows: the checkpoints, and the
-    /// files the run kept among those it stored.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn pushed(&mut self) -> (Option<String>, Option<Box<RunPushed>>) {
         let Some(replay) = self.replay.take() else {
             return (None, None);
@@ -516,8 +486,7 @@ impl State {
         self.frames.last()
     }
 
-    /// The calls of application mutations the run is inside, outermost first
-    /// (docs/spec/mutations/nested.yaml, Framed).
+    /// docs/spec/mutations/nested.yaml, Framed
     pub(crate) fn frame(&self) -> Vec<Call> {
         self.frames
             .iter()
@@ -525,7 +494,7 @@ impl State {
             .collect()
     }
 
-    /// The run is a mutation's: its own function reads any number of pages.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn mutating(&mut self) {
         self.mutation = true;
         if let Some(frame) = self.frames.first_mut() {
@@ -533,7 +502,7 @@ impl State {
         }
     }
 
-    /// Whether the function now running is a query that read its page already.
+    /// docs/spec/runtime/dispatch.yaml, Run
     pub(crate) fn spent(&self) -> bool {
         self.frames
             .last()
@@ -551,7 +520,7 @@ impl State {
     }
 }
 
-/// What a call was granted: who it runs as, where, and what its run is of a watch or a job.
+/// docs/spec/runtime/dispatch.yaml, Run
 pub(crate) struct Grant {
     pub(crate) identity: Option<Value>,
     pub(crate) partition: String,

@@ -1,6 +1,4 @@
-//! What one evaluation of a query read, as the watches match commits against it: a table read
-//! wholesale reruns on any row of it; a point read reruns on that row; an index-bounded scan or a
-//! page reruns when a written row's after image falls inside its bounds or window.
+//! docs/spec/runtime/dispatch.yaml, Tracked
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,11 +9,7 @@ use storage::{Bound, ColValue};
 
 use super::meter::{End, Interval};
 
-/// What a watched query's run read, in the terms a commit's rows are matched against: a table read
-/// whole, the rows read by id, the collaborative fields disclosed, the scans with a leading
-/// equality, the windows of index keys a page or range read covered, and the ids it could not
-/// place, in order: a minted id no lineage pair names (docs/spec/storage/ids.md, Unnamed), or a
-/// hosted id of a table number the store has not learned (docs/spec/storage/ids.md, Unlanded).
+/// docs/spec/storage/ids.md, Unnamed, Unlanded
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadSet {
     pub(crate) whole: Vec<String>,
@@ -40,7 +34,7 @@ impl ReadSet {
         }
     }
 
-    /// Whether it reads any of `tables`, by id, by point or by range.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn reaches(&self, tables: &BTreeSet<String>) -> bool {
         self.whole.iter().any(|table| tables.contains(table))
             || self.docs.keys().any(|table| tables.contains(table))
@@ -94,22 +88,21 @@ pub(crate) struct ReadShown {
     pub(crate) fields: Vec<String>,
 }
 
-/// An end of a window: it stands `after` every key extending its prefix, or before them all.
+/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadEnd {
     pub(crate) key: Vec<Scalar>,
     pub(crate) after: bool,
 }
 
-/// The bounds a row must meet on the index fields to hit a read.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadMatch {
     pub(crate) fields: Vec<String>,
     pub(crate) bounds: Vec<binding::Bound>,
 }
 
-/// The rows read by id, by table, each id once: the watches' readers index holds the same ids,
-/// and the evaluation's set is the read set's, never copied into another form.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 pub(crate) type Docs = BTreeMap<String, BTreeSet<Arc<str>>>;
 
 #[derive(Clone, PartialEq)]
@@ -118,8 +111,7 @@ pub(crate) struct ReadFields {
     pub(crate) fields: Vec<String>,
 }
 
-/// A scan's leading equality. A read set holds its points in [`ReadPoint::order`], each once, so
-/// a rerun's points merge-walk against the last run's.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone, PartialEq)]
 pub(crate) struct ReadPoint {
     pub(crate) table: String,
@@ -214,24 +206,24 @@ pub(crate) struct ReadWindow {
     pub(crate) r#match: ReadMatch,
 }
 
-/// A paginated read of an evaluation: the read it is, how it answered, and the order it walks.
+/// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
 #[derive(Clone)]
 pub(crate) struct Paged {
-    /// The read's range and start cursor, which a watch pins its end under.
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) key: String,
     pub(crate) continue_cursor: String,
     pub(crate) is_done: bool,
-    /// Whether it read to a fixed end: the caller's `endCursor`, or the one its watch pinned.
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) pinned: bool,
     pub(crate) fields: Vec<String>,
-    /// The values the read's leading fields equal, which a deployment's cursor leaves out.
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) equal: Vec<ColValue>,
     pub(crate) scope: String,
-    /// The window of the read set its rows were read over, and whether it walks descending.
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Pinned
     pub(crate) window: Option<(usize, bool)>,
 }
 
-/// What a read must meet to hit a scan: the bounds on the leading fields of the index it read.
+/// docs/spec/runtime/dispatch.yaml, Tracked
 #[derive(Clone)]
 pub(crate) struct Match {
     pub(crate) fields: Vec<String>,
@@ -252,11 +244,10 @@ pub(crate) struct Tracker {
     unnamed: BTreeSet<String>,
     pub(crate) pages: Vec<Paged>,
     pub(crate) waiting: bool,
-    /// Whether the evaluation read what the local store could not answer by itself.
+    /// docs/spec/runtime/dispatch.yaml, Tracked, Readback
     pub(crate) foreign: bool,
     pub(crate) unreturned: bool,
-    /// Whether the evaluation served a sealed file's URL opened, or was refused it, which only the
-    /// device's run answers (docs/spec/fields/sealed.yaml, Served).
+    /// docs/spec/runtime/dispatch.yaml, Tracked; docs/spec/fields/sealed.yaml, Served
     pub(crate) opened: bool,
     pub(crate) misses: BTreeSet<String>,
 }
@@ -266,12 +257,12 @@ impl Tracker {
         self.whole.insert(table.to_owned());
     }
 
-    /// The rows read by id, by table, taken: a mutation's commit names them to its frame.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn rows(&mut self) -> Docs {
         std::mem::take(&mut self.docs)
     }
 
-    /// A row read by id, its id held once however often it is read.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn doc(&mut self, table: &str, id: &str) {
         if let Some(ids) = self.docs.get_mut(table) {
             if !ids.contains(id) {
@@ -305,7 +296,7 @@ impl Tracker {
         ));
     }
 
-    /// The next window's place in the read set.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) const fn windows(&self) -> usize {
         self.windows.len()
     }
@@ -339,9 +330,7 @@ impl Tracker {
         }
     }
 
-    /// What the core matches commits against, its pages and the ids it missed, moved out of the
-    /// evaluation: a read it cannot name by index keys (an endpoint no column holds) reads its
-    /// table whole.
+    /// docs/spec/runtime/dispatch.yaml, Tracked
     pub(crate) fn wire(self) -> (ReadSet, Vec<Paged>, Vec<String>) {
         let mut whole = self.whole;
         let mut points = Vec::with_capacity(self.points.len());

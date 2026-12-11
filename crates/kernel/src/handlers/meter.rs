@@ -1,14 +1,4 @@
-//! What one transaction has read, written and scheduled, counted as convex-backend counts it and
-//! refused where it refuses (docs/spec/runtime/meta.yaml, Members). A row is charged as an index
-//! yields it, before any filter; a `get`, and each row a search returns, reads one point of its
-//! table's id index; an index read files the keys it walked, and the index ranges counted are the
-//! disjoint spans those leave per index; a write counts once whatever it rewrites, at its new
-//! document's size; a scheduled function at its arguments' size. A local function's transaction
-//! never reaches Convex, so its meter counts and refuses nothing past what its own nested calls'
-//! `transactionLimits` ask (docs/spec/runtime/limits/local.yaml, Metered). A replicated mutation's
-//! run of a record it will push is held, besides, to what the deployment's replay of the record
-//! would spend: its handler's own work and the replay's beyond it ([`Replay`]), within what the
-//! push leaves the record, so a record the replay would carry past a limit is refused here first.
+//! docs/spec/runtime/dispatch.yaml, Metered, Foreseen; docs/spec/runtime/meta.yaml, Members; docs/spec/runtime/limits/local.yaml, Metered
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -19,7 +9,7 @@ use storage::push::{Call, Checkpoint, File};
 use storage::{ColValue, RunMerged, StorageError};
 use value::{Limits, Minted, Value};
 
-/// A metric Convex limits one transaction by, in the order it checks them.
+/// docs/spec/runtime/dispatch.yaml, Metered
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Metric {
     DocumentsRead,
@@ -35,7 +25,7 @@ pub(crate) enum Metric {
     FileReadBytes,
 }
 
-/// How many metrics Convex limits a transaction by.
+/// docs/spec/runtime/dispatch.yaml, Metered
 pub(crate) const COUNT: usize = 11;
 
 pub(crate) const METRICS: [Metric; COUNT] = [
@@ -52,14 +42,14 @@ pub(crate) const METRICS: [Metric; COUNT] = [
     Metric::FileReadBytes,
 ];
 
-/// Where a component's functions are named: a call of one the deployment runs in the component.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 const COMPONENT: &str = "_component/";
 
-/// The component's function the deployment looks a row's lineage up with.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 const LINEAGES: &str = "_component/embedded/fields:lineages";
-/// The component's function the deployment finds the hosted id of a minted one with.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 const NAMED: &str = "_component/embedded/fields:named";
-/// The component's function a run starts its collection pass with.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 const COLLECT: &str = "_component/embedded/fields:collect";
 
 const OVER_LIMIT_HELP: &str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions.";
@@ -85,7 +75,7 @@ impl Metric {
         }) as u64
     }
 
-    /// The name `ctx.meta.getTransactionMetrics` reports the metric by.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::DocumentsRead => "documentsRead",
@@ -102,7 +92,7 @@ impl Metric {
         }
     }
 
-    /// Convex's text refusing a transaction past `limit` of the metric.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn text(self, limit: u64) -> String {
         match self {
             Self::DocumentsRead => {
@@ -145,7 +135,7 @@ impl Metric {
     }
 }
 
-/// convex-backend `common/src/fmt.rs` `format_bytes`.
+/// docs/spec/runtime/dispatch.yaml, Metered
 fn bytes(count: u64) -> String {
     const UNITS: [(u64, &str); 6] = [
         (1 << 30, "GiB"),
@@ -179,7 +169,7 @@ fn refuse(metric: Metric, limit: u64) -> StorageError {
     StorageError::Exceeded(metric.text(limit))
 }
 
-/// convex-backend `udf/src/helpers.rs`: a call of `name` whose arguments measure `bytes`.
+/// docs/spec/runtime/dispatch.yaml, Metered
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -206,7 +196,7 @@ const fn string(len: usize) -> usize {
     2 + len
 }
 
-/// `component/viewed.ts`, `frameValidator`: the calls of `frame` below the one that carries it.
+/// docs/spec/runtime/limits/transactions.yaml, Carried
 fn framed(frame: &[Call], depth: usize) -> usize {
     field(
         "frame",
@@ -219,7 +209,7 @@ fn framed(frame: &[Call], depth: usize) -> usize {
     )
 }
 
-/// `component/viewed.ts`, `checkpointValidator`, as a call `depth` calls deep carries it.
+/// docs/spec/runtime/limits/transactions.yaml, Carried
 pub(crate) fn carried(checkpoint: &Checkpoint, depth: usize) -> usize {
     2 + field("ordinal", 9)
         + framed(&checkpoint.frame, depth)
@@ -233,8 +223,7 @@ pub(crate) fn carried(checkpoint: &Checkpoint, depth: usize) -> usize {
             .map_or_default(|revision| field("revision", revision.size()))
 }
 
-/// `server/batch.ts`, `filedValidator`, as a call `depth` calls deep carries it, its
-/// `component/uploads.ts` `carriedValidator` with its storage id counted as empty.
+/// docs/spec/runtime/limits/transactions.yaml, Carried
 pub(crate) fn filed(file: &File, depth: usize) -> usize {
     2 + field("ordinal", 9)
         + framed(&file.frame, depth)
@@ -244,15 +233,14 @@ pub(crate) fn filed(file: &File, depth: usize) -> usize {
         )
 }
 
-/// One end of a range over index keys: a key prefix and the side of every key extending it that
-/// the end stands on. The empty prefix stands before every key (`-1`), or after them all (`1`).
+/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, Debug)]
 pub(crate) struct End {
     pub(crate) key: Vec<ColValue>,
     pub(crate) side: i8,
 }
 
-/// A range of index keys: an absent end is unbounded.
+/// docs/spec/runtime/dispatch.yaml, Ends
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Interval {
     pub(crate) lower: Option<End>,
@@ -304,16 +292,14 @@ impl End {
     }
 }
 
-/// What a transaction may still read and write, in bytes.
+/// docs/spec/runtime/dispatch.yaml, Metered
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     pub(crate) read: usize,
     pub(crate) written: usize,
 }
 
-/// The metrics a nested mutation's rollback restores: its writes, schedules and files stored,
-/// whether no seat was pending, as none is once an application call's own seat ran, and how many
-/// held fields the replay was predicted to log and hold.
+/// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     written: [u64; 6],
@@ -321,12 +307,7 @@ pub(crate) struct Mark {
     holds: usize,
 }
 
-/// A held field the replay is predicted to log and hold: its row, and whether it was the record's
-/// first, which carried the call's own reads and writes and its one wake of the rows it logs, its
-/// row's first, which carried the ranges its fields share, and how it stands: a field of a row the
-/// record's run inserted is bare, the push spending only its check's read of the row the insert
-/// wrote, a document and no range, for the insert's own id range holds it
-/// (docs/spec/fields/log.yaml, Born); and whether it is a map (`RunMerged`).
+/// docs/spec/fields/log.yaml, Born
 struct Hold {
     table: String,
     id: String,
@@ -335,75 +316,39 @@ struct Hold {
     woke: bool,
     born: bool,
     keyed: usize,
-    /// The bytes of its row's document, which the hold reads again on the row's first field and
-    /// patches once a field, Convex measuring a patch's read of its row whole (`Bodied.bytes`): the
-    /// read again always, for the device cannot know whether the deployment's run leaves a seat
-    /// over the row, which the hold reads only by its patches (`Folds.reads`). What the hold writes
-    /// is held back by no one: a hold that would leave its call too little written logs its fields
-    /// for the settle instead (docs/spec/fields/log.yaml, Hold).
+    /// docs/spec/fields/log.yaml, Hold
     row: usize,
 }
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: the range a held field's hold reads alone,
-/// its log past its control's cursor. `Meter.LOGGED` (`component/meter.ts`) is the same.
+/// docs/spec/runtime/limits/transactions.yaml, Replay
 const LOGGED: usize = 1;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what a started field's hold reads past an
-/// unstarted one's (docs/spec/fields/log.yaml, Started): its control, by its field and again by its
-/// `_id` as the hold patches it (convex-backend `patch_inner` reads through `get_inner`), and a
-/// map's entries once more (`Meter.RESUMED`, `component/meter.ts`). The deployment may have collected a start since any
-/// answer the device holds (docs/spec/fields/log.yaml, Collected), so the device holds back both
-/// stands' most: these ranges, and the start's documents. An unstarted row's check reads its
-/// controls again in the transaction (`Meter.UNSTARTED`), which a field of the row, holding
-/// `RESUMED_FIELD` as large, already holds back; the hold's read of the row
-/// (`Limits::HELD_ROW_INDEX_RANGES`) is the run's own patch of it, which this meter charged as it
-/// wrote the row (`Meter.written`), Convex counting a document once a transaction.
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Started, Collected
 const RESUMED_FIELD: usize = 2;
 const RESUMED_KEYED: usize = 1;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what a hold folding its row's own records
-/// reads once a row past its fields', the row's control, whether the row's settle narrows or
-/// failed, held on the row's first field (`Meter.NARROWED`, `component/meter.ts`).
+/// docs/spec/runtime/limits/transactions.yaml, Replay
 const NARROWED: usize = 1;
 
-/// docs/spec/fields/log.yaml, Hold: what the trial of a held row's hold reads past the context
-/// of the component's `chunks` module its call spends, a call of `chunks/hold` that throws what it
-/// found: the field's heads by field and by id, its rows past the cursor and the row's control
-/// (`bench/oracle` `roomless`, 2026-12-07, 3 and 4 reads at one held text); a trial of more rows
-/// reads more of them, which each row's [`Hold`] term, past the replay's by 2.7 a row at 87, holds.
+/// docs/spec/fields/log.yaml, Hold
 const TRIAL: usize = 4;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what a call's hold and log of its held fields
-/// read of the writer once, past what their rows and fields read: its markers and admission row,
-/// the state's stamp, the receipt its verdicts are kept on and the capability secret the hold opens
-/// (`Call.#WRITER`, `server/call.ts`).
+/// docs/spec/runtime/limits/transactions.yaml, Replay
 const WRITER: usize = 5;
 
-/// docs/spec/runtime/limits/transactions.yaml, Viewed: what a held field's check reads in the
-/// transaction past the contexts of the settle module's `checking` and the `chunks` module's view
-/// it calls, as the deployment holds it back (`Folds.CHECKED`, which `Folds.#field` adds,
-/// `server/folds.ts`): of a started field its stale snapshot left behind, its row, control,
-/// adoptions, the writer's dictionary entry and unfolded rows, and a map's entries.
+/// docs/spec/runtime/limits/transactions.yaml, Viewed
 const CHECKED: usize = 6;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what an unstarted field's hold reads past its
-/// log as it starts the field (docs/spec/fields/log.yaml, Started): its maps, the writer's
-/// dictionary entry and the writer's own rows, a range each (`Meter.STARTS`,
-/// `component/meter.ts`), held for every field, for the device cannot see it started.
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Started
 const STARTS: usize = 3;
 
-/// docs/spec/runtime/limits/transactions.yaml, Replay: what the record's log spends fencing a row
-/// its run wrote plainly (docs/spec/fields/log.yaml, Fence): the fence's insert, a component row,
-/// which reads nothing, and its entry in the pass that deletes the fences it supersedes, no larger
-/// than one. `Meter.FENCE` (`component/meter.ts`) is the same.
+/// docs/spec/runtime/limits/transactions.yaml, Replay; docs/spec/fields/log.yaml, Fence
 const FENCE: [(Metric, usize); 2] = [
     (Metric::DocumentsWritten, 1),
     (Metric::BytesWritten, 2 * Limits::COMPONENT_ROW_BYTES),
 ];
 
-/// docs/spec/fields/log.yaml, Collected: what a record's log spends for each pass its fences enter
-/// past their entries, the pass's marker and its schedule. `Meter.FENCES` (`component/meter.ts`)
-/// is the same.
+/// docs/spec/fields/log.yaml, Collected
 const FENCES: [(Metric, usize); 4] = [
     (Metric::DocumentsWritten, 1),
     (Metric::BytesWritten, Limits::COMPONENT_ROW_BYTES),
@@ -414,9 +359,7 @@ const FENCES: [(Metric, usize); 4] = [
     ),
 ];
 
-/// docs/spec/fields/log.yaml, Collected: the fences' entries one pass holds, `arrayItems`, the bound
-/// `Collect.fenced` (`component/sequenced/collect.ts`) splits on, which a document less a component
-/// row always holds: an entry `{ table, rowId }` is 18 bytes past its table name and id.
+/// docs/spec/fields/log.yaml, Collected
 const FENCED: usize = Limits::ARRAY_ITEMS;
 const _: () = assert!(
     FENCED * (18 + Limits::IDENTIFIER_LENGTH + Limits::LONGEST_ID)
@@ -424,11 +367,7 @@ const _: () = assert!(
 );
 
 impl Hold {
-    /// docs/spec/runtime/limits/transactions.yaml, Replay: what the call's log and hold of the field
-    /// spend (`Meter.chunks`), the once term as the calls that spend it (`Call.#held`): the hold and
-    /// the log, each a call of the `chunks` module costing `chunks`, its context as the build
-    /// counted it (Guarded), and what they read of the writer, [`WRITER`]. The check and the trial
-    /// the record's judging holds ([`Meter::judge`]).
+    /// docs/spec/runtime/limits/transactions.yaml, Replay
     fn cost(&self, chunks: usize) -> [(Metric, usize); 7] {
         let (once, woke) = (usize::from(self.once), usize::from(self.woke));
         let read = usize::from(!self.born);
@@ -472,50 +411,43 @@ impl Hold {
     }
 }
 
-/// Rows by table and id, each with the bytes of its document and whether a patch of only its
-/// collaborative fields wrote it, which the seat executes.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Seats = FxHashMap<String, FxHashMap<String, (usize, bool)>>;
 
 type Rows = FxHashMap<String, FxHashSet<String>>;
 
-/// What one run of the record's, the record's own or a nested call's, holds: the rows it read or
-/// wrote, which it reads no more, those it wrote, which its caller reads again once it answers,
-/// the ids whose lineage its run's lookups hold: each a lookup found another than its own, and each
-/// row a checkpoint named by the id a replica minted; and the ids a lookup found no other lineage
-/// for since the run's last mutation call, which the deployment holds until that call clears them.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Default)]
 struct Frame {
     held: Rows,
     wrote: Rows,
     named: FxHashSet<String>,
     unnamed: FxHashSet<String>,
-    /// The rows and entry bytes of the collection pass document the run's last dropped row went
-    /// into, which holds `arrayItems` rows or a document's bytes at most.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pass_rows: usize,
     pass_bytes: usize,
 }
 
-/// The `mints` pages a binding's ids reach, by table and prefix.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Pages = FxHashMap<String, FxHashMap<u64, FxHashSet<u64>>>;
 
-/// What reaching pages adds to the binding's lookup: its index ranges, documents and bytes.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Added = [usize; 3];
 
-/// What reaches the binding's pages for an id or a value's ids, adding what each new one reads.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Reach<'a> = dyn FnMut(&mut Pages, &mut Added) -> Result<(), StorageError> + 'a;
 
-/// The collaborative fields a row's writes set, and how many of them are held as chunks, its
-/// settle's wake once one is.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Default)]
 struct Written {
     fields: FxHashSet<Arc<str>>,
     held: usize,
 }
 
-/// The collaborative fields of rows, by table and row.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 type Seen = FxHashMap<String, FxHashMap<String, Written>>;
 
-/// The entry of `map` under `key`, made when it holds none: a key is allocated only on the miss.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 fn slot<'a, V: Default>(
     map: &'a mut FxHashMap<String, V>,
     key: &str,
@@ -533,76 +465,51 @@ fn missing() -> StorageError {
     StorageError::Invariant("a meter entry made a moment ago is gone".to_owned())
 }
 
-/// The deployment's replay of a record (`server/replays.ts` `replay`) beyond what its handler's
-/// reads and writes count, as `LIMITS` bounds each part (`contract/limits.ts`): what the push holds
-/// back, once; each insert's lineage row, its reading again where a nested call made it, the
-/// `mints` pages its ids reach and the `minters` row of each id prefix they name;
-/// each stored row a write reads again, unless the run's frame holds it; each
-/// collaborative field written in its field log, its view, its fold and the sequencer's wake at the
-/// first, and each held as chunks, the call's check, log and hold of it and the call's one wake; each row
-/// with collaborative fields deleted, and each of its fields detached; each row of a table with
-/// collaborative fields written plainly and not inserted, its fence; each lineage lookup a
-/// revision's create, retain or list makes of its row and the ids its value holds; the binding's
-/// lookup of the ids the arguments hold and of the rows whose fields the record writes; and each
-/// nested call, its function's load once and the patch that seats each row the run wrote a
-/// collaborative field of since the last, as an application function's call
-/// starts and a nested mutation returns (docs/spec/mutations/nested.yaml, Seated), but where a
-/// patch of the row's collaborative fields alone already charged the write a seat defers. None of
-/// it is rolled back with a nested call's writes, but the rows a caller holds, which a nested call
-/// that threw drops, the seats it left pending, which its writes were, and the held fields it
-/// wrote, which the push logs and holds only of the rows its record lands.
+/// docs/spec/mutations/nested.yaml, Seated
 #[derive(Default)]
 struct Replay {
-    /// The `mints` pages the record's inserts reached, by table, each its prefix and page.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pages: FxHashMap<String, FxHashSet<(u64, u64)>>,
-    /// The id prefixes the record's inserts named, each its `minters` row.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     prefixes: FxHashSet<u64>,
-    /// The rows the record's run inserted, by table and id, whose held fields the push reads
-    /// nothing of (docs/spec/fields/log.yaml, Born).
+    /// docs/spec/fields/log.yaml, Born
     born: FxHashSet<(String, String)>,
-    /// The rows of tables with collaborative fields the record's run wrote plainly and did not
-    /// insert, whose fences its log inserts (docs/spec/fields/log.yaml, Fence).
+    /// docs/spec/fields/log.yaml, Fence
     fenced: FxHashSet<(String, String)>,
     fields: Seen,
-    /// The rows `fields` holds a collaborative field of.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     rows: usize,
-    /// The pages the binding's lookup reaches.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     bound: Pages,
-    /// The ids a lineage lookup read the range of.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     looked: FxHashSet<String>,
-    /// How many fields `fields` holds that the record writes in their field log.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     placed: usize,
-    /// The fields it holds as chunks, in the order the run wrote them.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     holds: Vec<Hold>,
-    /// How many of `holds` are of a row the record's run did not insert, whose hold the call tries.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     tried: usize,
-    /// docs/spec/fields/log.yaml, Hold: the index ranges the replay spends running the record
-    /// again, its own call's context and each call's its run made, which Convex adds by count
-    /// at each call while every read its handler made again merges with the first run's.
+    /// docs/spec/fields/log.yaml, Hold
     rerun: usize,
-    /// The index ranges the check, the trial and the run again are predicted at
-    /// ([`Meter::judge`]).
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     judged: usize,
-    /// Whether the record renders, so its log makes the module's second call
-    /// (docs/spec/fields/log.yaml, Deferred).
+    /// docs/spec/fields/log.yaml, Deferred
     rendering: bool,
-    /// The rows the run wrote a collaborative field of since its last seat.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     seats: Seats,
-    /// The record's run, then each nested application call it is in, innermost last.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     frames: Vec<Frame>,
-    /// The nested call that returned last, until its answer reaches its caller.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     answering: Option<Frame>,
 }
 
-/// An id a revision's value holds, and whether its lineage is another id than its own.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 pub(crate) struct Reference {
     pub(crate) id: String,
     pub(crate) moved: bool,
 }
 
-/// What the device holds that decides the writes a push makes once: whether its pushes name an
-/// epoch, so the deployment's state was stamped before them, and whether the deployment answered a
-/// record of its replica, so the replica's ancestry stands filed.
+/// docs/spec/runtime/dispatch.yaml, Foreseen
 #[derive(Clone, Copy)]
 pub(crate) struct Held {
     pub(crate) epoch: bool,
@@ -643,29 +550,23 @@ pub(crate) struct Meter {
     points: FxHashMap<String, FxHashSet<String>>,
     spans: FxHashMap<String, FxHashMap<String, BTreeMap<End, End>>>,
     mode: Mode,
-    /// What the replay is predicted to spend beyond `used`, held to Convex's own limits whatever
-    /// a nested call narrowed `limits` to.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     predicted: [u64; COUNT],
-    /// The index ranges of `predicted` the replay's nested calls spend as they start, inside the
-    /// limits each was handed, which Convex sets before the call's context runs
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded): held to `limits` beside `used`.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     started: u64,
-    /// The documents and bytes a page's paginated read yielded, which count toward Convex's limits
-    /// alone.
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     paged: [u64; 2],
-    /// The functions whose modules the transaction loaded.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     loaded: FxHashSet<String>,
-    /// The context the component's `fields` module adds at each call, as the build counted it,
-    /// none where it counted none.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fields: usize,
-    /// The contexts the component's `chunks` module and the push's settle module add at each
-    /// call, as the build counted them, none where it counted none.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     chunks: usize,
     settle: usize,
 }
 
 impl Meter {
-    /// A meter held to Convex's limits when `limited`, else to none.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn new(limited: bool) -> Self {
         let mut limits = [u64::MAX; COUNT];
         if limited {
@@ -690,12 +591,7 @@ impl Meter {
         }
     }
 
-    /// Holds a replicated query's run to what the deployment's run of its page may read, Convex's
-    /// limits less what that run spends past its handler (`server/query.ts`, `PAGE_LIMITS`), so a
-    /// query the deployment refuses `limitExceeded` is refused here too
-    /// (docs/spec/runtime/limits/transactions.yaml, Query). Its paginated read is the exception:
-    /// the deployment reads its rows as pieces of the page, each a run of its own
-    /// ([`Self::paged`]).
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn pages(&mut self) {
         for (metric, overhead) in [
             (Metric::DocumentsRead, Limits::PAGE_DOCUMENTS_READ),
@@ -708,28 +604,7 @@ impl Meter {
         self.mode = Mode::Page;
     }
 
-    /// Holds the run to its record's replay from here on, starting with what the push spends and
-    /// holds back for the record past its handler, each term the deployment's own
-    /// (docs/spec/runtime/limits/transactions.yaml, Replay): the `push` endpoint module's context,
-    /// which Convex adds to the transaction as the push starts, before any record, held for every
-    /// record as its call's first meets it; the call's admit, its first component
-    /// call, before any handler, which loads the component and reads the stamp's row and the
-    /// replica's admission, and stamps the state only while the device's pushes name no epoch; the
-    /// load of the record's own call and the `context` its module's reused context adds
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded); the replay's settle, or the refusal's,
-    /// a call of the module the admit loaded on the admission row the call holds
-    /// (docs/spec/mutations/replay.yaml, Held), which spends that module's context again as it
-    /// starts and reads no more than the push holds back for it; and what settling the record
-    /// refused reads; the record's log, in its replay's transaction past its handler, as the first
-    /// record of its call logs it (`Meter.log`): a call of the component's `fields` module that
-    /// loads it or pays the admit, whose terms it holds always, for the device cannot see whether
-    /// the call admitted before it, and the settle, the module's second call held from the moment
-    /// the record renders ([`Self::render`]); a later record or a run's that finds less room is
-    /// cut to a call of its own, so its verdict is the one it meets as a call's first; while no
-    /// record of the replica was answered, its root's last ancestry row, which its bind and each
-    /// of the two settles read, and its ancestry's write; the stamp's writes; then the binding of
-    /// `args`. No call's load is held to the end: each call checks it as it starts
-    /// ([`Self::called`]).
+    /// docs/spec/runtime/limits/transactions.yaml, Replay, Guarded; docs/spec/mutations/replay.yaml, Held
     pub(crate) fn replays(
         &mut self,
         args: &Value,
@@ -787,14 +662,7 @@ impl Meter {
         self.bound(&mut |pages, added| Self::mints(args, pages, added))
     }
 
-    /// docs/spec/fields/log.yaml, Deferred: the record renders from here on, so its log's call of
-    /// the component's `fields` module is followed by `fields.rendered`, a second call that spends
-    /// the module's context again, held once a record (`Run.owe`, `server/run.ts`). The deployment
-    /// renders a record that writes at head, names a revision or whose transaction holds a row its
-    /// collaborative fields name, which the device cannot tell from a merge on rows its
-    /// transaction never held, so it holds the call once the run writes any collaborative field,
-    /// creates or retains a revision, or calls an application function on the transaction's
-    /// snapshot, and never where the record does none of these.
+    /// docs/spec/fields/log.yaml, Deferred
     fn render(&mut self) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -806,17 +674,12 @@ impl Meter {
         self.predict(&[(Metric::DatabaseQueries, Self::reserved(self.fields))])
     }
 
-    /// A nested call of the application's function the run joins to its transaction, on its
-    /// snapshot, before anything refuses it, as the deployment's run joins it
-    /// (docs/spec/fields/log.yaml, Deferred).
+    /// docs/spec/fields/log.yaml, Deferred
     pub(crate) fn joined(&mut self) -> Result<(), StorageError> {
         self.render()
     }
 
-    /// The lookup a push's binding makes, by the component's `fields/named`, of each id a replica
-    /// minted that the record's arguments hold or whose row's collaborative fields it writes, as
-    /// `reach` adds them: its load once, and each `mints` page the ids reach, in one index range
-    /// for each run of consecutive pages of a prefix (docs/spec/fields/lineage.yaml, Shared).
+    /// docs/spec/fields/lineage.yaml, Shared
     fn bound(&mut self, reach: &mut Reach<'_>) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -859,10 +722,7 @@ impl Meter {
         Ok(())
     }
 
-    /// The page of minted id `text` the binding's lookup reaches, and what reaching it adds: the
-    /// page, and an index range only where no page beside it was reached, as the lookup reads
-    /// each run of consecutive pages in one range (a page joining two runs starts none, a range
-    /// over).
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     fn minted(text: &str, pages: &mut Pages, added: &mut Added) -> Result<(), StorageError> {
         let Some(value::RowId::Minted { table, .. }) = value::RowId::decode(text) else {
             return Ok(());
@@ -890,15 +750,12 @@ impl Meter {
         Ok(())
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Guarded: refuses a call unless the transaction
-    /// holds the `context` its module's reused context adds free, as the build counted it, or a
-    /// call's load where it counted none, beside what the replay is predicted to spend.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn guarded(&self, context: usize) -> Result<(), StorageError> {
         self.reserve(&[(Metric::DatabaseQueries, Self::reserved(context) as u64)])
     }
 
-    /// The index ranges a call's start holds back: its module's `context` as the build counted
-    /// it, or a call's load where it counted none.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn reserved(context: usize) -> usize {
         if context == 0 {
             Limits::CALL_INDEX_RANGES
@@ -907,8 +764,7 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/meta.yaml, Nested: refuses a call handed `budget` too few index ranges
-    /// for its start, before its load, as the deployment refuses it before Convex runs the call.
+    /// docs/spec/runtime/meta.yaml, Nested
     fn fits(&self, budget: &[(Metric, u64)], context: usize) -> Result<(), StorageError> {
         let metric = Metric::DatabaseQueries;
         match budget.iter().find(|(held, _)| *held == metric) {
@@ -919,8 +775,7 @@ impl Meter {
         }
     }
 
-    /// Spends `ranges` of a nested call's start: a replay predicts them, inside the limits in
-    /// force; a page's run spends them.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn start(&mut self, replaying: bool, ranges: usize) -> Result<(), StorageError> {
         if replaying {
             self.started = self.started.saturating_add(ranges as u64);
@@ -933,9 +788,7 @@ impl Meter {
         }
     }
 
-    /// The index ranges the deployment's calls of the component's `fields` function `name` add:
-    /// the first time, the module's context as the build counted it, or its load where it counted
-    /// none; none after (docs/spec/runtime/limits/transactions.yaml, Guarded).
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn lookup(&mut self, name: &str) -> usize {
         match Self::load(&mut self.loaded, name) {
             0 => 0,
@@ -944,7 +797,7 @@ impl Meter {
         }
     }
 
-    /// The index ranges loading `name`'s modules reads: its load the first time, none after.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded
     fn load(loaded: &mut FxHashSet<String>, name: &str) -> usize {
         if loaded.contains(name) {
             return 0;
@@ -953,8 +806,7 @@ impl Meter {
         Limits::LOAD_INDEX_RANGES
     }
 
-    /// Adds `cost` to what the replay is predicted to spend, then refuses at the first metric it
-    /// carries past Convex's limit.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     fn predict(&mut self, cost: &[(Metric, usize)]) -> Result<(), StorageError> {
         for &(metric, added) in cost {
             let predicted = &mut self.predicted[metric.at()];
@@ -966,14 +818,7 @@ impl Meter {
         Ok(())
     }
 
-    /// An insert of `id`, a row `size` bytes long, into `table`: the prefix's `minters` row, the
-    /// `mints` page of its counter when no earlier insert reached it, with an index range only
-    /// where no page beside it was reached, for the replay reads each run of consecutive pages in
-    /// one range (a page joining two runs starts none, a range over), and its `insertions` row
-    /// where a collaborative value may name it, `named` (docs/spec/fields/lineage.yaml, Filed).
-    /// The record's settle answers a row its own run inserted from the value it wrote, reading
-    /// none, and reads again only one a nested call inserted (docs/spec/sync/push.yaml, Answered);
-    /// a later write of the row reads it as any row the run does not hold.
+    /// docs/spec/fields/lineage.yaml, Filed; docs/spec/sync/push.yaml, Answered
     pub(crate) fn inserted(
         &mut self,
         table: &str,
@@ -1007,8 +852,7 @@ impl Meter {
                 || page
                     .checked_add(1)
                     .is_some_and(|after| pages.contains(&(prefix, after))));
-        // The device cannot see whether a record before this one filed the prefix's `minters`
-        // row, so each record holds its write back.
+        // docs/spec/runtime/dispatch.yaml, Foreseen
         let minter = usize::from(replay.prefixes.insert(prefix));
         self.predict(&[
             (Metric::DocumentsRead, nested + minter),
@@ -1041,10 +885,7 @@ impl Meter {
         ])
     }
 
-    /// A patch or replace of a row `read` bytes long, which the replay reads again unless its run
-    /// holds the row, leaving it `size` bytes and setting the collaborative fields of `merged`;
-    /// `deferred` when it set collaborative fields alone, which the row's seat writes, and else,
-    /// where its table has collaborative fields (`fenced`), a plain write the record's log fences.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     #[expect(
         clippy::too_many_arguments,
         reason = "each is one fact of the write the replay meters"
@@ -1076,9 +917,7 @@ impl Meter {
         self.merged(table, id, size, merged, deferred)
     }
 
-    /// docs/spec/fields/log.yaml, Fence: a plain write of row `id` of `table`, a table with
-    /// collaborative fields, which the record's log fences once, unless its run inserted the row,
-    /// with a pass's marker and schedule for its first fence and each `FENCED` after.
+    /// docs/spec/fields/log.yaml, Fence
     fn fence(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -1093,7 +932,7 @@ impl Meter {
         self.predict(&FENCE)
     }
 
-    /// The innermost run's frame, the record's own before any call.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     fn frame(replay: &mut Replay) -> Result<&mut Frame, StorageError> {
         if replay.frames.is_empty() {
             replay.frames.push(Frame::default());
@@ -1101,13 +940,7 @@ impl Meter {
         replay.frames.last_mut().ok_or_else(missing)
     }
 
-    /// The collaborative fields of `merged` set in a row `size` bytes long: the binding's lookup of
-    /// the row, and the row's next seat; for a field written in its field log, its record and queue
-    /// rows, its `B` and its view once a record, what the push holds back to fold it, each by the
-    /// lists and trees its kind declares, and what settling the record refused reads of the row (a
-    /// stale read once a record, as `Meter.gone` holds it back, which reads no row in its
-    /// transaction); for one held as chunks, the call's check, log and hold of it, what they spend
-    /// once at the record's first, the call's one wake among them (`Meter.chunks`).
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn merged(
         &mut self,
         table: &str,
@@ -1160,8 +993,7 @@ impl Meter {
             replay.placed += 1;
             let fields = replay.placed;
             let born = Limits::BORN_INDEX_RANGES + containers * Limits::BORN_CONTAINER_INDEX_RANGES;
-            // The record's first field reads besides the secret its settle checks a capability
-            // against, one component row.
+            // docs/spec/runtime/dispatch.yaml, Foreseen
             let first = usize::from(fields == 1);
             self.predict(&[
                 (Metric::DocumentsRead, Limits::FIELD_DOCUMENTS_READ + first),
@@ -1188,18 +1020,7 @@ impl Meter {
         self.judge()
     }
 
-    /// docs/spec/fields/log.yaml, Hold: the check, the trial and the run again the call makes
-    /// of the record, as its first. A record writing a held field of a row its run did not insert
-    /// is checked in the transaction where the push's stale snapshot leaves the field behind, a
-    /// call of the settle module's `checking` and of the `chunks` module's view, reading
-    /// [`CHECKED`] (docs/spec/runtime/limits/transactions.yaml, Viewed), which the device cannot
-    /// see, so it holds it always; and it is tried, a call of the `chunks` module reading
-    /// [`TRIAL`]; each call its module's context as the build counted it
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded). One naming no other row's
-    /// collaborative field and inserting no row is judged only once its run, rendering, throws to
-    /// ask for the trial, so the replay runs it again, spending `rerun` once more. The device
-    /// renders a record from its first collaborative write ([`Self::render`]), so it holds them
-    /// whenever they could be spent.
+    /// docs/spec/fields/log.yaml, Hold; docs/spec/runtime/limits/transactions.yaml, Viewed, Guarded
     fn judge(&mut self) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -1219,7 +1040,7 @@ impl Meter {
         Ok(())
     }
 
-    /// One patch of a row `size` bytes long: its read, and its write of the whole document.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn patch(&mut self, size: usize) -> Result<(), StorageError> {
         self.predict(&[
             (Metric::DatabaseQueries, 1),
@@ -1230,9 +1051,7 @@ impl Meter {
         ])
     }
 
-    /// docs/spec/mutations/nested.yaml, Seated: one patch of each row the run wrote a collaborative
-    /// field of since its last seat, but where a patch of its collaborative fields alone already
-    /// charged the write the seat executes.
+    /// docs/spec/mutations/nested.yaml, Seated
     fn seat(&mut self) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -1248,10 +1067,7 @@ impl Meter {
         Ok(())
     }
 
-    /// A delete of row `id` of `table`, with `fields` collaborative fields: its fence, its
-    /// entry in the one collection pass its run starts (docs/spec/fields/log.yaml, Collected), the
-    /// pass's marker and schedule at the run's first such delete, and the call that starts it
-    /// loaded once.
+    /// docs/spec/fields/log.yaml, Collected
     pub(crate) fn deleted(
         &mut self,
         table: &str,
@@ -1298,7 +1114,7 @@ impl Meter {
         ])
     }
 
-    /// A row `id` of `table` the run read, which its run's frame holds from then on.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn held(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         let Some(replay) = self.mode.replay_mut() else {
             return Ok(());
@@ -1307,13 +1123,7 @@ impl Meter {
         Ok(())
     }
 
-    /// The lineage lookup that names row `id` as every replica does, `moved` when its lineage is
-    /// another id: a call of the component's `fields/lineages`, its load once, reading each of
-    /// `references` too, but each id the run's frame holds the lineage of, and the row when a
-    /// `checkpointed` revision named it by the id a replica minted or no collaborative value may
-    /// name a row of its table (`kept` false), whose row keeps no lineage
-    /// (docs/spec/fields/lineage.yaml, Filed); each id its range the first time the record looks
-    /// it up, which a later lookup's read merges with.
+    /// docs/spec/fields/lineage.yaml, Filed
     pub(crate) fn addressed(
         &mut self,
         id: &str,
@@ -1380,18 +1190,7 @@ impl Meter {
         ])
     }
 
-    /// A nested call of `name` in a guarded run, a replay's or a page's: refused unless its module's
-    /// `context` is free, at every call, for each spends its module's context again as it starts
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded), and, handed `budget`, unless the
-    /// budget holds it; then the modules it loads, once a function, since a call's reads of them
-    /// merge with the last's, spent before the call's `budget` narrows the limits in force, for
-    /// Convex validates a call in its caller's transaction before it sets the call's limits, and
-    /// its module's `context` at every call, which Convex adds by count inside them
-    /// (docs/spec/runtime/meta.yaml, Nested), both of which a page's run spends and a replay
-    /// predicts; for a replay, besides, for a mutation of the component's, the revision it names;
-    /// for an application function's, the seat of what the run wrote since its last
-    /// (docs/spec/mutations/nested.yaml, Seated), and a frame of its own once nothing refused it.
-    /// Answers the limits to restore with [`Self::restore`] where `budget` narrowed them.
+    /// docs/spec/runtime/limits/transactions.yaml, Guarded; docs/spec/runtime/meta.yaml, Nested; docs/spec/mutations/nested.yaml, Seated
     pub(crate) fn called(
         &mut self,
         name: &str,
@@ -1452,8 +1251,7 @@ impl Meter {
         Ok(held)
     }
 
-    /// A nested mutation attempted, whatever then refuses it: the caller's lookups that found no
-    /// other lineage go, as the deployment clears them once every attempt returns or throws.
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn attempted(&mut self) {
         if let Some(frame) = self
             .mode
@@ -1464,8 +1262,7 @@ impl Meter {
         }
     }
 
-    /// A nested call of `name` refused after its start: an application function's frame, which
-    /// it had pushed, goes with it.
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn unstarted(&mut self, name: &str) {
         if name.starts_with(COMPONENT) {
             return;
@@ -1477,7 +1274,7 @@ impl Meter {
         }
     }
 
-    /// A nested mutation's return, which seats what it and its own calls wrote.
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn answered(&mut self, name: &str) -> Result<(), StorageError> {
         if name.starts_with(COMPONENT) {
             return Ok(());
@@ -1497,8 +1294,7 @@ impl Meter {
         self.seat()
     }
 
-    /// A nested call of `name` returned or threw: an application function's frame answers its
-    /// caller.
+    /// docs/spec/runtime/dispatch.yaml, Nested, Foreseen
     pub(crate) fn returned(&mut self, name: &str) {
         if name.starts_with(COMPONENT) {
             return;
@@ -1512,15 +1308,13 @@ impl Meter {
         }
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Carried: the refusal of a nested call of `name`
-    /// that returned carrying `bytes`, for a run held to its record's replay.
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
     pub(crate) fn carries(&self, name: &str, bytes: usize) -> Option<String> {
         (self.mode.replay().is_some() && bytes > Limits::FUNCTION_ARGUMENT_BYTES)
             .then(|| arguments_text(name, bytes))
     }
 
-    /// What a fresh replay is predicted to spend and what a page's run reserves, for the scale
-    /// gates, besides what its module's reused context adds, which the application's build counts.
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
     #[cfg(feature = "counters")]
     pub(crate) fn predicted() -> Result<crate::Predicted, StorageError> {
         let mut replay = Self::new(true);
@@ -1551,9 +1345,7 @@ impl Meter {
         })
     }
 
-    /// What a fresh replay is predicted to spend once its record wrote one collaborative field of
-    /// each of `rows` rows it did not insert, each `size` bytes long, held as chunks when `held`
-    /// and in its field log otherwise, for the scale gates.
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
     #[cfg(feature = "counters")]
     pub(crate) fn fielded(rows: usize, size: usize, held: bool) -> Result<[u64; 4], StorageError> {
         let mut replay = Self::new(true);
@@ -1583,9 +1375,7 @@ impl Meter {
         ])
     }
 
-    /// What a fresh replay is predicted to spend once its record inserted `rows` rows of a table
-    /// no collaborative value names, each `size` bytes long, under one minted prefix, for the
-    /// scale gates.
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
     #[cfg(feature = "counters")]
     pub(crate) fn inserting(rows: usize, size: usize) -> Result<[u64; 4], StorageError> {
         const TABLE: &str = "ceilings";
@@ -1619,9 +1409,7 @@ impl Meter {
         ])
     }
 
-    /// What a fresh replay's binding is predicted to read, its lookup's load among it, once its
-    /// record's arguments named `ids` ids minted under one prefix, the `at`th with counter
-    /// `at * step`, as `[index ranges, documents read, bytes read]`, for the scale gates.
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
     #[cfg(feature = "counters")]
     pub(crate) fn binding(ids: usize, step: u64) -> Result<[u64; 3], StorageError> {
         const TABLE: &str = "ceilings";
@@ -1656,10 +1444,7 @@ impl Meter {
         Ok([0, 1, 2].map(|at| bound[at].saturating_sub(base[at])))
     }
 
-    /// What a fresh replay is predicted to spend, its index ranges with those its run read, once
-    /// its record made `calls` nested calls of one application mutation, each patching the held
-    /// text of a row of its own `size` bytes long, as `ceilings:saves` does, each module's reused
-    /// context adding `context`, for the scale gates.
+    /// docs/spec/runtime/dispatch.yaml, Harness, Foreseen
     #[cfg(feature = "counters")]
     pub(crate) fn nesting(calls: usize, size: usize, context: usize) -> Result<u64, StorageError> {
         const WRITE: &str = "ceilings:write";
@@ -1690,12 +1475,12 @@ impl Meter {
         Ok(replay.used[ranges] + replay.predicted[ranges])
     }
 
-    /// Whether the run is held to its record's replay besides.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) const fn replaying(&self) -> bool {
         self.mode.replay().is_some()
     }
 
-    /// Whether the transaction is held to Convex's limits: a replicated function's.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) const fn limited(&self) -> bool {
         self.limited
     }
@@ -1721,8 +1506,7 @@ impl Meter {
         }
     }
 
-    /// Takes back what a nested call that threw left past `mark`, then the trial and the run again
-    /// as what stands after it decides them ([`Self::judge`]), whose rise a refusal meets here.
+    /// docs/spec/runtime/dispatch.yaml, Foreseen
     pub(crate) fn rewind(&mut self, mark: Mark) -> Result<(), StorageError> {
         for (metric, used) in [
             Metric::DocumentsWritten,
@@ -1768,7 +1552,7 @@ impl Meter {
         self.judge()
     }
 
-    /// Spends `cost`, then refuses at the first metric past its limit.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn charge(&mut self, cost: &[(Metric, i64)]) -> Result<(), StorageError> {
         for &(metric, added) in cost {
             let used = &mut self.used[metric.at()];
@@ -1780,8 +1564,7 @@ impl Meter {
         Ok(())
     }
 
-    /// What `metric` spent inside the limits in force: the run's own use, and for index ranges the
-    /// starts of the replay's nested calls.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn inside(&self, metric: Metric) -> u64 {
         let used = self.used[metric.at()];
         if metric == Metric::DatabaseQueries {
@@ -1804,8 +1587,7 @@ impl Meter {
         Ok(())
     }
 
-    /// What is left of `metric`: within the limit in force, and within Convex's beside what the
-    /// replay is predicted to spend.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     fn left(&self, metric: Metric) -> u64 {
         let used = self.used[metric.at()];
         let left = self.limits[metric.at()].saturating_sub(self.inside(metric));
@@ -1819,7 +1601,7 @@ impl Meter {
         )
     }
 
-    /// Refuses, spending nothing, when `cost` would carry a metric past its limit.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn reserve(&self, cost: &[(Metric, u64)]) -> Result<(), StorageError> {
         for metric in METRICS {
             let added = cost
@@ -1841,7 +1623,7 @@ impl Meter {
         Ok(())
     }
 
-    /// What the transaction may still read and write, in bytes.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn room(&self) -> Room {
         let left = |metric: Metric| {
             usize::try_from(self.left(metric))
@@ -1854,15 +1636,13 @@ impl Meter {
         }
     }
 
-    /// What the transaction may still spend of each metric: the documents and bytes left to read.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn residual(&self) -> (usize, usize) {
         let left = |metric: Metric| usize::try_from(self.left(metric)).unwrap_or(usize::MAX);
         (left(Metric::DocumentsRead), left(Metric::BytesRead))
     }
 
-    /// Runs a nested call under `budget`, before the call starts: each metric it names may grow by
-    /// at most that much past what the transaction has spent, the call's start among it, never
-    /// past the limit in force. Answers the limits to restore with [`Self::restore`].
+    /// docs/spec/runtime/dispatch.yaml, Nested
     pub(crate) fn within(&mut self, budget: &[(Metric, u64)]) -> [u64; COUNT] {
         let held = self.limits;
         for &(metric, amount) in budget {
@@ -1876,8 +1656,7 @@ impl Meter {
         self.limits = limits;
     }
 
-    /// A row an index read of a user table yielded, before any filter tests it; `size` as Convex
-    /// counts the document.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn read(&mut self, table: &str, size: usize) -> Result<(), StorageError> {
         if table.starts_with('_') {
             return Ok(());
@@ -1885,7 +1664,7 @@ impl Meter {
         self.rows(table, 1, size)
     }
 
-    /// `rows` rows an index read yielded, before any filter, `size` their size in bytes.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn rows(
         &mut self,
         table: &str,
@@ -1904,8 +1683,7 @@ impl Meter {
         ])
     }
 
-    /// `rows` rows a paginated read yielded, `size` their size in bytes: a page's count toward
-    /// Convex's limits alone, any other run's as every read's do.
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn paged(
         &mut self,
         table: &str,
@@ -1930,8 +1708,7 @@ impl Meter {
         Ok(())
     }
 
-    /// The documents and bytes a paginated read may still yield: within Convex's limits beside
-    /// what the run read for a page's, within the limits in force for any other run.
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/limits/transactions.yaml, Query
     pub(crate) fn paged_residual(&self) -> (usize, usize) {
         if !matches!(self.mode, Mode::Page) {
             return self.residual();
@@ -1950,7 +1727,7 @@ impl Meter {
         )
     }
 
-    /// A point read of `id` in `table`: one read of its id index, charged once.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn point(&mut self, table: &str, id: &str) -> Result<(), StorageError> {
         if self.points.get(table).is_some_and(|ids| ids.contains(id)) {
             return Ok(());
@@ -1959,8 +1736,7 @@ impl Meter {
         self.charge(&[(Metric::DatabaseQueries, 1)])
     }
 
-    /// Files the keys one read of `index` walked. The spans of an index stay sorted and disjoint,
-    /// so filing one merges the spans it overlaps or touches.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn range(
         &mut self,
         table: &str,
@@ -1994,7 +1770,7 @@ impl Meter {
         self.charge(&[(Metric::DatabaseQueries, 1 - merged)])
     }
 
-    /// One insert, patch, replace or delete, leaving a document `size` bytes long.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn write(&mut self, size: usize) -> Result<(), StorageError> {
         self.charge(&[
             (Metric::DocumentsWritten, 1),
@@ -2005,7 +1781,7 @@ impl Meter {
         ])
     }
 
-    /// One scheduled function, refused before it counts, as Convex checks before it schedules.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn schedule(&mut self, args: &Value) -> Result<(), StorageError> {
         let size = args.size() + 2;
         self.reserve(&[
@@ -2022,8 +1798,7 @@ impl Meter {
         Ok(())
     }
 
-    /// A file the mutation stores, `size` bytes long, refused before it counts, as Convex checks
-    /// before it stores; the deployment's replay reads the upload its device bound the file to.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn stored(&mut self, size: usize) -> Result<(), StorageError> {
         self.reserve(&[
             (Metric::FilesWritten, 1),
@@ -2046,8 +1821,7 @@ impl Meter {
         ])
     }
 
-    /// A file the mutation reads, `size` bytes long, which it did not store: refused before it
-    /// counts, as Convex checks before it downloads.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn fetched(&mut self, size: usize) -> Result<(), StorageError> {
         self.reserve(&[(Metric::FilesRead, 1), (Metric::FileReadBytes, size as u64)])?;
         self.charge(&[
@@ -2059,9 +1833,7 @@ impl Meter {
         ])
     }
 
-    /// The meter of a query a mutation runs on a stale snapshot (convex-backend
-    /// `clone_for_snapshot_query`): the limits in force and the functions scheduled carry over,
-    /// its reads and writes start from none, and nothing it reads is charged to the mutation.
+    /// docs/spec/runtime/dispatch.yaml, Metered; docs/spec/runtime/meta.yaml, Uncharged
     pub(crate) fn stale(&self) -> Self {
         let mut meter = Self::new(self.limited);
         meter.limits = self.limits;
@@ -2074,8 +1846,7 @@ impl Meter {
         meter
     }
 
-    /// `ctx.meta.getTransactionMetrics()`: each metric's use and what is left of its limit, which
-    /// is unbounded where none holds.
+    /// docs/spec/runtime/dispatch.yaml, Metered
     pub(crate) fn metrics(&self) -> Value {
         let mut out = value::Object::new();
         let metric = |used: u64, limit: u64, left: u64| {

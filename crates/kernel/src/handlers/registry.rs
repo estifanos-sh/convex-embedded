@@ -1,6 +1,4 @@
-//! The application's functions as its pack registers them (`__script.describe`): each one's kind,
-//! visibility, placement and compiled validators, looked up by the path Convex names it by; and
-//! the deployment's own functions and tables the pack names, which the device never runs or holds.
+//! docs/spec/runtime/dispatch.yaml, Registered
 
 use runtime::Kind;
 use std::cell::OnceCell;
@@ -9,66 +7,59 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use storage::StorageError;
 use value::{Object, Validator, Value};
 
-/// Where a function runs.
+/// docs/spec/runtime/dispatch.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Placement {
-    /// On the device and, with a deployment, on it too.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     Replicated,
-    /// On the device alone.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     Local,
 }
 
-/// The tables a function addresses: the application's, or the embedded component's, which the
-/// store holds under the prefix [`EMBEDDED_PREFIX`].
+/// docs/spec/runtime/dispatch.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
     Root,
     Embedded,
 }
 
-/// What the store prefixes the embedded component's tables with, so they share the application's
-/// layout.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) const EMBEDDED_PREFIX: &str = "__e_";
 
-/// The pack's module id prefix of the embedded component's functions.
+/// docs/spec/runtime/dispatch.yaml, Registered
 const COMPONENT: &str = "_component/embedded/";
 
-/// The component module of the lookups and the collection pass a replay predicts.
+/// docs/spec/runtime/dispatch.yaml, Registered
 const FIELDS: &str = "_component/embedded/fields";
-/// The component module of a held field's check, trial, log and hold.
+/// docs/spec/runtime/dispatch.yaml, Registered
 const CHUNKS: &str = "_component/embedded/chunks";
-/// The push's settle module, whose `checking` reads a held field's check.
+/// docs/spec/runtime/dispatch.yaml, Registered
 const SETTLE: &str = "_settle";
 
 pub(crate) struct Function {
     pub(crate) kind: Kind,
     pub(crate) internal: bool,
     pub(crate) placement: Placement,
-    /// The index ranges its module's reused context adds to a deployment's transaction at each
-    /// call, which the build counted from the bundle Convex deploys
-    /// (docs/spec/runtime/limits/transactions.yaml, Guarded).
+    /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen; docs/spec/runtime/limits/transactions.yaml, Guarded
     pub(crate) context: usize,
-    /// Where its description lies among the registry's.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     at: usize,
     declared: OnceCell<Declared>,
 }
 
-/// A function's declared validators, compiled, and where each types ids.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) struct Declared {
     pub(crate) args: Option<Validator>,
-    /// Each argument the function declared a collaborative whole value (`e.text()`,
-    /// `e.rich()`), by name, with its merge kind.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     pub(crate) merged: Vec<(String, String)>,
     pub(crate) returns: Option<Validator>,
     pub(crate) walk: Option<storage::walk::Walk>,
     pub(crate) returns_walk: Option<storage::walk::Walk>,
-    /// docs/spec/fields/sealed.yaml, Call: each sealed argument, its audience argument, and the
-    /// table field its validator sits at.
+    /// docs/spec/fields/sealed.yaml, Call
     pub(crate) sealed: Vec<SealedArg>,
 }
 
-/// A sealed argument: its name, its audience argument's, and the table field its validator sits
-/// at, once the schema placed it.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) struct SealedArg {
     pub(crate) name: String,
     pub(crate) audience: String,
@@ -77,16 +68,13 @@ pub(crate) struct SealedArg {
 
 pub(crate) struct Registry {
     functions: FxHashMap<String, Function>,
-    /// The deployment's own functions by path, which the pack names but never holds: a replicated
-    /// mutation may schedule one, and the device runs none.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     hosted: FxHashMap<String, Kind>,
-    /// The counted contexts of the deployment's modules a replay predicts and the device holds no
-    /// function of: the component's `fields` module, the push endpoint's, the component's `chunks`
-    /// module and the push's settle module ([`Self::replayed`]).
+    /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen
     contexts: [usize; 4],
-    /// The deployment's own tables, which the schema names and the device never holds.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     tables: FxHashSet<String>,
-    /// The descriptions of the pack's own functions as it answered them, which hosts read.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     described: Value,
 }
 
@@ -108,7 +96,7 @@ fn uncounted(module: &str) -> StorageError {
     ))
 }
 
-/// The context an item names, a whole count.
+/// docs/spec/runtime/dispatch.yaml, Registered
 fn counted(item: &Value) -> Result<usize, StorageError> {
     match item.get("context") {
         Some(Value::Float64(count)) if *count >= 0.0 && count.fract() == 0.0 => Ok(*count as usize),
@@ -116,9 +104,7 @@ fn counted(item: &Value) -> Result<usize, StorageError> {
     }
 }
 
-/// The validator `item` declares as `field`, the JSON text its registration's `export` printed,
-/// and where it types ids: carried as text, as a deployment carries it, so it nests as deep as
-/// JSON admits rather than as a value does.
+/// docs/spec/runtime/dispatch.yaml, Registered
 fn declared(
     item: &Value,
     name: &str,
@@ -139,7 +125,7 @@ fn declared(
 }
 
 impl Registry {
-    /// The registry the pack's `describe` answer, a value's encoding, holds.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         let Value::Array(items) = Value::decode(bytes).map_err(|_| malformed())? else {
             return Err(malformed());
@@ -196,8 +182,7 @@ impl Registry {
             );
             held.push(item);
         }
-        // Principle 9: a pack whose build counted no context a replay predicts is not a build of
-        // this core's, so it is refused rather than predicted as free.
+        // docs/spec/runtime/dispatch.yaml, Registered
         let needed = |module: &str| match contexts.get(module) {
             Some(&context) => Ok(context),
             None if replicated => Err(uncounted(module)),
@@ -222,9 +207,7 @@ impl Registry {
         self.functions.get(name)
     }
 
-    /// The validators `function` declares, compiled by the first call that reads them: the
-    /// packer refused a pack whose validators a deployment would refuse, so an install compiles
-    /// none of a function no call reaches.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     pub(crate) fn declared<'r>(
         &self,
         function: &'r Function,
@@ -278,31 +261,23 @@ impl Registry {
         }))
     }
 
-    /// Whether `table` is the deployment's own, which no device function reads.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     pub(crate) fn hosts(&self, table: &str) -> bool {
         self.tables.contains(table)
     }
 
-    /// The counted contexts a replay of a record whose own module counted `context` predicts, as
-    /// the build counted them, none where it counted none: `context`; the index ranges the reused
-    /// context of the component's `fields` module, whose lookups and collection passes a replay
-    /// predicts, adds at each call (docs/spec/runtime/limits/transactions.yaml, Guarded); those
-    /// the push endpoint's module adds to every replay's transaction as the push starts
-    /// (docs/spec/runtime/limits/transactions.yaml, Replay); and those the component's `chunks`
-    /// module and the push's settle module add at each call of a held field's check and trial.
+    /// docs/spec/runtime/dispatch.yaml, Registered, Foreseen; docs/spec/runtime/limits/transactions.yaml, Guarded, Replay
     pub(crate) const fn replayed(&self, context: usize) -> [usize; 5] {
         let [fields, push, chunks, settle] = self.contexts;
         [context, fields, push, chunks, settle]
     }
 
-    /// The kind of the deployment's function at `name`, which the device never runs.
+    /// docs/spec/runtime/dispatch.yaml, Registered
     pub(crate) fn hosted(&self, name: &str) -> Option<Kind> {
         self.hosted.get(name).copied()
     }
 
-    /// What a host routes a call by, and the arguments its trace shows only as `sealed`
-    /// (docs/spec/fields/sealed.yaml, Recorded); a function's validators are the core's alone to
-    /// check.
+    /// docs/spec/fields/sealed.yaml, Recorded
     pub(crate) fn placed(&self) -> Value {
         let Value::Array(items) = &self.described else {
             return Value::Array(Vec::new());
@@ -324,7 +299,7 @@ impl Registry {
     }
 }
 
-/// The scope the function registered as `name` runs in.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) fn scope_of(name: &str) -> Scope {
     if name.starts_with(COMPONENT) {
         Scope::Embedded
@@ -333,15 +308,14 @@ pub(crate) fn scope_of(name: &str) -> Scope {
     }
 }
 
-/// The registered name of a component function a reference path names, when it names the embedded
-/// component's: `_reference/childComponent/embedded/<module>/<function>`.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) fn component(reference: &str) -> Option<String> {
     let path = reference.strip_prefix("_reference/childComponent/embedded/")?;
     let (module, function) = path.rsplit_once('/')?;
     Some(format!("{COMPONENT}{module}:{function}"))
 }
 
-/// The path Convex names a function by: a default export by its module alone.
+/// docs/spec/runtime/dispatch.yaml, Registered
 pub(crate) fn canonical(name: &str) -> &str {
     name.trim_suffix(":default")
 }

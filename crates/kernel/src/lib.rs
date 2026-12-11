@@ -1,16 +1,6 @@
-//! The core: the store, its replication client and the handlers that run an application's
-//! functions.
-//!
-//! The core is owned by the one thread its host gives it and advanced only by that host's calls.
-//! A call of the table answers at once ([`Core::call`]); everything else crosses as
-//! one exchange a turn ([`Core::exchange`]): the host's queued inputs in, the effects the core
-//! released out, and whether more is owed, which the host continues on an event of its own, or else
-//! the one instant its single timer wakes the core at: the earliest of Convex's three clocks, whose
-//! arithmetic is all the core's.
-//!
-//! Architecture: `docs/content/architecture/crates/kernel.md`.
+//! docs/spec/runtime/kernel.yaml, Owned, Turn, Woken
 
-// A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
+// docs/spec/runtime/kernel.yaml, Owned
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod acks;
@@ -102,10 +92,7 @@ mod probe;
 mod step;
 mod watch;
 
-/// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
-/// `Idle` owes none until an input arrives, or until `wake`, the monotonic instant of the earliest
-/// of the core's clocks (`remote::Cause`), which the host's one timer wakes it at, replacing any
-/// it armed before.
+/// docs/spec/runtime/kernel.yaml, Owes, Woken
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Busy,
@@ -114,9 +101,7 @@ pub enum Step {
 
 const IDLE: Step = Step::Idle { wake: None };
 
-/// The name of the secret slot the store at `path` keeps its key in (docs/spec/storage/cipher.md,
-/// Key): a digest of its kind and the store's file name, so no device's slot shares it and a store
-/// moved to another directory keeps its key.
+/// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/storage/cipher.md, Key
 #[must_use]
 pub fn store_slot(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
@@ -138,9 +123,7 @@ pub fn dial(deployment: &str, header: Option<String>) -> Option<(String, String)
     ))
 }
 
-/// How many edits turn the answer `previous` into `next`, as a publish computes them from the
-/// shape it kept of `previous`, for the gate that counts what computing them costs; `None` when
-/// `next` replaces it whole.
+/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
 #[cfg(feature = "counters")]
 #[must_use]
 pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
@@ -148,71 +131,44 @@ pub fn edits(previous: &[u8], next: &[u8]) -> Option<usize> {
     edits::between(previous, &mut shape, next).map(|(edits, _, _)| edits.len())
 }
 
-/// The edits from `previous` to `next` and the bytes of `next` computing them walked, past the
-/// compares of the bytes around what changed: what the publish diff scans.
+/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
 #[cfg(feature = "counters")]
 #[must_use]
 pub fn diff_scanned(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     edits::walked(previous, next)
 }
 
-/// What the device's meter predicts a record's replay and a page's run spend, for the scale
-/// gates.
-///
-/// # Errors
-/// What the meter refused.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 pub fn meter_predicted() -> Result<Predicted, String> {
     handlers::meter_predicted().map_err(|error| error.to_string())
 }
 
-/// What the device's meter predicts the replay of a record spends that writes one collaborative
-/// field of each of `rows` rows it did not insert, each `size` bytes long, held as chunks when
-/// `held`, as `[index ranges, documents read, bytes read, documents written]`, for the scale gates.
-///
-/// # Errors
-/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 pub fn meter_fielded(rows: usize, size: usize, held: bool) -> Result<[u64; 4], String> {
     handlers::meter_fielded(rows, size, held).map_err(|error| error.to_string())
 }
 
-/// The index ranges the device's meter holds, read and predicted, for a record whose run makes
-/// `calls` nested calls of one application mutation, each patching the held text of a row of its
-/// own `size` bytes long, each call's module's reused context adding `context` index ranges, for
-/// the scale gates.
-///
-/// # Errors
-/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 pub fn meter_nested(calls: usize, size: usize, context: usize) -> Result<u64, String> {
     handlers::meter_nested(calls, size, context).map_err(|error| error.to_string())
 }
 
-/// What the device's meter predicts the replay of a record spends that inserts `rows` rows of a
-/// table no collaborative value names, each `size` bytes long, under one minted prefix, as
-/// `[index ranges, documents read, bytes read, documents written]`, for the scale gates.
-///
-/// # Errors
-/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 pub fn meter_inserted(rows: usize, size: usize) -> Result<[u64; 4], String> {
     handlers::meter_inserted(rows, size).map_err(|error| error.to_string())
 }
 
-/// What the device's meter predicts the binding of a record reads whose arguments name `ids` ids
-/// minted under one prefix, the `at`th with counter `at * step`, its lookup's load among it, as
-/// `[index ranges, documents read, bytes read]`, for the scale gates.
-///
-/// # Errors
-/// The meter's refusal, in Convex's words, where the prediction crosses a limit.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 pub fn meter_bound(ids: usize, step: u64) -> Result<[u64; 3], String> {
     handlers::meter_bound(ids, step).map_err(|error| error.to_string())
 }
 
-/// What a record's replay is predicted to spend, and what a page's run reserves beside its
-/// handler, each as `[index ranges, documents read, bytes read, documents written]`.
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/limits/transactions.yaml, Predicted
 #[cfg(feature = "counters")]
 #[derive(Debug, Clone, Copy)]
 pub struct Predicted {
@@ -225,76 +181,67 @@ pub struct Core {
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: ClientState,
-    /// The answers to POSTs an ended client left in flight, taken while no client runs, waiting
-    /// for the store's gate as a client's store work does.
+    /// docs/spec/runtime/kernel.yaml, Driven
     posted: VecDeque<CoreInput<'static>>,
     outbox: Outbox,
     calls: Calls,
     hosted: Hosted,
     schedule: Schedule,
     urls: Urls,
-    /// The sealed files lent to the host to read opened, by their transfer.
+    /// docs/spec/runtime/kernel.yaml, Lent
     openings: HashMap<u32, sealer::Plain>,
     identity: Identity,
     watches: Watches,
-    /// The application's functions, once the host installed its pack.
+    /// docs/spec/runtime/kernel.yaml, Opened
     handlers: Option<Handlers>,
-    /// The workers of the scope this core leads.
+    /// docs/spec/runtime/kernel.yaml, Fenced
     scope: Scope,
-    /// The provider that made each replicated mutation the deployment has not settled, by the
-    /// mutation, when its call names no worker (docs/spec/sync/hosted.yaml, Logs).
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
     authors: BTreeMap<String, u32>,
-    /// The mutation and provider of each replicated call the engine is running, by call, which
-    /// `authors` takes once the run recorded a write.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     authoring: BTreeMap<u32, (String, u32)>,
-    /// The store's setup for the schema of the pack being installed, then the deletion of the
-    /// generations it replaced.
+    /// docs/spec/runtime/kernel.yaml, Installed
     setup: Option<Setup>,
-    /// The pack a development server serves, while the core places it.
+    /// docs/spec/runtime/kernel.yaml, Installed
     #[cfg(unix)]
     served: Option<served::Served>,
     replication: Replication,
     acks: acks::Acks,
-    /// The effects the host performs for an action, by the id its answer names.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     awaiting: BTreeMap<u32, (u64, u64)>,
     next_wait: u32,
-    /// The last of the core's own watches that answer a query call.
+    /// docs/spec/runtime/kernel.yaml, Found
     next_first: u32,
     tally: Tally,
-    /// The token the session's provider last handed it, which a run's request metadata names.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     session_token: Option<String>,
-    /// The answers of the read call in hand, kept empty between calls so each call reuses their
-    /// room.
+    /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
     answers: Vec<binding::ReadAnswer>,
-    /// A maintenance failure that came beside effects the turn owed, reported by the first turn
-    /// that releases none.
+    /// docs/spec/runtime/kernel.yaml, Owes
     failure: Option<Failure>,
     asked: Asked,
     phase: Phase,
-    /// Where the store lives and the keys it was opened with, which a reopen opens again.
+    /// docs/spec/runtime/kernel.yaml, Reopened
     opened: Opened,
-    /// What the host asked that a reopened instance is asked again.
+    /// docs/spec/runtime/kernel.yaml, Journaled
     journal: Journal,
-    /// The application's calls such a reopen carries to the reopened instance, in order: those not
-    /// yet run when the instance began to end, and those made since.
+    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
     carried: Vec<CoreInput<'static>>,
-    /// The replicated mutations the deployment answers that such a reopen carries unsent, oldest
-    /// first: they keep their place among the device's pushes rather than run again.
+    /// docs/spec/runtime/kernel.yaml, Loaded, Reopened
     deferred: Vec<(u32, binding::CallRequest)>,
-    /// The watches taken while the pack an install names is placed or set up, routed once it is
-    /// installed: only its functions tell the deployment's queries from the device's.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     unrouted: Vec<CoreInput<'static>>,
     /// docs/spec/sync/peers.yaml, Members
     peers: Peers,
     /// docs/spec/sync/peers.yaml, Observed
     reports: report::Reports,
-    /// The device's key for the partition the store stands in (docs/spec/sync/keys.yaml, Slot).
+    /// docs/spec/sync/keys.yaml, Slot
     slot: Slot,
-    /// The sealing stream, one draw of `entropy` at open (docs/spec/sync/keys.yaml, Entropy).
+    /// docs/spec/sync/keys.yaml, Entropy
     sealing: seal::Entropy,
     #[cfg(feature = "counters")]
     corrupting: Option<u32>,
-    /// Last: fields drop in order, so this one's drop follows every other's.
+    /// docs/spec/runtime/kernel.yaml, Trimmed
     pages: pages::Pages,
 }
 
@@ -302,7 +249,7 @@ struct Opened {
     path: String,
     selector_key: String,
     default_identity_key: String,
-    /// The store's key, which a reopen opens it under again (docs/spec/storage/cipher.md, Key).
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/cipher.md, Key
     key: [u8; 32],
 }
 
@@ -312,7 +259,7 @@ impl Drop for Opened {
     }
 }
 
-/// The host's calls on the store itself, held until the unit that answers them.
+/// docs/spec/runtime/kernel.yaml, Stored
 #[derive(Default)]
 struct Asked {
     flushes: Vec<u32>,
@@ -320,7 +267,7 @@ struct Asked {
     closes: Vec<u32>,
 }
 
-/// A call that writes the store, answered in the order the host gave it.
+/// docs/spec/runtime/kernel.yaml, Stored
 enum Stored {
     Fence {
         call: u32,
@@ -332,8 +279,6 @@ enum Stored {
     },
 }
 
-/// Where the store stands in its life: open, waiting for the client and the run in flight to end
-/// before it closes (`Halted`), closing one bounded unit at a time, or closed.
 /// docs/spec/storage/lifecycle.yaml, Core
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -417,9 +362,7 @@ fn stage<'a>(
 }
 
 impl Core {
-    /// Opens the store at `path` on the calling thread, the one that will own the core, under
-    /// `key`, the store's key, which its host read from its secret slot before the open
-    /// (docs/spec/storage/cipher.md, Key).
+    /// docs/spec/runtime/kernel.yaml, Owned; docs/spec/storage/cipher.md, Key
     pub fn open(
         path: &str,
         selector_key: &str,
@@ -529,9 +472,7 @@ impl Core {
         })
     }
 
-    /// The device's Ed25519 seed for the deployment and partition the store stands in, once its
-    /// host's secret slot answered it (docs/spec/sync/keys.yaml, Slot): what the endpoint is
-    /// opened under.
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
     #[must_use]
     pub fn seed(&self) -> Option<&seal::Seed> {
         self.slot.seed(&self.store)
@@ -541,7 +482,7 @@ impl Core {
         self.phase == Phase::Open
     }
 
-    /// What a call the store no longer takes is refused with: closed by its host, or ended.
+    /// docs/spec/runtime/kernel.yaml, Reopened
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -572,7 +513,7 @@ impl Core {
     }
 }
 
-/// The wake at the wall instant `at`, read against `now`'s monotonic one.
+/// docs/spec/runtime/kernel.yaml, Woken
 fn scheduled(now: Time, at: f64) -> Wake {
     Wake {
         at: now.mono_ms() + (at - now.wall_ms()).max(0.0),
@@ -630,7 +571,7 @@ fn unseeded() -> StorageError {
     StorageError::Invariant("the host's entropy seed is all zero".to_owned())
 }
 
-/// The token provider a call or watch is made as, if it names one.
+/// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) const fn provider_of(stand: &binding::Stand) -> Option<u32> {
     match stand {
         binding::Stand::Provider { provider } => Some(*provider),

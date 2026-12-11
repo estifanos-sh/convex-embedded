@@ -1,7 +1,4 @@
-//! The core runs the application's functions (docs/spec/runtime/handlers.yaml, Owned): a call the
-//! store stands where it needs is run to its end in the core's engine, its answer one effect; a
-//! watch's query runs here and its answer goes to the host for its subscribers; a scheduled job
-//! runs here too.
+//! docs/spec/runtime/kernel.yaml, Dispatched; docs/spec/runtime/handlers.yaml, Owned
 
 use binding::{
     CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, FetchReply, FetchRequest, Header,
@@ -22,9 +19,9 @@ use crate::outbox::On;
 use crate::schedule::Outcome;
 use crate::watches::Lens;
 
-/// The id a scheduled job's run answers under: only one job runs at a time.
+/// docs/spec/runtime/kernel.yaml, Dispatched
 const JOB: u32 = u32::MAX;
-/// The id a watch's run answers under.
+/// docs/spec/runtime/kernel.yaml, Dispatched
 const WATCH: u32 = u32::MAX - 1;
 fn kind_of(kind: CallKind) -> Kind {
     match kind {
@@ -67,7 +64,7 @@ pub(crate) fn answer_of(done: Done) -> CoreAnswer {
     }
 }
 
-/// A job's failure as convex-backend's `JsError` spells an uncaught one.
+/// docs/spec/runtime/kernel.yaml, Dispatched
 fn uncaught(done: &Done) -> String {
     match done {
         Done::Threw(failure) => match &failure.name {
@@ -80,7 +77,7 @@ fn uncaught(done: &Done) -> String {
 }
 
 impl Core {
-    /// Runs every call the store stands where it needs.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) fn serve_calls(&mut self, now: Time) {
         if self.installing() {
             return;
@@ -108,8 +105,7 @@ impl Core {
         }
     }
 
-    /// Whether a refused mutation waits: on an unreached field while the deployment is reachable,
-    /// which loads it, or while `keys.state` loads (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/sync/keys.yaml, Added
     fn waits(&self) -> bool {
         self.phase == crate::Phase::Open
             && (self.reaches() || matches!(self.outbox.sealer.status(), Ok(None)))
@@ -178,18 +174,7 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// Whether the deployment answers the application's call of a replicated mutation whose
-    /// device run `ran` ended while the deployment is reachable: online its outcome is the
-    /// deployment's run, and a run that threw leaves nothing to replay
-    /// (docs/spec/mutations/online.yaml, Deployment). The handler's throw is an application's error,
-    /// a `ConvexError` or Convex's refusal of an argument or write; any other code is the device's
-    /// own refusal. A field the device holds only as a manifest, met by the handler or by the
-    /// commit of a blind write, is the deployment's too: its run reads the field's value
-    /// (docs/spec/fields/disclosure.yaml, Forwarded), as is a write of a held field whose chunks
-    /// trail the row its run read (docs/spec/fields/base.yaml, Trailed) and a call naming a
-    /// hosted row the store does not hold (docs/spec/mutations/online.yaml, Unheld). A call with a
-    /// sealed argument never is:
-    /// the request holds its plaintext (docs/spec/fields/sealed.yaml, Unkeyed).
+    /// docs/spec/runtime/kernel.yaml, Decided; docs/spec/mutations/online.yaml, Deployment, Unheld; docs/spec/fields/disclosure.yaml, Forwarded; docs/spec/fields/base.yaml, Trailed; docs/spec/fields/sealed.yaml, Unkeyed
     fn decides(&self, request: &CallRequest, ran: &Ran) -> bool {
         const UNHELD: Option<&str> = Some("EMBEDDED_UNHELD");
         let deployment = ran.unheld
@@ -210,9 +195,7 @@ impl Core {
             })
     }
 
-    /// Hands the call `call` to the deployment, a barrier in the push queue: it is sent once the
-    /// pushes queued before it settle, and the pushes queued after it wait for its answer. The
-    /// mutations called after it run on the device as ever.
+    /// docs/spec/runtime/kernel.yaml, Decided
     fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
@@ -240,13 +223,12 @@ impl Core {
         self.calls.defer(call, request, arrival);
     }
 
-    /// Whether the store is being set up for the pack an install named: the calls and watches
-    /// that came wait for the functions it installs, as a reopened store's do.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     fn installing(&self) -> bool {
         self.setup.as_ref().is_some_and(|setup| !setup.answered())
     }
 
-    /// Answers the query call `call` (docs/spec/queries/watches.yaml, Call).
+    /// docs/spec/runtime/kernel.yaml, Found; docs/spec/queries/watches.yaml, Call
     fn first_answer(&mut self, call: u32, request: CallRequest) {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("first watch");
@@ -270,7 +252,7 @@ impl Core {
         });
     }
 
-    /// Lets go of the core's own watches that answered their calls.
+    /// docs/spec/runtime/kernel.yaml, Found
     #[inline(never)]
     pub(crate) fn release_firsts(&mut self) {
         for watch in self.outbox.answered() {
@@ -278,8 +260,7 @@ impl Core {
         }
     }
 
-    /// An action of the deployment's: its arguments, a Convex object, wait to be sent on the
-    /// session (`hosted.rs`).
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
     fn hosted_action(&mut self, call: u32, request: CallRequest) {
         match Value::decode(&request.args) {
             Ok(args @ Value::Object(_)) => {
@@ -290,8 +271,7 @@ impl Core {
         }
     }
 
-    /// A watch of the deployment's query: its arguments, a Convex object, join the session's query
-    /// set (`hosted.rs`).
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped
     pub(crate) fn hosted_watch(&mut self, watch: u32, request: CallRequest) {
         if let Ok(args @ Value::Object(_)) = Value::decode(&request.args) {
             self.hosted.watch(watch, request, args);
@@ -301,10 +281,7 @@ impl Core {
         }
     }
 
-    /// A mutation of the deployment's: its arguments, a Convex object, wait for a session to carry
-    /// them behind the pushes queued before it, as a deferred mutation's do (`hosted.rs`;
-    /// docs/spec/mutations/online.yaml, Barrier). A replay of one its client's receipt holds is
-    /// answered from it (docs/spec/runtime/tabs.yaml, Hosted).
+    /// docs/spec/runtime/kernel.yaml, Sessioned, Mapped; docs/spec/mutations/online.yaml, Barrier; docs/spec/runtime/tabs.yaml, Hosted
     fn hosted_mutation(&mut self, call: u32, request: CallRequest) {
         let Ok(args @ Value::Object(_)) = Value::decode(&request.args) else {
             return self.outbox.settle(call, not_object());
@@ -349,7 +326,7 @@ impl Core {
         }
     }
 
-    /// Starts `request` as call `call` in the engine; an answer that cannot run it is its own.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     #[expect(
         clippy::too_many_arguments,
         reason = "a call's request, the grant it runs under, and the arguments its watch decoded"
@@ -401,8 +378,7 @@ impl Core {
         )
     }
 
-    /// Takes what the engine settled and awaits: each call's answer, in order behind the watches
-    /// its commit reached, and the effects the host performs.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) fn absorb(&mut self, now: Time, advanced: Advanced) {
         let Advanced {
             settled,
@@ -478,7 +454,7 @@ impl Core {
         }
     }
 
-    /// The host's answer to a fetch an action awaits.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     #[inline(never)]
     pub(crate) fn fetched(
         &mut self,
@@ -513,7 +489,7 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// Wakes the actions whose time has come.
+    /// docs/spec/runtime/kernel.yaml, Awaited
     pub(crate) fn wake_actions(&mut self, now: Time) {
         let Some(handlers) = self.handlers.as_mut() else {
             return;
@@ -531,9 +507,9 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// Runs the watches' queries that owe a run, and publishes what each answers.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn run_watches(&mut self, now: Time) {
-        // An ended instance answers no watch: the reopened one runs them all.
+        // docs/spec/runtime/kernel.yaml, Reopened
         self.notice();
         if self.installing() || self.ending() {
             return;
@@ -570,7 +546,7 @@ impl Core {
         }
     }
 
-    /// Deletes the finished jobs whose retention ended.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn expire_jobs(&mut self, now: Time) {
         if self.handlers.is_none() {
             return;
@@ -581,7 +557,7 @@ impl Core {
         self.jobs_written();
     }
 
-    /// Tells the watches the scheduler wrote jobs: the same table change a commit of a job makes.
+    /// docs/spec/runtime/kernel.yaml, Leased
     fn jobs_written(&mut self) {
         let written = self.schedule.take_written();
         if !written.is_empty() {
@@ -596,7 +572,7 @@ impl Core {
         }
     }
 
-    /// Leases the next scheduled job due and runs it.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn run_job(&mut self, now: Time) {
         if self.handlers.is_none() || !self.is_open() {
             return;
@@ -658,7 +634,7 @@ impl Core {
     }
 }
 
-/// What the watches read an answer with.
+/// docs/spec/runtime/kernel.yaml, Watched
 pub(crate) fn lens<'a>(
     handlers: Option<&'a Handlers>,
     calls: &'a Calls,

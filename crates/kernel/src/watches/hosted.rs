@@ -1,6 +1,4 @@
-//! What a watch answers while its store replicates (docs/spec/queries/watches.yaml, Online). The core forms each watch's hosted subscription from its
-//! arguments and the ends its paginated reads pinned, holds the scope those subscriptions make with
-//! the replication client, and reads each answer back from the retained result the client lands.
+//! docs/spec/runtime/dispatch.yaml, Scoped, Formed, Served; docs/spec/queries/watches.yaml, Online
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,11 +26,10 @@ mod retire;
 mod scope;
 mod serve;
 
-/// The leading hex digits of a result's key, which every page of its query from one start shares.
+/// docs/spec/runtime/dispatch.yaml, Scoped
 const SPAN: usize = 32;
 
-/// What the core reads a watch's answer with: the application's functions, the identity
-/// partition the store stands in, and the hashes a result is keyed under.
+/// docs/spec/runtime/dispatch.yaml, Formed
 pub(crate) struct Lens<'a> {
     pub(crate) registry: Option<&'a Registry>,
     pub(crate) partition: &'a str,
@@ -40,22 +37,19 @@ pub(crate) struct Lens<'a> {
     pub(crate) client: Option<&'a Client>,
 }
 
-/// Whether the deployment is reachable, as the replication supervisor derives it. A store that
-/// replicates is, until the supervisor says otherwise: a client starting counts as reachable,
-/// since no event has yet said the deployment is out of reach.
+/// docs/spec/runtime/dispatch.yaml, Reach
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Link {
     #[default]
     Reachable,
-    /// The session's socket is lost while the network is up: watches read the store, yet the
-    /// deployment is in reach until an attempt fails (docs/spec/mutations/online.yaml, Offline).
+    /// docs/spec/runtime/dispatch.yaml, Reach; docs/spec/mutations/online.yaml, Offline
     Lost,
     Offline,
-    /// A pull diagnostic, a failed attempt, or a replication ended or stopped.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     Failed,
 }
 
-/// What a watch last published.
+/// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Publish
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Last {
     #[default]
@@ -65,73 +59,62 @@ enum Last {
     Error(Digest),
 }
 
-/// docs/spec/queries/watches.yaml, Holds: how a watch's last run ended, `Held` when it loaded
-/// while the watch kept its last answer, so a write it waits on runs it again though that answer
-/// is a value (Pending).
+/// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Holds
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ran {
     Answered,
     Held,
 }
 
-/// The subscription a watch formed under one identity partition: `None` for a function of the
-/// device alone, which the deployment holds no copy of. `whole` when it names everything the
-/// watch pinned; one whose pinned end's row has no hosted twin yet is held without the end and
-/// formed again when the settlement that maps that row says so.
+/// docs/spec/runtime/dispatch.yaml, Formed
 struct Described {
     identity: String,
     held: Option<Held>,
     whole: bool,
 }
 
-/// A retained result as the store held it at `digest`, and what reading it back keeps, once a
-/// run read it back.
+/// docs/spec/runtime/dispatch.yaml, Readback
 struct Kept {
     digest: Digest,
     entry: ResultEntry,
     reading: Option<Readback>,
-    /// The remote turn a page with no copy of its own took this one at.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     turn: Option<u64>,
-    /// docs/spec/queries/watches.yaml, Upgraded: `entry` holds a withheld member no page returns.
+    /// docs/spec/runtime/dispatch.yaml, Readback; docs/spec/queries/watches.yaml, Upgraded
     withheld: bool,
 }
 
-/// One watch's part of the hosted scope.
+/// docs/spec/runtime/dispatch.yaml, Formed
 pub(super) struct View {
-    /// The host reads the deployment's copy for it while the store replicates.
+    /// docs/spec/runtime/dispatch.yaml, Served
     hosted: bool,
-    /// The pagination cursor its arguments carry, at its pointer; `Err` for more than one.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     cursor: Result<Option<Box<(String, Cursor)>>, ()>,
-    /// The `endCursor` its arguments pin their paginated read at, at the pointer of the pagination
-    /// options naming it (docs/spec/queries/pagination.yaml, Halves).
+    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Halves
     end: Option<Box<(String, Cursor)>>,
     described: Option<Described>,
-    /// The retained result the last run decoded, under the digest the store held it at.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     retained: Option<Kept>,
-    /// What the store said of the rows its runs returned.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     edits: Edits,
     cover: Cover,
-    /// The result the last run could not read back, at its skeleton.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     unresolved: Option<Box<(String, Digest)>>,
-    /// The failure its subscription could not be formed under, last reported.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     faulted: Option<String>,
-    /// The last run failed before it read anything: no write can change what it read, so it
-    /// runs again on what can heal it, a client starting.
+    /// docs/spec/runtime/dispatch.yaml, Served
     healing: bool,
     last: Last,
-    /// The last answer was given while connected (docs/spec/queries/watches.yaml, Reconnected
-    /// and Holds).
+    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Reconnected, Holds
     connected: bool,
     ran: Ran,
-    /// The end each paginated read's first answer that was not done fixed, by read: Convex's
-    /// query journal. Every later run reads to it, so a row written into a page grows the page
-    /// rather than pushing its last row past the cursor the next page starts at.
+    /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) ends: BTreeMap<String, String>,
     seam: Option<String>,
     /// docs/spec/queries/pagination.yaml, Halves
     half: Option<(String, String)>,
     id: String,
-    /// The rows, by table and local id, whose remote change may move its subscription.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     filed: BTreeSet<(String, String)>,
     /// docs/spec/storage/ids.md, Unnamed
     unnamed: Vec<Arc<str>>,
@@ -260,49 +243,44 @@ impl View {
         &self.ranging
     }
 
-    /// The page its arguments' cursor starts at the pinned end of.
+    /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn chained(&self) -> Option<&str> {
         self.cursor.as_ref().ok()?.as_ref()?.1.pin.as_deref()
     }
 }
 
-/// The global part of the hosted scope.
+/// docs/spec/runtime/dispatch.yaml, Scoped
 #[derive(Default)]
 pub(super) struct Hosts {
-    /// The store replicates: its watches read the deployment's copy.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     replicates: bool,
     link: Link,
-    /// The failure replication ended by: what every watch that reads the deployment's copy
-    /// answers.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     terminal: Option<binding::Failure>,
     scope: Scope,
     scoped: BTreeSet<Watch>,
-    /// Scoped watches whose subscription is to be formed at the next write. One that cannot be
-    /// formed then waits, filed in `moving` under the rows it names, for the event that maps one.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pending: BTreeSet<Watch>,
-    /// The watches whose subscription a remote change may move, by the table and local id of the
-    /// row whose change can: a row's change, or the settlement that maps it.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     moving: BTreeMap<String, Roster>,
     seams: BTreeMap<String, Seam>,
-    /// Each refused retained result's refusal, which every watch answering into it reports.
+    /// docs/spec/runtime/dispatch.yaml, Served
     refusals: BTreeMap<String, QueryRefusal>,
-    /// The identity partition the subscriptions were formed in.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     identity: Option<String>,
-    /// The client holds nothing of the scope: the next write is the whole of it.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     fresh: bool,
-    /// What remote turns changed since the watches last took it up: the watches whose
-    /// subscription may move, the results, the refusals.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     moved: BTreeSet<Watch>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
     /// docs/spec/queries/watches.yaml, Paged
     copied: BTreeSet<Watch>,
-    /// What the core's own work failed in since the host last heard: a span and its error.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     faults: Vec<(&'static str, String)>,
-    /// The remote turns taken up, which alone change the retained results.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     turns: u64,
-    /// The uploads the replication client last held: one that leaves maps or drops its file,
-    /// which writes no row a turn reports.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     uploads: usize,
     #[cfg(feature = "counters")]
     written: (u64, u64),
@@ -352,17 +330,14 @@ fn following(read: &str, end: &str, id: &str) -> [String; 2] {
     [seam(scope, end, id), provisional(read, id)]
 }
 
-/// The watches filed under one table's rows: by row, and each with how many of its rows it is
-/// filed under, so a change to the whole table reaches its watches without visiting its rows.
+/// docs/spec/runtime/dispatch.yaml, Formed
 #[derive(Default)]
 struct Roster {
     rows: BTreeMap<String, BTreeSet<Watch>>,
     watches: BTreeMap<Watch, usize>,
 }
 
-/// What a run answers before a deployment's copy decides it: the run's own value or the retained
-/// result read back, whether the answer is complete, whether it read the copy, and whether an
-/// incomplete answer may pin (docs/spec/queries/pagination.yaml, Complete).
+/// docs/spec/queries/pagination.yaml, Complete
 struct Served {
     cache: Option<Cache>,
     complete: bool,
@@ -381,34 +356,31 @@ impl Served {
     }
 }
 
-/// How the retained result last read back stood against the run's own value.
+/// docs/spec/runtime/dispatch.yaml, Served
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cover {
     Uncovered,
-    /// It agreed with the run's value row for row: while no read defers to the deployment, the
-    /// run's value answers.
+    /// docs/spec/runtime/dispatch.yaml, Served
     Covered,
-    /// Covered, and the last answer is the run's own value, whatever the retained result holds.
+    /// docs/spec/runtime/dispatch.yaml, Served
     Answered,
 }
 
-/// What a run publishes.
+/// docs/spec/runtime/dispatch.yaml, Served
 pub(super) enum Shown {
     Unloaded,
     Value(Vec<u8>),
     Error(binding::CoreAnswer),
 }
 
-/// What a run that threw answers by: the deployment's copy, read back, or whether its error
-/// answers.
+/// docs/spec/runtime/dispatch.yaml, Served
 enum Landed {
     Copy(Cache),
     Run(bool),
 }
 
 impl Watches {
-    /// Whether a watch answers now from the store only: offline, or a store that replicates not.
-    /// Whether the deployment is reachable: a field the device holds only as a manifest loads.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn online(&self) -> bool {
         self.hosts.replicates && self.hosts.link == Link::Reachable
     }
@@ -418,7 +390,7 @@ impl Watches {
         self.hosts.replicates && matches!(self.hosts.link, Link::Reachable | Link::Lost)
     }
 
-    /// The host says whether the store replicates.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn replicates(&mut self, replicates: bool) {
         if self.hosts.replicates == replicates {
             return;
@@ -431,7 +403,7 @@ impl Watches {
         }
     }
 
-    /// Moves the deployment's reachability; every watch answers again when it moves.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn link(&mut self, link: Link) {
         let online = self.online();
         self.hosts.link = link;
@@ -440,7 +412,7 @@ impl Watches {
         }
     }
 
-    /// Moves the failure replication ended by; every watch answers again when it moves.
+    /// docs/spec/runtime/dispatch.yaml, Reach
     pub(crate) fn refuse(&mut self, terminal: Option<&binding::Failure>) {
         if self.hosts.terminal.as_ref() == terminal {
             return;
@@ -449,14 +421,13 @@ impl Watches {
         self.again_all();
     }
 
-    /// A replication client started: it holds none of the scope.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(crate) fn started(&mut self) {
         self.hosts.fresh = true;
         self.forget();
     }
 
-    /// What a remote turn reported: the tables it changed, and the retained results it rewrote or
-    /// refused.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(crate) fn turned(&mut self, tick: &RemoteTick) {
         self.hosts.turns = self.hosts.turns.wrapping_add(1);
         if let Some(pending) = &tick.pending {
@@ -468,7 +439,7 @@ impl Watches {
         for event in &tick.events {
             match event {
                 TickEvent::Row(row) => {
-                    // A change to collaborative fields alone moves no id or cursor row.
+                    // docs/spec/runtime/dispatch.yaml, Formed
                     if row.fields.is_empty() {
                         self.moves(&row.table, Some(&row.id));
                     }
@@ -500,7 +471,7 @@ impl Watches {
         }
     }
 
-    /// Marks the watches filed under the row `id` of `table`, or under any row of it, as moved.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     fn moves(&mut self, table: &str, id: Option<&str>) {
         let Some(moving) = self.hosts.moving.get(table) else {
             return;
@@ -514,9 +485,7 @@ impl Watches {
         }
     }
 
-    /// Takes up what remote turns changed, once the watches' subscriptions are formed: a
-    /// subscription filed under a changed table is formed again, and every watch answering into
-    /// a rewritten or refused result answers again.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     #[inline(never)]
     pub(crate) fn took(&mut self, lens: &Lens<'_>, outbox: &mut Outbox) {
         if self.hosts.moved.is_empty()
@@ -575,7 +544,7 @@ impl Watches {
     }
 }
 
-/// The parts of a hosted subscription a watch formed.
+/// docs/spec/runtime/dispatch.yaml, Formed
 struct Formed {
     args: Value,
     /// docs/spec/queries/pagination.yaml, Complete
@@ -585,13 +554,13 @@ struct Formed {
 }
 
 enum Boundary {
-    /// No cursor of ours.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     None,
-    /// The cursor's row has no hosted twin yet.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     Unmapped,
     End,
     Row(Value),
-    /// The deployment's sealed cursor the device's stands in for.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     Sealed(String),
 }
 
@@ -611,9 +580,7 @@ fn keyed(ended: &str) -> bool {
     storage::json::object(ended).is_ok_and(|body| body.contains_key("k"))
 }
 
-/// Where the deployment's cursor `ended` says the page `read` ends, as the device positions it
-/// (docs/spec/sync/pages.yaml, Stand), `run` where the rows it answers end. The cursor,
-/// not the page's last item, names the end, so a page whose rows were all deleted still ends there.
+/// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/sync/pages.yaml, Stand
 fn ended_at(ended: &str, read: &Paged, run: Option<cursor::Position>) -> Option<Cursor> {
     let body = storage::json::object(ended).ok()?;
     let Value::String(sealed) = storage::json::value(body.get("e")?.get()).ok()? else {
@@ -691,7 +658,7 @@ fn row_of(item: &Value, carries: bool) -> Option<&str> {
     ids.next().is_none().then_some(id)
 }
 
-/// Whether the copy `fields` ends at the pinned `end`, so its split falls inside the page.
+/// docs/spec/runtime/dispatch.yaml, Pinned
 fn ends_at(fields: &Spliced<'_>, read: &Paged, end: &Cursor) -> bool {
     if end.is_end() {
         return fields.field("isDone") == Some(&Value::Boolean(true));
@@ -703,12 +670,12 @@ fn ends_at(fields: &Spliced<'_>, read: &Paged, end: &Cursor) -> bool {
         .is_some_and(|at| same(&at, end, "_creationTime"))
 }
 
-/// Where the device's own run of the page `read` ended, when its cursor names a place.
+/// docs/spec/runtime/dispatch.yaml, Pinned
 fn ran(read: &Paged) -> Option<cursor::Position> {
     Cursor::decode(&read.continue_cursor)?.position
 }
 
-/// Where the last row of a page, `row`, stands in the order `read` walks.
+/// docs/spec/runtime/dispatch.yaml, Pinned
 fn last(row: &Value, read: &Paged) -> Option<cursor::Position> {
     let Value::Object(row) = row else {
         return None;
@@ -726,7 +693,7 @@ fn last(row: &Value, read: &Paged) -> Option<cursor::Position> {
     )
 }
 
-/// Whether two cursors stand at one place, ignoring the field `ignored`.
+/// docs/spec/runtime/dispatch.yaml, Pinned
 fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     if left.scope != right.scope {
         return false;
@@ -746,8 +713,7 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
     }
 }
 
-/// Every pagination cursor `value` carries, by its pointer, and every `endCursor`: an object with
-/// a `cursor` or `endCursor` that is one of ours beside a `numItems`.
+/// docs/spec/runtime/dispatch.yaml, Formed
 fn paginated<'a>(
     value: &'a Value,
     pointer: &mut String,
@@ -789,7 +755,7 @@ fn paginated<'a>(
     }
 }
 
-/// Whether the run read nothing: no write can change what it read.
+/// docs/spec/runtime/dispatch.yaml, Served
 fn untouched(reads: &Reads) -> bool {
     reads.set.whole.is_empty()
         && reads.set.docs.is_empty()
@@ -798,7 +764,7 @@ fn untouched(reads: &Reads) -> bool {
         && reads.set.unnamed.is_empty()
 }
 
-/// Whether the answer is a field the device holds only as a manifest.
+/// docs/spec/runtime/dispatch.yaml, Served
 fn unheld(answer: &binding::CoreAnswer) -> bool {
     const CODE: &str = "EMBEDDED_UNHELD";
     match answer {
@@ -826,9 +792,7 @@ fn failed(error: StorageError) -> binding::CoreAnswer {
     }
 }
 
-/// The failure a query the deployment refused as `refusal` throws, which its host reads as the
-/// deployment typed it: an Embedded code, an application's `ConvexError`, or a replication
-/// failure.
+/// docs/spec/runtime/dispatch.yaml, Served
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -863,8 +827,7 @@ fn ranged(set: &ReadSet) -> Vec<&str> {
     tables
 }
 
-/// Whether the store holds the retained result `key`, decoded into `view` only when the store
-/// holds it at another digest than the one the view last decoded it at.
+/// docs/spec/runtime/dispatch.yaml, Readback
 fn retained(
     store: &storage::EmbeddedStore,
     view: &mut View,
@@ -903,7 +866,7 @@ fn retained(
     Ok(true)
 }
 
-/// Whether the store holds the copy a run of `key` answers from, decoded into `view`.
+/// docs/spec/runtime/dispatch.yaml, Readback
 fn kept(
     store: &storage::EmbeddedStore,
     view: &mut View,
@@ -958,7 +921,7 @@ fn spanned(
     Ok(true)
 }
 
-/// Takes from the query's pagination options what names a page, not where it starts.
+/// docs/spec/runtime/dispatch.yaml, Formed
 fn unpaged(args: &mut Value) {
     if let Some(Value::Object(options)) = args.pointer_mut("/paginationOpts") {
         for name in ["cursor", "endCursor", "numItems", "id"] {

@@ -1,11 +1,4 @@
-//! The replication supervisor, the one owner of whether the store replicates and where that
-//! stands (docs/spec/sync/replication.yaml). It starts the client the host's `start` asks
-//! for, reads the identity the deployment accepts, pulls on each local commit, reconnect and
-//! drained upload, and starts the client again after a failure once the reconnect clock lets it,
-//! after the store moved partition, and under options that differ. The session takes its tokens
-//! from the provider the core judges holds it (`remote::Claims`), and authenticates in place when
-//! that provider, or its source, changes. From the same facts it derives the one `status` every
-//! host reports and the reachability the watches answer by.
+//! docs/spec/runtime/kernel.yaml, Supervised, Counted
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -25,16 +18,16 @@ use crate::{ClientState, Core, done, failed};
 
 #[derive(Default)]
 pub(crate) struct Replication {
-    /// What the host's last `start` asked to replicate with; none until one, and after `stop`.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     options: Option<RemoteOptions>,
-    /// The provider the session takes its tokens from, and which of its sources.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     holder: Option<(u32, u32)>,
     attach: Attach,
-    /// A pull owed to the client, and whether local writes wait for it.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     owed: bool,
     progress: bool,
     pending: Option<RemoteWork>,
-    /// The uploads the last turn left queued: a turn that drained some pulls again for the rest.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     uploads: Option<usize>,
     fault: Option<Fault>,
     terminal: Option<Failure>,
@@ -96,21 +89,19 @@ impl Attach {
 }
 
 impl Replication {
-    /// Whether the session's identity read answered the partition the store stands in.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn attached(&self) -> bool {
         matches!(self.attach, Attach::Attached { .. })
     }
 
-    /// The wire contract and schema the started replication speaks, which a session's links speak
-    /// too (docs/spec/sync/peers.yaml, Gated).
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/peers.yaml, Gated
     pub(crate) fn runtime(&self) -> Option<(&str, &str)> {
         self.options
             .as_ref()
             .map(|options| (options.contract_id.as_str(), options.schema_hash.as_str()))
     }
 
-    /// A local commit: the next pull drains what it queued, and nothing is known idle until a
-    /// turn says so.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn owe(&mut self) {
         self.owed = true;
         self.progress = true;
@@ -126,14 +117,12 @@ impl Replication {
         self.terminal.as_ref().or(self.mismatched.as_ref())
     }
 
-    /// The failure replication ended by as the status carries it, none once stopped
-    /// (docs/spec/sync/status.yaml, Failed).
+    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/status.yaml, Failed
     fn failed(&self, closed: bool) -> Option<Failure> {
         self.terminal.as_ref().filter(|_| !closed).map(connection)
     }
 
-    /// The failure every hosted watch answers: the terminal one, never a fault of the driver's
-    /// own (docs/spec/queries/watches.yaml, Faulted).
+    /// docs/spec/runtime/kernel.yaml, Counted; docs/spec/queries/watches.yaml, Faulted
     fn refused(&self) -> Option<&Failure> {
         self.terminal
             .as_ref()
@@ -192,8 +181,7 @@ fn queued(store: &EmbeddedStore, failure: &mut Option<Failure>) -> Queued {
 }
 
 impl Core {
-    /// Takes the host's `start`, answered once taken: options that differ from the running
-    /// session's restart it under them, and a start after a terminal end replicates again.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
     pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
         if !self.is_open() {
@@ -237,12 +225,12 @@ impl Core {
         self.replication.options.as_ref()
     }
 
-    /// The failure replication ended by, which every answer that waits on the deployment is.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn terminal(&self) -> Option<&Failure> {
         self.replication.terminal.as_ref()
     }
 
-    /// Takes the host's `stop`, answered once the client has ended.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     #[inline(never)]
     pub(crate) fn stop(&mut self, call: u32) {
         self.replication.options = None;
@@ -253,7 +241,7 @@ impl Core {
         }
     }
 
-    /// The last client that replicates left: replication stops as the host's `stop` does.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn idle(&mut self) {
         self.journal.stopped();
         self.replication.options = None;
@@ -261,10 +249,7 @@ impl Core {
         self.restart();
     }
 
-    /// Judges the provider the session takes its tokens from where a client arrived, set its
-    /// source, was admitted or withdrawn, or left. A new holder, or a new source of it,
-    /// authenticates the running session; with none left, a session under a provider ends, and
-    /// the next starts only where the store is signed out.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn hold(&mut self) {
         if !self.identity.moved() {
             return;
@@ -289,7 +274,7 @@ impl Core {
         }
     }
 
-    /// Ends the running client, which the next turn lets go of and starts again.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn restart(&mut self) {
         if matches!(&self.client, ClientState::Active(client) if client.running()) {
             self.stop_client(Caller::Nobody);
@@ -305,19 +290,19 @@ impl Core {
             && (self.replication.holder.is_some() || self.calls.standing().identity.is_none())
     }
 
-    /// Whether the running session is owed a pull, which the next run hands it.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn pulling(&self) -> bool {
         self.replication.owed
             && !matches!(self.replication.attach, Attach::Detached)
             && matches!(&self.client, ClientState::Active(client) if client.running())
     }
 
-    /// Whether the host asked to replicate with a deployment.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) const fn configured(&self) -> bool {
         self.replication.options.is_some()
     }
 
-    /// Whether a client should start now, which the host's next turn does.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn startable(&mut self, now: Time) -> bool {
         let wanted = self.wanted();
         match &mut self.client {
@@ -326,7 +311,7 @@ impl Core {
         }
     }
 
-    /// The reconnect backoff a wanted start waits for.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn resumes(&self) -> Option<f64> {
         match &self.client {
             ClientState::Idle(operations) if self.wanted() => operations.resumes(),
@@ -334,9 +319,7 @@ impl Core {
         }
     }
 
-    /// Before the client's run: lets an ended client go, starts one when replication is wanted
-    /// and the reconnect clock lets it, restarts one the store moved partition under, and hands
-    /// the session the pull it owes, from its start (docs/spec/sync/auth/switch.yaml, Paused).
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/switch.yaml, Paused
     #[inline(never)]
     pub(crate) fn supervise(&mut self, now: Time) {
         self.retire(now);
@@ -407,8 +390,7 @@ impl Core {
         }
     }
 
-    /// Lets go of a client that ended once the calls queued for it are answered; its operations
-    /// wait for the next.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     fn retire(&mut self, now: Time) {
         if !matches!(&self.client, ClientState::Active(client) if client.ended() && !client.owed())
         {
@@ -421,8 +403,7 @@ impl Core {
         self.down(now);
     }
 
-    /// Releases the console output of the answers to the clients that print it, each to its own
-    /// provider and never to another (docs/spec/sync/hosted.yaml, Logs).
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/hosted.yaml, Logs
     fn print(&mut self, logs: Vec<(Owner, remote::sync::Logged)>) {
         for (owner, logged) in logs {
             let providers: Vec<Option<u32>> = match owner {
@@ -457,16 +438,14 @@ impl Core {
         }
     }
 
-    /// The deployment decided a record the session may hold back (docs/spec/sync/peers.yaml,
-    /// Return).
+    /// docs/spec/sync/peers.yaml, Return
     fn shared(&mut self, now: Time, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
         let moved = self.peers.settled(settlement, rejected);
         self.rendered(now, moved);
     }
 
-    /// A row the deployment.s answer landed: the keys see it. Only a whole row's landing switches it (Released): a
-    /// feed's collaborative fields leave its plain fields as the room's render wrote them.
+    /// docs/spec/sync/peers.yaml, Released
     fn changed(&mut self, now: Time, row: &remote::ChangedRow) {
         self.outbox.sealer.changed(&self.store, row);
         if !row.fields.is_empty() {
@@ -548,7 +527,7 @@ impl Core {
             });
             let pulled = tick.pull_diagnostics > 0;
             let hold = replication.attach.hold();
-            // A diagnostic a later turn of the same run already cleared is still reported once.
+            // docs/spec/runtime/kernel.yaml, Supervised
             if hold.is_some_and(|hold| hold.diagnose(pulled, latest)) {
                 self.report(false);
                 if let Some(hold) = self.replication.attach.hold() {
@@ -609,7 +588,7 @@ impl Core {
                     }
                     Attach::Attached { hold, .. } => hold,
                 };
-                // A session ends itself on an identity that moves the store.
+                // docs/spec/runtime/kernel.yaml, Supervised
                 replication.attach = Attach::Attached {
                     hold: Hold {
                         failing: None,
@@ -622,7 +601,7 @@ impl Core {
             Read::Ended(error) => error,
         };
         if matches!(error, RemoteError::Exited(_) | RemoteError::Closed) {
-            // The driver's end answers the read too, and is reported on its own.
+            // docs/spec/runtime/kernel.yaml, Supervised
             return;
         }
         let ending = Halt::of(&error);
@@ -641,7 +620,7 @@ impl Core {
         }
     }
 
-    /// Replication ends by `failure` until the host's next `start`.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     fn end(&mut self, failure: Failure) {
         self.outbox.effect(&CoreEffect::Ended {
             failure: failure.clone(),
@@ -659,8 +638,7 @@ impl Core {
         }
     }
 
-    /// After the turn: records the partition an attached session stands in, lets an ended client
-    /// go, and reports the status and the watches' reachability where they moved.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn settled_turn(&mut self, now: Time) {
         let moves = self.calls.moves();
         if let Attach::Attached {
@@ -674,9 +652,7 @@ impl Core {
         self.report(true);
     }
 
-    /// A session reading its first identity waits through its socket's failures, each a failed
-    /// attempt in a row as a client that could not start is: from the second, why the last
-    /// connection ended.
+    /// docs/spec/runtime/kernel.yaml, Counted
     fn unreached(&self, attached: bool) -> Option<Failure> {
         let ClientState::Active(client) = &self.client else {
             return None;
@@ -705,7 +681,7 @@ impl Core {
         self.watches.reachable() && !self.replication.missed
     }
 
-    /// Emits the status where it moved and, with `reach`, moves the watches' reachability.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     fn report(&mut self, reach: bool) {
         let replication = &self.replication;
         if replication.options.is_none() && replication.status.is_none() {
@@ -717,11 +693,9 @@ impl Core {
             }
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, 0, None)),
         };
-        // A write the device committed is in flight, as Convex counts a mutation, until the
-        // deployment settles it, whether or not a session runs to carry it.
+        // docs/spec/runtime/kernel.yaml, Counted
         let queued = queued(&self.store, &mut self.failure);
-        // A mutation of the deployment's waiting for a session is in flight, as Convex counts one
-        // its socket has not yet opened for.
+        // docs/spec/runtime/kernel.yaml, Counted
         let inflight = queued
             .count
             .saturating_add(session)
@@ -789,8 +763,7 @@ impl Core {
             time_of_oldest_inflight_request: oldest,
             has_ever_connected: replication.connections > 0,
             connection_count: replication.connections,
-            // Convex's socket attempts and fails while the network is down, so a host reading
-            // `ConnectionState` sees a retry; the core makes no attempt then and reports the one.
+            // docs/spec/runtime/kernel.yaml, Counted
             connection_retries: retries.max(u32::from(!online)),
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: u32::try_from(actions).unwrap_or(u32::MAX),
@@ -834,9 +807,7 @@ impl Core {
     }
 }
 
-/// The failure replication ended by as the connection state carries it: its own code where the
-/// store's codes name one, `EMBEDDED_REPLICATION` for the rest (docs/spec/sync/replication.yaml,
-/// Terminal).
+/// docs/spec/runtime/kernel.yaml, Counted; docs/spec/sync/replication.yaml, Terminal
 #[cold]
 #[optimize(size)]
 #[inline(never)]

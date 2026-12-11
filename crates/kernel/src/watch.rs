@@ -1,4 +1,4 @@
-//! Opening and routing a watch, and its token.
+//! docs/spec/runtime/kernel.yaml, Subscribed
 
 use crate::fan::{FIRST, Joined, Left};
 use binding::CoreInput;
@@ -6,9 +6,7 @@ use binding::CoreInput;
 use super::{ClientState, Core, failed, operations, stage};
 
 impl Core {
-    /// A host's subscriber, or one of the core's own watches, opens or closes. A subscriber opens
-    /// the watch of its provider and request only when it is the first, and closes it only when
-    /// it is the last (`fan.rs`).
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Fan
     pub(super) fn watch(&mut self, input: CoreInput) {
         if let Some(mut trace) = self.outbox.traced() {
             match &input {
@@ -82,9 +80,7 @@ impl Core {
         self.open_watch(input);
     }
 
-    /// A watch's subscribers moved whether it reads the deployment's copy: whether it reads that
-    /// copy from now on where it did not. A watch waiting to be routed takes its subscribers'
-    /// scope as it opens (`route`).
+    /// docs/spec/runtime/kernel.yaml, Subscribed; docs/spec/queries/watches.yaml, Joined
     pub(super) fn scoped(&mut self, watch: u32, hosted: bool, left: bool) -> bool {
         self.watches
             .scoped(watch, hosted, left)
@@ -117,8 +113,7 @@ impl Core {
         }
     }
 
-    /// A watch opens or closes: one of the deployment's query joins the session's query set, any
-    /// other the watches the core runs.
+    /// docs/spec/runtime/kernel.yaml, Sessioned
     pub(super) fn open_watch(&mut self, input: CoreInput) {
         if self.routing() {
             return self.unrouted.push(input.owned());
@@ -151,7 +146,7 @@ impl Core {
         }
     }
 
-    /// Whether a watch waits for the install underway to be routed.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(super) fn routing(&self) -> bool {
         let placing = cfg_select! {
             unix => self.served.is_some(),
@@ -161,7 +156,7 @@ impl Core {
         self.handlers.is_none() && (placing || installing)
     }
 
-    /// Routes the watches taken while an install was underway, once it is not.
+    /// docs/spec/runtime/kernel.yaml, Dispatched
     pub(crate) fn route(&mut self) {
         if self.unrouted.is_empty() || self.routing() {
             return;
@@ -174,7 +169,7 @@ impl Core {
         }
     }
 
-    /// A token the host read: the core's own read of a provider, or the session's.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     #[inline(never)]
     pub(super) fn token(&mut self, input: CoreInput) {
         let CoreInput::Token { op, token, failure } = input else {
@@ -202,8 +197,7 @@ impl Core {
         );
     }
 
-    /// Hands the client an input that answers one of its own effects, or keeps what a client that
-    /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
+    /// docs/spec/runtime/kernel.yaml, Driven
     #[inline(never)]
     pub(super) fn give(&mut self, input: CoreInput<'_>) {
         if let CoreInput::Network { online } = input {

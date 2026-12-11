@@ -1,7 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use value::Value;
 
-/// Who an auth token names: Convex derives an identity's `tokenIdentifier` from these two claims.
+/// docs/spec/runtime/kernel.yaml, Admitted
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Subject {
     issuer: String,
@@ -9,9 +9,7 @@ pub(crate) struct Subject {
 }
 
 impl Subject {
-    /// The `iss` and `sub` a JWT's payload claims, unverified, or `None` for anything else. Only
-    /// the deployment verifies a token; the device reads these claims to recognise an identity it
-    /// has already accepted, never to accept a new one.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn of(token: &str) -> Option<Self> {
         let payload = token.split('.').nth(1)?;
         let bytes = URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
@@ -22,7 +20,7 @@ impl Subject {
         })
     }
 
-    /// Whether `identity`, as the deployment accepted it, is this token's.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn names(&self, identity: &Value) -> bool {
         identity.get("issuer").and_then(Value::as_str) == Some(self.issuer.as_str())
             && identity.get("subject").and_then(Value::as_str) == Some(self.subject.as_str())

@@ -1,10 +1,4 @@
-//! Identity admission: which application identity each token provider runs calls and watches as,
-//! and when it may. The core numbers one provider for each client that
-//! arrives; the host sets its source (Convex's `setAuth`, or `clearAuth` when it has none) and
-//! answers the token reads the core asks for; the core admits the identity the source names, from
-//! the store or from the deployment's negotiation, gates the provider's calls and watches on it,
-//! reports `onChange` once per source, and judges which provider the replication session takes
-//! its tokens from (`remote::Claims`).
+//! docs/spec/runtime/kernel.yaml, Admitted
 
 mod token;
 
@@ -22,8 +16,7 @@ use crate::watches::Watches;
 
 use self::token::Subject;
 
-/// What an admission step reads and moves: the store, the core's table of operations, and the
-/// queues its decisions reach.
+/// docs/spec/runtime/kernel.yaml, Admitted
 pub(crate) struct Stage<'a> {
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) operations: &'a mut Operations,
@@ -35,18 +28,18 @@ pub(crate) struct Stage<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
-    /// No source set yet: the provider runs as the identity the store holds.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     Unset,
-    /// The provider's token is being read; `forced` once its first read answered no one.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     Asked {
         op: u32,
         forced: bool,
     },
-    /// The provider names no one: the store is moved to the signed-out partition.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     SignedOut,
-    /// The identity it names is the deployment's to accept.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     Awaited,
-    /// No deployment can accept the identity it names.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     Offline,
     Admitted,
 }
@@ -60,21 +53,20 @@ struct Provider {
 /// docs/spec/sync/auth/switch.yaml, Refused
 #[derive(Default)]
 struct Source {
-    /// The sources set on it so far; a session's negotiation names the one it read for.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     generation: u32,
     named: bool,
-    /// Who its last token named.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     subject: Option<Subject>,
     refused: bool,
-    /// The partition the deployment's negotiation last accepted it into.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     accepted: Option<String>,
-    /// What `onChange` last reported.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     reported: Option<bool>,
 }
 
 impl Provider {
-    /// Whether the store standing in `key`, held by `identity`, is this provider's own: the one
-    /// its token names, or signed out for a provider that names no one.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     fn owns(&self, key: &str, identity: Option<&Value>) -> bool {
         if self.source.accepted.as_deref() == Some(key) {
             return true;
@@ -95,14 +87,12 @@ impl Provider {
 
 pub(crate) struct Identity {
     providers: BTreeMap<u32, Provider>,
-    /// The number the next client that arrives is given.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     next: u32,
     claims: Claims,
-    /// The providers whose source names no one, waiting to move the store to the signed-out
-    /// partition: what a turn's `progress` runs, without a walk of every provider.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     signing: BTreeSet<u32>,
-    /// The partition of the identity no one holds, which a provider that names no one moves the
-    /// store to.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     signed_out: String,
     #[cfg(feature = "counters")]
     visits: u64,
@@ -121,12 +111,12 @@ impl Identity {
         }
     }
 
-    /// Numbers past the providers of the instance `ended`, which a reopened core enters again.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) const fn follow(&mut self, ended: &Self) {
         self.next = ended.next;
     }
 
-    /// A client arrived: the number its calls and watches are made as.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn arrive(&mut self, hosted: bool, stage: &mut Stage<'_>) -> u32 {
         self.next = self.next.wrapping_add(1).max(1);
         let provider = self.next;
@@ -134,8 +124,7 @@ impl Identity {
         provider
     }
 
-    /// Files the provider `provider` of a client that arrived, its calls running as the identity
-    /// the store holds until its first source.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn enter(&mut self, provider: u32, hosted: bool, stage: &mut Stage<'_>) {
         self.providers.insert(
             provider,
@@ -149,10 +138,7 @@ impl Identity {
         gate(&mut self.claims, provider, Gate::Admitted, stage);
     }
 
-    /// The application set the source of `provider`, its `generation`th: what was admitted under
-    /// the one before is withdrawn: its calls wait for the identity this one names, and its
-    /// watches run again, reading loading until it is admitted, on every host alike. A provider
-    /// no client holds is not set.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn set(
         &mut self,
         provider: u32,
@@ -182,16 +168,12 @@ impl Identity {
         Some(generation)
     }
 
-    /// The page of `provider` was shown or hidden: only where its claim ranks moves, so a token
-    /// the session asked of it is asked of the new holder once the turn judges it
-    /// (docs/spec/sync/auth/claims.yaml, Shown). Whether a hide was stamped, which a reopen keeps,
-    /// or none where nothing moved.
+    /// docs/spec/runtime/kernel.yaml, Supervised; docs/spec/sync/auth/claims.yaml, Shown
     pub(crate) fn show(&mut self, provider: u32, visible: bool) -> Option<bool> {
         self.claims.show(provider, visible)
     }
 
-    /// The client of `provider` left: what waited on it is left, and nothing of it is kept.
-    /// Answers whether it was the last client that replicates.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) -> bool {
         if self.providers.remove(&provider).is_some() {
             calls.forget(provider, outbox);
@@ -200,8 +182,7 @@ impl Identity {
         self.claims.leave(provider)
     }
 
-    /// What a call or watch made as `provider` is made as: none before its first source, when it
-    /// runs as the identity the store holds.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn made_as(&self, provider: u32) -> u32 {
         match self.providers.get(&provider) {
             Some(entry) if entry.state == State::Unset => 0,
@@ -219,14 +200,12 @@ impl Identity {
         self.visits += count;
     }
 
-    /// Whether a client arrived, set its source, was shown or hidden, or left since the holder
-    /// was last judged.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn moved(&mut self) -> bool {
         self.claims.moved()
     }
 
-    /// The provider the replication session takes its tokens from, and the generation of the
-    /// source it reads; none while no replicating client set one.
+    /// docs/spec/runtime/kernel.yaml, Supervised
     pub(crate) fn holder(&mut self) -> Option<(u32, u32)> {
         let provider = self.claims.holder()?;
         self.providers
@@ -244,8 +223,7 @@ impl Identity {
         Some(op)
     }
 
-    /// The host answered the token read `op` of `provider`. As Convex's client judges it, a token
-    /// that is null and then null again after a forced refresh names no one.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn token(
         &mut self,
         provider: u32,
@@ -287,8 +265,7 @@ impl Identity {
         }
     }
 
-    /// A token read says who the provider names: the identity the store already holds, if it is
-    /// that one, is admitted offline; any other is the deployment's to accept, or refused.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     fn judge(&mut self, provider: u32, stage: &mut Stage<'_>) {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
@@ -317,10 +294,7 @@ impl Identity {
         }
     }
 
-    /// The deployment accepted `accepted` for the session `session` authenticates with, a provider
-    /// and the source of it the session read for: one the application has since set again is
-    /// not this source's. A session that names no one while its provider has a source is the
-    /// deployment refusing that token.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn negotiated(
         &mut self,
         session: Option<(u32, u32)>,
@@ -378,9 +352,7 @@ impl Identity {
         }
     }
 
-    /// Notices a move of the store to another partition, whoever made it, or, with `refresh`, a
-    /// change of the identity the partition holds. A move is judged for every provider and runs
-    /// every watch again.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn sync(
         &mut self,
         refresh: bool,
@@ -407,8 +379,7 @@ impl Identity {
         Ok(())
     }
 
-    /// Runs the providers whose identity is the signed-out one: the store moves to that partition
-    /// once nothing exclusive holds it, and they are admitted there.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     pub(crate) fn progress(&mut self, stage: &mut Stage<'_>) -> Result<(), StorageError> {
         if stage.store.gate().held() {
             return Ok(());
@@ -437,8 +408,7 @@ impl Identity {
         Ok(())
     }
 
-    /// The store moved: a provider whose own identity it holds is admitted, and one whose it left
-    /// waits until the store returns to it or its next provider settles.
+    /// docs/spec/runtime/kernel.yaml, Admitted
     fn verify(&mut self, stage: &mut Stage<'_>) {
         let key = stage.calls.standing().key.clone();
         let identity = stage.calls.identity();
@@ -466,8 +436,7 @@ impl Identity {
         }
     }
 
-    /// Runs the provider as the identity the store holds: its calls begin and its watches read
-    /// again, and `onChange` reports, once, whether that is an identity (`authenticated`).
+    /// docs/spec/runtime/kernel.yaml, Admitted
     fn admit(&mut self, provider: u32, authenticated: bool, reread: bool, stage: &mut Stage<'_>) {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
@@ -496,8 +465,7 @@ impl Identity {
     }
 }
 
-/// Moves `entry`, the provider `provider`, to `state`, keeping `signing` the providers that sign
-/// out.
+/// docs/spec/runtime/kernel.yaml, Admitted
 fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider, state: State) {
     if state == State::SignedOut {
         signing.insert(provider);
@@ -507,8 +475,7 @@ fn enter_state(signing: &mut BTreeSet<u32>, provider: u32, entry: &mut Provider,
     entry.state = state;
 }
 
-/// Gates the calls made as `provider`, and ranks its claim on the session by whether the store
-/// now serves it.
+/// docs/spec/runtime/kernel.yaml, Admitted
 fn gate(claims: &mut Claims, provider: u32, gate: Gate, stage: &mut Stage<'_>) {
     stage.calls.gate(provider, gate, stage.outbox);
     claims.serve(provider, gate == Gate::Admitted);

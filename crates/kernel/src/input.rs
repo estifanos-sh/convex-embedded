@@ -1,4 +1,4 @@
-//! The core's calls and the inputs a host hands it.
+//! docs/spec/runtime/kernel.yaml, Turn
 
 use crate::client::Arrived;
 use crate::reads::Reads;
@@ -10,9 +10,7 @@ use value::Time;
 use super::{ClientState, Core, Phase, partial, slot};
 
 impl Core {
-    /// The reply the store gives one call of the table, answered now. A transfer's call is the
-    /// core's own: it reads and writes only through the operation it names while that operation
-    /// is outstanding.
+    /// docs/spec/runtime/kernel.yaml, Transferred
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
         if matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_)) {
@@ -41,8 +39,7 @@ impl Core {
         }
     }
 
-    /// Where the book last found the peer `key`, for a dial by key: none for a key it never
-    /// found, or one that is not 32 bytes (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/sync/peers.yaml, Dialed
     pub(super) fn book(&self, key: &[u8]) -> Message {
         let found = match <&[u8; 32]>::try_from(key) {
             Ok(key) => self.store.book().read(key),
@@ -59,7 +56,7 @@ impl Core {
         }
     }
 
-    /// The host's slot answered a read or a write (docs/spec/sync/keys.yaml, Slot).
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
     pub(super) fn slotted(&mut self, input: CoreInput<'_>) {
         match input {
             CoreInput::Slotted {
@@ -83,7 +80,7 @@ impl Core {
         }
     }
 
-    /// One input of a turn, before the turn's work: a socket's frame joins `frames`.
+    /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     pub(super) fn input<'a>(
         &mut self,
@@ -123,7 +120,7 @@ impl Core {
         }
     }
 
-    /// A session handle's open or close, or one of the endpoint's link events.
+    /// docs/spec/runtime/kernel.yaml, Listened
     pub(super) fn peer(&mut self, now: Time, input: CoreInput<'_>) {
         if let CoreInput::Session { call, open } = input {
             self.peers.share(call, open);
@@ -133,10 +130,7 @@ impl Core {
         }
     }
 
-    /// A DNS-SD resolve or browse the host reported, written to the book, or the wanted set
-    /// (docs/spec/sync/peers.yaml, Book). A resolve of a key not wanted is ignored. A key that is
-    /// not 32 bytes, or addresses that end inside one, is not the host's to send: it fails the
-    /// store as any input that does not decode.
+    /// docs/spec/runtime/kernel.yaml, Listened; docs/spec/sync/peers.yaml, Book
     pub(super) fn found(&mut self, input: &CoreInput<'_>) {
         let written = match input {
             CoreInput::Found { key, addresses } => {
@@ -166,7 +160,7 @@ impl Core {
         }
     }
 
-    /// The reads a call encodes, answered in order as one store job.
+    /// docs/spec/runtime/kernel.yaml, Transferred; docs/spec/runtime/calls.yaml, Reads
     pub(super) fn read(&mut self, request: &[u8]) -> Message {
         let reads = Reads {
             handlers: self.handlers.as_ref(),
@@ -185,9 +179,7 @@ impl Core {
         }
     }
 
-    /// Reads chunk `index` of what the unanswered POST `op` sends into the host's reusable
-    /// buffer, after `storage::CHUNK_ROOM` bytes of nonce space. A chunk past the end, or of a
-    /// POST no longer outstanding, answers `false`.
+    /// docs/spec/runtime/kernel.yaml, Transferred
     pub fn transfer(
         &mut self,
         now: Time,
@@ -202,8 +194,7 @@ impl Core {
         })
     }
 
-    /// Appends `piece` to the stage the unanswered read `op` fills; a read no longer
-    /// outstanding has no stage, and its bytes are refused as an ended stage's are.
+    /// docs/spec/runtime/kernel.yaml, Transferred
     pub fn append(&mut self, now: Time, op: u32, piece: &[u8]) -> Result<(), StorageError> {
         self.store.clock().write(now);
         #[cfg(unix)]
@@ -258,9 +249,7 @@ impl Core {
         }
     }
 
-    /// Takes the host's `inputs` (each a `CoreInput`, encoded in turn) in order, does at most one
-    /// bounded unit of maintenance, and answers the reply holding the step and then the effects
-    /// the outbox released. Inputs that refuse to decode take none of them.
+    /// docs/spec/runtime/kernel.yaml, Turn
     pub fn exchange(&mut self, now: Time, inputs: &[u8]) -> Vec<u8> {
         self.slot.sealed = false;
         let mut reader = Reader::new(inputs);
@@ -277,8 +266,7 @@ impl Core {
     }
 }
 
-/// A turn's inputs that refused to decode, whole: what the codec expected where, which input it
-/// read, and the turn's length, so a truncated turn reads as one.
+/// docs/spec/runtime/kernel.yaml, Turn
 #[cold]
 #[optimize(size)]
 #[inline(never)]

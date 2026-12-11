@@ -1,13 +1,11 @@
-//! What the rooms report to the host: routes, rooms, convictions and removals, built again only
-//! once an input moved the rooms since the last build.
+//! docs/spec/runtime/dispatch.yaml, Reported
 
 use super::{
     Author, BTreeMap, BTreeSet, PeersPlace, PeersRemoval, PeersRoom, PeersRoute, PeersUser, Rooms,
     Route, Scope,
 };
 
-/// docs/spec/sync/peers.yaml, Observed: the rooms' part of the `peers` report and the devices of
-/// this account their proofs convict, as the last input that moved the rooms left them.
+/// docs/spec/runtime/dispatch.yaml, Reported; docs/spec/sync/peers.yaml, Observed
 #[derive(Default)]
 pub(crate) struct Reported {
     pub(crate) routes: Vec<PeersRoute>,
@@ -16,12 +14,12 @@ pub(crate) struct Reported {
     pub(crate) convicted: BTreeSet<[u8; 32]>,
 }
 
-/// For the bench alone: how many times the rooms' report was built.
+/// docs/spec/runtime/dispatch.yaml, Harness, Reported
 #[cfg(feature = "counters")]
 pub static REPORTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Rooms {
-    /// The report as the rooms stand, built again where an input moved them since the last build.
+    /// docs/spec/runtime/dispatch.yaml, Reported
     pub(crate) fn reported(&mut self) -> &Reported {
         if self.reported.is_none() {
             #[cfg(feature = "counters")]
@@ -36,8 +34,7 @@ impl Rooms {
         self.reported.get_or_insert_default()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each room author's route, `held`, `heard` and `via`,
-    /// with its room, the audience row's id, and its member, the account and device places.
+    /// docs/spec/sync/peers.yaml, Observed
     fn routes(&self) -> Vec<PeersRoute> {
         self.held
             .values()
@@ -59,10 +56,7 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each audience room's member accounts by the user its
-    /// verified log roots, this device alone left out: the turns held and heard of its devices,
-    /// summed, and the user whose device this end takes them from, the member itself where a device
-    /// of its own carries one, none while no link does.
+    /// docs/spec/sync/peers.yaml, Observed
     fn rooms(&self) -> Vec<PeersRoom> {
         self.held
             .iter()
@@ -131,8 +125,7 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Leave; docs/spec/sync/peers.yaml, Scope: the devices of this
-    /// device's own account, other than itself, that a proof one of its rooms holds convicts.
+    /// docs/spec/sync/keys.yaml, Leave; docs/spec/sync/peers.yaml, Scope
     fn convicted(&self) -> BTreeSet<[u8; 32]> {
         self.held
             .iter()
@@ -155,8 +148,7 @@ impl Rooms {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each membership removal pending at this device, with
-    /// the count of the room's member devices whose frames show they hold it.
+    /// docs/spec/sync/peers.yaml, Observed
     fn removals(&self) -> Vec<PeersRemoval> {
         self.held
             .iter()

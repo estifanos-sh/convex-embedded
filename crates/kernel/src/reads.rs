@@ -1,6 +1,4 @@
-//! The core's reads: every read of the store a host asks for, many to a call, answered in order
-//! at the one state the core stands in. A read that fails answers
-//! `Failed` and the others still answer.
+//! docs/spec/runtime/calls.yaml, Reads
 
 use std::cell::Cell;
 
@@ -10,7 +8,7 @@ use storage::EmbeddedStore;
 use crate::calls::Calls;
 use crate::handlers::Handlers;
 
-/// What the core's reads cost so far, as plain integers the bench reads.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[derive(Default)]
 pub(crate) struct Tally {
     reads: Cell<u64>,
@@ -20,7 +18,7 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    /// Watches run again because an identity was admitted, withdrawn, or the store moved.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     pub(crate) fn reread(&self, count: u64) {
         self.rereads.set(self.rereads.get() + count);
     }

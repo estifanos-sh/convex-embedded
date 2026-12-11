@@ -1,8 +1,4 @@
-//! The keyrings of one partition (docs/spec/sync/keys.yaml, Held): the signed-in user's account,
-//! the member accounts its audiences name, and each audience it reads or seals to. Each log is
-//! verified once from what the store holds and extended by each answer past its tip; each
-//! generation key is opened once under the device key and kept only in memory, as is each sender
-//! key once a value names it.
+//! docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Holdings, Opened
 
 mod acts;
 mod answers;
@@ -48,27 +44,21 @@ const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";
 const RECIPIENTS: &str = "_embedded/keyrings:recipients";
 const FIND: &str = "_embedded/keyrings:find";
-/// The entries, recipients or sender records one read answers; the next read starts where it
-/// ended.
+/// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
-/// docs/spec/sync/keys.yaml, Paged: the wraps, or the staged `Remove`s, one staging page carries.
-/// Each spends two of a call's index ranges (its member's newest entry and its wrap), so a full page
-/// spends half of them, the rest left to the call's own.
+/// docs/spec/sync/keys.yaml, Paged
 const STAGED: usize = Limits::INDEX_RANGES / 4;
 
-/// Why a value did not open.
+/// docs/spec/fields/sealed.yaml, Unkeyed
 pub(crate) enum Unopened {
-    /// The deployment has not answered a read the key waits on.
+    /// docs/spec/fields/sealed.yaml, Unkeyed
     Unloaded,
-    /// No key this device holds or was answered opens it: what is missing.
+    /// docs/spec/fields/sealed.yaml, Unkeyed
     Unheld(&'static str),
     Forged,
 }
 
-/// The verifier's holdings: every account log verified, the root of each of its entries' digests,
-/// the roots of the logs each device was ever held by, each key's recipients read whole, the length
-/// the deployment last answered a read of each account log, and the account logs that refused an
-/// entry, which no read extends past it.
+/// docs/spec/sync/sealer.yaml, Holdings
 #[derive(Default)]
 struct Holdings {
     accounts: BTreeMap<Digest, Log>,
@@ -80,8 +70,7 @@ struct Holdings {
 }
 
 impl Holdings {
-    /// docs/spec/sync/keys.yaml, Anchored: the account log `root`'s entries past its first `from`,
-    /// each a tip an anchor may name, and the devices it holds, whichever path verified the log.
+    /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Holdings
     fn index(&mut self, root: &Digest, from: u64) {
         let Some(log) = self.accounts.get(root) else {
             return;
@@ -125,67 +114,53 @@ impl Held for Holdings {
     }
 }
 
-/// One log as held: its entries decoded and as they arrived, and its verified state once every
-/// account it names is held.
+/// docs/spec/sync/sealer.yaml, Holdings
 #[derive(Default)]
 struct Ring {
     entries: Vec<Entry>,
     stored: Vec<KeyringEntry>,
     log: Option<Log>,
-    /// Every account the log names a member, at its root, an `Add` or a `Key`'s recipients.
+    /// docs/spec/sync/sealer.yaml, Holdings
     named: BTreeSet<Digest>,
-    /// Each `Key`'s recipients pushed since the holdings last took them.
+    /// docs/spec/sync/sealer.yaml, Holdings
     filed: Vec<([u8; KEY_ID], Vec<Recipient>)>,
-    /// docs/spec/sync/keys.yaml, Staged: each audience `Key` an answer held whose recipients are
-    /// not yet read whole, by its id: its place among `stored` and the rows read so far.
+    /// docs/spec/sync/keys.yaml, Staged
     reading: BTreeMap<[u8; KEY_ID], (usize, Vec<KeyringRecipient>)>,
-    /// This device's entries past the tip, out of the log until the deployment orders them
-    /// (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     proposed: Option<Proposed>,
-    /// This device's entries the deployment ordered, in the log but settled only once they verify.
+    /// docs/spec/sync/sealer.yaml, Holdings
     ordered: Option<Ordered>,
-    /// The length the deployment last answered past this log's, read to before this device signs
-    /// on it.
+    /// docs/spec/sync/sealer.yaml, Holdings
     behind: u64,
-    /// The stored entries the store holds or is handed: a verified prefix (docs/spec/sync/keys.yaml,
-    /// Held).
+    /// docs/spec/sync/keys.yaml, Held
     kept: usize,
-    /// docs/spec/sync/keys.yaml, Split: an answer held another entry at the kept tip's place, so
-    /// the log stays as kept and nothing more is signed on it or sealed under it.
+    /// docs/spec/sync/keys.yaml, Split
     split: bool,
-    /// The signers of the entries an answer held in the place of kept ones, whom a successor drops
-    /// (docs/spec/sync/keys.yaml, Succeeded).
+    /// docs/spec/sync/keys.yaml, Succeeded
     apart: BTreeSet<[u8; 32]>,
 }
 
-/// Entries this device appended to a log, by the append carrying them, and the memberships they
-/// settle, owed again when the deployment orders another device's entries in their place.
+/// docs/spec/sync/sealer.yaml, Holdings
 struct Proposed {
     id: u64,
     prev: Digest,
     tip: Digest,
-    /// The log's length once they join it.
+    /// docs/spec/sync/sealer.yaml, Holdings
     length: u64,
     entries: Vec<KeyringEntry>,
     owed: Vec<Owed>,
-    /// The generation a removal's `Key` opens and this account's wrap of it.
+    /// docs/spec/sync/keys.yaml, Generation
     rekeyed: Option<(Key, Holder, KeyringWrap)>,
-    /// Whether it carries a fresh generation, which nothing seals before it settles.
+    /// docs/spec/sync/keys.yaml, Ordered
     rekeys: bool,
-    /// The generation it stages, kept past a refusal for the next re-key's
-    /// (docs/spec/sync/keys.yaml, Staged).
+    /// docs/spec/sync/keys.yaml, Staged
     staging: Option<Box<Draft>>,
 }
 
-/// The members whose wraps one staging page carries.
+/// docs/spec/sync/keys.yaml, Paged
 type Filed = Vec<Digest>;
 
-/// docs/spec/sync/keys.yaml, Staged: a fresh generation this device stages on an audience: its key,
-/// its link to the generation `older` it replaces, its own account's wrap, each member's wrap at
-/// the recipient it was wrapped to, the members whose wraps a page the deployment answered filed,
-/// and each page unanswered. A `Key` refused for an entry ordered ahead of it keeps
-/// it, so the next signs on the new tip and stages only what it lacks; another generation, or a
-/// member it wrapped no longer named at that recipient, ends it.
+/// docs/spec/sync/keys.yaml, Staged
 struct Draft {
     key: Key,
     holder: Holder,
@@ -211,7 +186,7 @@ impl Draft {
         }
     }
 
-    /// Whether a re-key of the generation `older` to `current` signs this staging's `Key`.
+    /// docs/spec/sync/keys.yaml, Staged
     fn holds(&self, older: &[u8; KEY_ID], current: &BTreeMap<Digest, [u8; 32]>) -> bool {
         self.older == *older
             && self
@@ -220,16 +195,14 @@ impl Draft {
                 .all(|(member, (recipient, _))| current.get(member) == Some(recipient))
     }
 
-    /// The generation it opens and this account's wrap of it, once its `Key` is ordered.
+    /// docs/spec/sync/keys.yaml, Staged
     fn opened(self) -> Option<(Key, Holder, KeyringWrap)> {
         let own = self.own?;
         Some((self.key, self.holder, own))
     }
 }
 
-/// This device's entries the deployment answered the head, through the log's `length`: the
-/// memberships they settle are paid, and the generation they open is taken, only once the log
-/// verifies them (docs/spec/sync/keys.yaml, Ordered).
+/// docs/spec/sync/keys.yaml, Ordered
 struct Ordered {
     length: u64,
     owed: Vec<Owed>,
@@ -237,9 +210,7 @@ struct Ordered {
     rekeys: bool,
 }
 
-/// A root this device appended, out of every log until the deployment answers it the head
-/// (docs/spec/sync/keys.yaml, Ordered): an account's, or an audience's with its first members, the
-/// generation it opened and this device's own wrap of it.
+/// docs/spec/sync/keys.yaml, Ordered
 struct Rooted {
     name: Option<(String, String)>,
     root: Digest,
@@ -251,13 +222,12 @@ struct Rooted {
 }
 
 impl Ring {
-    /// An entry whose recipients, a `Key`'s, are held whole: the store's, or this device's own.
+    /// docs/spec/sync/keys.yaml, Staged
     fn push(&mut self, stored: KeyringEntry) -> Result<(), seal::SealError> {
         self.pushed(stored, true)
     }
 
-    /// An entry an answer held: an audience `Key`'s recipients are read apart, page by page
-    /// (docs/spec/sync/keys.yaml, Staged).
+    /// docs/spec/sync/keys.yaml, Staged
     fn pushed(&mut self, stored: KeyringEntry, whole: bool) -> Result<(), seal::SealError> {
         let mut input = Reader::new(&stored.bytes);
         let entry = Entry::decode(&mut input).map_err(seal::SealError::layout)?;
@@ -275,8 +245,7 @@ impl Ring {
             {
                 self.named.insert(member.key);
             }
-            // docs/spec/sync/keys.yaml, Invited: the joiner's account log is read through the
-            // audience as an added account's is, or no member verifies its `Invited`.
+            // docs/spec/sync/keys.yaml, Invited
             Op::Invited { member, .. } => {
                 self.named.insert(*member);
             }
@@ -300,9 +269,7 @@ impl Ring {
         self.entries.last().and_then(|entry| entry.digest().ok())
     }
 
-    /// Whether this device may sign on the tip: no append of its own unanswered or unverified,
-    /// the log read to the length the deployment last answered, and every entry held verified,
-    /// `verified` long (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     fn settled(&self, verified: u64) -> bool {
         self.proposed.is_none()
             && self.ordered.is_none()
@@ -311,7 +278,7 @@ impl Ring {
             && verified == self.length()
     }
 
-    /// Whether a fresh generation of this device's is unanswered or unverified.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn rekeying(&self) -> bool {
         self.proposed
             .as_ref()
@@ -319,8 +286,7 @@ impl Ring {
             || self.ordered.as_ref().is_some_and(|ordered| ordered.rekeys)
     }
 
-    /// The first entry a read of this log asks for: the kept tip's, so an answer that holds
-    /// another entry in its place is seen (docs/spec/sync/keys.yaml, Split).
+    /// docs/spec/sync/keys.yaml, Split
     fn from(&self) -> u64 {
         self.length().saturating_sub(1)
     }
@@ -332,7 +298,7 @@ impl Ring {
         }
     }
 
-    /// The root an audience log's second entry names it the successor of.
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn succeeds(&self) -> Option<Digest> {
         match &self.entries.get(1)?.body.op {
             Op::Succeeds { root, .. } => Some(*root),
@@ -340,8 +306,7 @@ impl Ring {
         }
     }
 
-    /// Verifies the log from its root once, then extends it by the entries past its tip, keeping
-    /// those before one it refuses or waits on (docs/spec/sync/keys.yaml, Anchored).
+    /// docs/spec/sync/keys.yaml, Anchored
     fn verify(&mut self, held: &dyn Held) -> Result<(), seal::SealError> {
         if self.log.is_none() {
             let first = self
@@ -356,7 +321,7 @@ impl Ring {
         }
     }
 
-    /// The entries of the verified prefix of `length` not yet handed to the store, handed.
+    /// docs/spec/sync/keys.yaml, Held
     fn keep(&mut self, root: Digest, length: u64, unkept: &mut KeyringsHeld) {
         let length = usize::try_from(length)
             .unwrap_or(usize::MAX)
@@ -369,8 +334,7 @@ impl Ring {
         self.kept = self.kept.max(length);
     }
 
-    /// Drops the entries past the verified tip, which a refused answer left
-    /// (docs/spec/sync/keys.yaml, Split).
+    /// docs/spec/sync/keys.yaml, Split
     fn refused(&mut self, length: u64) {
         let length = usize::try_from(length).unwrap_or(usize::MAX);
         if self.stored.len() <= length {
@@ -400,7 +364,7 @@ impl Ring {
         *self = rebuilt;
     }
 
-    /// Drops every entry of a log no answer has rooted yet, its pending append kept.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn clear(&mut self) {
         self.entries.clear();
         self.stored.clear();
@@ -409,8 +373,7 @@ impl Ring {
         self.reading.clear();
     }
 
-    /// A page of the recipients of the `Key` `id`, the last when `done`: once whole they are filed
-    /// beside its entry, as the store keeps them (docs/spec/sync/keys.yaml, Staged).
+    /// docs/spec/sync/keys.yaml, Staged
     fn recipients(&mut self, id: &[u8; KEY_ID], page: Vec<KeyringRecipient>, done: bool) -> bool {
         let Some((_, rows)) = self.reading.get_mut(id) else {
             return false;
@@ -443,12 +406,11 @@ impl Ring {
     }
 }
 
-/// This device's account: its log and its newest generation, opened under the device key.
+/// docs/spec/sync/sealer.yaml, Opened
 struct Account {
     root: Digest,
     opened: Option<(Key, Holder)>,
-    /// Each older generation opened through the link of the one after it, by its public half:
-    /// what an audience not yet re-keyed past a removal is wrapped to.
+    /// docs/spec/sync/sealer.yaml, Opened
     older: BTreeMap<[u8; 32], (Key, Holder)>,
 }
 
@@ -475,7 +437,7 @@ impl Wraps {
         }
     }
 
-    /// The root's newest generation moved to `newest`: a wrap of it is coming unless one is held.
+    /// docs/spec/sync/sealer.yaml, Opened
     fn ask(&mut self, newest: Option<&[u8; KEY_ID]>) {
         if let Self::Answered(held) = self
             && !held.iter().any(|wrap| Some(&wrap.key) == newest)
@@ -491,10 +453,10 @@ impl Wraps {
     }
 }
 
-/// A member account as an audience is wrapped to it: its root and newest public half.
+/// docs/spec/sync/keys.yaml, Recipient
 type Grantee = (Digest, [u8; 32]);
 
-/// What the deployment answered of the root naming an audience row.
+/// docs/spec/sync/keys.yaml, Rooted
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Found {
     Asked,
@@ -502,53 +464,42 @@ enum Found {
     Rooted(Digest),
 }
 
-/// An audience as this device reads and seals it.
+/// docs/spec/sync/sealer.yaml, Opened
 struct Audience {
     ring: Ring,
-    /// The deployment's answer of its root: `None` until answered.
+    /// docs/spec/sync/keys.yaml, Rooted
     found: Found,
     wrap: Asked<KeyringWrap>,
-    /// Each generation opened, by ordinal.
+    /// docs/spec/sync/sealer.yaml, Opened
     opened: BTreeMap<u32, (Key, Holder)>,
-    /// Each generation's sender records, by sender id, as they arrived.
+    /// docs/spec/sync/sealer.yaml, Opened
     records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
-    /// Each generation's verified sender keys, by sender id.
+    /// docs/spec/sync/sealer.yaml, Opened
     senders: BTreeMap<(u32, [u8; KEY_ID]), Key>,
-    /// Each generation's sender records that no log entry can admit and no signature or wrap
-    /// verifies, never opened again.
+    /// docs/spec/sync/sealer.yaml, Opened
     unverified: BTreeSet<(u32, [u8; KEY_ID])>,
-    /// This device's sender key of the newest generation.
+    /// docs/spec/sync/sealer.yaml, Opened
     own: Option<(u32, Key)>,
-    /// The deployment refused this device's root of the row: it roots it no more until a `find`
-    /// answer moves.
+    /// docs/spec/sync/keys.yaml, Ordered
     refused: bool,
-    /// docs/spec/sync/keys.yaml, Staged: the generation this device staged whose `Key` the
-    /// deployment refused, which its next re-key signs again.
+    /// docs/spec/sync/keys.yaml, Staged
     staging: Option<Box<Draft>>,
-    /// The handles a value named that a read of the records they prefix, asked after the value
-    /// was met, answered without a new one, so the value is Unkeyed; and the handles a value
-    /// waits on, whose read is held until a record opens it.
+    /// docs/spec/sync/sealer.yaml, Opened
     exhausted: BTreeSet<(u32, [u8; HANDLE])>,
     missing: BTreeMap<u32, BTreeSet<[u8; HANDLE]>>,
-    /// The sender id a handle's read pages after while the records it prefixes fill whole pages;
-    /// absent, the read pages from the prefix.
+    /// docs/spec/sync/keys.yaml, Sender; docs/spec/sync/sealer.yaml, Asked
     paged: BTreeMap<(u32, [u8; HANDLE]), [u8; KEY_ID]>,
-    /// A read of this keyring the deployment refused: what it waited on is not coming.
+    /// docs/spec/sync/sealer.yaml, Asked
     failed: bool,
-    /// docs/spec/sync/keys.yaml, Succeeded: the successor the deployment named, read and verified
-    /// until this device adopts it, and the log this one succeeded, whose values keep opening.
+    /// docs/spec/sync/keys.yaml, Succeeded
     next: Option<Box<Self>>,
     prior: Option<Box<Self>>,
-    /// docs/spec/sync/keys.yaml, Reappended: the length of the succeeded log through which this
-    /// device found nothing left to re-append here, and this log's length it found that at. What
-    /// it dropped is decided by the members this log names, so a log that moved is walked again
-    /// from the newest re-append.
+    /// docs/spec/sync/keys.yaml, Reappended
     reappending: (u64, u64),
 }
 
 impl Audience {
-    /// Ends the wait of the handle `handle` of the generation `at`, opened or refused for good,
-    /// and with it the read of its records.
+    /// docs/spec/sync/sealer.yaml, Opened
     fn settle(&mut self, at: u32, handle: [u8; HANDLE]) {
         if let Some(waiting) = self.missing.get_mut(&at) {
             waiting.remove(&handle);
@@ -582,15 +533,12 @@ impl Audience {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: the successions the row passed through to this log's
-    /// root and the ordinal among the row's generations of its first, as its verified `Succeeds`
-    /// states them, so a device that first meets the row past a succession reads what one that
-    /// witnessed it counted.
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn succession(&self) -> (u32, u32) {
         self.ring.log.as_ref().map_or_default(Log::succession)
     }
 
-    /// This audience, its successor or a log it succeeded, whichever `root` roots.
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn chained(&mut self, root: &Digest) -> Option<&mut Self> {
         if self.root() == Some(*root) {
             return Some(self);
@@ -607,8 +555,7 @@ impl Audience {
             .and_then(|prior| prior.chained(root))
     }
 
-    /// The log of the row's generation `at`, an envelope's ordinal, and that generation's ordinal
-    /// in it (docs/spec/sync/keys.yaml, Succeeded).
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn era(&mut self, at: u32) -> Option<(&mut Self, u32)> {
         match at.checked_sub(self.succession().1) {
             Some(local) => Some((self, local)),
@@ -616,7 +563,7 @@ impl Audience {
         }
     }
 
-    /// The `depth`th log of the chain this audience ends: itself, then each it succeeded.
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn nth(&mut self, depth: usize) -> Option<&mut Self> {
         match depth.checked_sub(1) {
             None => Some(self),
@@ -631,8 +578,7 @@ impl Audience {
         }
     }
 
-    /// Takes the held wrap of the newest generation its verified log names, the one it seals
-    /// under, whichever order the wraps were kept in.
+    /// docs/spec/sync/sealer.yaml, Opened
     fn newest(&mut self, wraps: &BTreeMap<Digest, Vec<KeyringWrap>>) {
         let newest = self.ring.log.as_ref().and_then(Log::key).map(|(id, _)| *id);
         self.wrap = self
@@ -656,13 +602,10 @@ impl Audience {
     }
 }
 
-/// A member this device adds to an audience, or removes from it, once both are held
-/// (docs/spec/sync/keys.yaml, Added), kept in the store until its entry is ordered.
+/// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
 type Owed = KeyringOwed;
 
-/// One owed membership: whether a removal, then its audience, user, membership row and the push
-/// that owed it; removals sort first, so a row deleted and another inserted in one push leaves the
-/// user a member.
+/// docs/spec/sync/sealer.yaml, Owes
 type Debt = (bool, String, String, String, String, String, u64);
 
 fn owing(owed: &Owed) -> Debt {
@@ -677,8 +620,7 @@ fn owing(owed: &Owed) -> Debt {
     )
 }
 
-/// What an open owes no more: a membership row's settled entry, by whether a removal, the row, the
-/// user it names and the push that owed it.
+/// docs/spec/sync/sealer.yaml, Owes
 type Settled = (bool, String, String, u64);
 
 fn settled(owed: &Owed) -> Settled {
@@ -690,41 +632,30 @@ fn settled(owed: &Owed) -> Settled {
     )
 }
 
-/// docs/spec/sync/peers.yaml, Room, Scope: an audience this device trusts whose verified log admits
-/// its account, or its account's own log, as the logs it verified alone name it: its root, each
-/// member account with the devices its verified log names, and the accounts a membership delete
-/// this device holds removed, and the account roots the audience log's ordered `Remove`s removed.
+/// docs/spec/sync/peers.yaml, Room, Scope
 pub(crate) struct Seated {
     pub(crate) scope: crate::rooms::Scope,
     pub(crate) root: Digest,
     pub(crate) me: room::Author,
     pub(crate) members: Vec<room::Member>,
-    /// The user each member account's verified log roots, by that account's root
-    /// (docs/spec/sync/peers.yaml, Observed).
+    /// docs/spec/sync/peers.yaml, Observed
     pub(crate) users: BTreeMap<Digest, String>,
     pub(crate) withheld: Vec<u32>,
     pub(crate) removed: Vec<Digest>,
-    /// The newest root's audience log as this device verified it: its chain digest and era at
-    /// each length from 0, and each root it succeeded, oldest first, as their logs stand
-    /// (docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded).
+    /// docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded
     pub(crate) log: Vec<(Digest, room::Era)>,
     pub(crate) before: Vec<Vec<(Digest, room::Era)>>,
-    /// docs/spec/sync/peers.yaml, Room: whether this device holds `log` read through the length
-    /// the deployment last answered, every entry it holds verified.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) read: bool,
-    /// docs/spec/sync/keys.yaml, Added: each membership delete this device's own run made that the
-    /// log has not ordered: the removed account's root and the log's length at the delete.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) deleted: Vec<(Digest, u32)>,
-    /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets the room's frames write.
+    /// docs/spec/sync/peers.yaml, Checked
     pub(crate) tables: room::Tables,
     /// docs/spec/sync/peers.yaml, Projected
     pub(crate) rule: room::Rule,
 }
 
-/// docs/spec/sync/peers.yaml, Room, Ranked: the audience `held`'s newest log `log` as a room's
-/// order reads it, its chain digest and era at each length from 0, at the successions its
-/// `Succeeds` states, and each root it succeeded that this device holds, oldest first, one
-/// succession apart (docs/spec/sync/keys.yaml, Succeeded).
+/// docs/spec/sync/peers.yaml, Room, Ranked; docs/spec/sync/keys.yaml, Succeeded
 fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
     let mut priors = Vec::new();
     let mut prior = held.prior.as_deref();
@@ -752,11 +683,10 @@ fn eras(held: &Audience, log: &Log) -> (Chain, Vec<Chain>) {
     (chain(&held.ring, log, newest), chains)
 }
 
-/// One root's audience log as a room's order reads it: its chain digest and era at each length.
+/// docs/spec/sync/peers.yaml, Room, Ranked
 type Chain = Vec<(Digest, room::Era)>;
 
-/// The log `log` of the keyring `ring` as a room's order reads it, its root `successions` past the
-/// row's first: its chain digest and era at each length from 0.
+/// docs/spec/sync/peers.yaml, Room, Ranked
 fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     let era = |removals: u32| room::Era {
         successions,
@@ -774,7 +704,7 @@ fn chain(ring: &Ring, log: &Log, successions: u32) -> Chain {
     chain
 }
 
-/// The hosted id of an audience row as this device holds it, the store's or, with none, itself.
+/// docs/spec/sync/keys.yaml, Rooted
 pub(crate) type Resolve<'r> = &'r dyn Fn(&str, &str) -> Option<String>;
 
 pub(crate) struct Keys {
@@ -782,164 +712,123 @@ pub(crate) struct Keys {
     user: String,
     device: Device,
     holdings: Holdings,
-    /// Every account log held, verified or not yet.
+    /// docs/spec/sync/sealer.yaml, Holdings
     rings: BTreeMap<Digest, Ring>,
-    /// The roots of `rings`, by the user each names.
+    /// docs/spec/sync/sealer.yaml, Holdings
     logs: BTreeMap<String, BTreeSet<Digest>>,
     account: Option<Account>,
-    /// The deployment's answer of this user's own account roots.
+    /// docs/spec/sync/keys.yaml, Trusted
     found: Option<Vec<Digest>>,
     audiences: BTreeMap<(String, String), Audience>,
-    /// The account roots each other user's directory row answered.
+    /// docs/spec/sync/keys.yaml, Trusted
     users: BTreeMap<String, Option<Vec<Digest>>>,
-    /// docs/spec/sync/keys.yaml, Added: each user a membership row of an audience row named,
-    /// delivered deleted, by audience and user: the row, and the audience log's length when it was,
-    /// none while no log was held. Until the log removes the user past that length, nothing is
-    /// sealed to the audience; kept in the store, so a restart forgets none.
+    /// docs/spec/sync/keys.yaml, Added
     deleted: BTreeMap<(String, String, String), Deleted>,
-    /// The pending deletes whose user's accounts are not yet known, by user, audience table and row.
+    /// docs/spec/sync/keys.yaml, Added
     unknown: BTreeSet<(String, String, String)>,
-    /// docs/spec/sync/keys.yaml, Anchored: the membership rows this device holds live, by audience
-    /// and user, the rows of each: a member a re-key removes for an unvouched `Add` is added again
-    /// while one is held.
+    /// docs/spec/sync/keys.yaml, Anchored
     rows: BTreeMap<(String, String, String), BTreeSet<String>>,
-    /// The pending deletes whose user the audience's log added at or past the length it held when
-    /// the delete was delivered: each owes the `Remove` the delete's writer may never append.
+    /// docs/spec/sync/keys.yaml, Added
     unadded: BTreeSet<(String, String, String)>,
-    /// The audiences whose log moved, and the users whose accounts may have, since the pending
-    /// deletes were last looked at: a turn looks at theirs alone.
+    /// docs/spec/sync/keys.yaml, Added
     pruning: BTreeSet<(String, String)>,
     named: BTreeSet<String>,
-    /// The account root first seen for each other user, verified naming it: the one this device
-    /// adds that user under and trusts an invitation of, whatever root the directory answers
-    /// later, kept in the store (docs/spec/sync/keys.yaml, Appended, Trusted).
+    /// docs/spec/sync/keys.yaml, Appended, Trusted
     pins: BTreeMap<String, Digest>,
-    /// The accounts this device's own account admitted to an audience it verified
-    /// (docs/spec/sync/keys.yaml, Trusted).
+    /// docs/spec/sync/keys.yaml, Trusted
     vouched: BTreeSet<Digest>,
-    /// Every account a verified audience log admitted: the account logs the store keeps.
+    /// docs/spec/sync/keys.yaml, Held
     admitted: BTreeSet<Digest>,
-    /// Account logs verified past what the store keeps, kept once an audience admits them.
+    /// docs/spec/sync/keys.yaml, Held
     unanchored: BTreeSet<Digest>,
     owed: BTreeMap<Debt, Owed>,
-    /// Each membership row whose entry the deployment ordered while the queued push that owed it
-    /// is queued: owed no more at an open (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     settled: BTreeMap<Settled, Owed>,
-    /// Each audience by its root, once one is held or answered.
+    /// docs/spec/sync/sealer.yaml, Holdings
     roots: BTreeMap<Digest, (String, String)>,
-    /// The audiences a log's verification waits on an account log for, by that account.
+    /// docs/spec/sync/sealer.yaml, Holdings
     waiting: BTreeMap<Digest, BTreeSet<(String, String)>>,
-    /// docs/spec/sync/keys.yaml, Generation: the audiences each account a verified log names is
-    /// named in; the audiences whose newest generation wraps another member account at a
-    /// generation older than its newest verified one; and those of them a seal waits on.
+    /// docs/spec/sync/keys.yaml, Generation
     membership: BTreeMap<Digest, BTreeSet<(String, String)>>,
     behind: BTreeSet<(String, String)>,
     wanted: BTreeSet<(String, String)>,
-    /// docs/spec/fields/sealed.yaml, Served: the audiences holding a sender record this device
-    /// signed, by the record's handle.
+    /// docs/spec/fields/sealed.yaml, Served
     handles: BTreeMap<[u8; HANDLE], BTreeSet<(String, String)>>,
-    /// The account logs and audiences an answer moved since they were last verified.
+    /// docs/spec/sync/sealer.yaml, Holdings
     touched: BTreeSet<Digest>,
     appends: Vec<remote::KeyringAppend>,
     appended: u64,
-    /// The log each unanswered append of entries extends, by the append.
+    /// docs/spec/sync/keys.yaml, Ordered
     proposals: BTreeMap<u64, Digest>,
-    /// The audience each unanswered staging page stages a generation of, by the append.
+    /// docs/spec/sync/keys.yaml, Staged
     pages: BTreeMap<u64, Digest>,
-    /// Each unanswered root, by the append carrying it.
+    /// docs/spec/sync/keys.yaml, Ordered
     rootings: BTreeMap<u64, Rooted>,
-    /// docs/spec/sync/keys.yaml, Recovery: the account root this device owes, whose recovery
-    /// code its slot is to answer before the root is appended, and that code once it did.
+    /// docs/spec/sync/keys.yaml, Recovery
     recovering: Option<Digest>,
     recovery: Option<Code>,
-    /// This device's sender record each unanswered append carries, by the append.
+    /// docs/spec/sync/keys.yaml, Ordered
     unsent: BTreeMap<u64, KeyringUnsent>,
-    /// This device's sender records an append answered with an error, sent again at the next
-    /// answer the deployment gives (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     resending: Vec<KeyringUnsent>,
-    /// The deployment refused this device's account root, with that refusal: it roots none until
-    /// `find` moves.
+    /// docs/spec/sync/keys.yaml, Ordered, Unlocked
     unrooted: Option<Failure>,
-    /// The deployment refused a read of this device's own account, with that refusal: none is
-    /// rooted until an answer of it ends the refusal.
+    /// docs/spec/sync/keys.yaml, Ordered, Unlocked
     blind: Option<Failure>,
-    /// This device cannot sign its account's root: its principal is past a signed entry's bound
-    /// (docs/spec/sync/keys.yaml, Rooted), or the root it signed does not verify.
+    /// docs/spec/sync/keys.yaml, Rooted
     unrootable: Option<Failure>,
-    /// The wraps to this device of its account's generations the deployment answered, by account
-    /// root, each root's read asked again once its newest generation moves.
+    /// docs/spec/sync/sealer.yaml, Opened
     account_wraps: BTreeMap<Digest, Wraps>,
-    /// What this device signed or the deployment answered since the store last kept it.
+    /// docs/spec/sync/sealer.yaml, Turn
     unkept: KeyringsHeld,
-    /// The host's label of this device, which its account's root or link record seals
-    /// (docs/spec/sync/keys.yaml, Labeled).
+    /// docs/spec/sync/keys.yaml, Labeled
     label: String,
-    /// The account tip at which this device last found a link it shows, none since it moved.
+    /// docs/spec/sync/keys.yaml, Linked
     shows: Option<Digest>,
-    /// The one act a call of `_embedded/keys` started, which that call waits on.
+    /// docs/spec/sync/sealer.yaml, Restated
     act: Option<acts::Act>,
-    /// The code the recovery slot holds for an account root, as it last answered.
+    /// docs/spec/sync/keys.yaml, Recovery
     slotted: Option<(Digest, Code)>,
-    /// Each device's label opened, which its own entry fixes once (docs/spec/sync/keys.yaml,
-    /// Labeled).
+    /// docs/spec/sync/keys.yaml, Labeled
     labels: BTreeMap<[u8; 32], String>,
-    /// Whether this device added the current recovery member of its account, at the tip it found
-    /// so (docs/spec/sync/keys.yaml, Recovery).
+    /// docs/spec/sync/keys.yaml, Recovery
     minter: Option<(Digest, bool)>,
-    /// What `_embedded/keys` reads moved since the watches last heard (docs/spec/sync/keys.yaml,
-    /// Unlocked), and how many times it did.
+    /// docs/spec/sync/keys.yaml, Unlocked; docs/spec/sync/sealer.yaml, Restated
     restatements: u64,
     heard: u64,
-    /// How many keeps wrote a log entry, a wrap or a sender record, so a session tells its links
-    /// its tips again only when one moved (docs/spec/sync/peers.yaml, Keyrings).
+    /// docs/spec/sync/peers.yaml, Keyrings; docs/spec/sync/sealer.yaml, Turn
     pub(crate) moves: u64,
-    /// Counted work at open (docs/spec/sync/keys.yaml, Held).
+    /// docs/spec/sync/keys.yaml, Held; docs/spec/sync/sealer.yaml, Counted
     pub(crate) counted: Counted,
-    /// The membership tables whose rows add sealers, not readers (docs/spec/sync/keys.yaml, Sealer).
+    /// docs/spec/sync/keys.yaml, Sealer
     pub(crate) sealers: BTreeSet<String>,
-    /// docs/spec/sync/keys.yaml, Trusted: the inviter root each invite text this device unlocked
-    /// pinned, by the one audience it counts in.
+    /// docs/spec/sync/keys.yaml, Trusted
     links: BTreeMap<(String, String), Digest>,
-    /// docs/spec/sync/keys.yaml, Invited: each join this device filed, by its invite's token, and
-    /// the token each unanswered filing carries, by the append.
+    /// docs/spec/sync/keys.yaml, Invited
     entering: BTreeMap<String, invites::Join>,
     filing: BTreeMap<u64, String>,
-    /// The links minted invites owe the host's share.
+    /// docs/spec/sync/keys.yaml, Invited
     shares: Vec<(String, String)>,
-    /// docs/spec/sync/keys.yaml, Invited: each invite whose link a call before the last open
-    /// shared, by its audience row, with the url its link carries: registered in the turns until
-    /// its `Invite` is ordered, and continued by the next `keys.invite` call on that audience.
+    /// docs/spec/sync/keys.yaml, Invited
     resumed: BTreeMap<(String, String), (String, invites::Minted)>,
-    /// docs/spec/sync/keys.yaml, Anchored: the keyless audiences a removal of a device of this
-    /// account owes an `Anchor{}`, kept in the store.
+    /// docs/spec/sync/keys.yaml, Anchored
     anchors: BTreeSet<(String, String)>,
-    /// docs/spec/sync/keys.yaml, Invited: the joins that started this user over and whose
-    /// `Invited` the log ordered while their call waited, each by its token with its audience row.
+    /// docs/spec/sync/keys.yaml, Invited
     joined: BTreeMap<String, String>,
-    /// docs/spec/sync/keys.yaml, Slot: each device the store's keys were held under before this
-    /// one whose `Remove` is not yet ordered, a restore's predecessors, with the newest commit
-    /// sequence the queue held at the open that found it, 0 until that open's queue is read: their
-    /// `Remove`s go before any other append and every record queued past that sequence.
+    /// docs/spec/sync/keys.yaml, Slot
     predecessors: BTreeMap<[u8; 32], u64>,
-    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a proof a room of this
-    /// device holds convicts, whose `Remove`s this device owes while its account's log names them.
+    /// docs/spec/sync/keys.yaml, Leave
     convicted: BTreeSet<[u8; 32]>,
-    /// docs/spec/sync/keys.yaml, Ordered: the newest commit sequence a record may hold and still
-    /// be pushed while a sender record of this device's is unanswered, so its append is ordered
-    /// before any push that seals under it: the sequence before the first commit after it was
-    /// filed, and 0 for the records a reopen found queued beside one. `unbound` while a record
-    /// filed since no commit yet bounded.
+    /// docs/spec/sync/keys.yaml, Ordered
     sealing: Option<u64>,
     unbound: bool,
-    /// docs/spec/sync/keys.yaml, Added: each audience a direct pin heals, the root this account's
-    /// own add used there and the root the pin names.
+    /// docs/spec/sync/keys.yaml, Added
     healing: BTreeMap<(String, String), (Digest, Digest)>,
-    /// docs/spec/sync/keys.yaml, Recovery: the account root whose shown recovery code the user
-    /// typed back, a mark in the store: none is shown for it again, and its slot is kept.
+    /// docs/spec/sync/keys.yaml, Recovery
     confirmed: Option<Digest>,
 }
 
-/// The work an open and each value cost, which `bench-store scale seal` reads.
+/// docs/spec/sync/sealer.yaml, Counted
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Counted {
     pub(crate) verified: u64,
@@ -948,21 +837,17 @@ pub(crate) struct Counted {
     pub(crate) sealed: u64,
     pub(crate) wrapped: u64,
     pub(crate) succeeded: u64,
-    /// Pending deletes, and account logs scanned for their users, a turn looked at.
+    /// docs/spec/sync/sealer.yaml, Counted
     pub(crate) pruned: u64,
-    /// The generations this device took as its account's newest, each once however many ways
-    /// it could learn of it.
+    /// docs/spec/sync/sealer.yaml, Counted
     pub(crate) adopted: u64,
-    /// The generations a sender record's lookup of its ordinal visited, the audiences a sealed
-    /// file's lookup of its own sender visited, and the audiences a member account's fresh
-    /// generation was looked at in (docs/spec/sync/keys.yaml, Generation).
+    /// docs/spec/sync/keys.yaml, Generation; docs/spec/sync/sealer.yaml, Counted
     pub(crate) walked: u64,
     pub(crate) scanned: u64,
     pub(crate) restaled: u64,
-    /// The owed memberships each turn looked at (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Counted
     pub(crate) owing: u64,
-    /// The entries this device re-appended on a successor, and those it dropped, by why
-    /// (docs/spec/sync/keys.yaml, Reappended).
+    /// docs/spec/sync/keys.yaml, Reappended; docs/spec/sync/sealer.yaml, Counted
     pub(crate) reappended: u64,
     pub(crate) dropped: [u64; reappends::Dropped::COUNT],
 }
@@ -1084,8 +969,7 @@ const fn float(number: u64) -> Value {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Observed: each keyring held, the account logs by their user and
-    /// the audiences by their row.
+    /// docs/spec/sync/keys.yaml, Observed
     pub(crate) fn rings(&self) -> Vec<KeysRing> {
         let count = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
         let kinds =
@@ -1142,7 +1026,7 @@ impl Keys {
         rings
     }
 
-    /// No keys yet: what `load` fills from the store.
+    /// docs/spec/sync/sealer.yaml, Stood
     fn new(partition: String, user: String, device: Device) -> Self {
         Self {
             partition,
@@ -1215,13 +1099,12 @@ impl Keys {
         }
     }
 
-    /// The host's label of this device, as its `start` named it.
+    /// docs/spec/sync/keys.yaml, Labeled
     pub(crate) fn label(&mut self, label: &str) {
         label.clone_into(&mut self.label);
     }
 
-    /// The keys `held` holds for `partition`, every log verified once and every generation this
-    /// device was wrapped opened under its key.
+    /// docs/spec/sync/sealer.yaml, Stood
     pub(crate) fn load(
         partition: String,
         user: String,
@@ -1329,15 +1212,10 @@ impl Keys {
     }
 }
 
-/// The chain of entries an answer held in a kept log's place, as far as each extends the one
-/// before it signed: the last one's place, digest and signer.
+/// docs/spec/sync/keys.yaml, Succeeded
 type Branch = (u64, Digest, [u8; 32]);
 
-/// docs/spec/sync/keys.yaml, Succeeded: an entry an answer held at `at` on the chain it diverged
-/// on, held against its signer only when it shows that device took the other side: it extends an
-/// entry another device signed there, or its device signed the kept entry at its place on the
-/// same `prev`. An append the deployment ordered another device's entry in place of, an honest
-/// loser's, holds one device's entries on the kept tip, which count against no one.
+/// docs/spec/sync/keys.yaml, Succeeded
 fn diverged(ring: &mut Ring, branch: &mut Option<Branch>, at: u64, bytes: &[u8]) {
     let first = branch.is_none();
     let prev = match branch.take() {
@@ -1386,8 +1264,7 @@ fn roots_of(value: &Value) -> Vec<Digest> {
     }
 }
 
-/// The recovery member `code` derives in the account rooted at `root`, as its key is wrapped to it
-/// (docs/spec/sync/keys.yaml, Recovery).
+/// docs/spec/sync/keys.yaml, Recovery
 fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
     let rescuer = code.member(root, Kind::Recovery)?;
     Ok(Recipient {
@@ -1399,8 +1276,7 @@ fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
     })
 }
 
-/// An append's arguments: `entries` on `root` beside the wraps and the staged `Remove`s, `run`, of a
-/// staging page of the generation `stage` names, as the device it also names stages it.
+/// docs/spec/sync/keys.yaml, Staged, Paged
 fn staging(
     root: Option<&Digest>,
     stage: &(String, String),
@@ -1429,7 +1305,7 @@ fn staging(
     call
 }
 
-/// docs/spec/sync/keys.yaml, Staged: a wrap row whose recipient its `Key` files.
+/// docs/spec/sync/keys.yaml, Staged
 fn marked(row: Value) -> Value {
     let Value::Object(mut row) = row else {
         return row;
@@ -1452,7 +1328,7 @@ fn recipients_of(rows: &[KeyringRecipient]) -> Vec<Recipient> {
         .collect()
 }
 
-/// A record's entries as the store keeps them, the `Key` at `at` naming `recipients`.
+/// docs/spec/sync/keys.yaml, Staged, Held
 fn keyed(bytes: &[Vec<u8>], at: usize, recipients: &[KeyringRecipient]) -> Vec<KeyringEntry> {
     bytes
         .iter()
@@ -1468,15 +1344,12 @@ fn keyed(bytes: &[Vec<u8>], at: usize, recipients: &[KeyringRecipient]) -> Vec<K
         .collect()
 }
 
-/// docs/spec/sync/keys.yaml, Added: a user's membership row delivered deleted, `member`, and the
-/// audience log's length `at` when it was, none while no log was held; `accounts` are the user's
-/// account roots, none until they are known.
+/// docs/spec/sync/keys.yaml, Added
 struct Deleted {
     member: String,
     at: Option<u64>,
     accounts: Option<Vec<Digest>>,
-    /// The newest commit sequence the queued pushes held when it was delivered: a record queued
-    /// past it waits on the `Remove` this device owes (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     queued: u64,
 }
 
@@ -1487,8 +1360,7 @@ fn audience_name(name: &(String, String)) -> Name {
     }
 }
 
-/// Whether one of `accounts` is a member of the audience `name`'s `log` that it has not removed at
-/// or after the place `at`.
+/// docs/spec/sync/keys.yaml, Added
 fn pending(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> bool {
     let named = audience_name(name);
     accounts.iter().any(|root| {
@@ -1496,15 +1368,14 @@ fn pending(name: &(String, String), log: &Log, accounts: &[Digest], at: u64) -> 
     })
 }
 
-/// Whether the log removed one of `accounts` at or after the place `at`.
+/// docs/spec/sync/keys.yaml, Added
 fn removed_since(log: &Log, accounts: &[Digest], at: u64) -> bool {
     accounts
         .iter()
         .any(|root| log.removed(root).is_some_and(|removed| removed >= at))
 }
 
-/// Whether a push of this device deleted the row `id` of `table` that the deployment holds: the
-/// deployment's copy is held, the device's is not.
+/// docs/spec/sync/keys.yaml, Added
 fn deleted(store: &EmbeddedStore, table: &str, id: &str) -> bool {
     RowId::decode(id)
         .and_then(|row| store.id().resolve(table, row).ok())
@@ -1521,8 +1392,7 @@ fn deleted(store: &EmbeddedStore, table: &str, id: &str) -> bool {
         })
 }
 
-/// Whether the deployment holds no membership row `id` of `table` the store filed: no image and no
-/// base, or no filing left of it.
+/// docs/spec/sync/keys.yaml, Added
 fn gone(store: &EmbeddedStore, table: &str, id: &str) -> bool {
     let Some(filing) = RowId::decode(id).and_then(|row| store.id().resolve(table, row).ok()) else {
         return true;
@@ -1538,9 +1408,7 @@ fn gone(store: &EmbeddedStore, table: &str, id: &str) -> bool {
             .is_ok_and(|base| base.is_none())
 }
 
-/// docs/spec/sync/keys.yaml, Anchored: whether a device its account's log as held no longer holds
-/// admitted `member` past the audience's first `Key`, which a re-key then removes: no anchor tells
-/// an `Add` it signed before its removal from one backdated after.
+/// docs/spec/sync/keys.yaml, Anchored
 fn unvouched(log: &Log, holdings: &Holdings, member: &Digest) -> bool {
     let (Some(device), Some((by, _))) = (log.adder(member), log.admitted(member)) else {
         return false;
@@ -1551,7 +1419,7 @@ fn unvouched(log: &Log, holdings: &Holdings, member: &Digest) -> bool {
         .is_some_and(|account| !account.device(device))
 }
 
-/// The ordinal of the generation `id` among the log's `Key` entries.
+/// docs/spec/fields/sealed.yaml, Envelope
 fn ordinal(log: &Log, id: &[u8; KEY_ID]) -> Option<u32> {
     log.ordinal(id)
 }
@@ -1561,7 +1429,7 @@ fn walk(log: &Log, id: &[u8; KEY_ID], walked: &mut u64) -> Option<u32> {
     ordinal(log, id)
 }
 
-/// The failure a keyring read or append the deployment refused answers, as its data typed it.
+/// docs/spec/sync/keys.yaml, Appended; docs/spec/fields/sealed.yaml, Unkeyed
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1573,8 +1441,7 @@ fn refused(refusal: &remote::KeyringRefusal) -> Failure {
     }
 }
 
-/// The deployment answered this device's account root with a head other than the root's own,
-/// which an honest deployment never does (docs/spec/errors/codes.yaml, Invariant).
+/// docs/spec/errors/codes.yaml, Invariant
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1585,8 +1452,7 @@ fn unordered() -> Failure {
     )
 }
 
-/// A root this device could not sign: its principal past a signed entry's bound
-/// (docs/spec/sync/keys.yaml, Rooted), or a root that does not verify.
+/// docs/spec/sync/keys.yaml, Rooted
 #[cold]
 #[optimize(size)]
 #[inline(never)]

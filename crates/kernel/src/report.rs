@@ -1,6 +1,4 @@
-//! The reports a host observes (docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml,
-//! Observed): each is walked and sent only while its host observes it, whole when it moved, so a
-//! host that observes neither costs the core nothing.
+//! docs/spec/runtime/kernel.yaml, Reported; docs/spec/sync/peers.yaml, Observed; docs/spec/sync/keys.yaml, Observed
 
 use binding::{CoreEffect, KeysReport, PeersReport};
 use storage::{EmbeddedStore, StorageError};
@@ -8,9 +6,7 @@ use storage::{EmbeddedStore, StorageError};
 use crate::outbox::Outbox;
 use crate::peers::Peers;
 
-/// One report as its host observes it: unobserved, or observed with what was last sent, none
-/// until the first turn after the host asked; boxed, so the core that holds it stays small
-/// whatever a report carries.
+/// docs/spec/runtime/kernel.yaml, Reported, Boxed
 #[derive(Default)]
 enum Observed<T> {
     #[default]
@@ -31,7 +27,7 @@ impl<T: PartialEq> Observed<T> {
         matches!(self, Self::On(_))
     }
 
-    /// Whether `report` moved from what was last sent, kept as sent when it did.
+    /// docs/spec/runtime/kernel.yaml, Reported
     fn moved(&mut self, report: &T) -> bool
     where
         T: Clone,
@@ -54,14 +50,13 @@ pub(crate) struct Reports {
 }
 
 impl Reports {
-    /// The host observes each report, or no longer does.
+    /// docs/spec/runtime/kernel.yaml, Reported
     pub(crate) fn observe(&mut self, peers: bool, keys: bool) {
         self.peers.set(peers);
         self.keys.set(keys);
     }
 
-    /// At the end of an open turn: each observed report, read from what holds it, sent when it
-    /// moved.
+    /// docs/spec/runtime/kernel.yaml, Reported
     #[inline(never)]
     pub(crate) fn turn(
         &mut self,

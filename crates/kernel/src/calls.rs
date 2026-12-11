@@ -1,7 +1,4 @@
-//! The application's calls: which may run now and where the store stands while they do. The core
-//! runs every call's handler itself, in the order the calls arrived, to its end or until it awaits
-//! the host; a call made as a token provider waits until the core admits the identity that provider
-//! names, so a call never runs against an identity it was not made as.
+//! docs/spec/runtime/kernel.yaml, Gated
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -10,15 +7,13 @@ use value::Value;
 
 use crate::outbox::Outbox;
 
-/// Where the store stands: the partition it holds, and the identity that partition was accepted
-/// for.
+/// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) struct Tenure {
     pub(crate) key: String,
     pub(crate) identity: Option<Value>,
 }
 
-/// Whether the identity a token provider names is admitted: its calls wait for it, run, or are
-/// refused offline.
+/// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Gate {
     Awaited,
@@ -33,14 +28,14 @@ enum Verdict {
     Offline,
 }
 
-/// A call waiting to run, and its place among the calls in the order they arrived.
+/// docs/spec/runtime/kernel.yaml, Gated
 struct Ticket {
     call: u32,
     request: CallRequest,
     arrival: u64,
 }
 
-/// The calls blocked on each provider, each under the order it arrived in.
+/// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Default)]
 struct Blocked {
     by_provider: BTreeMap<(u32, u64), Ticket>,
@@ -99,7 +94,7 @@ impl Blocked {
     }
 }
 
-/// A call the store stands where it needs: the core runs it now.
+/// docs/spec/runtime/kernel.yaml, Gated
 pub(crate) struct Ready {
     pub(crate) call: u32,
     pub(crate) request: CallRequest,
@@ -108,9 +103,7 @@ pub(crate) struct Ready {
     pub(crate) arrival: u64,
 }
 
-/// What a reopen carries of the calls not yet run: those it runs again, in the order they
-/// arrived, and the mutations the deployment answers, which keep their place among the device's
-/// pushes rather than run again.
+/// docs/spec/runtime/kernel.yaml, Gated
 #[derive(Default)]
 pub(crate) struct Carried {
     pub(crate) calls: Vec<(u32, CallRequest)>,
@@ -119,31 +112,26 @@ pub(crate) struct Carried {
 
 pub(crate) struct Calls {
     stands: Tenure,
-    /// How many times the store has moved to another partition.
+    /// docs/spec/runtime/kernel.yaml, Gated
     moves: u32,
-    /// How many times what decides whether a call may run, a gate or the partition, has changed.
+    /// docs/spec/runtime/kernel.yaml, Gated
     changes: u32,
     gates: BTreeMap<u32, Gate>,
-    /// Calls whose provider's identity is not admitted yet.
+    /// docs/spec/runtime/kernel.yaml, Gated
     blocked: Blocked,
     ready: Vec<Ready>,
-    /// The mutations refused on a field a held page disclosed that the device has not reached,
-    /// oldest first, and every mutation that came after them, which runs only behind them: each
-    /// is judged and runs again once a field lands or the deployment's reachability moves
-    /// (docs/spec/fields/disclosure.yaml, Behind).
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/fields/disclosure.yaml, Behind
     loading: VecDeque<Ticket>,
-    /// The mutations the deployment answers that it has not been sent yet, by call: each runs on
-    /// the device again, in the order they arrived, once the deployment is out of reach
-    /// (docs/spec/mutations/online.yaml, Offline). No mutation waits behind them.
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/mutations/online.yaml, Offline
     deferred: BTreeMap<u32, Ticket>,
-    /// A field may have landed, or reachability moved, since the loading mutations last ran.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     landed: bool,
-    /// How many calls have arrived: each call's place in their order.
+    /// docs/spec/runtime/kernel.yaml, Gated
     arrivals: u64,
-    /// The calls judged against a gate or the partition, which the scale gates count.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     visits: u64,
-    /// The deferred calls the recalls examined, which the scale gates count.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     #[cfg(feature = "counters")]
     recalls: u64,
 }
@@ -168,8 +156,7 @@ impl Calls {
         }
     }
 
-    /// Takes one of the host's inputs that concerns the calls; any other is not theirs. A call
-    /// after the store began to close is refused: what the application asked before it still runs.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn take(
         &mut self,
         input: CoreInput,
@@ -201,8 +188,7 @@ impl Calls {
         }
     }
 
-    /// The calls to run now. Once the store is closing, the calls still waiting for a partition
-    /// that nothing can now enter are refused.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn serve(
         &mut self,
         refused: Option<&CoreAnswer>,
@@ -229,8 +215,7 @@ impl Calls {
         std::mem::take(&mut self.ready)
     }
 
-    /// Lets go of every call not yet run, for the instance a reset of the deployment's state
-    /// reopens to take (docs/spec/sync/reset.md, Carried).
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
     pub(crate) fn carry(&mut self) -> Carried {
         let mut calls: Vec<Ticket> = self
             .loading
@@ -257,7 +242,7 @@ impl Calls {
         }
     }
 
-    /// Whether no call waits to run: the store may close.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn quiet(&self) -> bool {
         self.blocked.is_empty()
             && self.ready.is_empty()
@@ -265,7 +250,7 @@ impl Calls {
             && self.deferred.is_empty()
     }
 
-    /// `call` waits for a field a held page disclosed to land, or runs behind one that does.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn load(&mut self, call: u32, request: CallRequest, arrival: u64) {
         self.loading.push_back(Ticket {
             call,
@@ -274,12 +259,12 @@ impl Calls {
         });
     }
 
-    /// Whether a mutation waits for a field to land: every mutation after it runs behind it.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn loading(&self) -> bool {
         !self.loading.is_empty()
     }
 
-    /// `call` waits to be sent to the deployment, which answers it.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn defer(&mut self, call: u32, request: CallRequest, arrival: u64) {
         self.deferred.insert(
             call,
@@ -291,22 +276,19 @@ impl Calls {
         );
     }
 
-    /// `call`, a mutation the deployment answers that a reopen carried unsent, waits to be sent
-    /// again (docs/spec/sync/reset.md, Carried).
+    /// docs/spec/runtime/kernel.yaml, Loaded; docs/spec/sync/reset.md, Carried
     pub(crate) fn carried(&mut self, call: u32, request: CallRequest) {
         self.arrivals += 1;
         let arrival = self.arrivals;
         self.defer(call, request, arrival);
     }
 
-    /// `call` waits to be sent no more: it went to the deployment, and only its answer ends it
-    /// now, or it was refused.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn sent(&mut self, call: u32) {
         self.deferred.remove(&call);
     }
 
-    /// The deployment went out of reach before `calls` were sent to it: each runs on the device
-    /// again.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn recall(&mut self, calls: &[u32]) {
         let mut recalled: Vec<Ticket> = calls
             .iter()
@@ -328,23 +310,22 @@ impl Calls {
         self.landed = true;
     }
 
-    /// A field may have landed, or the deployment's reachability moved: the loading mutations run
-    /// again.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn landed(&mut self) {
         self.landed |= !self.loading.is_empty();
     }
 
-    /// Whether the loading mutations owe a run.
+    /// docs/spec/runtime/kernel.yaml, Loaded
     pub(crate) fn owed(&self) -> bool {
         self.landed
     }
 
-    /// The partition the store stands in.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn partition(&self) -> &str {
         self.stands.key.as_str()
     }
 
-    /// Lets go of every call: the core is freed without them.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn clear(&mut self) {
         self.blocked = Blocked::default();
         self.ready.clear();
@@ -373,12 +354,12 @@ impl Calls {
         &self.stands
     }
 
-    /// The identity the store stands in, as the partition it holds was accepted for.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn identity(&self) -> Option<Value> {
         self.stands.identity.clone()
     }
 
-    /// The store stands in `stands`; whether that is another partition than it stood in.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn stood(&mut self, stands: Tenure) -> bool {
         let moved = self.stands.key != stands.key;
         if moved {
@@ -389,8 +370,7 @@ impl Calls {
         moved
     }
 
-    /// Sets whether `provider`'s identity is admitted, and lets the calls waiting on it begin or
-    /// be refused.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn gate(&mut self, provider: u32, gate: Gate, outbox: &mut Outbox) {
         self.gates.insert(provider, gate);
         self.changes = self.changes.wrapping_add(1);
@@ -402,7 +382,7 @@ impl Calls {
         }
     }
 
-    /// `provider` is gone: what waited on it is judged again, and is left.
+    /// docs/spec/runtime/kernel.yaml, Gated
     pub(crate) fn forget(&mut self, provider: u32, outbox: &mut Outbox) {
         self.gates.remove(&provider);
         self.changes = self.changes.wrapping_add(1);
@@ -463,8 +443,7 @@ impl Calls {
     }
 }
 
-/// A call made as a provider naming an identity this device has not accepted, with no deployment
-/// configured to accept it, is refused as any work that needs the deployment is.
+/// docs/spec/runtime/kernel.yaml, Gated
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -472,7 +451,7 @@ pub(crate) fn offline() -> CoreAnswer {
     crate::failed(&unadmitted())
 }
 
-/// What [`offline`] refuses with, which a watch made as that provider answers too.
+/// docs/spec/runtime/kernel.yaml, Gated
 #[cold]
 #[optimize(size)]
 #[inline(never)]

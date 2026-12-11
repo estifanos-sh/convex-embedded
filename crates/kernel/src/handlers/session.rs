@@ -1,6 +1,4 @@
-//! The core's half of the handler port, for one run: every read the handler makes answered from
-//! the store and what the run staged, every write staged or refused, every effect it awaits
-//! recorded for the core to perform (`packages/embedded/src/runtime/context/port.ts`).
+//! docs/spec/runtime/dispatch.yaml, Port
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -22,7 +20,7 @@ use super::registry::{EMBEDDED_PREFIX, Placement, Registry, Scope, canonical};
 use super::state::{Buffer, Finished, State};
 use crate::sealer::Unread;
 
-/// What a run reaches of the core beyond its own state.
+/// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) struct Env<'a> {
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) registry: &'a Registry,
@@ -30,15 +28,14 @@ pub(crate) struct Env<'a> {
     pub(crate) urls: &'a mut Urls,
     pub(crate) entropy: &'a mut Entropy,
     pub(crate) now: Time,
-    /// The keyrings a membership insert is judged by, and the keys a sealed file's URL is opened
-    /// under (docs/spec/fields/sealed.yaml, Served).
+    /// docs/spec/fields/sealed.yaml, Served
     pub(crate) sealer: &'a mut crate::sealer::Sealer,
-    /// The sealing stream, which a key the device's own act mints is drawn from.
+    /// docs/spec/sync/keys.yaml, Entropy
     pub(crate) sealing: &'a mut seal::Entropy,
     pub(crate) names: &'a mut value::Names,
 }
 
-/// An effect the handler awaits, which the core performs and completes.
+/// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) struct Requested {
     pub(crate) effect: Effect,
     pub(crate) op: u32,
@@ -54,7 +51,7 @@ pub(crate) struct Session<'a, 'e> {
     failure: Option<Fault>,
 }
 
-/// The port's operations (`runtime/context/port.ts`, `Op`).
+/// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) mod op {
     pub(crate) const GET: u32 = 0;
     pub(crate) const STREAM: u32 = 1;
@@ -94,7 +91,7 @@ pub(crate) mod op {
     pub(crate) const KEYS: u32 = 36;
 }
 
-/// A page the store answered that is not its rows.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -108,16 +105,15 @@ pub(crate) fn page_fault(refusal: &value::Refusal) -> Fault {
     )
 }
 
-/// A port operation's answer: a value, or its encoding already written.
+/// docs/spec/runtime/dispatch.yaml, Port
 enum Reply {
     Value(Value),
     Encoded(Vec<u8>),
-    /// An object's encoding and the row the engine sets on it as its `row`.
+    /// docs/spec/runtime/dispatch.yaml, Port
     Row(Vec<u8>, Vec<u8>),
 }
 
-/// A write's document as it arrived: each top-level field's name and its value's bytes, nothing
-/// built.
+/// docs/spec/runtime/dispatch.yaml, Port
 struct Document<'a> {
     bytes: &'a [u8],
     fields: Vec<(&'a str, &'a [u8])>,
@@ -125,8 +121,7 @@ struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    /// The document `bytes` encode, refused in Convex's words when they encode no object
-    /// (convex-backend `insert`, `replace`, `PatchValue::from_uncommitted_json`).
+    /// docs/spec/runtime/dispatch.yaml, Port
     fn object(method: &str, bytes: &'a [u8]) -> Result<Self, Fault> {
         if bytes.first() == Some(&Tag::OBJECT) {
             return Ok(Self::read(bytes));
@@ -174,7 +169,7 @@ impl<'a> Document<'a> {
         Some(self.fields.remove(at).1)
     }
 
-    /// The document's encoding: the bytes it arrived as while it holds every field they do.
+    /// docs/spec/runtime/dispatch.yaml, Port
     fn encode(&self) -> Cow<'a, [u8]> {
         if !self.removed && !self.fields.is_empty() {
             return Cow::Borrowed(self.bytes);
@@ -190,21 +185,18 @@ impl<'a> Document<'a> {
     }
 }
 
-/// Where `db.get` reads: a row of a table, or what it answers without reading one.
+/// docs/spec/runtime/dispatch.yaml, Located
 enum Located {
-    /// The row's table and the id the store files it under: a row this device minted is read
-    /// under it, staged by this run or written before its mapping, while another replica's
-    /// lineage whose row has not landed misses, and a query's miss waits on that id
-    /// (docs/spec/storage/ids.md, Unlanded).
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/storage/ids.md, Unlanded
     Row(Arc<TableDef>, String),
-    /// What it answers, encoded.
+    /// docs/spec/runtime/dispatch.yaml, Located
     Answered(Vec<u8>),
 }
 
-/// A failure on a run's path, boxed so the hot `Result`s of the port stay small.
+/// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) type Fault = Box<Failure>;
 
-/// A refusal in the lexicon's words: the code, then the message.
+/// docs/spec/runtime/dispatch.yaml, Port
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -212,8 +204,7 @@ pub(crate) fn fault(code: &str, message: &str) -> Fault {
     Box::new(Failure::coded(code, message))
 }
 
-/// Whether `table` is one of Convex's system tables, which `db.system` reads alone: the embedded
-/// component's tables, prefixed with `_` as the store holds them, are not.
+/// docs/spec/runtime/dispatch.yaml, Reached
 pub(crate) fn system(table: &str) -> bool {
     table.starts_with('_') && !table.starts_with(EMBEDDED_PREFIX)
 }
@@ -225,8 +216,7 @@ pub(crate) fn invalid(message: &str) -> Fault {
     typed(StorageError::Convex(message.to_owned()))
 }
 
-/// A file a held row names whose bytes the device has not installed (docs/spec/files/reads.yaml,
-/// Uninstalled): online the run's watch loads until they land, never answering the deployment's copy.
+/// docs/spec/runtime/dispatch.yaml, Located; docs/spec/files/reads.yaml, Uninstalled
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -241,8 +231,7 @@ pub(crate) fn unsupported(message: &str) -> Fault {
     fault("EMBEDDED_UNSUPPORTED", message)
 }
 
-/// Convex's refusal of an id no table's id spells (convex-backend `with_argument_error`, the id's
-/// decode error under `ArgName("id")`).
+/// docs/spec/runtime/dispatch.yaml, Located
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -256,8 +245,7 @@ fn undecodable(method: &str, id: &str) -> Fault {
     )
 }
 
-/// Convex's refusal of an id of another table than the call names (convex-backend
-/// `check_table_name`).
+/// docs/spec/runtime/dispatch.yaml, Located
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -281,7 +269,7 @@ pub(crate) fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
 
-/// Whether `value` holds the field `name` as something other than `null`.
+/// docs/spec/runtime/dispatch.yaml, Port
 pub(crate) fn given<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     value.get(name).filter(|held| !matches!(held, Value::Null))
 }
@@ -306,8 +294,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// The definition of `table`. A table of the deployment's own is the deployment's to reach
-    /// (`deployment`); a name in no schema is unknown.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn def(&mut self, table: &str) -> Result<Arc<TableDef>, Fault> {
         match self.env.store.table(table) {
             Ok(def) => Ok(def),
@@ -321,10 +308,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// A reach of what only the deployment holds, `what`: a replicated mutation's commits nothing
-    /// and is the deployment's to decide, whatever its handler does with the refusal, as a withheld
-    /// row's is (docs/spec/mutations/replay.yaml, Deployment); a local function's and a query's
-    /// are refused as the deployment refuses them.
+    /// docs/spec/runtime/dispatch.yaml, Reached; docs/spec/mutations/replay.yaml, Deployment
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -341,7 +325,7 @@ impl<'a, 'e> Session<'a, 'e> {
         )))
     }
 
-    /// Refuses a table the function's placement may not reach.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn view(&self, def: &TableDef) -> Result<(), Fault> {
         if !self.state.device && def.placement != TablePlacement::Replicated {
             return Err(unsupported(&format!(
@@ -352,7 +336,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// The length of the hosted ids a table's rows hold, which a document is measured with.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn hosted(&mut self, def: &TableDef) -> Result<usize, Fault> {
         if def.placement != TablePlacement::Replicated {
             return Ok(Limits::SHORTEST_ID);
@@ -371,7 +355,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(length)
     }
 
-    /// The id the row `id` of `table` names is filed under, or `None` when no mapping knows it.
+    /// docs/spec/runtime/dispatch.yaml, Located
     pub(crate) fn mapped(
         &self,
         table: &str,
@@ -385,7 +369,7 @@ impl<'a, 'e> Session<'a, 'e> {
         )
     }
 
-    /// A document's size as Convex counts it, its `_id` the hosted id its table's rows hold.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(crate) fn measure(&mut self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
         let hosted = self.hosted(def)?;
         let id_length = document
@@ -406,8 +390,7 @@ impl<'a, 'e> Session<'a, 'e> {
         typed(error)
     }
 
-    /// Whether the row `id` belongs to `table`: an id minted for it, or a hosted id, which only
-    /// `table`'s own mapping answers as a row id.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn belongs(table: &str, id: value::RowId<'_>, def: &TableDef) -> bool {
         id.table()
             .is_none_or(|minted| minted == table || minted == def.name)
@@ -509,16 +492,14 @@ impl<'a, 'e> Session<'a, 'e> {
         }))
     }
 
-    /// Whether the running function is the application's, whose rows a push names; the embedded
-    /// component's are the device's alone.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     pub(super) fn root(&self) -> bool {
         self.state
             .top()
             .is_none_or(|frame| frame.scope == Scope::Root)
     }
 
-    /// The argument of a port operation as the store names its tables: an embedded component
-    /// function addresses its own tables by their names, and the store holds them under a prefix.
+    /// docs/spec/runtime/dispatch.yaml, Reached
     #[inline(never)]
     fn prefixed(op: u32, argument: &Value) -> Value {
         let Value::Object(fields) = argument else {
@@ -585,8 +566,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// A port operation's argument, decoded but for a write's document, its `value`, which stays
-    /// the bytes it arrived in: it crosses into the store as them, never built.
+    /// docs/spec/runtime/dispatch.yaml, Port
     fn argument<'b>(op: u32, args: &'b [u8], names: &mut value::Names) -> (Value, &'b [u8]) {
         if !matches!(op, op::INSERT | op::PATCH | op::REPLACE) {
             return (Value::decode_with(args, names).unwrap_or(Value::Null), &[]);
@@ -624,9 +604,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// `db.get`'s answer, encoded: `{ table, unbuilt }`, the table the core found the row in,
-    /// which a hosted id does not spell, and what `hand` says of it, and the row the engine sets
-    /// on it as `row`, handed on as the store read it, never written again.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     #[inline(never)]
     fn got(&mut self, argument: &Value) -> Result<(Vec<u8>, Vec<u8>), Fault> {
         #[cfg(feature = "counters")]
@@ -667,7 +645,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok((out.finish(), row.unwrap_or_else(|| handed.bytes())))
     }
 
-    /// The row `db.get` names, or what it answers without one.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn locate(&mut self, argument: &Value) -> Result<Located, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
@@ -750,9 +728,7 @@ impl<'a, 'e> Session<'a, 'e> {
             .map_err(typed)
     }
 
-    /// A read or write naming a row a held page withholds: a query's run answers nothing offline
-    /// (docs/spec/queries/watches.yaml, Named), and a mutation's commits nothing, whatever its
-    /// handler does with the refusal (docs/spec/fields/disclosure.yaml, Withheld).
+    /// docs/spec/runtime/dispatch.yaml, Located; docs/spec/queries/watches.yaml, Named; docs/spec/fields/disclosure.yaml, Withheld
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -765,7 +741,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Err(typed(StorageError::Unheld(format!("{table} row {id}"))))
     }
 
-    /// `written`, a row of `failed` a held page withholds refused as one.
+    /// docs/spec/runtime/dispatch.yaml, Located
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -784,9 +760,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// The row `id` of `def` as this run reads it, encoded and charged; `None` when no row holds
-    /// it. A mutation reads through what it staged, with every collaborative field built; a query
-    /// reads the stored row's bytes, building no document.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Option<Vec<u8>>, Fault> {
         #[cfg(feature = "counters")]
         let _phase = storage::Phase::enter("get row_of");
@@ -816,8 +790,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(row))
     }
 
-    /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
-    /// while the deployment would decide the call, held while `keys.state` loads.
+    /// docs/spec/sync/keys.yaml, Added
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
@@ -834,10 +807,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Added: a patch (`unset` named) or replace of the held membership
-    /// row `id` of `def` to `fields` that names another user or audience than the row does as this
-    /// run reads it, kept as the row stood before this run first moved it; a write to a row this
-    /// device does not hold is the deployment's to decide.
+    /// docs/spec/sync/keys.yaml, Added
     fn moving(
         &mut self,
         def: &TableDef,
@@ -879,9 +849,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: the row `id` of `def` as it stood before the run first
-    /// wrote an audience field of a sealed field of it, by a replace or a patch setting or unsetting
-    /// one, which the run's commit seals again to where it moved.
+    /// docs/spec/sync/peers.yaml, Departed
     fn audienced(
         &mut self,
         def: &TableDef,
@@ -919,8 +887,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// The row `id` of `def` as a mutation reads it, through what it staged, with every
-    /// collaborative field built, charged, in the value encoding.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
         let Some(read) = self.env.store.run().read(&def.name, id).map_err(typed)? else {
             if self.unstored(&def.name, id)? {
@@ -1002,8 +969,7 @@ impl<'a, 'e> Session<'a, 'e> {
         ))
     }
 
-    /// Whether this run minted `id` of `table`: a row it inserted, a file it stored or a job it
-    /// scheduled, none filed before its commit.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn minted_here(&self, table: &str, id: &str) -> bool {
         self.state.mutation
             && match table {
@@ -1060,8 +1026,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// Each table whose rows carry collaborative fields, with those fields and whether a row may
-    /// lack them.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     fn tables(&self) -> Value {
         let mut out = Object::new();
         for def in self.env.store.tables() {
@@ -1083,10 +1048,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// Hands `rows` of `def` to a handler (`Disclosure.watch`), each the value encoding of its
-    /// document: a key the row lacks of a required field stands in the row as `null`, where a row holding the field holds it, and `rows` flags which
-    /// keys stand so, row by row, each row's keys in name order (docs/spec/fields/disclosure.yaml,
-    /// Absent). The store's own tables declare none to the handler (`tables`).
+    /// docs/spec/runtime/dispatch.yaml, Handed; docs/spec/fields/disclosure.yaml, Absent
     pub(crate) fn hand(def: &TableDef, rows: &mut Buffer) -> Result<(), Fault> {
         rows.width = 0;
         if def.merge_fields.is_empty() || def.name.starts_with('_') {
@@ -1118,7 +1080,7 @@ impl<'a, 'e> Session<'a, 'e> {
             }
         }
         if unbuilt.contains(&true) {
-            // Each null its name and tag, and a row's count at most a byte longer.
+            // docs/spec/runtime/dispatch.yaml, Handed
             let nulls: usize = unbuilt
                 .iter()
                 .zip(roots.iter().cycle())
@@ -1145,8 +1107,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// Marks in `holds` each of `roots` the document `row` encodes holds as a top-level key;
-    /// answers its `_id`.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     fn held_keys(
         row: &[u8],
         roots: &[(&str, Vec<&str>, bool)],
@@ -1168,8 +1129,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// Appends the document `row` encodes to `out` with each of `roots` that `flags` marks
-    /// standing in it as `null`, in name order among its fields.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     fn with_nulls(
         row: &[u8],
         roots: &[(&str, Vec<&str>, bool)],
@@ -1211,10 +1171,7 @@ impl<'a, 'e> Session<'a, 'e> {
         input.finish()
     }
 
-    /// The value of the top-level key holding `fields` in each row `ids` and `times` name, with
-    /// them built: `at` the index in `ids` of each row holding one, `values` its value, and
-    /// `pending` the index of each row beside `read`, the one the handler read, holding a field
-    /// the device lacks.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     #[inline(never)]
     fn built(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
@@ -1272,7 +1229,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Object(out))
     }
 
-    /// Records that the handler read collaborative `field` of `table`.
+    /// docs/spec/runtime/dispatch.yaml, Handed
     #[inline(never)]
     fn disclose(&mut self, argument: &Value) -> Value {
         if let (Some(table), Some(field)) = (text(argument, "table"), text(argument, "field")) {
@@ -1285,7 +1242,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.room()
     }
 
-    /// Stages one write, charging what it read and left.
+    /// docs/spec/runtime/dispatch.yaml, Port, Metered
     fn stage(
         &mut self,
         def: &TableDef,
@@ -1388,7 +1345,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::String(id))
     }
 
-    /// The device's id for the row a write names, or `None` when no mapping knows it.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn target(
         &self,
         def: &TableDef,
@@ -1409,7 +1366,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// Refuses a write naming a row no mapping knows that a held page withholds.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn unnamed(&mut self, table: &str, id: &str) -> Result<(), Fault> {
         if self
             .env
@@ -1424,7 +1381,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(())
     }
 
-    /// The table and id a write names: `table` when the call named it, else the id's own.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn named<'v>(&self, method: &str, argument: &'v Value) -> Result<(String, &'v str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
         let Some(row) = value::RowId::decode(id) else {
@@ -1446,8 +1403,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok((table, id))
     }
 
-    /// Refuses as Convex does a hosted id the store files under another table than the one the
-    /// call names; asked only once the id named no row of that table.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn foreign(
         &self,
         method: &str,
@@ -1463,8 +1419,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    /// Takes the system fields out of a write's fields, which name the row it writes: `_id` here,
-    /// answering `_creationTime` as the time it must match.
+    /// docs/spec/runtime/dispatch.yaml, Located
     fn system(method: &str, fields: &mut Document<'_>, id: &str) -> Result<Option<f64>, Fault> {
         if let Some(named) = fields.remove("_id") {
             let named = Value::decode(named).unwrap_or(Value::Null);
@@ -1654,10 +1609,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    /// What a `schedule` of `name` is, refused where a function may not schedule it. A
-    /// deployment's function the pack names is scheduled as any other: the device holds the job
-    /// and never runs it, and the record's replay schedules it on the deployment
-    /// (docs/spec/mutations/scheduler.yaml, Named).
+    /// docs/spec/mutations/scheduler.yaml, Named
     fn kind_of(&self, name: &str) -> Result<ScheduledFunctionKind, Fault> {
         let registry = &self.env.registry;
         let (kind, placement) = match registry.get(canonical(name)) {
@@ -1749,8 +1701,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    /// The device's id for a file `storage_id` names, by the id this device minted or the hosted
-    /// id it maps to.
+    /// docs/spec/runtime/dispatch.yaml, Located, Fetched
     fn local_file<'s>(&self, row: Option<value::RowId<'s>>) -> Result<Option<Locus<'s>>, Fault> {
         row.map(|id| self.env.store.id().resolve("_storage", id))
             .transpose()
@@ -1783,8 +1734,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(metadata)
     }
 
-    /// Refuses a read of a file the device holds no metadata of while a held row names it, whose
-    /// bytes are on their way: it is pending.
+    /// docs/spec/runtime/dispatch.yaml, Located, Fetched
     pub(super) fn unheld(&mut self, local: &str, storage_id: &str) -> Result<(), Fault> {
         if self
             .env
@@ -1876,8 +1826,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    /// `ctx.storage.store` in a mutation: the file, under an id the device mints, joins what the
-    /// run's commit stores, so a mutation that throws stores nothing (docs/spec/files/storage.yaml, Stored).
+    /// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/storage.yaml, Stored
     #[inline(never)]
     fn file_store(&mut self, argument: &Value) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
@@ -1934,8 +1883,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::String(storage_id))
     }
 
-    /// `ctx.storage.get` in a mutation: a file the run stored answers the bytes it holds; any
-    /// other is read from the store, its bytes counted once, as Convex counts a download.
+    /// docs/spec/runtime/dispatch.yaml, Fetched
     #[inline(never)]
     fn file_get(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
@@ -1999,7 +1947,7 @@ impl Port for Session<'_, '_> {
     }
 }
 
-/// A file as `ctx.storage.get` answers it: `{ bytes, contentType }`.
+/// docs/spec/runtime/dispatch.yaml, Fetched
 fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
     let mut out = Object::new();
     out.insert("bytes", Value::Bytes(bytes));
@@ -2010,8 +1958,7 @@ fn blob(bytes: Vec<u8>, content_type: Option<String>) -> Value {
     Value::Object(out)
 }
 
-/// The bytes of the file `metadata` describes, as `ctx.storage.get` answers them, or `null` when
-/// the store holds none.
+/// docs/spec/runtime/dispatch.yaml, Fetched
 pub(crate) fn file_bytes(
     store: &EmbeddedStore,
     metadata: &storage::FileMetadata,
@@ -2037,9 +1984,7 @@ pub(crate) fn file_bytes(
     Ok(blob(bytes, metadata.content_type.clone()))
 }
 
-/// The `file://` URL of the bytes of the file `metadata` describes, written once to a file named
-/// by their digest in `directory` through a sibling renamed over it when whole (docs/spec/files/
-/// reads.md, Local), or `null` when the store holds none.
+/// docs/spec/runtime/dispatch.yaml, Fetched; docs/spec/files/reads.yaml, Local
 fn exported(
     store: &EmbeddedStore,
     directory: &str,
@@ -2090,11 +2035,10 @@ fn exported(
     Ok(Value::String(url))
 }
 
-/// Appends a file's chunk `index` to `out`: whether the store held it.
+/// docs/spec/runtime/dispatch.yaml, Fetched
 type Chunks<'a> = dyn FnMut(u32, &mut Vec<u8>) -> Result<bool, StorageError> + 'a;
 
-/// Writes `chunks` chunks, each what `read` appends past its first `skip` bytes, to `path`:
-/// whether the store held them all.
+/// docs/spec/runtime/dispatch.yaml, Fetched
 fn write_chunks(
     path: &std::path::Path,
     chunks: u64,
@@ -2123,7 +2067,7 @@ fn unwritten(error: &std::io::Error) -> Fault {
     fault("EMBEDDED_STORAGE", &format!("file export failed: {error}"))
 }
 
-/// What the engine throws a handler for `failure`.
+/// docs/spec/runtime/dispatch.yaml, Thrown
 fn rejected(failure: &Failure) -> Rejected<'_> {
     Rejected {
         name: thrown_name(failure),
@@ -2134,9 +2078,7 @@ fn rejected(failure: &Failure) -> Rejected<'_> {
     }
 }
 
-/// The name of the `Error` a handler receives for `failure`, which crosses back as the name of
-/// the failure it throws: Convex's where the failure names it, else, for a device code with no
-/// Convex counterpart, the host's typed error's (docs/spec/errors/names.yaml, Embedded).
+/// docs/spec/runtime/dispatch.yaml, Thrown; docs/spec/errors/names.yaml, Embedded
 pub(crate) fn thrown_name(failure: &Failure) -> Option<&str> {
     const EMBEDDED: &str = "ConvexEmbeddedError";
     failure
@@ -2145,10 +2087,7 @@ pub(crate) fn thrown_name(failure: &Failure) -> Option<&str> {
         .or_else(|| failure.code.as_ref().map(|_| EMBEDDED))
 }
 
-/// The failure a handler's throw is: an application's `ConvexError` by its data, else the error's
-/// own `name` beside the code its error carries (one of the device's own) or beside none (the
-/// application's plain error). The name is the thrown error's, which is Convex's where Convex
-/// throws the same error.
+/// docs/spec/runtime/dispatch.yaml, Thrown
 fn thrown_failure(thrown: &Thrown<'_>) -> Failure {
     if let Some(data) = thrown.data.and_then(|data| Value::decode(data).ok()) {
         return Failure {

@@ -1,4 +1,4 @@
-//! Serving a hosted watch's answer, and its refusals.
+//! docs/spec/runtime/dispatch.yaml, Served
 
 use super::super::Watches;
 use super::super::retained::{Edits, Readback};
@@ -58,8 +58,7 @@ impl Watches {
         Ok(true)
     }
 
-    /// `describe`, reporting a failure once per distinct message and holding the watch's
-    /// subscription unformed until the next write.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(super) fn scoping(&mut self, watch: Watch, lens: &Lens<'_>) -> Option<String> {
         let described = self.describe(watch, lens);
         let entry = self.watched.get_mut(&watch)?;
@@ -79,7 +78,7 @@ impl Watches {
         }
     }
 
-    /// Hands the host the spans of what the core's own work failed in.
+    /// docs/spec/runtime/dispatch.yaml, Formed
     pub(crate) fn report(&mut self, outbox: &mut Outbox) {
         for (span, error) in std::mem::take(&mut self.hosts.faults) {
             outbox.effect(&binding::CoreEffect::Trace {
@@ -89,14 +88,7 @@ impl Watches {
         }
     }
 
-    /// What a run that returned answers: while the deployment is reachable, a watch with a
-    /// hosted subscription answers only once the deployment's copy of what it reads has landed,
-    /// loading until then, so no app renders or saves against an answer the store holds only
-    /// part of; so does any watch whose run met a file whose bytes are pending, even one that
-    /// caught the refusal (docs/spec/files/reads.yaml, Uninstalled), and any whose own run, with no
-    /// copy of the deployment's to show, caught the refusal of a field the device does not hold
-    /// (docs/spec/fields/disclosure.yaml, Manifest) or met a withheld row
-    /// (docs/spec/queries/watches.yaml, Named); offline it answers from the store.
+    /// docs/spec/files/reads.yaml, Uninstalled; docs/spec/fields/disclosure.yaml, Manifest; docs/spec/queries/watches.yaml, Named
     pub(super) fn shown(
         &mut self,
         watch: Watch,
@@ -105,9 +97,7 @@ impl Watches {
         served: Served,
     ) -> Shown {
         let online = self.online();
-        // Whether the run was served under a subscription, read before a page end it pins lets
-        // that go to be formed again at the end: a first page is held all the same
-        // (docs/spec/queries/watches.yaml, Online).
+        // docs/spec/queries/watches.yaml, Online
         let held = self
             .watched
             .get(&watch)
@@ -136,10 +126,7 @@ impl Watches {
         }
     }
 
-    /// What a run that failed answers: while the deployment is reachable, a watch whose
-    /// deployment's copy has not `landed` loads, as one that returned does, since the store it
-    /// threw against holds only part of what it reads; so does one that read a field the device
-    /// holds only as a manifest, which this watch's own page loads. Offline the watch answers why.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn failed(
         &mut self,
         watch: Watch,
@@ -161,12 +148,7 @@ impl Watches {
         Shown::Error(answer)
     }
 
-    /// What a run that threw answers by (docs/spec/queries/watches.yaml, Throws): online, the
-    /// deployment's copy of what `watch` reads, read back once it landed; else whether its error
-    /// answers, or the deployment's refusal. A watch of the device alone, one whose subscription
-    /// is not formed, one whose pinned run read the device's own write, one whose run read a
-    /// file whose bytes are pending and one whose run read a sealed file's URL
-    /// (docs/spec/fields/sealed.yaml, Served) have no copy to wait for.
+    /// docs/spec/queries/watches.yaml, Throws; docs/spec/fields/sealed.yaml, Served
     pub(super) fn landed(
         &mut self,
         watch: Watch,
@@ -212,14 +194,12 @@ impl Watches {
         Ok(Ok(copy?.map_or(Landed::Run(false), Landed::Copy)))
     }
 
-    /// Whether the retained result `key` may answer as the deployment's copy: offline the store
-    /// is the device's whole truth, and online only a result whose page the client landed since
-    /// it held it is the copy the deployment answers now (docs/spec/queries/watches.yaml, Call).
+    /// docs/spec/runtime/dispatch.yaml, Scoped; docs/spec/queries/watches.yaml, Call
     pub(super) fn current(&self, key: &str) -> bool {
         !self.online() || self.hosts.scope.landed(key)
     }
 
-    /// The deployment's refusal of the subscription `watch` holds, if it refused it.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn refusal(&self, watch: Watch) -> Option<binding::CoreAnswer> {
         let entry = self.watched.get(&watch)?;
         let held = entry.view.described.as_ref()?.held.as_ref()?;
@@ -227,7 +207,7 @@ impl Watches {
         Some(refused(&entry.request.name, refusal))
     }
 
-    /// What a run that returned `bytes` answers before the deployment's reachability decides it.
+    /// docs/spec/runtime/dispatch.yaml, Served
     pub(super) fn serve(
         &mut self,
         watch: Watch,
@@ -236,8 +216,7 @@ impl Watches {
         scoped: bool,
         lens: &Lens<'_>,
     ) -> Result<Served, StorageError> {
-        // A hosted file the run read has not landed (docs/spec/files/reads.yaml, Uninstalled): online
-        // the watch waits for its bytes, as for a page.
+        // docs/spec/files/reads.yaml, Uninstalled
         if reads.waiting {
             return Ok(Served::run(false));
         }
@@ -272,8 +251,7 @@ impl Watches {
                 ..Served::run(false)
             });
         }
-        // docs/spec/fields/sealed.yaml, Served: the deployment's copy names its URL of the
-        // envelope, so once that copy landed the run's, naming the opened bytes, answers.
+        // docs/spec/fields/sealed.yaml, Served
         if reads.opened {
             return Ok(Served {
                 cache: None,
@@ -294,9 +272,7 @@ impl Watches {
         served
     }
 
-    /// The retained result `kept` read back over the run that returned `bytes`, which the run
-    /// decoded to `value` when it did: the value is decoded once a run, and the store asked only of
-    /// the rows a write since reached (`edits`, refreshed by [`Self::own`]).
+    /// docs/spec/runtime/dispatch.yaml, Served, Readback
     pub(super) fn answer(
         &mut self,
         watch: Watch,

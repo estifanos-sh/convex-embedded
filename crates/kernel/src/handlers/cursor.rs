@@ -1,22 +1,18 @@
-//! A paginated read's cursors and answer, on the device as on the deployment
-//! (`packages/embedded/src/lib/cursor.ts`, `answer.ts`, `client/scan.ts`): a cursor is the base64url
-//! of a JSON record naming the read it continues (its scope) and a place in its order or its end,
-//! and a page answers as Convex's `queryPage` does.
+//! docs/spec/runtime/dispatch.yaml, Cursored
 
 use base64::Engine as _;
 use storage::ColValue;
 use value::{Domain, Hasher, Hex, Limits, Value};
 
-/// One value of a cursor's position: a field of the order its read walks and the column it holds,
-/// `Undefined` when the row lacks the field.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 pub(crate) type Position = Vec<(String, ColValue)>;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cursor {
     pub(crate) scope: String,
-    /// `None` is the end of the read's range, or for a sealed cursor its start.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) position: Option<Position>,
-    /// The page whose pinned end this end stands at, until it pins.
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) pin: Option<String>,
     /// docs/spec/sync/pages.yaml, Stand
     pub(crate) sealed: Option<String>,
@@ -24,7 +20,7 @@ pub(crate) struct Cursor {
     pub(crate) past: Vec<String>,
 }
 
-/// A read's scope: what a cursor of it stands for, so another read cannot use it.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 pub(crate) fn scope(kind: &str, read: &str) -> String {
     let mut hash = Hasher::new(Domain::CURSOR_SCOPE);
     hash.bytes(kind.as_bytes()).bytes(read.as_bytes());
@@ -33,7 +29,7 @@ pub(crate) fn scope(kind: &str, read: &str) -> String {
     text
 }
 
-/// The name a paginated read's end is pinned under, wherever a cursor names it.
+/// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
 pub(crate) fn pin(key: &str) -> String {
     let mut hash = Hasher::new(Domain::QUERY_KEY);
     hash.bytes(key.as_bytes());
@@ -61,7 +57,7 @@ impl Cursor {
         }
     }
 
-    /// The end of the read's range; `pin` names the page whose end it stands at, until it pins.
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) fn end(scope: &str, pin: Option<String>) -> Self {
         Self {
             scope: scope.to_owned(),
@@ -80,7 +76,7 @@ impl Cursor {
         self.position.is_none() && self.sealed.is_some()
     }
 
-    /// The position's columns in order.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn key(&self) -> Option<Vec<ColValue>> {
         self.position
             .as_ref()
@@ -125,7 +121,7 @@ impl Cursor {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
     }
 
-    /// The cursor `text` spells, or `None` for anything that is not one.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn decode(text: &str) -> Option<Self> {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(text)
@@ -189,10 +185,7 @@ impl Cursor {
         })
     }
 
-    /// The cursor a request for a read of `scope` carries: one that is not a cursor, or that
-    /// another read minted, is refused with Convex's own text (convex-backend
-    /// `cursor_parse_error`, `invalid_cursor`), whose `InvalidCursor` Convex's paginated hooks
-    /// read to restart the query.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn read(text: Option<&str>, scope: &str) -> Result<Option<Self>, String> {
         let Some(text) = text else {
             return Ok(None);
@@ -207,10 +200,10 @@ impl Cursor {
     }
 }
 
-/// A page longer than this is recommended split: 3/4 of a Convex array's 8,192 items.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 const SOFT_PAGE_ROWS: usize = 6_144;
 
-/// A page's options as `queryPage` takes them.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Options {
     pub(crate) rows: Option<usize>,
@@ -218,8 +211,7 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    /// A page's status: cut by a limit, past three quarters of one, or neither; Convex's own
-    /// limits count only when `limited`.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn status(
         self,
         limited: bool,
@@ -247,17 +239,17 @@ impl Options {
     }
 }
 
-/// One paginated read as Convex's `paginate` answers it.
+/// docs/spec/runtime/dispatch.yaml, Cursored
 pub(crate) struct Answer {
     pub(crate) scope: String,
-    /// The read's range and start cursor, which a watch pins its end under.
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) key: String,
     pub(crate) start: Option<Cursor>,
     pub(crate) end: Option<Cursor>,
     pub(crate) end_cursor: Option<String>,
 }
 
-/// What a watch's journal holds of a paginated read.
+/// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
 pub(crate) trait Journal {
     fn pinned(&self, key: &str) -> Option<String>;
     fn anchor(&self, pin: &str) -> Option<String>;
@@ -293,17 +285,17 @@ impl Answer {
         })
     }
 
-    /// Whether the page runs to a fixed end.
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) const fn pinned(&self) -> bool {
         self.end.is_some()
     }
 
-    /// The end of a done page `key` of a read of `scope`, wherever that page first pins.
+    /// docs/spec/runtime/dispatch.yaml, Cursored, Pinned
     pub(crate) fn provisional(scope: &str, key: &str) -> String {
         Cursor::end(scope, Some(pin(key))).encode()
     }
 
-    /// The continue cursor of a page that ended where `last` is, or at the range's end.
+    /// docs/spec/runtime/dispatch.yaml, Cursored
     pub(crate) fn continued(&self, exhausted: bool, last: Option<Position>) -> String {
         if let Some(end) = &self.end_cursor {
             return end.clone();

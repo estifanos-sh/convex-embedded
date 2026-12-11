@@ -1,6 +1,4 @@
-//! Sealed files on the device (docs/spec/fields/sealed.yaml, File, Attached and Served): a file
-//! sealed at the first call naming it in a sealed argument, its bytes replaced by its envelope,
-//! and a URL of it read opened, one chunk at a time.
+//! docs/spec/fields/sealed.yaml, File, Attached, Served
 
 use std::collections::BTreeSet;
 
@@ -12,21 +10,20 @@ use value::{Digest, RowId, Value};
 use super::keys::Unopened;
 use super::{Sealer, Unsealed, hosted, refused, sealed, unheld, unsealed_of};
 
-/// The longest header a file's envelope spells: a value's.
+/// docs/spec/sync/sealer.yaml, Streamed
 const HEADER: usize = 10 + HANDLE + seal::NONCE;
 
-/// Audiences, each an audience row and the table fields a sealed file of it may sit at.
+/// docs/spec/fields/sealed.yaml, Served
 type Audiences = Vec<((String, String), Vec<(String, String)>)>;
 
-/// Why a sealed file is not read opened now.
+/// docs/spec/fields/sealed.yaml, Served, Unkeyed
 pub(crate) enum Unread {
-    /// The deployment has not answered a key it waits on: the read loads.
+    /// docs/spec/fields/sealed.yaml, Served, Unkeyed
     Unloaded,
     Refused(Failure),
 }
 
-/// A file's envelope in the store, read a range at a time, the store chunk read last kept, for a
-/// sealed chunk most often begins in the one the chunk before it ended in.
+/// docs/spec/sync/sealer.yaml, Streamed
 struct Envelope {
     content: u64,
     size: u64,
@@ -35,7 +32,7 @@ struct Envelope {
 }
 
 impl Envelope {
-    /// Appends the envelope's `len` bytes at `at`: `false` once the store no longer holds them.
+    /// docs/spec/sync/sealer.yaml, Streamed
     fn read(
         &mut self,
         store: &EmbeddedStore,
@@ -81,7 +78,7 @@ impl Envelope {
     }
 }
 
-/// A sealed file a URL reads, opened: its plaintext's size and content type, and its envelope.
+/// docs/spec/sync/sealer.yaml, Streamed
 pub(crate) struct Plain {
     stream: Stream,
     envelope: Envelope,
@@ -100,7 +97,7 @@ impl Plain {
         self.content_type.as_deref()
     }
 
-    /// The bytes the file's chunk `index` holds opened, none past its end.
+    /// docs/spec/sync/sealer.yaml, Streamed
     pub(crate) fn length(&self, index: u32) -> Option<usize> {
         let start = u64::from(index) * self.envelope.chunk;
         (start < self.size)
@@ -108,9 +105,7 @@ impl Plain {
             .flatten()
     }
 
-    /// Appends the file's chunk `index`, the store's chunk of its plaintext, opened: `false` past
-    /// its end or once the store no longer holds it. Each sealed chunk it spans is read and opened
-    /// once, so a read costs the chunks it reads.
+    /// docs/spec/sync/sealer.yaml, Streamed
     pub(crate) fn read(
         &mut self,
         store: &EmbeddedStore,
@@ -162,13 +157,13 @@ fn forged_chunk() -> StorageError {
     StorageError::Unsatisfiable("a sealed file's chunk does not authenticate".to_owned())
 }
 
-/// What a file's header names: the generation, the sender's handle and its own length.
+/// docs/spec/sync/sealer.yaml, Streamed
 fn header(bytes: &[u8]) -> Option<(u32, [u8; HANDLE])> {
     seal::sealed_under(bytes)
 }
 
 impl Sealer {
-    /// The tables holding a sealed file field.
+    /// docs/spec/fields/sealed.yaml, File; docs/spec/sync/sealer.yaml, Declared
     pub(crate) fn filed(&self) -> BTreeSet<String> {
         self.fields
             .iter()
@@ -177,15 +172,12 @@ impl Sealer {
             .collect()
     }
 
-    /// Whether the schema seals a file field, so a file stored through an upload URL waits for
-    /// the call naming it (docs/spec/fields/sealed.yaml, Attached).
+    /// docs/spec/fields/sealed.yaml, Attached
     pub(crate) fn filing(&self) -> bool {
         self.fields.values().flatten().any(|field| field.file)
     }
 
-    /// docs/spec/fields/sealed.yaml, Attached: the file `id` a sealed argument names, sealed to
-    /// the audience row `audience` as `place`'s field if no call named it yet, or held sealed
-    /// there already; any other is refused.
+    /// docs/spec/fields/sealed.yaml, Attached
     pub(super) fn attach(
         &mut self,
         store: &EmbeddedStore,
@@ -240,8 +232,7 @@ impl Sealer {
         }
     }
 
-    /// Seals the unnamed file `metadata` names to `audience` as `place`'s field: its bytes
-    /// streamed a chunk at a time into a stage, then refiled under the envelope with its upload.
+    /// docs/spec/sync/sealer.yaml, Streamed
     fn seal_file(
         &mut self,
         store: &EmbeddedStore,
@@ -335,9 +326,7 @@ impl Sealer {
         store.stage().append(stage, &out)
     }
 
-    /// docs/spec/fields/sealed.yaml, Attached: each file a plain argument names by the id this
-    /// device minted is named plain if no call named it yet, and refused if this device holds it
-    /// sealed.
+    /// docs/spec/fields/sealed.yaml, Attached
     #[inline(never)]
     pub(crate) fn name(
         &mut self,
@@ -387,8 +376,7 @@ impl Sealer {
         Ok(())
     }
 
-    /// docs/spec/fields/sealed.yaml, Served: the sealed file `metadata` describes, to read
-    /// opened, or `None` for a file that is not one.
+    /// docs/spec/fields/sealed.yaml, Served
     pub(crate) fn opening(
         &mut self,
         store: &EmbeddedStore,
@@ -416,7 +404,7 @@ impl Sealer {
         }
     }
 
-    /// The sealed file `metadata` describes, opened under `audience` as `place`'s field.
+    /// docs/spec/fields/sealed.yaml, Served
     fn opened_under(
         &mut self,
         store: &EmbeddedStore,
@@ -439,7 +427,7 @@ impl Sealer {
         self.under(store, &mut envelope, &prefix, (at, handle), &audiences)
     }
 
-    /// The envelope `metadata` names and its first bytes, which hold its header.
+    /// docs/spec/sync/sealer.yaml, Streamed
     #[expect(
         clippy::unused_self,
         reason = "one receiver reads the store's envelopes, beside the keys that open them"
@@ -473,9 +461,7 @@ impl Sealer {
         Ok(Some((envelope, prefix)))
     }
 
-    /// The audiences the sealed file `metadata` may be sealed to, each with the places a sealed
-    /// file field of its table sits at: the one whose sender this device drew under `handle`, else
-    /// the one a held row naming the file names (docs/spec/fields/sealed.yaml, Served).
+    /// docs/spec/fields/sealed.yaml, Served
     fn audiences(
         &mut self,
         store: &EmbeddedStore,
@@ -556,8 +542,7 @@ impl Sealer {
         Ok(audiences)
     }
 
-    /// The envelope opened under the first of `audiences`' places whose `last` authenticates; it
-    /// waits only when no audience opens it and one could still.
+    /// docs/spec/fields/sealed.yaml, Served
     fn under(
         &mut self,
         store: &EmbeddedStore,

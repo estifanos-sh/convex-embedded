@@ -1,8 +1,4 @@
-//! The removals this device owes ahead of everything after them (docs/spec/sync/keys.yaml, Added,
-//! Slot, Leave): each `Remove` it owes of a membership delete it holds goes before any record it
-//! queued after taking the delete; a restore's predecessor, and a device of its account a room's
-//! proof convicts, are removed before any other append; and a direct pin of a user heals each
-//! audience where this account's own add used another root.
+//! docs/spec/sync/keys.yaml, Added, Slot, Leave
 
 use std::collections::BTreeSet;
 
@@ -14,7 +10,7 @@ use value::Digest;
 use super::Keys;
 
 impl Keys {
-    /// Whether this account is a current member of the audience `name`'s verified log.
+    /// docs/spec/sync/keys.yaml, Added
     fn holds(&self, name: &(String, String), own: &Digest) -> bool {
         self.audiences.get(name).is_some_and(|audience| {
             matches!(
@@ -24,11 +20,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the newest commit sequence a record may hold and still be
-    /// pushed while a `Remove` this device owes is unordered, none while it owes none it can
-    /// append: its own delete's push, the queue as it stood when a delete it holds was delivered,
-    /// or, after a restore, the queue the open found; and while a sender record of its own is
-    /// unanswered, the queue before the first push that may seal under it (Ordered).
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn withheld(&self) -> Option<u64> {
         let own = self.account.as_ref()?.root;
         let removals = self
@@ -53,8 +45,7 @@ impl Keys {
             .min()
     }
 
-    /// docs/spec/sync/keys.yaml, Slot: the queue a restore's open found, `queued` its newest commit
-    /// sequence, pushed ahead of the predecessor's `Remove`.
+    /// docs/spec/sync/keys.yaml, Slot
     pub(crate) fn restored(&mut self, queued: u64) {
         for (device, at) in &mut self.predecessors {
             if *at == 0 {
@@ -67,9 +58,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Slot: the predecessors' `Remove`s, appended one at a time once
-    /// this device unlocked: `None` while none is owed, else whether this turn appended one. A
-    /// predecessor its account's log no longer names is owed no more.
+    /// docs/spec/sync/keys.yaml, Slot
     pub(super) fn unpredecessor(&mut self, entropy: &mut Entropy) -> Option<bool> {
         if self.predecessors.is_empty() || !self.unlocked() {
             return None;
@@ -91,9 +80,7 @@ impl Keys {
         Some(self.revoke(entropy, device).unwrap_or(false))
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the other devices of this account a proof a room of this
-    /// device holds convicts, as the rooms hold them now; whether they moved. A room's proofs are
-    /// kept with its frames, so a reopen hands them over again.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn convict(&mut self, devices: BTreeSet<[u8; 32]>) -> bool {
         if self.convicted == devices {
             return false;
@@ -102,9 +89,7 @@ impl Keys {
         true
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the `Remove` of a convicted device of this account its log
-    /// still names, one at a time once this device unlocked, with no call; whether this turn
-    /// appended one.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(super) fn unconvict(&mut self, entropy: &mut Entropy) -> bool {
         if self.convicted.is_empty() || !self.unlocked() {
             return false;
@@ -121,11 +106,7 @@ impl Keys {
         owed.is_some_and(|device| self.revoke(entropy, &device).unwrap_or(false))
     }
 
-    /// What the store keeps beside the logs at an open: the link pins, the owed anchors, the
-    /// device its keys were last held under, a predecessor where it is not this one, and the
-    /// predecessors an earlier restore found whose `Remove`s are owed still. This device is kept
-    /// as the one the keys are held under at once, beside its predecessors, so a restore of this
-    /// store before their `Remove`s land finds every one of them, this device among them.
+    /// docs/spec/sync/keys.yaml, Slot, Trusted, Anchored
     pub(super) fn beside(
         &mut self,
         links: Vec<KeyringLink>,
@@ -163,7 +144,7 @@ impl Keys {
         }
     }
 
-    /// The heals a direct pin owes that the store kept, taken back at an open.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn heals(&mut self, heals: Vec<KeyringHeal>) {
         for heal in heals {
             self.healing
@@ -171,7 +152,7 @@ impl Keys {
         }
     }
 
-    /// A heal of the audience `name` begun, kept in the store until it ends.
+    /// docs/spec/sync/keys.yaml, Added
     fn begin_heal(&mut self, name: (String, String), roots: (Digest, Digest)) {
         if self.healing.insert(name.clone(), roots) != Some(roots) {
             self.unkept.heals.push(KeyringHeal {
@@ -183,7 +164,7 @@ impl Keys {
         }
     }
 
-    /// The heal of the audience `name` ended, from the store too.
+    /// docs/spec/sync/keys.yaml, Added
     fn end_heal(&mut self, name: &(String, String)) {
         if self.healing.remove(name).is_some() {
             self.unkept.healed.push(KeyringAudience {
@@ -198,17 +179,13 @@ impl Keys {
         self.predecessors.values().copied().min()
     }
 
-    /// The devices restores found the store's keys held under, while their `Remove`s are owed.
+    /// docs/spec/sync/keys.yaml, Slot
     #[cfg(feature = "counters")]
     pub(crate) fn predecessors(&self) -> Vec<[u8; 32]> {
         self.predecessors.keys().copied().collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Added and Trusted: a direct pin of a user, a root this account's
-    /// own log `Pin`s where the pin it adds that user under is no such act, replaces that pin, and
-    /// heals each audience where this account's own add used the root it replaces: that root's
-    /// `Remove` and a fresh generation, then the pinned root's `Add` and one wrap, each once the
-    /// log settled the one before. No pin through a room removes a root.
+    /// docs/spec/sync/keys.yaml, Added, Trusted
     pub(super) fn heal(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;

@@ -1,4 +1,4 @@
-//! Frames, carried records and their settlement.
+//! docs/spec/runtime/kernel.yaml, Driven
 
 use crate::client::Arrived;
 use binding::{CoreAnswer, CoreInput, Failure};
@@ -13,8 +13,7 @@ use super::{
 };
 
 impl Core {
-    /// A frame of the host's socket: a client takes it on its credit in this turn or keeps it, and
-    /// none releases the reader at once.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn frame<'a>(
         &mut self,
         socket: u32,
@@ -30,7 +29,7 @@ impl Core {
         }
     }
 
-    /// The frames of a turn the client did not run: it keeps them for its next.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn keep(&mut self, frames: Vec<Arrived<'_>>) {
         if let ClientState::Active(client) = &mut self.client {
             client.hold(frames);
@@ -41,7 +40,7 @@ impl Core {
         }
     }
 
-    /// The identities the deployment accepted for the session of `session`.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn negotiated(
         &mut self,
         session: Option<(u32, u32)>,
@@ -75,7 +74,7 @@ impl Core {
         self.identity.refused(session, &mut stage);
     }
 
-    /// Takes one of the application's calls.
+    /// docs/spec/runtime/kernel.yaml, Driven
     #[inline(never)]
     pub(super) fn order(&mut self, input: CoreInput) {
         if let CoreInput::Abandon { call } = &input {
@@ -96,9 +95,7 @@ impl Core {
         self.entered(before);
     }
 
-    /// Whether the instance ends for a reset of the deployment's state under the store, which the
-    /// reopened instance replicates on: the calls in flight carry over to it rather than end with
-    /// this one (docs/spec/sync/reset.md, Epoch). A host's close ends them as any close does.
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch
     pub(crate) const fn carrying(&self) -> bool {
         matches!(
             self.phase,
@@ -107,8 +104,7 @@ impl Core {
         )
     }
 
-    /// A move to another partition spends the upload URLs minted in the one left, and the stages
-    /// lent are dropped when a call ends or the store moves.
+    /// docs/spec/runtime/kernel.yaml, Lent
     pub(super) fn entered(&mut self, before: u32) {
         let entered = self.calls.moves() != before;
         if entered {
@@ -123,9 +119,7 @@ impl Core {
         }
     }
 
-    /// Queues again the calls the outbox carried for the partition the store is in: those a
-    /// store that was reset left, or a commit that did not reach the store
-    /// (docs/spec/storage/outbox.md, Reconcile).
+    /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/outbox.md, Reconcile
     pub(super) fn carry(&mut self) {
         let Some(handlers) = &mut self.handlers else {
             return;
@@ -149,8 +143,7 @@ impl Core {
         self.place();
     }
 
-    /// Notices a move of the store and writes the identity a provider that names no one moves it
-    /// to, once an install has set the store up: the setup's is the first write a store takes.
+    /// docs/spec/runtime/kernel.yaml, Stored
     pub(super) fn admit(&mut self) -> Result<(), StorageError> {
         let installed = self.handlers.is_some();
         let before = self.calls.moves();
@@ -173,8 +166,7 @@ impl Core {
         admitted
     }
 
-    /// Answers the store's own calls the unit holds: the leader fences and resets in order, then
-    /// every flush behind one sync, since a sync covers each commit before it.
+    /// docs/spec/runtime/kernel.yaml, Stored
     pub(super) fn serve(&mut self) {
         let ended = matches!(self.phase, Phase::Fenced(_) | Phase::Closed(_));
         while let Some(ask) = self.asked.stored.pop_front() {
@@ -234,9 +226,7 @@ impl Core {
         }
     }
 
-    /// Makes every write the store took durable, its receipts drained and its log's tail synced,
-    /// in a commit that clears the store's marker: every host's lifecycle edge reaches the core as a
-    /// flush, or as iOS's suspension (docs/spec/storage/durability.md, Edges, Marker).
+    /// docs/spec/runtime/kernel.yaml, Stored; docs/spec/storage/durability.md, Edges, Marker
     pub(super) fn edge(&self) -> Result<(), StorageError> {
         self.stored(&mut |store| {
             store.mutation().receipt().flush()?;
@@ -244,7 +234,7 @@ impl Core {
         })
     }
 
-    /// Runs `work` as one store job on the owning thread.
+    /// docs/spec/runtime/kernel.yaml, Owned
     pub(super) fn stored<T>(
         &self,
         work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,
@@ -254,9 +244,7 @@ impl Core {
         answer
     }
 
-    /// One bounded unit: a step of the store's close while it closes, else of its maintenance,
-    /// the step its commits owe or the step an idle wake asks for. `Busy` while more is owed, so
-    /// the host comes back for the next.
+    /// docs/spec/runtime/kernel.yaml, Owes
     pub(super) fn advance(&mut self, now: Time) -> Result<Step, StorageError> {
         match self.phase {
             Phase::Halted(stop) if stop.ended() => Ok(IDLE),
@@ -269,8 +257,7 @@ impl Core {
                 Ok(step)
             }
             Phase::Fenced(stop) => {
-                // A reopen that carries the calls closes in one unit, so no call of the host's
-                // between units meets the closing instance (docs/spec/sync/reset.md, Epoch).
+                // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Epoch
                 let closed = if stop == (Stop::Reopen { emptied: true }) {
                     self.anchor();
                     self.store.close().map(|()| true)
@@ -302,8 +289,7 @@ impl Core {
         }
     }
 
-    /// Settles the POST answers taken while no client runs, each through the claim its operation
-    /// carries (`remote::Operations::uploaded`).
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub(super) fn settle(
         store: &EmbeddedStore,
         now: Time,

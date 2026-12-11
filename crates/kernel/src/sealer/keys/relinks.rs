@@ -1,4 +1,4 @@
-//! Relinking and rerooting an audience, and what each shows.
+//! docs/spec/sync/keys.yaml, Linked, Succeeded
 
 use super::{
     Account, BTreeMap, BTreeSet, Code, Digest, Entropy, Entry, Grantee, Hex, Key, KeyringEntry,
@@ -7,9 +7,7 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Linked: this account's current link code, shown only once it opens
-    /// under the generation it is sealed under, reached from the newest through each `Key`'s link,
-    /// and derives the member its entry names, and none once that member added its device.
+    /// docs/spec/sync/keys.yaml, Linked
     pub(super) fn shown(&self) -> Option<Code> {
         let account = self.account.as_ref()?;
         let (newest, _) = account.opened.as_ref()?;
@@ -28,9 +26,7 @@ impl Keys {
         Code::open(&account.root, &key, &coded.key, &coded.nonce, &coded.sealed).ok()
     }
 
-    /// docs/spec/sync/keys.yaml, Linked: a fresh link code's `Linked` entry, the code sealed under
-    /// `key`, and the wrap of `key` to the member it derives; the code itself is never kept, for
-    /// the log holds it.
+    /// docs/spec/sync/keys.yaml, Linked
     pub(super) fn linking(
         &mut self,
         entropy: &mut Entropy,
@@ -54,10 +50,7 @@ impl Keys {
         ))
     }
 
-    /// docs/spec/sync/keys.yaml, Linked: a device holding its account's newest generation and no
-    /// link it can show appends the `Remove` of the link held and a `Linked` of a fresh one, the
-    /// newest generation wrapped to it, once its log is settled and holds no `Reset` its `Key` has
-    /// not followed; a tip it found a link at is not opened again until the log moves.
+    /// docs/spec/sync/keys.yaml, Linked
     pub(super) fn relink(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
         if self.stale() {
             return Ok(false);
@@ -125,10 +118,7 @@ impl Keys {
         Ok(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: a successor of each split audience this account is a
-    /// member of and no device of whose answer split it, unless one is named or was refused: a
-    /// root of the row, its `Succeeds` of the kept tip, an `Add` of each account member there but
-    /// those whose devices signed the entries held apart, and a `Key` wrapped to them.
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn reroot(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Ok(false);
@@ -201,7 +191,7 @@ impl Keys {
         Ok(moved)
     }
 
-    /// Roots the audience `name` with this account and `members`, its first key wrapped to each.
+    /// docs/spec/sync/keys.yaml, Rooted, Paged
     #[expect(
         clippy::too_many_lines,
         reason = "one root, its first members and their wraps, in the calls that carry them"
@@ -317,9 +307,7 @@ impl Keys {
             .last()
             .ok_or(seal::SealError::Malformed("an audience with no key"))?
             .digest()?;
-        // docs/spec/sync/keys.yaml, Paged: a root naming more members than one call holds files its
-        // entries `STAGED` a call, the root's first, then stages its first generation on the
-        // keyring they make; nothing seals under it before its `Key`, the last call's.
+        // docs/spec/sync/keys.yaml, Paged
         let whole = bytes.len() <= STAGED && wraps.len() <= STAGED;
         let last = if whole {
             std::mem::take(&mut bytes)

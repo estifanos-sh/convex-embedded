@@ -1,4 +1,4 @@
-//! The senders: who may seal for whom, resolved and opened.
+//! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
     Audience, BTreeSet, Bound, Digest, Entropy, Found, HANDLE, KEY_ID, Key, KeyringDeleted, Keys,
@@ -6,9 +6,7 @@ use super::{
 };
 
 impl Keys {
-    /// The account roots of `user`: those its directory row answered, its pin among them, else
-    /// each account log held naming it; unknown while neither is held and the directory has not
-    /// answered, none once it answered none.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn accounts(&mut self, user: &str) -> Option<Vec<Digest>> {
         let answered = self.users.get(user).cloned().flatten();
         let mut roots = answered.clone().unwrap_or_default();
@@ -20,12 +18,7 @@ impl Keys {
         (answered.is_some() || !roots.is_empty()).then_some(roots)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the pending deletes whose audience log moved, or whose
-    /// user's accounts were unknown and may be known now, looked at again: one whose log removed
-    /// the user since and names none of its accounts a member, or whose user the directory
-    /// answered no account for, dropped; one whose log added the user since owes its `Remove`; one
-    /// whose user's accounts were not known takes them once they are, and one noted before its log
-    /// was held takes the log's length then.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn prune(&mut self) {
         let mut keys = BTreeSet::new();
         for (table, row) in std::mem::take(&mut self.pruning) {
@@ -80,9 +73,7 @@ impl Keys {
                 if !pending(&name, log, &accounts, at) && removed_since(log, &accounts, at) {
                     return self.undelete(key);
                 }
-                // docs/spec/sync/keys.yaml, Added: a delete the deployment delivered is committed,
-                // so every device holding it owes the user's `Remove` while the log names it a
-                // member, and the first to append serves every holder.
+                // docs/spec/sync/keys.yaml, Added
                 if pending(&name, log, &accounts, at) {
                     self.unadded.insert(key.clone());
                 }
@@ -107,10 +98,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted: whether the member that admitted this account to `log`
-    /// is this account, or, for an audience this device's own commit did not join its account to,
-    /// one it trusts: one its own log `Pin`s, one its own account admitted, or the root this device
-    /// pins for the user it names.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn trusted(
         &self,
         name: &(String, String),
@@ -130,8 +118,7 @@ impl Keys {
                 && owed.table == name.0
                 && resolve(&owed.table, &owed.row).is_some_and(|row| row == name.1)
         });
-        // docs/spec/sync/keys.yaml, Trusted: the directory's answer names where to read a user's
-        // log and pins nothing, so a root first seen there trusts no audience.
+        // docs/spec/sync/keys.yaml, Trusted
         let named = audience_name(name);
         !joined
             && (self.direct(by)
@@ -140,8 +127,7 @@ impl Keys {
                     .any(|basis| basis.iter().all(|each| log.rooted(&named, each).is_ok())))
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted: whether this device pins `root` direct: its own account,
-    /// a root its own log `Pin`s, or one its own account admitted to an audience it verified.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn direct(&self, root: &Digest) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
@@ -155,11 +141,7 @@ impl Keys {
                 .is_some_and(|log| log.pinned(root))
     }
 
-    /// docs/spec/sync/keys.yaml, Trusted: the bases of the via pins this device holds of `root`:
-    /// each from an `Add` or `Invited` of it, in an audience this account is a member of, signed
-    /// by a device of a root it pins direct, its basis that `Add`'s `via` with the signer's
-    /// account and without this one. A log a successor succeeded still gives its pins, so a via
-    /// pin carries over to the successor audience.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn via<'v>(&'v self, root: &'v Digest) -> impl Iterator<Item = Vec<Digest>> + 'v {
         let own = self.account.as_ref().map(|account| account.root);
         let chains = self.audiences.values().flat_map(|audience| {
@@ -180,9 +162,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the `via` an `Add` of `root` to the audience `log` names,
-    /// none for a direct pin, else the smallest basis of a via pin of it that fits there, every
-    /// account of it a current member; `None` while no pin fits, a pending add.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn fitting(&self, log: &Log, named: &Name, root: &Digest) -> Option<Vec<Digest>> {
         if self.direct(root) {
             return Some(Vec::new());
@@ -192,8 +172,7 @@ impl Keys {
             .min_by_key(Vec::len)
     }
 
-    /// This device's sender key of the generation `at`: its own record held, else a fresh key
-    /// whose record it signs, keeps and appends.
+    /// docs/spec/sync/keys.yaml, Sender
     pub(super) fn own_sender(
         &mut self,
         entropy: &mut Entropy,
@@ -257,8 +236,7 @@ impl Keys {
         Ok(key)
     }
 
-    /// docs/spec/fields/sealed.yaml, Delivered: `envelope`, sealed to the audience row
-    /// `audience` as `place`'s field, opened.
+    /// docs/spec/fields/sealed.yaml, Delivered
     pub(crate) fn open(
         &mut self,
         audience: (&str, &str),
@@ -278,9 +256,7 @@ impl Keys {
         Ok(out)
     }
 
-    /// The admitted sender key of the audience row `audience`'s generation `at` that `handle`
-    /// names and under which `opens` succeeds, given the row's root: its record verified once and
-    /// kept; a key not yet answered loads while `asking`, the deployment then asked for it.
+    /// docs/spec/sync/sealer.yaml, Opened
     #[expect(
         clippy::too_many_lines,
         reason = "one lookup, the held keys then each record under the handle, to the wait it ends in"
@@ -347,10 +323,7 @@ impl Keys {
         let log = held.ring.log.as_ref().ok_or(Unopened::Forged)?;
         let mut opened = false;
         let mut uncovered = None;
-        // docs/spec/sync/keys.yaml, Sender: every record whose id the handle prefixes, in id
-        // order, since two writers' keys can share the handle and any member may file one under
-        // a chosen id; a verified key is kept by its whole id, so a value under another key of
-        // the handle still reaches its own record.
+        // docs/spec/sync/keys.yaml, Sender
         for (id, bytes) in held
             .records
             .get(&at)
@@ -395,10 +368,7 @@ impl Keys {
         if let Some(log) = uncovered {
             return Err(self.uncovered(audience, log, &root, asking));
         }
-        // docs/spec/sync/keys.yaml, Sender: a handle no held record opens waits, its read held,
-        // until a record arrives by the deployment or a link, since a record held under it says
-        // nothing of another writer's not yet held; once the read answered without a new one it
-        // is Unkeyed, not loading.
+        // docs/spec/sync/keys.yaml, Sender
         Err(if exhausted {
             Unopened::Unheld("sender record")
         } else {

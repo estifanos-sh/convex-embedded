@@ -1,4 +1,4 @@
-//! A hosted watch's end and pins.
+//! docs/spec/runtime/dispatch.yaml, Pinned
 
 use super::super::Watches;
 use super::super::retained::{Cache, Readback, Retained, Spliced};
@@ -19,8 +19,7 @@ use super::{
 };
 
 impl Watches {
-    /// The retained result `kept` read back as the answer `watch` is given, its cursor at the
-    /// device's end; `None` while the store cannot read it whole yet.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn copy(
         &mut self,
         watch: Watch,
@@ -52,7 +51,7 @@ impl Watches {
         let reconstructed = retained.reconstruct(returns, run);
         entry.view.unnamed = retained.unnamed;
         match reconstructed {
-            // A field the result names is held at another seq: the copy is read once it reaches it.
+            // docs/spec/runtime/dispatch.yaml, Localized
             Ok(None) => Ok(None),
             Ok(Some(mut spliced)) => {
                 entry.view.unresolved = None;
@@ -66,9 +65,7 @@ impl Watches {
                 );
                 Ok(ended.map(|()| spliced.cache()))
             }
-            // The deployment's copy cannot be read back over what the store holds: the device's
-            // own run is no stand-in for it, so a connected watch loads until a copy it can read
-            // lands.
+            // docs/spec/runtime/dispatch.yaml, Served
             Err(error) => {
                 entry.view.cover = Cover::Uncovered;
                 let seen = (result.key.clone(), result.skeleton_hash);
@@ -85,12 +82,7 @@ impl Watches {
         }
     }
 
-    /// A served page with the device's cursor at its end, never the deployment's
-    /// (docs/spec/queries/pagination.yaml, Unnamed): the `endCursor` its arguments asked, once its
-    /// subscription was formed with that end; its provisional end once it is done (the end it
-    /// pinned, once it has); or else the device's cursor at the position the deployment's cursor
-    /// names, which holds even once the rows of the page were deleted. A value that paginated
-    /// nothing is served as it is; one that paginated and answers no page is not served.
+    /// docs/spec/queries/pagination.yaml, Unnamed
     pub(super) fn end(
         &self,
         watch: Watch,
@@ -105,9 +97,7 @@ impl Watches {
         if !matches!(fields.field("continueCursor"), Some(Value::String(_))) {
             return None;
         }
-        // A copy whose end row was deleted or moved is still its page
-        // (docs/spec/queries/pagination.yaml, Position). An end re-anchored at another page's pin
-        // formed the subscription at that pin instead.
+        // docs/spec/queries/pagination.yaml, Position
         let asked = self.watched.get(&watch).and_then(|entry| {
             let end = &entry.view.end.as_ref()?.1;
             let whole = entry.view.described.as_ref()?.whole;
@@ -179,9 +169,7 @@ impl Watches {
         Some(())
     }
 
-    /// docs/spec/queries/pagination.yaml, Sent: whether the copy of `watch`'s page is the one its
-    /// subscription asked at the end `read` pinned, which the deployment's page ends at whatever
-    /// row it last returns before it, as one pinned on a row it does not hold (Refused).
+    /// docs/spec/runtime/dispatch.yaml, Pinned; docs/spec/queries/pagination.yaml, Sent
     fn sent(&self, watch: Watch, read: &Paged, client: Option<&Client>) -> bool {
         let Some((entry, client)) = self.watched.get(&watch).zip(client) else {
             return false;
@@ -200,12 +188,7 @@ impl Watches {
                 })
     }
 
-    /// Keeps the ends of the paginated reads the answered run made, as Convex's journal holds
-    /// only the latest run's, and pins each unpinned one at the end it answered: a page not done
-    /// at its cursor, and a done page at the end of the range once the answer is complete, as
-    /// Convex pins one. A done answer given before the deployment's copy of the page reached the
-    /// device only says what the device holds so far, so it pins nothing. A moved pin forms the
-    /// watch's hosted subscription again, so the deployment's page ends where the device's does.
+    /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn pin(&mut self, watch: Watch, reads: &Reads, served: &Served) {
         // docs/spec/queries/pagination.yaml, Reloaded
         let emptied = served
@@ -264,7 +247,7 @@ impl Watches {
         self.ended(watch, &before);
     }
 
-    /// Whether a page other than `watch`'s starts at the end `end`.
+    /// docs/spec/runtime/dispatch.yaml, Pinned
     pub(super) fn followed_at(&self, watch: Watch, read: &str, end: &str) -> bool {
         let Some(view) = self.watched.get(&watch).map(|entry| &entry.view) else {
             return false;

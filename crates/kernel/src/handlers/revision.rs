@@ -1,7 +1,4 @@
-//! The revisions a replicated mutation makes: each `rev.create`, `rev.retain` and `rev.restore` it
-//! calls is held under the content address of the row it names, as every replica names it, and a
-//! mutation the deployment replays carries those calls as checkpoints, so the deployment's run
-//! holds each revision under the id the device gave it (docs/spec/mutations/nested.yaml, Staged).
+//! docs/spec/mutations/nested.yaml, Staged
 
 use std::sync::Arc;
 
@@ -17,7 +14,7 @@ pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";
 pub(super) const RESTORE: &str = "_component/embedded/rev:restore";
 
-/// One row as a revision holds it: its value, or its absence.
+/// docs/spec/runtime/dispatch.yaml, Revised
 struct Row {
     table: String,
     id: String,
@@ -26,7 +23,7 @@ struct Row {
 }
 
 impl Row {
-    /// The row the arguments of a `rev` function name; an empty table names no revision.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     fn of(fields: &Value) -> Self {
         let deleted = fields.get("deleted").and_then(Value::as_bool) == Some(true);
         Self {
@@ -53,8 +50,7 @@ impl Row {
 }
 
 impl Session<'_, '_> {
-    /// Decorates the arguments of a component `rev` mutation a replicated mutation calls: the
-    /// revision's content address, and with a replay the checkpoint that names it.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     pub(super) fn revision_args(&mut self, name: &str, args: &mut Value) -> Result<(), Fault> {
         let operation = match name {
             CREATE => "create",
@@ -110,13 +106,11 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// The port's `revision` operation, the steps of a restore the shim runs between calls.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     #[inline(never)]
     pub(super) fn revision(&mut self, argument: &Value) -> Result<Value, Fault> {
         match text(argument, "step") {
-            // The revision a restore targets was read: when it differs from the row it overwrites,
-            // the row is retained first, and the retain is the call the shim runs next; when it
-            // does not, a replay names that decision as a retain checkpoint of no address.
+            // docs/spec/runtime/dispatch.yaml, Revised
             Some("held") => {
                 let table = text(argument, "table").unwrap_or("");
                 let row_id = text(argument, "rowId").unwrap_or("");
@@ -142,8 +136,7 @@ impl Session<'_, '_> {
                 }
                 Ok(Value::Null)
             }
-            // A refused write the deployment may never have held: a replay carries the revision,
-            // its ids the ones this replica maps to, and the handler writes its values again.
+            // docs/spec/runtime/dispatch.yaml, Revised
             Some("refused") => {
                 let revision = argument.get("revision").cloned().unwrap_or(Value::Null);
                 let local = self.revision_local(revision)?;
@@ -165,8 +158,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// Where `table`'s document validator types an id; `None` for a table the schema does not
-    /// declare.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     fn table_walk(&self, table: &str) -> Result<Option<Arc<Walk>>, Fault> {
         match self.env.store.walk(table) {
             Ok(walk) => Ok(walk),
@@ -175,7 +167,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// The row as the transaction sees it now: its value, or its absence.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     fn revision_current(&mut self, table: &str, row_id: &str) -> Result<Row, Fault> {
         let mut named = Object::new();
         named.insert("id", Value::String(row_id.to_owned()));
@@ -197,12 +189,7 @@ impl Session<'_, '_> {
         Ok(row)
     }
 
-    /// The revision's content address: its row and each id in its values named by lineage id, so
-    /// one state of one row has one id on the device and the deployment alike; with whether the
-    /// row's lineage is another id, and each id its values hold of a table a collaborative value
-    /// may name going to `references`, the ids the deployment's lookup reads. A row of a table no
-    /// collaborative value names keeps no lineage past its insert's settlement, so it is named by
-    /// the id it is filed under and looked up by none (docs/spec/fields/lineage.yaml, Filed).
+    /// docs/spec/fields/lineage.yaml, Filed
     fn revision_address(
         &self,
         row: &Row,
@@ -269,9 +256,7 @@ impl Session<'_, '_> {
         ))
     }
 
-    /// Whether a collaborative value may name the one table `id` names of the `tables` its
-    /// position allows: the table a replica minted it for, else the one table allowed, else the
-    /// table whose hosted ids it decodes as; `None` where it names none of them.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     fn typed(
         &self,
         tables: &[String],
@@ -299,7 +284,7 @@ impl Session<'_, '_> {
         table.map(|table| self.env.store.named(table)).transpose()
     }
 
-    /// The revision with each id its table's validator types mapped to this replica's local one.
+    /// docs/spec/runtime/dispatch.yaml, Revised
     fn revision_local(&self, revision: Value) -> Result<Value, Fault> {
         let table = text(&revision, "table").unwrap_or("").to_owned();
         let (Some(Value::Object(_)), Some(walk)) =

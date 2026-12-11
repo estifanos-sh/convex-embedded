@@ -32,10 +32,9 @@ impl Spans {
     }
 }
 
-/// The spans open while the host observes them, each keyed by the event that closes it.
+/// docs/spec/runtime/kernel.yaml, Traced
 pub(crate) struct Traced {
-    /// The wall reading of the core call in progress, which every span and event it produces
-    /// carries (docs/spec/sync/status.yaml, Emitted).
+    /// docs/spec/runtime/kernel.yaml, Traced; docs/spec/sync/status.yaml, Emitted
     now: f64,
     next: u32,
     calls: BTreeMap<u32, Open>,
@@ -113,7 +112,7 @@ struct Link {
     transmits: u32,
 }
 
-/// The spans observed, with where their effects are released.
+/// docs/spec/runtime/kernel.yaml, Traced
 pub(crate) struct Trace<'a> {
     pub(crate) traced: &'a mut Traced,
     pub(crate) out: &'a mut Writer<'static>,
@@ -217,7 +216,7 @@ impl Trace<'_> {
         });
     }
 
-    /// A span that opens and closes at once, which nothing is a child of.
+    /// docs/spec/runtime/kernel.yaml, Traced
     fn whole(
         &mut self,
         name: &'static str,
@@ -245,7 +244,7 @@ impl Trace<'_> {
         }
     }
 
-    /// The host's call `call` was taken.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn call(&mut self, call: u32, request: &CallRequest) {
         let name = match request.kind {
             CallKind::Query => "client.query",
@@ -256,7 +255,7 @@ impl Trace<'_> {
         self.traced.calls.insert(call, open);
     }
 
-    /// The call `call` committed locally as the push `mutation`, which the deployment settles.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn applied(&mut self, call: u32, mutation: &str) {
         let Some(mut open) = self.traced.calls.remove(&call) else {
             return;
@@ -275,7 +274,7 @@ impl Trace<'_> {
         }
     }
 
-    /// The host's call `call` was answered.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn settled(&mut self, call: u32, answer: &CoreAnswer) {
         if let Some(open) = self.traced.calls.remove(&call) {
             self.close(open, Vec::new(), failure(answer));
@@ -293,7 +292,7 @@ impl Trace<'_> {
         }
     }
 
-    /// A publication reached `subscriber`: its first answer, or loading.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn published(&mut self, subscriber: u32, answered: bool) {
         if !answered {
             return;
@@ -309,7 +308,7 @@ impl Trace<'_> {
         }
     }
 
-    /// A commit of the engine's (`local`) or the host's (`host`) reached the store.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn committed(&mut self, source: &str, change: &WatchChange) {
         let attributes = vec![
             text("source", source),
@@ -319,7 +318,7 @@ impl Trace<'_> {
         self.whole("store.commit", attributes, Vec::new());
     }
 
-    /// The deployment settled the push `settlement` names.
+    /// docs/spec/runtime/kernel.yaml, Traced
     fn deployed(&mut self, settlement: &Settlement) {
         let Some(open) = self.traced.mutations.remove(&settlement.mutation_id) else {
             return;
@@ -342,8 +341,7 @@ impl Trace<'_> {
         );
     }
 
-    /// One replication turn: its own span, its settlements, the round trip of its pushes, and the
-    /// drain of a backlog a reconnect found.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn tick(&mut self, tick: &Tick, reconnected: bool, hosted: &[remote::Hosted]) {
         let mut events = Vec::new();
         for event in &tick.events {
@@ -528,9 +526,7 @@ impl Trace<'_> {
         }
     }
 
-    /// docs/spec/sync/status.yaml, Hosted: one push call's spend on the deployment, ending now,
-    /// with a child per segment laid back to back before it, a segment named under another
-    /// (`run.push`) laid inside it, and `push.other` for the call's time no segment names.
+    /// docs/spec/runtime/kernel.yaml, Traced; docs/spec/sync/status.yaml, Hosted
     fn hosted(&mut self, parent: u32, hosted: &remote::Hosted) {
         let total = hosted
             .segments
@@ -602,8 +598,7 @@ impl Trace<'_> {
         id
     }
 
-    /// Replication's status moved: a phase other than `online` holds a connect open until it is
-    /// online again.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn status(&mut self, status: &Status) {
         let online = matches!(status.phase, ReplicationPhase::Online);
         let connect = std::mem::take(&mut self.traced.connect);
@@ -624,7 +619,7 @@ impl Trace<'_> {
         };
     }
 
-    /// One of the endpoint's link events.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn peer(&mut self, input: &CoreInput<'_>) {
         match input {
             CoreInput::Linked { link, dialed, .. } => {
@@ -659,7 +654,7 @@ impl Trace<'_> {
         }
     }
 
-    /// The core handed the link `link` bytes to send.
+    /// docs/spec/runtime/kernel.yaml, Traced
     pub(crate) fn transmitted(&mut self, link: u32, bytes: usize) {
         if let Some(held) = self.traced.links.get_mut(&link) {
             held.sent = held

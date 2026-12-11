@@ -1,8 +1,4 @@
-//! The watched queries: which commit reaches which watch, which watch owes a run, what each run
-//! answers, and the order the answers to a commit leave in. The core runs a watch's
-//! query itself, decides its answer from the run and, while the store replicates, the
-//! deployment's copy of what it read (`hosted`), and publishes it through the outbox, behind
-//! which the commit's own `Settle` waits.
+//! docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Publish, Landed
 
 mod heard;
 mod hosted;
@@ -31,10 +27,10 @@ use self::scope::Watch;
 pub(crate) use self::hosted::{Lens, Link};
 
 struct Watched {
-    /// The token provider whose identity the watch reads as; zero for the store's own.
+    /// docs/spec/runtime/kernel.yaml, Watched
     provider: u32,
     request: CallRequest,
-    /// The arguments the watch decoded when it opened, which its first run takes.
+    /// docs/spec/runtime/kernel.yaml, Watched
     args: Option<Value>,
     run: u32,
     reads: ReadSet,
@@ -52,23 +48,20 @@ struct Kept {
 
 pub(crate) struct Watches {
     store: Arc<EmbeddedStore>,
-    /// The commit sequence: how many changes have reached the watches.
+    /// docs/spec/runtime/kernel.yaml, Watched
     version: u64,
-    /// Boxed: a watch's state is about a kilobyte, and the map's ids only grow, so inline its
-    /// nodes would sit half full of it.
+    /// docs/spec/runtime/kernel.yaml, Boxed
     watched: BTreeMap<Watch, Box<Watched>>,
     readers: Readers,
-    /// The watches by each table their refusal ranges over (docs/spec/queries/watches.yaml,
-    /// `OwnWrites`).
+    /// docs/spec/runtime/kernel.yaml, Watched
     ranged: BTreeMap<String, BTreeSet<Watch>>,
     heard: Heard,
-    /// The watches that owe a run.
+    /// docs/spec/runtime/kernel.yaml, Watched
     queued: BTreeSet<Watch>,
     hosts: Hosts,
-    /// The tables holding a sealed file field, whose URL only the device's run serves opened
-    /// (docs/spec/fields/sealed.yaml, Served).
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/fields/sealed.yaml, Served
     sealing: BTreeSet<String>,
-    /// The runs taken so far, which the scale gates count.
+    /// docs/spec/runtime/kernel.yaml, Gauged
     runs: u64,
     #[cfg(feature = "counters")]
     kept_visits: u64,
@@ -80,7 +73,7 @@ pub(crate) struct Watches {
     causes: Vec<(Watch, Queued)>,
 }
 
-/// What queued a run, which the scale gates count.
+/// docs/spec/runtime/kernel.yaml, Gauged
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Queued {
@@ -91,7 +84,7 @@ pub enum Queued {
     Other,
 }
 
-/// A run the core executes now.
+/// docs/spec/runtime/kernel.yaml, Watched
 pub(crate) struct Due {
     pub(crate) watch: Watch,
     pub(crate) run: u32,
@@ -124,7 +117,7 @@ impl Watches {
         }
     }
 
-    /// Takes one of the host's inputs that concerns the watches; any other is not theirs.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn take(&mut self, input: CoreInput, outbox: &mut Outbox) {
         match input {
             CoreInput::Watch {
@@ -163,7 +156,7 @@ impl Watches {
         self.again(watch);
     }
 
-    /// The request `watch` runs.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn request(&self, watch: Watch) -> Option<CallRequest> {
         self.watched
             .get(&watch)
@@ -187,8 +180,7 @@ impl Watches {
         outbox.pay(watch);
     }
 
-    /// Runs the watches of `provider`, or every watch, again: the identity they read as was
-    /// admitted or withdrawn, or the store moved to another partition. Answers how many.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn reread(&mut self, provider: Option<u32>, _outbox: &mut Outbox) -> u64 {
         let rereads: Vec<Watch> = self
             .watched
@@ -202,18 +194,17 @@ impl Watches {
         rereads.len() as u64
     }
 
-    /// The tables holding a sealed file field, as the installed pack declares them.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn seal(&mut self, tables: BTreeSet<String>) {
         self.sealing = tables;
     }
 
-    /// Carries on the commit sequence of the watches of an instance that ended, so no answer of
-    /// the reopened one stands below one its host already took.
+    /// docs/spec/runtime/kernel.yaml, Watched, Reopened
     pub(crate) const fn follow(&mut self, ended: &Self) {
         self.version = ended.version;
     }
 
-    /// The commit sequence now, which an answer the deployment sent stands at.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn at(&self) -> i64 {
         signed(self.version)
     }
@@ -272,13 +263,12 @@ impl Watches {
         &self.causes
     }
 
-    /// Whether some watch owes a run.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn owing(&self) -> bool {
         !self.queued.is_empty()
     }
 
-    /// The next run the core executes: it leaves the queue. Its journal is the ends it pinned and
-    /// the start of the page its cursor chains from, and the ends of the pages its ends start.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn next(&mut self) -> Option<Due> {
         let watch = self.queued.pop_first()?;
         let pins = self.pins(watch)?;
@@ -302,10 +292,7 @@ impl Watches {
         })
     }
 
-    /// The run `run` of `watch` ended with `outcome`, `None` when the identity it reads as is not
-    /// admitted: what it read reaches it from now on, and what it answers is published unless it
-    /// is what the watch last published, or the watch holds its last answer and the commits it owes
-    /// while the run loads for an answer of the deployment's (docs/spec/queries/watches.yaml, Holds).
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Holds
     pub(crate) fn ran(
         &mut self,
         watch: Watch,
@@ -401,8 +388,7 @@ impl Watches {
         self.report(outbox);
     }
 
-    /// A commit: the watches it reaches run again. Answers the sequence it took, which the
-    /// commit's own answer waits behind.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
         if change.tables.is_empty() && change.rows.is_empty() {
             return self.version;
@@ -419,8 +405,7 @@ impl Watches {
         self.reach(change, outbox)
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the rooms rendered `rows`, which the watches reading
-    /// them run again over.
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/sync/peers.yaml, Released
     pub(crate) fn placed(&mut self, rows: &[(String, String)], outbox: &mut Outbox) {
         if rows.is_empty() {
             return;
@@ -435,9 +420,7 @@ impl Watches {
         self.commit(&change, outbox);
     }
 
-    /// What a remote turn reported. A row of a table some watch scanned or paged is read back
-    /// whole, so a write that moves it into a window a watch read reaches that watch; a change to
-    /// some collaborative fields travels without one, since it moves none of the row's keys.
+    /// docs/spec/runtime/kernel.yaml, Watched
     pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
         self.deliver(tick.events.iter().flat_map(|event| {
             match event {
@@ -527,7 +510,7 @@ impl Watches {
             }
         }
         if moved || written || !hit.is_empty() {
-            // docs/spec/queries/watches.yaml, Paged: a watch its landing answers owes that answer.
+            // docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Paged
             let at = self.owe(hit, outbox);
             for watch in copied {
                 outbox.owe(watch, at);
@@ -585,8 +568,7 @@ impl Watches {
         }
     }
 
-    /// Takes a change: every watch it reaches owes an answer for it and runs again. Answers the
-    /// sequence it took.
+    /// docs/spec/runtime/kernel.yaml, Watched
     fn reach(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
         self.readers.reach(change, &mut hit);
@@ -605,7 +587,7 @@ impl Watches {
         at
     }
 
-    /// docs/spec/queries/watches.yaml, Unreturned: answers the watches the rows reached.
+    /// docs/spec/runtime/kernel.yaml, Watched; docs/spec/queries/watches.yaml, Unreturned
     fn deliver<'a>(&mut self, rows: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeSet<Reader> {
         let Self {
             heard,
@@ -651,7 +633,7 @@ impl Watches {
         reached
     }
 
-    /// Adds the row to `change`, its image read back for the readers whose windows it may move.
+    /// docs/spec/runtime/kernel.yaml, Watched
     fn moved(&self, change: &mut WatchChange, table: &str, id: &str) {
         let doc = if self.readers.stabs(table) {
             let Ok(doc) = self.image(table, id) else {
@@ -670,7 +652,7 @@ impl Watches {
         });
     }
 
-    /// The row as the store holds it, or `Err` when it cannot be read.
+    /// docs/spec/runtime/kernel.yaml, Watched
     fn image(&self, table: &str, id: &str) -> Result<Option<Value>, StorageError> {
         let mut image = Err(StorageError::Ended);
         let ran = self.store.job(&mut |store| {

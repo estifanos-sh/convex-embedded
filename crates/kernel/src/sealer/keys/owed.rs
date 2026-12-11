@@ -1,4 +1,4 @@
-//! What the keyrings owe the deployment: appends, resends and the restore of what is unsent.
+//! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
     APPEND, Account, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed,
@@ -7,10 +7,7 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Sender: a value whose record's signer the held logs do not yet
-    /// cover waits on `log`, whose later entry could still admit it, its handle's read held: online
-    /// it loads until that account log is read as far as the deployment answered, whose answer
-    /// looks at the audience again.
+    /// docs/spec/sync/keys.yaml, Sender
     pub(super) fn uncovered(
         &mut self,
         audience: (&str, &str),
@@ -28,9 +25,7 @@ impl Keys {
         Unopened::Unheld("signer's log")
     }
 
-    /// Whether this device holds no opened key of its account: `None` when it holds one, else
-    /// whether none is coming (docs/spec/sync/keys.yaml, Held): no root of the account admits this
-    /// device, its root was refused, or the deployment answered no wrap of its newest generation.
+    /// docs/spec/sync/keys.yaml, Held
     pub(super) fn unkeyed(&self) -> Option<bool> {
         match &self.account {
             Some(Account {
@@ -51,10 +46,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Added: `owed.user` joins, or leaves, the audience row `owed.row`
-    /// of `owed.table`, by the id this device holds it under, once the deployment filed the row and
-    /// this device holds both; a removal from a membership row whose `Add` that push or an earlier
-    /// one still owes settles that `Add` unappended.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn owe(&mut self, owed: Owed) {
         if owed.user != self.user {
             self.users.entry(owed.user.clone()).or_insert(None);
@@ -98,8 +90,7 @@ impl Keys {
         }
     }
 
-    /// Whether the audience `name`'s verified log names an account of `user` a member: unknown
-    /// while the log or an account it names is not held.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn names(&self, name: &(String, String), user: &str) -> Option<bool> {
         let audience = self.audiences.get(name)?;
         let (log, named) = (audience.ring.log.as_ref()?, audience.ring.name()?);
@@ -116,21 +107,20 @@ impl Keys {
         Some(member)
     }
 
-    /// The length of the audience log `table`'s row `row` names, as this device holds it verified.
+    /// docs/spec/sync/keys.yaml, Added
     pub(crate) fn length(&self, table: &str, row: Option<String>) -> u64 {
         row.and_then(|row| self.audiences.get(&(table.to_owned(), row)))
             .and_then(|audience| audience.ring.log.as_ref())
             .map_or_default(Log::length)
     }
 
-    /// Whether a membership row the queued push `push` owes this device already settled, so an
-    /// open owes it no more.
+    /// docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn settles(&self, removed: bool, member: &str, user: &str, push: u64) -> bool {
         self.settled
             .contains_key(&(removed, member.to_owned(), user.to_owned(), push))
     }
 
-    /// Clears every settled membership row no queued push names any more.
+    /// docs/spec/sync/sealer.yaml, Owes
     pub(crate) fn sweep(&mut self, named: &BTreeSet<Settled>) {
         let settled = std::mem::take(&mut self.settled);
         for (key, owed) in settled {
@@ -142,7 +132,7 @@ impl Keys {
         }
     }
 
-    /// Takes owes back that an append in flight carried and the deployment did not order.
+    /// docs/spec/sync/sealer.yaml, Owes
     pub(super) fn reowe(&mut self, owed: Vec<Owed>) {
         for each in owed {
             self.lodge(each);
@@ -157,8 +147,7 @@ impl Keys {
         self.owed.remove(key)
     }
 
-    /// A membership whose entry the deployment ordered, or which owes nothing more, settled: kept
-    /// while a queued push names its row (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
     pub(super) fn pay(&mut self, mut owed: Owed) {
         self.lift(&owing(&owed));
         owed.settled = true;
@@ -166,12 +155,7 @@ impl Keys {
         self.unkept.owed.push(owed);
     }
 
-    /// docs/spec/sync/keys.yaml, Added: this device's `Remove` of `removed`'s user ordered at a
-    /// log of `length`, each `Add` of that user the removal's push or a later one still owes the
-    /// audience is owed from past it, whatever length the log had when each was owed, so a row
-    /// deleted and another of the user inserted, or one moved away and back, adds the user again
-    /// rather than settling as removed after it; one an earlier push owes stays removed, as in
-    /// queue order.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn readd(&mut self, removed: &Owed, length: u64) {
         let from: Debt = (
             true,
@@ -213,14 +197,7 @@ impl Keys {
         self.sent(call)
     }
 
-    /// docs/spec/sync/keys.yaml, Paged: an append of `entries` keying the audience generation `id`,
-    /// the first `removes` of them `Remove`s, with its `wraps`, in pages of `STAGED`. On a log the
-    /// deployment holds, every page of wraps but the last is staged ahead, and the `Remove`s too,
-    /// as a run, when they and the last page's wraps are more than one page holds, each page a call
-    /// of its own, all sent at once, which the deployment runs in order; the last `tail` wraps, of
-    /// members the entries add, ride the entries' own call, and a root carries them whole. Answers
-    /// the number of the call carrying the entries and those of the pages before it, each with the
-    /// members whose wraps it files.
+    /// docs/spec/sync/keys.yaml, Paged
     pub(super) fn paged(
         &mut self,
         root: Option<&Digest>,
@@ -271,9 +248,7 @@ impl Keys {
         self.appended
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: this device's proposal on the audience log of `name`,
-    /// kept as it was sent, so a restart before its answer sends the same bytes on that tip again
-    /// and signs nothing else there.
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn hold(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -305,14 +280,13 @@ impl Keys {
         });
     }
 
-    /// The proposal on the audience log `root` ended: answered, or no longer on its tip.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn answered_proposal(&mut self, root: Digest) {
         self.unkept.proposed.retain(|each| each.root != root);
         self.unkept.answered.push(root);
     }
 
-    /// The owes and unanswered appends the store keeps, held again at an open: an append's owes
-    /// move back out of `owed` while it is sent again.
+    /// docs/spec/sync/sealer.yaml, Owes
     pub(super) fn reowe_held(&mut self, owes: Vec<KeyringOwed>, proposed: Vec<KeyringProposed>) {
         for owed in owes {
             if owed.settled {
@@ -330,10 +304,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: an unanswered proposal the store kept sent again as it
-    /// was, while its audience's log is still at the tip it was signed on, the owes it settles
-    /// taken back from those the store keeps and the generation it opens from this account's wrap
-    /// of it; one whose tip has moved ends.
+    /// docs/spec/sync/keys.yaml, Succeeded
     #[expect(
         clippy::too_many_lines,
         reason = "one kept proposal, its staged pages and its final call, sent again in their order"
@@ -382,7 +353,7 @@ impl Keys {
             .account
             .as_ref()
             .and_then(|account| Some((account.root, &account.opened.as_ref()?.1)));
-        // docs/spec/sync/keys.yaml, Paged: this account's own wrap is in whichever page holds it.
+        // docs/spec/sync/keys.yaml, Paged
         let rekeyed = rekeys.zip(own).and_then(|(id, (account, holder))| {
             let row = staged
                 .iter()
@@ -429,8 +400,7 @@ impl Keys {
             .iter()
             .filter_map(|each| self.lift(&owing(each)))
             .collect();
-        // docs/spec/sync/keys.yaml, Paged: each page is sent again ahead of the call it stages, a
-        // page the deployment filed answered as filed.
+        // docs/spec/sync/keys.yaml, Paged
         for page in staged {
             self.sent(page);
         }

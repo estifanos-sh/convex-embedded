@@ -1,20 +1,11 @@
-//! The store's setup for the schema the installed pack holds, a unit a turn: the preparation
-//! finds that schema active, or prepares a candidate generation and copies the active one into
-//! it, cuts each identity's queued mutations at the first the schema refuses, finalizes, binds and
-//! hydrates it, checks every row it holds against the schema and cuts over to it in a FULL commit.
-//! Each unit is one bounded store transaction, so a store of any size migrates without one
-//! large one, and a crash resumes from the candidate the units left. A failure leaves the active
-//! generation in place. Once the install is answered, the generations the cutover replaced are
-//! deleted, a unit at a time as well.
+//! docs/spec/storage/migration.md, Candidate, Units, Failure, Replaced
 
 use storage::{EmbeddedStore, MigrationStep, StorageError, StoreSchema, Target};
 
 use crate::handlers::Root;
 use crate::sealer::Sealer;
 
-/// What an install's checks hand to the pack it installs: the sealed and membership fields its
-/// schema declares, and the digest of the pack whose engine opened for the first time over this
-/// store, recorded once the store is laid out (docs/spec/runtime/handlers.yaml, Touched).
+/// docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/handlers.yaml, Touched
 pub(crate) struct Checked {
     pub(crate) sealer: Sealer,
     pub(crate) opened: Option<String>,
@@ -27,20 +18,20 @@ impl Checked {
 }
 
 pub struct Setup {
-    /// The install this setup answers.
+    /// docs/spec/storage/migration.md, Install
     pub(crate) call: u32,
     pub(crate) root: Root,
-    /// What the install's checks hand to the pack once it is installed.
+    /// docs/spec/runtime/kernel.yaml, Installed
     checked: Checked,
     target: Target,
     stage: Stage,
-    /// The generations the store no longer reads from, deleted after the install is answered.
+    /// docs/spec/storage/migration.md, Replaced
     deleted: Vec<i64>,
 }
 
 enum Stage {
     Prepare,
-    /// A candidate prepared for another schema, deleted before the preparation runs again.
+    /// docs/spec/storage/migration.md, Candidate
     Clean(i64),
     Copy(i64),
     Policy(i64),
@@ -48,13 +39,12 @@ enum Stage {
     Materialize(i64),
     Check(i64),
     Cutover(i64),
-    /// The store stands on the schema: the install is owed its answer.
+    /// docs/spec/storage/migration.md, Install
     Ready,
     Delete,
 }
 
-/// What one unit did: `Ran` a step of `phase` that moved `records`, or the store now stands on
-/// the target (`Ready`), or the deletions after it ended (`Done`).
+/// docs/spec/storage/migration.md, Units
 pub enum Unit {
     Ran { phase: &'static str, records: usize },
     Ready,
@@ -62,10 +52,7 @@ pub enum Unit {
 }
 
 impl Setup {
-    /// The setup for `schema` the install `call` of the pack at `root` waits on.
-    ///
-    /// # Errors
-    /// A schema the store refuses to hold.
+    /// docs/spec/storage/migration.md, Install
     pub(crate) fn new(
         call: u32,
         root: Root,
@@ -82,30 +69,29 @@ impl Setup {
         })
     }
 
-    /// Whether the install is answered and only the deletions remain.
+    /// docs/spec/storage/migration.md, Install
     #[must_use]
     pub const fn answered(&self) -> bool {
         matches!(self.stage, Stage::Delete)
     }
 
-    /// The install is answered with what its checks hand over: what remains is deleting the
-    /// replaced generations.
+    /// docs/spec/storage/migration.md, Install
     pub(crate) fn delete(&mut self) -> Checked {
         self.stage = Stage::Delete;
         std::mem::replace(&mut self.checked, Checked::new(Sealer::new(None), None))
     }
 
-    /// Whether a generation the cutover replaced remains to delete.
+    /// docs/spec/storage/migration.md, Replaced
     pub(crate) fn replaced(&self) -> bool {
         !self.deleted.is_empty()
     }
 
-    /// The candidate the store holds bound, which a failure must release.
+    /// docs/spec/storage/migration.md, Failure
     const fn bound(&self) -> bool {
         matches!(self.stage, Stage::Materialize(_) | Stage::Check(_))
     }
 
-    /// Releases the candidate the store holds bound, if any, so it reads the active generation.
+    /// docs/spec/storage/migration.md, Failure
     pub(crate) fn release(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         if self.bound() {
             self.stage = Stage::Prepare;
@@ -114,11 +100,7 @@ impl Setup {
         Ok(())
     }
 
-    /// One bounded unit of the setup. A failure while the candidate is bound releases it first,
-    /// so the store reads the active generation again.
-    ///
-    /// # Errors
-    /// The store's refusal of the unit, a row the schema refuses among them.
+    /// docs/spec/storage/migration.md, Failure
     pub fn step(&mut self, store: &EmbeddedStore) -> Result<Unit, StorageError> {
         let unit = self.unit(store);
         if unit.is_err() {
@@ -183,8 +165,7 @@ impl Setup {
             Stage::Finalize(generation) => {
                 let generation = *generation;
                 migration.finalize(schema, generation)?;
-                // A bind that fails after the store took the candidate still leaves it bound, so
-                // the release is owed from the moment the bind is asked for.
+                // docs/spec/storage/migration.md, Failure
                 self.stage = Stage::Materialize(generation);
                 migration.bind(schema, generation)?;
                 Unit::Ran {

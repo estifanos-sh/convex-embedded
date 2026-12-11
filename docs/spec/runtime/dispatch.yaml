@@ -1,0 +1,442 @@
+# Dispatch: how the core's handlers answer a run's calls (`crates/kernel/src/handlers`), meter and
+# track them, how its watches answer from the store and the deployment's copy (`watches`), and how
+# its rooms stand (`rooms`).
+
+Port:
+  rule: >-
+    The core's half of the handler port (`runtime/context/port.ts`, `Op`) answers every read a run
+    makes from the store and what the run staged, stages each write or refuses it, and records each
+    effect the handler awaits for the core to perform and complete. A run holds the function frames
+    it is inside, its meter and tracker, the streams its queries opened and what its commit carries
+    beside its rows, all fields of its one state. An argument is decoded but for a write's document,
+    which stays the bytes it arrived in, each top-level field found in place, and crosses into the
+    store as them, never built; bytes that encode no object are refused in Convex's words
+    (convex-backend `insert`, `replace`, `PatchValue::from_uncommitted_json`). A run's failures are
+    boxed so the port's hot results stay small, and a refusal is the lexicon's code then its message.
+  from: [runtime/handlers.Owned, runtime/handlers.Staged, principles.Cost, principles.Typed]
+
+Reached:
+  rule: >-
+    A run reaches a table by its definition: a name in no schema is unknown, a table the
+    deployment's schema keeps for itself is the deployment's (a replicated mutation reaching it
+    commits nothing and is the deployment's to decide whatever its handler does with the refusal
+    (mutations/replay.yaml, Deployment), a local function's or a query's reach is refused as the
+    deployment refuses it), and a table the function's placement may not reach is refused. Only
+    Convex's system tables are `db.system`'s; the embedded component's tables are held under the
+    prefix `__e_` in the application's layout and addressed by a component function under their own
+    names. A table's hosted id length, which a document is measured with as Convex counts it (its
+    `_id` the hosted id), is read once a run, for only a page or a settlement, which never lands
+    inside a run, changes it.
+  from: [Port, principles.Convex, principles.Authorization]
+
+Located:
+  rule: >-
+    An id a call names resolves to its row: an id this device minted is read under it, staged by
+    the run or written before its mapping, and a hosted id only through its own table's mapping; an
+    id no table spells is refused as convex-backend's `with_argument_error` refuses it, and one of
+    another table than the call names as `check_table_name` does, asked only once it named no row of
+    that table. Another replica's lineage whose row has not landed misses, and a query's miss waits
+    on that id (storage/ids.md, Unlanded). A read or write naming a row a held page withholds answers
+    nothing offline in a query (queries/watches.yaml, Named) and commits nothing in a mutation
+    (fields/disclosure.yaml, Withheld). A row a held row names whose file bytes have not been
+    installed is pending (files/reads.yaml, Uninstalled).
+  from: [Port, storage/ids.Unlanded, principles.Convex]
+
+Handed:
+  rule: >-
+    Rows reach a handler as the value encoding of their documents, a query's as the store read
+    them, building no document, a mutation's through what it staged with every collaborative field
+    built, each charged as read. A key a row lacks of a required collaborative field stands in it
+    as `null`, in name order among its fields, and the rows carry row by row flags of which keys
+    stand so (`Session::hand`); the store's own tables declare none. `db.get` answers the table the
+    core found the row in, which a hosted id does not spell, beside the row as the store read it,
+    never written again.
+  from: [fields/disclosure.Absent, fields/disclosure.Unbuilt, principles.Cost]
+
+Thrown:
+  rule: >-
+    A failure crosses to a handler as an `Error` named as Convex names it where it does, else as
+    the host's typed error for a device code with no Convex counterpart
+    (errors/names.yaml, Embedded), and a handler's throw crosses back as a failure: an
+    application's `ConvexError` by its data, else the error's own name beside the device code it
+    carries, or beside none for the application's plain error.
+  from: [errors/names.Embedded, principles.Typed]
+
+Fetched:
+  rule: >-
+    `ctx.storage.store` in a mutation mints the file's id and joins it to what the run's commit
+    stores, so a mutation that throws stores nothing (files/storage.yaml, Stored); `ctx.storage.get`
+    answers `{ bytes, contentType }`, a file the run stored from the bytes it holds and any other
+    from the store, its bytes counted once a transaction as Convex counts a download, `null` where
+    the store holds none. A file's `file://` URL is written once, named by its digest, through a
+    sibling renamed over it when whole (files/reads.yaml, Local). The commit stores the files the
+    run kept and deletes the stored files it did not store itself.
+  from: [files/storage.Stored, files/reads.Local, principles.Convex]
+
+Streamed:
+  rule: >-
+    A query is Convex's serialized query (`runtime/context/query.ts`) planned over the store's
+    executor with the rows a mutation staged laid over the store's, iterated a row at a time
+    (`queryStreamNext`) or a page at a time (`queryPage`). A stream's next read asks for a chunk
+    doubling from one row while it is iterated, for a chunk reaches the handler whole and Convex
+    charges and files only the rows its iterator returned (convex-backend `IndexRange::start_next`),
+    so a handler that stops early is charged at most twice what it took; a read that consumes all it
+    asks for (`collect`, `take`, a search's page) asks its limit at once. A read naming no index
+    walks `by_creation_time`; every index's order ends in the creation time and id, a total order;
+    its bounds are equalities on leading fields then at most one range. A stream files the keys it
+    walked as it ends, and the handler's return ends every stream it left open. A count of a table's
+    rows charges nothing.
+  from: [Port, principles.Convex, principles.Cost]
+
+Searched:
+  rule: >-
+    A search's store inputs (its filter fields, their values' encoding, the rows the mutation
+    staged over its table and the ids it deleted) are taken at the stream's first read, for Convex's
+    `SearchQuery` ranks once, at its first `next`: a write between chunks reaches a later stream
+    and never this one, and every chunk ranks again over the same rows. A chunk passes the ranked
+    rows before its start over undecoded, and a row the mutation staged stands in place of the
+    stored one.
+  from: [Streamed, principles.Convex, principles.Cost]
+
+Systems:
+  rule: >-
+    A system table's rows (`_scheduled_functions`, `_storage`) are read as the store holds them, in
+    the stream's order, the rows the stream asks for and no more, merged with the mutation's own
+    jobs and stored files by that order: the walk starts at its range's near end, a creation-time
+    key at or past it or the id itself, so a bounded range reads what it returns, a key of another
+    type standing below or above every row alike, and it stops past the far end. Each document is
+    written as Convex renders it, its fields in ascending order of their names, a minted id behind
+    its own tag, and a change to one names the table a commit names for it.
+  from: [Streamed, principles.Convex, principles.Cost]
+
+Cursored:
+  rule: >-
+    A paginated read's cursor is the base64url of a JSON record naming the read it continues, its
+    scope, and a place in its order (each field of the order and the column it holds, `Undefined`
+    where the row lacks it) or its end, on the device as on the deployment (`lib/cursor.ts`,
+    `answer.ts`, `client/scan.ts`). A cursor that is not one, or that another read minted, is
+    refused in Convex's own text (convex-backend `cursor_parse_error`, `invalid_cursor`), whose
+    `InvalidCursor` Convex's paginated hooks read to restart. A cursor stands at its row's key now
+    while the row keeps the values it read there, else at the key it holds; a page answers as
+    Convex's `queryPage` does, its status cut by a limit or past 6,144 rows, three quarters of a
+    Convex array's 8,192 items (Convex's limits counting only for a replicated read), and its size
+    read as Convex's serde reads a `usize`, `null`, NaN and the infinities as none, any other value
+    refused in serde's words. A page's end is pinned under a name its range and start cursor make,
+    the page whose end it stands at named until it pins.
+  from:
+    [
+      queries/pagination.Cursors,
+      queries/pagination.Split,
+      queries/pagination.Position,
+      queries/pagination.Journal,
+      principles.Convex,
+    ]
+
+Tracked:
+  rule: >-
+    One evaluation's read set is what commits are matched against: the tables read whole, the
+    rows read by id (each held once, the readers index holding the same ids, never copied), the
+    collaborative fields disclosed, the scans with a leading equality (sorted once, so a rerun's
+    merge-walk against the last), the windows of index keys a page or range covered, and the ids
+    it could not place, in order (storage/ids.md, Unnamed, Unlanded). A read files the keys it
+    walked as Convex files them, from its start to past its last row or its range's end once it
+    ran out, nothing when it read no row and did not run out; one it cannot name by index keys reads
+    its table whole. A write's after image reruns a scan or page whose bounds or window hold it.
+  from: [Streamed, storage/ids.Unnamed, storage/ids.Unlanded, principles.Cost]
+
+Ends:
+  rule: >-
+    An end of a range over index keys is a key prefix and the side of every key extending it it
+    stands on: a lower end that includes its prefix stands before them all and one that excludes it
+    after them, an upper end the other way round, so no end equals a key and a key is inside a range
+    or outside it; the empty prefix is an unbounded end. Ends with equal prefixes and sides compare
+    equal, and an index's spans stay sorted and disjoint, a span filed merging those it overlaps or
+    touches.
+  from: [principles.Explicit]
+
+Metered:
+  rule: >-
+    A transaction's meter counts what it reads, writes and schedules as convex-backend counts it,
+    in Convex's order of metrics, and refuses in Convex's text (`format_bytes`, `udf/src/helpers.rs`)
+    where Convex refuses: a row as an index yields it, before any filter; a `get` and each row a
+    search returns as one point read of its table's id index, once; index ranges as the disjoint
+    spans the walked keys leave per index (Ends); a write once whatever it rewrites, at its new
+    document's size; a scheduled function, a file stored and a file read (once a transaction)
+    refused before they count. A replicated function's meter holds Convex's limits, a local
+    function's none past what its nested calls' `transactionLimits` ask
+    (runtime/limits/local.yaml, Metered); a query run on a stale snapshot starts its own meter, the
+    limits and scheduled functions carried over (convex-backend `clone_for_snapshot_query`)
+    (runtime/meta.yaml, Uncharged), and a replicated query's reads past its paginated read are held
+    to what the deployment's run of its page may read (runtime/limits/transactions.yaml, Query).
+    `ctx.meta.getTransactionMetrics` reports each metric's use and what is left, unbounded where no
+    limit holds.
+  from:
+    [runtime/meta.Members, runtime/limits/transactions.Convex, runtime/limits/local.Metered, Ends]
+
+Foreseen:
+  rule: >-
+    A replicated mutation's run of a record it will push is held, besides, to a prediction of the
+    deployment's replay of the record past its handler (runtime/limits/transactions.yaml, Replay,
+    Spent, Viewed, Guarded): every term is the deployment's own, counted by the same name as
+    `component/meter.ts` and `server/call.ts` count it. The meter keeps a frame for the record's run
+    and each nested application call it is in (the rows it read or wrote, which it reads no more,
+    those it wrote, which its caller reads again once it answers, the ids whose lineage its lookups
+    hold), the rows written since their last seat (mutations/nested.yaml, Seated), the minted pages
+    and prefixes its inserts reached, the rows it inserted, whose held fields the push reads nothing
+    of (fields/log.yaml, Born), the plainly written rows its log fences (fields/log.yaml, Fence), and
+    the held fields it writes, in order; what the device cannot see (a record before this one that
+    filed a prefix, a start the deployment collected, whether its call admitted) it holds back at
+    the most either stand would spend. None of it is rolled back with a nested call's writes but the
+    rows a caller holds, the seats a call left pending and the held fields it wrote, and a call that
+    threw rewinds the trial and the run again to what stands after it.
+  from:
+    [
+      Metered,
+      runtime/limits/transactions.Predicted,
+      runtime/limits/transactions.Replay,
+      runtime/limits/transactions.Undercounted,
+    ]
+
+Nested:
+  rule: >-
+    `ctx.runQuery` and `ctx.runMutation` run a function in the caller's transaction between the
+    port's `nest` and `unnest`, which check its arguments and result as the core checks a run's
+    (mutations/nested.yaml, Staged): the call is named by its path or the embedded component's
+    reference, admitted by its kind and placement, counted as its caller's n-th call of the function
+    before anything refuses it (mutations/nested.yaml, Framed), and refused past convex-backend's
+    `MAX_REACTOR_CALL_DEPTH`, 8, as `async_syscall.rs` refuses it (mutations/nested.yaml, Depth). Its
+    `transactionLimits` narrow each metric it names to what it may grow by past what the
+    transaction spent, its start among it, never past the limit in force, and its return restores
+    them (runtime/meta.yaml, Nested); a call refused before its frame undoes that narrowing and any
+    stale meter it set aside, and one refused after its start drops the frame and what it staged. A
+    mutation that throws rolls back its writes, record edits, effects and checkpoints, so a
+    replicated caller's record holds exactly what its nested calls left. Convex Auth's `getSession`
+    at its `auth` mount is answered from the user the run's partition holds, the device knowing no
+    other session (sync/auth/partitions.yaml, Principal), and a page of a row's revisions carries the
+    row's lineage id, since its cursor travels to the deployment's run of the same page.
+  from:
+    [
+      mutations/nested.Staged,
+      mutations/nested.Framed,
+      mutations/nested.Depth,
+      runtime/meta.Nested,
+      Metered,
+    ]
+
+Registered:
+  rule: >-
+    The application's functions are the pack's registry (`__script.describe`): each one's kind,
+    visibility, placement (replicated: on the device and on a deployment; local: on the device
+    alone), scope (the application's tables or the embedded component's) and validators, found by
+    the path Convex names it by, a default export by its module alone. A validator is kept as the
+    JSON text its registration printed, so it nests as deep as JSON admits, and compiled at the
+    first call that reads it, for the packer already refused a pack whose validators a deployment
+    would refuse. The registry names the deployment's own functions and tables, which the device
+    never runs or holds, though a replicated mutation may schedule such a function
+    (mutations/scheduler.yaml, Named), and each module's counted context, a whole count; a pack whose
+    build counted no context a replay predicts (the component's `fields` and `chunks` modules, the
+    push endpoint's and the settle module) is no build of this core's and is refused rather than
+    predicted as free. A host routes a call by the registry's placements and shows a sealed
+    argument only as `sealed` (fields/sealed.yaml, Recorded).
+  from:
+    [runtime/limits/transactions.Guarded, fields/sealed.Call, principles.NoCompat, principles.Cost]
+
+Revised:
+  rule: >-
+    Each `rev.create`, `rev.retain` and `rev.restore` a replicated mutation calls is held under the
+    content address of the row it names as every replica names it: its value, or its absence, with
+    each id its values hold by lineage id, so one state of one row has one id everywhere; a row of a
+    table no collaborative value names keeps no lineage past its insert's settlement and is named by
+    the id it is filed under (fields/lineage.yaml, Filed). A restore whose target differs from the
+    row retains the row first, and one that does not names that decision as a retain checkpoint of
+    no address; a refused write the deployment may never have held carries its revision, its ids
+    this replica's. A replay carries each call as a checkpoint, so the deployment's run holds each
+    revision under the device's id (mutations/nested.yaml, Staged).
+  from:
+    [
+      mutations/revisions.Content,
+      mutations/revisions.Restore,
+      fields/lineage.Filed,
+      mutations/nested.Staged,
+    ]
+
+Prefixed:
+  rule: >-
+    A device mints ids `<table>|<36 hex>`: one random prefix a partition, a counter, then a check,
+    since the deployment binds a prefix to the identity that first inserts under it; the
+    deployment's own ids are base32 of a table number, sixteen bytes and a checksum (convex-backend
+    `id_v6.rs`). An id this device minted whose row its settlement filed under a hosted id is
+    written in a value as that hosted id, so an id an application kept still names its row.
+  from: [storage/ids.Minted, storage/ids.Settled]
+
+Unpacked:
+  rule: >-
+    A page of rows crosses from the store (`data::Records`, `crates/storage`) as the text of every
+    string first, behind its length in four little-endian bytes, then each row its id, creation
+    time and fields under the table's shape (`Shape`, `crates/value`), each string its lengths in
+    that text, so a string lies whole in one piece of the text; the core reads it into the
+    documents a handler receives, in order.
+  from: [Port, principles.Cost]
+
+Expressed:
+  rule: >-
+    A filter expression is read as the shim (`runtime/context/expression.ts`) or convex-js
+    (`client/filter.ts`) serializes it, convex-js's `$literal` of `undefined` read as the shim's
+    `$undefined`, and a field at a dotted path is absent where any step is.
+  from: [principles.Convex]
+
+Asleep:
+  rule: >-
+    An action asleep is an effect awaiting the wall-clock time it wakes at, held in wake order
+    (`f64::total_cmp`), so an exchange costs the actions that wake and a logarithm of those asleep,
+    taken in wake order once their time is reached.
+  from: [runtime/handlers.Action, principles.Cost]
+
+Run:
+  rule: >-
+    A run's state is one record of what its kind needs: its frames, each the function it is in
+    (its nested mutation's rollback point, the call it is of its caller's and its arguments' bytes,
+    its calls of each application mutation, the limits it narrowed, a stale query's set-aside meter,
+    and for a query function whether it read its page, itself or through a query it called, for a
+    query reads one page and a mutation any number); the effects a mutation defers to its outermost
+    commit (jobs, cancels, file deletes, files stored, upload URLs) in a keyed record that answers
+    each id in O(1) by the first pushed under it and truncates only what it drops; the membership
+    and audience rows it moved as they stood before (sync/keys.yaml, Added;
+    sync/peers.yaml, Departed); and a refusal that fails the run whole whatever its handler caught
+    (runtime/limits/transactions.yaml, Carried).
+  from: [principles.Explicit, mutations/nested.Framed, Nested]
+
+Readers:
+  rule: >-
+    The watches file each reader under the tables, rows, scan equalities and windows of index keys
+    it read, each entry carrying what decides a hit (a row's disclosed collaborative fields, a
+    scan's bounds converted once when filed, a window in an interval treap ordered by lower end,
+    each node knowing its subtree's highest upper end, priorities mixed from ids so its shape is a
+    function of them), so a change reaches exactly the readers its write set hits in a logarithmic
+    factor of their number plus those it reaches, each written document's columns decoded once a
+    write. A change to collaborative fields alone moves no key, so only the readers of those fields
+    see it. Tables are numbered at their first read, so filing never allocates a name again; a rerun
+    refiles only what differs from its last read set, and a copy's shown rows stay filed until the
+    next copy.
+  from: [Tracked, Ends, principles.Cost]
+
+Reach:
+  rule: >-
+    A watch reads the deployment's copy while its store replicates and the deployment is reachable
+    as the replication supervisor derives it: reachable from a client's start, since no event has
+    yet said otherwise; lost while the session's socket is lost and the network up, where watches
+    read the store yet writes count the deployment in reach until an attempt fails
+    (mutations/online.yaml, Offline); offline; or failed by a pull diagnostic, a failed attempt or
+    a replication ended or stopped, whose failure every watch reading the copy answers. Every watch
+    answers again when its reachability or that failure moves.
+  from: [queries/watches.Online, mutations/online.Offline, principles.Events]
+
+Scoped:
+  rule: >-
+    The hosted subscriptions the watches form are held once each, under their canonical form, with
+    the watches holding them, and gathered by pull key (function, arguments and cursor), for the
+    replication client keys a subscription so: a scope write sends the pull keys whose holding moved
+    since the client was last told, or every one to a client that holds nothing, each the least
+    canonical subscription held under it, and releases what it was sent, so a write costs what
+    moved, never the scope held. A subscription formed again as it was moves nothing. A retained
+    result is the copy the deployment answers now only once the client landed its page since it was
+    told to hold it (queries/watches.yaml, Call); a closing watch leaves the scope and its indexes
+    while its retained result stays (sync/pages.yaml, Closed), and a clear of the partition reruns
+    every watch from loading (sync/auth/partitions.yaml, Clear).
+  from: [queries/watches.Call, sync/pages.Closed, principles.Cost]
+
+Formed:
+  rule: >-
+    A watch's hosted subscription is formed in the identity partition the store stands in from its
+    arguments: each local id its validator types, and its pagination cursor's boundary row and the
+    index values read there, mapped to hosted ids, with the end its `endCursor` or its journal
+    pinned. Until each such row has a hosted twin it waits, filed under the rows whose mapping it
+    read, for the settlement that maps one; a pinned end whose row has none is left out until it
+    does. A watch stays filed under those rows until it closes, and a remote change to one of them,
+    or to its whole table, or a move of the partition forms it again; a change to collaborative
+    fields alone moves no id or cursor row. A failure to form is reported once per distinct message,
+    the watch held unformed until the next write, and a function of the device alone forms none.
+  from: [Scoped, storage/ids.Settled, principles.Events]
+
+Served:
+  rule: >-
+    A run's answer leaves through the outbox behind the commits it must not overtake
+    (queries/watches.yaml, Publish). While the deployment is reachable a watch with a hosted
+    subscription answers once the deployment's copy of what it reads has landed, loading until then
+    (queries/watches.yaml, Online, Holds, Throws), as does a run that met pending file bytes
+    (files/reads.yaml, Uninstalled), a field held only as a manifest (fields/disclosure.yaml,
+    Manifest) or a withheld row (queries/watches.yaml, Named); a copy it cannot read back over the
+    store is no stand-in, so a connected watch loads; the device's own write answers over the copy
+    (queries/watches.yaml, Overlay, OwnWrites, Refused); a deployment's refusal is thrown as it typed
+    it; and replication ended by a failure answers it. A run of the device alone, one not formed,
+    one whose pinned run read the device's own write, one that read pending bytes or a sealed file's
+    opened URL (fields/sealed.yaml, Served) waits for no copy. A run that read nothing runs again
+    only as a client starts, and offline the store answers. A run's value is decoded once and only
+    the rows a write since reached are asked of the store again.
+  from:
+    [
+      queries/watches.Online,
+      queries/watches.Holds,
+      queries/watches.Throws,
+      queries/watches.Overlay,
+      Reach,
+    ]
+
+Pinned:
+  rule: >-
+    A watch keeps the end each paginated read's first answer that was not done fixed, as Convex's
+    journal holds the latest run's (queries/pagination.yaml, Journal, Pin): a page not done pins at
+    its cursor, a done page at its range's end once the answer is complete, and a done answer given
+    before the deployment's copy reached the device pins nothing, for it says only what the device
+    holds, and pinning it would pull the whole table. A moved pin forms the subscription again, so
+    the deployment's page ends where the device's does. A served page carries the device's cursor,
+    never the deployment's (queries/pagination.yaml, Unnamed): the asked `endCursor`, the provisional
+    or pinned end of a done page, or the device's position where the deployment's cursor ends it,
+    which holds once its rows were deleted (sync/pages.yaml, Stand; queries/pagination.yaml,
+    Position).
+  from:
+    [
+      queries/pagination.Journal,
+      queries/pagination.Pin,
+      queries/pagination.Unnamed,
+      queries/pagination.Sent,
+      Formed,
+    ]
+
+Readback:
+  rule: >-
+    A retained result read back (queries/watches.yaml, Overlay) keeps, while the store holds it at
+    one digest, whether its rows cover its skeleton and the local row each maps to, by its place
+    among the result's rows, read once and again only for a row a write of this device reached
+    since. Whether a row is a local edit is asked of the store once and again only once a write of
+    this device reaches it or while it is one, each a probe of the row's keys, never its value: a
+    rerun reading R rows of which Δ were written asks of those Δ and the edits. A read the store
+    could not answer defers to the result; else the run's value stands where a covered result agrees
+    with it row for row, or an uncovered one shows no local edit worth keeping. A row is applied at
+    the newest commit of the applied writes holding it (sync/pages.yaml, Applied).
+  from: [queries/watches.Overlay, queries/watches.OwnWrites, principles.Cost]
+
+Localized:
+  rule: >-
+    A retained result's answer translates each hosted id through the one table that names it, the
+    `v.id` its validator path declares else its table number's: a row this device inserted under
+    its minted id by that id, any other by the id its row is filed under; a list item's or tree
+    node's `_id` names no row. Each collaborative value is read at the seq the result names, and
+    the answer waits while the store holds one at another. Rows the device deleted leave their
+    arrays, an object's field the run does not return is absent, an array's places are the copy's,
+    and the answer is written once at its size from the skeleton and rows, never a copy of either.
+  from: [Readback, queries/watches.Overlay, principles.Cost]
+
+Reported:
+  rule: >-
+    The rooms' part of the `peers` report (sync/peers.yaml, Observed) is built again only once an
+    input moved the rooms since its last build, and kept as that input left it.
+  from: [sync/peers.Observed, principles.Cost]
+
+Harness:
+  rule: >-
+    What the bench reaches of the core (the rooms' `Bench` handle, the meter's predictions of a
+    fresh replay for the scale gates, the count of report builds) drives the core's own code the way
+    the core does and decodes what it answers, never a second implementation; each id the harness
+    names stands for its hosted id and the rows it reads are the store's.
+  from: [principles.OnePath, principles.Typed]

@@ -1,10 +1,4 @@
-//! A function called from another inside one run: a query or mutation a handler runs through
-//! `ctx.runQuery` and `ctx.runMutation` runs here, in the caller's transaction, between the
-//! port's `nest` and `unnest`, which check its arguments and its result as the core checks a
-//! run's; a mutation that throws rolls back what it wrote, and with it the record edits, effects
-//! and revision checkpoints it staged, so a replicated caller's record holds exactly what its
-//! nested calls left, as the deployment's replay joins them
-//! (docs/spec/mutations/nested.yaml, Staged).
+//! docs/spec/runtime/dispatch.yaml, Nested; docs/spec/mutations/nested.yaml, Staged
 
 use runtime::Kind;
 use storage::StorageError;
@@ -17,21 +11,17 @@ use super::revision::RESTORE;
 use super::session::{Fault, Session, fault, invalid, text, typed, unsupported};
 use super::state::{EffectsMark, Frame, Staged};
 
-/// The component function that pages a row's revisions.
+/// docs/spec/runtime/dispatch.yaml, Nested
 const LIST: &str = "_component/embedded/rev:list";
 
-/// Convex Auth 2.0's `getSession` at the core component's one mount, `auth`, as `getAuthUserId`
-/// names it (`@convex-dev/auth` `server/userId.ts`, `lib/coreComponent.ts`), and the name the
-/// meter counts its call under, a component query's.
+/// docs/spec/runtime/dispatch.yaml, Nested
 const SESSION: &str = "_reference/childComponent/auth/public/getSession";
 const SESSION_NAME: &str = "_component/auth/public:getSession";
 
-/// convex-backend `common/src/knobs.rs`, `MAX_REACTOR_CALL_DEPTH`: the depth from which a function
-/// calls no other, the deployment's run of a replicated function being one call deep
-/// (docs/spec/mutations/nested.yaml, Depth).
+/// docs/spec/mutations/nested.yaml, Depth
 const DEPTH: usize = 8;
 
-/// convex-backend `isolate/src/environment/udf/async_syscall.rs`: a call past `DEPTH`.
+/// docs/spec/runtime/dispatch.yaml, Nested
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -50,8 +40,7 @@ fn describe(kind: Kind) -> &'static str {
     }
 }
 
-/// The registered name of the function a nested call names, by its path or the embedded
-/// component's reference.
+/// docs/spec/runtime/dispatch.yaml, Nested
 fn named(argument: &Value) -> Result<String, Fault> {
     if let Some(named) = text(argument, "name") {
         Ok(canonical(named).to_owned())
@@ -65,8 +54,7 @@ fn named(argument: &Value) -> Result<String, Fault> {
 }
 
 impl Session<'_, '_> {
-    /// Whether the running function may call `name`, a function of `kind` and `placement`, as
-    /// `wanted`.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn admit(
         &self,
         name: &str,
@@ -153,8 +141,7 @@ impl Session<'_, '_> {
         {
             return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
         }
-        // docs/spec/runtime/meta.yaml, Uncharged: a stale query starts on its own meter, so its
-        // start, its frame and its narrowed limits are that meter's, never its caller's.
+        // docs/spec/runtime/meta.yaml, Uncharged
         let stale = stale.then(|| self.enter());
         let (arguments, limits) = match Self::budget(argument).and_then(|budget| {
             self.metered(
@@ -216,14 +203,11 @@ impl Session<'_, '_> {
         Ok(Value::Object(out))
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Principal: the run's own session is answered from the
-    /// user its partition holds, which every session keyed into that partition belongs to; the
-    /// device knows no other session, so it answers none.
+    /// docs/spec/sync/auth/partitions.yaml, Principal
     fn session(&mut self, argument: &Value) -> Result<Value, Fault> {
         let empty = Value::Object(Object::new());
         let args = argument.get("args").unwrap_or(&empty);
-        // Convex Auth's modules keep no context (`experimental_reuseContext`), so a call's loads
-        // read in the transaction itself, where a later call's dedupe with them.
+        // docs/spec/runtime/dispatch.yaml, Foreseen
         self.metered(SESSION_NAME, false, 0, args, None)?;
         let asked = args.get("sessionId").and_then(Value::as_str);
         let own = self
@@ -247,9 +231,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// A page of a row's revisions binds its cursors to the row as every replica names it, since a
-    /// device's cursor is carried to the deployment's run of the same page: the call carries the
-    /// row's lineage id.
+    /// docs/spec/runtime/dispatch.yaml, Nested, Revised
     fn lineage(&mut self, args: &mut Value) -> Result<(), Fault> {
         let Value::Object(fields) = args else {
             return Ok(());
@@ -278,8 +260,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    /// The bytes of a call's `args`, which the meter counts, and the limits in force before its
-    /// `budget` narrowed them, when it names one.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn metered(
         &mut self,
         name: &str,
@@ -297,10 +278,7 @@ impl Session<'_, '_> {
         Ok((arguments, limits))
     }
 
-    /// docs/spec/mutations/nested.yaml, Framed: a call of an application mutation, counted before
-    /// anything refuses it, as the n-th call its caller made of that function, and any mutation's
-    /// attempt metered; then a call past Convex's depth is refused
-    /// (docs/spec/mutations/nested.yaml, Depth).
+    /// docs/spec/mutations/nested.yaml, Framed, Depth
     fn count(&mut self, argument: &Value) -> Result<Option<Call>, Fault> {
         if text(argument, "kind") == Some("mutation") {
             self.state.meter.attempted();
@@ -343,14 +321,13 @@ impl Session<'_, '_> {
         )
     }
 
-    /// A call refused after its start: the frame its start pushed, and what it staged.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn unstart(&mut self, name: &str, kept: Staged) {
         self.state.meter.unstarted(name);
         self.forget(kept);
     }
 
-    /// Drops the checkpoints and files a call named after `kept`, when the call failed before it
-    /// began.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn forget(&mut self, kept: Staged) {
         if let Some(replay) = &mut self.state.replay {
             replay.checkpoints.truncate(kept.checkpoints);
@@ -358,9 +335,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// docs/spec/runtime/limits/transactions.yaml, Carried: what the deployment's run carries into
-    /// `call`, a call of `name` that returned: its arguments and what it and its own calls made
-    /// since `staged`, which past Convex's bound fails the run whole.
+    /// docs/spec/runtime/limits/transactions.yaml, Carried
     fn carried(
         &mut self,
         name: &str,
@@ -394,7 +369,7 @@ impl Session<'_, '_> {
         Err(typed(StorageError::Exceeded(refusal)))
     }
 
-    /// What the call's `transactionLimits` let each metric it names grow by, when it names any.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn budget(argument: &Value) -> Result<Option<Vec<(Metric, u64)>>, Fault> {
         let Some(budget) = argument.get("transactionLimits") else {
             return Ok(None);
@@ -426,8 +401,7 @@ impl Session<'_, '_> {
         Ok(Some(named))
     }
 
-    /// Undoes a call refused before its frame: the limits its `transactionLimits` narrowed, and the
-    /// meter a call on a stale snapshot set aside.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn unbudget(&mut self, limits: Option<[u64; COUNT]>, stale: Option<(bool, Meter)>) {
         if let Some(limits) = limits {
             self.state.meter.restore(limits);
@@ -435,7 +409,7 @@ impl Session<'_, '_> {
         self.leave(stale);
     }
 
-    /// Sets the caller's meter aside for a call on a stale snapshot's own.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn enter(&mut self) -> (bool, Meter) {
         let narrowed = self.state.meter.stale();
         let meter = std::mem::replace(&mut self.state.meter, narrowed);
@@ -443,7 +417,7 @@ impl Session<'_, '_> {
         (mutation, meter)
     }
 
-    /// Hands back what a call on a stale snapshot set aside.
+    /// docs/spec/runtime/dispatch.yaml, Nested
     fn leave(&mut self, stale: Option<(bool, Meter)>) {
         if let Some((mutation, meter)) = stale {
             self.state.mutation = mutation;

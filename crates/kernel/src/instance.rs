@@ -1,4 +1,4 @@
-//! Closing, stopping and reopening an instance and its clients.
+//! docs/spec/runtime/kernel.yaml, Reopened
 
 use binding::{CoreInput, Failure};
 use storage::StorageError;
@@ -9,8 +9,7 @@ use super::operations;
 use super::{ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, stage};
 
 impl Core {
-    /// The store closes: a setup not yet answered is refused as the store's other calls are,
-    /// its candidate released, and the deletions after one are left for the next install.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(super) fn setup_close(&mut self) {
         let Some(mut setup) = self.setup.take() else {
             return;
@@ -28,9 +27,7 @@ impl Core {
         self.outbox.settle(setup.call, failed(&error.into()));
     }
 
-    /// Whether the store instance ended under the core just now: from then on the core stops it
-    /// and reopens the path, emptied when the engine found its bytes corrupt, its calls carried
-    /// as a reset's are (docs/spec/storage/end.md, Corrupt).
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Corrupt
     pub(crate) fn notice(&mut self) -> bool {
         let ended = self.phase == Phase::Open && self.store.ended();
         if ended {
@@ -44,9 +41,7 @@ impl Core {
         ended
     }
 
-    /// The store instance ended under the core, by a failed durable sync or a panic in a store job:
-    /// it stops as a close does, every call taken from now on refused `EMBEDDED_STORE_ENDED`, and
-    /// once it has stopped the core reopens the same path (docs/spec/storage/end.md, Reopen).
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Reopen
     pub(super) fn end_instance(&mut self, emptied: bool) {
         self.phase = Phase::Halted(Stop::Reopen { emptied });
         self.end_firsts();
@@ -54,8 +49,7 @@ impl Core {
         self.close_client();
     }
 
-    /// Stops the client behind the scope write the watches still owe it, so a page the app dropped
-    /// is closed by the next session (docs/spec/sync/pages.yaml, Held).
+    /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(super) fn close_client(&mut self) {
         if let ClientState::Active(client) = &mut self.client {
             let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
@@ -64,8 +58,7 @@ impl Core {
         }
     }
 
-    /// Stops the client for `call` behind the scope write the watches still owe it
-    /// (docs/spec/sync/pages.yaml, Held).
+    /// docs/spec/runtime/kernel.yaml, Driven; docs/spec/sync/pages.yaml, Held
     pub(crate) fn stop_client(&mut self, call: crate::client::Caller) {
         if let ClientState::Active(client) = &mut self.client {
             let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, None);
@@ -84,7 +77,7 @@ impl Core {
         Ok(())
     }
 
-    /// Takes the calls not yet run out of the ending instance, for the reopened one to run.
+    /// docs/spec/runtime/kernel.yaml, Reopened
     pub(crate) fn carry_calls(&mut self) {
         if !self.carrying() {
             return;
@@ -96,8 +89,7 @@ impl Core {
         self.deferred.extend(carried.deferred);
     }
 
-    /// Carries `call` to the reopened instance, but for a scheduled job's run: the emptying takes
-    /// the job's row, and a job whose row is gone does not run (docs/spec/sync/reset.md, Carried).
+    /// docs/spec/runtime/kernel.yaml, Reopened; docs/spec/sync/reset.md, Carried
     pub(super) fn carry_call(&mut self, call: u32, request: binding::CallRequest) {
         if request.job.is_some() {
             return self.outbox.settle(call, failed(&self.refused().into()));
@@ -105,8 +97,7 @@ impl Core {
         self.carried.push(CoreInput::Call { call, request });
     }
 
-    /// The host closed the store while a reopen was to carry its calls, or the reopen failed: each
-    /// ends as the close or the instance's end ends every other.
+    /// docs/spec/runtime/kernel.yaml, Reopened
     pub(super) fn refuse_carried(&mut self) {
         let refused = failed(&self.refused().into());
         for input in std::mem::take(&mut self.carried) {
@@ -119,12 +110,7 @@ impl Core {
         }
     }
 
-    /// Opens the path the ended instance held and asks it what the host asked that one: the
-    /// reopened store resolves what the ended one could not report against what it made durable.
-    /// The replication client's operations and its Convex session carry over, so no id the host
-    /// still holds is numbered again, a mutation the ended driver left goes again under its request
-    /// id, and the reconnect clock does not start afresh. A reopen that fails leaves the store
-    /// ended.
+    /// docs/spec/runtime/kernel.yaml, Reopened
     pub(super) fn reopen(&mut self, now: Time, emptied: bool) {
         let entropy = self.entropy.read();
         let opened = Self::opened(
@@ -152,8 +138,7 @@ impl Core {
                 return;
             }
         };
-        // The outbox carries the settlements the ended instance's watches held: each is released
-        // once the watch the reopened core restores publishes (docs/spec/storage/end.md, Watches).
+        // docs/spec/runtime/kernel.yaml, Reopened; docs/spec/storage/end.md, Watches
         std::mem::swap(&mut fresh.outbox, &mut self.outbox);
         fresh.watches.follow(&self.watches);
         std::mem::swap(&mut fresh.client, &mut self.client);
@@ -209,7 +194,7 @@ impl Core {
         for input in inputs {
             self.take(now, input);
         }
-        // The watches the host's subscribers share keep their ids and the answers they hold.
+        // docs/spec/runtime/kernel.yaml, Subscribed
         for input in self.outbox.fan.reopened() {
             self.open_watch(input);
         }

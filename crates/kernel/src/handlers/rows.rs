@@ -1,23 +1,19 @@
-//! A page's rows as the store hands them over (`data::Records` in `crates/storage`: the text of
-//! every string first, its length as four little-endian bytes, then each row its id, its creation
-//! time and its fields under the table's shape, `Shape` in `crates/value`, each string its lengths
-//! in that text), read into the documents a handler receives.
+//! docs/spec/runtime/dispatch.yaml, Unpacked
 
 use std::sync::Arc;
 
 use storage::Page;
 use value::{Object, Reader, Refusal, Tag, Value};
 
-/// Where a page's text starts: behind its length, four bytes.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 const TEXT_AT: usize = 4;
 
-/// The text of a page, read where its pieces stand. A string lies whole in one piece, so a piece
-/// the cursor has used up ends where its last string does.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 struct Text<'a> {
     pieces: &'a [Vec<u8>],
     piece: usize,
     at: usize,
-    /// How far into the last piece the text reaches: its rows start there.
+    /// docs/spec/runtime/dispatch.yaml, Unpacked
     last: usize,
 }
 
@@ -56,14 +52,14 @@ impl<'a> Text<'a> {
     }
 }
 
-/// One row of a page: its id, its creation time, and its fields under the page's shape.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 struct Record<'a> {
     id: &'a str,
     creation_time: f64,
     fields: Reader<'a>,
 }
 
-/// The rows of a page, read in order, each string out of the page's text.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 struct Records<'a> {
     text: Text<'a>,
     rows: Reader<'a>,
@@ -116,7 +112,7 @@ impl<'a> Records<'a> {
     }
 }
 
-/// Every document `page` holds, in order, as the shape of `names` lays its rows out.
+/// docs/spec/runtime/dispatch.yaml, Unpacked
 pub(crate) fn documents(names: &[String], page: &Page) -> Result<Vec<Object>, Refusal> {
     let pieces = page.rows.pieces();
     let mut records = Records::new(&pieces)?;

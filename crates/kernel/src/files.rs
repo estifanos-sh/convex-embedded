@@ -1,7 +1,4 @@
-//! The application's files in the core: the upload URLs its mutations mint and
-//! the transfers that move a file's bytes. Handlers still run on the host, which asks for each
-//! step as a call and moves the bytes by the transfer the core answers (`transfer.chunk`,
-//! `transfer.append`), as it does for the POSTs and downloads the core issues itself.
+//! docs/spec/runtime/kernel.yaml, Lent
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -13,7 +10,7 @@ use value::Time;
 use crate::sealer::Unread;
 use crate::{Core, failed};
 
-/// How long an upload URL lives, as Convex's do.
+/// docs/spec/runtime/kernel.yaml, Lent
 const LIFE_MS: u64 = 3_600_000;
 
 struct Minted {
@@ -22,19 +19,19 @@ struct Minted {
     at: u64,
 }
 
-/// The upload URLs minted and not yet spent, each good in the partition it was minted in.
+/// docs/spec/runtime/kernel.yaml, Lent
 #[derive(Default)]
 pub(crate) struct Urls {
     next: u64,
     held: HashMap<String, Minted>,
-    /// The URLs by mint order, so the expired ones are the first.
+    /// docs/spec/runtime/kernel.yaml, Lent
     order: BTreeMap<u64, String>,
-    /// The directory the host gave for the local file URLs, none where the host mints them.
+    /// docs/spec/runtime/kernel.yaml, Lent
     cache: Option<String>,
 }
 
 impl Urls {
-    /// Mints the token of an upload URL good in `partition` until it is spent or an hour passes.
+    /// docs/spec/runtime/kernel.yaml, Lent
     pub(crate) fn token(
         &mut self,
         entropy: &mut value::Entropy,
@@ -76,8 +73,7 @@ impl Urls {
         );
     }
 
-    /// Spends `token`: whether it was minted in `partition`, and has neither expired nor been
-    /// spent.
+    /// docs/spec/runtime/kernel.yaml, Lent
     fn spend(&mut self, token: &str, partition: Option<&str>, now: u64) -> bool {
         let Some(minted) = self.held.remove(token) else {
             return false;
@@ -86,9 +82,7 @@ impl Urls {
         partition == Some(minted.partition.as_str()) && now.saturating_sub(minted.at) < LIFE_MS
     }
 
-    /// The directory the files behind local file URLs are written in (docs/spec/files/reads.yaml,
-    /// Local); one that is not the directory already held starts empty, for what an earlier
-    /// process left is no URL's.
+    /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/files/reads.yaml, Local
     pub(crate) fn cache(&mut self, directory: Option<&str>) {
         if self.cache.as_deref() != directory {
             self.cache = directory.map(str::to_owned);
@@ -100,7 +94,7 @@ impl Urls {
         self.cache.as_deref()
     }
 
-    /// Removes every file written behind a local file URL.
+    /// docs/spec/runtime/kernel.yaml, Lent
     pub(crate) fn sweep(&self) {
         if let Some(directory) = &self.cache {
             #[expect(
@@ -111,8 +105,7 @@ impl Urls {
         }
     }
 
-    /// The store moved to `partition`: every URL minted elsewhere is spent, and every file written
-    /// behind a local file URL goes.
+    /// docs/spec/runtime/kernel.yaml, Lent
     pub(crate) fn keep(&mut self, partition: Option<&str>) {
         self.sweep();
         self.held
@@ -123,7 +116,7 @@ impl Urls {
 }
 
 impl Core {
-    /// Takes one of the host's file calls, answering it at once.
+    /// docs/spec/runtime/kernel.yaml, Lent
     #[inline(never)]
     pub(crate) fn files(&mut self, now: Time, input: CoreInput) {
         match input {
@@ -186,7 +179,7 @@ impl Core {
             return Err(unheld());
         };
         let mut input = Some(storage::FileStoreInput::from(input));
-        // docs/spec/fields/sealed.yaml, Attached: no byte leaves before a call names the file.
+        // docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Attached
         let unnamed = self.outbox.sealer.filing();
         let file = self.stored(&mut |store| {
             let Some(input) = input.take() else {
@@ -206,8 +199,7 @@ impl Core {
         Ok(CoreAnswer::Written { file: file.into() })
     }
 
-    /// A transfer reading the file `storage_id` names: a sealed file's opened, its size and
-    /// content type its envelope's (docs/spec/fields/sealed.yaml, Served).
+    /// docs/spec/runtime/kernel.yaml, Lent; docs/spec/fields/sealed.yaml, Served
     fn lend_body(&mut self, storage_id: &str) -> Result<CoreAnswer, Failure> {
         let none = CoreAnswer::Transfer { transfer: None };
         let Some(metadata) = self.stored(&mut |store| store.file().read(storage_id))? else {
@@ -247,8 +239,7 @@ impl Core {
         }
     }
 
-    /// Drops every stage still lent: the exclusive call that wrote them ended, or the store moved
-    /// to another partition, so none of them may publish into the one it stands in.
+    /// docs/spec/runtime/kernel.yaml, Lent
     pub(crate) fn drop_stages(&mut self) {
         for stage in self.operations_mut().release_stages() {
             self.discard(stage);
@@ -269,7 +260,7 @@ impl Core {
     }
 }
 
-/// A chunk's byte count as the call table carries it, saturating past what it holds.
+/// docs/spec/runtime/kernel.yaml, Transferred
 fn bytes(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }

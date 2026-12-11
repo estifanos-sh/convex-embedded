@@ -1,9 +1,4 @@
-//! A device pack a development server serves, placed by the core before it installs it: each file
-//! the directory does not hold streams in through the performer's `download` effect, the transfer
-//! file storage uses, into a part that is verified against its digest name and only then renamed
-//! to it (`pack::Install`), one file at a time. The manifest streams first and is verified under
-//! the application's key before any section is fetched, and is renamed last, so a directory
-//! holding it holds every section it names (docs/spec/runtime/pack/signature.yaml, Verify).
+//! docs/spec/runtime/kernel.yaml, Installed; docs/spec/runtime/pack/signature.yaml, Verify
 
 use std::collections::VecDeque;
 
@@ -14,18 +9,18 @@ use rustc_hash::FxHashSet;
 use crate::handlers::{Root, refused};
 use crate::{Core, Time, failed, operations};
 
-/// The store's unit a download fills without a copy; a part takes any piece it is handed.
+/// docs/spec/runtime/kernel.yaml, Installed
 const CHUNK: u32 = 64 * 1024;
 
 pub(crate) struct Served {
     call: u32,
     root: Root,
     install: pack::Install,
-    /// The files still to place, the manifest first.
+    /// docs/spec/runtime/kernel.yaml, Installed
     files: VecDeque<PackFile>,
-    /// The manifest's file, fetched and verified, renamed once every section is placed.
+    /// docs/spec/runtime/kernel.yaml, Installed
     manifest: Option<pack::Part>,
-    /// Every file the pack names, which a placing keeps.
+    /// docs/spec/runtime/kernel.yaml, Installed
     named: FxHashSet<String>,
     current: Option<Current>,
 }
@@ -35,12 +30,12 @@ struct Current {
     file: PackFile,
     part: pack::Part,
     refused: Option<pack::Error>,
-    /// The manifest's bytes as they arrive, read once whole; `None` for a section.
+    /// docs/spec/runtime/kernel.yaml, Installed
     manifest: Option<Vec<u8>>,
 }
 
 impl Served {
-    /// The install that waits on this placing.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) const fn call(&self) -> u32 {
         self.call
     }
@@ -51,8 +46,7 @@ impl Served {
 }
 
 impl Core {
-    /// Installs the pack whose manifest is `root` once the `files` a development server serves are
-    /// placed beside it.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn pack(&mut self, now: Time, call: u32, root: Root, files: Vec<PackFile>) {
         let path = std::path::Path::new(&root.manifest);
         let manifest = path
@@ -80,7 +74,7 @@ impl Core {
         self.pack_next(now);
     }
 
-    /// Appends `piece` to the file the download `op` places.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn pack_piece(&mut self, op: u32, piece: &[u8]) -> bool {
         let Some(current) = self
             .served
@@ -99,7 +93,7 @@ impl Core {
         true
     }
 
-    /// The download `op` ended: its file is sealed and the next one starts, or the placing ends.
+    /// docs/spec/runtime/kernel.yaml, Installed
     #[inline(never)]
     pub(crate) fn pack_fetched(
         &mut self,
@@ -183,7 +177,7 @@ impl Core {
         }
     }
 
-    /// The store closes: a placing in flight is refused as the store's other calls are.
+    /// docs/spec/runtime/kernel.yaml, Installed
     pub(crate) fn pack_close(&mut self) {
         if let Some(served) = self.served.take() {
             if let Some(op) = served.op() {
@@ -197,8 +191,7 @@ impl Core {
     }
 }
 
-/// Whether the manifest `bytes` is one this engine reads, signed by `key` when the application was
-/// built with one.
+/// docs/spec/runtime/kernel.yaml, Installed
 fn verified(bytes: &[u8], key: Option<&pack::Key>) -> Result<(), pack::Error> {
     let manifest = pack::Manifest::decode(bytes, &runtime::ENGINE)?;
     key.map_or(Ok(()), |key| manifest.verify(key))

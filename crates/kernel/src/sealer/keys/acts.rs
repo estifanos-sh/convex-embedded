@@ -1,8 +1,4 @@
-//! The device's own keys as the generated module `_embedded/keys` reads and moves them
-//! (docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave): whether this device holds its
-//! account's keys, the account's link, recovery code and fingerprint, the request a locked device
-//! shows, and its devices; and the one act a call of `unlock` or `remove` starts, which that call
-//! waits on until the deployment answers it.
+//! docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave
 
 use binding::Failure;
 use seal::layout::{Entry, Kind, Member, Op, Wrap};
@@ -13,7 +9,7 @@ use value::{Digest, Hex};
 use super::invites::{Join, Minted};
 use super::{Keys, Proposed, Wraps, encoded, fixed, kind_byte, wrap_of};
 
-/// What `keys.state` answers once the keys know it.
+/// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) struct Status {
     pub(crate) unlocked: bool,
     pub(crate) link: Option<String>,
@@ -23,9 +19,7 @@ pub(crate) struct Status {
     pub(crate) request: Option<String>,
 }
 
-/// What a read of the keys answers: held, loading while the deployment or the host may still
-/// answer what decides it, refused as the deployment refused what it waited on, or, with neither
-/// to come, refused `EMBEDDED_UNHELD` (docs/spec/sync/keys.yaml, Unlocked).
+/// docs/spec/sync/keys.yaml, Unlocked
 pub(crate) enum Read<T> {
     Held(T),
     Unloaded,
@@ -44,7 +38,7 @@ impl<T> Read<T> {
     }
 }
 
-/// One device of the account, as `keys.devices` lists it.
+/// docs/spec/sync/keys.yaml, Unlocked, Labeled
 pub(crate) struct Listed {
     pub(crate) device: [u8; 32],
     pub(crate) name: String,
@@ -70,19 +64,16 @@ impl<T> Asked<T> {
     }
 }
 
-/// The one act a call of `unlock` or `remove` started, which every later run of that call reads
-/// until it ends.
+/// docs/spec/sync/sealer.yaml, Restated
 pub(super) enum Act {
-    /// docs/spec/sync/keys.yaml, Linked: this locked device joins the account `root` through its
-    /// link member, whose wrap of the newest generation it reads, then appends the record.
+    /// docs/spec/sync/keys.yaml, Linked
     Join {
         root: Digest,
         link: Device,
         wrap: Asked<Wrap>,
         appended: Option<u64>,
     },
-    /// docs/spec/sync/keys.yaml, Recovery: this locked device starts the account `root` over through
-    /// its recovery member, whose wrap it reads, under the fresh code its recovery slot holds.
+    /// docs/spec/sync/keys.yaml, Recovery
     Reset {
         root: Digest,
         rescue: Device,
@@ -90,35 +81,29 @@ pub(super) enum Act {
         fresh: Option<Code>,
         appended: Option<u64>,
     },
-    /// docs/spec/sync/keys.yaml, Recovery: the recovery code this device shows, typed back: a
-    /// mark in its store, the slot kept so the user's other devices find it.
+    /// docs/spec/sync/keys.yaml, Recovery
     Confirm,
-    /// docs/spec/sync/keys.yaml, Trusted: the account `root` another user holds, pinned by this
-    /// account's log.
+    /// docs/spec/sync/keys.yaml, Trusted
     Pin { root: Digest },
-    /// docs/spec/sync/keys.yaml, Approved: the device a request read off its screen names, added
-    /// to this account by one `Approved` and a wrap of the newest generation.
+    /// docs/spec/sync/keys.yaml, Approved
     Approve {
         request: Request,
         appended: Option<u64>,
     },
-    /// Another device of this account removed (docs/spec/sync/keys.yaml, Linked).
+    /// docs/spec/sync/keys.yaml, Linked
     Revoke { device: [u8; 32] },
-    /// This device removed from its account, then both its slots emptied (docs/spec/sync/keys.yaml,
-    /// Leave).
+    /// docs/spec/sync/keys.yaml, Leave
     Leave {
         appended: Option<u64>,
         left: Option<Result<(), String>>,
     },
-    /// docs/spec/sync/keys.yaml, Invited: an invite of the audience row `name` minted, its link
-    /// `url` carries, answered by its token and the link it shared once the log orders it.
+    /// docs/spec/sync/keys.yaml, Invited
     Invite {
         name: (String, String),
         url: String,
         minted: Option<(Minted, String)>,
     },
-    /// docs/spec/sync/keys.yaml, Invited: the join of the invite `token`, filed with the keyring;
-    /// with `over`, a locked device's, which starts its user over and waits on its `Invited`.
+    /// docs/spec/sync/keys.yaml, Invited
     Enter {
         token: String,
         over: bool,
@@ -126,44 +111,40 @@ pub(super) enum Act {
     },
 }
 
-/// What a join of an invite's text answers: its audience row's id and the invite's token.
+/// docs/spec/sync/keys.yaml, Unlock
 pub(crate) struct Entered {
     pub(crate) audience: String,
     pub(crate) token: String,
 }
 
-/// What an invite answers: the token that links the application's row to it and the link
-/// `<url>#<text>` its share carried (docs/spec/sync/keys.yaml, Invited).
+/// docs/spec/sync/keys.yaml, Invited
 pub(crate) struct Linked {
     pub(crate) token: String,
     pub(crate) link: String,
 }
 
-/// How a run of `unlock` or `remove` ends.
+/// docs/spec/sync/sealer.yaml, Restated
 pub(crate) enum Moved {
     Done,
-    /// The invite act ended, answering its token and link (docs/spec/sync/keys.yaml, Invited),
-    /// boxed as `Entered` is.
+    /// docs/spec/sync/keys.yaml, Invited
     Linked(Box<Linked>),
-    /// The join of an invite's text ended, answering its audience row and the invite's token
-    /// (docs/spec/sync/keys.yaml, Unlock), boxed so the rare answer leaves every `Moved` as small
-    /// as before.
+    /// docs/spec/sync/keys.yaml, Unlock
     Entered(Box<Entered>),
-    /// The act waits on an answer the deployment or the host still owes, which runs the call again.
+    /// docs/spec/sync/sealer.yaml, Restated
     Waits,
     Refused(&'static str, String),
 }
 
-/// What the recovery slot is asked this turn (docs/spec/sync/keys.yaml, Recovery).
+/// docs/spec/sync/keys.yaml, Recovery
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Wanted {
-    /// Read, filled with a fresh code while empty: the root this device owes, or the reset it signs.
+    /// docs/spec/sync/keys.yaml, Recovery
     Mint(Digest),
-    /// Read only: the account whose current recovery member this device added.
+    /// docs/spec/sync/keys.yaml, Recovery
     Show(Digest),
-    /// The code it holds, the typed one, replaced by a fresh one.
+    /// docs/spec/sync/keys.yaml, Recovery
     Renew(Digest),
-    /// The device slot and the recovery slot emptied: this device left its account.
+    /// docs/spec/sync/keys.yaml, Leave
     Leave,
 }
 
@@ -195,8 +176,7 @@ fn offline() -> Moved {
 }
 
 impl Keys {
-    /// The root of the account this device holds keys of, or, locked, of the first verified log
-    /// the deployment answered for its user.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(super) fn own_root(&self) -> Option<Digest> {
         if let Some(account) = &self.account {
             return Some(account.root);
@@ -208,7 +188,7 @@ impl Keys {
             .copied()
     }
 
-    /// Whether this device holds its account's newest generation and its verified log names it.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(super) fn unlocked(&self) -> bool {
         let device = self.device.key();
         self.account.as_ref().is_some_and(|account| {
@@ -224,13 +204,12 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Unlocked: none while the keys still wait on an answer that
-    /// decides it.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(crate) fn status(&self, answerable: bool) -> Read<Status> {
         Read::of(self.stated(), answerable, self.refusal())
     }
 
-    /// The refusal that ended the wait on this device's own account root, while it holds none.
+    /// docs/spec/sync/keys.yaml, Unlocked
     fn refusal(&self) -> Option<&Failure> {
         self.own_root().is_none().then(|| self.halted()).flatten()
     }
@@ -282,8 +261,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the users of this device's pending adds, owed to an
-    /// audience whose log it holds with no pin of their root that fits it.
+    /// docs/spec/sync/keys.yaml, Added
     fn unverified(&self) -> Vec<String> {
         let mut users: Vec<String> = self
             .owed
@@ -308,8 +286,7 @@ impl Keys {
         users
     }
 
-    /// docs/spec/sync/keys.yaml, Labeled: the devices of this account's verified log, each named
-    /// by its label opened, the empty string while it holds none this device opens.
+    /// docs/spec/sync/keys.yaml, Labeled
     pub(crate) fn devices(&mut self, answerable: bool) -> Read<Vec<Listed>> {
         let listed = self.listed();
         Read::of(listed, answerable, self.refusal())
@@ -379,16 +356,14 @@ impl Keys {
         )
     }
 
-    /// docs/spec/sync/keys.yaml, Unlock: the act `text` names, started or continued: a link code
-    /// on a locked device joins, a recovery code there resets, the recovery code this device shows
-    /// confirms it, and another account's fingerprint pins that account.
+    /// docs/spec/sync/keys.yaml, Unlock
     pub(crate) fn unlock(&mut self, entropy: &mut Entropy, text: &str, online: bool) -> Moved {
         let before = self.appended;
         let moved = self.unlocking(entropy, text, online);
         self.restated_by(before, moved)
     }
 
-    /// A call restates what it reads when it signed an append or ended, never when it waits on.
+    /// docs/spec/sync/sealer.yaml, Restated
     pub(super) fn restated_by(&mut self, before: u64, moved: Moved) -> Moved {
         if self.appended != before || !matches!(moved, Moved::Waits) {
             self.restate();
@@ -407,8 +382,7 @@ impl Keys {
         self.step(entropy, online)
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: this account's device `device` removed, this device's own
-    /// removal emptying both its slots.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn leave(&mut self, entropy: &mut Entropy, device: &str, online: bool) -> Moved {
         let before = self.appended;
         let moved = self.leaving_by(entropy, device, online);
@@ -454,7 +428,7 @@ impl Keys {
         self.step(entropy, online)
     }
 
-    /// The act `text` starts, decoded once: never quoting it in a refusal.
+    /// docs/spec/sync/keys.yaml, Unlock, Texts
     fn start(&self, text: &str) -> Result<Act, Moved> {
         if let Some(fingerprint) = Fingerprint::decode(text) {
             let own = self.own_root();
@@ -539,8 +513,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Approved: a request on an unlocked device, of its own account's
-    /// root and of a key it may add; a locked device's is refused.
+    /// docs/spec/sync/keys.yaml, Approved
     fn approving(&self, request: Request) -> Result<Act, Moved> {
         let Some(own) = self
             .account
@@ -568,7 +541,7 @@ impl Keys {
         })
     }
 
-    /// Advances the act under way and answers how the call stands; an act that ended is let go.
+    /// docs/spec/sync/sealer.yaml, Restated
     fn step(&mut self, entropy: &mut Entropy, online: bool) -> Moved {
         let Some(mut act) = self.act.take() else {
             return Moved::Done;
@@ -802,7 +775,7 @@ impl Keys {
         }
     }
 
-    /// Whether this device may sign on the account log `root` now.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn settled(&self, root: &Digest) -> bool {
         let verified = self.holdings.accounts.get(root).map_or_default(Log::length);
         self.rings
@@ -810,7 +783,7 @@ impl Keys {
             .is_some_and(|ring| ring.settled(verified))
     }
 
-    /// Appends `ops`, signed by this device, to the account log `root` with `wraps`.
+    /// docs/spec/sync/keys.yaml, Ordered
     fn propose(
         &mut self,
         root: &Digest,
@@ -828,8 +801,7 @@ impl Keys {
         self.proposed(root, prev, held, &entries, bytes, wraps, None)
     }
 
-    /// Files the entries `bytes`, signed past `prev` on the account log `root` `held` long, as
-    /// this device's proposal, and appends them.
+    /// docs/spec/sync/keys.yaml, Ordered
     #[expect(
         clippy::too_many_arguments,
         reason = "one proposal: the log, its place, the entries as signed and as bytes, the wraps and the generation they open"
@@ -879,9 +851,7 @@ impl Keys {
         Ok(appended)
     }
 
-    /// docs/spec/sync/keys.yaml, Linked: the link member's `Add` of this device, then this
-    /// device's `Remove` of the link, its `Linked` of the next and its `Labeled`, the newest
-    /// generation, opened through the link's `wrap`, wrapped to itself and the next link.
+    /// docs/spec/sync/keys.yaml, Linked
     fn join_account(
         &mut self,
         entropy: &mut Entropy,
@@ -950,8 +920,7 @@ impl Keys {
         Ok(appended)
     }
 
-    /// docs/spec/sync/keys.yaml, Approved: this device's `Approved` of the device `request` names,
-    /// its proof under the request's secret, and the account's newest generation wrapped to it.
+    /// docs/spec/sync/keys.yaml, Approved
     fn approve(
         &mut self,
         entropy: &mut Entropy,
@@ -973,8 +942,7 @@ impl Keys {
         self.propose(root, vec![Op::Approved { member, proof }], vec![row])
     }
 
-    /// docs/spec/sync/keys.yaml, Labeled and Approved: a device an `Approved` added labels itself
-    /// in its first append after it, once it holds the account's newest generation.
+    /// docs/spec/sync/keys.yaml, Labeled, Approved
     pub(super) fn relabel(&mut self, entropy: &mut Entropy) -> Result<bool, seal::SealError> {
         if self.stale() {
             return Ok(false);
@@ -1004,8 +972,7 @@ impl Keys {
         Ok(true)
     }
 
-    /// The generation the proposal on the account log `root` opens, and this device's wrap of it,
-    /// taken once the log orders and verifies the proposal (docs/spec/sync/keys.yaml, Ordered).
+    /// docs/spec/sync/keys.yaml, Ordered
     fn adopting(&mut self, root: &Digest, opened: (Key, Holder, KeyringWrap)) {
         if let Some(proposed) = self
             .rings
@@ -1016,10 +983,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Recovery: the recovery member's `Reset` keeping this device and its
-    /// own `Remove`, then this device's `Add` of the recovery member `code` derives, a fresh
-    /// generation linked to the newest its `wrap` opens and committed to both, the next link and
-    /// its `Labeled`, the generation wrapped to itself, the recovery member and the link.
+    /// docs/spec/sync/keys.yaml, Recovery
     #[expect(
         clippy::too_many_lines,
         reason = "one reset record: the recovery member's two entries, this device's four, and three wraps"
@@ -1142,7 +1106,7 @@ impl Keys {
         Ok(appended)
     }
 
-    /// The wrap reads the act under way waits on: the link member's, or the recovery member's.
+    /// docs/spec/sync/sealer.yaml, Asked
     pub(super) fn act_reads(
         &self,
         reads: &mut std::collections::BTreeMap<String, remote::KeyringRead>,
@@ -1165,7 +1129,7 @@ impl Keys {
         );
     }
 
-    /// The deployment answered the wrap the act under way reads, of the account `root`.
+    /// docs/spec/sync/keys.yaml, Unlock
     pub(super) fn act_wrapped(&mut self, root: &Digest, value: &value::Value) -> bool {
         let answered = Asked::Answered(
             value
@@ -1184,12 +1148,12 @@ impl Keys {
         }
     }
 
-    /// How many appends this device has signed, which an act moved when it grew.
+    /// docs/spec/sync/sealer.yaml, Restated
     pub(crate) const fn appends_signed(&self) -> u64 {
         self.appended
     }
 
-    /// What the recovery slot is asked this turn.
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn recovery_wanted(&mut self) -> Option<Wanted> {
         match &self.act {
             Some(Act::Leave { left: None, .. }) if !self.named_here() => {
@@ -1222,7 +1186,7 @@ impl Keys {
         (self.unlocked() && self.minted(&root)).then_some(Wanted::Show(root))
     }
 
-    /// Whether this device's verified log still names it a device.
+    /// docs/spec/sync/keys.yaml, Unlocked
     fn named_here(&self) -> bool {
         let device = self.device.key();
         self.account.as_ref().is_some_and(|account| {
@@ -1236,8 +1200,7 @@ impl Keys {
         })
     }
 
-    /// docs/spec/sync/keys.yaml, Recovery: whether this device signed the `Add` of the account
-    /// `root`'s current recovery member, so its recovery slot holds that member's code.
+    /// docs/spec/sync/keys.yaml, Recovery
     fn minted(&mut self, root: &Digest) -> bool {
         let Some(log) = self.holdings.accounts.get(root) else {
             return false;
@@ -1265,7 +1228,7 @@ impl Keys {
         minted
     }
 
-    /// The recovery slot answered `code` for the account root `root`, or holds none.
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn slotted(&mut self, root: &Digest, code: Option<&Code>) -> bool {
         let held = self
             .slotted
@@ -1280,7 +1243,7 @@ impl Keys {
         true
     }
 
-    /// This device's slots were emptied after its removal, or one failed to be.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) fn left(&mut self, result: Result<(), String>) {
         if let Some(Act::Leave { left, .. }) = &mut self.act {
             *left = Some(result);
@@ -1292,18 +1255,18 @@ impl Keys {
         self.restatements += 1;
     }
 
-    /// Whether what `_embedded/keys` reads moved since this was last asked.
+    /// docs/spec/sync/sealer.yaml, Restated
     pub(crate) fn restated(&mut self) -> bool {
         std::mem::replace(&mut self.heard, self.restatements) != self.restatements
     }
 
-    /// How many times what `_embedded/keys` reads moved.
+    /// docs/spec/sync/sealer.yaml, Restated
     #[cfg(feature = "counters")]
     pub(crate) const fn restatements(&self) -> u64 {
         self.restatements
     }
 
-    /// Whether this device's removal of itself ended its slots, so its keys are let go.
+    /// docs/spec/sync/keys.yaml, Leave
     pub(crate) const fn leaving(&self) -> bool {
         matches!(
             self.act,

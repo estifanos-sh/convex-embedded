@@ -1,7 +1,4 @@
-//! Key records over a link (docs/spec/sync/peers.yaml, Keyrings): the keyrings this device holds,
-//! told as tips; the records a peer's tips show it lacks; and a peer's records read as the
-//! deployment's answers of them, so one verifier extends, splits or refuses a log whoever
-//! carried it.
+//! docs/spec/sync/peers.yaml, Keyrings
 
 use std::collections::BTreeMap;
 
@@ -14,7 +11,7 @@ use value::{Hex, Object, Reader, Value};
 
 use super::{HANDLE, Keys, kind_name, kind_of};
 
-/// One log as the store holds it: its entries decoded, and whether it is an audience's.
+/// docs/spec/sync/peers.yaml, Keyrings
 struct Held<'h> {
     entries: &'h [storage::KeyringEntry],
     audience: bool,
@@ -66,7 +63,7 @@ fn logs(held: &KeyringsHeld) -> BTreeMap<[u8; 32], Held<'_>> {
     logs
 }
 
-/// The wrap of an audience log's newest generation the store holds, the principal's account's.
+/// docs/spec/sync/peers.yaml, Keyrings
 fn newest(held: &KeyringsHeld, root: &[u8; 32], log: &Held<'_>) -> Option<KeyringWrap> {
     let id = log
         .entries
@@ -100,17 +97,13 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 }
 
 impl Keys {
-    /// What this device holds of each keyring.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn tips(&self, store: &EmbeddedStore) -> Result<Vec<Tip>, StorageError> {
         let held = store.keyrings().held(&self.partition)?;
         Ok(logs(&held).into_values().map(|log| log.tip).collect())
     }
 
-    /// The records each keyring both ends hold, as `far` tells it, lacks of this device's: the
-    /// log from the far end's tip's place where this device's tip is another and its log no
-    /// shorter, with the newest wrap of an audience, and where the two sender ranges differ, what
-    /// this device's answers them with ([`Senders::answer`]); and whether the far end's log holds
-    /// what this device's log lacks.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn lacks(
         &self,
         store: &EmbeddedStore,
@@ -156,8 +149,7 @@ impl Keys {
         Ok((records, more))
     }
 
-    /// The far end's sender ranges of the keyring `root`, answered with the records it lacks and
-    /// this device's ranges ([`Senders::answer`]); none of a keyring this device holds no log of.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn ranged(
         &self,
         store: &EmbeddedStore,
@@ -181,9 +173,7 @@ impl Keys {
         )
     }
 
-    /// A link's key records, read as the deployment's answers of the same reads: each log's
-    /// entries, then its `Key`s' recipients, so the log is verified before its generation's wrap
-    /// and sender records name it.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub(crate) fn linked(
         &mut self,
         store: &EmbeddedStore,

@@ -1,8 +1,4 @@
-//! The hosted subscriptions the watches form, each with the watches holding it, and what the
-//! replication client was last told of them. The client keys a subscription by its function,
-//! arguments and cursor (its pull key), so a pull key gathers every subscription held as one: a
-//! write holds or releases exactly the pull keys that moved since the last, and costs what moved,
-//! never the scope held.
+//! docs/spec/runtime/dispatch.yaml, Scoped
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -14,8 +10,7 @@ use crate::few::Few;
 
 pub(super) type Watch = u32;
 
-/// One subscription a watch formed, under its canonical form and its pull key: the scope holds
-/// and sends the one copy.
+/// docs/spec/runtime/dispatch.yaml, Scoped
 pub(super) struct Held {
     canonical: Digest,
     pull: Digest,
@@ -55,12 +50,12 @@ impl Held {
         &self.subscription
     }
 
-    /// Whether `other` is this subscription, formed again.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn same(&self, other: &Self) -> bool {
         self.canonical == other.canonical
     }
 
-    /// The retained result the subscription answers into.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn key(&self) -> &str {
         &self.key
     }
@@ -72,23 +67,21 @@ fn digest(value: &Value) -> Digest {
 
 #[derive(Default)]
 pub(super) struct Scope {
-    /// Each subscription held, by its canonical form, with the watches holding it.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     held: BTreeMap<Digest, Subscribed>,
-    /// The canonical forms held under each pull key.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pulls: BTreeMap<Digest, Few<Digest>>,
-    /// The subscription the client holds under each pull key, with its canonical form.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     sent: BTreeMap<Digest, (Digest, Arc<RemoteSubscription>, Arc<str>)>,
-    /// How many of `sent` file their result under each key: a page lands for no other.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     sending: BTreeMap<Arc<str>, usize>,
-    /// The pull keys whose holding moved since the client was last told.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     dirty: BTreeSet<Digest>,
     /// docs/spec/sync/pages.yaml, Closed
     left: BTreeSet<Digest>,
-    /// The watches answering into each retained result.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     results: BTreeMap<Arc<str>, Few<Watch>>,
-    /// The retained results whose page the client has landed since it was told to hold them: a
-    /// result kept from a hold since released is no copy the deployment answers now
-    /// (docs/spec/queries/watches.yaml, Call).
+    /// docs/spec/queries/watches.yaml, Call
     landed: BTreeSet<Arc<str>>,
 }
 
@@ -99,7 +92,7 @@ struct Subscribed {
 }
 
 impl Scope {
-    /// Whether the scope differs from what the client was last told.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn moved(&self) -> bool {
         !self.dirty.is_empty()
     }
@@ -152,8 +145,7 @@ impl Scope {
         }
     }
 
-    /// The client landed the page of the retained result `key`. A page of a subscription it was
-    /// told to let go of, landed before it heard so, is no copy the deployment answers now.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn land(&mut self, key: &str) {
         if let (true, Some((key, _))) = (
             self.results.contains_key(key),
@@ -163,18 +155,17 @@ impl Scope {
         }
     }
 
-    /// Whether the client landed the page of the retained result `key` since it held it.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn landed(&self, key: &str) -> bool {
         self.landed.contains(key)
     }
 
-    /// The watches whose subscription answers into the retained result `key`.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn holders(&self, key: &str) -> impl Iterator<Item = Watch> + use<'_> {
         self.results.get(key).into_iter().flatten().copied()
     }
 
-    /// The watches whose subscription answers into a retained result sharing the first `span`
-    /// bytes of `key`, each with that result's key.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn spanning<'a>(
         &'a self,
         key: &'a str,
@@ -187,9 +178,7 @@ impl Scope {
             .flat_map(|(held, watches)| watches.iter().map(move |watch| (&**held, *watch)))
     }
 
-    /// What the client must hear to hold the scope: the pull keys that moved since it was last
-    /// told, or with `whole`, for a client that holds nothing yet, every pull key held. Under a
-    /// pull key it holds the least canonical subscription held, and releases what it was sent.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(super) fn write(&mut self, whole: bool) -> RemoteScope {
         if whole {
             self.sent.clear();

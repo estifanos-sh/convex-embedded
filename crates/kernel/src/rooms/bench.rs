@@ -1,4 +1,4 @@
-//! The harness's handle on one device's rooms.
+//! docs/spec/runtime/dispatch.yaml, Harness
 
 use super::{
     Approval, Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member,
@@ -9,28 +9,20 @@ use std::sync::Arc;
 
 type Logged<'a> = (Digest, &'a [([u8; 32], u32)], Vec<Digest>);
 
-/// A harness's handle on one device's rooms (docs/spec/sync/peers.yaml, Homes, Dialed): the room
-/// the logs seat it in, the homes the book holds, the endpoint's relay, and the effects its dials
-/// and streams ask, decoded. Which rows are the room's, and what its frames may write, is the
-/// device's own rule (`Sealer::rule`, `Sealer::tables`) over the harness's schema, every id the
-/// harness names standing for its hosted id; the rows it reads are the store's.
+/// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes, Dialed
 #[cfg(feature = "counters")]
 pub struct Bench {
     rooms: Rooms,
     outbox: Outbox,
     /// docs/spec/sync/peers.yaml, Released
     moved: Moved,
-    /// Whether the lane was up as the harness last showed the rooms, as the driver's tick says.
+    /// docs/spec/runtime/dispatch.yaml, Harness
     connected: bool,
 }
 
 #[cfg(feature = "counters")]
 impl Bench {
-    /// The room of the audience row `audience` under its keyring `root`, seating `me` among
-    /// `members`, at the device whose key is `key` and seed `secret`, under `schema`.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn open(
         store: &Arc<EmbeddedStore>,
         schema: &binding::Schema,
@@ -47,13 +39,7 @@ impl Bench {
         )
     }
 
-    /// [`Self::open`], the room's audience logs `logs` as the keys verified them, each root's
-    /// chain digest and era at each length from 0, oldest root first and the newest last, `read`
-    /// through the deployment's answer or not (docs/spec/sync/peers.yaml, Room;
-    /// docs/spec/sync/keys.yaml, Succeeded).
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Succeeded
     pub fn logged(
         store: &Arc<EmbeddedStore>,
         schema: &binding::Schema,
@@ -93,12 +79,7 @@ impl Bench {
         })
     }
 
-    /// The room seated again on the logs' root `root` (a successor where it differs), `me` among
-    /// `members`, the logs ordering the `Remove` of each account root of `removed`, as a turn's
-    /// end stands the rooms.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn seated(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -114,10 +95,7 @@ impl Bench {
         )
     }
 
-    /// [`Self::seated`], the room's newest audience log as the keys verified it now, `log`.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn grown(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -134,9 +112,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/peers.yaml, Room
-    ///
-    /// # Errors
-    /// The store's.
     pub fn withheld(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -182,9 +157,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/peers.yaml, Scope
-    ///
-    /// # Errors
-    /// The store's.
     pub fn accounted(
         store: &Arc<EmbeddedStore>,
         schema: &binding::Schema,
@@ -204,9 +176,6 @@ impl Bench {
     }
 
     /// docs/spec/sync/peers.yaml, Scope
-    ///
-    /// # Errors
-    /// The store's.
     pub fn account(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -238,10 +207,7 @@ impl Bench {
         }
     }
 
-    /// The logs seat this device in no room now.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn unseated(
         &mut self,
         store: &Arc<EmbeddedStore>,
@@ -254,26 +220,19 @@ impl Bench {
         Ok(std::mem::take(&mut self.moved.rows))
     }
 
-    /// docs/spec/sync/auth/partitions.yaml, Clear: `client.clear()`, as the core runs it: the rooms
-    /// close and the store lets go of the partition, each room's own last header kept.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/auth/partitions.yaml, Clear
     pub fn cleared(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         let anchors = self.rooms.clear();
         store.identity().clear(&anchors)
     }
 
-    /// Whether a render is owed, which the turn's end answers with another turn.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn owes(&self) -> bool {
         !self.moved.is_empty()
     }
 
-    /// The commit of `push`, whose run wrote `written`, written by the replica `replica`.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Ranked
     pub fn committed(
         &mut self,
         store: &EmbeddedStore,
@@ -288,8 +247,7 @@ impl Bench {
         Ok(())
     }
 
-    /// The commit of `push` rolled back after its rooms' events lent their orders to it, as a
-    /// run's commit that fails past its frames does (docs/spec/storage/durability.md, Savepoint).
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn rolled(
         &mut self,
         store: &EmbeddedStore,
@@ -304,8 +262,7 @@ impl Bench {
         drop(rolled);
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment decided the record `mutation_id`, whose
-    /// room frames project `principal`.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn settled(
         &mut self,
         principal: remote::link::room::Principal,
@@ -316,11 +273,7 @@ impl Bench {
         self.moved.join(moved);
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Projected: each room's renders that moved, written
-    /// into the rows of `store` the room's rule answers are the room's; the rows that moved.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/sync/peers.yaml, Released, Projected
     pub fn show(
         &mut self,
         store: &EmbeddedStore,
@@ -346,17 +299,13 @@ impl Bench {
         Ok(())
     }
 
-    /// Bytes of the room stream `channel` on `link`.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
         let moved = self.rooms.received(link, channel, bytes);
         self.moved.join(moved);
     }
 
-    /// An answer's room units (`Answer.rooms`), as the core lands them at a turn's end over the
-    /// rows `store` holds.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Released
     pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
         let moved = self
             .rooms
@@ -365,7 +314,7 @@ impl Bench {
         Ok(())
     }
 
-    /// Whether a room shows a placed write standing at the cell `(table, row, field)`.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Ranked
     #[must_use]
     pub fn shows(&mut self, table: &str, row: &str, field: &str) -> bool {
         self.rooms.held.values_mut().any(|room| {
@@ -375,14 +324,14 @@ impl Bench {
         })
     }
 
-    /// One event of every room fails, its order dropped.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/storage/durability.md, Savepoint
     pub fn fail(&mut self) {
         for room in self.rooms.held.values_mut() {
             room.stream.fail();
         }
     }
 
-    /// Frames the rooms hold that wait for their audience log to reach their anchor.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn waits(&self) -> usize {
         self.rooms
@@ -392,7 +341,7 @@ impl Bench {
             .sum()
     }
 
-    /// The bytes the parked streams hold.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Bounded
     #[must_use]
     pub fn parked(&self) -> usize {
         self.rooms
@@ -406,51 +355,44 @@ impl Bench {
             .sum()
     }
 
-    /// The asks the driver subscribes to.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes
     #[must_use]
     pub fn asks(&self) -> &[Home] {
         self.rooms.asks()
     }
 
-    /// The book's homes moved: read again, as a directory answer's turn does.
-    ///
-    /// # Errors
-    /// The store's.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Homes
     pub fn rehome(&mut self, store: &EmbeddedStore) -> Result<(), StorageError> {
         self.rooms.rehome(store)
     }
 
-    /// The endpoint opened, or a link ended.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
     pub const fn reach(&mut self) {
         self.rooms.reach();
     }
 
-    /// The link to `key` came up.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
     pub fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
         self.rooms.linked(link, key, dialed);
     }
 
-    /// The endpoint answered a dial of `key`: the link it began, or none.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
     pub fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
         self.rooms.dialed(key, link);
     }
 
-    /// `link` ended, `ended` its endpoint's name for why.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
     pub fn unlinked(&mut self, link: u32, ended: &str) {
         self.rooms.unlinked(link, ended);
     }
 
-    /// A room stream on `link` came up.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
         let moved = self.rooms.streamed(link, stream, opened);
         self.moved.join(moved);
     }
 
-    /// The turn's end with the endpoint as `endpoint` stands: the effects
-    /// the rooms released, each the loop answers decoded.
-    ///
-    /// # Errors
-    /// The store's, or effects that do not decode.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Room
     pub fn turn(
         &mut self,
         store: &EmbeddedStore,
@@ -471,13 +413,13 @@ impl Bench {
         Ok(effects)
     }
 
-    /// Dials the streams asked that no link or address could carry.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Dialed
     #[must_use]
     pub const fn unsent(&self) -> u64 {
         self.rooms.unsent
     }
 
-    /// The account rooted at `root` is the user `user`, as its keyring names it.
+    /// docs/spec/runtime/dispatch.yaml, Harness; docs/spec/sync/peers.yaml, Observed
     pub fn user(&mut self, root: Digest, user: &str) {
         self.rooms.reported = None;
         for room in self.rooms.held.values_mut() {
@@ -485,20 +427,19 @@ impl Bench {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: the rooms as the `peers` report names them.
+    /// docs/spec/sync/peers.yaml, Observed
     #[must_use]
     pub fn rooms(&mut self) -> Vec<PeersRoom> {
         self.rooms.reported().rooms.clone()
     }
 
-    /// docs/spec/sync/keys.yaml, Leave: the devices of this device's account the rooms' proofs
-    /// convict, which each turn hands the keys to remove.
+    /// docs/spec/sync/keys.yaml, Leave
     #[must_use]
     pub fn convicted(&mut self) -> BTreeSet<[u8; 32]> {
         self.rooms.reported().convicted.clone()
     }
 
-    /// docs/spec/sync/peers.yaml, Superseded: the foreign cells the rooms' own records claim.
+    /// docs/spec/sync/peers.yaml, Superseded
     #[must_use]
     pub fn claimants(&self) -> usize {
         self.rooms

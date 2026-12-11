@@ -1,7 +1,4 @@
-//! docs/spec/sync/keys.yaml, Ordered: this device's sender records a store holds unanswered while
-//! its keys are not loaded. Each is already signed and kept, so it is appended again from the bytes
-//! the store holds, needing no key; the pushes held behind it go once the deployment answers that
-//! append, whether or not the keys ever load.
+//! docs/spec/sync/keys.yaml, Ordered
 
 use std::collections::BTreeMap;
 
@@ -9,12 +6,12 @@ use remote::{KeyringAnswer, KeyringAppend};
 use storage::{EmbeddedStore, KeyringUnsent, KeyringsHeld, StorageError};
 use value::{Hex, Object, Value};
 
-/// The keys number their appends from 1; these stand apart from them.
+/// docs/spec/sync/sealer.yaml, Turn
 const APART: u64 = 1 << 63;
 
 const APPEND: &str = "_embedded/keyrings:append";
 
-/// The unanswered sender records of one partition, appended again.
+/// docs/spec/sync/keys.yaml, Ordered
 pub(crate) struct Unsent {
     partition: String,
     sending: BTreeMap<u64, (KeyringUnsent, Vec<u8>)>,
@@ -24,11 +21,7 @@ pub(crate) struct Unsent {
 }
 
 impl Unsent {
-    /// The sender records `store` holds unanswered in `partition`, each appended again from its
-    /// kept bytes; one whose bytes the store does not hold is let go, as a load of the keys lets it.
-    ///
-    /// # Errors
-    /// What the store refuses.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn open(store: &EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
         let held = store.keyrings().held(partition)?;
         let bytes: BTreeMap<([u8; 32], [u8; 16], String), Vec<u8>> = held
@@ -87,13 +80,13 @@ impl Unsent {
         &self.partition
     }
 
-    /// Whether a record is unanswered, which holds every push.
+    /// docs/spec/sync/keys.yaml, Ordered
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
         !self.sending.is_empty() || !self.again.is_empty()
     }
 
-    /// The appends to send this turn, a refused one again among them.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn appends(&mut self) -> Vec<KeyringAppend> {
         for (record, bytes) in std::mem::take(&mut self.again) {
             self.send(record, bytes);
@@ -101,11 +94,7 @@ impl Unsent {
         std::mem::take(&mut self.appends)
     }
 
-    /// The deployment's answers: a record answered is kept sent, one refused is sent again.
-    /// Whether the hold ended.
-    ///
-    /// # Errors
-    /// What the store refuses.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(crate) fn answered(
         &mut self,
         store: &EmbeddedStore,
@@ -137,14 +126,13 @@ impl Unsent {
     }
 }
 
-/// [`Unsent`] as the bench drives it: a reopen's unanswered sender records with no keys loaded.
+/// docs/spec/sync/keys.yaml, Ordered
 #[cfg(feature = "counters")]
 pub struct Resent(Unsent);
 
 #[cfg(feature = "counters")]
 impl Resent {
-    /// # Errors
-    /// What the store refuses.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub fn open(store: &EmbeddedStore, partition: &str) -> Result<Self, StorageError> {
         Unsent::open(store, partition).map(Self)
     }
@@ -158,8 +146,7 @@ impl Resent {
         self.0.appends()
     }
 
-    /// # Errors
-    /// What the store refuses.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub fn answered(
         &mut self,
         store: &EmbeddedStore,

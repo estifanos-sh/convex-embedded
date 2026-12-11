@@ -1,4 +1,4 @@
-//! The rooms' links and streams: dials, the streams a link opens, and the bytes each carries.
+//! docs/spec/sync/peers.yaml, Room, Dialed
 
 use super::{
     BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
@@ -7,7 +7,7 @@ use super::{
 };
 
 impl Rooms {
-    /// Whether a dial of `key` this end's rooms made is out.
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn dials(&self, key: &[u8; 32]) -> bool {
         matches!(
             self.wanted.get(key),
@@ -15,8 +15,7 @@ impl Rooms {
         )
     }
 
-    /// A room's dial of `key` ended: a link, whose open `linked` reports or whose end before it
-    /// `unlinked` does, or none.
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn dialed(&mut self, key: &[u8; 32], link: Option<u32>) {
         match (self.wanted.get_mut(key), link) {
             (Some(dial @ Dial::Dialed(_)), Some(_)) => *dial = Dial::Dialed(link),
@@ -29,9 +28,7 @@ impl Rooms {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Dialed: the link a room's dial began ended before it opened, so
-    /// the dial is over and its key is asked again, as a dial that began none; a key whose end
-    /// refused it `identity` waits for the logs to move, as a refused link's does.
+    /// docs/spec/sync/peers.yaml, Dialed
     fn undialed(&mut self, link: u32, ended: &str) {
         let Some((key, dial)) = self.wanted.iter().find_map(|(key, dial)| match dial {
             Dial::Dialed(Some(at)) | Dial::Unasked(Some(at)) if *at == link => Some((*key, *dial)),
@@ -49,9 +46,7 @@ impl Rooms {
         self.redial = true;
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: a room's order opened with each root the audience
-    /// succeeded that the keys hold, oldest first, its log as they verified it, then the newest
-    /// root's `log`, the first at the era it states.
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn logged(
         stream: &mut Stream,
         before: &[Vec<(Digest, Era)>],
@@ -75,8 +70,7 @@ impl Rooms {
         moved
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the audience log grew past what the room order holds: each
-    /// entry's chain digest and era, the frames anchored there placing as it lands.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) -> Moved {
         let past =
             |length: u32| usize::try_from(length).map_or(log.len(), |held| held.saturating_add(1));
@@ -96,13 +90,12 @@ impl Rooms {
             .1
     }
 
-    /// Whether a room's members name `key`.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seats(&self, key: &[u8; 32]) -> bool {
         self.held.values().any(|room| room.seats(key))
     }
 
-    /// The rooms whose members name the far key of `link`, which this end dialed, that it carries
-    /// no stream of and asks none for: a `channel` effect each.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn open(&mut self, link: u32) {
         let Some(Link {
             key,
@@ -131,8 +124,7 @@ impl Rooms {
         }
     }
 
-    /// The endpoint's link to `key` opened: the dialer asks a stream for each room both ends hold.
-    /// One to a key no held room seats is refused `identity` (docs/spec/sync/peers.yaml, Dialed).
+    /// docs/spec/sync/peers.yaml, Dialed, Room
     pub(crate) fn linked(&mut self, link: u32, key: [u8; 32], dialed: bool) {
         self.reported = None;
         if !self.seats(&key) {
@@ -159,9 +151,7 @@ impl Rooms {
         self.open(link);
     }
 
-    /// A room stream on `link`: one this end's `channel` effect asked (`opened`), which names its
-    /// room first, or one the far end opened, which waits for its first bytes to name its room; a
-    /// link that took no more stream ends the ask.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) -> Moved {
         self.reported = None;
         let Some(at) = self.links.get_mut(&link) else {
@@ -214,7 +204,7 @@ impl Rooms {
         moved
     }
 
-    /// The room stream `handle` let go, its stream left unread on its link.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn uncarry(&mut self, handle: u32) {
         if let Some(carried) = self.carried.remove(&handle)
             && let Some(link) = self.links.get_mut(&carried.link)
@@ -223,13 +213,10 @@ impl Rooms {
         }
     }
 
-    /// What a parked stream holds at most: a message's bound (docs/spec/sync/peers.yaml, Bounded)
-    /// and its length's five bytes, past which the far end would be sending what a seated room
-    /// reads message by message.
+    /// docs/spec/sync/peers.yaml, Bounded
     const PARKED: usize = remote::link::BOUND + 5;
 
-    /// docs/spec/sync/peers.yaml, Bounded: `link`'s parked streams let go and the link ended
-    /// `limit` once they hold more than [`Self::PARKED`].
+    /// docs/spec/sync/peers.yaml, Bounded
     fn charge(&mut self, link: u32) {
         let Some(at) = self.links.get_mut(&link) else {
             return;
@@ -255,9 +242,7 @@ impl Rooms {
         }
     }
 
-    /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
-    /// room's messages. A stream naming a room this end does not hold is left unread; one whose
-    /// name runs past the longest scope id refuses its link `limit`.
+    /// docs/spec/sync/peers.yaml, Room, Bounded
     pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) -> Moved {
         self.reported = None;
         let Some(channel) = self
@@ -334,8 +319,7 @@ impl Rooms {
         }
     }
 
-    /// The link ended, `ended` its endpoint's name for why: every room stream on it with it. A
-    /// link the far end refused `identity` leaves its key undialed until the logs move.
+    /// docs/spec/sync/peers.yaml, Dialed
     pub(crate) fn unlinked(&mut self, link: u32, ended: &str) {
         self.reported = None;
         let Some(at) = self.links.remove(&link) else {
@@ -356,10 +340,7 @@ impl Rooms {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Homes, Dialed: each key the streams asked dialed that no link
-    /// reaches and no dial is out for, at its book addresses,
-    /// and through the relay when its home relay is the endpoint's own; one neither reaches
-    /// counted unsent until an event moves it.
+    /// docs/spec/sync/peers.yaml, Homes, Dialed
     pub(super) fn dial(
         &mut self,
         store: &EmbeddedStore,
@@ -395,9 +376,7 @@ impl Rooms {
         Ok(())
     }
 
-    /// The room `room` follows its seat as the logs now name it: its log grown to `log`, each
-    /// `Remove` ordered of the roots `removed` deciding its account's frames, the accounts
-    /// `withheld` withholding, and each delete of its own run, `deleted`, kept.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn follow(
         &self,
         room: &mut Room,

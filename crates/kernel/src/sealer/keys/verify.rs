@@ -1,4 +1,4 @@
-//! Verifying the logs and rings the keyring tables hold, and the audiences and eras they open.
+//! docs/spec/sync/sealer.yaml, Holdings
 
 use super::chain;
 use super::{
@@ -7,8 +7,7 @@ use super::{
     Ring, Seated, eras, ordinal, room, wrap_of,
 };
 
-/// The holdings beside the log a successor succeeds as this device verified it, whose entries a
-/// re-append is checked against (docs/spec/sync/keys.yaml, Reappended).
+/// docs/spec/sync/keys.yaml, Reappended
 struct Witnessed<'a> {
     held: &'a Holdings,
     old: Option<&'a Ring>,
@@ -61,9 +60,7 @@ impl Held for Witnessed<'_> {
 }
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Succeeded: the store's logs of the row `name` from the one
-    /// succeeding none it holds, each successor read beside the log before it and adopted as it
-    /// was.
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn chain(
         &mut self,
         name: &(String, String),
@@ -111,9 +108,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Appended: pins each other user the store holds no pin for to the
-    /// held, verified account log naming it that this device's account admitted to an audience,
-    /// else the first naming it, in the order the store holds them, however many name that user.
+    /// docs/spec/sync/keys.yaml, Appended
     pub(super) fn pin_held(&mut self) {
         for vouched in [true, false] {
             for (root, ring) in &self.rings {
@@ -133,9 +128,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Held: whether the store keeps the account log `root`: this
-    /// device's own, one the directory answered for a user it adds, or one a verified audience
-    /// admits, never one only an entry still to verify names.
+    /// docs/spec/sync/keys.yaml, Held
     pub(super) fn anchored(&self, root: &Digest) -> bool {
         self.account
             .as_ref()
@@ -154,7 +147,7 @@ impl Keys {
                 .any(|each| each == root)
     }
 
-    /// Keeps each account log verified past what the store holds once it is anchored.
+    /// docs/spec/sync/sealer.yaml, Holdings
     pub(super) fn anchor(&mut self) {
         for root in std::mem::take(&mut self.unanchored) {
             if !self.anchored(&root) {
@@ -172,9 +165,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: each sender record of this device the deployment had
-    /// not answered when it closed, sent again from the bytes the store held of it, whether or
-    /// not its audience's log verifies at this open: the record is this device's own, signed.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn resend(&mut self, unsent: Vec<(KeyringUnsent, Option<Vec<u8>>)>) {
         for (unsent, bytes) in unsent {
             match bytes {
@@ -184,10 +175,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room: each room of this device `device`, read from the logs it
-    /// verified alone and never from a directory row. A room author is the place, from 1, of the
-    /// audience-log entry that admitted the account and of the account-log entry that made the
-    /// device its own.
+    /// docs/spec/sync/peers.yaml, Room
     pub(crate) fn seated(&self, device: &[u8; 32]) -> Vec<Seated> {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return Vec::new();
@@ -310,9 +298,7 @@ impl Keys {
         ))
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the membership deletes of the audience `name` this
-    /// device's own runs made that its log has not ordered, each a seated account's root, `places`,
-    /// once, with the log's length at the delete.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn own_deletes(
         &self,
         name: &(String, String),
@@ -345,7 +331,7 @@ impl Keys {
         &self.partition
     }
 
-    /// Verifies every account log past what was verified of it, once, into the holdings.
+    /// docs/spec/sync/sealer.yaml, Holdings
     pub(super) fn verify_accounts(&mut self) {
         let empty = Holdings::default();
         for root in std::mem::take(&mut self.touched) {
@@ -389,8 +375,7 @@ impl Keys {
         }
     }
 
-    /// Pins, for each user the directory answered and no root is pinned for, the first answered
-    /// root whose verified log names that user; a later answer never moves a pin.
+    /// docs/spec/sync/keys.yaml, Trusted
     pub(super) fn pin(&mut self) {
         for (user, roots) in &self.users {
             if self.pins.contains_key(user) {
@@ -414,15 +399,13 @@ impl Keys {
         }
     }
 
-    /// The audience `root` roots.
+    /// docs/spec/sync/keys.yaml, Rooted
     pub(super) fn audience(&mut self, root: &Digest) -> Option<&mut Audience> {
         let name = self.roots.get(root)?;
         self.audiences.get_mut(name)?.chained(root)
     }
 
-    /// Takes this user's own account: the first held, verified log naming it of which this device
-    /// is a current member, its newest generation opened under the device key. A device it no
-    /// longer names takes none (docs/spec/sync/keys.yaml, Generation).
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn adopt(&mut self, wraps: &mut dyn Iterator<Item = &KeyringWrap>) {
         let device = self.device.key();
         let own = self.rings.iter().find(|(root, ring)| {
@@ -435,8 +418,7 @@ impl Keys {
         let Some(root) = own.map(|(root, _)| *root) else {
             return;
         };
-        // docs/spec/sync/keys.yaml, Approved: a device an `Approved` added takes its wrap only when
-        // the proof is the one its own secret for this root makes.
+        // docs/spec/sync/keys.yaml, Approved
         let proved = self
             .holdings
             .accounts
@@ -477,7 +459,7 @@ impl Keys {
         }
     }
 
-    /// Whether this account's log names a newer generation than the one this device opened.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn stale(&self) -> bool {
         let Some(Account {
             root,
@@ -494,9 +476,7 @@ impl Keys {
             .is_some_and(|(id, _)| id != key.id())
     }
 
-    /// Opens the generation of this account whose public half is `recipient`, from the newest
-    /// opened back through each `Key`'s link, each older one kept (docs/spec/sync/keys.yaml,
-    /// Generation).
+    /// docs/spec/sync/keys.yaml, Generation; docs/spec/sync/sealer.yaml, Opened
     pub(super) fn reach(&mut self, recipient: &[u8; 32]) {
         let Self {
             account, holdings, ..
@@ -547,9 +527,7 @@ impl Keys {
         }
     }
 
-    /// Verifies the audience `name` once every account it names is held, its recipients filed.
-    /// Verifies the audience's log and the successor it reads, adopting that successor once it
-    /// verifies (docs/spec/sync/keys.yaml, Succeeded).
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn verify_audience(&mut self, name: &(String, String)) {
         self.pruning.insert(name.clone());
         self.verify_ring(name, false);
@@ -558,8 +536,7 @@ impl Keys {
         self.index(name);
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: the audience `name` noted in each account it names,
-    /// and whether its newest generation wraps another member account behind its newest one.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn index(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -582,8 +559,7 @@ impl Keys {
         }
     }
 
-    /// Whether the audience `name`'s newest generation wraps the member account `account`, not
-    /// this device's own, at a generation older than the newest its verified log names.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn lags(&self, name: &(String, String), account: &Digest) -> bool {
         if self
             .account
@@ -610,8 +586,7 @@ impl Keys {
                 .is_some_and(|(_, public)| log.recipient(id, account) != Some(public))
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: the audiences the account `account`, whose newest
-    /// generation moved, is named in, looked at for a generation behind it.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn rotated(&mut self, account: &Digest) {
         let Some(names) = self.membership.get(account) else {
             return;
@@ -625,9 +600,7 @@ impl Keys {
         self.behind.extend(behind);
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: each audience a seal waits on whose newest generation
-    /// wraps another member behind that member's newest, re-keyed to every member's newest, so a
-    /// device a member removed opens no value sealed after.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn rekey_behind(&mut self, entropy: &mut Entropy) -> bool {
         if self.stale() {
             return false;
@@ -679,7 +652,7 @@ impl Keys {
         else {
             return;
         };
-        // docs/spec/sync/keys.yaml, Reappended: the log a successor succeeds, held beside it.
+        // docs/spec/sync/keys.yaml, Reappended
         let (ring, old) = if successor {
             let Some(next) = next.as_deref_mut() else {
                 return;
@@ -719,12 +692,10 @@ impl Keys {
             .map_or_default(Log::length)
             .saturating_sub(before);
         match verified {
-            // docs/spec/sync/keys.yaml, Staged: a `Key` whose recipients are not yet read whole
-            // waits for the read's last page, which touches the log again.
+            // docs/spec/sync/keys.yaml, Staged
             Ok(()) | Err(seal::SealError::Unread(_)) => {}
             Err(seal::SealError::Split) => ring.split = true,
-            // docs/spec/sync/keys.yaml, Anchored: an anchor past the account log held waits for
-            // that log, the entries before it verified.
+            // docs/spec/sync/keys.yaml, Anchored
             Err(seal::SealError::Behind(account)) => {
                 self.waiting
                     .entry(account)
@@ -739,9 +710,7 @@ impl Keys {
                     .and_then(|at| ring.entries.get(at))
                     .filter(|entry| Some(entry.body.prev) == tip)
                     .map(|entry| (entry.authored(), entry.body.signer));
-                // docs/spec/sync/keys.yaml, Split: an entry on the verified tip the log refuses
-                // is a split, held against its signer when its device signed it, so the log ends
-                // in a successor and never waits on an entry every verifier refuses.
+                // docs/spec/sync/keys.yaml, Split
                 match refused {
                     Some((authored, signer)) => {
                         if authored {
@@ -755,13 +724,13 @@ impl Keys {
         }
         if let (Some(root), Some(log)) = (ring.root(), &ring.log) {
             let length = log.length();
-            // Admissions before a log's first `Key` are known only once it verifies.
+            // docs/spec/sync/keys.yaml, Generation
             let from = if keyed { before } else { 0 };
             let own = self.account.as_ref().map(|account| account.root);
             let verified = usize::try_from(from).unwrap_or(usize::MAX)
                 ..usize::try_from(length).unwrap_or(usize::MAX);
             for entry in ring.entries.get(verified).into_iter().flatten() {
-                // docs/spec/sync/keys.yaml, Invited: an ordered `Invited` reads as its account's add.
+                // docs/spec/sync/keys.yaml, Invited
                 let member = match &entry.body.op {
                     Op::Root { member, .. } | Op::Add { member, .. }
                         if member.kind == Kind::Account =>
@@ -776,8 +745,7 @@ impl Keys {
                     if Some(*by) == own {
                         self.vouched.insert(member);
                     }
-                    // docs/spec/sync/keys.yaml, Trusted: an invitation of this account by a user it
-                    // pins no root for asks the directory for that user, whose first answer pins it.
+                    // docs/spec/sync/keys.yaml, Trusted
                     if Some(member) == own
                         && Some(*by) != own
                         && let Some(Name::Account { user }) =
@@ -795,13 +763,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: adopts the audience's verified successor when its
-    /// `Succeeds` names the log this device verified at a length it holds and the tip there, one
-    /// succession past it and its generations past that log's through that length, its creator is a
-    /// member there whom this device trusts, and the accounts its entries before its first `Key`
-    /// add are the members there, but those a device of which signed an entry past that length;
-    /// the log it succeeds is kept, its values opening as before, and the entries it holds past
-    /// that length are re-appended (Reappended).
+    /// docs/spec/sync/keys.yaml, Succeeded
     pub(super) fn succeed(&mut self, name: &(String, String)) {
         let Some(audience) = self.audiences.get(name) else {
             return;
@@ -825,9 +787,7 @@ impl Keys {
         if succeeds.root != *log.root() || log.digests().get(kept - 1) != Some(&succeeds.tip) {
             return;
         }
-        // docs/spec/sync/keys.yaml, Reappended: the log at the stated length is read back from the
-        // entries this device verified past it: each member they touch as the first of them found
-        // it, and the `Key`s among them.
+        // docs/spec/sync/keys.yaml, Reappended
         let verified = usize::try_from(log.length()).unwrap_or(usize::MAX);
         let mut touched: BTreeMap<Digest, bool> = BTreeMap::new();
         let mut keys = 0_u32;
@@ -899,10 +859,7 @@ impl Keys {
         }
     }
 
-    /// docs/spec/sync/keys.yaml, Succeeded: whether the accounts the successor `next` adds before
-    /// its first `Key` are the account members of `log` at the length `kept`, `touched` holding
-    /// whether each account the entries past it name was a member there, but its `creator` and
-    /// those a device of which signed an entry this device holds past that length or held apart.
+    /// docs/spec/sync/keys.yaml, Succeeded
     fn derived(
         &self,
         audience: &Audience,
@@ -950,8 +907,7 @@ impl Keys {
                 .all(|key| key == *creator || adds.contains(&key) || apart.contains(&key))
     }
 
-    /// Opens the audience's newest generation under the generation of the account key it is
-    /// wrapped to, once.
+    /// docs/spec/sync/sealer.yaml, Opened
     pub(super) fn open_audience(&mut self, name: &(String, String)) {
         let mut depth = 0;
         while self
@@ -965,8 +921,7 @@ impl Keys {
         }
     }
 
-    /// Opens the newest generation of the `depth`th log of the audience's chain, the current one
-    /// first, then each it succeeded (docs/spec/sync/keys.yaml, Succeeded).
+    /// docs/spec/sync/keys.yaml, Succeeded; docs/spec/sync/sealer.yaml, Opened
     pub(super) fn open_era(&mut self, name: &(String, String), depth: usize) {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return;

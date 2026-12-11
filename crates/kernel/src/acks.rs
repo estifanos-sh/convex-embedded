@@ -1,33 +1,30 @@
-//! build5.md §9.2: the landing each client of the core last acknowledged, and their floor, below
-//! which a held field keeps no superseded landing. A client leaves when its port closes; a
-//! token below the floor names a base no field can rebuild, so its call takes the port-closed
-//! path. Nothing in the product hands it a token yet: the cutover carries it on the wire.
+//! docs/spec/runtime/kernel.yaml, Acked
 
 use std::collections::BTreeMap;
 
-/// How a call's token stands against the floor.
+/// docs/spec/runtime/kernel.yaml, Acked
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Token {
     Acked,
-    /// The call's base was collected: the client is one whose port closed.
+    /// docs/spec/runtime/kernel.yaml, Acked
     Closed,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Acks {
     acked: BTreeMap<u32, u64>,
-    /// The acknowledged sequences, counted, so the floor is the least key.
+    /// docs/spec/runtime/kernel.yaml, Acked
     counts: BTreeMap<u64, u32>,
 }
 
 impl Acks {
-    /// The least sequence a live client acknowledged; none with no client.
+    /// docs/spec/runtime/kernel.yaml, Acked
     #[must_use]
     pub(crate) fn floor(&self) -> Option<u64> {
         self.counts.keys().next().copied()
     }
 
-    /// `client`'s call names the landing `token` it last applied.
+    /// docs/spec/runtime/kernel.yaml, Acked
     pub(crate) fn ack(&mut self, client: u32, token: u64) -> Token {
         if self.floor().is_some_and(|floor| token < floor) {
             return Token::Closed;
@@ -42,7 +39,7 @@ impl Acks {
         Token::Acked
     }
 
-    /// `client`'s port closed: it names no landing any more.
+    /// docs/spec/runtime/kernel.yaml, Acked
     pub(crate) fn leave(&mut self, client: u32) {
         if let Some(held) = self.acked.remove(&client) {
             self.drop_count(held);

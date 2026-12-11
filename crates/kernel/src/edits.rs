@@ -1,6 +1,4 @@
-//! The edits that turn the answer a watch last published into its next
-//! (docs/spec/queries/watches.yaml, Publish; Shared). A file URL is set whole: a host swaps it for
-//! a local URL of its own.
+//! docs/spec/runtime/kernel.yaml, Diffed; docs/spec/queries/watches.yaml, Publish, Shared
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -8,18 +6,15 @@ use std::collections::BTreeSet;
 use binding::WatchEdit;
 use value::{Minted, Reader, Refusal, Tag, Value, Writer};
 
-/// The path a file URL the core hands a handler names (`handlers/session.rs`).
+/// docs/spec/runtime/kernel.yaml, Diffed
 const FILE: &str = "/__convex_embedded/file/";
 
-/// The spans of a published answer down to each array's items: its objects' fields and its
-/// arrays' items, each from the start of the value holding it. The next publication's diff reads
-/// the previous answer through them and walks of the next only what differs from it, so a change
-/// costs what it changed plus a compare of the bytes around it.
+/// docs/spec/runtime/kernel.yaml, Diffed
 pub(crate) struct Shape(Node);
 
 enum Node {
     Leaf,
-    /// The end of each item; the first starts at `head`, past the array's tag and count.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     Array {
         head: u32,
         ends: Vec<u32>,
@@ -27,7 +22,7 @@ enum Node {
     Object(Vec<Slot>),
 }
 
-/// A field: where its name starts, and its value's span and shape.
+/// docs/spec/runtime/kernel.yaml, Diffed
 struct Slot {
     name: u32,
     at: u32,
@@ -36,20 +31,14 @@ struct Slot {
 }
 
 impl Shape {
-    /// The shape of the answer `bytes` encode; `None` when they are not one value's encoding or
-    /// an array of it holds `Tag::RECORDS`.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     pub(crate) fn of(bytes: &[u8]) -> Option<Self> {
         let (node, end) = index(bytes).ok()?;
         (end == bytes.len()).then_some(Self(node))
     }
 }
 
-/// The edits from `previous`, whose shape is `shape`, to `next`, the encoded array of what they
-/// put, in order, and the file each file URL they took out of `previous` names, once an
-/// occurrence, so the fan counts the files the answer names by what changed
-/// (docs/spec/queries/watches.yaml, Urls); `shape` becomes `next`'s. `None` when `next` is not
-/// one value's encoding, holds `Tag::RECORDS` in an array, or replaces its root, and `shape` is
-/// then no answer's.
+/// docs/spec/runtime/kernel.yaml, Diffed; docs/spec/queries/watches.yaml, Urls
 pub(crate) fn between(
     previous: &[u8],
     shape: &mut Shape,
@@ -62,8 +51,7 @@ pub(crate) fn between(
     }
 }
 
-/// [`between`] as the scale gates count it: how many edits, and the bytes of `next` it walked
-/// past the compares of the bytes around what changed.
+/// docs/spec/runtime/kernel.yaml, Diffed, Gauged
 #[cfg(feature = "counters")]
 pub(crate) fn walked(previous: &[u8], next: &[u8]) -> Option<(usize, usize)> {
     let (out, walked) = edit(previous, &mut Shape::of(previous)?, next)?;
@@ -89,7 +77,7 @@ fn offset(input: &Reader<'_>, at: usize) -> Result<u32, Refusal> {
     u32::try_from(at).map_err(|_| input.refusal_at(at, "an answer within 4 GiB"))
 }
 
-/// The shape of the value `bytes` start with, and where it ends.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn index(bytes: &[u8]) -> Result<(Node, usize), Refusal> {
     let mut input = Reader::new(bytes);
     match input.clone().byte()? {
@@ -130,7 +118,7 @@ fn index(bytes: &[u8]) -> Result<(Node, usize), Refusal> {
     }
 }
 
-/// One item of an array, read past: a run of records refuses.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn item<'a>(input: &mut Reader<'a>) -> Result<&'a [u8], Refusal> {
     let at = input.at();
     if input.clone().byte()? == Tag::RECORDS {
@@ -139,14 +127,12 @@ fn item<'a>(input: &mut Reader<'a>) -> Result<&'a [u8], Refusal> {
     Value::span(input)
 }
 
-/// The previous answer and the next, with how many bytes they end alike in: a boundary of the
-/// next that far from its end, at the place of one of the previous's, is followed by what
-/// followed that one.
+/// docs/spec/runtime/kernel.yaml, Diffed
 struct Pair<'p, 'a> {
     previous: &'p [u8],
     next: &'a [u8],
     tail: usize,
-    /// The bytes of the next walked, which the scale gates count.
+    /// docs/spec/runtime/kernel.yaml, Diffed, Gauged
     walked: usize,
 }
 
@@ -164,8 +150,7 @@ impl<'p, 'a> Pair<'p, 'a> {
         self.walked += bytes;
     }
 
-    /// The edits from the previous value spanning `(from, length)`, of shape `node`, to the next
-    /// value starting at `to`; answers where that one ends, and leaves `node` its shape.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     fn at(
         &mut self,
         (from, length): (usize, usize),
@@ -196,9 +181,7 @@ impl<'p, 'a> Pair<'p, 'a> {
         }
     }
 
-    /// [`Self::at`] for two arrays: the items both start with are found by a compare of their
-    /// bytes, those both end with by a boundary of the next at the place of one of the
-    /// previous's, and only the items between are walked.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     fn array(
         &mut self,
         from: usize,
@@ -286,14 +269,13 @@ impl<'p, 'a> Pair<'p, 'a> {
         Ok(end)
     }
 
-    /// Whether the next answer's boundary at `right` is followed by what followed the previous
-    /// answer's at `left`, both within the bytes they end alike in.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     const fn aligned(&self, right: usize, left: usize) -> bool {
         let (next, previous) = (self.next.len(), self.previous.len());
         right + self.tail >= next && left + next == right + previous
     }
 
-    /// [`Self::at`] for two objects, whose fields both hold in ascending order of their names.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     fn object(
         &mut self,
         from: usize,
@@ -353,7 +335,7 @@ impl<'p, 'a> Pair<'p, 'a> {
     }
 }
 
-/// How many bytes `left` and `right` start alike with, compared a block at a time.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn prefix(left: &[u8], right: &[u8]) -> usize {
     let mut same = 0;
     for (left, right) in left.chunks(64).zip(right.chunks(64)) {
@@ -366,7 +348,7 @@ fn prefix(left: &[u8], right: &[u8]) -> usize {
     same
 }
 
-/// How many bytes `left` and `right` end alike with, compared a block at a time.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn suffix(left: &[u8], right: &[u8]) -> usize {
     let mut same = 0;
     for (left, right) in left.rchunks(64).zip(right.rchunks(64)) {
@@ -385,7 +367,7 @@ fn suffix(left: &[u8], right: &[u8]) -> usize {
     same
 }
 
-/// The edits from a value that is no array or object, or not of `next`'s kind, to `next`.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn leaf<'a>(
     previous: &[u8],
     next: &'a [u8],
@@ -411,18 +393,18 @@ fn leaf<'a>(
 struct Edits<'a> {
     made: Vec<WatchEdit>,
     puts: Vec<&'a [u8]>,
-    /// The file each file URL the edits took out names, once an occurrence.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     dropped: Vec<String>,
 }
 
 impl Edits<'_> {
-    /// The value `gone` encodes was taken out: every file URL in it is dropped.
+    /// docs/spec/runtime/kernel.yaml, Diffed
     fn took(&mut self, gone: &[u8]) -> Result<(), Refusal> {
         files(&mut Reader::new(gone), &mut self.dropped)
     }
 }
 
-/// The file each file URL of the value `value` encodes names, once an occurrence.
+/// docs/spec/runtime/kernel.yaml, Diffed
 pub(crate) fn named_files(value: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     if files(&mut Reader::new(value), &mut out).is_err() {
@@ -431,7 +413,7 @@ pub(crate) fn named_files(value: &[u8]) -> Vec<String> {
     out
 }
 
-/// The file each file URL of the value `input` starts with names, read past it, into `out`.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn files(input: &mut Reader<'_>, out: &mut Vec<String>) -> Result<(), Refusal> {
     match input.clone().byte()? {
         Tag::STRING => {
@@ -484,8 +466,7 @@ fn diff<'a>(
     }
 }
 
-/// Cut at code points and counted in UTF-16 units, a host's string positions. The window is found
-/// over the two strings in place, so an edit allocates only what it puts.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>) {
     let head: usize = before
         .chars()
@@ -511,7 +492,7 @@ fn splice(before: &str, after: &str, path: &[String], edits: &mut Vec<WatchEdit>
     });
 }
 
-/// The text of the string `value` encodes, a minted id spelled out; `None` for any other value.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn text(value: &[u8]) -> Result<Option<Cow<'_, str>>, Refusal> {
     let mut input = Reader::new(value);
     Ok(match input.byte()? {
@@ -521,7 +502,7 @@ fn text(value: &[u8]) -> Result<Option<Cow<'_, str>>, Refusal> {
     })
 }
 
-/// The encodings of the items of the array `value` encodes; a run of records refuses.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn items(value: &[u8]) -> Result<Vec<&[u8]>, Refusal> {
     let mut input = Reader::new(value);
     input.byte()?;
@@ -533,7 +514,7 @@ fn items(value: &[u8]) -> Result<Vec<&[u8]>, Refusal> {
     Ok(items)
 }
 
-/// The names and value encodings of the fields of the object `value` encodes, in its order.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn named(value: &[u8]) -> Result<Vec<(&str, &[u8])>, Refusal> {
     let mut input = Reader::new(value);
     input.byte()?;
@@ -546,7 +527,7 @@ fn named(value: &[u8]) -> Result<Vec<(&str, &[u8])>, Refusal> {
     Ok(fields)
 }
 
-/// The edits between two objects, whose fields both hold in ascending order of their names.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn fields<'a>(
     before: &[(&str, &[u8])],
     after: &[(&str, &'a [u8])],
@@ -579,9 +560,7 @@ fn fields<'a>(
     Ok(())
 }
 
-/// The edits for the array window `before`, from item `at`, that became `after`. Each is
-/// addressed in the next array's positions, since the edits before it have made everything left
-/// of it equal to the next array.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn rows<'a>(
     before: &[&[u8]],
     after: &[&'a [u8]],
@@ -666,8 +645,7 @@ fn array(items: &[&[u8]]) -> Vec<u8> {
     out.finish()
 }
 
-/// The encoding of the `_id` the object `item` encodes holds when it is a string: two ids are
-/// the same text exactly when their encodings are the same bytes.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn id(item: &[u8]) -> Result<Option<&[u8]>, Refusal> {
     if item.first() != Some(&Tag::OBJECT) {
         return Ok(None);
@@ -684,8 +662,7 @@ fn id(item: &[u8]) -> Result<Option<&[u8]>, Refusal> {
     Ok(None)
 }
 
-/// The window `[at, at + cut)` of a sequence of `before` items that differs from one of `after`:
-/// past their common prefix and before their common suffix.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn window(before: usize, after: usize, same: &dyn Fn(usize, usize) -> bool) -> (usize, usize) {
     let mut at = 0;
     while at < before && at < after && same(at, at) {
@@ -698,7 +675,7 @@ fn window(before: usize, after: usize, same: &dyn Fn(usize, usize) -> bool) -> (
     (at, before - at - tail)
 }
 
-/// A position as the wire carries it: an answer is bounded by Convex's value size, far below.
+/// docs/spec/runtime/kernel.yaml, Diffed
 fn count(position: usize) -> u32 {
     u32::try_from(position).unwrap_or(u32::MAX)
 }

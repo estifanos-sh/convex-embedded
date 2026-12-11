@@ -1,4 +1,4 @@
-//! Joining, removing and rekeying: the acts that move an audience's key.
+//! docs/spec/sync/keys.yaml, Added, Generation
 
 use super::{
     Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, KEY_ID, Key, KeyringEntry,
@@ -7,9 +7,7 @@ use super::{
 };
 
 impl Keys {
-    /// docs/spec/sync/keys.yaml, Added: an `Add` of `member` and one wrap of the newest generation
-    /// to its account's newest public half, whatever the audience's size; a sealer's `Add` names
-    /// that public half and is wrapped nothing (Sealer).
+    /// docs/spec/sync/keys.yaml, Added, Sealer
     pub(super) fn join(
         &mut self,
         entropy: &mut Entropy,
@@ -111,10 +109,7 @@ impl Keys {
         Ok(true)
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the `Remove` of `owed`'s user from the audience `name` and
-    /// a fresh generation past it; owed until the audience's log is held and settled. One of a user
-    /// the log names no member, once its row is `gone` from the deployment, is kept as a pending
-    /// delete instead, looked at only as that log moves.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn remove(
         &mut self,
         entropy: &mut Entropy,
@@ -137,8 +132,7 @@ impl Keys {
         let user = Name::Account {
             user: owed.user.clone(),
         };
-        // docs/spec/sync/keys.yaml, Added: every current account root naming the user, however
-        // many name it, leaves in the one append.
+        // docs/spec/sync/keys.yaml, Added
         let removed: Vec<Digest> = audience
             .ring
             .named
@@ -155,8 +149,7 @@ impl Keys {
             .collect();
         let newest = audience.opened.keys().next_back().copied();
         if removed.is_empty() {
-            // docs/spec/sync/keys.yaml, Added: a removal of a user the log names no member stays
-            // owed until the log removes it past the owe, so an `Add` ordered later pays it.
+            // docs/spec/sync/keys.yaml, Added
             let cleared = audience.ring.named.iter().any(|root| {
                 log.removed(root).is_some_and(|at| at >= owed.at)
                     && self
@@ -165,12 +158,11 @@ impl Keys {
                         .get(root)
                         .is_some_and(|account| account.names(&user))
             });
-            // docs/spec/sync/keys.yaml, Added: only a `Key` past the `Remove` pays the owe.
+            // docs/spec/sync/keys.yaml, Added
             if (cleared && !log.removing()) || log.rooted(named, &own).is_err() {
                 self.pay(owed);
             } else if gone {
-                // docs/spec/sync/keys.yaml, Added: once the deployment holds no such row, the
-                // removal is kept as a pending delete, which an `Add` ordered later still owes.
+                // docs/spec/sync/keys.yaml, Added
                 let key = (name.0.clone(), name.1.clone(), owed.user.clone());
                 self.pend(key, &owed.member, Some(owed.at), owed.push);
                 self.pay(owed);
@@ -186,11 +178,7 @@ impl Keys {
         self.rekey(entropy, name, &removed, vec![owed], None)
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: a fresh generation of the audience `name`, after the
-    /// `Remove` of each of `removed`, linked to the one it replaces and wrapped to every remaining
-    /// account member at its newest generation, its wraps staged ahead of the one append carrying
-    /// the `Remove`s and the `Key` (Paged); a member whose account log is split is wrapped nothing,
-    /// and nothing is signed until it agrees.
+    /// docs/spec/sync/keys.yaml, Generation
     #[expect(
         clippy::too_many_lines,
         reason = "one fresh generation and every remaining member's wrap, as one append carries them"
@@ -244,9 +232,7 @@ impl Keys {
             })
         });
         let dropped: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
-        // docs/spec/sync/keys.yaml, Anchored: a member a since-removed device removed, whose
-        // membership row this device holds, is added again, as one a since-removed device added
-        // is kept; one whose row it holds none of stays removed.
+        // docs/spec/sync/keys.yaml, Anchored
         let unremoved: Vec<Member> = log
             .removers()
             .filter(|(member, device, by)| {
@@ -300,8 +286,7 @@ impl Keys {
                 recipient: *public,
             });
         }
-        // docs/spec/sync/keys.yaml, Staged: the recipients filed are those the newest generation
-        // wraps at another key, or not at all.
+        // docs/spec/sync/keys.yaml, Staged
         let filed: Vec<KeyringRecipient> = recipients
             .iter()
             .filter(|each| log.wrapped(&each.member.key) != Some(&each.recipient))
@@ -349,8 +334,7 @@ impl Keys {
             .map(|member| Op::Remove { member })
             .collect();
         let leaving = ops.len();
-        // docs/spec/sync/keys.yaml, Invited: a `Key` that removes nobody voids no invite and
-        // wraps its generation to each live one's recipient, so an escrow never falls behind.
+        // docs/spec/sync/keys.yaml, Invited
         let escrowed: Vec<(Digest, [u8; 32])> = if leaving == 0 {
             log.escrows(&self.holdings)
                 .map(|(invite, recipient)| (*invite, *recipient))
@@ -430,8 +414,7 @@ impl Keys {
         }
         let stored = keyed(&bytes, bytes.len().saturating_sub(1), &filed);
         let length = held + u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-        // Members the entries add again are named only past a staged `Remove`, so their wraps ride the
-        // `Key`'s call, after the `Add`s.
+        // docs/spec/sync/keys.yaml, Staged, Paged
         let rides: BTreeSet<Digest> = rejoined
             .iter()
             .copied()
@@ -474,7 +457,7 @@ impl Keys {
         Ok(true)
     }
 
-    /// The user each of `members` names, by the account logs held.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn owners(&self, members: &[Member]) -> BTreeMap<Digest, String> {
         if members.is_empty() {
             return BTreeMap::new();
@@ -488,11 +471,7 @@ impl Keys {
             .collect()
     }
 
-    /// docs/spec/sync/keys.yaml, Generation: each audience this account is a member of whose
-    /// newest generation is wrapped to an older generation of the account, or which holds a
-    /// `Remove` past it, re-keyed past it, so a device the account removed, or a member the log
-    /// removed, opens no value sealed after; derived from the logs and wraps held, so a restart
-    /// between the account's `Key` and an audience's re-keys it still.
+    /// docs/spec/sync/keys.yaml, Generation
     pub(super) fn rekey_stale(&mut self, entropy: &mut Entropy) -> bool {
         if self.stale() {
             return false;
@@ -535,9 +514,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Added: the `Remove`, and a fresh generation past it, of each
-    /// account of a user whose membership row this device holds deleted that the log added since
-    /// the delete was delivered, so a delete never forgets an `Add` ordered after it.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn unadd(&mut self, entropy: &mut Entropy) -> bool {
         let Some(own) = self.account.as_ref().map(|account| account.root) else {
             return false;
@@ -579,10 +556,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Generation and Linked: the `Remove` of this account's device
-    /// `device`, the `Remove` of the link it knew, a fresh generation of the account linked to the
-    /// one it replaces and wrapped to every remaining member, and the next link sealed under it,
-    /// in one append; each audience the account reads is re-keyed once the deployment orders it.
+    /// docs/spec/sync/keys.yaml, Generation, Linked
     #[expect(
         clippy::too_many_lines,
         reason = "one removal, the account's fresh generation and every remaining member's wrap, as one append carries them"

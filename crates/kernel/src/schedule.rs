@@ -1,8 +1,4 @@
-//! The scheduler: which job is due, which the core runs, and the one wake the host
-//! arms. The core leases the next due job inside the partition the store stands in, runs it in its
-//! own engine, and settles it when it ends. Jobs run one at a time, each leased and settled in
-//! the partition it was leased in. Time is a reading: the core never waits for a job's time, the
-//! host wakes it at the `schedule` its `Idle` step names.
+//! docs/spec/runtime/kernel.yaml, Leased
 
 use std::collections::BTreeSet;
 
@@ -12,23 +8,22 @@ use value::Time;
 
 use crate::calls::Calls;
 
-/// An instant the core has read from the store: when the next job a lease would take is due, or
-/// when the next finished job expires.
+/// docs/spec/runtime/kernel.yaml, Leased
 #[derive(Clone, Copy)]
 enum Next {
-    /// A job was written, leased, settled or the partition moved since the last read.
+    /// docs/spec/runtime/kernel.yaml, Leased
     Stale,
     Read(Option<i64>),
 }
 
-/// The job the core runs, and the partition it was leased in.
+/// docs/spec/runtime/kernel.yaml, Leased
 struct Leased {
     job: String,
     partition: String,
     kind: storage::ScheduledFunctionKind,
 }
 
-/// How a job ended: a mutation's commit completed it, an action returned, or it threw.
+/// docs/spec/runtime/kernel.yaml, Leased
 pub(crate) enum Outcome {
     Committed,
     Completed,
@@ -36,15 +31,14 @@ pub(crate) enum Outcome {
 }
 
 pub(crate) struct Schedule {
-    /// Whether the host runs jobs, and with `Some(true)` only those of the device's own
-    /// functions: a replicating device runs no other.
+    /// docs/spec/runtime/kernel.yaml, Leased
     local: Option<bool>,
     next: Next,
     expiry: Next,
     leased: Option<Leased>,
-    /// The partition `next` was read in.
+    /// docs/spec/runtime/kernel.yaml, Leased
     seen: Option<String>,
-    /// The jobs the scheduler wrote since the watches were told.
+    /// docs/spec/runtime/kernel.yaml, Leased
     written: BTreeSet<String>,
 }
 
@@ -62,7 +56,7 @@ impl Default for Schedule {
 }
 
 impl Schedule {
-    /// Takes one of the host's inputs that concerns the scheduler; any other is not its.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn take(&mut self, input: &CoreInput) {
         if let CoreInput::Jobs { local } = input {
             self.local = Some(*local);
@@ -70,24 +64,23 @@ impl Schedule {
         }
     }
 
-    /// Jobs were written or canceled since the schedule was last read.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn stale(&mut self) {
         self.next = Next::Stale;
         self.expiry = Next::Stale;
     }
 
-    /// The jobs the scheduler wrote since the last call: the `_scheduled_functions` rows its
-    /// leases, settles and expiry change.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn take_written(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.written)
     }
 
-    /// The store lost its data: what was read of its schedule is gone.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn cleared(&mut self) {
         self.stale();
     }
 
-    /// What was read of the schedule is the partition left's once the store stands in another.
+    /// docs/spec/runtime/kernel.yaml, Leased
     fn sync(&mut self, calls: &Calls) {
         if self.seen.as_deref() != Some(calls.partition()) {
             self.seen = Some(calls.partition().to_owned());
@@ -95,7 +88,7 @@ impl Schedule {
         }
     }
 
-    /// Deletes the finished jobs whose retention ended by `now`.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn expire(
         &mut self,
         now: Time,
@@ -115,7 +108,7 @@ impl Schedule {
         Ok(())
     }
 
-    /// Leases the next job due, when none runs: the core runs it and ends it with `finished`.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn serve(
         &mut self,
         now: Time,
@@ -155,7 +148,7 @@ impl Schedule {
         self.leased.as_ref().map(|leased| leased.kind)
     }
 
-    /// The job the core runs ended: settled, unless the store left the partition it was leased in.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn finished(
         &mut self,
         now: Time,
@@ -179,9 +172,7 @@ impl Schedule {
         Ok(())
     }
 
-    /// The wall-clock instant, in milliseconds, of the store's next deadline still to come: the
-    /// earliest job a lease would take, none while a job runs or before the host runs jobs, for
-    /// an input ends each of those waits; or the earliest finished job's expiry.
+    /// docs/spec/runtime/kernel.yaml, Leased
     pub(crate) fn wake(
         &mut self,
         now: Time,
@@ -246,7 +237,7 @@ fn settle(
     }
 }
 
-/// Runs `work` as one store job on the owning thread.
+/// docs/spec/runtime/kernel.yaml, Owned
 fn stored<T>(
     store: &EmbeddedStore,
     work: &mut dyn FnMut(&EmbeddedStore) -> Result<T, StorageError>,

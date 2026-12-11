@@ -1,4 +1,4 @@
-//! Retiring a hosted watch and its trail.
+//! docs/spec/runtime/dispatch.yaml, Scoped
 
 use super::super::Watches;
 use super::super::scope::Watch;
@@ -94,7 +94,7 @@ impl Watches {
         }
     }
 
-    /// Takes `watch` out of the hosted scope as it closes.
+    /// docs/spec/runtime/dispatch.yaml, Scoped
     pub(in super::super) fn retire(&mut self, watch: Watch, left: bool) {
         let Some(entry) = self.watched.get(&watch) else {
             return;
@@ -150,7 +150,7 @@ impl Watches {
                 self.hosts.moving.remove(&table);
             }
         }
-        // The retained result stays (docs/spec/sync/pages.yaml, Closed).
+        // docs/spec/sync/pages.yaml, Closed
         if let Some(key) = key
             && self.hosts.scope.holders(&key).next().is_none()
         {
@@ -179,8 +179,7 @@ impl Watches {
                 })
     }
 
-    /// A clear emptied the partition every answer was read from: no watch keeps what it showed of
-    /// it, so each runs again from loading (docs/spec/sync/auth/partitions.yaml, Clear).
+    /// docs/spec/sync/auth/partitions.yaml, Clear
     pub(crate) fn cleared(&mut self, outbox: &mut Outbox) -> u64 {
         for entry in self.watched.values_mut() {
             entry.view.last = Last::None;
@@ -188,7 +187,7 @@ impl Watches {
         self.reread(None, outbox)
     }
 
-    /// What a run publishes at `at`, unless it is what the watch last published.
+    /// docs/spec/runtime/dispatch.yaml, Served; docs/spec/queries/watches.yaml, Publish
     pub(in super::super) fn publication(
         &mut self,
         watch: Watch,

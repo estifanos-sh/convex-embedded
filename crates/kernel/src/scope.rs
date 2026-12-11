@@ -1,16 +1,10 @@
-//! The workers and clients of one storage scope, as the core of its leader sees them
-//! (docs/spec/runtime/tabs.yaml, Judge). A host's workers are pipes: each carries its page's
-//! requests to the term it follows and, when a term ends, every request it has not settled to the
-//! next, with what it knows of each (whether it reached a term before). A client outlives its
-//! workers and owns their receipts. Every decision is made here, on the leader's one thread: whose
-//! term stands, what each carried request's fate is, which answers the store keeps as receipts and
-//! when they go. Nothing here waits: a worker's end, a lock's release, is an input.
+//! docs/spec/runtime/kernel.yaml, Fenced; docs/spec/runtime/tabs.yaml, Judge
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{Carried, Failure, Fate, Replay, Replays};
 
-/// The term this core leads: its fence and the worker that holds it.
+/// docs/spec/runtime/kernel.yaml, Fenced
 struct Term {
     fence: String,
     leader: String,
@@ -36,7 +30,7 @@ struct Client {
     provider: Option<u32>,
     replays: BTreeSet<String>,
     running: BTreeMap<String, u32>,
-    /// The host was asked to tell its end.
+    /// docs/spec/runtime/kernel.yaml, Fenced
     attended: bool,
     /// docs/spec/runtime/tabs.yaml, Superseded
     generation: i64,
@@ -47,7 +41,7 @@ pub(crate) struct Judged {
     pub(crate) attend: bool,
 }
 
-/// docs/spec/runtime/tabs.yaml, Receipt.
+/// docs/spec/runtime/tabs.yaml, Receipt
 pub(crate) enum Claim {
     Bare,
     Keeps(Replay),
@@ -95,8 +89,7 @@ impl Scope {
         attended
     }
 
-    /// The leader heard the term `fence` of `leader`: a newer one, or a second leader of its own
-    /// fence, deposes it; an older one, or its own, is a frame still in flight.
+    /// docs/spec/runtime/kernel.yaml, Fenced
     pub(crate) fn heard(&self, fence: &str, leader: &str) -> Option<Failure> {
         let term = self.term.as_ref()?;
         match newer(fence, &term.fence) {
@@ -143,7 +136,7 @@ impl Scope {
         Judged { fates, attend }
     }
 
-    /// docs/spec/runtime/tabs.yaml, Superseded.
+    /// docs/spec/runtime/tabs.yaml, Superseded
     pub(crate) fn receipt(&mut self, call: u32, replay: Option<Replay>) -> Claim {
         let Some(mut replay) = replay else {
             return Claim::Bare;
@@ -166,9 +159,7 @@ impl Scope {
         Claim::Keeps(replay)
     }
 
-    /// The call `call` settled: answers the client whose receipts go now, one that ended while it
-    /// ran. An ended client stays for the term, so a later replay of it is told from one of a
-    /// client the term never saw.
+    /// docs/spec/runtime/kernel.yaml, Fenced
     pub(crate) fn settled(&mut self, call: u32) -> Option<String> {
         let (owner, mutation) = self.running.remove(&call)?;
         let client = self.clients.get_mut(&owner)?;
@@ -190,8 +181,7 @@ impl Scope {
         Some(provider)
     }
 
-    /// The client ended: it stays ended for the term, its receipts going once nothing of it runs,
-    /// and only a carrying attach enters it again (docs/spec/runtime/tabs.yaml, Superseded).
+    /// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/runtime/tabs.yaml, Superseded
     pub(crate) fn ended(&mut self, client: &str) -> bool {
         let entry = self.clients.entry(client.to_owned()).or_default();
         entry.presence = Presence::Ended;
@@ -201,8 +191,7 @@ impl Scope {
     }
 }
 
-/// A worker carries only its own client's requests, each answered by that client's receipt
-/// (docs/spec/runtime/tabs.yaml, Carried): one naming another owner refuses the attach.
+/// docs/spec/runtime/kernel.yaml, Fenced; docs/spec/runtime/tabs.yaml, Carried
 pub(crate) fn foreign(client: &str, carried: &[Carried]) -> Option<Failure> {
     carried
         .iter()
@@ -210,10 +199,7 @@ pub(crate) fn foreign(client: &str, carried: &[Carried]) -> Option<Failure> {
         .then(foreign_owner)
 }
 
-/// What the term does with one carried request. A request that never reached a term runs as it
-/// would have; one that did runs again only where a second run is harmless or its receipt answers
-/// it. A source the core took is carried, fresh only where the worker's page held the session; one
-/// that never reached a core keeps the freshness the application gave it.
+/// docs/spec/runtime/kernel.yaml, Fenced
 pub(crate) fn fate(request: &Carried, held: bool, reset: bool) -> Fate {
     match request.kind {
         Replays::Install => {
@@ -232,7 +218,7 @@ pub(crate) fn fate(request: &Carried, held: bool, reset: bool) -> Fate {
     }
 }
 
-/// How the fence `left` stands to `right`: fences are canonical decimals, so the longer is newer.
+/// docs/spec/runtime/kernel.yaml, Fenced
 fn newer(left: &str, right: &str) -> std::cmp::Ordering {
     left.len().cmp(&right.len()).then_with(|| left.cmp(right))
 }

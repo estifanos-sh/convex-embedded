@@ -1,4 +1,4 @@
-//! One run of the core's loop, and its reply.
+//! docs/spec/runtime/kernel.yaml, Turn
 
 use crate::client::Arrived;
 use crate::handlers::Handlers;
@@ -12,8 +12,7 @@ use super::{
 };
 
 impl Core {
-    /// `exchange` for inputs the host already holds decoded. Each stage of the turn is its own
-    /// function, compiled apart (docs/engineering/size.yaml, Compiles).
+    /// docs/spec/runtime/kernel.yaml, Turn; docs/engineering/size.yaml, Compiles
     pub fn run(&mut self, now: Time, decoded: Vec<CoreInput<'_>>) -> Vec<u8> {
         let _turn = value::region::Turn::begin();
         self.slot.sealed = false;
@@ -37,12 +36,12 @@ impl Core {
             }
             self.conclude(now)
         };
-        // The turn that notices the end owes the next, which stops the instance.
+        // docs/spec/runtime/kernel.yaml, Owes
         let step = if self.notice() { Step::Busy } else { step };
         self.reply(now, step)
     }
 
-    /// The turn's work before the client's: what the inputs placed, admitted, held and served.
+    /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         if let Err(error) = self.admit() {
@@ -84,7 +83,7 @@ impl Core {
         rendered
     }
 
-    /// The turn with no client: the peers' lane, and the operations it holds settled.
+    /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn offline(&mut self, now: Time, frames: Vec<Arrived<'_>>) {
         let ClientState::Idle(operations) = &mut self.client else {
@@ -99,7 +98,7 @@ impl Core {
         self.keep(frames);
     }
 
-    /// The client's run, with what the peers and the keys hand it and take from it.
+    /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn online(&mut self, now: Time, frames: Vec<Arrived<'_>>) {
         let ClientState::Active(client) = &mut self.client else {
@@ -130,12 +129,10 @@ impl Core {
         client.keyrings(now, reads, appends, reloaded);
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
-        // docs/spec/sync/keys.yaml, Held: what the driver answered, taken in the turn it
-        // landed; what that lets this device sign leaves in the turn this one owes.
+        // docs/spec/sync/keys.yaml, Held
         let answers = client.keyring_answers();
         let turned = self.outbox.sealer.turn(&mut self.sealing, answers);
-        // docs/spec/sync/keys.yaml, Ordered: an answer this turn took may end the sealer's hold on
-        // the pushes, which no later event would otherwise lift.
+        // docs/spec/sync/keys.yaml, Ordered
         if let Some(withheld) = shared {
             match self.outbox.sealer.withheld(&self.store) {
                 Ok(now_withheld) if now_withheld != withheld => {
@@ -156,8 +153,7 @@ impl Core {
             Ok(true) => {
                 self.outbox.unsealed();
                 self.calls.landed();
-                // docs/spec/fields/sealed.yaml, Served: a sealed file's URL waited on a key,
-                // which no commit lands, so the answer runs the watches again.
+                // docs/spec/fields/sealed.yaml, Served
                 if self.outbox.sealer.file_waited() {
                     let rereads = self.watches.reread(None, &mut self.outbox);
                     self.tally.reread(rereads);
@@ -195,7 +191,7 @@ impl Core {
         }
     }
 
-    /// The turn's work after the client's, and the step it owes.
+    /// docs/spec/runtime/kernel.yaml, Turn
     #[inline(never)]
     fn conclude(&mut self, now: Time) -> Step {
         if let Err(error) = self.admit() {
@@ -208,8 +204,7 @@ impl Core {
             self.run_job(now);
             self.run_watches(now);
         }
-        // The store closes only once every POST the client left has kept its receipt: the
-        // answer is the event that ends the wait (docs/spec/files/upload.yaml, Answer).
+        // docs/spec/runtime/kernel.yaml, Freed; docs/spec/files/upload.yaml, Answer
         if let Phase::Halted(stop) = self.phase
             && self.calls.quiet()
             && (self.hosted.quiet() || self.carrying())
@@ -224,12 +219,7 @@ impl Core {
         self.step(now)
     }
 
-    /// The sealed keys of the partition the store stands in, loaded once the device key's slot
-    /// answered, and the deliveries held back for them delivered (docs/spec/fields/sealed.yaml,
-    /// Unkeyed).
-    /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought, taken as
-    /// the deployment's answers are, and the tips its links told answered; a key that moved
-    /// delivers again every call and answer that waited on one.
+    /// docs/spec/fields/sealed.yaml, Unkeyed; docs/spec/sync/peers.yaml, Keyrings
     fn linked_keys(&mut self, now: Time) {
         match self.peers.keyrings(&mut self.sealing, &mut self.outbox) {
             Ok((linked, moved)) => {
@@ -258,9 +248,7 @@ impl Core {
         }
     }
 
-    /// Hands the keys what decides whether unloaded ones may still load: the session, the slot's
-    /// answer and the session's identity answer. Answers whether one ended, the event that
-    /// refuses what waited on a key instead of loading it.
+    /// docs/spec/runtime/kernel.yaml, Turn
     fn reach_keys(&mut self) -> bool {
         let keying = self.slot.answering(&self.store);
         let online = matches!(self.client, ClientState::Active(_));
@@ -272,12 +260,7 @@ impl Core {
         ended
     }
 
-    /// What the recovery slot is asked this turn, asked, and what it holds handed to the keys; a
-    /// move of what `_embedded/keys` reads runs its watches and its waiting calls again, and owes
-    /// the next turn when it queued one, or when the code it handed is the one the account's root
-    /// waited on, which the next turn's keyring advance signs whether or not anything reads the
-    /// keys: a move with no work owes none, so no exchange comes back to find nothing
-    /// (docs/spec/sync/keys.yaml, Recovery, Unlocked; docs/spec/storage/maintenance.md, Unit).
+    /// docs/spec/runtime/kernel.yaml, Owes; docs/spec/sync/keys.yaml, Recovery, Unlocked; docs/spec/storage/maintenance.md, Unit
     #[inline(never)]
     pub(super) fn recovery(&mut self) -> bool {
         let mut rooting = false;
@@ -316,14 +299,13 @@ impl Core {
         rooting || self.watches.owing() || self.calls.owed()
     }
 
-    /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
-    /// device key's slot asked or told last, and its owed `fill` after them.
+    /// docs/spec/runtime/kernel.yaml, Turn, Slotted
     #[inline(never)]
     pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
         // docs/spec/storage/close.md, Steps
         let closing = !self.is_open() && self.failure == Some(self.refused().into());
         if self.ending() || closing {
-            // The instance's end is what every failure it raised says; the reopen answers it.
+            // docs/spec/runtime/kernel.yaml, Reopened
             self.failure = None;
         }
         self.outbox.flush(&self.store);
@@ -331,8 +313,7 @@ impl Core {
         self.coordinate();
         if self.phase == Phase::Open {
             self.slot.stand(&self.store, &mut self.outbox);
-            // The turn's session may have attached or ended, and its slot been asked, since the
-            // keys last stood: what they answer reads that now, not at the next turn's input.
+            // docs/spec/runtime/kernel.yaml, Turn
             if self.reach_keys() {
                 self.outbox.unsealed();
                 self.calls.landed();
@@ -355,7 +336,7 @@ impl Core {
             }
             let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
             match turned {
-                // The driver takes a moved listing in the turn this one owes.
+                // docs/spec/runtime/kernel.yaml, Owes
                 Ok((true, _)) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
                 Ok((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
                     step = Step::Busy;
@@ -399,18 +380,16 @@ impl Core {
         out.finish()
     }
 
-    /// Whether the reply of the last exchange holds a seed (a `fill`), which its host wipes once it
-    /// read it (docs/spec/sync/keys.yaml, Slot).
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot
     #[must_use]
     pub const fn sealed(&self) -> bool {
         self.slot.sealed
     }
 
-    /// What the core owes after its turn: the watches' runs and scope writes, a unit of the
-    /// store's maintenance or close, or the wake of its earliest scheduled job.
+    /// docs/spec/runtime/kernel.yaml, Owes
     #[inline(never)]
     pub(super) fn step(&mut self, now: Time) -> Step {
-        // An ending instance runs no watch: its queue is the reopened instance's to run.
+        // docs/spec/runtime/kernel.yaml, Owes
         let unwritten = self.watches.owing() && !self.ending()
             || self.calls.owed()
             || self.hosted.owes(self.calls.changes()) && (self.is_open() || !self.carrying())
@@ -427,7 +406,7 @@ impl Core {
                     IDLE
                 }
             },
-            // A stop waits for the run in flight, so a sleeping action's wake is all it waits on.
+            // docs/spec/runtime/kernel.yaml, Owes
             Ok(Step::Idle { .. }) if matches!(self.phase, Phase::Halted(_)) => Step::Idle {
                 wake: self
                     .handlers
@@ -443,6 +422,6 @@ impl Core {
         }
     }
 
-    /// Why a frame the core no longer reads was not taken: every host closes the socket with it.
+    /// docs/spec/runtime/kernel.yaml, Driven
     pub const UNREAD: &'static str = "the replication driver ended";
 }

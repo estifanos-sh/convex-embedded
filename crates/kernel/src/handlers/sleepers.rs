@@ -1,5 +1,4 @@
-//! The actions asleep: each an effect awaiting the wall-clock time it wakes at, held in wake
-//! order so an exchange costs the actions that wake and a logarithm of those asleep.
+//! docs/spec/runtime/dispatch.yaml, Asleep
 
 #[cfg(feature = "counters")]
 use std::cell::Cell;
@@ -8,7 +7,7 @@ use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
 
-/// A wake time, ordered as `f64::total_cmp` orders it.
+/// docs/spec/runtime/dispatch.yaml, Asleep
 #[derive(Clone, Copy)]
 struct Until(f64);
 
@@ -57,14 +56,14 @@ impl Sleepers {
         }
     }
 
-    /// The earliest wake time.
+    /// docs/spec/runtime/dispatch.yaml, Asleep
     pub(super) fn wake(&self) -> Option<f64> {
         #[cfg(feature = "counters")]
         self.visits.set(self.visits.get() + 1);
         self.by_time.first().map(|(until, _, _)| until.0)
     }
 
-    /// The actions whose time is `now` or before, taken in wake order.
+    /// docs/spec/runtime/dispatch.yaml, Asleep
     pub(super) fn take_due(&mut self, now: f64) -> Vec<(u64, u64)> {
         let mut due = Vec::new();
         loop {
@@ -81,7 +80,7 @@ impl Sleepers {
         }
     }
 
-    /// The sleeping entries examined since the engine opened.
+    /// docs/spec/runtime/dispatch.yaml, Asleep
     #[cfg(feature = "counters")]
     pub(super) fn visits(&self) -> u64 {
         self.visits.get()

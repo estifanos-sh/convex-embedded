@@ -1,6 +1,4 @@
-//! One retained hosted result read back over the store (docs/spec/queries/watches.yaml, Overlay):
-//! whether it answers a watch over the run's own value, and the value it answers, each row and id
-//! it names translated to the device's.
+//! docs/spec/queries/watches.yaml, Overlay
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,33 +16,29 @@ use value::{Object, Tag, Value, Writer};
 use crate::handlers::rows;
 use crate::handlers::tracker::{Copied, Docs};
 
-/// The local row a hosted id names, and whether the device deleted it.
+/// docs/spec/runtime/dispatch.yaml, Readback
 #[derive(Clone)]
 struct Local {
     id: Arc<str>,
     deleted: bool,
 }
 
-/// Whether the result answers over the run's value, whether every id it names is one of its
-/// rows (`covered`), and whether the run returned a row of this device's own write (`own`).
+/// docs/spec/runtime/dispatch.yaml, Readback
 pub(super) struct Coverage {
     pub(super) retained: bool,
     pub(super) covered: bool,
     pub(super) own: bool,
 }
 
-/// What reading one retained result back keeps while the store holds it at one digest: whether
-/// its rows cover its skeleton, and the local row each of its rows maps to, read once and again
-/// only for a row a write of this device reached since. Rows are named by their place among the
-/// result's, never by a copy of their ids.
+/// docs/spec/runtime/dispatch.yaml, Readback
 pub(super) struct Readback {
     covered: bool,
-    /// Each row's mapping, by its place; a row the result names again keeps its first place's.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     locals: Vec<Option<Local>>,
     places: Vec<u32>,
-    /// Sorted by local id, for the binary search a write since reaches its row by.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     hosted: Vec<u32>,
-    /// The mapped local ids the device deleted, and the rows no mapping names.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     deleted: BTreeSet<String>,
     unmapped: usize,
     /// docs/spec/queries/watches.yaml, Unreturned
@@ -142,7 +136,7 @@ impl Readback {
         self.locals.get(*self.places.get(at)? as usize)
     }
 
-    /// Counts `local` as the mapping of a row, or stops counting it (`held` false).
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn file(&mut self, local: Option<&Local>, held: bool) {
         let Some(local) = local else {
             self.unmapped = if held {
@@ -159,7 +153,7 @@ impl Readback {
         }
     }
 
-    /// Reads again the mapping of each row among `moved`, the rows the device wrote since.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn touch(
         &mut self,
         entry: &ResultEntry,
@@ -190,7 +184,7 @@ impl Readback {
         Ok(())
     }
 
-    /// The local ids its rows map to, once they changed since last asked.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn heard(&mut self) -> Option<Vec<Arc<str>>> {
         if !std::mem::take(&mut self.fresh) {
             return None;
@@ -217,10 +211,7 @@ impl Readback {
         Ok(!self.edited.is_empty() || !self.deleted.is_empty())
     }
 
-    /// Whether this result answers over the run that read with `foreign` and `misses` and returned
-    /// `value`: a read the local store could not answer defers to it; otherwise the run's value
-    /// stands when a covered result agrees with it row for row, or when an uncovered one shows no
-    /// local edit worth keeping.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn stands(
         &self,
         store: &EmbeddedStore,
@@ -245,7 +236,7 @@ impl Readback {
         })
     }
 
-    /// Whether every row of the result the run did not return is a local edit.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn every_kept(&self, store: &EmbeddedStore, edits: &mut Edits) -> Result<bool, StorageError> {
         for id in self.hosted.iter().filter_map(|place| self.id(*place)) {
             if !edits.output(id) && !edits.edited(store, id, false)? {
@@ -256,20 +247,15 @@ impl Readback {
     }
 }
 
-/// Whether each row a watch's runs read or returned is a local edit ([`edited`]), kept between its
-/// runs: a row is asked of the store once, then again only once a write of this device reaches it,
-/// or while it is an edit, so a rerun that reads R rows of which Δ were written asks of those Δ
-/// and the edits, never of all R; the rows it starts or stops holding are filed with the
-/// watches as they change, never as a copy of all R.
+/// docs/spec/runtime/dispatch.yaml, Readback
 #[derive(Default)]
 pub(super) struct Edits {
-    /// The partition the answers were read in.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     partition: Option<String>,
-    /// By local id: what the store answered, `None` once a write reaches the row, and whether the
-    /// current run returned it.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     rows: FxHashMap<Arc<str>, Edit>,
     pass: u32,
-    /// The rows it started (`true`) or stopped holding since the watches last filed them, in order.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     filings: Vec<(Arc<str>, bool)>,
 }
 
@@ -281,7 +267,7 @@ struct Edit {
 }
 
 impl Edits {
-    /// Starts a run's reading in `partition`, asking the rows `moved` again.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn refresh(&mut self, partition: &str, moved: &[RowKey]) {
         if self.partition.as_deref() != Some(partition) {
             self.partition = Some(partition.to_owned());
@@ -304,7 +290,7 @@ impl Edits {
         self.filings.drain(..)
     }
 
-    /// How the device holds the row `id`, `output` when the run returned it.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn held(
         &mut self,
         store: &EmbeddedStore,
@@ -341,7 +327,7 @@ impl Edits {
         Ok(hold)
     }
 
-    /// Whether the row `id` is a local edit, `output` when the run returned it.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn edited(
         &mut self,
         store: &EmbeddedStore,
@@ -351,9 +337,7 @@ impl Edits {
         Ok(self.held(store, id, output)? != Hold::Free)
     }
 
-    /// How the device holds the rows `docs` names: an edit if any is, else applied at the newest
-    /// commit of the applied writes holding any (docs/spec/queries/watches.yaml, `OwnWrites`), and
-    /// whether any read is archived.
+    /// docs/spec/queries/watches.yaml, `OwnWrites`
     pub(super) fn read(
         &mut self,
         store: &EmbeddedStore,
@@ -376,15 +360,14 @@ impl Edits {
         Ok((held, archived))
     }
 
-    /// Whether the run returned the row `id`.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn output(&self, id: &str) -> bool {
         self.rows
             .get(id)
             .is_some_and(|edit| edit.pass == self.pass && edit.output)
     }
 
-    /// Whether any document `value` carries, at any depth, is a local edit; each is noted as
-    /// returned.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn returned(&mut self, store: &EmbeddedStore, value: &Value) -> Result<bool, StorageError> {
         Ok(match value {
             Value::Array(items) => {
@@ -408,14 +391,14 @@ impl Edits {
         })
     }
 
-    /// Whether every row the run returned that `outside` holds is a local edit.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fn every_returned(&self, outside: impl Fn(&str) -> bool) -> bool {
         self.rows.iter().all(|(id, edit)| {
             edit.pass != self.pass || !edit.output || !outside(id) || edit.hold != Some(Hold::Free)
         })
     }
 
-    /// Drops every row the run neither returned nor asked of.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     pub(super) fn forget(&mut self) {
         let pass = self.pass;
         let filings = &mut self.filings;
@@ -433,7 +416,7 @@ pub(super) struct Retained<'a> {
     entry: &'a ResultEntry,
     store: &'a EmbeddedStore,
     reading: &'a Readback,
-    /// The mapping each hosted id outside the result's rows resolved to, read once per read-back.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     locals: BTreeMap<(String, String), Option<Local>>,
     /// docs/spec/storage/ids.md, Unnamed
     pub(super) unnamed: Vec<Arc<str>>,
@@ -469,9 +452,7 @@ impl<'a> Retained<'a> {
         Ok(local)
     }
 
-    /// The hosted result with every row and id it references translated to the device's, and
-    /// every collaborative value it names read at the seq it names, as what is written over its
-    /// skeleton: `None` while the store holds one of those fields at another seq.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn reconstruct<'s>(
         &mut self,
         returns: Option<&Walk>,
@@ -582,11 +563,7 @@ impl<'a> Retained<'a> {
         Ok(Some(spliced))
     }
 
-    /// Each hosted id is localized through the one table that names it: the `v.id` its validator
-    /// path declares (`walks`, the shapes at `pointer`), else the table its table number names. A
-    /// row this device inserted under the id it minted is named by that id; every other id is the
-    /// one its row is filed under. A row spliced in is localized in place; a string of the
-    /// skeleton, `value` at `pointer` under the field `name`, is written as the id it binds to.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn localize(
         &mut self,
         spliced: &mut Spliced<'_>,
@@ -656,7 +633,7 @@ impl<'a> Retained<'a> {
         Ok(())
     }
 
-    /// The local id hosted `id` at a position typed as one of `tables` is written as.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn typed(&mut self, tables: &[String], id: &str) -> Result<Option<String>, StorageError> {
         let typed = {
             let mut replicated = tables.iter().filter(|table| replicated(self.store, table));
@@ -668,7 +645,7 @@ impl<'a> Retained<'a> {
         self.bound(id, typed)
     }
 
-    /// Every `_id` a returned object carries that the returns validator did not type.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn localize_ids(&mut self, value: &mut Value) -> Result<(), StorageError> {
         match value {
             Value::Array(items) => {
@@ -691,7 +668,7 @@ impl<'a> Retained<'a> {
         Ok(())
     }
 
-    /// The local id hosted `id` is written as: `None` for an id the device files its row under.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn bound(&mut self, id: &str, typed: Option<&str>) -> Result<Option<String>, StorageError> {
         let Some(row @ value::RowId::Hosted { .. }) = value::RowId::decode(id) else {
             return Ok(None);
@@ -710,7 +687,7 @@ impl<'a> Retained<'a> {
     }
 }
 
-/// The local row the hosted `convex_id` of `table` maps to.
+/// docs/spec/runtime/dispatch.yaml, Localized
 fn mapped(
     store: &EmbeddedStore,
     table: &str,
@@ -741,12 +718,11 @@ fn replicated(store: &EmbeddedStore, table: &str) -> bool {
         .is_ok_and(|def| def.placement == TablePlacement::Replicated)
 }
 
-/// How the device holds the row `id` against the deployment's copy of it.
+/// docs/spec/runtime/dispatch.yaml, Readback
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     Free,
-    /// An applied write committed at this deployment time holds it until its row is released
-    /// (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     Applied(i64),
     /// docs/spec/mutations/revisions.yaml, Listed
     Archived,
@@ -754,7 +730,7 @@ pub(super) enum Hold {
 }
 
 impl Hold {
-    /// Applied at the newer of this hold's commit and `at`.
+    /// docs/spec/runtime/dispatch.yaml, Readback
     const fn newest(self, at: i64) -> Self {
         match self {
             Self::Applied(newest) if newest >= at => self,
@@ -763,11 +739,9 @@ impl Hold {
     }
 }
 
-/// Whether the row `id` is a local edit worth showing over a retained result
-/// (docs/spec/queries/watches.yaml, Overlay). Each is a probe of the row's keys, never of its
-/// value.
+/// docs/spec/queries/watches.yaml, Overlay
 fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
-    // A list item's or tree node's `_id` names no table, and so no row.
+    // docs/spec/runtime/dispatch.yaml, Readback
     let Some(row) = value::RowId::decode(id) else {
         return Ok(Hold::Free);
     };
@@ -775,12 +749,11 @@ fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
         return Ok(Hold::Free);
     };
     let table = table.as_str();
-    // A row of the device's own tables is one the deployment never received, and no mapping
-    // names it.
+    // docs/spec/runtime/dispatch.yaml, Readback
     if !replicated(store, table) {
         return Ok(Hold::Edit);
     }
-    // A hosted id no mapping names is a row the device does not hold, which it never wrote.
+    // docs/spec/runtime/dispatch.yaml, Readback
     match store.id().resolve(table, row)? {
         Locus::Unbound { .. } if !matches!(row, value::RowId::Minted { .. }) => Ok(Hold::Free),
         filing @ (Locus::Unbound { .. } | Locus::Minted { hosted: None, .. }) => {
@@ -803,7 +776,7 @@ fn hold(store: &EmbeddedStore, id: &str) -> Result<Hold, StorageError> {
     }
 }
 
-/// Whether `value` holds an object with an `_id` at a pointer none of the result's rows sits at.
+/// docs/spec/runtime/dispatch.yaml, Readback
 fn uncovered(value: &Value, pointer: &mut String, covered: &BTreeSet<&str>) -> bool {
     match value {
         Value::Array(items) => items.iter().enumerate().any(|(index, item)| {
@@ -837,8 +810,7 @@ fn element<'a>(root: &Value, pointer: &'a str) -> Option<(&'a str, usize)> {
         .then(|| Some((parent, last.parse().ok()?)))?
 }
 
-/// What the run writes at `pointer`: its value there, or no field where it has none; `None` past
-/// anything but an object: a list's places are the copy's alone.
+/// docs/spec/runtime/dispatch.yaml, Localized
 fn placed(run: &Value, pointer: &str) -> Option<Splice> {
     let Some((_, path)) = pointer.split_once('/') else {
         return Some(Splice::Value(run.clone()));
@@ -853,7 +825,7 @@ fn placed(run: &Value, pointer: &str) -> Option<Splice> {
     Some(at.cloned().map_or(Splice::Absent, Splice::Value))
 }
 
-/// `at` as an RFC 6901 pointer's next token, written without a string of its own.
+/// docs/spec/runtime/dispatch.yaml, Localized
 fn indexed(pointer: &mut String, at: usize) {
     pointer.push('/');
     let start = pointer.len();
@@ -868,7 +840,7 @@ fn indexed(pointer: &mut String, at: usize) {
     }
 }
 
-/// `name` as an RFC 6901 pointer's next token.
+/// docs/spec/runtime/dispatch.yaml, Localized
 fn keyed(pointer: &mut String, name: &str) {
     pointer.push('/');
     if name.contains(['~', '/']) {
@@ -878,13 +850,12 @@ fn keyed(pointer: &mut String, name: &str) {
     }
 }
 
-/// What a place of a retained result's skeleton is written as.
+/// docs/spec/runtime/dispatch.yaml, Localized
 enum Splice {
     Value(Value),
     /// docs/spec/sync/pages.yaml, Projected
     Merged(Value),
-    /// docs/spec/queries/watches.yaml, Overlay: an object's field the run does not return. An
-    /// array's item stays the skeleton's.
+    /// docs/spec/runtime/dispatch.yaml, Localized; docs/spec/queries/watches.yaml, Overlay
     Absent,
 }
 
@@ -896,27 +867,24 @@ impl Splice {
     }
 }
 
-/// A retained result read back as its skeleton and what is written over it: each row at its
-/// place, the items of rows the device deleted taken out, each id the skeleton spells as the
-/// device's, and the root fields the answer's end names. The answer is written once, at its
-/// size, straight from the skeleton and the rows, never first a copy of either.
+/// docs/spec/runtime/dispatch.yaml, Localized
 pub(super) struct Spliced<'s> {
     skeleton: &'s Value,
     /// docs/spec/sync/pages.yaml, Projected
     splices: BTreeMap<&'s str, Splice>,
-    /// The items taken out, by the pointer of their array.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     gone: BTreeMap<&'s str, BTreeSet<usize>>,
-    /// The device's id each string of the skeleton is written as, by its pointer.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     bound: BTreeMap<String, String>,
     ends: BTreeMap<&'static str, Value>,
 }
 
-/// A retained result's answer as its encoding, and what its pins read of it.
+/// docs/spec/runtime/dispatch.yaml, Localized
 pub(super) struct Cache {
     pub(super) bytes: Vec<u8>,
-    /// `isDone` is `false`.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) open: bool,
-    /// Its `page` is an array of no items.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) empty: bool,
     pub(super) continued: Option<String>,
 }
@@ -938,7 +906,7 @@ impl<'s> Spliced<'s> {
             .is_some_and(|gone| gone.contains(&at))
     }
 
-    /// Whether the root is a row or the run's value, which nothing is written over.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn whole(&self) -> bool {
         matches!(
             self.splices.get(""),
@@ -954,7 +922,7 @@ impl<'s> Spliced<'s> {
         }
     }
 
-    /// The root field `name` as the answer writes it.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn field(&self, name: &str) -> Option<&Value> {
         if let Some(value) = self.ends.get(name) {
             return Some(value);
@@ -978,19 +946,19 @@ impl<'s> Spliced<'s> {
         }
     }
 
-    /// Writes the root field `name` as `value`.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn set(&mut self, name: &'static str, value: Value) {
         self.ends.insert(name, value);
     }
 
-    /// The items of the root's `page` the answer writes, by their places.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn items(&self) -> Option<impl DoubleEndedIterator<Item = usize>> {
         let count = self.field("page")?.as_array()?.len();
         let whole = self.whole();
         Some((0..count).filter(move |at| whole || !self.removed("/page", *at)))
     }
 
-    /// The last item of the root's `page` as the answer writes it.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn last(&self) -> Option<Cow<'_, Value>> {
         let at = self.items()?.next_back()?;
         let item = self.field("page")?.as_array()?.get(at)?;
@@ -1035,7 +1003,7 @@ impl<'s> Spliced<'s> {
         Some(Cow::Owned(item))
     }
 
-    /// The answer's encoding, written once at its size.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     pub(super) fn cache(&self) -> Cache {
         let mut size = Writer::measure();
         self.place(&mut size, self.skeleton, &mut String::new());
@@ -1052,7 +1020,7 @@ impl<'s> Spliced<'s> {
         }
     }
 
-    /// Writes the place at `pointer`, where the skeleton holds `value`.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn place(&self, out: &mut Writer, value: &Value, pointer: &mut String) {
         match (self.splices.get(pointer.as_str()), value) {
             (Some(Splice::Value(spliced)), _) => {
@@ -1090,8 +1058,7 @@ impl<'s> Spliced<'s> {
         }
     }
 
-    /// Writes `fields`, at `pointer` in the skeleton or else spliced in whole, with the end's
-    /// fields over the root's.
+    /// docs/spec/runtime/dispatch.yaml, Localized
     fn object(&self, out: &mut Writer, fields: &Object, mut pointer: Option<&mut String>) {
         let root = pointer.as_deref().is_none_or(String::is_empty);
         let ends = root.then_some(&self.ends);
@@ -1184,7 +1151,7 @@ impl<'s> Spliced<'s> {
     }
 }
 
-/// `text` as [`Value::String`] encodes it.
+/// docs/spec/runtime/dispatch.yaml, Localized
 fn text(out: &mut Writer, text: &str) {
     if let Some(id) = value::Minted::decode(text) {
         id.write(out);

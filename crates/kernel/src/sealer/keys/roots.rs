@@ -1,4 +1,4 @@
-//! Roots and accounts: the wrap rows, the root's own account and its members.
+//! docs/spec/sync/keys.yaml, Rooted, Recovery
 
 use super::{
     Account, Anchor, Asked, Audience, BTreeMap, Code, Debt, Digest, EmbeddedStore, Entropy, Entry,
@@ -8,7 +8,7 @@ use super::{
 };
 
 impl Keys {
-    /// Appends this device's sender record `unsent`, `bytes`, again until the deployment answers.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn send(&mut self, unsent: &KeyringUnsent, bytes: Vec<u8>) {
         let mut entry = Object::with_capacity(3);
         entry.insert("key", text(&Hex::encode(&unsent.key)));
@@ -39,8 +39,7 @@ impl Keys {
         Value::Object(row)
     }
 
-    /// Signs `ops` onto `entries` from `prev`, an audience's at `anchor`, answering each entry's
-    /// bytes.
+    /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn signed(
         &self,
         entries: &mut Vec<Entry>,
@@ -54,8 +53,7 @@ impl Keys {
         )
     }
 
-    /// [`Self::signed`], each op re-appending the entry of a succeeded log its `from` names
-    /// (docs/spec/sync/keys.yaml, Reappended).
+    /// docs/spec/sync/keys.yaml, Reappended
     pub(super) fn carried(
         &self,
         entries: &mut Vec<Entry>,
@@ -75,12 +73,7 @@ impl Keys {
         Ok(out)
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored: whether every verifier admits an entry this device
-    /// signs on the audience `log` at `anchor`, its account `own`'s log as it holds it: the anchor
-    /// behind no entry of its account the audience holds, its account's log holding the generation
-    /// the audience's newest `Key` wraps it at, and that generation admitting this device; until
-    /// its own log is read so far it signs nothing there, so it never signs an entry every
-    /// verifier refuses and holds against it (Split).
+    /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn admits(&self, log: &Log, own: &Digest, anchor: &Anchor) -> bool {
         let length = u64::from(anchor.length);
         if log.reached(own).is_some_and(|reached| reached > length) {
@@ -99,8 +92,7 @@ impl Keys {
             && log.signs_for(&self.holdings, &self.device.key()) == Some(*own)
     }
 
-    /// docs/spec/sync/keys.yaml, Anchored: this device's account log `root` as it holds it
-    /// verified, which every audience entry it signs names.
+    /// docs/spec/sync/keys.yaml, Anchored
     pub(super) fn position(&self, root: &Digest) -> Result<Anchor, seal::SealError> {
         self.holdings
             .accounts
@@ -121,14 +113,12 @@ impl Keys {
         }
     }
 
-    /// The root this device's account record would carry, known before it is appended, for its
-    /// signature is deterministic (docs/spec/sync/keys.yaml, Recovery).
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(super) fn account_root(&self) -> Result<Digest, seal::SealError> {
         Entry::signed(&self.device, [0; 32], None, self.account_op())?.digest()
     }
 
-    /// docs/spec/sync/keys.yaml, Unlocked: the refusal that ended this device's wait on its own
-    /// account's root while it holds none, with nothing left to come that would root it.
+    /// docs/spec/sync/keys.yaml, Unlocked
     pub(super) fn halted(&self) -> Option<&Failure> {
         self.unrootable
             .as_ref()
@@ -136,8 +126,7 @@ impl Keys {
             .or(self.blind.as_ref())
     }
 
-    /// The recovery code the slot answered for the account root `root` this device owes, and
-    /// whether the keys took it: their next advance roots the account.
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) fn recover(&mut self, root: &Digest, code: &Code) -> bool {
         let took = self.recovering.as_ref() == Some(root) && self.recovery.is_none();
         if took {
@@ -146,7 +135,7 @@ impl Keys {
         took
     }
 
-    /// The account root this device owes and holds no recovery code for yet.
+    /// docs/spec/sync/keys.yaml, Recovery
     pub(crate) const fn recovering(&self) -> Option<&Digest> {
         match (&self.recovering, &self.recovery) {
             (Some(root), None) => Some(root),
@@ -154,9 +143,7 @@ impl Keys {
         }
     }
 
-    /// Roots this user's account in one append: its root naming this device, the recovery member
-    /// `code` derives, a first key wrapped to both, the account's link sealed under that key and
-    /// wrapped it, and this device's label (docs/spec/sync/keys.yaml, Linked, Labeled, Recovery).
+    /// docs/spec/sync/keys.yaml, Linked, Labeled, Recovery
     pub(super) fn root_account(
         &mut self,
         entropy: &mut Entropy,
@@ -259,8 +246,7 @@ impl Keys {
         Ok(())
     }
 
-    /// docs/spec/sync/keys.yaml, Ordered: a root the deployment answered the head of, taken as
-    /// the log it roots.
+    /// docs/spec/sync/keys.yaml, Ordered
     pub(super) fn rooted(&mut self, rooting: Rooted) -> Result<(), seal::SealError> {
         let Rooted {
             name,
@@ -302,7 +288,7 @@ impl Keys {
             .audiences
             .entry(name.clone())
             .or_insert_with(Audience::new);
-        // docs/spec/sync/keys.yaml, Succeeded: a successor of the log held is read beside it.
+        // docs/spec/sync/keys.yaml, Succeeded
         let audience = if held.ring.root().is_some_and(|held| held != root) {
             if held
                 .next
@@ -318,7 +304,7 @@ impl Keys {
         } else {
             held
         };
-        // A read of the log may have answered it before the append did: its entries are these.
+        // docs/spec/sync/keys.yaml, Ordered
         if audience.ring.entries.is_empty() {
             for entry in &entries {
                 audience.ring.push(entry.clone())?;
@@ -342,9 +328,7 @@ impl Keys {
         Ok(())
     }
 
-    /// The newest generation of `user`'s account the directory answered and this device verified,
-    /// its root naming `user`: its root and public half. With `verified`, only a root this device's
-    /// own account log pins (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn member(&self, user: &str, verified: bool) -> Option<(Digest, [u8; 32])> {
         let own = self.account.as_ref()?.root;
         if user == self.user {
@@ -365,8 +349,7 @@ impl Keys {
         Some((*root, *public))
     }
 
-    /// Settles what each owed membership can now append: an audience with no keyring rooted with
-    /// its first members, a member added with a wrap of the newest generation.
+    /// docs/spec/sync/keys.yaml, Added; docs/spec/sync/sealer.yaml, Owes
     #[expect(
         clippy::too_many_lines,
         reason = "one pass over every owed membership, each the root, removal, pending or add it owes"
@@ -392,10 +375,7 @@ impl Keys {
                 moved |= self.remove(entropy, &name, each, gone).unwrap_or(false);
                 continue;
             }
-            // docs/spec/sync/keys.yaml, Added: a membership row a push of this device deleted since
-            // owes nothing. A row the device no longer holds is no delete: a settlement files the
-            // minted id under its hosted one and keeps the row only while a page discloses it
-            // (docs/spec/storage/ids.md, Settled).
+            // docs/spec/sync/keys.yaml, Added; docs/spec/storage/ids.md, Settled
             if !each.members.is_empty()
                 && (deleted(store, &each.members, &each.member)
                     || self.delivered_deleted(store, &name, &each))
@@ -403,7 +383,7 @@ impl Keys {
                 self.pay(each);
                 continue;
             }
-            // docs/spec/sync/keys.yaml, Sealer: a sealer is added only once this account pinned it.
+            // docs/spec/sync/keys.yaml, Sealer
             let sealer = self.sealers.contains(&each.members);
             let Some(member) = self.member(&each.user, sealer) else {
                 continue;
@@ -420,8 +400,7 @@ impl Keys {
                 (Found::Unrooted, _)
                     if audience.ring.entries.is_empty() && !audience.refused && !in_flight =>
                 {
-                    // docs/spec/sync/keys.yaml, Added: a fresh audience's first members are
-                    // pinned direct, for no log yet names an introducer.
+                    // docs/spec/sync/keys.yaml, Added
                     if sealer || self.direct(&member.0) {
                         rooting.entry(name).or_default().push((member, each));
                     }
@@ -447,9 +426,7 @@ impl Keys {
                             .as_ref()
                             .is_some_and(|named| log.rooted(named, root).is_ok())
                     };
-                    // docs/spec/sync/keys.yaml, Added: an `Add` or `Remove` of the account the log
-                    // ordered since the membership was owed settles it, so an owe never re-adds a
-                    // member removed after it.
+                    // docs/spec/sync/keys.yaml, Added
                     let since = log.admitted(&member.0).is_some_and(|(_, at)| at >= each.at)
                         || log.removed(&member.0).is_some_and(|at| at >= each.at);
                     let joined = if sealer {
@@ -468,8 +445,7 @@ impl Keys {
                         continue;
                     };
                     let id = *id;
-                    // docs/spec/sync/keys.yaml, Added: a user no fitting pin names is a pending
-                    // add, looked at again as the log or this device's pins move.
+                    // docs/spec/sync/keys.yaml, Added
                     let via = if sealer {
                         Some(Vec::new())
                     } else {
@@ -490,8 +466,7 @@ impl Keys {
         self.root_owed(entropy, account, rooting) || moved
     }
 
-    /// Roots each audience `rooting` holds owes for, lifting an owe only once the append
-    /// carrying it is staged.
+    /// docs/spec/sync/sealer.yaml, Owes
     pub(super) fn root_owed(
         &mut self,
         entropy: &mut Entropy,
@@ -499,9 +474,7 @@ impl Keys {
         rooting: BTreeMap<(String, String), Vec<(Grantee, Owed)>>,
     ) -> bool {
         let mut moved = false;
-        // docs/spec/sync/keys.yaml, Ordered: an owe leaves `owed` only once the append carrying
-        // it is staged, so one an append fails to sign stays owed and no audience's failure
-        // stops another's.
+        // docs/spec/sync/keys.yaml, Ordered; docs/spec/sync/sealer.yaml, Owes
         for (name, members) in rooting {
             let (members, owed): (Vec<Grantee>, Vec<Owed>) = members.into_iter().unzip();
             let staged: Vec<Debt> = owed.iter().map(owing).collect();
@@ -518,8 +491,7 @@ impl Keys {
         moved
     }
 
-    /// docs/spec/sync/keys.yaml, Added: whether the membership row `owed` names was delivered
-    /// deleted, so the `Add` it owes is never appended.
+    /// docs/spec/sync/keys.yaml, Added
     pub(super) fn delivered_deleted(
         &self,
         store: &EmbeddedStore,

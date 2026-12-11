@@ -1,0 +1,600 @@
+# Kernel: the device's core (`crates/kernel`), the store, its replication client and the handlers of
+# an application's functions, owned by one thread and advanced only by its host's turns.
+
+Owned:
+  rule: >-
+    The core is owned by the one thread its host gives it, opened there under the store's key its
+    host read from its secret slot (storage/cipher.md, Key), and advanced only by that host's calls:
+    a call of the table answers at once, and everything else crosses as one exchange a turn
+    (runtime/calls.yaml, Exchange). A failure crosses the binding as the crate's typed error; a
+    panic crosses as nothing.
+  from: [runtime/calls.Exchange, runtime/calls.Table, storage/cipher.Key, principles.Typed]
+
+Turn:
+  rule: >-
+    A turn takes the host's inputs in order, a socket's frame joining the frames the client reads;
+    a turn whose inputs refuse to decode takes none of them, and its failure names what the codec
+    expected where, which input it read and the turn's length, so a truncated turn reads as one.
+    Its stages run in order, each compiled apart: what the inputs placed, admitted, held and served;
+    the client's run with what the peers and the keys hand it and take from it, or with no client
+    the peers' lane and the operations it holds settled; then the watches, at most one bounded unit
+    of the store's maintenance or close, and the step it owes. Its reply is that step, the effects
+    the outbox released in order, the device key's slot asked or told last, and the `fill` it owes
+    after them.
+  from: [Owned, runtime/calls.Inputs, storage/maintenance.Unit]
+
+Owes:
+  rule: >-
+    A turn owes the next (`Busy`) while a watch owes a run or a scope write, the store's maintenance
+    or close owes a unit, the driver has a moved listing to take, an answer this turn took leaves
+    work the next must sign, or the turn noticed its instance end, which the next stops; else it is
+    `Idle` until an input or its wake (Woken). A move with no work owes none, so no exchange comes
+    back to find nothing (storage/maintenance.md, Unit). An ending instance runs no watch, its queue
+    the reopened instance's, and a halted stop waits only on the run in flight, so a sleeping
+    action's wake is all it waits for.
+  from: [Turn, storage/maintenance.Unit, principles.Events, principles.Explicit]
+
+Woken:
+  rule: >-
+    `Idle` names the one monotonic instant the host's single timer wakes the core at, replacing any
+    it armed before: the earliest of a scheduled job's run time, a finished job's expiry, an action's
+    own time, the replication client's clocks and the reconnect backoff a wanted start waits for. A
+    wall instant is read against the turn's monotonic one and re-armed at every idle turn, so a step
+    of the wall clock is corrected at the next.
+  from: [Owes, sync/driver.Clocks, sync/driver.Inputs, principles.Events]
+
+Transferred:
+  rule: >-
+    A transfer's call is the core's own and reads or writes only through the operation it names
+    while that operation is outstanding: a chunk of a POST is read into the host's reusable buffer
+    past `storage::CHUNK_ROOM` bytes of nonce space, and one past the end or of a POST no longer
+    outstanding answers `false`; an append to a read no longer outstanding is refused as an ended
+    stage's is. A chunk's byte count crosses saturated to what the call table carries. A dial's
+    book read answers none for a key never found or not 32 bytes (sync/peers.yaml, Dialed).
+  from: [runtime/calls.Reads, runtime/calls.Transfer, sync/peers.Dialed]
+
+Released:
+  rule: >-
+    The outbox is the one queue of what the core hands its host, in the order it released it, and
+    alone builds a `settle` and a `publish`, so no answer overtakes what was released before it
+    (queries/watches.yaml, Landed); it is not the store's outbox of unsent writes. A client is the
+    provider its host numbered, 0 for one that stands as none, and the settlements of calls no
+    client made leave once nothing of any client's waits. Each effect is encoded with its room
+    reserved first, so an answer larger than the buffer is allocated once at its size. The core's
+    own replay of an input answers no host, a refusal of one traced. A store ended for good releases
+    every held settlement and waiting release at once (storage/close.md, Drained).
+  from: [queries/watches.Landed, queries/watches.Publish, storage/close.Drained, principles.OnePath]
+
+Found:
+  rule: >-
+    A query call is answered by a watch of the core's own, numbered with a bit no host's subscriber
+    numbering reaches and shared with no subscriber: its first answer settles the call with what
+    waits of its client, a run again before then replaces it, and one that loads withdraws it; the
+    core lets go of it once it answered. The store's close answers every such call still owed with
+    its refusal, and a reopen carries them to be asked again of the reopened instance.
+  from: [queries/watches.Call, queries/watches.Shared, Released]
+
+Subscribed:
+  rule: >-
+    A host's subscriber is filed under the watch of its provider and request, keyed by a digest of
+    the provider and the request's encoding, and under its client's provider, whatever identity the
+    watch reads as. A subscriber made as the store's own identity because its provider had no source
+    yet is made again as that provider at its first source, reading loading until its identity is
+    admitted (sync/auth/admit.yaml, First). A store reopened under the core opens the same shared
+    watches under the same ids, each keeping the answer its subscribers hold, which its next
+    publication edits.
+  from: [queries/watches.Fan, sync/auth/admit.First, storage/end.Watches]
+
+Diffed:
+  rule: >-
+    A watch keeps the shape of the answer it published, each object's fields and array's items as
+    spans of its encoding, and diffs the next against it: two arrays' common leading items by a
+    compare of their bytes, their common trailing ones by a boundary of the next at the place of one
+    of the previous's within the bytes both end alike in, walking only the items between; two
+    objects by their fields in ascending order of name; each edit addressed in the next answer's
+    positions, which the edits before it made equal. A string window is cut at code points and
+    counted in UTF-16 units, found over both strings in place; two `_id`s are the same exactly when
+    their encodings are; a file URL is set whole. An answer that is not one value's encoding, holds
+    a run of records in an array or replaces its root is published whole and keeps no shape. A
+    position fits the wire's `u32`, an answer being bounded by Convex's value size.
+  from: [queries/watches.Shared, queries/watches.Urls, runtime/calls.Edits, principles.Cost]
+
+Gated:
+  rule: >-
+    The core runs every call's handler itself, in the order the calls arrived, to its end or until
+    it awaits the host. Where the store stands is its partition and the identity that partition was
+    accepted for, counted each time it moves; a call made as a token provider waits until the core
+    admits the identity that provider names, runs then, or is refused as offline work is when no
+    deployment can admit it (sync/auth/admit.yaml, First), so no call runs as an identity it was not
+    made as. A call taken after the store began to close is refused while those before it run, and
+    once it closes the calls waiting for a partition nothing can now enter are refused.
+  from:
+    [sync/auth/admit.Withdrawn, sync/auth/admit.First, runtime/calls.Call, principles.Authorization]
+
+Loaded:
+  rule: >-
+    A mutation refused on a field a held page disclosed that the device has not reached, and every
+    mutation after it, waits in arrival order and is judged again once a field may have landed or
+    the deployment's reachability moved (fields/disclosure.yaml, Behind); a replicated mutation the
+    deployment answers waits unsent apart from them, nothing behind it, and runs on the device again
+    once the deployment is out of reach before it is sent (mutations/online.yaml, Offline). A reset's
+    reopen carries the calls not yet run in arrival order and those mutations in their place among
+    the device's pushes (sync/reset.md, Carried).
+  from: [Gated, fields/disclosure.Behind, mutations/online.Offline, sync/reset.Carried]
+
+Decided:
+  rule: >-
+    The deployment answers a replicated mutation whose device run ended while it is reachable when
+    the run threw an application's error, a `ConvexError` or Convex's refusal of an argument or a
+    write (mutations/online.yaml, Deployment), met a field the device holds only as a manifest
+    (fields/disclosure.yaml, Forwarded), wrote a held field whose chunks trail the row it read
+    (fields/base.yaml, Trailed), or named a hosted row the store does not hold
+    (mutations/online.yaml, Unheld); any other code is the device's own refusal, and a call with a
+    sealed argument or one a membership write decides never goes (fields/sealed.yaml, Unkeyed). A
+    refused mutation waits instead while it met an unreached field and the deployment is reachable,
+    or while the keys' state loads (sync/keys.yaml, Added). A forwarded call is a barrier in the push
+    queue (Barred), and the mutations called after it run on the device as ever.
+  from:
+    [
+      mutations/online.Deployment,
+      mutations/online.Unheld,
+      fields/disclosure.Forwarded,
+      fields/base.Trailed,
+      fields/sealed.Unkeyed,
+      sync/keys.Added,
+    ]
+
+Dispatched:
+  rule: >-
+    A scheduled job's run, a watch's run and the core's own replay of an input answer under ids no
+    host numbers (`u32::MAX`, one less, two less); one job runs at a time. A job's failure is spelled
+    as convex-backend's `JsError` spells an uncaught one. The calls and watches taken while the pack
+    an install names is placed or set up wait for its functions and are routed once it is installed,
+    since only they tell the deployment's queries from the device's. The engine's settled calls are
+    answered in order behind the watches their commits reached, and jobs the scheduler wrote reach
+    the watches as the same table change a commit of a job makes.
+  from: [runtime/handlers.Owned, Released, queries/watches.Fan]
+
+Rooted:
+  rule: >-
+    An install's root names the pack's manifest (a path natively, the name the worker placed it
+    under in a browser), the ICU data file a host maps as its `icu` section, the local-file
+    directory, and the application's Ed25519 public key as 64 lowercase hexadecimal digits, any other
+    spelling refused `EMBEDDED_DEFINITION`; the manifest is verified under that key before anything
+    reads the pack (runtime/pack/signature.yaml, Unsigned). A pack placed from an origin has each
+    section verified once before it takes its digest's name; one mapped where the build put it is
+    never copied (runtime/pack/place.yaml, Placed), and one stored compressed in a package is
+    refused. The store's schema is the pack's `app/schema` item, with the sealed and membership
+    fields the store's own omits (fields/sealed.yaml, Call); a pack declaring no table carries it
+    empty.
+  from:
+    [
+      runtime/calls.Install,
+      runtime/pack/signature.Unsigned,
+      runtime/pack/signature.Verify,
+      runtime/pack/place.Placed,
+      fields/sealed.Call,
+    ]
+
+Opened:
+  rule: >-
+    The engine is made by the first run, at that run's time, from the pack its install verified,
+    with the seed every module's top level draws from; an engine that refuses to open refuses every
+    run alike, and a call made before any pack was installed is refused as unready. Its sleeping
+    actions, regions and runtime memory are read for the store's wake and the bench's floors alone
+    (runtime/handlers.yaml, Touched).
+  from: [runtime/handlers.Touched, runtime/handlers.Owned]
+
+Pushed:
+  rule: >-
+    A replicated mutation's push names the function and the runtime it runs under, and carries the
+    id the core mints as it takes the call, which is also the seed its runs' `Math.random` starts
+    from as the deployment's `seedEntropy` derives it; it names the schema and module graph hashes
+    of the installed pack (runtime/handlers.yaml, Skew). A function the pack names as the
+    deployment's is never run on the device; a replicated mutation is run by the deployment too, as
+    its client's call. The ids the store mints are minted afresh once it moves to another identity
+    partition.
+  from: [runtime/handlers.Seeded, runtime/handlers.Skew, principles.Convex]
+
+Validated:
+  rule: >-
+    A call of a function of the wrong kind, of an internal one from outside the runtime, or naming
+    none is refused as Convex refuses it (`missing_or_internal_error`). A handler receives its
+    arguments as a Convex object whose hosted ids of rows this device inserted are swapped for the
+    ids it minted, held to the declared validator; what it returns is held to its validator and,
+    where limited, Convex's size bound, a size spelled as `humansize`'s `BINARY` writes it. A call
+    carries a sealed argument unless an optional one is left out, and arguments that decode as no
+    object are taken as carrying one; a scheduled job and the runtime's own call carry the envelopes
+    the original call sealed, an action's `runMutation` records a push of its own with the action's
+    plaintext, and a call under a worker's receipt carries its page's plaintext (fields/sealed.yaml,
+    Call).
+  from: [principles.Convex, fields/sealed.Call, fields/sealed.Unkeyed]
+
+Recorded:
+  rule: >-
+    A run reports what it read, which a watch matches commits against, and ends returning, throwing
+    the handler's own failure or refused in the lexicon's words; a run that caught a refusal of a
+    collaborative field the device does not hold is marked unreached (fields/disclosure.yaml,
+    Manifest). A mutation refused `EMBEDDED_UNHELD` on an unreached field (the store's count of such
+    reads moved) or on a sealed argument whose keys are still to answer committed and recorded
+    nothing, and runs again once the field lands or the answer moves (fields/disclosure.yaml,
+    Unlanded). A commit reports the rows it changed, its system tables' rows by id, as the watches
+    hear them (queries/watches.yaml, Rerun), and seals each sealed field of a row its pushed run
+    moved to another audience again to the destination (sync/peers.yaml, Departed). A run that pushes
+    a record holds to its replay's predicted spend (runtime/limits/transactions.yaml, Replay), and a
+    replay its store already settled is answered from it (runtime/tabs.yaml, Receipt).
+  from:
+    [
+      fields/disclosure.Manifest,
+      fields/disclosure.Unlanded,
+      queries/watches.Rerun,
+      sync/peers.Departed,
+      runtime/limits/transactions.Replay,
+      runtime/tabs.Receipt,
+    ]
+
+Awaited:
+  rule: >-
+    An action runs until it settles or awaits an effect: the core performs what it can itself, an
+    action's `setTimeout` sleeps until its wall time wakes it, and a `fetch` waits for the host's
+    answer by the id it named. Its `runQuery`, `runMutation` and `runAction` are calls of its own as
+    the identity and in the partition it began in; `ctx.storage.store` stages and publishes its bytes
+    as one file, and `ctx.storage.get` answers a file's bytes and type or `null`. No call's answer
+    waits for the commits of the mutations it ran, and an action the engine cannot carry on ends
+    with that failure (runtime/handlers.yaml, Action).
+  from: [runtime/handlers.Action, principles.Events]
+
+Mapped:
+  rule: >-
+    A call of the deployment's function, or a watch of its query, is sent with each local id in its
+    arguments swapped for the hosted id it maps to, once: a mutation sent again goes as first sent,
+    and a worker's replay of one carries the arguments it asked with. One naming a row whose pending
+    write may map it waits on that row, sent again only by the event that maps or drops it, or for a
+    file's id by an upload's end; one naming a row that never will is refused
+    `EMBEDDED_DEPENDENCY_FAILED`. Mappings only appear, so an id mapped between two reads is read
+    again at once (sync/hosted.yaml, Action).
+  from: [sync/hosted.Action, principles.Events]
+
+Barred:
+  rule: >-
+    A deferred mutation is a barrier at the highest commit sequence the device's queued pushes held
+    when it was called: the push lane sends no push past the first barrier unanswered, and one
+    answered behind it stays until it comes first. It is sent once every push up to its barrier has
+    settled, every record those carried is placed and the store holds no row the deployment may not
+    show, so its run reads each earlier write (mutations/online.yaml, Barrier); out of reach before
+    then, a replicated one runs on the device again and a plain one waits for a session, and one
+    ready but for a wedged field is refused with the wedge (fields/log.yaml, Wedged). A reset's
+    reopen names each barrier by the first push queued past it and places it again among the pushes
+    the reopened outbox replays, older than any deferred since; a store that cannot name them
+    refuses each one unsent, and with no install underway a carried forwarded one is refused as a
+    call before the pack's install is while a plain one is placed now (sync/reset.md, Carried).
+  from: [mutations/online.Barrier, fields/log.Wedged, sync/reset.Carried, principles.NoLoss]
+
+Sessioned:
+  rule: >-
+    The deployment's functions run on the replication session's socket, never on the device. A
+    mutation waits for a session as Convex's client waits for its socket and goes in the order
+    called; one an ended driver left goes on the next ahead of later ones, under the request id it
+    was numbered with, so the deployment runs it once, and a client that may replay it keeps a
+    receipt that the session took it (runtime/tabs.yaml, Hosted). An action waiting for a session
+    that stops or starts waits for its start or end. A watch of the deployment's query is subscribed
+    while the store stands in the identity it is made as, answers `EMBEDDED_OFFLINE` with no
+    deployment and the terminal failure once replication ended for good, subscribed again at the
+    next session's start. A lost action answers Convex's own words ("Connection lost while action
+    was in flight"); one the store's close took after a socket did is indeterminate
+    (sync/hosted.yaml, Indeterminate); a returned mutation answers once every watch of its client
+    owing a change up to its landing has published (sync/hosted.yaml, Resolved).
+  from:
+    [
+      sync/hosted.Action,
+      sync/hosted.Resolved,
+      sync/hosted.Indeterminate,
+      runtime/tabs.Hosted,
+      principles.Convex,
+    ]
+
+Admitted:
+  rule: >-
+    The core numbers one token provider for each client that arrives, past the providers of an
+    instance that ended, and its calls and watches run as the identity the store holds until its
+    first source. A set source withdraws what the one before admitted; its token is read, a token
+    null and null again after a forced refresh naming no one, as Convex's client judges it. The
+    identity the store already holds is admitted offline, recognised by the `iss` and `sub` the
+    token claims, unverified and never used to accept a new one; any other is the deployment's to
+    accept, or refused with none; one that names no one moves the store to the signed-out partition
+    once nothing exclusive holds it. A negotiation for a source since replaced is not that source's,
+    and one naming no one while the provider has a source is the deployment refusing the token. A
+    move of the store, whoever made it, is judged for every provider and runs every watch again;
+    `onChange` reports once per source (sync/auth/admit.yaml, Reported).
+  from:
+    [
+      sync/auth/admit.Set,
+      sync/auth/admit.Clear,
+      sync/auth/admit.First,
+      sync/auth/admit.Reported,
+      principles.Authorization,
+    ]
+
+Supervised:
+  rule: >-
+    The replication supervisor alone owns whether the store replicates and where that stands: it
+    starts the client `start` asks for, pulls on each local commit, reconnect and drained upload,
+    restarts after a failure once the reconnect clock lets it, after the store moved partition and
+    under options that differ, and judges the provider the session takes its tokens from wherever a
+    client arrived, set its source, was shown or hidden, admitted or withdrawn, or left: a new holder
+    or source authenticates the running session in place, and with none left a session under a
+    provider ends and the next starts only signed out (sync/auth/claims.yaml, Holder). From the same
+    facts it derives the one status and the watches' reachability, each emitted only where it moved.
+    The console output of an answer goes to the client of the provider that made it and to no other
+    (sync/hosted.yaml, Logs).
+  from:
+    [
+      runtime/calls.Replication,
+      runtime/calls.Status,
+      sync/replication.Identity,
+      sync/auth/claims.Holder,
+      sync/auth/claims.Shown,
+      sync/hosted.Logs,
+    ]
+
+Counted:
+  rule: >-
+    The status counts as Convex counts: a write the device committed is in flight until the
+    deployment settles it, whether or not a session runs, and a deployment's mutation waiting for a
+    session is in flight as one Convex's socket has not opened for; while the network is down the
+    core reports one connection retry, as Convex's socket attempts and fails. A session reading its
+    first identity counts each of its socket's failures as a failed attempt in a row, and from the
+    second reports why the last connection ended. The failure replication ended by carries its own
+    code where the store's codes name one, else `EMBEDDED_REPLICATION` (sync/replication.yaml,
+    Terminal), none once stopped (sync/status.yaml, Failed), and a hosted watch answers the terminal
+    one, never a fault of the driver's own (queries/watches.yaml, Faulted).
+  from:
+    [
+      Supervised,
+      sync/replication.Terminal,
+      sync/status.Failed,
+      queries/watches.Faulted,
+      principles.Convex,
+    ]
+
+Driven:
+  rule: >-
+    The client feeds its driver what waits in arrival order, then fires the driver's clocks come due,
+    and releases every effect the driver answers through the outbox. A frame of the host's socket is
+    stamped with its place among the inputs and lent from the buffer it was decoded from; one the
+    driver has granted no credit for waits, copied out at the turn's end (sync/frames.yaml, Credit),
+    and frames no driver reads are let go so the socket's reader moves on, the host closing it with
+    the words that say so. A driver that panics ends: its calls answer the panic and nothing it held
+    is used again; an ended driver's queued calls settle before its stop lets the core drop it, and
+    an id the host's wire cannot carry ends it with a typed failure. The session is a new provider's
+    from the input that moves it. POST answers taken while no client runs wait for the store's gate
+    and settle through the claim their operation carries; the store's close stops the driver, and an
+    action in flight is then indeterminate.
+  from: [sync/frames.Credit, sync/driver.Inputs, principles.Events, principles.NoLoss]
+
+Stored:
+  rule: >-
+    The store's own calls answer in order in the unit that holds them: the leader's fences and
+    resets first, then every flush behind one sync, a sync covering each commit before it
+    (runtime/calls.yaml, Store). A lifecycle edge reaches the core as a flush, or as iOS's
+    suspension, and makes every write durable, receipts drained and the log's tail synced, in a
+    commit that clears the store's marker (storage/durability.md, Edges, Marker). The calls the
+    outbox carried for the partition the store is in queue again (storage/outbox.md, Reconcile), and
+    a move to another partition spends the upload URLs minted in the one left and drops the stages
+    lent. The identity write a provider naming no one moves the store by waits for an install's
+    setup, whose write is the first a store takes (storage/migration.md, Setup).
+  from:
+    [
+      runtime/calls.Store,
+      storage/durability.Edges,
+      storage/durability.Marker,
+      storage/outbox.Reconcile,
+      storage/migration.Setup,
+    ]
+
+Journaled:
+  rule: >-
+    What the host told the core that outlives a store instance is journaled: the install it took
+    and the one that serves with the generation it was answered on, whether the store runs its jobs,
+    the providers of the clients that arrived in order with whether each replicates, the source last
+    set on each in the order they were set (a carried source keeping the place and rank of the set
+    before it), the hidden pages with where the hide was stamped, as `remote::Claims` stamps it, and
+    the replication started. A reopened instance is asked again, in that order, the providers, the
+    pages hidden before any claim, the sources, the pages hidden since, then the pack, its jobs and
+    replication, then the shared watches (storage/end.md, Reopen): an install the host still waits
+    on under the host's call, else the pack that serves under the core's own while the store stands
+    on its generation, never one the host heard refused.
+  from: [storage/end.Reopen, sync/auth/claims.Shown, Subscribed]
+
+Reopened:
+  rule: >-
+    An instance that ended under the core stops as a close does, refusing every later call
+    `EMBEDDED_STORE_ENDED`, and the core reopens the same path, emptied when the engine found its
+    bytes corrupt (storage/end.md, Corrupt). The reopened store resolves what the ended one could not
+    report; the client's operations and Convex session carry over, so no id the host holds is
+    numbered again, a mutation the ended driver left goes again under its request id, and the
+    reconnect clock does not start afresh; the watches' commit sequence carries on, so no answer
+    stands below one the host took; the outbox carries the settlements the ended watches held
+    (storage/end.md, Watches). A reopen that carries calls closes the old instance in one unit, so no
+    host call meets it closing (sync/reset.md, Epoch); a scheduled job's run is not carried, its row
+    emptied with the store; a reopen that fails leaves the store ended, and a host's close while
+    calls are carried ends them as it ends every other.
+  from:
+    [
+      storage/end.Reopen,
+      storage/end.Corrupt,
+      storage/end.Watches,
+      sync/reset.Epoch,
+      sync/reset.Carried,
+    ]
+
+Freed:
+  rule: >-
+    A process's suspension fences the store and lets its lease go, the core handed nothing until it
+    resumes and takes the lease again; another open that took the lease meanwhile ends the instance
+    and the core reopens it (storage/owner.yaml, Suspended). A core freed with no `Close` answered
+    stops its client, its effects never performed, and closes the store to its end in the units a
+    `Close` takes, a close left fenced by a failed unit going on (storage/lifecycle.yaml, Core). The
+    store closes only once every POST the client left has kept its receipt (files/upload.yaml,
+    Answer). The bench ends an instance on demand as a panicking store job, a corrupt read or a
+    failed sync would.
+  from: [storage/owner.Suspended, storage/lifecycle.Core, files/upload.Answer, Reopened]
+
+Installed:
+  rule: >-
+    An install is refused while another is owed its answer, so the journal holds the one being set
+    up. A pack a development server serves is placed first, one file at a time, each streamed in by
+    the performer's `download` effect in the store's 64 KiB unit into a part verified against its
+    digest name before it takes it; the manifest streams first and is verified under the
+    application's key before any section is fetched, and is renamed last, so a directory holding it
+    holds every section it names (runtime/pack/signature.yaml, Verify); a browser's worker places
+    every file itself. The store's setup runs a unit a turn behind the maintenance its commits owe
+    (storage/migration.md, Units); a pack this store has not seen open is trialled once and its
+    digest recorded, a refused record costing only another trial (runtime/handlers.yaml, Touched);
+    a candidate whose bind was asked is released on any failure; a refusal leaves the serving pack
+    as the journal says (Journaled); the store's close refuses a placing or setup under way.
+  from:
+    [
+      runtime/calls.Install,
+      runtime/pack/signature.Verify,
+      storage/migration.Units,
+      storage/migration.Failure,
+      storage/migration.Replaced,
+      runtime/handlers.Touched,
+      Journaled,
+    ]
+
+Lent:
+  rule: >-
+    The host moves a file's bytes by the transfer the core answers (`transfer.chunk`,
+    `transfer.append`), as it does for the POSTs and downloads the core issues itself. An upload
+    URL's token is good in the partition it was minted in for an hour, as Convex's, the oldest
+    expiring first (files/storage.yaml, Url). Local file URLs are written in the host's cache
+    directory, a directory not already held starting empty and every such file removed when the
+    store moves partition (files/reads.yaml, Local). A stage lent to an exclusive call is dropped
+    when that call ends or the store moves, so none publishes into another partition. A sealed
+    file is read opened, its size and type its envelope's, and no byte leaves before a call names it
+    (fields/sealed.yaml, Served, Attached).
+  from: [files/storage.Url, files/reads.Local, fields/sealed.Served, fields/sealed.Attached]
+
+Listened:
+  rule: >-
+    The core asks the host to hold its endpoint open while a handle of the session is open and the
+    device's key is held, once replication names the runtime its links speak, at the home relay the
+    directory names (sync/peers.yaml, Admitted); it closes with the last handle and opens again where
+    that relay moves. A handle's open or close is answered at the end of the turn, never on a peer,
+    the network or the directory. The listing (the relay, the partition's key, the device's key and
+    its proof) and the keys browsed for are derived again only on an event: the endpoint opening or
+    closing, the rooms' members moving, or the key or partition changing (sync/peers.yaml, Book); a
+    seat that failed part way is seated again at the next turn (sync/peers.yaml, Room).
+  from: [sync/peers.Scope, sync/peers.Room, sync/peers.Book, sync/peers.Admitted, principles.Events]
+
+Reported:
+  rule: >-
+    Each report a host may observe (sync/peers.yaml, Observed; sync/keys.yaml, Observed) is walked
+    and sent only while its host observes it, at the end of an open turn and whole when it moved
+    from what was last sent, so a host that observes neither costs the core nothing.
+  from: [sync/peers.Observed, sync/keys.Observed, principles.Cost]
+
+Leased:
+  rule: >-
+    The core leases the next due job in the partition the store stands in, runs it in its own
+    engine, one at a time, and settles it when it ends unless the store left that partition; time
+    is a reading, never waited for: the next due job and the next finished job's expiry are read
+    from the store again only after a job was written, leased, settled or the partition moved, and
+    no due job is named while one runs or before the host runs jobs, for an input ends each of those
+    waits. A host that replicates runs only the device's own functions' jobs, and the jobs the
+    scheduler writes reach the watches as `_scheduled_functions` rows.
+  from: [runtime/calls.Scheduler, mutations/scheduler.Retention, Woken, principles.Events]
+
+Slotted:
+  rule: >-
+    The device's key slot is named by a digest of its kind, the deployment, the partition's key and
+    the store's name relative to its container (the last component of its path), so two
+    deployments of one principal hold a key in each and two stores never share one; the store's own
+    key slot by a digest of its kind and file name; the recovery slot by no store, so the user's
+    other devices find it. The core asks for the slot whenever the store stands in a deployment and
+    partition it has not read, none before a `start` named one; draws a seed only when the slot
+    answers empty and has it written once, a seed being written finishing first so no slot is
+    filled twice; wipes a seed whose write failed, never using it; and asks a slot that failed again
+    only once the store stands elsewhere or opens again. The owed `fill` is written last in its
+    reply, in room kept for it, the seed's one copy outside the core, which the host wipes once read;
+    an answer to a read since let go of is dropped and its secret wiped (sync/keys.yaml, Slot).
+  from: [sync/keys.Slot, sync/keys.Recovery, sync/keys.Leave, storage/cipher.Key]
+
+Traced:
+  rule: >-
+    The core keeps the spans open only while its host observes them, each keyed by the event that
+    closes it and carrying the wall reading of the core call in progress (sync/status.yaml,
+    Emitted): a call taken, committed locally as a push, answered and published; a commit of the
+    engine's or the host's; a replication turn with its settlements, its pushes' round trips and a
+    reconnect's backlog drained, and each push call's spend on the deployment (sync/status.yaml,
+    Hosted); a connect held open while the phase is other than `online`; and the endpoint's link
+    events and bytes sent.
+  from: [sync/status.Emitted, sync/status.Hosted, sync/status.Spans]
+
+Trimmed:
+  rule: >-
+    The allocator's free pages go back to the system on the core's events alone
+    (storage/arenas.md, Returned), the engine's empty spans first and then the host allocator's:
+    libmalloc's pressure relief over every zone with a goal of 0, glibc's `malloc_trim(0)`, bionic's
+    `mallopt(M_PURGE)` (scudo from Android 11, jemalloc on 10; earlier releases keep them); each
+    takes integers or a null zone and no pointer of the core's. The core holds its pages last, so
+    their drop follows every other field's and hands back what they freed.
+  from: [storage/arenas.Returned]
+
+Watched:
+  rule: >-
+    The watches count the changes that reached them as their commit sequence, carried on across a
+    reopen; a commit queues every watch it reaches for a run and answers the sequence its own
+    settlement waits behind; a watch whose identity was admitted or withdrawn, or every watch when
+    the store moved, runs again. A remote turn's row of a table some watch scanned or paged is read
+    back whole, so a write that moves it into a window a watch read reaches that watch, while a
+    change of collaborative fields alone travels without it; the rooms' rendered rows reach the
+    watches that read them (sync/peers.yaml, Released). A run publishes its answer unless it is the
+    one last published or the watch holds it while the run loads for the deployment's
+    (queries/watches.yaml, Holds); a sealed file's URL waited on a key re-runs the watches when it
+    loads (fields/sealed.yaml, Served).
+  from:
+    [
+      queries/watches.Rerun,
+      queries/watches.Holds,
+      queries/watches.Paged,
+      queries/watches.Unreturned,
+      sync/peers.Released,
+      fields/sealed.Served,
+    ]
+
+Acked:
+  rule: >-
+    A call names the landing its client last applied (fields/base.yaml, Device), and the core keeps
+    each live client's latest; the least of them is the floor below which the store's held fields
+    keep no superseded landing, moved whenever a client acknowledges or leaves. A token below the
+    floor names a base no field can rebuild, as a client whose port closed does.
+  from: [fields/base.Device, fields/base.Restart]
+
+Fenced:
+  rule: >-
+    A scope's workers are pipes and every decision is the leader core's, on its one thread
+    (runtime/tabs.yaml, Judge). Fences are canonical decimals, so the longer is newer: a term heard
+    newer than the leader's, or a second leader of its own fence, deposes it, and an older or its own
+    is a frame still in flight. A worker carries only its own client's requests (runtime/tabs.yaml,
+    Carried); a client ended stays ended for the term, its receipts going once nothing of it runs,
+    so a later replay of it is told from one of a client the term never saw (runtime/tabs.yaml,
+    Superseded); a carried source is fresh only where the worker's page held the session.
+  from: [runtime/tabs.Judge, runtime/tabs.Carried, runtime/tabs.Superseded, runtime/tabs.Receipt]
+
+Gauged:
+  rule: >-
+    The counters and meters the bench reads off a core (the visits of each judged queue, the runs
+    and causes of the watches, the store's operations, steps, renders and spare buffers, the
+    engine's and store's memory, a record's predicted spend, the edits' walked bytes, the fan's
+    URL accounting over seeded histories) are plain integers no product decision reads, so a
+    measured run behaves as a shipped one.
+  from: [principles.Typed, principles.Cost]
+
+Boxed:
+  rule: >-
+    A map whose ids only grow holds its values boxed, so its nodes do not sit half full of them, and
+    a report the core holds is boxed, so the core stays small whatever a report carries.
+  from: [principles.Cost]
