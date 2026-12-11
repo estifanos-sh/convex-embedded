@@ -1,5 +1,4 @@
-//! The Node and Bun addon: one N-API class over the device's core, on the thread that opened it,
-//! which every call and exchange reaches synchronously.
+//! docs/spec/runtime/addon.yaml, Native
 #![expect(
     clippy::needless_pass_by_value,
     reason = "a #[napi] export receives each argument as an owned value converted from JS, and \
@@ -30,8 +29,7 @@ pub fn dial(deployment: String, header: Option<String>) -> Option<Vec<String>> {
     kernel::dial(&deployment, header).map(|(url, header)| vec![url, header])
 }
 
-/// One open store's core, until `close` takes it. A store the application drops without `close`
-/// closes as `close` would, when its finalizer runs.
+/// docs/spec/runtime/addon.yaml, Native
 #[napi]
 pub struct Store {
     core: Option<Core>,
@@ -40,8 +38,7 @@ pub struct Store {
 
 #[napi]
 impl Store {
-    /// Opens the store at `path` under `key`, the store's key its host read from its secret slot
-    /// (docs/spec/storage/cipher.md, Key).
+    /// docs/spec/runtime/addon.yaml, Keyed
     #[napi(factory)]
     pub fn open(
         path: String,
@@ -80,14 +77,13 @@ impl Store {
         })
     }
 
-    /// Deletes the store at `path`, refused while any store holds it open.
+    /// docs/spec/runtime/addon.yaml, Native
     #[napi]
     pub fn delete(path: String) -> napi::Result<()> {
         EmbeddedStore::delete(&path).map_err(failed)
     }
 
-    /// One call of the table, answered now. A call whose last argument is bytes hands them apart
-    /// as `tail`, which follows `request`.
+    /// docs/spec/runtime/addon.yaml, Native
     #[napi]
     pub fn call(
         &mut self,
@@ -105,7 +101,7 @@ impl Store {
         Ok(Uint8Array::from(reply.join()))
     }
 
-    /// The turn's inputs in, the step and the effects the core released out.
+    /// docs/spec/runtime/addon.yaml, Native
     #[napi]
     pub fn exchange(
         &mut self,
@@ -137,8 +133,7 @@ impl Store {
 }
 
 impl Store {
-    /// The device key the store's secret slot holds for the deployment and partition it stands
-    /// in (docs/spec/sync/keys.yaml, Slot), lent to an endpoint's open.
+    /// docs/spec/runtime/addon.yaml, Keyed
     pub(crate) fn seed(&self) -> Option<&[u8; 32]> {
         Some(self.core.as_ref()?.seed()?.bytes())
     }

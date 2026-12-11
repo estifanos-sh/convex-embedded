@@ -1,6 +1,4 @@
-//! The browser module: the device's core as the module's own exports, no N-API between. The worker
-//! that instantiates it owns every core it opens, on its one thread: their files are reachable
-//! only from that worker, so every call and every exchange answers there, inline.
+//! docs/spec/runtime/addon.yaml, Module
 
 pub mod endpoint;
 #[cfg(feature = "heap")]
@@ -14,8 +12,7 @@ use binding::{Failure, Message, Reader, Reply};
 use kernel::{Core, Time};
 
 thread_local! {
-    /// Every core this module has open, by handle (its index plus one), on the worker's one
-    /// thread: a core holds its held fields by `Rc` (`storage::held`), so it never leaves it.
+    /// docs/spec/runtime/addon.yaml, Module
     static CORES: RefCell<Vec<Option<Core>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -23,7 +20,7 @@ fn cores<T>(work: impl FnOnce(&mut Vec<Option<Core>>) -> T) -> T {
     CORES.with_borrow_mut(work)
 }
 
-/// The reply `work` answers on the core `handle` names, or that it is closed.
+/// docs/spec/runtime/addon.yaml, Module
 fn with(
     handle: u32,
     mono_ms: f64,
@@ -35,7 +32,7 @@ fn with(
     })
 }
 
-/// The reply `work` leaves in linear memory for the core `handle` names, or that it is closed.
+/// docs/spec/runtime/addon.yaml, Module
 fn handed(
     handle: u32,
     mono_ms: f64,
@@ -59,9 +56,7 @@ fn handed(
     })
 }
 
-/// What `work` makes of the device key the secret slot of the store `handle` names holds for the
-/// partition it stands in (docs/spec/sync/keys.yaml, Slot), lent where it lies; none before the
-/// slot answered.
+/// docs/spec/runtime/addon.yaml, Keyed
 fn seeded<T>(handle: u32, work: impl FnOnce(&[u8; 32]) -> T) -> Option<T> {
     cores(|cores| {
         let index = usize::try_from(handle).ok()?.checked_sub(1)?;
@@ -96,14 +91,11 @@ pub extern "C" fn contract_id() -> *mut u8 {
     text(storage::CURRENT_WIRE_CONTRACT_ID)
 }
 
-/// docs/spec/sync/driver.yaml, Early: a request names the deployment's URL, then its header if one.
-///
 /// # Safety
-///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/driver.yaml, Early; docs/spec/sync/contracts.yaml, Handed
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn dial(request: *mut u8, len: usize) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let request = unsafe { memory::request(request, len) };
     let mut input = Reader::new(&request);
     let dialed = input.str().ok().and_then(|deployment| {
@@ -123,12 +115,8 @@ pub unsafe extern "C" fn dial(request: *mut u8, len: usize) -> *mut u8 {
     memory::reply(out.message())
 }
 
-/// Opens the core a request names (its store's path, then its selector and default identity
-/// keys), answering its handle.
-///
 /// # Safety
-///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn core_open(
     request: *mut u8,
@@ -136,10 +124,10 @@ pub unsafe extern "C" fn core_open(
     mono_ms: f64,
     wall_ms: f64,
 ) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let mut request = unsafe { memory::request(request, len) };
     let opened = time(mono_ms, wall_ms).and_then(|now| open(&request, now));
-    // The request carries the store's key (docs/spec/storage/cipher.md, Key).
+    // docs/spec/runtime/addon.yaml, Keyed
     zeroize::Zeroize::zeroize(&mut *request);
     memory::reply(match opened {
         Ok(handle) => {
@@ -196,7 +184,7 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
         now,
     )
     .map_err(storage)?;
-    // A closed core's slot is reused, so opening and closing never grows the table.
+    // docs/spec/runtime/addon.yaml, Module
     let index = cores(|cores| {
         if let Some(index) = cores.iter().position(Option::is_none) {
             cores[index] = Some(core);
@@ -210,11 +198,8 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
         .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "too many open stores"))
 }
 
-/// One call of the table on the core `handle` names, answered now.
-///
 /// # Safety
-///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn core_call(
     handle: u32,
@@ -223,20 +208,15 @@ pub unsafe extern "C" fn core_call(
     mono_ms: f64,
     wall_ms: f64,
 ) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let request = unsafe { memory::request(request, len) };
     with(handle, mono_ms, wall_ms, &mut |core, now| {
         core.call(now, &request)
     })
 }
 
-/// One exchange with the core `handle` names: the turn's inputs in, its step and effects out. The
-/// inputs stay the host's: they lie in the block its writer keeps across turns, read in place.
-///
 /// # Safety
-///
-/// `inputs` must be null or a block `binding_alloc` or `binding_realloc` returned whose first `len`
-/// bytes the host wrote, kept by the host through the call.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn core_exchange(
     handle: u32,
@@ -245,7 +225,7 @@ pub unsafe extern "C" fn core_exchange(
     mono_ms: f64,
     wall_ms: f64,
 ) -> *mut u8 {
-    // SAFETY: the caller keeps the block, written, through the call.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let inputs = unsafe { memory::borrowed(inputs, len) };
     handed(handle, mono_ms, wall_ms, &mut |core, now| {
         let reply = core.exchange(now, inputs);
@@ -257,23 +237,18 @@ pub unsafe extern "C" fn core_exchange(
     })
 }
 
-/// Every pack file the host is placing, its verification by handle (its index plus one).
+/// docs/spec/runtime/addon.yaml, Verified
 static VERIFIERS: Mutex<Vec<Option<pack::Verifier>>> = Mutex::new(Vec::new());
 
 fn verifiers() -> MutexGuard<'static, Vec<Option<pack::Verifier>>> {
     VERIFIERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Starts verifying the file whose name the block holds against the digest in it, answering a
-/// handle the host hands each of its bytes to as it places them (docs/spec/runtime/pack/place.yaml,
-/// Placed), so the placed file is hashed once and never read back.
-///
 /// # Safety
-///
-/// `file` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pack_verifier_open(file: *mut u8, len: usize) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let file = unsafe { memory::request(file, len) };
     let verifier = std::str::from_utf8(&file)
         .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "a placed file's name is not text"))
@@ -284,7 +259,7 @@ pub unsafe extern "C" fn pack_verifier_open(file: *mut u8, len: usize) -> *mut u
     memory::reply(match verifier {
         Ok(verifier) => {
             let mut verifiers = verifiers();
-            // A finished verification's slot is reused, so placing never grows the table.
+            // docs/spec/runtime/addon.yaml, Module
             let index = if let Some(index) = verifiers.iter().position(Option::is_none) {
                 verifiers[index] = Some(verifier);
                 index
@@ -308,15 +283,11 @@ pub unsafe extern "C" fn pack_verifier_open(file: *mut u8, len: usize) -> *mut u
     })
 }
 
-/// Hands the verification `handle` names the file's next bytes, in order; answers 0, or -1 for a
-/// handle that names none.
-///
 /// # Safety
-///
-/// `bytes` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pack_verifier_update(handle: u32, bytes: *mut u8, len: usize) -> i32 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let bytes = unsafe { memory::request(bytes, len) };
     let mut verifiers = verifiers();
     match slot(&mut verifiers, handle).and_then(Option::as_mut) {
@@ -328,8 +299,7 @@ pub unsafe extern "C" fn pack_verifier_update(handle: u32, bytes: *mut u8, len: 
     }
 }
 
-/// Ends the verification `handle` names and frees its slot, answering whether the bytes it was
-/// handed are the ones the file's name spells.
+/// docs/spec/runtime/addon.yaml, Verified
 #[unsafe(no_mangle)]
 pub extern "C" fn pack_verifier_finish(handle: u32) -> *mut u8 {
     let verifier = slot(&mut verifiers(), handle).and_then(Option::take);
@@ -354,7 +324,7 @@ fn slot(
         .and_then(|index| verifiers.get_mut(index))
 }
 
-/// Closes the core `handle` names and frees its slot.
+/// docs/spec/runtime/addon.yaml, Module
 #[unsafe(no_mangle)]
 pub extern "C" fn core_close(handle: u32, mono_ms: f64, wall_ms: f64) -> *mut u8 {
     let now = match time(mono_ms, wall_ms) {

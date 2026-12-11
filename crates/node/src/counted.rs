@@ -1,6 +1,4 @@
-//! The counting allocator's readings, for the bench's `embedded-heap` subject on Node: an addon
-//! built with the `heap` feature (`tools/build.ts native --heap`) counts every allocation, and is
-//! never packed.
+//! docs/spec/runtime/addon.yaml, Counted
 
 use heap::Heap;
 use napi_derive::napi;
@@ -9,7 +7,7 @@ use value::region::Regions;
 #[global_allocator]
 pub(crate) static HEAP: Heap<Regions> = Heap::over(Regions::new());
 
-/// Every thread's counters: allocated bytes, blocks, live bytes and peak bytes.
+/// docs/spec/runtime/addon.yaml, Counted
 #[napi(js_name = "heapRead")]
 #[must_use]
 pub fn heap_read() -> Vec<f64> {
@@ -27,7 +25,7 @@ pub fn heap_read() -> Vec<f64> {
     counts
 }
 
-/// Starts a new peak from the bytes live now.
+/// docs/spec/runtime/addon.yaml, Counted
 #[napi(js_name = "heapPeakReset")]
 pub fn heap_peak_reset() {
     HEAP.peak_reset();

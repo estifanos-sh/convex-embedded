@@ -1,10 +1,4 @@
-//! The native host's endpoint in the Node and Bun addon: the vendored iroh endpoint, its sockets
-//! and the local network's DNS-SD on a thread of the addon's own that waits in one poll, as the
-//! native host loop does; what they report reaches JavaScript through a thread-safe function,
-//! and JavaScript's orders reach the thread through its waker. JavaScript hands the core what
-//! DNS-SD found (`found`, `browsed`), hands the endpoint the keys the core's `browse` effect
-//! names, and dials by the key the core's book resolves (docs/spec/sync/peers.yaml, Book and
-//! Dialed).
+//! docs/spec/runtime/addon.yaml, Station
 #![expect(
     clippy::needless_pass_by_value,
     reason = "a #[napi] export receives each argument as an owned value converted from JS"
@@ -26,10 +20,7 @@ use crate::addon::Store;
 const WAKE: mio::Token = mio::Token(0);
 const SOCKETS: mio::Token = mio::Token(1);
 
-/// One report of the endpoint's thread, in order: `browsed` and `found` (DNS-SD), `dialed` (a
-/// dial of `key` began `link`, or none), `opened`, `received`, `writable`, `channeled` and `ended`
-/// (a link and its streams, its `channel` 0 the principal one), `relayed` (the relay's handshake
-/// completed).
+/// docs/spec/runtime/addon.yaml, Station
 #[napi(object)]
 pub struct Heard {
     pub kind: String,
@@ -91,7 +82,7 @@ enum Order {
     Stop,
 }
 
-/// The endpoint's thread, until `close`.
+/// docs/spec/runtime/addon.yaml, Station
 #[napi]
 pub struct Endpoint {
     key: Key,
@@ -102,10 +93,7 @@ pub struct Endpoint {
 
 #[napi]
 impl Endpoint {
-    /// Opens the endpoint under the device key `store`'s secret slot holds, speaking the runtime of
-    /// wire contract `contract` and schema `schema` (docs/spec/sync/peers.yaml, Gated),
-    /// reachable through `relay` when one is named, and starts its thread; `reports` hears what it
-    /// reports. A store whose slot has not answered yet (its `keyed` effect) opens none.
+    /// docs/spec/runtime/addon.yaml, Station, Keyed
     #[napi(factory)]
     pub fn open(
         store: &Store,
@@ -185,15 +173,14 @@ impl Endpoint {
         Uint8Array::from(self.key.0.to_vec())
     }
 
-    /// The UDP port the endpoint is bound at, which its DNS-SD advertisement names.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi(getter)]
     #[must_use]
     pub const fn port(&self) -> u32 {
         self.port as u32
     }
 
-    /// Dials `key` at the addresses the book holds for it, in the book's encoding, or through
-    /// the relay when it holds none and `relay` allows it.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn dial(&self, key: Uint8Array, addresses: Uint8Array, relay: bool) -> napi::Result<()> {
         let key = Key(key
@@ -214,7 +201,7 @@ impl Endpoint {
         })
     }
 
-    /// Opens a room's stream on `link`, reported `channeled` (docs/spec/sync/peers.yaml, Room).
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn channel(&self, link: u32) -> napi::Result<()> {
         self.order(Order::Stream { link })
@@ -225,16 +212,14 @@ impl Endpoint {
         self.order(Order::Close { link })
     }
 
-    /// Closes `link` refused for `reason`, an `EMBEDDED_PEER_REFUSED` reason its peer's `ended`
-    /// names too.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn refuse(&self, link: u32, reason: String) -> napi::Result<()> {
         let refusal = Refusal::decode(&reason).ok_or_else(|| refused("no such refusal"))?;
         self.order(Order::Refuse { link, refusal })
     }
 
-    /// The core's `browse` effect: the keys this device now wants to dial and those it no longer
-    /// does, each 32 bytes in turn, which the running DNS-SD browse takes as they come.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn browse(&self, add: Uint8Array, drop: Uint8Array) -> napi::Result<()> {
         self.order(Order::Browse {
@@ -243,14 +228,13 @@ impl Endpoint {
         })
     }
 
-    /// The host's network changed: the endpoint learns its addresses again and the browse starts
-    /// over.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn network(&self) -> napi::Result<()> {
         self.order(Order::Network)
     }
 
-    /// Ends the thread, every link with it.
+    /// docs/spec/runtime/addon.yaml, Station
     #[napi]
     pub fn close(&self) -> napi::Result<()> {
         self.order(Order::Stop)
@@ -333,7 +317,7 @@ impl Thread {
     }
 }
 
-/// What JavaScript hears of one of the station's reports.
+/// docs/spec/runtime/addon.yaml, Station
 fn reported(heard: host::endpoint::Heard) -> Heard {
     use host::endpoint::Heard as Station;
     let key = |key: Key| Some(Uint8Array::from(key.0.to_vec()));
@@ -396,7 +380,7 @@ fn reported(heard: host::endpoint::Heard) -> Heard {
     }
 }
 
-/// The keys `bytes` holds, 32 bytes each in turn.
+/// docs/spec/runtime/addon.yaml, Station
 fn keys(bytes: &Uint8Array) -> napi::Result<Vec<Key>> {
     let (keys, rest) = bytes.as_ref().as_chunks::<32>();
     if !rest.is_empty() {

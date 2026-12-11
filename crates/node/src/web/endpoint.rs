@@ -1,9 +1,4 @@
-//! The browser module's endpoint: the one sans-IO endpoint (`crates/endpoint`) with its relay over
-//! the worker's WebSocket (`endpoint::Carrier::Socket`), relayed only, since a page has no UDP
-//! socket. The worker performs what each exchange answers: it lets go of the relay's WebSocket and
-//! opens one at the URL and under the subprotocol it is told, hands over its open, its binary messages and its close, sends
-//! the messages the endpoint owes, and wakes the module at the one instant it names. When to open
-//! and let go of the socket is `endpoint::Socket`'s, every wait ending on its event.
+//! docs/spec/runtime/addon.yaml, Relayed
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -21,29 +16,26 @@ struct Peer {
     endpoint: Endpoint,
     socket: Socket,
     unsent: Unsent,
-    /// The worker's monotonic clock, in milliseconds, at `base`: every instant is an offset of it.
+    /// docs/spec/runtime/addon.yaml, Relayed
     base: Instant,
     base_ms: f64,
-    /// The events of an exchange, kept across exchanges so an answer allocates none.
+    /// docs/spec/runtime/addon.yaml, Relayed
     events: Vec<Event>,
 }
 
 thread_local! {
-    /// Every endpoint this module has open, by handle (its index plus one), on the worker's one
-    /// thread.
+    /// docs/spec/runtime/addon.yaml, Module
     static ENDPOINTS: RefCell<Vec<Option<Peer>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// What one exchange told the worker, beside the endpoint's own events.
+/// docs/spec/runtime/addon.yaml, Relayed
 #[derive(Default)]
 struct Exchanged {
     told: Told,
     dialed: Vec<(Key, Option<Link>)>,
-    /// The streams that took all the bytes an order handed them, by link and stream, which the
-    /// worker reports writable before any event of the exchange; one a drive's event wrote is
-    /// reported at that event.
+    /// docs/spec/runtime/addon.yaml, Relayed
     writable: Vec<(Link, u32)>,
-    /// The room streams an order opened, by link: none where the link took no more.
+    /// docs/spec/runtime/addon.yaml, Relayed
     streamed: Vec<(Link, Option<u32>)>,
 }
 
@@ -57,8 +49,7 @@ impl Peer {
         self.base_ms + at.saturating_duration_since(self.base).as_secs_f64() * 1000.0
     }
 
-    /// One order of the worker's, read from `request` whatever the socket's state, so the next
-    /// order starts where this one ends: a message's bytes are split off it where they lie.
+    /// docs/spec/runtime/addon.yaml, Relayed
     fn order(
         &mut self,
         now: Instant,
@@ -127,10 +118,7 @@ impl Peer {
         Ok(())
     }
 
-    /// Drives the endpoint into `events`, a `Writable` kept only where its stream took all that
-    /// waited for it, so no link is reported writable after its `Ended`; answers whether the
-    /// relay's handshake newly completed. Bytes a stream took on its `Writable` are written after
-    /// the drive that heard it, so the endpoint is driven again until no event wrote any.
+    /// docs/spec/runtime/addon.yaml, Relayed
     fn drive(&mut self, now: Instant, exchanged: &mut Exchanged, events: &mut Vec<Event>) -> bool {
         let mut newly = false;
         loop {
@@ -169,9 +157,7 @@ impl Peer {
         }
     }
 
-    /// Drives the endpoint and writes what the worker performs: whether to let go of the relay's
-    /// socket and where and under which subprotocol to open the next, the events in order, the messages the socket owes, and
-    /// the instant to wake the module at.
+    /// docs/spec/runtime/addon.yaml, Relayed
     fn answer(&mut self, now: Instant, mut exchanged: Exchanged) -> Writer<'static> {
         let mut events = std::mem::take(&mut self.events);
         let newly = self.drive(now, &mut exchanged, &mut events);
@@ -258,7 +244,7 @@ impl Peer {
     }
 }
 
-/// One of the endpoint's events as the worker reads it: its tag, then its fields.
+/// docs/spec/runtime/addon.yaml, Relayed
 fn written(out: &mut Writer<'static>, event: &Event) {
     match event {
         Event::Opened { link, peer, dialed } => {
@@ -307,17 +293,11 @@ fn mono(mono_ms: f64) -> Result<f64, Failure> {
     }
 }
 
-/// Opens an endpoint under the device key the secret slot of the store the request names holds
-/// (docs/spec/sync/keys.yaml, Slot), speaking its protocol, reachable through its relay when it
-/// names one, admitted there by its token; answers its handle and its key. A store whose slot has
-/// not answered yet (its `keyed` effect) opens none.
-///
 /// # Safety
-///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endpoint_open(request: *mut u8, len: usize, mono_ms: f64) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let request = unsafe { memory::request(request, len) };
     memory::reply(match open(&request, mono_ms) {
         Ok((handle, key)) => {
@@ -375,7 +355,7 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
         events: Vec::new(),
     };
     let index = ENDPOINTS.with_borrow_mut(|endpoints| {
-        // A closed endpoint's slot is reused, so opening and closing never grows the table.
+        // docs/spec/runtime/addon.yaml, Module
         if let Some(index) = endpoints.iter().position(Option::is_none) {
             endpoints[index] = Some(peer);
             index
@@ -389,12 +369,8 @@ fn open(request: &[u8], mono_ms: f64) -> Result<(u32, Key), Failure> {
     Ok((handle, key))
 }
 
-/// One exchange with the endpoint `handle` names: the worker's orders in, in order, and what it
-/// performs out ([`Peer::answer`]).
-///
 /// # Safety
-///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// docs/spec/sync/contracts.yaml, Handed; docs/spec/runtime/addon.yaml, Blocks
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn endpoint_exchange(
     handle: u32,
@@ -402,7 +378,7 @@ pub unsafe extern "C" fn endpoint_exchange(
     len: usize,
     mono_ms: f64,
 ) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    // SAFETY: docs/spec/sync/contracts.yaml, Handed
     let request = unsafe { memory::request(request, len) };
     let answered = mono(mono_ms).and_then(|mono_ms| {
         ENDPOINTS.with_borrow_mut(|endpoints| {
@@ -426,9 +402,7 @@ pub unsafe extern "C" fn endpoint_exchange(
     })
 }
 
-/// What the endpoint `handle` names counted (`endpoint::Counts`), read by a host that observes its
-/// session (docs/spec/sync/peers.yaml, Observed): links opened and ended, datagrams and bytes each
-/// way with their relayed share, direct paths, rounds and reflexive addresses, each an `f64`.
+/// docs/spec/runtime/addon.yaml, Relayed
 #[unsafe(no_mangle)]
 #[expect(
     clippy::cast_precision_loss,
@@ -465,7 +439,7 @@ pub extern "C" fn endpoint_counts(handle: u32) -> *mut u8 {
     memory::reply(out.message())
 }
 
-/// Closes the endpoint `handle` names and frees its slot; its links end with it.
+/// docs/spec/runtime/addon.yaml, Module
 #[unsafe(no_mangle)]
 pub extern "C" fn endpoint_close(handle: u32) -> *mut u8 {
     ENDPOINTS.with_borrow_mut(|endpoints| {

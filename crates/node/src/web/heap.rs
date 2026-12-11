@@ -1,6 +1,4 @@
-//! The counting allocator's readings, for the bench's `embedded-heap` subject: a module built
-//! with the `heap` feature (`tools/build.ts wasm --heap`) counts every allocation, and is never
-//! packed.
+//! docs/spec/runtime/addon.yaml, Counted
 
 use heap::Heap;
 use value::region::Regions;
@@ -10,8 +8,7 @@ use crate::web::memory;
 #[global_allocator]
 static HEAP: Heap<Regions> = Heap::over(Regions::new());
 
-/// Every thread's counters as a reply: allocated bytes, blocks, live bytes and peak bytes,
-/// each eight bytes little-endian, live signed.
+/// docs/spec/runtime/addon.yaml, Counted
 #[unsafe(no_mangle)]
 pub extern "C" fn heap_read() -> *mut u8 {
     let usage = HEAP.process();
@@ -23,7 +20,7 @@ pub extern "C" fn heap_read() -> *mut u8 {
     memory::reply(reply)
 }
 
-/// Starts a new peak from the bytes live now.
+/// docs/spec/runtime/addon.yaml, Counted
 #[unsafe(no_mangle)]
 pub extern "C" fn heap_peak_reset() {
     HEAP.peak_reset();

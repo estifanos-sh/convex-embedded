@@ -1,0 +1,81 @@
+# Addon: the device's core as the Node and Bun addon and as the browser module (`crates/node`),
+# each carrying the call table's bytes unchanged (runtime/calls.yaml, Protocol).
+
+Native:
+  rule: >-
+    The Node and Bun addon is one N-API class over the core, on the thread that opened it, which
+    every call and exchange reaches synchronously: a call of the table is answered at once, its
+    last bytes argument handed apart as a tail that follows the request, and an exchange takes the
+    turn's inputs and gives the step and the effects the core released (runtime/calls.yaml,
+    Exchange). A store the application drops without `close` closes as `close` would when its
+    finalizer runs, and deleting a store is refused while any store holds it open.
+  from: [runtime/calls.Protocol, runtime/calls.Exchange]
+
+Module:
+  rule: >-
+    The browser module is the core as the module's own exports, no N-API between, linked as a WASI
+    reactor whose `_initialize` runs its constructors once, before any call. The worker that
+    instantiates it owns every core, endpoint and pack verification it opens, on its one thread,
+    each named by a handle, its index plus one, whose slot a close frees and the next open reuses,
+    so opening and closing never grows a table; a call on a handle that names none answers that it
+    is closed.
+  from: [runtime/calls.Protocol, principles.Cost]
+
+Blocks:
+  rule: >-
+    A request is a block of linear memory `binding_alloc` returned, left unfilled for the host, who
+    writes every byte before handing it to the one call that takes it (sync/contracts.yaml,
+    Handed); `binding_realloc` grows such a block keeping its first bytes, where it lies when the
+    space after it is free, and a block no call took is freed by the host. The inputs of an
+    exchange stay the host's, borrowed for the one call. A reply stays in the buffers it was built
+    in: a table of its runs (its head, the message's own bytes to where its pieces stand, each piece,
+    then the rest), written past the message's bytes in the buffer freed last, so a release reads no
+    freed buffer; a reply holding a seed is zeroed as it is released, once.
+  from: [sync/contracts.Handed, runtime/value.Parted]
+
+Keyed:
+  rule: >-
+    A store opens under the key its host read from its secret slot (storage/cipher.md, Key), and an
+    endpoint under the device key the store's slot holds for its deployment and partition, lent to
+    the open alone (sync/keys.yaml, Slot).
+  from: [sync/keys.Slot]
+
+Station:
+  rule: >-
+    The addon's endpoint is the vendored iroh endpoint, its sockets and the local network's DNS-SD,
+    on a thread of the addon's own that reports in order: browses and resolves, dials begun, links
+    opened, bytes received, streams writable, room streams opened and links ended. It dials a key at
+    the addresses the book holds for it, or through the relay where it holds none and the relay is
+    allowed; opens a room's stream on a link (sync/peers.yaml, Room); closes a link refused for an
+    `EMBEDDED_PEER_REFUSED` reason its peer's end names too; takes the core's `browse` effect as the
+    keys to dial and to drop, 32 bytes each; learns its addresses again and browses again when the
+    host's network changes; and ends every link with its thread at `close`.
+  from: [runtime/calls.Endpoint, runtime/calls.Session, runtime/calls.Book, sync/peers.Room]
+
+Relayed:
+  rule: >-
+    The browser module's endpoint is the one sans-IO endpoint (`crates/endpoint`), relayed only,
+    over the worker's WebSocket. An exchange reads the worker's orders in order, each whatever the
+    socket's state, so the next starts where it ends, then drives the endpoint and writes what the
+    worker performs: whether to let go of the relay's socket and where and under which subprotocol to
+    open the next, the streams that took every byte an order handed them (reported writable before
+    any event of the exchange, never after the link's end), the room streams it opened, and the
+    endpoint's events; its counts are read by a host that observes its session (sync/peers.yaml,
+    Observed). Every instant is an offset of the worker's monotonic clock at a base, and the event
+    list is kept across exchanges, so an answer allocates none.
+  from: [runtime/calls.Relay, runtime/calls.Socket, sync/peers.Observed, principles.Events]
+
+Verified:
+  rule: >-
+    A pack file the host places is verified as it is placed: a verification starts from its name
+    and digest, takes each of its bytes in order, and its end answers whether they are the bytes the
+    name spells (runtime/pack/manifest.yaml, Digest).
+  from: [runtime/pack/manifest.Digest]
+
+Counted:
+  rule: >-
+    An addon or module built with the bench's `heap` feature (`tools/build.ts native --heap`, `wasm
+    --heap`) counts every allocation: allocated bytes, blocks, live bytes and peak bytes, each eight
+    bytes little-endian, live signed, and a reset starts a new peak from the bytes live then. No
+    shipped artifact carries it.
+  from: [principles.Cost]

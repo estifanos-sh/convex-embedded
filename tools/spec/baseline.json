@@ -6,7 +6,7 @@
     "crates/icu": 0,
     "crates/kernel": 4556,
     "crates/lsm": 1458,
-    "crates/node": 233,
+    "crates/node": 0,
     "crates/pack": 0,
     "crates/relay": 23,
     "crates/remote": 3842,
