@@ -188,7 +188,7 @@ function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: un
       owner ? `Delete ${name}?` : `Leave ${name}?`,
       owner
         ? "Its pages, comments and files are deleted for everyone in it, right away. This can’t be undone."
-        : "Its pages leave your devices, and you stop getting its changes.",
+        : "Its pages leave your devices, and you stop getting its changes. An owner can invite you back.",
       owner ? "Delete space" : "Leave space",
       () => {
         navigator.reset([]);
