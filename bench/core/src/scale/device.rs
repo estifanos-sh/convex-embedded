@@ -1353,6 +1353,24 @@ fn retained_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         let mut refiled = kernel::Refiled::new(rows);
         HEAP.measure(|| refiled.refile()).0.blocks
     };
+    let (small, large) = (
+        point_results(pack, dir, rows)?,
+        point_results(pack, dir, 10 * rows)?,
+    );
+    let held = small <= 1 && large <= 1;
+    println!(
+        "{}",
+        super::gate(
+            "D20",
+            "offline point call result keys",
+            "reads and scans of retained results by an offline call of a query without paginationOpts",
+            (u64::from(rows), u64::from(10 * rows)),
+            (small, large),
+            "<= 1",
+            held,
+        )
+    );
+    pass &= held;
     pass &= super::flat(
         "D19",
         "disclosed refile",
@@ -1364,7 +1382,41 @@ fn retained_laws(pack: &str, dir: &Path) -> Result<bool, String> {
     Ok(pass)
 }
 
-/// `retained <pack> [dir]`: the retained rerun's laws alone (D16 to D19).
+/// The reads and scans of the retained results' keyspaces that one offline call of `cards:one`
+/// makes over `cards` rows the device wrote: the result at its own key, and no other key's, since
+/// a query without `paginationOpts` shares its span with none (docs/spec/queries/pagination.yaml,
+/// Complete).
+fn point_results(pack: &str, dir: &Path, cards: u32) -> Result<u64, String> {
+    let mut driven = Driven::open(pack, &dir.join(format!("point-{cards}")))?;
+    driven.drive(vec![CoreInput::Network { online: false }])?;
+    for n in 0..cards {
+        let mut args = Object::new();
+        args.insert("n", Value::Float64(f64::from(n)));
+        driven.call(CallKind::Mutation, "cards:seed", &Value::Object(args))?;
+    }
+    let mut args = Object::new();
+    args.insert("n", Value::Float64(f64::from(cards / 2)));
+    let args = Value::Object(args);
+    driven.call(CallKind::Query, "cards:one", &args)?;
+    let mut failure = None;
+    let keyspaces = storage::operated(&mut || {
+        if let Err(error) = driven.call(CallKind::Query, "cards:one", &args) {
+            failure = Some(error);
+        }
+        Ok(())
+    })
+    .map_err(|error| error.to_string())?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok(keyspaces
+        .iter()
+        .filter(|(label, _)| label.starts_with("Result"))
+        .map(|(_, [reads, _, scans])| reads + scans)
+        .sum())
+}
+
+/// `retained <pack> [dir]`: the retained rerun's laws alone (D16 to D20).
 pub(crate) fn retained(args: &[String]) -> ExitCode {
     let Some(pack) = args.first() else {
         eprintln!("usage: bench-core scale retained <pack> [dir]");

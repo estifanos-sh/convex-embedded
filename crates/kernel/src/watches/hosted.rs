@@ -138,6 +138,19 @@ impl View {
                 .is_none_or(|kept| kept.entry.key != key)
     }
 
+    /// docs/spec/queries/pagination.yaml, Complete
+    fn paged(&self) -> bool {
+        self.described
+            .as_ref()
+            .and_then(|described| described.held.as_ref())
+            .is_some_and(|held| {
+                held.subscription()
+                    .pull_args
+                    .pointer("/paginationOpts")
+                    .is_some()
+            })
+    }
+
     #[cfg(feature = "counters")]
     pub(super) fn held(&self) -> u64 {
         self.edits.heard().count() as u64
@@ -897,10 +910,9 @@ fn spanned(
     key: &str,
     turn: u64,
 ) -> Result<bool, StorageError> {
-    let Some(span) = key
-        .get(..SPAN)
-        .filter(|_| view.cursor.is_ok() && view.end.is_none() && view.ends.is_empty())
-    else {
+    let Some(span) = key.get(..SPAN).filter(|_| {
+        view.paged() && view.cursor.is_ok() && view.end.is_none() && view.ends.is_empty()
+    }) else {
         view.retained = None;
         return Ok(false);
     };
