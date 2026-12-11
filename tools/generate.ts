@@ -4,7 +4,8 @@
 // application's API (Convex codegen again), and the Lean of the spec's machines (`tools/spec/emit.ts`).
 //
 //   node tools/generate.ts                 regenerate; print what was rewritten
-//   node tools/generate.ts --check         fail if any contract output drifted from its sources
+//   node tools/generate.ts --check         fail if any contract output, or an application's
+//                                          `_embedded/`, drifted from its sources
 //   node tools/generate.ts --ids [a.json…] print the identities, of the source or of declarations
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,6 +14,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   utimesSync,
   writeFileSync,
@@ -121,9 +123,9 @@ const application = (): Promise<void> =>
 /**
  * Write every application's embedded contract through the built bundler, as the application's own
  * build writes it; return which moved. The bundler is imported from `dist` only now, after
- * `build:ts` rebuilt it.
+ * `build:ts` rebuilt it. With `check`, each file that moved is put back as it stood.
  */
-const applications = async (): Promise<string[]> => {
+const applications = async (check: boolean): Promise<string[]> => {
   const listed = (): string[] =>
     APPLICATIONS.flatMap(([, convex]) => {
       const dir = join(root, convex, "_embedded");
@@ -153,9 +155,16 @@ const applications = async (): Promise<string[]> => {
       await bundle.generated.write();
     }
   }
-  return [...new Set([...before.keys(), ...listed()])].filter(
+  const moved = [...new Set([...before.keys(), ...listed()])].filter(
     (path) => read(path) !== before.get(path),
   );
+  if (check)
+    for (const path of moved) {
+      const stood = before.get(path);
+      if (stood === undefined) rmSync(path, { force: true });
+      else writeFileSync(path, stood);
+    }
+  return moved;
 };
 
 /** Write the ICU data file's name when it drifted from the pinned data, or with `check`, fail; answer the paths written. */
@@ -192,6 +201,10 @@ try {
       throw new Error(`${drifted.join(", ")} drifted from the spec's machines`);
     Header.open(root, target).check();
     (await derive()).check(root, target);
+    execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
+    const stale = await applications(true);
+    if (stale.length > 0)
+      throw new Error(`${shown(stale)} drifted from their applications' sources`);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
     const indexed = [...icu(false), ...new Emit(root).write().map((path) => join(root, path))];
@@ -201,7 +214,7 @@ try {
     const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
     await component();
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
-    rewritten.push(...(await applications()));
+    rewritten.push(...(await applications(false)));
     await application();
     // `convex dev` resolves the component through `dist/` and rebundles only when its config
     // changes, so a running one picks the rebuild up from this touch.
