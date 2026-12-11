@@ -130,6 +130,24 @@ the handler, arrives through a webhook log stream (Pro plan,
    the deployment answers. With one name signed in on two devices, taking one offline shows a
    line on the page: "No internet. You and your other device are editing directly".
 
+## Passkeys on simulators
+
+The pair bench (`packages/embedded/bench/p2p.ts`) signs each device in through the same passkey
+sheet, with a credential provider of the bench's own playing the synced password manager. An iOS simulator can sign up through it, but no simulator can sign in
+with a passkey it did not make: the iOS 26.5 to 27.3 runtimes ship no
+`com.apple.SafariFoundation.CredentialProviderExtensionHelper`, so the sheet hands a provider no
+assertion request. A pair whose second device is a simulator therefore runs as two users, the
+second joining the first's space by an invite, and the Node host is the second device of the same
+user (`--pair ios,node`).
+
+Same user, two iOS devices, passkey sign-in is a check on real phones, on each TestFlight build:
+
+1. On the first iPhone, sign up with a new username and save the passkey to iCloud Keychain.
+2. On a second iPhone signed in to the same Apple Account, type the same username: the sheet
+   offers the synced passkey, and Continue signs in.
+3. The second iPhone asks to be unlocked; scan its code with the first. Both show the same spaces,
+   and with both offline in the same room, an edit on one appears on the other.
+
 ## Invite links on Android
 
 The Android app (`android/`) puts `<origin>/join` in the links it shares and opens such links

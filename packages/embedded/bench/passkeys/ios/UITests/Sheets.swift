@@ -13,18 +13,19 @@ final class Sheets: XCTestCase {
 
   override func setUp() { continueAfterFailure = false }
 
-  /// Launches the container app and turns the provider on: no person is needed on a fresh simulator.
+  /// Accepts the prompt that turns the provider on, which the container app raises once launched
+  /// beside this test (`bench/p2p/provider.ts`). The app is not launched from here: under XCTest the
+  /// request never answers, even once the provider is on.
   func testEnable() {
-    let app = XCUIApplication(bundleIdentifier: "dev.convex.embedded.passkeys")
-    app.launch()
-    let state = app.staticTexts["state"]
-    let on = NSPredicate(format: "label BEGINSWITH 'on'")
     let deadline = Date().addingTimeInterval(120)
+    let prompt = springboard.buttons["Turn On"]
     while Date() < deadline {
-      if on.evaluate(with: state) { return }
-      tap(in: [springboard, app])
+      if prompt.waitForExistence(timeout: 0.5), prompt.isHittable {
+        prompt.tap()
+        return
+      }
     }
-    XCTFail("the provider never turned on: \(state.label)\n\(app.debugDescription)\n\(springboard.debugDescription)")
+    XCTFail("no prompt to turn the provider on\n\(springboard.debugDescription)")
   }
 
   /// Answers the passkey sheet the notes app raises (`NOTES_BUNDLE`), until its sign-in ends.
@@ -33,11 +34,13 @@ final class Sheets: XCTestCase {
     let notes = XCUIApplication(bundleIdentifier: bundle)
     let deadline = Date().addingTimeInterval(120)
     var answered = false
+    // The sign-in screen's one button, as it reads before and during the ceremony.
+    let signIn = NSPredicate(format: "label IN %@", ["Continue with passkey", "Waiting for your passkey…"])
     // A tap while the sheet still slides in is lost, so the sheet is answered until the app leaves
     // its sign-in screen.
     while Date() < deadline {
       if tap(in: [springboard, notes]) { answered = true }
-      if answered, !notes.staticTexts["Sign in"].exists { return }
+      if answered, !notes.descendants(matching: .any).matching(signIn).firstMatch.exists { return }
     }
     XCTFail(answered ? "the sign-in screen stayed after the sheet" : "no passkey sheet appeared")
   }

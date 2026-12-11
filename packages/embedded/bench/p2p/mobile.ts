@@ -2,17 +2,30 @@
 // and the Android host: an emulator of its own a device, booted read-only so each run starts from a
 // fresh install, driven by the demos' drills and read from logcat.
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 import { exec, Lines, ROOT, type Host } from "./host.ts";
+import { PASSKEYS } from "./passkey.ts";
 
 const SDK = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? "";
 const ADB = join(SDK, "platform-tools/adb");
 /** Emulator console ports clear of 5554 and 5556, where a person's own emulators usually run. */
 const CONSOLE = { a: 5584, b: 5586 } as const;
 const NATIVE = join(ROOT, "demos/notes/native");
+/** The bench's credential provider (`bench/passkeys/android`), which plays Google Password Manager. */
+const PROVIDER = "dev.convex.embedded.passkeys";
+const SERVICE = `${PROVIDER}/${PROVIDER}.Provider`;
+
+/** What an emulator's sign-in needs from the run beside its app. */
+export interface Signer {
+  /** The relay's URL on this host's loopback, which an emulator reaches through `adb reverse`. */
+  relay: string;
+  /** Adds an Android app's origin to the deployment's `RP_ORIGINS`. */
+  allow: (origin: string) => Promise<void>;
+  builds: Builds;
+}
 
 /**
  * Each app a run installs, built once for the hop it dials, one build at a time: the Kotlin demo
@@ -47,6 +60,15 @@ export class Builds {
     });
   }
 
+  /** The bench's credential provider, a debug build, so `run-as` reaches its passkey files. */
+  passkeys(): Promise<string> {
+    return this.once("passkeys", async () => {
+      const project = join(ROOT, "packages/embedded/bench/passkeys/android");
+      await exec("gradle", ["-p", project, "assembleDebug", "-q"]);
+      return this.keep(join(project, "build/outputs/apk/debug"), "passkeys.apk");
+    });
+  }
+
   /** React Native's demo for Android device `name`, dialing `hop`. */
   android(name: string, hop: string): Promise<string> {
     return this.once(`native-${name}`, async () => {
@@ -60,7 +82,7 @@ export class Builds {
   /** React Native's demo for the simulator, dialing `hop`. */
   ios(hop: string): Promise<string> {
     return this.once("native-ios", async () => {
-      const env = this.native(hop, {});
+      const env = this.native(hop, { RP_MODE: "?mode=developer" });
       await this.prebuild("ios", env);
       await exec("pod", ["install"], { cwd: join(NATIVE, "ios"), env });
       const derived = join(this.target, "native-ios");
@@ -208,8 +230,11 @@ export class AndroidHost implements Host {
     this.skew = skew;
     createInterface({ input: stream.stdout ?? process.stdin }).on("line", (raw) => {
       const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(raw);
-      if (parts !== null)
-        this.lines.push({ at: Number(parts[1]) * 1000 - this.skew, message: parts[2] ?? "" });
+      if (parts === null) return;
+      const message = parts[2] ?? "";
+      // The provider's line once it made this user's passkey, the event that it can be shared.
+      if (message === `passkeys made ${this.user}`) void this.synced();
+      this.lines.push({ at: Number(parts[1]) * 1000 - this.skew, message });
     });
   }
 
@@ -223,8 +248,9 @@ export class AndroidHost implements Host {
     apk: string,
     user: string,
     drill: Drill,
-    relay: string,
+    signer: Signer,
   ): Promise<AndroidHost> {
+    const relay = signer.relay;
     const emulator = join(SDK, "emulator/emulator");
     const avd =
       process.env.P2P_AVD ??
@@ -254,6 +280,8 @@ export class AndroidHost implements Host {
     try {
       await AndroidHost.boot(serial, child);
       await adb("install", "-r", apk);
+      await AndroidHost.provide(serial, await signer.builds.passkeys(), user);
+      await signer.allow(await AndroidHost.origin(apk));
       const bundle = (
         await exec(join(SDK, "build-tools", AndroidHost.tools(), "aapt2"), [
           "dump",
@@ -268,7 +296,17 @@ export class AndroidHost implements Host {
       await adb("logcat", "-c");
       const stream = spawn(
         ADB,
-        ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`, "ConvexEmbedded:D"],
+        [
+          "-s",
+          serial,
+          "logcat",
+          "-v",
+          "epoch",
+          "-s",
+          `${drill.tag}:I`,
+          "ConvexEmbedded:D",
+          "BenchPasskeys:I",
+        ],
         {
           stdio: ["ignore", "pipe", "ignore"],
         },
@@ -280,6 +318,59 @@ export class AndroidHost implements Host {
       await adb("wait-for-disconnect").catch(() => "");
       throw error;
     }
+  }
+
+  /**
+   * Installs the bench's credential provider on `serial` and makes it the preferred service, as
+   * Settings, Passwords, passkeys & accounts does: `credential_service` lists the enabled
+   * providers and `credential_service_primary` the preferred one, which the sheet offers. The
+   * user's passkey, where another device of theirs made it, goes into its files first, as a synced
+   * password manager hands it to a second phone.
+   */
+  private static async provide(serial: string, apk: string, user: string): Promise<void> {
+    const adb = (...args: string[]) => exec(ADB, ["-s", serial, ...args]);
+    await adb("install", "-r", apk);
+    await adb("shell", "settings", "put", "secure", "credential_service", SERVICE);
+    await adb("shell", "settings", "put", "secure", "credential_service_primary", SERVICE);
+    const held = join(PASSKEYS, `${user}.json`);
+    if (!existsSync(held)) return;
+    const staged = `/data/local/tmp/${user}.json`;
+    await adb("push", held, staged);
+    await adb("shell", "chmod", "644", staged);
+    await adb(
+      "shell",
+      quoted(`run-as ${PROVIDER} sh -c 'mkdir -p files/passkeys && cp ${staged} files/passkeys/'`),
+    );
+  }
+
+  /**
+   * The origin an app's passkey ceremonies come from: `android:apk-key-hash:` and the base64url
+   * SHA-256 of its signing certificate, as the provider writes it into the client data.
+   */
+  private static async origin(apk: string): Promise<string> {
+    const printed = await exec(join(SDK, "build-tools", AndroidHost.tools(), "apksigner"), [
+      "verify",
+      "--print-certs",
+      apk,
+    ]);
+    const digest = /certificate SHA-256 digest: ([0-9a-f]{64})/i.exec(printed)?.[1];
+    if (digest === undefined) throw new Error(`no signing certificate in ${apk}`);
+    return `android:apk-key-hash:${Buffer.from(digest, "hex").toString("base64url")}`;
+  }
+
+  /** Copies the passkey the provider just made for this host's user out, for their other devices. */
+  private async synced(): Promise<void> {
+    const made = await exec(ADB, [
+      "-s",
+      this.serial,
+      "exec-out",
+      "run-as",
+      PROVIDER,
+      "cat",
+      `files/passkeys/${this.user}.json`,
+    ]);
+    mkdirSync(PASSKEYS, { recursive: true });
+    writeFileSync(join(PASSKEYS, `${this.user}.json`), made);
   }
 
   /**

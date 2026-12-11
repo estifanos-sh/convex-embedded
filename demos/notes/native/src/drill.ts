@@ -10,7 +10,7 @@ import type { Bodies } from "./bodies";
 import type { Block, Body } from "./body";
 import type { Lead } from "./lead";
 import { device } from "./device";
-import { decodeRequest, state, unlock } from "./keys";
+import { decodeRequest, invite, state, unlock } from "./keys";
 import type { Joins } from "./joins";
 import type { Linked } from "./linked";
 import type { Navigator } from "./navigator";
@@ -27,7 +27,9 @@ import { spaceName, title, type Space } from "../../lib/workspace";
  * `name:<name>` signs in; `space:<kind>` makes a `shared` or `private` space, its home page blank;
  * `join:<text>` opens an invite link's text, as its link would; `request` logs the text a locked
  * device asks one of its account's devices to scan, and `unlock:<text>` gives a text to
- * `keys.unlock`, as a scan does; `dump` logs each shared space's pages, each its title and its
+ * `keys.unlock`, as a scan does; `invite:<space>` logs `drill invite <text>`, the text of an
+ * editor's link to the space of that name, and `accept:<text>` opens such a text and joins,
+ * logging `drill accept ok`; `dump` logs each shared space's pages, each its title and its
  * blocks' text; `write:<title>:<text>` makes a page of that title in the first shared space and
  * writes `text` into its one block a key at a time;
  * `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
@@ -110,6 +112,33 @@ export class Drill {
     if (verb === "join") {
       if (id !== "") this.joins.open(id);
       this.navigator.reset([{ kind: "join", text: id }]);
+      return;
+    }
+    if (verb === "invite") {
+      await until(this.spaces, (spaces) => spaces.some((held) => spaceName(held) === id));
+      const audience = this.spaces.get().find((held) => spaceName(held) === id)?.space._id;
+      if (audience === undefined) return;
+      // The link's origin is no matter: the step passes on only the text after `#`.
+      const { token, link } = await this.client.mutation(invite, {
+        audience,
+        url: "https://localhost/join",
+      });
+      await this.client.mutation(api.invites.create, { space: audience, token, role: "editor" });
+      device.log(`drill invite ${link.slice(link.indexOf("#") + 1)}`);
+      return;
+    }
+    if (verb === "accept") {
+      const opened = await this.client.mutation(unlock, { value: id });
+      if (opened === null) return device.log("drill accept none");
+      // The invite screen's read, held while it joins: the join runs once the device holds it.
+      await new Promise<void>((resolve) =>
+        this.#hold(api.invites.get, { token: opened.token }, (answer) => {
+          if (answer !== null) resolve();
+        }),
+      );
+      const joined = await this.client.mutation(api.spaces.join, { token: opened.token });
+      await until(this.spaces, (spaces) => spaces.some((held) => held.space._id === joined));
+      device.log("drill accept ok");
       return;
     }
     if (verb === "request") {

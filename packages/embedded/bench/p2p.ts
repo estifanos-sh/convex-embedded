@@ -1,12 +1,19 @@
 // node packages/embedded/bench/p2p.ts --pair <kind>,<kind> [--runs 7] [--writes 20] [--gap 300] [--logs]
 //
-// Two devices of one user, each the notes demo on a host, link with their deployment cut and
-// exchange writes both ways (docs/spec/sync/peers.yaml, Members, Dialed and Return). The deployment
+// Two devices, each the notes demo on a host, link with their deployment cut and exchange writes
+// both ways (docs/spec/sync/peers.yaml, Members, Dialed and Return). The deployment
 // is a private local backend (`tools/backend.ts`) behind a loopback hop on each port a device dials,
 // which the run closes at once for both; the relay its `CONVEX_EMBEDDED_RELAYS` names is the bench's
 // stock relay, whose bytes carried while cut tell a direct link from a relayed one with no count
 // from a device. Each host is driven by the same step list
 // (`demos/notes/swift/Notes/Drill.swift`, `bench/p2p/device.ts`) and read by the same log lines.
+// Each device signs in by passkey as the shipped apps do. The two are one user, the second device
+// unlocked by the first, when `b` is the Node host, which signs with the passkey its user's first
+// device wrote (`bench/p2p/passkey.ts`), as a synced password manager hands it to a second phone.
+// A pair whose `b` is an iOS simulator is two users, `b` joining `a`'s space by an invite: a
+// simulator signs up through the bench's provider (`bench/p2p/provider.ts`), but no simulator
+// runtime can assert a passkey, so the same user on two iPhones is a real-device check
+// (`demos/notes/README.md`). Other pairs are one user.
 // One JSON line a run goes to stdout and `target/bench/p2p.jsonl`.
 //
 // Across two machines, one mode of the same run: the machine reachable from both (an orb behind
@@ -47,8 +54,9 @@ import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { exec, Lines, type Host, type Line } from "./p2p/host.ts";
 import { Agent, Meet } from "./p2p/meet.ts";
-import { AndroidHost, Builds, kotlinDrill, nativeDrill } from "./p2p/mobile.ts";
+import { AndroidHost, Builds, kotlinDrill, nativeDrill, type Signer } from "./p2p/mobile.ts";
 import { PASSKEYS } from "./p2p/passkey.ts";
+import { Provider } from "./p2p/provider.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const TARGET = join(ROOT, "target/p2p");
@@ -84,13 +92,24 @@ class IosHost implements Host {
   private readonly bundle: string;
   private readonly user: string;
   private readonly drill: Drilled;
+  private readonly provider: Provider;
+  /** Whether the app has been launched: its first launch signs up through the passkey sheet. */
+  private launched: "never" | "once" = "never";
 
-  private constructor(name: string, udid: string, bundle: string, user: string, drill: Drilled) {
+  private constructor(
+    name: string,
+    udid: string,
+    bundle: string,
+    user: string,
+    drill: Drilled,
+    provider: Provider,
+  ) {
     this.name = name;
     this.udid = udid;
     this.bundle = bundle;
     this.user = user;
     this.drill = drill;
+    this.provider = provider;
     this.stream = spawn(
       "xcrun",
       [
@@ -118,6 +137,7 @@ class IosHost implements Host {
     name: string,
     app: string,
     user: string,
+    provider: Provider,
     drill: Drilled = swift,
   ): Promise<IosHost> {
     const runtimes = JSON.parse(await simctl("list", "runtimes", "-j")).runtimes as Array<{
@@ -136,11 +156,12 @@ class IosHost implements Host {
     ).trim();
     await simctl("boot", udid);
     await simctl("bootstatus", udid);
-    await simctl("install", udid, app);
+    await provider.prepare(udid);
+    await provider.install(udid, app);
     const bundle = (
       await exec("plutil", ["-extract", "CFBundleIdentifier", "raw", join(app, "Info.plist")])
     ).trim();
-    return new IosHost(name, udid, bundle, user, drill);
+    return new IosHost(name, udid, bundle, user, drill, provider);
   }
 
   static stamped(raw: string): Line | undefined {
@@ -159,6 +180,9 @@ class IosHost implements Host {
   }
 
   async launch(steps: string[]): Promise<void> {
+    const answered =
+      this.launched === "never" ? this.provider.answer(this.udid, this.bundle) : undefined;
+    this.launched = "once";
     await simctl(
       "launch",
       "--terminate-running-process",
@@ -166,6 +190,7 @@ class IosHost implements Host {
       this.bundle,
       ...this.drill(this.user, steps),
     );
+    await answered;
   }
 
   async close(): Promise<void> {
@@ -343,14 +368,12 @@ const { values } = parseArgs({
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
-interface Built {
+interface Built extends Signer {
   app: () => Promise<string>;
   application: () => Promise<string>;
   scratch: string;
-  /** The Kotlin and React Native apps, each built once for the hop it dials. */
-  builds: Builds;
-  /** The relay's URL on this host's loopback, which an emulator reaches through `adb reverse`. */
-  relay: string;
+  /** The passkey provider every simulator signs up through, set up once a run. */
+  provider: () => Promise<Provider>;
 }
 
 /**
@@ -370,7 +393,8 @@ const HOSTS: Record<string, Kind> = {
   ios: {
     port: () => IOS_HOP,
     mobile: "ios",
-    open: async (name, user, _hop, built) => IosHost.open(name, await built.app(), user),
+    open: async (name, user, _hop, built) =>
+      IosHost.open(name, await built.app(), user, await built.provider()),
   },
   node: {
     port: (name) => (name === "a" ? 39211 : 39212),
@@ -388,19 +412,19 @@ const HOSTS: Record<string, Kind> = {
     port: () => 47031,
     mobile: "ios",
     open: async (name, user, hop, built) =>
-      IosHost.open(name, await built.builds.ios(hop), user, reactNative),
+      IosHost.open(name, await built.builds.ios(hop), user, await built.provider(), reactNative),
   },
   kotlin: {
     port: (name) => (name === "a" ? 47041 : 47042),
     mobile: "android",
     open: async (name, user, hop, built) =>
-      AndroidHost.open(name, await built.builds.kotlin(name, hop), user, kotlinDrill, built.relay),
+      AndroidHost.open(name, await built.builds.kotlin(name, hop), user, kotlinDrill, built),
   },
   "rn-android": {
     port: (name) => (name === "a" ? 47032 : 47033),
     mobile: "android",
     open: async (name, user, hop, built) =>
-      AndroidHost.open(name, await built.builds.android(name, hop), user, nativeDrill, built.relay),
+      AndroidHost.open(name, await built.builds.android(name, hop), user, nativeDrill, built),
   },
 };
 
@@ -469,6 +493,7 @@ const iosApp = async (): Promise<string> => {
       "build",
       `VITE_CONVEX_URL=${hopUrl(IOS_HOP)}`,
       `CONVEX_EMBEDDED_SIGNING_KEY_FILE=${keyFile}`,
+      "EMBEDDED_RP_MODE=?mode=developer",
     ],
     {
       env: {
@@ -638,8 +663,19 @@ const dumped = (host: Host, since: number): Record<string, number> => {
  * Deploys the notes demo to `backend` from a project of its own, as `run.ts` deploys the bench's,
  * so the CLI writes no `.env.local` into the checkout.
  */
-const deploy = async (backend: Backend, relays: string): Promise<void> => {
-  const project = join(ROOT, "packages/embedded/node_modules/.cache", `p2p-app-${process.pid}`);
+/** The Convex project the run deploys from, kept until the run ends for later `env set`s. */
+const PROJECT = join(ROOT, "packages/embedded/node_modules/.cache", `p2p-app-${process.pid}`);
+
+/**
+ * Pushes the demo and its environment, answering how to add an origin to `RP_ORIGINS`: an
+ * Android app's ceremonies come from `android:apk-key-hash:<its signing certificate>`, known once
+ * it is built.
+ */
+const deploy = async (
+  backend: Backend,
+  relays: string,
+): Promise<(origin: string) => Promise<void>> => {
+  const project = PROJECT;
   mkdirSync(project, { recursive: true });
   writeFileSync(
     join(project, "package.json"),
@@ -654,8 +690,28 @@ const deploy = async (backend: Backend, relays: string): Promise<void> => {
   await exec(CONVEX, ["env", "set", "CONVEX_EMBEDDED_RELAYS", relays], options);
   await exec(CONVEX, ["env", "set", "RP_ID", RP_ID], options);
   await exec(CONVEX, ["env", "set", "RP_ORIGINS", RP_ORIGIN], options);
-  rmSync(project, { recursive: true, force: true });
+  // The team the notes project signs with (`DEVELOPMENT_TEAM`), which a simulator build's
+  // application identifier carries too.
+  await exec(CONVEX, ["env", "set", "APPLE_TEAM_ID", "U829M9DC6Z"], options);
+  const origins = new Set([RP_ORIGIN]);
+  let set: Promise<unknown> = Promise.resolve();
+  return (origin) => {
+    if (origins.has(origin)) return set.then(() => undefined);
+    origins.add(origin);
+    const listed = [...origins].join(",");
+    set = set.then(() => exec(CONVEX, ["env", "set", "RP_ORIGINS", listed], options));
+    return set.then(() => undefined);
+  };
 };
+
+/** The passkey provider, set up the first time a simulator needs it, from the deployment at `site`. */
+let provider: Promise<Provider> | undefined;
+const providing = (site: string) => () => (provider ??= Provider.open(TARGET, RP_ID, site));
+const unprovide = () =>
+  provider?.then(
+    (one) => one.close(),
+    () => undefined,
+  );
 
 if (values.agent !== undefined) {
   const side = values.side === "b" ? "b" : "a";
@@ -667,6 +723,12 @@ if (values.agent !== undefined) {
     application: nodeApplication,
     scratch,
     builds: new Builds(keyFile, join(TARGET, "mobile")),
+    provider: providing(`${values.agent}/http`),
+    allow: async (origin) => {
+      throw new Error(
+        `an agent's deployment is the meeting point's: add ${origin} to its RP_ORIGINS there`,
+      );
+    },
     relay: "",
   };
   await new Agent(values.agent, side, {
@@ -674,6 +736,7 @@ if (values.agent !== undefined) {
     cut: (closed) => hop.close(closed),
   }).run(pair[0] ?? "");
   hop.end();
+  await unprovide();
   process.exit(0);
 }
 
@@ -695,7 +758,7 @@ const cut = async (closed: boolean): Promise<void> => {
   for (const hop of hops) hop.close(closed);
 };
 try {
-  await deploy(backend, relay.url);
+  const allow = await deploy(backend, relay.url);
   const once = (make: () => Promise<string>): (() => Promise<string>) => {
     let made: Promise<string> | undefined;
     return () => (made ??= make());
@@ -705,6 +768,8 @@ try {
     application: once(nodeApplication),
     scratch,
     builds: new Builds(keyFile, join(TARGET, "mobile")),
+    provider: providing(`${backend.url}/http`),
+    allow,
     relay: relay.url,
   };
   if (local.includes("ios")) await built.app();
@@ -716,17 +781,25 @@ try {
   }
   const report = join(ROOT, "target/bench/p2p.jsonl");
   mkdirSync(join(ROOT, "target/bench"), { recursive: true });
+  const invited = HOSTS[pair[1] ?? ""]?.mobile === "ios";
   for (let at = 1; at <= runs; at++) {
     const user = `p2p${at}${randomBytes(3).toString("hex")}`;
     const [a, b] = await Promise.all(
       (["a", "b"] as const).map((name, index) => {
-        if (meet !== undefined) return meet.open(name, user);
+        const named = invited ? `${user}${name}` : user;
+        if (meet !== undefined) return meet.open(name, named);
         const kind = HOSTS[pair[index] ?? ""];
-        return kind?.open(name, user, hopUrl(kind.port(name)), built);
+        return kind?.open(name, named, hopUrl(kind.port(name)), built);
       }),
     );
     if (a === undefined || b === undefined) throw new Error("two hosts");
-    const result: Record<string, unknown> = { run: at, pair: pair.join(","), writes, gap };
+    const result: Record<string, unknown> = {
+      run: at,
+      pair: pair.join(","),
+      users: invited ? 2 : 1,
+      writes,
+      gap,
+    };
     await cut(false);
     try {
       const mine = { a: "A notes", b: "B notes" };
@@ -735,17 +808,35 @@ try {
         `page:${SPACE}|${mine.a}|-`,
         `page:${SPACE}|${mine.b}|-`,
         "idle",
-        "request",
       ];
-      await a.launch(seed);
-      await done(a, "request", 0);
-      await b.launch(["request"]);
-      const asked = await within(
-        "b: request",
-        b.lines.next((line) => line.message.startsWith("drill request "), 0),
-      );
-      const request = asked.message.slice("drill request ".length);
-      result.requested = request !== "none";
+      const said = async (host: Host, verb: string, since: number): Promise<string> =>
+        (
+          await within(
+            `${host.name}: ${verb}`,
+            host.lines.next((line) => line.message.startsWith(`drill ${verb} `), since),
+          )
+        ).message.slice(`drill ${verb} `.length);
+      let request = "";
+      if (invited) {
+        // The invite's rows reach the deployment before `b` opens it: `a` idle after minting.
+        await a.launch([...seed, `invite:${SPACE}`, "idle"]);
+        const text = await said(a, "invite", 0);
+        await done(
+          a,
+          "idle",
+          a.lines.all.findIndex((line) => line.message.startsWith("drill invite ")),
+        );
+        const joined = Date.now();
+        await b.launch([`accept:${text}`]);
+        result.accept = await said(b, "accept", 0);
+        result.joinMs = Date.now() - joined;
+      } else {
+        await a.launch([...seed, "request"]);
+        await done(a, "request", 0);
+        await b.launch(["request"]);
+        request = await said(b, "request", 0);
+        result.requested = request !== "none";
+      }
       const marks = { a: a.lines.all.length, b: b.lines.all.length };
       const exchange = (own: string, theirs: string) =>
         `exchange:${own}|${theirs}|${writes}|${gap}`;
@@ -758,16 +849,16 @@ try {
         exchange(own, theirs),
         "idle",
       ];
-      await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b)]);
-      const unlocked = await within(
-        "a: unlock",
-        a.lines.next((line) => line.message.startsWith("drill unlock "), marks.a),
-      );
-      result.unlock = unlocked.message.slice("drill unlock ".length);
-      const approved = Date.now();
-      await b.launch(["unlocked", ...tail(mine.b, mine.a)]);
-      await done(b, "unlocked", marks.b);
-      result.approveMs = Date.now() - approved;
+      if (invited) {
+        await Promise.all([a.launch(tail(mine.a, mine.b)), b.launch(tail(mine.b, mine.a))]);
+      } else {
+        await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b)]);
+        result.unlock = await said(a, "unlock", marks.a);
+        const approved = Date.now();
+        await b.launch(["unlocked", ...tail(mine.b, mine.a)]);
+        await done(b, "unlocked", marks.b);
+        result.approveMs = Date.now() - approved;
+      }
       const linkedAt = Date.now();
       await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
       result.linkMs = Date.now() - linkedAt;
@@ -877,5 +968,7 @@ try {
   await meet?.end();
   for (const hop of hops) hop.end();
   relay.end();
+  await unprovide();
+  rmSync(PROJECT, { recursive: true, force: true });
   await backend.close();
 }

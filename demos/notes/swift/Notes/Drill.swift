@@ -26,6 +26,8 @@ import SwiftUI
 /// logs the text a locked device asks one of its account's devices to scan, and `-drill unlock:<text>`
 /// gives a text to `keys.unlock`, as a scan of it does;
 /// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does;
+/// `-drill invite:<space>` logs `drill invite <text>`, the text of an editor's link to that space,
+/// and `-drill accept:<text>` opens such a text and joins, logging `drill accept ok`;
 /// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device and the logs seat this one in a room, `-drill offline` until the socket
 /// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
 /// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
@@ -104,6 +106,10 @@ final class Drill {
       await open(String(step.dropFirst("open:".count)), workspace)
     } else if step.hasPrefix("join:") {
       app.invitation = Invitation(text: String(step.dropFirst("join:".count)))
+    } else if step.hasPrefix("invite:") {
+      await invite(String(step.dropFirst("invite:".count)), app, workspace)
+    } else if step.hasPrefix("accept:") {
+      await accept(String(step.dropFirst("accept:".count)), workspace)
     } else if step.hasPrefix("screen:") {
       await screen(String(step.dropFirst("screen:".count)), workspace)
     }
@@ -367,6 +373,44 @@ final class Drill {
     for (name, args) in reads where held["\(name) \(id)"] == nil {
       held["\(name) \(id)"] = client.subscribe(to: name, with: args, yielding: JSON.self)
         .replaceError(with: .null).sink { _ in }
+    }
+  }
+
+  /// Mints an editor's invite link to the space named `name`, as Share does, and logs its text.
+  private func invite(_ name: String, _ app: AppModel, _ workspace: Workspace) async {
+    await loaded(workspace)
+    await until { workspace.ordered.contains { $0.name == name } }
+    guard let space = workspace.ordered.first(where: { $0.name == name }) else { return }
+    do {
+      // A build with no site still mints a link; the step passes on only the text after `#`.
+      let link = try await workspace.invite(space.id, as: .editor, site: app.site ?? "https://localhost")
+      log.notice("drill invite \(link.split(separator: "#").last.map(String.init) ?? "", privacy: .public)")
+    } catch {
+      log.error("drill invite \(describe(error), privacy: .public)")
+    }
+  }
+
+  /// Opens an invite's text and joins its space, as the invite screen's Join does.
+  private func accept(_ text: String, _ workspace: Workspace) async {
+    let unlocked: Unlocked
+    do {
+      guard let opened = try await workspace.open(invite: text) else { return log.notice("drill accept none") }
+      unlocked = opened
+    } catch {
+      return log.notice("drill accept open \(String(describing: error), privacy: .public)")
+    }
+    // The invite screen's read, held while it joins (`Invited`): the join runs once the device holds it.
+    let read: [String: ConvexEncodable?] = ["token": unlocked.token]
+    held["invites:get \(unlocked.token)"] = workspace.client.subscribe(to: "invites:get", with: read, yielding: JSON.self)
+      .replaceError(with: .null).sink { _ in }
+    for await answer in workspace.client.subscribe(to: "invites:get", with: read, yielding: JSON.self)
+      .replaceError(with: .null).values where answer != .null { break }
+    do {
+      let joined = try await workspace.join(unlocked.token)
+      await until { workspace.ordered.contains { $0.id == joined } }
+      log.notice("drill accept ok")
+    } catch {
+      log.notice("drill accept join \(String(describing: error), privacy: .public)")
     }
   }
 
