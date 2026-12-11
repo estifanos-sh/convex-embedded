@@ -38,14 +38,16 @@ function requirePlatformAddon(): unknown {
         target,
       );
   } catch (error) {
-    throw new EmbeddedError(
-      "EMBEDDED_RUNTIME",
-      `The Bun addon for ${target} ships in @estifanos-sh/convex-embedded-${target}, an optional dependency of @estifanos-sh/convex-embedded installed at the same version: install it (an install that omits optional dependencies skips it), or set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path.`,
-      { cause: error },
-    );
+    throw new EmbeddedError("EMBEDDED_RUNTIME", missing(target), { cause: error });
   }
-  throw new EmbeddedError(
-    "EMBEDDED_RUNTIME",
-    `@estifanos-sh/convex-embedded publishes no Bun addon for ${target}: set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path.`,
-  );
+  throw new EmbeddedError("EMBEDDED_RUNTIME", missing(target));
+}
+
+function missing(target: string): string {
+  const named = "set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path";
+  if (target === "darwin-arm64")
+    return `The Bun addon for ${target} ships in @estifanos-sh/convex-embedded-${target}, an optional dependency of @estifanos-sh/convex-embedded installed at the same version: install it (an install that omits optional dependencies skips it), or ${named}.`;
+  if (target === "linux-x64-gnu")
+    return `@estifanos-sh/convex-embedded publishes no Bun addon for ${target}: its platform package carries only the pack compiler. Set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout, which places one where this loads it.`;
+  return `@estifanos-sh/convex-embedded publishes no Bun addon for ${target}: ${named}.`;
 }

@@ -91,6 +91,16 @@ export class Artifact {
   }
 
   /** {@link Loaded} */
+  private static missing(platform: NodeJS.Platform, arch: NodeJS.Architecture): string {
+    const named = "set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path";
+    if (platform === "darwin" && arch === "arm64")
+      return `${PACKAGE} carries its addon for darwin-arm64 in ${PACKAGE}-darwin-arm64, an optional dependency installed at the same version: install it (an install that omits optional dependencies skips it), or ${named}.`;
+    if (platform === "linux")
+      return `${PACKAGE} publishes no addon for linux-${arch}: its platform package carries only the pack compiler. Set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout, which places one where this loads it.`;
+    return `${PACKAGE} publishes no addon for ${platform}-${arch}: ${named}.`;
+  }
+
+  /** {@link Loaded} */
   static open(host: ArtifactHost): Artifact {
     const { explicit } = host;
     if (explicit !== undefined) {
@@ -126,7 +136,7 @@ export class Artifact {
       "EMBEDDED_RUNTIME",
       [
         "ConvexEmbeddedClient could not load the native storage artifact.",
-        `${PACKAGE} carries its addon for ${platform}-${arch} in ${packages[0]}, an optional dependency installed at the same version: install it (an install that omits optional dependencies skips it), set CONVEX_EMBEDDED_NATIVE to an absolute .node artifact path, or run \`node tools/build.ts native\` in a checkout to build one.`,
+        Artifact.missing(platform, arch),
         "Checked:",
         ...failures,
       ].join("\n"),

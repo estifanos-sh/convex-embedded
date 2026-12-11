@@ -10,7 +10,8 @@ Constructed:
     default, one client owning it at a time) and the application's `@opentelemetry/api` module
     (runtime/client.yaml, Mirrored). Constructing it starts nothing: `open()`, or the first call,
     starts the worker thread, which loads the store, its runtime and the application's functions
-    from that module; the packaged addon backs it unless `CONVEX_EMBEDDED_NATIVE` names a
+    from that module; the addon its platform package publishes (`darwin-arm64`'s alone, a Linux
+    one only where a checkout's build placed it) backs it unless `CONVEX_EMBEDDED_NATIVE` names a
     source-built one (runtime/port.yaml, Loaded). A Convex option the device cannot honour is not in
     the type, and one passed anyway is refused `EMBEDDED_UNSUPPORTED`.
   from:

@@ -13,11 +13,14 @@ Threaded:
 Loaded:
   rule: >-
     The Bun worker loads the addon `CONVEX_EMBEDDED_NATIVE` names, which must be an absolute path
-    ending `.node`, else the one its platform package (`@estifanos-sh/convex-embedded-<target>`, an
-    optional dependency at the package's own version) ships for its target, `linux-<arch>-gnu` on
-    Linux and `<platform>-<arch>` elsewhere; of those only `darwin-arm64` carries an addon, so a
-    Linux machine loads a source-built one. Any other path, a platform package that does not load
-    and a target no package names are refused `EMBEDDED_RUNTIME` naming the remedy;
+    ending `.node`, else `convex-embedded.node` from its target's platform package
+    (`@estifanos-sh/convex-embedded-<target>`, an optional dependency at the package's own
+    version), `linux-<arch>-gnu` on Linux and `<platform>-<arch>` elsewhere. Only `darwin-arm64`
+    publishes that file; `linux-x64-gnu` publishes only the pack compiler, and holds an addon only in
+    a checkout where `node tools/build.ts native` placed one. Any other path, an addon that does not
+    load and a target with no branch are refused `EMBEDDED_RUNTIME` naming what the target ships:
+    the optional dependency to install for `darwin-arm64`, that no addon is published elsewhere,
+    and `CONVEX_EMBEDDED_NATIVE` for every target, with the checkout build for `linux-x64-gnu`.
     `CONVEX_EMBEDDED_NATIVE_TRACE=1` prints on standard error which addon it loaded. The refusal is
     the class the package's own `bun` entry exports, so a caller's `instanceof EmbeddedError` holds
     as for every other failure.
