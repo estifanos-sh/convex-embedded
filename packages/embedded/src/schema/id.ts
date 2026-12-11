@@ -2,6 +2,7 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { record } from "../lib/record";
 import type { Kind } from "../sequence/schema";
 import type { Row } from "../../../../docs/spec/fields/lineage.yaml";
+import type { Walked } from "../../../../docs/spec/runtime/schema.yaml";
 
 const TERMINAL = new Set([
   "any",
@@ -16,21 +17,17 @@ const TERMINAL = new Set([
   "string",
 ]);
 
-/** An id a value holds where its validator types `v.id`, with the tables that position may name. */
+/** {@link Walked} */
 export interface IdReference {
   readonly path: string;
   readonly tables: readonly string[];
   readonly id: string;
 }
 
-/**
- * Where a validator, in Convex's exported JSON form, types `v.id`, compiled once per validator:
- * the subtrees a value's ids sit in. A union's members fold into one shape ({@link Row}). The device's
- * Rust walk (`crates/storage/src/store/walk.rs`) is the same compile.
- */
+/** {@link Walked} {@link Row} */
 export class Walk {
   static readonly #empty = new Walk();
-  /** The tables an id at this position may name; empty where no id sits here. */
+  /** {@link Walked} */
   readonly #tables: string[] = [];
   readonly #fields = new Map<string, Walk>();
   #items: Walk | undefined;
@@ -38,7 +35,7 @@ export class Walk {
 
   private constructor() {}
 
-  /** The walk `validator` declares beside a table's merge fields as one map. */
+  /** {@link Walked} */
   static compile(validator: unknown, declared?: Kind): Walk {
     return Walk.#shape(validator, "", declared) ?? Walk.#empty;
   }
@@ -119,7 +116,7 @@ export class Walk {
     }
   }
 
-  /** Every table an id anywhere in the field `name` of a document this walk compiles may name. */
+  /** {@link Walked} */
   tables(name: string): ReadonlySet<string> {
     const found = new Set<string>();
     const seen = new Set<Walk>();
@@ -135,15 +132,12 @@ export class Walk {
     return found;
   }
 
-  /** Whether the field `name` of a document this walk compiles may hold an id. */
+  /** {@link Walked} */
   declares(name: string): boolean {
     return this.#fields.has(name);
   }
 
-  /**
-   * Each id `value` holds where this walk types one and `kept` admits, in path order. A path is
-   * spelled only for an id kept: a walk that keeps none spells none.
-   */
+  /** {@link Walked} */
   references(value: unknown, kept: (id: string) => boolean = () => true): IdReference[] {
     const found: IdReference[] = [];
     this.#visit(value, [], found, kept);

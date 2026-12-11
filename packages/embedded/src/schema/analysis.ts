@@ -17,14 +17,12 @@ import type {
 import type { EmbeddedMergeMeta } from "./meta";
 import { decodeShape } from "./shape";
 import type { Analysis } from "../../../../docs/engineering/size.yaml";
+import type { Analyzed } from "../../../../docs/spec/runtime/schema.yaml";
 
-/**
- * {@link Analysis}: a schema's analysis as `_embedded/schema.ts` holds it, the placements and each
- * store table as JSON text apart, so a context parses only the parts it reads.
- */
+/** {@link Analysis} {@link Analyzed} */
 export interface SerializedAnalysis {
   readonly placements: string;
-  /** Each store table's JSON, by name. */
+  /** {@link Analyzed} */
   readonly tables: Readonly<Record<string, string>>;
 }
 
@@ -51,10 +49,7 @@ export function decodeSerializedAnalysis(value: unknown): SerializedAnalysis | u
   return { placements, tables: named };
 }
 
-/**
- * The tables the placements `_embedded/schema.ts` carries place replicated and remote, read back
- * from their JSON alone, or `undefined`: a call that queries no index reads no more of them.
- */
+/** {@link Analyzed} */
 export function decodePlaced(
   value: unknown,
 ): Pick<EmbeddedSchemaPlacements, "replicatedTables" | "remoteTables"> | undefined {
@@ -66,7 +61,7 @@ export function decodePlaced(
     : { replicatedTables, remoteTables };
 }
 
-/** The placements `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
+/** {@link Analyzed} */
 export function decodePlacements(value: unknown): EmbeddedSchemaPlacements | undefined {
   const placements = record(value);
   const replicatedTables = strings(placements?.replicatedTables);
@@ -126,11 +121,7 @@ function decodeIndexPlacements(value: unknown): EmbeddedIndexPlacements | undefi
     : { replicated, remote, local };
 }
 
-/**
- * The collaborative fields of one store table `_embedded/schema.ts` carries, read back from its
- * JSON alone (none when it declares none), or `undefined`: a call that writes a table reads no
- * more of it.
- */
+/** {@link Analyzed} */
 export function decodeMerged(value: unknown): Pick<TableDef, "mergeFields"> | undefined {
   const table = record(value);
   if (table === undefined) return undefined;
@@ -139,7 +130,7 @@ export function decodeMerged(value: unknown): Pick<TableDef, "mergeFields"> | un
   return mergeFields === undefined ? undefined : { mergeFields };
 }
 
-/** One store table `_embedded/schema.ts` carries, read back from its JSON, or `undefined`. */
+/** {@link Analyzed} */
 export function decodeTable(value: unknown): TableDef | undefined {
   const table = record(value);
   const name = text(table?.name);
@@ -389,7 +380,7 @@ function strings(value: unknown): string[] | undefined {
   return whole(array(value)?.map(text));
 }
 
-/** `items` when every one decoded, else `undefined`. */
+/** {@link Analyzed} */
 function whole<T>(items: readonly (T | undefined)[] | undefined): T[] | undefined {
   if (items === undefined) return undefined;
   const decoded: T[] = [];

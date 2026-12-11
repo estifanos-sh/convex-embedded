@@ -1,9 +1,7 @@
 import { CommitTsPlaceholder, type Value } from "convex/values";
+import type { Exported } from "../../../../docs/spec/runtime/schema.yaml";
 
-/**
- * The value at the dotted `field` path of `document`, or `undefined` where the path leaves an
- * object, as convex-backend reads a field path: an array, bytes or a scalar holds no field.
- */
+/** {@link Exported} */
 export function fieldValue(document: Value | undefined, field: string): Value | undefined {
   let cursor = document;
   for (const segment of field.split(".")) {

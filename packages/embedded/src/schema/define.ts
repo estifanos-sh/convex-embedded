@@ -1,12 +1,3 @@
-/**
- * Shared schema types and schema conversion helpers for embedded Convex.
- *
- * @remarks
- * Embedded schemas explicitly describe which tables are replicated, hosted-only, or
- * device-only.
- *
- * @packageDocumentation
- */
 import { root } from "./disclosure";
 import { EmbeddedDefinitionError, EmbeddedInvariantError, hostedError } from "../lib/error";
 import {
@@ -54,6 +45,17 @@ import type { StoreSchema, TableDef } from "../storage/types";
 import type { Rendered } from "../../../../docs/spec/fields/log.yaml";
 import type { Deployment } from "../../../../docs/spec/mutations/replay.yaml";
 import type { Audience, Unindexed } from "../../../../docs/spec/fields/sealed.yaml";
+import type {
+  Analyzed,
+  Defined,
+  Derived,
+  Empty,
+  Marked,
+  Models,
+  Projected,
+  Replicated,
+  Stored,
+} from "../../../../docs/spec/runtime/schema.yaml";
 
 type SourceTableTypes<Schema> = Schema extends EmbeddedSchema<infer Tables> ? Tables : never;
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
@@ -73,7 +75,7 @@ type ServerFields<Fields extends EmbeddedFields> = {
     Field in keyof Fields as IsCollaborative<Fields[Field]> extends true ? never : Field
   ]: Fields[Field];
 };
-/** A replicated table's hosted projection: an object's server fields, a union as declared. */
+/** {@link Projected} */
 type ProjectTable<Table> =
   Table extends TableDefinition<
     VObject<unknown, infer Fields extends EmbeddedFields, OptionalProperty, string>,
@@ -113,72 +115,48 @@ type DeviceTables<Tables extends GenericSchema> = {
   ]: Tables[Name];
 };
 
-/**
- * Hosted Convex data model derived from an embedded schema: hosted-only and replicated tables,
- * local tables dropped, each replicated table holding its plain fields only.
- *
- * @typeParam Schema The embedded schema definition.
- */
+/** {@link Models} */
 export type ServerDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<HostedTables<SourceTableTypes<Schema>>, true>
 >;
-/**
- * The replicated tables, collaborative fields included: what a replicated function's `ctx`
- * reads. A helper shared by replicated and plain Convex functions is typed on it (often a `Pick`
- * of the tables it reads), so either `ctx` passes for it.
- *
- * @typeParam Schema The embedded schema definition.
- */
+/** {@link Models} */
 export type ReplicatedDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<ReplicatedTables<SourceTableTypes<Schema>>, true>
 >;
-/**
- * What a replicated mutation's `ctx` reaches: the replicated tables, collaborative fields included,
- * and the deployment's own, whose runs the deployment decides ({@link Deployment}).
- *
- * @internal
- */
+/** {@link Models} {@link Deployment} */
 export type ReachedDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<ReachedTables<SourceTableTypes<Schema>>, true>
 >;
-/**
- * Device-local data model containing local and replicated tables.
- *
- * @typeParam Schema The embedded schema definition.
- */
+/** {@link Models} */
 export type DeviceDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<DeviceTables<SourceTableTypes<Schema>>, true>
 >;
 
-/** Index names grouped by whether the device runtime can evaluate them. */
+/** {@link Stored} */
 export interface EmbeddedIndexPlacements {
   replicated: string[];
   remote: string[];
   local: string[];
 }
 
-/** Placement and validator metadata derived from an embedded schema. */
+/** {@link Analyzed} */
 export interface EmbeddedSchemaPlacements {
   replicatedTables: string[];
   remoteTables: string[];
   localTables: string[];
-  /** The collaborative fields of each table, sorted. */
+  /** {@link Analyzed} */
   merge: Record<string, string[]>;
-  /** The sealed fields of each table that declares one, sorted. */
+  /** {@link Analyzed} */
   sealed: Record<string, string[]>;
-  /** The field naming each room table's audience row: its `e.audience` field, else its sealed
-   * fields' audience field (docs/spec/sync/peers.yaml, Room). */
+  /** {@link Analyzed} */
   audiences: Record<string, string>;
   indexes: Record<string, EmbeddedIndexPlacements>;
 }
 
-/**
- * The application's tables as the device store lays them out; `RuntimeSchema` adds the
- * component's and the hash, so defining a schema never reaches the hasher.
- */
+/** {@link Derived} */
 export type StoreTables = Pick<StoreSchema, "tables">;
 
-/** Complete placement and storage interpretation of an embedded application schema. */
+/** {@link Analyzed} */
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
   storeSchema: StoreTables;
@@ -187,24 +165,14 @@ export interface EmbeddedSchemaAnalysis {
 
 export type MergeField = NonNullable<StoreSchema["tables"][number]["mergeFields"]>[number];
 
-/**
- * A Convex schema annotated with table and field placement metadata: what an embedded client
- * opens, and what Convex deploys, since `tables` and `export()` carry the hosted projection with
- * local tables dropped and replicated tables reduced to their server fields.
- *
- * @typeParam Tables The source table definitions passed to {@link defineEmbeddedSchema}.
- * @public
- */
+/** {@link Defined} {@link Projected} */
 export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
-  /** The declared tables, each carrying its placement. */
+  /** {@link Defined} */
   readonly source: Tables;
   readonly strictTableNameTypes = true;
   readonly schemaValidation: boolean;
 
-  /**
-   * @param unmarked The placement of a table declared with Convex's own `defineTable`: hosted-only
-   * in an embedded schema, replicated when a plain Convex schema is read as one.
-   */
+  /** {@link Defined} */
   constructor(
     tables: Tables,
     options?: DefineSchemaOptions<true>,
@@ -219,20 +187,18 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     schemaMark.write(this, this);
   }
 
-  /** The hosted projection: local tables dropped, replicated tables reduced to their server fields. */
+  /** {@link Projected} */
   get tables(): HostedTables<Tables> {
-    // The hosted record is built by placement one table at a time; the mapped type over `Tables`
-    // is what that loop computes.
+    // docs/spec/runtime/schema.yaml, Projected
     return layout(this).hosted as HostedTables<Tables>;
   }
 
-  /** The schema `defineEmbeddedSchema` produced, from any copy of this module, or `undefined`. */
+  /** {@link Marked} */
   static decode(value: unknown): EmbeddedSchema | undefined {
     return schemaMark.decode(value);
   }
 
-  // `doc` and `id` are Convex's own `SchemaDefinition` members; a name outside the schema refuses
-  // as Convex's would.
+  // docs/spec/principles.yaml, Convex
   doc<Name extends string>(
     name: Name & keyof HostedTables<Tables>,
   ): DocValidator<Name, HostedTables<Tables>[Name & keyof HostedTables<Tables>]["validator"]> {
@@ -244,13 +210,13 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return v.id(name);
   }
 
-  /** The hosted schema's JSON, as Convex reads it at deploy: the projection {@link tables} names. */
+  /** {@link Projected} */
   export(): string {
     const hosted = defineSchema(this.tables, { schemaValidation: this.schemaValidation });
     return exportDefinition<string>(hosted);
   }
 
-  /** The placement and storage products the bundler serializes into the application artifact. */
+  /** {@link Analyzed} */
   get analysis(): EmbeddedSchemaAnalysis {
     return {
       placements: layout(this).placements,
@@ -278,12 +244,7 @@ function hostedTable<Schema extends GenericSchema, Name extends keyof Schema & s
 
 const schemaMark = /* @__PURE__ */ new Annotated<EmbeddedSchema>("convex-embedded:schema");
 
-/**
- * A schema's layout, each part derived the first time anything reads it: the bundler, the
- * deployment and a device's store read its placements and store, the deployment's export alone its
- * hosted projection, while a device's functions read their schema from the pack, so a device
- * evaluating its modules derives none of it.
- */
+/** {@link Derived} */
 class Layout {
   #placed: { placements: EmbeddedSchemaPlacements; store: StoreTables } | undefined;
   #hosted: GenericSchema | undefined;
@@ -333,8 +294,7 @@ function place(
     const merge = mergeFieldsForValidator(table.validator);
     const exported = exportDefinition<ExportedTableDefinition>(table);
     const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
-    // The device store evaluates database and search indexes; a staged or vector index is the
-    // deployment's alone.
+    // docs/spec/runtime/schema.yaml, Stored
     for (const index of exportedIndexes(exported)) {
       const remote = index.kind !== "database" && index.kind !== "search";
       indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
@@ -400,12 +360,7 @@ function place(
   return { placements, store: { tables: stored } };
 }
 
-/**
- * {@link Audience}: each sealed field names, in its own table, an id of a replicated table some
- * membership table's `e.readers` field names as its audience, and each membership table one
- * `e.readers` field over an id of a replicated table; and no index of any kind reads a sealed field
- * ({@link Unindexed}).
- */
+/** {@link Audience} {@link Unindexed} */
 function ensureAudiences(tables: GenericSchema): void {
   const replicated = (name: string) => tableMark.decode(tables[name]) === "replicated";
   const idOf = (fields: Record<string, GenericValidator>, field: string): string | undefined => {
@@ -478,39 +433,14 @@ function host(tables: GenericSchema, unmarked: "remote" | "replicated"): Generic
 
 const layoutMark = /* @__PURE__ */ new Annotated<Layout>("convex-embedded:schema-layout");
 
-// A module function, not a private member: a private member would make every separately bundled
-// declaration of `EmbeddedSchema` refuse another's instances.
+// docs/spec/runtime/schema.yaml, Marked
 function layout(schema: EmbeddedSchema): Layout {
   const held = layoutMark.decode(schema);
   if (held === undefined) throw new EmbeddedInvariantError("an embedded schema has no layout");
   return held;
 }
 
-/**
- * Defines a Convex schema with replicated and device-local table placement, as Convex's
- * `defineSchema`: export it as `convex/schema.ts`'s default, and Convex deploys its hosted
- * projection (local tables dropped, replicated tables reduced to their plain fields) while the
- * bundler lays out the device's store from the whole of it. A table declared with Convex's own
- * `defineTable` is hosted-only: replicated functions cannot read it. See `/guide/functions`.
- *
- * @typeParam Tables The application table definitions.
- * @param tables Table definitions created with {@link replicatedTable}, {@link localTable}, or
- * ordinary hosted Convex tables.
- * @param options Convex's `defineSchema` options.
- * @returns The schema consumed by embedded platform clients and component configuration.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an index over a collaborative field or
- * under a reserved name.
- * @example
- * ```ts
- * const schema = defineEmbeddedSchema({
- *   meta: replicatedTable({
- *     documentId: v.id("documents"),
- *     likes: e.count(),
- *     tags: e.set(v.string()),
- *   }).index("by_documentId", ["documentId"]),
- * });
- * ```
- */
+/** {@link Defined} {@link Stored} */
 export function defineEmbeddedSchema<Tables extends GenericSchema>(
   tables: Tables,
   options?: DefineSchemaOptions<true>,
@@ -518,7 +448,7 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
   return new EmbeddedSchema(tables, options);
 }
 
-/** @internal */
+/** {@link Replicated} */
 export function ensureReplicatedTable(tables: readonly string[], table: string): void {
   if (!tables.includes(table)) {
     throw hostedError(
@@ -528,7 +458,7 @@ export function ensureReplicatedTable(tables: readonly string[], table: string):
   }
 }
 
-/** @internal */
+/** {@link Replicated} */
 export function ensureReplicatedIndex(
   placements: EmbeddedSchemaPlacements,
   table: string,
@@ -561,17 +491,14 @@ interface ExportedTableDefinition {
   documentType: ValidatorJSON;
 }
 
-/**
- * Every index a table exports: the fields it reads, whether the device store can hold its kind,
- * and the call that declares it again on a hosted projection of the table.
- */
+/** {@link Stored} {@link Projected} */
 function exportedIndexes(exported: ExportedTableDefinition): Array<{
   name: string;
   paths: string[];
   kind: "database" | "staged database" | "search" | "staged search" | "vector" | "staged vector";
   declare: (table: TableDefinition) => TableDefinition;
 }> {
-  // A stored index always names at least one field; Convex types that as a non-empty tuple.
+  // docs/spec/runtime/schema.yaml, Stored
   const named = (index: IndexShape): [string, ...string[]] => {
     const [first, ...rest] = index.fields;
     if (first === undefined)
@@ -619,11 +546,7 @@ function exportedIndexes(exported: ExportedTableDefinition): Array<{
   ];
 }
 
-/**
- * The hosted projection of a replicated table: its server fields, every index declared again, and
- * the validator `.staged()` attached reduced the same way, which Convex then validates in the
- * background while the projection of the table's own validator stays enforced.
- */
+/** {@link Projected} */
 function projectTableForServer(
   name: string,
   table: TableDefinition,
@@ -651,15 +574,12 @@ function projectTableForServer(
   return result.staged(hostedValidator(staged));
 }
 
-/** A replicated table's validator as its hosted row holds it; a union declares no collaborative field. */
+/** {@link Projected} */
 function hostedValidator(validator: GenericValidator): GenericValidator {
   return validator.kind === "object" ? v.object(serverFields(validator.fields)) : validator;
 }
 
-/**
- * A replicated table's fields as its hosted row holds them: a collaborative one its rendered value,
- * absent until its first write, and which the run's write has already checked ({@link Rendered}).
- */
+/** {@link Projected} {@link Rendered} */
 function serverFields(fields: Record<string, GenericValidator>): Record<string, GenericValidator> {
   return Object.fromEntries(
     Object.entries(fields).map(([fieldName, field]) => {
@@ -670,11 +590,7 @@ function serverFields(fields: Record<string, GenericValidator>): Record<string, 
   );
 }
 
-/**
- * The validator `.staged()` attached to a table, which Convex keeps off its declared surface: a
- * device enforces the table's own validator, as the deployment does until the staged one is moved
- * into `defineTable`.
- */
+/** {@link Projected} */
 function stagedValidator(table: TableDefinition): GenericValidator | undefined {
   const staged: unknown = Reflect.get(table, "stagedValidator");
   return convexValidator(staged) ? staged : undefined;
@@ -735,14 +651,14 @@ function tryObjectFields(table: TableDefinition): Record<string, GenericValidato
   return validator.kind === "object" ? validator.fields : undefined;
 }
 
-/** Convex keeps `export()` off its declared surface; the definition's own method prints it. */
+/** {@link Projected} */
 function exportDefinition<Shape>(definition: object): Shape {
   const method: unknown = Reflect.get(definition, "export");
   if (typeof method !== "function") throw new EmbeddedDefinitionError("definition has no export()");
   return method.call(definition);
 }
 
-/** The device store's layout of one table: its indexed columns and the indexes over them. */
+/** {@link Stored} */
 function storeTable(
   name: string,
   placement: EmbeddedTablePlacement,
@@ -789,7 +705,7 @@ function storeTable(
   const searchIndexes = exported.searchIndexes
     .filter((index) => !remoteIndexes.includes(index.indexDescriptor))
     .map(({ indexDescriptor, searchField, filterFields }) => {
-      // A collaborative text is searched by its rendered text; no other collaborative field is.
+      // docs/spec/runtime/schema.yaml, Stored
       const text = mergeFields.some((held) => held.field === searchField && held.kind === "text");
       for (const field of [searchField, ...filterFields]) {
         if (merge.has(root(field)) && !(text && field === searchField)) {
@@ -859,10 +775,7 @@ export function ensurePhysicalIdentifiers(table: TableDef): void {
   }
 }
 
-/**
- * Index columns store order-preserving keys, so any value type is indexable (including a union
- * like `v.union(v.int64(), v.boolean())`); only the field's presence in the document is checked.
- */
+/** {@link Stored} */
 function declaresPath(validator: ValidatorJSON, segments: readonly string[]): boolean {
   const [segment, ...rest] = segments;
   if (segment === undefined) return true;
@@ -887,11 +800,7 @@ function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
   });
 }
 
-/**
- * A collaborative object holds no keys until the application writes one, so `{}` is the value every
- * `e.object` field materializes before its first edit. Fields that reject `{}` therefore declare a
- * field no reader can ever return; refuse it here rather than at the first read.
- */
+/** {@link Empty} */
 function ensureEmptyObject(field: string, validator: ValidatorJSON): void {
   const missing = requiredPath(validator, field);
   if (missing !== undefined) {
@@ -901,13 +810,7 @@ function ensureEmptyObject(field: string, validator: ValidatorJSON): void {
   }
 }
 
-/**
- * The first path in a validator an empty object cannot supply, or `undefined` when it admits `{}`.
- *
- * @remarks
- * This answers the same question `validateJson` would, but the schema zone may not reach the
- * runtime one, so the two change together.
- */
+/** {@link Empty} */
 function requiredPath(validator: ValidatorJSON, path: string): string | undefined {
   if (validator.type !== "object") return undefined;
   for (const [name, child] of Object.entries(validator.value)) {

@@ -6,51 +6,37 @@ import type { GenericValidator, ObjectType, Validator, VObject } from "convex/va
 import { versionValidator } from "../component/chunked/version";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Annotated, audienceMeta, fieldMeta, readersMeta, sealedMeta } from "./meta";
+import type { Audience } from "../../../../docs/spec/fields/sealed.yaml";
+import type {
+  Collaborative,
+  Defined,
+  Local,
+  Marked,
+  Replicated,
+  Versioned,
+} from "../../../../docs/spec/runtime/schema.yaml";
 
-/** Placement assigned to a table materialized by an embedded client. */
+/** {@link Defined} */
 export type EmbeddedTablePlacement = "replicated" | "local";
 
-/** Phantom marker used to preserve a table's embedded placement through type inference. */
+/** {@link Marked} */
 export interface EmbeddedTableValidator<Placement extends EmbeddedTablePlacement> {
   readonly __embeddedTablePlacement: Placement;
 }
 
 export type EmbeddedFields = Record<string, GenericValidator>;
-/** A document validator, as Convex's `defineTable` takes one: an object, or a union of objects. */
+/** {@link Replicated} */
 type EmbeddedDocument = Validator<Record<string, unknown>, "required", string>;
 type PlacedTable<
   Fields extends EmbeddedFields,
   Placement extends EmbeddedTablePlacement,
 > = TableDefinition<VObject<ObjectType<Fields>, Fields> & EmbeddedTableValidator<Placement>>;
 
-/**
- * Declares a table replicated between the device and hosted Convex, as Convex's `defineTable`
- * declares one: a device holds the rows a query it holds lists, `replicated.*` functions read and
- * write it on either side, and plain Convex functions read it on the deployment, where its rows
- * hold its plain fields only. Indexes and search indexes work on the device too; a staged or
- * vector index is the deployment's alone. See `/guide/functions`.
- *
- * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
- * Convex's `defineTable` takes. A union table declares no collaborative field and no `e.readers`.
- * @param documentSchema The table's document validator.
- * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for a collaborative field or `e.readers`
- * inside a union member, or an `e.*` field below the top level of the row.
- */
+/** {@link Replicated} {@link Collaborative} */
 export function replicatedTable<DocumentSchema extends EmbeddedDocument>(
   documentSchema: DocumentSchema,
 ): TableDefinition<DocumentSchema & EmbeddedTableValidator<"replicated">>;
-/**
- * Declares a table replicated between the device and hosted Convex, as Convex's `defineTable`
- * declares one. A field declared with an `e.*` builder is collaborative: concurrent writes merge.
- * See `/guide/functions` and `/features/collaborative-fields`.
- *
- * @typeParam DocumentSchema The table's Convex field validator map.
- * @param documentSchema The table's Convex field validators.
- * @returns A replicated table definition accepted by {@link defineEmbeddedSchema}.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an `e.*` field below the top level of
- * the row.
- */
+/** {@link Replicated} {@link Collaborative} */
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): PlacedTable<DocumentSchema, "replicated">;
@@ -60,8 +46,7 @@ export function replicatedTable(
   return place(defineTable(versioned(documentValidator(documentSchema))), "replicated");
 }
 
-/** The row's `embedded` version entries beside its collaborative fields, which the settle's fold
- * writes and no handler reads. */
+/** {@link Versioned} */
 function versioned(validator: GenericValidator): GenericValidator {
   if (validator.kind !== "object") return validator;
   const fields = Object.entries(validator.fields);
@@ -76,31 +61,14 @@ function versioned(validator: GenericValidator): GenericValidator {
   });
 }
 
-/** The row field holding its collaborative fields' version entries. */
+/** {@link Versioned} */
 export const EMBEDDED = "embedded";
 
-/**
- * Declares a table stored only on the device: `local.*` functions read and write it, it never
- * reaches the deployment, and `reset()` deletes it.
- *
- * @typeParam DocumentSchema The table's document validator: an object, or a union of objects, as
- * Convex's `defineTable` takes.
- * @param documentSchema The table's document validator.
- * @returns A device-local table definition accepted by {@link defineEmbeddedSchema}.
- */
+/** {@link Local} */
 export function localTable<DocumentSchema extends EmbeddedDocument>(
   documentSchema: DocumentSchema,
 ): TableDefinition<DocumentSchema & EmbeddedTableValidator<"local">>;
-/**
- * Declares a table stored only on the device: `local.*` functions read and write it, it never
- * reaches the deployment, and `reset()` deletes it.
- *
- * @typeParam DocumentSchema The table's Convex field validator map.
- * @param documentSchema The table's Convex field validators.
- * @returns A device-local table definition accepted by {@link defineEmbeddedSchema}.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` for an `e.*` field: a local table holds
- * plain fields only.
- */
+/** {@link Local} */
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): PlacedTable<DocumentSchema, "local">;
@@ -110,8 +78,7 @@ export function localTable(
   return place(defineTable(documentValidator(documentSchema)), "local");
 }
 
-// The placement rides on the table as a hidden property and on its validator type as a phantom
-// marker; the stamp is where the runtime mark becomes the type-level one.
+// docs/spec/runtime/schema.yaml, Marked
 function place<V extends GenericValidator, Placement extends EmbeddedTablePlacement>(
   table: TableDefinition<V>,
   placement: Placement,
@@ -120,8 +87,7 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
   const union = table.validator.kind === "union";
   for (const [field, validator] of documentFields(table.validator, helper)) {
     const meta = fieldMeta.decode(validator);
-    // A collaborative field's state is keyed by its path in every row of its table; a union
-    // member's field is absent from the rows of every other member.
+    // docs/spec/runtime/schema.yaml, Collaborative
     if (union && meta !== undefined) {
       throw new EmbeddedDefinitionError(
         `${helper} field ${field} is declared inside a union: a union table holds plain fields only`,
@@ -148,21 +114,21 @@ function place<V extends GenericValidator, Placement extends EmbeddedTablePlacem
   return tableMark.write(table, placement);
 }
 
-/** A field map's object validator, as Convex's `defineTable` builds one; a validator as given. */
+/** {@link Replicated} */
 function documentValidator(document: EmbeddedDocument | EmbeddedFields): GenericValidator {
   return convexValidator(document) ? document : v.object(document);
 }
 
 export const tableMark = new Annotated<EmbeddedTablePlacement>("convex-embedded:table");
 
-/** Convex's own test of a validator (convex-js `values/validator.ts` `isValidator`). */
+/** {@link Marked} */
 export function convexValidator(value: unknown): value is GenericValidator {
   return (
     typeof value === "object" && value !== null && Reflect.get(value, "isConvexValidator") === true
   );
 }
 
-/** Every field a document validator declares, each union member's in turn. */
+/** {@link Replicated} */
 function documentFields(
   validator: GenericValidator,
   helper: string,
@@ -173,7 +139,7 @@ function documentFields(
   throw new EmbeddedDefinitionError(`${helper} must declare an object or a union of objects`);
 }
 
-/** The `e.sealed`, `e.readers` or `e.audience` mark a field carries at its top level. */
+/** {@link Audience} */
 function audienceMark(validator: GenericValidator): string | undefined {
   if (sealedMeta.decode(validator) !== undefined) return "e.sealed";
   if (readersMeta.decode(validator) !== undefined) return "e.readers";
@@ -181,7 +147,7 @@ function audienceMark(validator: GenericValidator): string | undefined {
   return undefined;
 }
 
-/** Whether an `e.sealed` or `e.readers` mark sits below the top level of a field. */
+/** {@link Audience} */
 function nestedMark(validator: GenericValidator, below: boolean): boolean {
   if (
     below &&
@@ -204,9 +170,7 @@ function nestedMark(validator: GenericValidator, below: boolean): boolean {
   }
 }
 
-// An `e.object` key, a list item key and a tree node key declare their own kinds, so an `e.*`
-// there is a nested kind; anywhere else (a plain object's key, an array element, a union member)
-// the schema reads no kind, so an `e.*` there would be silently a plain value.
+// docs/spec/runtime/schema.yaml, Collaborative
 function hasNestedEmbeddedAnnotation(validator: GenericValidator): boolean {
   const misplaced = (value: GenericValidator, key: boolean, within: boolean): boolean => {
     const merge = fieldMeta.decode(value)?.merge;

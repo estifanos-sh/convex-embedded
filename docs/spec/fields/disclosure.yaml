@@ -38,6 +38,22 @@ Capability:
   from: [sync/pages.Unreturned, principles.Authorization, principles.Cost]
   checked: [disclosed]
 
+Unbuilt:
+  rule: >-
+    A required collaborative field a row was handed without, its key standing as `null`, is read
+    from the store at the handler's first read of it, on the calling thread, together with that key
+    of every row of the same read not yet read: only the row the handler read refuses a field the
+    store lacks, and each other row it lacks is left pending, asked for again only when read. A
+    value the handler assigned to a key before reading it is its own.
+  from: [Accessors, Failed, Absent]
+
+Released:
+  rule: >-
+    A run's end lets go of the rows it handed out, whose accessors would otherwise hold them in a
+    cycle only a collection frees; a row the handler kept past its run reads a key it reads then
+    alone, by its own `_id` and `_creationTime`.
+  from: [Accessors, principles.Cost]
+
 Returned:
   rule: >-
     A page's run on the deployment whose result holds a row it was handed with a top-level field

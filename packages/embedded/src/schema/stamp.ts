@@ -8,10 +8,7 @@ const counted = /* @__PURE__ */ new Annotated<Readonly<Record<string, number>>>(
   "convex-embedded:contexts",
 );
 
-/**
- * {@link Drift}: `manifest`, carrying beside it the schema analysis the bundler wrote with it, which `defineEmbedded` compares with the schema it is handed,
- * and the build's count of each module's context ({@link Guarded}), which its push holds back.
- */
+/** {@link Drift} {@link Guarded} */
 export function stampManifest<const Manifest extends object>(
   manifest: Manifest,
   analysis: SerializedAnalysis,
@@ -21,12 +18,12 @@ export function stampManifest<const Manifest extends object>(
   return stamp.write<Manifest>(manifest, analysis);
 }
 
-/** The analysis `manifest` was stamped with, or `undefined`. */
+/** {@link Drift} */
 export function decodeStamp(manifest: unknown): SerializedAnalysis | undefined {
   return decodeSerializedAnalysis(stamp.decode(manifest));
 }
 
-/** The contexts `manifest` was stamped with, or `undefined`. */
+/** {@link Guarded} */
 export function decodeContexts(manifest: unknown): Readonly<Record<string, number>> | undefined {
   const contexts = counted.decode(manifest);
   if (typeof contexts !== "object" || contexts === null) return undefined;

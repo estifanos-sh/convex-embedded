@@ -1,17 +1,16 @@
 import type { GenericValidator } from "convex/values";
 
 import { fieldMeta } from "./meta";
+import type { Composed } from "../../../../docs/spec/fields/kinds.yaml";
+import type { Kinds } from "../../../../docs/spec/runtime/schema.yaml";
 
-/**
- * How a document's value is written, key by key: a plain value is replaced whole, and a nested
- * kind is the container its law diffs. A list or tree item is a map, keyed as its object is.
- */
+/** {@link Kinds} {@link Composed} */
 export type Shape =
   | { readonly kind: "value" }
   | { readonly kind: "text" | "rich" | "count" | "set" }
   | Container;
 
-/** A shape that holds nested kinds: what `e.object`, `e.list` and `e.tree` declare. */
+/** {@link Composed} */
 export type Container =
   | { readonly kind: "map"; readonly keys: Readonly<Record<string, Shape>> }
   | {
@@ -20,12 +19,12 @@ export type Container =
     }
   | { readonly kind: "tree"; readonly item: Extract<Shape, { kind: "map" }> };
 
-/** A container shape as its metadata carries it, or `undefined` when it holds none. */
+/** {@link Composed} */
 export function decodeShape(value: unknown): Container | undefined {
   if (typeof value !== "object" || value === null || !("kind" in value)) return undefined;
   if (value.kind === "map")
     return "keys" in value && typeof value.keys === "object" && value.keys !== null
-      ? // Written by `mapOf` and carried as plain JSON: a map whose keys are shapes.
+      ? // docs/spec/runtime/schema.yaml, Exported
         { kind: "map", keys: value.keys as Readonly<Record<string, Shape>> }
       : undefined;
   if (!("item" in value)) return undefined;
@@ -41,7 +40,7 @@ export function decodeShape(value: unknown): Container | undefined {
 
 const VALUE: Shape = Object.freeze({ kind: "value" });
 
-/** The shape a validator declares: its nested kinds, or a plain value replaced whole. */
+/** {@link Composed} */
 export function shapeOf(validator: GenericValidator): Shape {
   const merge = fieldMeta.decode(validator)?.merge;
   if (merge !== undefined)
@@ -51,7 +50,7 @@ export function shapeOf(validator: GenericValidator): Shape {
   return Object.values(map.keys).some((shape) => shape.kind !== "value") ? map : VALUE;
 }
 
-/** An object validator's keys as a map shape, each key's own shape. */
+/** {@link Composed} */
 export function mapOf(validator: GenericValidator): Extract<Shape, { kind: "map" }> {
   const fields: Readonly<Record<string, GenericValidator>> =
     validator.kind === "object" ? validator.fields : {};

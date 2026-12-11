@@ -1,13 +1,9 @@
 import type { GenericValidator } from "convex/values";
 
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Call, File } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Audience, Call, File } from "../../../../docs/spec/fields/sealed.yaml";
 
-/**
- * What `e.sealed` marks a validator with: its plaintext's validator, the field naming its
- * audience, and the one table field it sits at, which the schema places once it is defined. A
- * sealed argument declared with the same validator binds that table and field ({@link Call}).
- */
+/** {@link Audience} {@link Call} */
 export class Veil {
   #placed: { readonly table: string; readonly field: string } | undefined;
 
@@ -16,15 +12,12 @@ export class Veil {
     readonly audience: string,
   ) {}
 
-  /**
-   * Whether it seals a file: a `v.id("_storage")` held plain, the bytes it names sealed in its
-   * place ({@link File}).
-   */
+  /** {@link File} */
   get file(): boolean {
     return this.validator.kind === "id" && this.validator.tableName === "_storage";
   }
 
-  /** The table field this validator sits at, once a schema placed it. */
+  /** {@link Call} */
   get placed(): { readonly table: string; readonly field: string } | undefined {
     return this.#placed;
   }

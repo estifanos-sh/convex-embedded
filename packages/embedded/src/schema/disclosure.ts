@@ -1,20 +1,21 @@
 import { compare } from "../lib/compare";
 import { record } from "../lib/record";
-import type { Accessors, Lazy } from "../../../../docs/spec/fields/disclosure.yaml";
+import type {
+  Accessors,
+  Lazy,
+  Released,
+  Unbuilt,
+} from "../../../../docs/spec/fields/disclosure.yaml";
 
-/** One collaborative field a table declares, as a row handed to a handler carries it. */
+/** {@link Accessors} */
 export interface Declared {
   readonly field: string;
   readonly optional?: boolean;
 }
 
-/** The store a run reads an unbuilt field from on first read, on the calling thread. */
+/** {@link Unbuilt} */
 export interface Rows {
-  /**
-   * The value of the top-level key holding `fields` in each row `ids` name, each created at its
-   * time in `times`, by id; a row holding nothing under it is left out. Only the row `read` names,
-   * the one the handler read, refuses a field the store lacks; another such row is named `pending`.
-   */
+  /** {@link Unbuilt} */
   read(
     table: string,
     ids: readonly string[],
@@ -22,21 +23,17 @@ export interface Rows {
     fields: readonly string[],
     read: string | undefined,
   ): { values: ReadonlyMap<string, unknown>; pending: ReadonlySet<string> };
-  /** Told each collaborative field the handler first reads, as the run's reads. */
+  /** {@link Accessors} */
   disclose(table: string, field: string): void;
 }
 
-/** A top-level key holding collaborative fields, and the fields under it. */
+/** {@link Accessors} */
 interface Root {
   readonly key: string;
   readonly names: readonly string[];
 }
 
-/**
- * The rows of one read, as they were read: their ids and creation times by index. A run's end
- * lets go of its rows (`Disclosure.close`): each row's accessors reach them, so the two would
- * otherwise stand in a cycle only a collection frees.
- */
+/** {@link Released} */
 interface Handed {
   readonly table: string;
   readonly rows: Record<string, unknown>[];
@@ -44,28 +41,21 @@ interface Handed {
   readonly times: number[];
 }
 
-/** A key of one read's rows not yet read. */
+/** {@link Unbuilt} */
 interface Unread {
   readonly handed: Handed;
   readonly root: Root;
-  /** The index in `handed` of each row holding the key unread. */
+  /** {@link Unbuilt} */
   rows: number[];
-  /** What a row was read with under the key, by its index, where it carried one. */
+  /** {@link Accessors} */
   readonly carried: Map<number, unknown>;
-  /** The rows the handler assigned the key before reading it, which keep what it assigned. */
+  /** {@link Unbuilt} */
   assigned: WeakSet<object> | undefined;
-  /** Whether a read asked for every row: a row left pending is asked for again only when read. */
+  /** {@link Unbuilt} */
   asked: boolean;
 }
 
-/**
- * The collaborative fields a query reads, derived from its handler rather than declared
- * ({@link Accessors}, {@link Lazy}). Each row the handler receives holds its collaborative keys as
- * accessors: the first read of one records it as read, of the rows handed with it, and from then
- * on it is a plain data property holding what the row carried, so an edit of a field the handler
- * never reads never runs the query again. A required key the row lacks is asked of the store, which
- * refuses the row the handler read.
- */
+/** {@link Accessors} {@link Lazy} {@link Unbuilt} */
 export class Disclosure {
   readonly #rows: Rows;
   readonly #read = new Map<string, Set<string>>();
@@ -82,12 +72,7 @@ export class Disclosure {
     this.#rows = rows;
   }
 
-  /**
-   * Hands `documents`, the rows of one read, to the handler: in each, every top-level key holding
-   * one of `declared` becomes an accessor. The rows become the handler's: the caller hands over
-   * objects nothing else reads. `unbuilt` says which required keys a row lacks, each standing in its
-   * row as `null`, row by row, each row's keys in name order; a key a row lacks it does not hold.
-   */
+  /** {@link Accessors} {@link Unbuilt} */
   watch(
     table: string,
     documents: readonly unknown[],
@@ -137,8 +122,7 @@ export class Disclosure {
     return {
       get(this: object): unknown {
         take(this);
-        // A getter copied onto another object would find itself there again; a row the read
-        // did not reach still holds it.
+        // docs/spec/fields/disclosure.yaml, Accessors
         const own = Reflect.getOwnPropertyDescriptor(this, key);
         return own?.get === undefined ? Reflect.get(this, key) : undefined;
       },
@@ -151,16 +135,13 @@ export class Disclosure {
     };
   }
 
-  /**
-   * Ends the run's hold on the rows it handed out. A row the handler kept past its run reads a
-   * key it reads then alone, by its own `_id` and `_creationTime`.
-   */
+  /** {@link Released} */
   close(): void {
     for (const handed of this.#handed) handed.rows.length = 0;
     this.#handed.length = 0;
   }
 
-  /** Reads a key of one read's rows, recording the fields under it as read. */
+  /** {@link Accessors} */
   #take(waiting: Unread, self: object): void {
     const { handed, root } = waiting;
     const { table } = handed;
@@ -204,7 +185,7 @@ export class Disclosure {
     waiting.rows = left;
   }
 
-  /** `key` of a handed row as a plain data property holding `value`, read from then on. */
+  /** {@link Accessors} */
   #give(row: object, key: string, value: unknown): void {
     const data = this.#data;
     data.value = value;
@@ -212,7 +193,7 @@ export class Disclosure {
     data.value = undefined;
   }
 
-  /** `declared` grouped by the top-level key each field sits under, in key order, kept per table. */
+  /** {@link Accessors} */
   #roots(declared: readonly Declared[]): readonly Root[] {
     const known = this.#layouts.get(declared);
     if (known !== undefined) return known;

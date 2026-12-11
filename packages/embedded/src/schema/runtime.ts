@@ -4,12 +4,9 @@ import { Domain } from "../lib/domain";
 import { canonicalText } from "../lib/hash";
 import type { StoreSchema } from "../storage/types";
 import { EmbeddedSchema, ensurePhysicalIdentifiers, type StoreTables } from "./define";
+import type { Derived } from "../../../../docs/spec/runtime/schema.yaml";
 
-/**
- * The device store layout: an application's tables and the component's. Only the bundler and the
- * hosts that open a store read it; the device bundle never reaches this module, so a device boot
- * does not evaluate the component's schema.
- */
+/** {@link Derived} */
 export class RuntimeSchema implements StoreSchema {
   readonly hash: string;
   readonly tables: StoreSchema["tables"];
