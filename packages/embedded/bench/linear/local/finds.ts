@@ -8,6 +8,27 @@ export const add = local.mutation({
   handler: async (ctx, { title }) => await ctx.db.insert("finds", { title }),
 });
 
+/** `n` rows titled `title`, in one mutation. */
+export const addMany = local.mutation({
+  args: { title: v.string(), n: v.number() },
+  handler: async (ctx, { title, n }) => {
+    for (let at = 0; at < n; at += 1) await ctx.db.insert("finds", { title });
+    return null;
+  },
+});
+
+/** A page of the rows `query` matches, best first, each by its creation time. */
+export const searched = local.query({
+  args: { query: v.string(), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { query, paginationOpts }) => {
+    const page = await ctx.db
+      .query("finds")
+      .withSearchIndex("search_title", (q) => q.search("title", query))
+      .paginate(paginationOpts);
+    return { ...page, page: page.page.map((row) => row._creationTime) };
+  },
+});
+
 /** The creation time of every row, in creation order. */
 export const times = local.query({
   args: {},

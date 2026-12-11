@@ -218,6 +218,7 @@ mod saved;
 mod savepoint;
 mod scheduled;
 mod sealer;
+mod searched;
 mod seeded;
 mod shared;
 mod siblings;
@@ -395,6 +396,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("structured") => structured::run(&args[1..]),
         Some("shared") => shared::run(&args[1..]),
         Some("found") => found::run(&args[1..]),
+        Some("searched") => searched::run(&args[1..]),
         Some("watched") => watched::run(&args[1..]),
         Some("stand") => stand::run(&args[1..]),
         Some("cleared") => cleared::run(&args[1..]),
@@ -408,7 +410,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("host") => host::run(),
         _ => {
             eprintln!(
-                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | members | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
+                "usage: bench-core scale sealer | device | deleted | dormant | revised | rolled | auth | failover | carry | schedule | sign | fresh | typing | bounded | taken | slid | keysload | members | owned | paired | spaced | answers | heavy | devtools | rejected | mixed | savepoint | reversed | papers | parity | parts | joins | keeps | parented | roomless | ended | closed | closed-core | overrun | first | idle | received | foreign | denied | epochs | standing | forwarded | collected | seeded | archived | restored | spread | refiled | resent | pushed | child | unread | answered | removed | keystroke | lazy | refused | structured | shared | found | searched | watched | stand | cleared | masked | entered | fielded | held | inserted | written | tick | host"
             );
             ExitCode::FAILURE
         }

@@ -84,6 +84,13 @@ pub static HELD_SHOWN: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
     std::sync::atomic::AtomicU64::new(0),
 ];
+/// The stored rows a search read the bodies of, and the index heads it read, which the bench
+/// reads (docs/spec/search/cost.yaml, Search).
+#[cfg(feature = "counters")]
+pub static SEARCHED: [std::sync::atomic::AtomicU64; 2] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
 /// The transactions the store committed, which the bench reads.
 #[cfg(feature = "counters")]
 pub static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

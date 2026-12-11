@@ -128,6 +128,8 @@ impl Txn<'_> {
             .filter(|(id, _, _, _)| !staged.holds(id))
             .map(|(id, _, time, _)| (id.clone(), *time))
             .collect::<Vec<_>>();
+        #[cfg(feature = "counters")]
+        crate::SEARCHED[0].fetch_add(stored.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let mut rows_read = Objects::default();
         self.rows_read(&runtime, &stored, &mut rows_read)?;
         Ok(SearchRanked {
@@ -385,6 +387,8 @@ fn merged(
                 }
             }
         }
+        #[cfg(feature = "counters")]
+        crate::SEARCHED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (head, id) = search
             .named(number)?
             .ok_or_else(|| broken("a posting has no head", &number.to_string()))?;

@@ -1273,6 +1273,7 @@ const scaleRace = async (prefix: string, costs: boolean): Promise<void> => {
     ["core directory members", core, ["scale", "members", pack, join(stores, "members")]],
     ["core own stand-ins", core, ["scale", "owned", pack, join(stores, "owned")]],
     ["core wrong answers", core, ["scale", "found", pack, join(stores, "found")]],
+    ["core search pages", core, ["scale", "searched", pack, join(stores, "searched")]],
     ["core unrelated writes", core, ["scale", "watched", pack, join(stores, "watched")]],
     [
       "core nested inserts",

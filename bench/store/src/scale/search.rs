@@ -8,6 +8,9 @@
 //!   each name one row, beside sixteen more terms the last token prefixes, past what the search
 //!   scores, that `n` rows hold between them. Choosing the terms reads a key a term, never their
 //!   postings.
+//! - `search filter` (S17): a search whose filter admits 16 of the rows holding its term, spread
+//!   among `n` more the filter refuses. It reads the heads of the rows the filter admits, never the
+//!   others' (docs/spec/search/cost.yaml, Search).
 //! - `own rows` (C3): a mutation inserting `n` rows into a table that holds no committed row,
 //!   then searching a term they hold: it ranks each of them
 //!   (docs/spec/search/consistency.yaml, Staged).
@@ -42,7 +45,7 @@ fn notes() -> StoreSchema {
             indexes: Vec::new(),
             search_indexes: vec![IndexDef {
                 name: INDEX.to_owned(),
-                fields: vec!["title".to_owned()],
+                fields: vec!["title".to_owned(), "run".to_owned()],
                 columns: None,
             }],
         })],
@@ -109,6 +112,22 @@ fn insert(store: &EmbeddedStore, at: usize, title: String) -> Result<(), Storage
         root: true,
     };
     write(store, &insert, "title", Value::String(title))
+}
+
+/// A row titled `title` in run `run`.
+fn filed(store: &EmbeddedStore, at: usize, title: &str, run: &str) -> Result<(), StorageError> {
+    let insert = RunWrite::Insert {
+        table: NOTES.to_owned(),
+        id: note(at),
+        root: true,
+    };
+    let mut row = Object::new();
+    row.insert("title", Value::String(title.to_owned()));
+    row.insert("run", Value::String(run.to_owned()));
+    store
+        .run()
+        .write(&insert, ROOM, &Value::Object(row).encode())?;
+    Ok(())
 }
 
 /// What the engine was asked so far: its lookups and scans, and the entries its scans stepped onto.
@@ -186,6 +205,47 @@ fn prefixed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(work)
 }
 
+/// The heads read, and the engine's work, to rank a search of one term whose filter admits 16 of
+/// the rows holding it, beside `n` more that hold it in another run.
+fn filtered(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
+    let store = open(dir, &format!("scale-search-filter-{n}"))?;
+    start(&store)?;
+    // The admitted rows spread evenly among the refused, so each costs the walk a seek.
+    for at in 0..16 + n {
+        let step = n / 16 + 1;
+        let run = if at % step == 0 && at / step < 16 {
+            "a"
+        } else {
+            "b"
+        };
+        filed(&store, at, "needle", run)?;
+    }
+    finish(&store)?;
+    let mut values = Object::new();
+    values.insert("f0", Value::String("a".to_owned()));
+    let values = Value::Object(values).encode();
+    let spec = SearchSpec {
+        table: NOTES.to_owned(),
+        index: INDEX.to_owned(),
+        query: "needle".to_owned(),
+        filters: vec!["run".to_owned()],
+        filter_values: Some(&values),
+        ..SearchSpec::default()
+    };
+    let heads = storage::SEARCHED[1].load(std::sync::atomic::Ordering::Relaxed);
+    let before = work(&store);
+    let ranked = store.doc().search().read(&spec, 0)?;
+    let work = work(&store) - before;
+    let heads = storage::SEARCHED[1].load(std::sync::atomic::Ordering::Relaxed) - heads;
+    if ranked.ids.len() != 16 {
+        return Err(StorageError::Invariant(format!(
+            "a filtered search ranked {} rows, not 16",
+            ranked.ids.len()
+        )));
+    }
+    Ok((heads, work))
+}
+
 /// How many of the `n` rows a mutation inserted into a table with no committed row its search of
 /// their term fails to rank.
 fn unranked(dir: &Path, n: usize) -> Result<u64, StorageError> {
@@ -243,6 +303,23 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         1_000,
         prefixed(dir, 1_000)?,
         prefixed(dir, 10_000)?,
+    );
+    let (small, large) = (filtered(dir, 1_000)?, filtered(dir, 10_000)?);
+    flat &= super::flat(
+        "S17",
+        "search filter",
+        "heads a filtered search reads",
+        1_000,
+        small.0,
+        large.0,
+    );
+    flat &= super::flat(
+        "S17",
+        "search filter work",
+        unit,
+        1_000,
+        small.1,
+        large.1,
     );
     let owned = super::none(
         "C3",
