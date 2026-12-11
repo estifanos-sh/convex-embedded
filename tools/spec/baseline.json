@@ -15,7 +15,7 @@
     "crates/sequence": 2160,
     "crates/storage": 8160,
     "crates/value": 0,
-    "packages/embedded/src": 75,
+    "packages/embedded/src": 0,
     "packages/embedded/src/browser": 0,
     "packages/embedded/src/bun": 0,
     "packages/embedded/src/bundler": 0,

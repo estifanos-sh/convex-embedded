@@ -1,0 +1,82 @@
+# Entries: the package's root entry modules an application imports (`/browser`, `/devtools`,
+# `/test`) and the module types the bundler's virtual modules and the spec's citations declare.
+
+Browser:
+  rule: >-
+    The `/browser` entry's `ConvexEmbeddedClient` is the client (runtime/client.yaml, Surface) over
+    a dedicated worker's OPFS runtime: the page realm keeps its lifecycle and API, the worker the
+    durable store and every merge, and an origin's tabs share that one store (runtime/tabs.yaml,
+    Leader). It is built only by a bundler adapter (`/vite`, `/unplugin`), whose identity module
+    hands it the bundle identity, the device's functions and the shell's worker URL
+    (runtime/bundler.yaml, Rendered); an identity or function list that does not decode refuses the
+    construction `EMBEDDED_DEFINITION`. Constructing it opens neither worker nor store: `open()` or
+    the first call does (runtime/client.yaml, Opened) and rejects when the worker cannot load the
+    adapter's module, and a Convex option the device cannot honour is `EMBEDDED_UNSUPPORTED`.
+  from:
+    [
+      runtime/client.Surface,
+      runtime/client.Opened,
+      runtime/client.Identity,
+      runtime/bundler.Rendered,
+      runtime/tabs.Leader,
+      principles.Typed,
+    ]
+
+Installed:
+  rule: >-
+    A browser client installs the app shell (runtime/shell.yaml, Cold) once, when its local
+    runtime's open first settles, its local status leaving idle and unopened, never at
+    construction: the shell's install precaches every file the build wrote, the device pack's
+    among them, and would otherwise contend with the store's open for the network. A build naming
+    no shell worker unregisters the one an earlier build left (runtime/shell.yaml, Dev).
+  from: [Browser, runtime/shell.Cold, runtime/shell.Dev, runtime/shell.Update, principles.Events]
+
+Devtools:
+  rule: >-
+    The `/devtools` entry's `EmbeddedDevtools.open(client, options)` mounts the panel
+    (runtime/client.yaml, Panel) for an open client in a host element appended to `target`
+    (`document.body` when none is named), closed unless `defaultOpen`, anchored in the corner
+    `position` names (`bottom-right` when none is); it reaches the DOM and throws where none is.
+    `close()`, or disposing it, removes the panel and its host and stops every subscription it
+    opened, once: a second close does nothing. The application closes it before removing its
+    target.
+  from: [runtime/client.Panel, principles.Explicit]
+
+Tested:
+  rule: >-
+    The `/test` entry's `register(t, name)` registers the embedded component with a `convex-test`
+    instance under the name `convex.config.ts` gives it (`embedded` when none is), as
+    `app.use(embedded)` does, and returns the component's API as `components.<name>` types it. The
+    modules it hands are the component's published function modules by path, with its
+    `_generated` entry placing their root as `convex-test` reads a component's `import.meta.glob`,
+    so a test runs the code a deployment runs. The instance is typed by the `registerComponent` it
+    must declare (`convex-test` 0.0.62 and later; earlier ones return nothing), and the default
+    export carries `register`, the component's schema and its modules for a test that wires the
+    component itself.
+  from: [principles.Convex, principles.OnePath]
+
+Registry:
+  rule: >-
+    The registry's `pack` is the device pack a host places (runtime/pack/place.yaml, Placed): the
+    manifest's `root` and each file placed by name, its sections then its manifest, with its length
+    and, in a browser build, the URL its bundler serves it from; ICU's section is placed from the
+    package and never named. A Metro build names no URL, its files lying beside the app's
+    JavaScript bundle or served by the server that serves it (runtime/pack/place.yaml, Served).
+    `key` is the hexadecimal public key a signed build's manifest is verified under
+    (runtime/pack/signature.yaml, Trusted); an unsigned build names none, and a bundle with no pack
+    names an empty root and no files.
+  from:
+    [
+      runtime/bundler.Rendered,
+      runtime/pack/place.Placed,
+      runtime/pack/place.Served,
+      runtime/pack/signature.Trusted,
+    ]
+
+Cited:
+  rule: >-
+    A spec file a citation imports (`import type { Rule } from ".../docs/spec/sync/pages.yaml"`) is
+    an untyped module to the package's own type check, which maps no spec content; only the spec
+    check (`tsconfig.spec.json`) maps the file itself, so a citation of a rule the file does not
+    hold fails there.
+  from: [principles.Typed, principles.OnePath]

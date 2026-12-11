@@ -3,22 +3,20 @@
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import { Panel } from "./devtools/panel";
 import type { EmbeddedClient } from "./client/client";
+import type { Devtools } from "../../../docs/spec/runtime/entries.yaml";
+import type { Panel as Shown } from "../../../docs/spec/runtime/client.yaml";
 
-/** Options for the browser-only embedded devtools panel. */
+/** {@link Devtools} */
 export interface EmbeddedDevtoolsOptions {
-  /** Whether the panel opens immediately. @defaultValue `false` */
+  /** {@link Devtools} */
   defaultOpen?: boolean;
-  /** Corner in which the panel is initially anchored. @defaultValue `"bottom-right"` */
+  /** {@link Devtools} */
   position?: "bottom-left" | "bottom-right" | "top-left" | "top-right";
-  /** DOM node that receives the devtools host. @defaultValue `document.body` */
+  /** {@link Devtools} */
   target?: HTMLElement;
 }
 
-/**
- * The browser-only embedded devtools panel for an open client.
- *
- * @remarks Call {@link EmbeddedDevtools.close} before its target is removed.
- */
+/** {@link Devtools} {@link Shown} */
 export class EmbeddedDevtools {
   private readonly panel: Panel;
   private readonly host = document.createElement("div");
@@ -36,14 +34,7 @@ export class EmbeddedDevtools {
     });
   }
 
-  /**
-   * Mounts the panel for an open client.
-   *
-   * @param client The open client whose trace and connection state the panel shows.
-   * @param options Panel placement.
-   * @returns The mounted panel; {@link EmbeddedDevtools.close} removes it and its subscriptions.
-   * @throws When called outside a DOM-capable browser environment.
-   */
+  /** {@link Devtools} */
   static open(client: EmbeddedClient, options: EmbeddedDevtoolsOptions = {}): EmbeddedDevtools {
     const devtools = new EmbeddedDevtools(client, options);
     (options.target ?? document.body).append(devtools.host);
@@ -51,7 +42,7 @@ export class EmbeddedDevtools {
     return devtools;
   }
 
-  /** Removes the panel and stops what it opened. Idempotent. */
+  /** {@link Devtools} */
   close(): void {
     if (this.state.kind === "closed") return;
     this.state = { kind: "closed" };
