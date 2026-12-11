@@ -385,6 +385,8 @@ impl Watches {
             ..
         }) = view.retained.as_mut()
         {
+            #[cfg(feature = "counters")]
+            let _touching = storage::Phase::enter("watch readback");
             reading.touch(entry, &store, (&moved, &withheld))?;
         }
         let (held, archived) = view.edits.read(&store, &reads.set.docs)?;

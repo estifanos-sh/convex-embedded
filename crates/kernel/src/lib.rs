@@ -75,6 +75,8 @@ pub use crate::setup::{Setup, Unit};
 use crate::slot::Slot;
 #[cfg(feature = "counters")]
 pub use crate::watches::Queued;
+#[cfg(feature = "counters")]
+pub use crate::watches::Refiled;
 use crate::watches::Watches;
 
 /// docs/spec/sync/pages.yaml, Projected

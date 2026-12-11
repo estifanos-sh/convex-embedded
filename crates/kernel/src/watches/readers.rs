@@ -138,20 +138,6 @@ pub(crate) struct Readers {
 }
 
 impl Readers {
-    fn add_read(&mut self, reader: Reader, reads: &ReadSet) {
-        for table in tables(reads) {
-            self.enter_table(reader, table);
-        }
-        self.add_whole(reader, reads);
-        for (table, ids) in &reads.docs {
-            let named = named(reads, table);
-            self.add_rows(reader, table, ids.iter(), &named);
-        }
-        self.add_points(reader, reads);
-        self.add_windows(reader, reads);
-        self.add_unnamed(reader, &reads.unnamed);
-    }
-
     pub(crate) fn delete(&mut self, reader: Reader, reads: &ReadSet) {
         self.delete_read(reader, reads);
         self.delete_shown(reader, &reads.shown);
@@ -173,17 +159,8 @@ impl Readers {
 
     /// docs/spec/runtime/dispatch.yaml, Readers
     pub(crate) fn refile(&mut self, reader: Reader, old: &ReadSet, new: &ReadSet, copy: bool) {
-        if old.disclosed != new.disclosed {
-            self.delete_read(reader, old);
-            self.add_read(reader, new);
-            if copy {
-                self.delete_shown(reader, &old.shown);
-                self.add_shown(reader, &new.shown);
-            }
-            return;
-        }
         self.refile_tables(reader, old, new);
-        if old.whole != new.whole {
+        if old.whole != new.whole || old.disclosed != new.disclosed {
             self.delete_whole(reader, old);
             self.add_whole(reader, new);
         }
@@ -213,10 +190,25 @@ impl Readers {
                     let (Some((table, left)), Some((_, right))) = (olds.next(), news.next()) else {
                         break;
                     };
+                    let (was, now) = (named(old, table), named(new, table));
                     if left != right {
-                        let named = named(new, table);
-                        self.delete_rows(reader, table, left.difference(right), &named);
-                        self.add_rows(reader, table, right.difference(left), &named);
+                        self.delete_rows(reader, table, left.difference(right), &was);
+                        self.add_rows(reader, table, right.difference(left), &now);
+                    }
+                    if was != now {
+                        let gone: Vec<&String> = was
+                            .iter()
+                            .copied()
+                            .filter(|field| !now.contains(field))
+                            .collect();
+                        let came: Vec<&String> = now
+                            .iter()
+                            .copied()
+                            .filter(|field| !was.contains(field))
+                            .collect();
+                        let kept = left.intersection(right);
+                        self.delete_fields(reader, table, kept.clone(), &gone);
+                        self.add_fields(reader, table, kept, &came);
                     }
                 }
             }
@@ -363,11 +355,6 @@ impl Readers {
         number
     }
 
-    fn enter_table(&mut self, reader: Reader, table: &str) {
-        let number = self.number(table);
-        self.enter_number(reader, number);
-    }
-
     fn enter_number(&mut self, reader: Reader, number: usize) {
         if let Some(readers) = self.tables.get_mut(number) {
             readers.insert(reader);
@@ -442,6 +429,17 @@ impl Readers {
                 rows.entry(Arc::clone(id)).or_default().insert(reader);
             }
         }
+        self.add_fields(reader, table, ids, named);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn add_fields<'a>(
+        &mut self,
+        reader: Reader,
+        table: &str,
+        ids: impl Iterator<Item = &'a Arc<str>>,
+        named: &[&String],
+    ) {
         if named.is_empty() {
             return;
         }
@@ -472,6 +470,20 @@ impl Readers {
                 leave(rows, id, reader);
             }
         }
+        self.delete_fields(reader, table, ids, named);
+    }
+
+    /// docs/spec/runtime/dispatch.yaml, Readers
+    fn delete_fields<'a>(
+        &mut self,
+        reader: Reader,
+        table: &str,
+        ids: impl Iterator<Item = &'a Arc<str>>,
+        named: &[&String],
+    ) {
+        if named.is_empty() {
+            return;
+        }
         let Some(by_row) = self.fields.get_mut(table) else {
             return;
         };
@@ -491,12 +503,6 @@ impl Readers {
         }
         if by_row.is_empty() {
             self.fields.remove(table);
-        }
-    }
-
-    fn add_points(&mut self, reader: Reader, reads: &ReadSet) {
-        for point in &reads.points {
-            self.add_point(reader, point);
         }
     }
 
@@ -851,5 +857,47 @@ fn leave<K: std::borrow::Borrow<str> + Ord>(
     readers.remove(&reader);
     if readers.is_empty() {
         map.remove(key);
+    }
+}
+
+/// docs/spec/runtime/kernel.yaml, Gauged; docs/spec/runtime/dispatch.yaml, Readers
+#[cfg(feature = "counters")]
+pub struct Refiled {
+    readers: Readers,
+    old: ReadSet,
+    new: ReadSet,
+}
+
+#[cfg(feature = "counters")]
+impl Refiled {
+    #[must_use]
+    pub fn new(rows: usize) -> Self {
+        let read = |fields: &[&str]| ReadSet {
+            docs: BTreeMap::from([
+                (
+                    "rows".to_owned(),
+                    (0..rows).map(|at| Arc::from(at.to_string())).collect(),
+                ),
+                ("notes".to_owned(), BTreeSet::from([Arc::from("held")])),
+            ]),
+            disclosed: vec![crate::handlers::tracker::ReadFields {
+                table: "notes".to_owned(),
+                fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+            }],
+            ..ReadSet::empty()
+        };
+        let old = read(&["body"]);
+        let mut readers = Readers::default();
+        readers.refile(1, &ReadSet::empty(), &old, false);
+        Self {
+            readers,
+            old,
+            new: read(&["body", "title"]),
+        }
+    }
+
+    pub fn refile(&mut self) {
+        self.readers.refile(1, &self.old, &self.new, false);
+        self.readers.refile(1, &self.new, &self.old, false);
     }
 }

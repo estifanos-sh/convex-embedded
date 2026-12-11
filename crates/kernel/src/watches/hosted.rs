@@ -212,12 +212,18 @@ impl View {
             heard.pages(watch, &mut self.heard, Vec::new());
             return;
         }
+        if !reading.unpaged() {
+            return;
+        }
         let mut pages = Err(StorageError::Ended);
         let ran = store.job(&mut |store| {
             pages = store.remote().doc().pages(&entry.key);
         });
         match ran.and(pages) {
-            Ok(pages) => heard.pages(watch, &mut self.heard, pages),
+            Ok(pages) => {
+                reading.paged();
+                heard.pages(watch, &mut self.heard, pages);
+            }
             Err(_) => heard.unread(watch),
         }
     }

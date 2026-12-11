@@ -25,6 +25,8 @@ use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
 pub(crate) use self::hosted::{Lens, Link};
+#[cfg(feature = "counters")]
+pub use self::readers::Refiled;
 
 struct Watched {
     /// docs/spec/runtime/kernel.yaml, Watched
@@ -378,7 +380,11 @@ impl Watches {
             }
             entry.reads = reads;
         }
+        #[cfg(feature = "counters")]
+        let hearing = storage::Phase::enter("watch heard");
         entry.view.hear(watch, &mut self.heard, &self.store);
+        #[cfg(feature = "counters")]
+        drop(hearing);
         let holds = awaits && self.holds(watch, &shown);
         self.hold(watch, holds);
         if !holds {

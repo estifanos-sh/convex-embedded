@@ -41,9 +41,8 @@ impl Heard {
         }
     }
 
-    pub(super) fn results(&mut self, watch: Watch, filed: &mut Filed, mut ids: Vec<Arc<str>>) {
-        ids.sort_unstable();
-        ids.dedup();
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) fn results(&mut self, watch: Watch, filed: &mut Filed, ids: Vec<Arc<str>>) {
         refile(&mut self.results, watch, &filed.results, &ids);
         filed.results = ids;
     }
@@ -105,11 +104,33 @@ fn refile<K: Ord + Hash + Clone>(
     held: &[K],
     now: &[K],
 ) {
-    for gone in difference(held, now) {
-        leave(map, gone, watch);
-    }
-    for came in difference(now, held) {
-        map.entry(came.clone()).or_default().insert(watch);
+    let (mut held, mut now) = (held.iter().peekable(), now.iter().peekable());
+    loop {
+        match (held.peek(), now.peek()) {
+            (None, None) => break,
+            (Some(gone), None) => {
+                leave(map, *gone, watch);
+                held.next();
+            }
+            (None, Some(came)) => {
+                map.entry((*came).clone()).or_default().insert(watch);
+                now.next();
+            }
+            (Some(gone), Some(came)) => match gone.cmp(came) {
+                std::cmp::Ordering::Less => {
+                    leave(map, *gone, watch);
+                    held.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    map.entry((*came).clone()).or_default().insert(watch);
+                    now.next();
+                }
+                std::cmp::Ordering::Equal => {
+                    held.next();
+                    now.next();
+                }
+            },
+        }
     }
 }
 
@@ -124,9 +145,4 @@ where
             map.remove(key);
         }
     }
-}
-
-fn difference<'a, T: Ord>(left: &'a [T], right: &'a [T]) -> impl Iterator<Item = &'a T> + 'a {
-    left.iter()
-        .filter(move |item| right.binary_search(item).is_err())
 }

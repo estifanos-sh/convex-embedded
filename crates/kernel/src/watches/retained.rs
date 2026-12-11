@@ -43,7 +43,10 @@ pub(super) struct Readback {
     unmapped: usize,
     /// docs/spec/queries/watches.yaml, Unreturned
     edited: BTreeSet<String>,
+    /// docs/spec/runtime/dispatch.yaml, Readback
     fresh: bool,
+    /// docs/spec/queries/watches.yaml, Unreturned
+    unpaged: bool,
 }
 
 fn named(entry: &ResultEntry, place: u32) -> (&str, &str) {
@@ -73,6 +76,7 @@ impl Readback {
             unmapped: 0,
             edited: BTreeSet::new(),
             fresh: true,
+            unpaged: true,
         };
         if entry.withheld {
             reading.edited = store
@@ -167,6 +171,7 @@ impl Readback {
         for row in moved {
             reached.extend_from_slice(self.mapping(&row.document_id));
         }
+        let mut renamed = false;
         for place in &reached {
             let (table, id) = named(entry, *place);
             let local = mapped(store, table, id)?;
@@ -174,10 +179,11 @@ impl Readback {
                 .locals
                 .get_mut(*place as usize)
                 .and_then(|held| std::mem::replace(held, local.clone()));
+            renamed |= held.as_ref().map(|held| &held.id) != local.as_ref().map(|local| &local.id);
             self.file(held.as_ref(), false);
             self.file(local.as_ref(), true);
         }
-        if !reached.is_empty() {
+        if renamed {
             self.index();
             self.fresh = true;
         }
@@ -189,12 +195,27 @@ impl Readback {
         if !std::mem::take(&mut self.fresh) {
             return None;
         }
-        Some(
-            self.locals
-                .iter()
-                .filter_map(|local| local.as_ref().map(|local| Arc::clone(&local.id)))
-                .collect(),
-        )
+        let mut ids: Vec<Arc<str>> = Vec::with_capacity(self.hosted.len());
+        for local in self
+            .hosted
+            .iter()
+            .filter_map(|place| self.locals.get(*place as usize)?.as_ref())
+        {
+            if ids.last() != Some(&local.id) {
+                ids.push(Arc::clone(&local.id));
+            }
+        }
+        Some(ids)
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) const fn unpaged(&self) -> bool {
+        self.unpaged
+    }
+
+    /// docs/spec/queries/watches.yaml, Unreturned
+    pub(super) const fn paged(&mut self) {
+        self.unpaged = false;
     }
 
     /// docs/spec/queries/watches.yaml, Unreturned

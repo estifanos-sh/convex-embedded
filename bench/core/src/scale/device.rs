@@ -1337,7 +1337,54 @@ fn retained_laws(pack: &str, dir: &Path) -> Result<bool, String> {
         beyond(&small),
         beyond(&large),
     );
+    let (small, large) = (
+        retained_rerun(pack, dir, rows, true)?,
+        retained_rerun(pack, dir, 10 * rows, true)?,
+    );
+    pass &= super::flat(
+        "D18",
+        "covered watch readback",
+        "bytes a covered result's readback and filing allocate for one written row its id keeps",
+        u64::from(rows),
+        small.heard,
+        large.heard,
+    );
+    let refiled = |rows: usize| {
+        let mut refiled = kernel::Refiled::new(rows);
+        HEAP.measure(|| refiled.refile()).0.blocks
+    };
+    pass &= super::flat(
+        "D19",
+        "disclosed refile",
+        "allocations of a rerun reading one more held field beside the rows it read before",
+        1_000,
+        refiled(1_000),
+        refiled(10_000),
+    );
     Ok(pass)
+}
+
+/// `retained <pack> [dir]`: the retained rerun's laws alone (D16 to D19).
+pub(crate) fn retained(args: &[String]) -> ExitCode {
+    let Some(pack) = args.first() else {
+        eprintln!("usage: bench-core scale retained <pack> [dir]");
+        return ExitCode::FAILURE;
+    };
+    bench_trace::phased();
+    let dir = args.get(1).map_or_else(
+        || std::env::temp_dir().join("retained-scale"),
+        std::path::PathBuf::from,
+    );
+    let measured = retained_laws(pack, &dir);
+    std::fs::remove_dir_all(&dir).ok();
+    match measured {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("retained: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// What an exchange and a run's answer cost as sleeping actions and returned rows grow.
@@ -1511,6 +1558,9 @@ struct Rerun {
     blocks: u64,
     operations: u64,
     decode: u64,
+    /// The bytes the watch's readback of the written row and its filing of what it heard allocate
+    /// (docs/spec/runtime/dispatch.yaml, Readback).
+    heard: u64,
 }
 
 /// The allocations a rerun of a hosted watch of `rows` rows takes when the device writes one of
@@ -1542,12 +1592,18 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
     }])?;
     played.answer(&mut driven)?;
     let rerun =
-        |driven: &mut Driven, played: &mut Played, body: &str| -> Result<(u64, u64), String> {
+        |driven: &mut Driven, played: &mut Played, body: &str| -> Result<(u64, u64, u64), String> {
             let before = driven.core.store_operations();
+            bench_trace::phases::clear();
             let blocks = bump(driven, "r", body)?;
+            let heard = bench_trace::phases::take()
+                .iter()
+                .filter(|(phase, _)| matches!(*phase, "watch readback" | "watch heard"))
+                .map(|(_, [_, _, bytes])| bytes)
+                .sum();
             let operations = driven.core.store_operations() - before;
             played.answer(driven)?;
-            Ok((blocks, operations))
+            Ok((blocks, operations, heard))
         };
     rerun(&mut driven, &mut played, "0:a")?;
     let hosted = rerun(&mut driven, &mut played, "0:b")?;
@@ -1597,6 +1653,7 @@ fn retained_rerun(pack: &str, dir: &Path, rows: u32, covered: bool) -> Result<Re
         blocks: hosted.0.saturating_sub(plain.0),
         operations: hosted.1.saturating_sub(plain.1),
         decode: usage.blocks,
+        heard: hosted.2,
     })
 }
 
