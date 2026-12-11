@@ -109,6 +109,15 @@ struct HomeScreen: View {
     }
   }
 
+  @ViewBuilder private var firstSpaceActions: some View {
+    Button("New space") { workspace.sheet = .newSpace }
+      .buttonStyle(Ink(compact: true))
+      .fixedSize()
+    Button("Scan to join") { workspace.sheet = .scan(.join) }
+      .buttonStyle(Quiet())
+      .fixedSize()
+  }
+
   @ViewBuilder private var spaces: some View {
     if workspace.spaces.status == .loadingFirstPage {
       if let failed = workspace.spaces.failed {
@@ -125,11 +134,9 @@ struct HomeScreen: View {
         Text("Make your first space").font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
         Text("A space holds your pages. Seal it to your own devices, or share it with people you invite.")
           .font(.subheadline).foregroundStyle(Theme.contentSecondary)
-        HStack(spacing: Theme.spaceSm) {
-          Button("New space") { workspace.sheet = .newSpace }
-            .buttonStyle(Ink(compact: true))
-          Button("Scan to join") { workspace.sheet = .scan(.join) }
-            .buttonStyle(Quiet())
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: Theme.spaceSm) { firstSpaceActions }
+          VStack(alignment: .leading, spacing: Theme.spaceSm) { firstSpaceActions }
         }
         .padding(.top, Theme.spaceXs)
       }

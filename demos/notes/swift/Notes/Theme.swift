@@ -134,8 +134,8 @@ enum Theme {
   static let motionEmphasized = 0.32
   static let curveStandard: [Double] = [0.2, 0, 0, 1]
   static let curveEmphasized: [Double] = [0.05, 0.7, 0.1, 1]
-  static let layoutSidebar: CGFloat = 264
-  static let layoutSidebarMin: CGFloat = 220
+  static let layoutSidebar: CGFloat = 320
+  static let layoutSidebarMin: CGFloat = 280
   static let layoutSidebarMax: CGFloat = 360
   static let layoutInspector: CGFloat = 360
   static let layoutColumn: CGFloat = 720

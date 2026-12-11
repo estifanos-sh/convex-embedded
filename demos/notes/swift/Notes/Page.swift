@@ -45,6 +45,8 @@ struct PageScreen: View {
     }
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
+    // After the inspector, so the bar belongs to the page's column and not to the inspector's content.
+    .modifier(HistoryPanel(page: page, wide: wide))
     .toolbar {
       ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page) }
       if let count = page.selection.count {
@@ -55,7 +57,6 @@ struct PageScreen: View {
         ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
       }
     }
-    .modifier(HistoryPanel(page: page, wide: wide))
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
       CommentsSheet(workspace: workspace, page: page)
     }
