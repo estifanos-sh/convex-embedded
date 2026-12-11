@@ -252,7 +252,8 @@ class Lines {
  * Node subjects on the addon, whose books hold both keys as their partition's directory, each
  * advertising its endpoint by DNS-SD and browsing for the wanted set its core derives, find each
  * other's key in their stores' books, then one dials the other by key alone: once at
- * the local addresses its book holds, once through a local `iroh-relay` with none. Each link
+ * the local addresses its book holds with no relay reaching it, once through a local `iroh-relay`
+ * with none. Each link
  * opens with the peer's key proven by TLS on both ends. No deployment takes part.
  */
 export class NearbyCheck {

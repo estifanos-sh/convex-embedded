@@ -5,6 +5,7 @@
 //! dials it the same way. Every wait ends on its event or on the harness's guard.
 
 use std::fmt::Write as _;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use host::endpoint::{Addr, Config, Down, Endpoint, Event, Key, Link, Net, Protocol, Unsent, Url};
@@ -29,12 +30,14 @@ struct Side {
     unsent: Unsent,
     relayed: Option<Duration>,
     opened: Vec<(Link, Key)>,
-    received: Vec<u8>,
     /// Bytes of room streams, and the room streams the peer opened.
     roomed: Vec<u8>,
     streamed: Vec<u32>,
     ended: Option<&'static str>,
     echo: bool,
+    /// Whether its links carry a direct path: one established beside the relay's, or none ever
+    /// sent through the relay.
+    direct: bool,
 }
 
 struct Probe {
@@ -45,7 +48,7 @@ struct Probe {
 }
 
 impl Probe {
-    fn open(relay: &Relay<'_>, count: usize) -> Result<Self, String> {
+    fn open(relay: Option<&Relay<'_>>, count: usize) -> Result<Self, String> {
         let poll = Poll::new().map_err(|error| error.to_string())?;
         let mut sides = Vec::new();
         for at in 0..count {
@@ -56,12 +59,14 @@ impl Probe {
                         contract: "gate".to_owned(),
                         schema: "0".to_owned(),
                     },
-                    relay: Some((
-                        Url::decode(relay.url)
-                            .ok_or_else(|| format!("{} is not a URL", relay.url))?,
-                        relay.token.map(str::to_owned),
-                    )),
-                    roots: relay.root.map(|root| vec![root.to_vec()]),
+                    relay: relay
+                        .map(|relay| {
+                            Url::decode(relay.url)
+                                .map(|url| (url, relay.token.map(str::to_owned)))
+                                .ok_or_else(|| format!("{} is not a URL", relay.url))
+                        })
+                        .transpose()?,
+                    roots: relay.and_then(|relay| relay.root.map(|root| vec![root.to_vec()])),
                 },
             )
             .ok_or("the endpoint did not open")?;
@@ -77,11 +82,11 @@ impl Probe {
                 unsent: Unsent::default(),
                 relayed: None,
                 opened: Vec::new(),
-                received: Vec::new(),
                 roomed: Vec::new(),
                 streamed: Vec::new(),
                 ended: None,
                 echo: at > 0,
+                direct: false,
             });
         }
         Ok(Self {
@@ -106,6 +111,8 @@ impl Probe {
                 if side.net.turn(self.poll.registry(), now) && side.relayed.is_none() {
                     side.relayed = Some(now - self.started);
                 }
+                let counts = side.net.endpoint().counts;
+                side.direct = counts.direct > 0 || counts.relay_out == 0;
                 let events: Vec<Event> = side.net.endpoint().events().collect();
                 for event in events {
                     match event {
@@ -118,11 +125,7 @@ impl Probe {
                             stream,
                             bytes,
                         } => {
-                            if stream == 0 {
-                                side.received.extend_from_slice(&bytes);
-                            } else {
-                                side.roomed.extend_from_slice(&bytes);
-                            }
+                            side.roomed.extend_from_slice(&bytes);
                             if side.echo {
                                 side.unsent
                                     .send(side.net.endpoint(), link, stream, bytes.to_vec());
@@ -202,20 +205,20 @@ impl Probe {
         Ok(stream)
     }
 
-    /// The first side dials `key` through the relay and sends [`FRAME`]; answers whether the
-    /// echo came back whole, and the link.
-    fn echo(&mut self, key: Key) -> Result<(Duration, Link), String> {
+    /// The first side dials `key` at `direct` and through the relay when `relay`, and sends
+    /// [`FRAME`] on a room stream of the link; answers whether the echo came back whole, and the link.
+    fn echo(
+        &mut self,
+        key: Key,
+        direct: Vec<SocketAddr>,
+        relay: bool,
+    ) -> Result<(Duration, Link), String> {
         let begun = Instant::now();
         let Some(first) = self.sides.first_mut() else {
             return Err("no endpoint".to_owned());
         };
-        first.received.clear();
         first.opened.clear();
-        let addr = Addr {
-            key,
-            direct: Vec::new(),
-            relay: true,
-        };
+        let addr = Addr { key, direct, relay };
         let link = first
             .net
             .dial(self.poll.registry(), Instant::now(), &addr)
@@ -234,12 +237,7 @@ impl Probe {
         if let Some(ended) = first.ended {
             return Err(format!("the link ended: {ended}"));
         }
-        first
-            .unsent
-            .send(first.net.endpoint(), link, 0, FRAME.to_vec());
-        if !self.until(&|sides| sides.first().is_some_and(|side| side.received == FRAME)) {
-            return Err("the frame was not echoed".to_owned());
-        }
+        self.room(link)?;
         Ok((begun.elapsed(), link))
     }
 }
@@ -247,7 +245,7 @@ impl Probe {
 /// Two endpoints of ours on `relay`: both reach it, the first dials the second and has a frame
 /// echoed; with `stock`, the first then dials that stock endpoint and has a frame echoed too.
 pub(crate) fn linked(relay: &Relay<'_>, stock: Option<[u8; 32]>) -> Result<String, String> {
-    let mut probe = Probe::open(relay, 2)?;
+    let mut probe = Probe::open(Some(relay), 2)?;
     if !probe.until(&|sides| sides.iter().all(|side| side.relayed.is_some())) {
         return Err(format!(
             "the relay's handshake did not complete (down: {}, {})",
@@ -265,14 +263,14 @@ pub(crate) fn linked(relay: &Relay<'_>, stock: Option<[u8; 32]>) -> Result<Strin
         .get_mut(1)
         .map(|side| side.net.endpoint().key())
         .ok_or("no second endpoint")?;
-    let (ours, linked) = probe.echo(second)?;
+    let (ours, linked) = probe.echo(second, Vec::new(), true)?;
     let stream = probe.room(linked)?;
     let mut line = format!(
         "handshakes at {reached:?} ms, ours to ours echoed in {} ms, and on room stream {stream}",
         ours.as_millis()
     );
     if let Some(stock) = stock {
-        let (theirs, _) = probe.echo(Key(stock))?;
+        let (theirs, _) = probe.echo(Key(stock), Vec::new(), true)?;
         write!(line, ", ours to stock echoed in {} ms", theirs.as_millis())
             .map_err(|error| error.to_string())?;
     }
@@ -281,7 +279,7 @@ pub(crate) fn linked(relay: &Relay<'_>, stock: Option<[u8; 32]>) -> Result<Strin
 
 /// One endpoint of ours on `relay`, which must refuse it: answers why the relay's socket went down.
 pub(crate) fn refused(relay: &Relay<'_>) -> Result<String, String> {
-    let mut probe = Probe::open(relay, 1)?;
+    let mut probe = Probe::open(Some(relay), 1)?;
     let reached = probe.until(&|sides| {
         sides
             .iter()
@@ -292,4 +290,50 @@ pub(crate) fn refused(relay: &Relay<'_>) -> Result<String, String> {
         (true, Some(_)) => Err("the relay admitted it".to_owned()),
         (false, _) => Err("the relay neither admitted nor refused it".to_owned()),
     }
+}
+
+/// docs/spec/sync/peers.yaml, Dialed: the first side dials the second with `direct` in its book,
+/// through `relay` when one is given: answers the echo's milliseconds and those until the dialer's
+/// link carries a direct path, none when it never does within the guard.
+fn dialed(
+    relay: Option<&Relay<'_>>,
+    direct: &dyn Fn(SocketAddr) -> Vec<SocketAddr>,
+) -> Result<String, String> {
+    let mut probe = Probe::open(relay, 2)?;
+    if relay.is_some() && !probe.until(&|sides| sides.iter().all(|side| side.relayed.is_some())) {
+        return Err(format!(
+            "the relay's handshake did not complete (down: {}, {})",
+            probe.down(0),
+            probe.down(1)
+        ));
+    }
+    let second = probe.sides.get_mut(1).ok_or("no second endpoint")?;
+    let at = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), second.net.bound().port());
+    let key = second.net.endpoint().key();
+    let begun = Instant::now();
+    let (echoed, _) = probe.echo(key, direct(at), relay.is_some())?;
+    let path = probe
+        .until(&|sides| sides.first().is_some_and(|side| side.direct))
+        .then(|| begun.elapsed().as_millis());
+    Ok(format!(
+        "echoed in {} ms, direct path at {path:?} ms",
+        echoed.as_millis()
+    ))
+}
+
+/// A book holding an address nothing answers at (RFC 5737 TEST-NET-1) beside the relay.
+pub(crate) fn blackholed(relay: &Relay<'_>) -> Result<String, String> {
+    dialed(Some(relay), &|_| {
+        vec![SocketAddr::new(Ipv4Addr::new(192, 0, 2, 1).into(), 9)]
+    })
+}
+
+/// A book holding the peer's own address beside the relay.
+pub(crate) fn direct(relay: &Relay<'_>) -> Result<String, String> {
+    dialed(Some(relay), &|at| vec![at])
+}
+
+/// No relay on either side: the book's address alone.
+pub(crate) fn nearby() -> Result<String, String> {
+    dialed(None, &|at| vec![at])
 }

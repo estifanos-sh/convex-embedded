@@ -281,7 +281,7 @@ class Subject {
         if (key === undefined) return;
         const addresses = order.relayOnly ? new Uint8Array(0) : await this.book.book().read(key);
         this.send({ kind: "dialed", addresses: addresses.length / 18 });
-        this.endpoint.dial(key, addresses, true);
+        this.endpoint.dial(key, addresses, order.relayOnly);
         return;
       }
       case "close":

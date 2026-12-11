@@ -477,6 +477,8 @@ struct Slot {
     role: Role,
     /// The relay-mapped addresses its packets came from or went to, each holding its mapping.
     relayed: Vec<u32>,
+    /// docs/spec/sync/peers.yaml, Dialed
+    paths: Vec<SocketAddr>,
 }
 
 /// A relayed peer's key behind its mapped address, and how many connections hold the mapping: it
@@ -814,6 +816,7 @@ impl Endpoint {
             conn,
             role,
             relayed: Vec::new(),
+            paths: Vec::new(),
         }));
         let at = if let Some(at) = self.free.pop() {
             self.slots[at as usize] = slot;
@@ -841,16 +844,14 @@ impl Endpoint {
         }
     }
 
-    /// Dials `addr`: at its first direct address when the address book holds one, else through
-    /// the relay. Every other address it holds is opened as a path once the link is up.
+    /// docs/spec/sync/peers.yaml, Dialed
     pub fn dial(&mut self, now: Instant, addr: &Addr) -> Option<Link> {
-        let (remote, index) = match addr.direct.first() {
-            Some(direct) => (mapped(*direct), None),
-            None if addr.relay && self.relay_url.is_some() => {
-                let index = self.map(&addr.key);
-                (relay_mapped(index), Some(index))
-            }
-            None => return None,
+        let (remote, index, paths) = if addr.relay && self.relay_url.is_some() {
+            let index = self.map(&addr.key);
+            (relay_mapped(index), Some(index), addr.direct.as_slice())
+        } else {
+            let (first, rest) = addr.direct.split_first()?;
+            (mapped(*first), None, rest)
         };
         let mut client = ClientConfig::new(Arc::clone(&self.tls.client) as Arc<_>);
         client.transport_config(Arc::clone(&self.transport));
@@ -876,6 +877,9 @@ impl Endpoint {
         if let Some(index) = index {
             self.hold(at, index);
         }
+        if let Some(Some(slot)) = self.slots.get_mut(at as usize) {
+            slot.paths = paths.to_vec();
+        }
         Some(Link(at))
     }
 
@@ -897,24 +901,28 @@ impl Endpoint {
             if peer != key {
                 continue;
             }
-            for addr in direct {
-                #[expect(
-                    clippy::unused_result_ok,
-                    reason = "a peer without multipath, or at its limit of paths, keeps the paths it has"
-                )]
-                slot.conn
-                    .open_path_ensure(
-                        FourTuple::new(mapped(*addr), None),
-                        PathStatus::Available,
-                        now,
-                    )
-                    .ok();
-            }
-            if slot.conn.initiate_nat_traversal_round(now).is_ok() {
+            if Self::paths(&mut slot.conn, now, direct) {
                 self.counts.rounds += 1;
             }
             self.touch(u32::try_from(at).unwrap_or(u32::MAX));
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Dialed
+    fn paths(conn: &mut Connection, now: Instant, direct: &[SocketAddr]) -> bool {
+        for addr in direct {
+            #[expect(
+                clippy::unused_result_ok,
+                reason = "a peer without multipath, or at its limit of paths, keeps the paths it has"
+            )]
+            conn.open_path_ensure(
+                FourTuple::new(mapped(*addr), None),
+                PathStatus::Available,
+                now,
+            )
+            .ok();
+        }
+        conn.initiate_nat_traversal_round(now).is_ok()
     }
 
     /// Writes as much of `bytes` to `link`'s stream `stream` as its flow control takes, copied once
@@ -1479,6 +1487,10 @@ impl Endpoint {
                     if let State::Opened { side, .. } = state {
                         let dialed = *side == Side::Dialed;
                         self.opened(link, &mut slot.conn, peer, dialed);
+                        let paths = std::mem::take(&mut slot.paths);
+                        if !paths.is_empty() && Self::paths(&mut slot.conn, now, &paths) {
+                            self.counts.rounds += 1;
+                        }
                     }
                 }
                 Effect::Ended(ended) => {

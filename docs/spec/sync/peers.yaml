@@ -330,9 +330,16 @@ Advertised:
 
 Dialed:
   rule: >-
-    A link is dialed by key alone: the endpoint looks the key up in the book, dials its first local
-    address and opens the others as paths once the link is up, or dials through its relay when the book
-    holds no address, and TLS with raw Ed25519 keys proves the key, so a wrong or stale address costs a
+    A link is dialed by key alone: the endpoint looks the key up in the book and dials through its
+    relay where the key's home relay is its own, else at the book's first local address, and opens
+    every address of the book its dial did not go to as a path once the link is up, where NAT
+    traversal moves it onto a direct path and the relay's backs it (Connection). A QUIC connection
+    opens a path only once its handshake completes (noq-proto 1.6.0, `open_path`), so one dial cannot
+    try every address at once, and a dial at an address nothing answers, an emulator's view of its
+    host behind its NAT among them, would wait on a handshake no event ends (principles.Events): the
+    relay answers wherever both ends reach it, so such an address costs a path that never opens and
+    never the link, and a nearby device with no relay dials the book's address alone. TLS with raw
+    Ed25519 keys proves the key, so a wrong or stale address costs a
     failed path, never trust; a key the book holds nothing for and no relay reaches is not dialed, and
     there is no other discovery path and no discovery server. A wanted member this end holds no link
     and no dial to is dialed on each event that can make it reachable: it joins the wanted set, a
@@ -355,7 +362,7 @@ Dialed:
     hosts speak the relay's protocol v3 alone, whose handshake signs the relay URL the device dialed,
     so a relay that does not offer it (one older than iroh-relay 1.6.0, or one not told its own URLs)
     refuses the socket and the relay is down for `version`.
-  from: [Book, Link, principles.OnePath]
+  from: [Book, Link, principles.OnePath, principles.Events]
   checked: [nearby, shared]
   source:
     - name: RFC 7250, Raw Public Keys in TLS

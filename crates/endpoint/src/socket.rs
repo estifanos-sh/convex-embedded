@@ -131,7 +131,7 @@ impl Socket {
         told: &mut Told,
     ) -> Option<Link> {
         let link = endpoint.dial(now, addr);
-        if self.held == Held::Down && addr.relay && addr.direct.is_empty() {
+        if self.held == Held::Down && addr.relay {
             self.connect(endpoint, told);
         }
         link

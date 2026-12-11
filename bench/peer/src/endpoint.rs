@@ -5,7 +5,9 @@
 //! - `gate`: on the stock relays, two endpoints of ours on the native loop's sockets link through
 //!   each and echo a frame, and one dials a stock endpoint through it; the token relay admits ours
 //!   with its token and refuses it without, and a relay offering no protocol v3 refuses ours for
-//!   `version`. One row a relay, `pass` or `FAIL`;
+//!   `version`; a book holding an address nothing answers at beside the relay links, one holding
+//!   the peer's own address links and moves to a direct path, and two endpoints with no relay link
+//!   at the address alone (docs/spec/sync/peers.yaml, Dialed). One row each, `pass` or `FAIL`;
 //! - `probe <url>`: two endpoints of ours link through the relay at `url` and echo a frame, the
 //!   one run that reaches past this machine (n0's public relays: `https://euc1-1.relay.n0.iroh.link`).
 
@@ -118,6 +120,23 @@ fn gate() -> ExitCode {
             })
             .and_then(|down| expect(&down, "denied")),
         ),
+        report(
+            "black-holed address beside the relay",
+            probe::blackholed(&Relay {
+                url: &stock.http,
+                root: None,
+                token: None,
+            }),
+        ),
+        report(
+            "direct address beside the relay",
+            probe::direct(&Relay {
+                url: &stock.http,
+                root: None,
+                token: None,
+            }),
+        ),
+        report("nearby with no relay", probe::nearby()),
         report(
             "relay offering no v3",
             probe::refused(&Relay {

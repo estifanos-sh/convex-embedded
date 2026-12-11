@@ -105,7 +105,7 @@ history with its log.
 store of its own (laid out by `bench-peer book lay`) and an endpoint that advertises itself by DNS-SD and
 browses the local network, each told the other's key as its core's wanted set, whose `browse`
 effect starts the endpoint's browse over, find each other's key in their stores' books; one dials the other by key
-alone, at the addresses its book holds and then through a local `iroh-relay` with none, and each
+alone, at the addresses its book holds with no relay reaching it and then through a local `iroh-relay` with none, and each
 link opens on both ends with the other's key proven by TLS (docs/spec/sync/peers.yaml, Book,
 Advertised and Dialed, `bench/runner/nearby.ts`, `bench/nearby.ts`).
 `--host node --venue backend` (or `--host bun`) races the product checks
