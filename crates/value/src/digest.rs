@@ -1,6 +1,4 @@
-//! The one hash: every digest the product derives is `H(domain, framed parts)` under a domain the
-//! generated registry names (`domain.rs`, from `packages/embedded/src/contract/digest.ts`), so no
-//! derivation can be spelled without registering it, and no two can share an input.
+//! docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
 
 use std::ascii;
 
@@ -9,11 +7,10 @@ use zeroize::Zeroize as _;
 
 use crate::{Tag, Value, Writer};
 
-/// A SHA-256 digest.
+/// docs/spec/runtime/value.yaml, Hashed
 pub type Digest = [u8; 32];
 
-/// A SHA-256 domain: its spelling, written first into every hash under it, or nothing for a
-/// content address of raw bytes.
+/// docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Domain(&'static [u8]);
 
@@ -22,7 +19,7 @@ impl Domain {
         Self(spelling)
     }
 
-    /// The digest of one fixed-width part, or of raw bytes under a content domain.
+    /// docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
     #[must_use]
     pub fn hash(self, bytes: &[u8]) -> Digest {
         let mut hasher = Hasher::new(self);
@@ -31,7 +28,7 @@ impl Domain {
     }
 }
 
-/// An HMAC-SHA256 domain, written first into every message keyed under it.
+/// docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keyed(&'static [u8]);
 
@@ -41,11 +38,11 @@ impl Keyed {
     }
 }
 
-/// A hash under one domain, fed its parts in order.
+/// docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
 #[derive(Clone)]
 pub struct Hasher {
     inner: Sha256,
-    /// The key's outer pad, for a keyed hash.
+    /// docs/spec/sync/contracts.yaml, Hasher; docs/spec/runtime/value.yaml, Hashed
     outer: Option<[u8; BLOCK]>,
 }
 
@@ -59,9 +56,7 @@ impl Hasher {
         Self { inner, outer: None }
     }
 
-    /// HMAC-SHA256 under `secret` (RFC 2104), its message the domain and the parts. The pads are
-    /// built in place and wiped, and the outer one with the hasher, so no copy of `secret` outlives
-    /// it (docs/spec/sync/keys.yaml, Entropy).
+    /// docs/spec/runtime/value.yaml, Hashed; docs/spec/sync/keys.yaml, Entropy
     #[must_use]
     pub fn keyed(domain: Keyed, secret: &[u8]) -> Self {
         let mut key = [0; BLOCK];
@@ -87,8 +82,7 @@ impl Hasher {
         hasher
     }
 
-    /// A variable-length part: its length as a big-endian `u32`, then its bytes. Every part a
-    /// product path frames is bounded by a Convex limit far below `u32::MAX`.
+    /// docs/spec/sync/contracts.yaml, Hasher
     pub fn bytes(&mut self, part: &[u8]) -> &mut Self {
         let length = u32::try_from(part.len()).unwrap_or(u32::MAX);
         self.inner.update(length.to_be_bytes());
@@ -96,13 +90,13 @@ impl Hasher {
         self
     }
 
-    /// A fixed-width part, or the next bytes of a stream: no length.
+    /// docs/spec/sync/contracts.yaml, Hasher
     pub fn fixed(&mut self, part: &[u8]) -> &mut Self {
         self.inner.update(part);
         self
     }
 
-    /// The next bytes of a stream: the encoding of `value`, written straight into the hash.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn value(&mut self, value: &Value) -> &mut Self {
         let mut out = Writer::hashing(std::mem::take(&mut self.inner));
         value.write(&mut out);
@@ -110,8 +104,7 @@ impl Hasher {
         self
     }
 
-    /// The next bytes of a stream: the encoding of the object holding the `count` `fields`, as
-    /// [`Self::value`] writes it, without building the object.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn object<'a>(
         &mut self,
         count: usize,
@@ -123,7 +116,7 @@ impl Hasher {
         self
     }
 
-    /// The next bytes of a stream: whatever `write` encodes, written straight into the hash.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn written(&mut self, write: &mut dyn FnMut(&mut Writer<'_>)) -> &mut Self {
         let mut out = Writer::hashing(std::mem::take(&mut self.inner));
         write(&mut out);
@@ -131,7 +124,7 @@ impl Hasher {
         self
     }
 
-    /// [`Self::object`] of fields each given as its value's own encoding.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn entries<'a>(
         &mut self,
         count: usize,
@@ -168,7 +161,7 @@ impl Drop for Hasher {
     }
 }
 
-/// Lowercase hex, the only spelling the product writes.
+/// docs/spec/runtime/value.yaml, Hashed
 pub struct Hex;
 
 impl Hex {
@@ -183,8 +176,7 @@ impl Hex {
         ]
     };
 
-    /// Every byte's two digits, so a byte is one load: an id's sixteen bytes are read on every row
-    /// a query returns.
+    /// docs/spec/runtime/value.yaml, Hashed
     const PAIRS: [[ascii::Char; 2]; 256] = {
         let mut table = [[ascii::Char::Null; 2]; 256];
         let mut byte = 0;
@@ -204,19 +196,18 @@ impl Hex {
         out
     }
 
-    /// Appends `byte`'s two digits.
+    /// docs/spec/runtime/value.yaml, Hashed
     pub fn push(out: &mut String, byte: u8) {
         out.push_str(Self::digits(&[byte]).as_flattened().as_str());
     }
 
-    /// Each byte's two digits, high nibble first. ASCII, so a caller appends them as one `str`
-    /// with neither a check nor a write per character.
+    /// docs/spec/runtime/value.yaml, Hashed
     #[must_use]
     pub fn digits<const N: usize>(bytes: &[u8; N]) -> [[ascii::Char; 2]; N] {
         bytes.map(|byte| Self::PAIRS[usize::from(byte)])
     }
 
-    /// Canonical lowercase hex as its bytes, or `None` for any other text.
+    /// docs/spec/runtime/value.yaml, Hashed
     #[must_use]
     pub fn decode(text: &str) -> Option<Vec<u8>> {
         let (pairs, rest) = text.as_bytes().as_chunks::<2>();
@@ -229,7 +220,7 @@ impl Hex {
             .collect()
     }
 
-    /// Canonical lowercase hex of exactly `N` bytes.
+    /// docs/spec/runtime/value.yaml, Hashed
     #[must_use]
     pub fn array<const N: usize>(text: &str) -> Option<[u8; N]> {
         let (pairs, rest) = text.as_bytes().as_chunks::<2>();
@@ -249,7 +240,7 @@ impl Hex {
         (invalid & 0xF0 == 0).then_some(out)
     }
 
-    /// Each byte's value as a lowercase hex digit, or `0xFF` for a byte that is none.
+    /// docs/spec/runtime/value.yaml, Hashed
     const NIBBLES: [u8; 256] = {
         let mut table = [0xFF; 256];
         let mut digit = 0u8;

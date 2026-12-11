@@ -14,7 +14,7 @@
     "crates/seal": 661,
     "crates/sequence": 2160,
     "crates/storage": 8162,
-    "crates/value": 535,
+    "crates/value": 0,
     "packages/embedded/src": 75,
     "packages/embedded/src/browser": 680,
     "packages/embedded/src/bun": 30,

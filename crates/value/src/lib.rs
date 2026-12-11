@@ -1,12 +1,7 @@
-//! The binary codec and the Convex `Value` every boundary crosses.
-//!
-//! The codec runtime every generated call is written with, and the Convex [`Value`] every document,
-//! row, argument and result crosses a boundary as, kept in one representation inside the system.
-//!
-//! Architecture: `docs/content/architecture/crates/value.md`.
+//! docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/value.yaml, Unbuilt
 
 #![feature(ascii_char, ascii_char_variants)]
-// A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
+// docs/engineering/shape.yaml, Types
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod codes;
@@ -62,7 +57,7 @@ pub use validate::Validator;
 pub use value::{Names, Value};
 pub use writer::Writer;
 
-/// Bytes that are not the canonical encoding of what they were read as.
+/// docs/spec/runtime/value.yaml, Faults
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refusal {
     pub at: usize,
@@ -70,20 +65,18 @@ pub struct Refusal {
     pub fault: Fault,
 }
 
-/// What kind of wrong a refused byte string is, which a codec with its own refusal vocabulary
-/// (a merge frame's) names in its own words. TypeScript's `Reader` classifies alike.
+/// docs/spec/runtime/value.yaml, Faults
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    /// The bytes end before what they declare.
+    /// docs/spec/runtime/value.yaml, Faults
     Truncated,
-    /// A second spelling of a value that has one: a trailing zero group, a leading zero, keys out
-    /// of order.
+    /// docs/spec/runtime/value.yaml, Faults
     NonCanonical,
-    /// Canonically spelled, but past the width the field holds.
+    /// docs/spec/runtime/value.yaml, Faults
     Overflow,
-    /// Bytes after the end of the message.
+    /// docs/spec/runtime/value.yaml, Faults
     Surplus,
-    /// Anything else: a tag, a boolean or text out of range.
+    /// docs/spec/runtime/value.yaml, Faults
     Malformed,
 }
 

@@ -1,14 +1,4 @@
-//! Memory owned by its lifetime (docs/spec/storage/arenas.md, Regions): a region lends blocks
-//! from spans it maps itself and hands a span back to the system once nothing in it is lent, so
-//! ending an owner returns its pages on every host, where a host allocator keeps them charged.
-//!
-//! A span is `SPAN` bytes on a `SPAN` boundary, its header at its start: a block's span, and so
-//! its size and region, is its address rounded down. A span serves one size class while a block in
-//! it is lent; once none is, it waits on its region's empty list until an allocation of any class
-//! takes it or a release returns it. A block larger than the largest class is a mapping of its
-//! own, a whole number of spans, mapped for it and unmapped when it is freed. Every span is marked
-//! in one address map, which tells the global allocator ([`Regions`]) a region's block from the
-//! system allocator's.
+//! docs/spec/storage/arenas.md, Regions
 #![expect(
     clippy::cast_ptr_alignment,
     reason = "a span's header sits at its SPAN-aligned start and a free block on a 16-byte slot"
@@ -22,7 +12,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 const SPAN: usize = 1 << 16;
-/// A span's header and the slot alignment every class keeps.
+/// docs/spec/storage/arenas.md, Spans
 const HEAD: usize = 64;
 const PAGE: usize = 1 << 14;
 const CLASSES: [u32; 32] = [
@@ -31,22 +21,21 @@ const CLASSES: [u32; 32] = [
 ];
 const LARGE: u32 = u32::MAX;
 
-/// The largest size class a span serves: a block past it is a mapping of its own.
+/// docs/spec/storage/arenas.md, Regions
 pub const LARGEST: usize = CLASSES[CLASSES.len() - 1] as usize;
 
-/// The one list of its region a span is on.
+/// docs/spec/storage/arenas.md, Spans
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum List {
-    /// Its class's spans with a free slot and a block lent, made its class's before the region's
-    /// last release.
+    /// docs/spec/storage/arenas.md, Spans
     Room,
-    /// Its class's spans with a free slot and a block lent, made its class's since then.
+    /// docs/spec/storage/arenas.md, Spans
     Fresh,
-    /// Spans nothing is lent from, of any class.
+    /// docs/spec/storage/arenas.md, Spans
     Empty,
-    /// Class spans with no free slot.
+    /// docs/spec/storage/arenas.md, Spans
     Full,
-    /// Large blocks' mappings.
+    /// docs/spec/storage/arenas.md, Spans
     Large,
 }
 
@@ -56,15 +45,14 @@ struct Span {
     next: *mut Self,
     prev: *mut Self,
     free: *mut Free,
-    /// The bytes mapped: `SPAN` for a class's span, the whole mapping for a large block, a multiple
-    /// of `SPAN` so that no other allocator's block shares a span with it ([`owned`]).
+    /// docs/spec/storage/arenas.md, Spans, Marked
     length: usize,
-    /// The index into `CLASSES`, or `LARGE`.
+    /// docs/spec/storage/arenas.md, Spans
     class: u32,
     live: u32,
-    /// The offset of the first slot never lent; a large block's offset.
+    /// docs/spec/storage/arenas.md, Spans
     bump: u32,
-    /// The region's releases before the span was made its class's.
+    /// docs/spec/storage/arenas.md, Spans
     epoch: u32,
     list: List,
 }
@@ -75,7 +63,7 @@ struct Free {
     next: *mut Self,
 }
 
-/// What a fresh block of a size and alignment takes.
+/// docs/spec/storage/arenas.md, Regions
 enum Fit {
     Class(usize),
     Large { length: usize, offset: usize },
@@ -86,7 +74,7 @@ fn class(size: usize) -> Option<usize> {
     (at < CLASSES.len()).then_some(at)
 }
 
-/// What a block of `size` bytes at `align` takes, or `None` past a page's alignment.
+/// docs/spec/storage/arenas.md, Regions
 fn fit(size: usize, align: usize) -> Option<Fit> {
     if align > PAGE {
         return None;
@@ -106,13 +94,11 @@ fn span_of(block: *const u8) -> *mut Span {
         .cast()
 }
 
-/// A region's lock. Its holder makes no system call and allocates nothing, so a waiter waits
-/// only on another thread's few list updates; on Darwin it is the OS's unfair lock, which lends a
-/// waiting thread's priority to the holder, on Linux and Android a futex.
+/// docs/spec/storage/arenas.md, Regions, Locked
 struct Lock {
     #[cfg(target_vendor = "apple")]
     word: UnsafeCell<libc::os_unfair_lock>,
-    /// Free (0), held (1), or held with a waiter (2).
+    /// docs/spec/storage/arenas.md, Locked
     #[cfg(not(target_vendor = "apple"))]
     word: AtomicU32,
 }
@@ -129,13 +115,13 @@ impl Lock {
 
     #[cfg(target_vendor = "apple")]
     fn acquire(&self) {
-        // SAFETY: the word is an unfair lock, initialized and in place while the region is.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe { libc::os_unfair_lock_lock(self.word.get()) };
     }
 
     #[cfg(target_vendor = "apple")]
     fn release(&self) {
-        // SAFETY: this thread holds the lock.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe { libc::os_unfair_lock_unlock(self.word.get()) };
     }
 
@@ -149,8 +135,7 @@ impl Lock {
             return;
         }
         while self.word.swap(2, Ordering::Acquire) != 0 {
-            // SAFETY: the futex word is this lock's own; the wait ends when the holder's release
-            // wakes it, or at once when the word is no longer 2.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe {
                 libc::syscall(
                     libc::SYS_futex,
@@ -166,7 +151,7 @@ impl Lock {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn release(&self) {
         if self.word.swap(0, Ordering::Release) == 2 {
-            // SAFETY: the futex word is this lock's own; waking takes no pointer but it.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe {
                 libc::syscall(
                     libc::SYS_futex,
@@ -178,7 +163,7 @@ impl Lock {
         }
     }
 
-    /// Elsewhere (the browser module's one thread) a contended lock yields until it is free.
+    /// docs/spec/storage/arenas.md, Locked
     #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
     fn acquire(&self) {
         while self
@@ -197,16 +182,16 @@ impl Lock {
 }
 
 struct Inner {
-    /// Each class's [`List::Room`], linked through `next` and `prev`, as every list is.
+    /// docs/spec/storage/arenas.md, Spans
     room: [*mut Span; CLASSES.len()],
-    /// Each class's [`List::Fresh`].
+    /// docs/spec/storage/arenas.md, Spans
     fresh: [*mut Span; CLASSES.len()],
     empty: *mut Span,
     full: *mut Span,
     large: *mut Span,
     mapped: usize,
     lent: usize,
-    /// The region's releases.
+    /// docs/spec/storage/arenas.md, Spans
     epoch: u32,
 }
 
@@ -222,9 +207,9 @@ impl Inner {
     }
 
     /// # Safety
-    /// The region's lock is held and `span` is one of its spans, on no list.
+    /// docs/spec/storage/arenas.md, Locked
     unsafe fn link(&mut self, span: *mut Span, list: List) {
-        // SAFETY: the caller holds the lock over the span and the list's head.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe {
             let head = self.head(list, (*span).class);
             let first = *head;
@@ -239,9 +224,9 @@ impl Inner {
     }
 
     /// # Safety
-    /// The region's lock is held and `span` is one of its spans, on the list it names.
+    /// docs/spec/storage/arenas.md, Locked
     unsafe fn unlink(&mut self, span: *mut Span) {
-        // SAFETY: the caller holds the lock over the span and its neighbours.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe {
             let (next, prev) = ((*span).next, (*span).prev);
             if prev.is_null() {
@@ -255,13 +240,10 @@ impl Inner {
         }
     }
 
-    /// The list a span of its class with room goes on: [`List::Fresh`] while the release that
-    /// would return it has not come.
-    ///
     /// # Safety
-    /// The region's lock is held and `span` is one of its class spans.
+    /// docs/spec/storage/arenas.md, Spans, Locked
     unsafe fn room_of(&self, span: *mut Span) -> List {
-        // SAFETY: the caller holds the lock over the span.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         if unsafe { (*span).epoch } == self.epoch {
             List::Fresh
         } else {
@@ -269,11 +251,8 @@ impl Inner {
         }
     }
 
-    /// A block of `class` from a span with room, one made the class's before the last release
-    /// first, or from an empty span made the class's; null when the region has neither.
-    ///
     /// # Safety
-    /// The region's lock is held.
+    /// docs/spec/storage/arenas.md, Spans, Locked
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a class's index and every offset into a span stay below SPAN, far under 2^32"
@@ -288,8 +267,7 @@ impl Inner {
             if span.is_null() {
                 return ptr::null_mut();
             }
-            // SAFETY: the lock is held; nothing in an empty span is lent, so no reader without
-            // the lock reaches its header.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe {
                 self.unlink(span);
                 (*span).class = class as u32;
@@ -299,18 +277,18 @@ impl Inner {
                 self.link(span, List::Fresh);
             }
         }
-        // SAFETY: the lock is held and `span` has room.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe { self.lend(span) }
     }
 
     /// # Safety
-    /// The region's lock is held and `span` is on its class's [`List::Room`] or [`List::Fresh`].
+    /// docs/spec/storage/arenas.md, Locked
     #[expect(
         clippy::cast_possible_truncation,
         reason = "every offset into a span stays below SPAN, far under 2^32"
     )]
     unsafe fn lend(&mut self, span: *mut Span) -> *mut u8 {
-        // SAFETY: the lock is held; a span with room has a free slot or room past `bump`.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe {
             let size = CLASSES[(*span).class as usize] as usize;
             self.lent += size;
@@ -333,25 +311,18 @@ impl Inner {
     }
 }
 
-/// One lifetime's memory: blocks lent from spans it maps, a span returned when [`release`]
-/// finds nothing lent from it, and every span returned when the region drops.
-///
-/// [`release`]: Region::release
+/// docs/spec/storage/arenas.md, Regions
 pub struct Region {
     lock: Lock,
     inner: UnsafeCell<Inner>,
 }
 
-// SAFETY: `inner`, and in every span's header `next`, `prev`, `free`, `live`, `list`, `epoch` and
-// a class span's `bump`, are read and written only while `lock` is held, or while the span is on no list (fresh, or
-// taken by `release`). The fields read without it
-// (`region`, `class`, `length` and a large span's `bump`) are written before a block of the span
-// is lent and not again until none is, and are read only through a lent block.
+// SAFETY: docs/spec/storage/arenas.md, Locked
 unsafe impl Sync for Region {}
-// SAFETY: as for `Sync`; the raw pointers name spans this region alone maps.
+// SAFETY: docs/spec/storage/arenas.md, Locked
 unsafe impl Send for Region {}
 
-/// What a region holds: bytes mapped from the system and bytes lent from them.
+/// docs/spec/storage/arenas.md, Regions
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub mapped: usize,
@@ -379,13 +350,13 @@ impl Region {
     #[inline(never)]
     fn locked<T>(&self, work: &mut dyn FnMut(&mut Inner) -> T) -> T {
         self.lock.acquire();
-        // SAFETY: the lock is held, so no other reference to `inner` exists.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         let out = work(unsafe { &mut *self.inner.get() });
         self.lock.release();
         out
     }
 
-    /// A block for `layout`, or null when the system maps no more or the alignment passes a page.
+    /// docs/spec/storage/arenas.md, Regions
     pub fn alloc(&self, layout: Layout) -> *mut u8 {
         match fit(layout.size(), layout.align()) {
             Some(Fit::Class(class)) => self.small(class),
@@ -399,7 +370,7 @@ impl Region {
         reason = "a class's index and every offset into a span stay below SPAN, far under 2^32"
     )]
     fn small(&self, class: usize) -> *mut u8 {
-        // SAFETY: `locked` holds the lock over the region's lists.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         let block = self.locked(&mut |inner| unsafe { inner.take(class) });
         if !block.is_null() {
             return block;
@@ -408,7 +379,7 @@ impl Region {
         if span.is_null() {
             return ptr::null_mut();
         }
-        // SAFETY: `span` is a fresh mapping of `SPAN` bytes no other thread knows of.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe {
             span.write(Span {
                 region: self,
@@ -425,7 +396,7 @@ impl Region {
         }
         self.locked(&mut |inner| {
             inner.mapped += SPAN;
-            // SAFETY: the lock is held and `span` is on no list until linked here.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe {
                 (*span).epoch = inner.epoch;
                 inner.link(span, List::Fresh);
@@ -444,8 +415,7 @@ impl Region {
         if span.is_null() {
             return ptr::null_mut();
         }
-        // SAFETY: `span` is a fresh mapping of `length` bytes, at least `offset` past its header,
-        // no other thread knows of.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe {
             span.write(Span {
                 region: self,
@@ -463,22 +433,19 @@ impl Region {
         self.locked(&mut |inner| {
             inner.mapped += length;
             inner.lent += length;
-            // SAFETY: the lock is held and `span` is on no list until linked here.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe { inner.link(span, List::Large) };
         });
-        // SAFETY: `offset` is within the mapping.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe { span.cast::<u8>().add(offset) }
     }
 
-    /// The bytes `block` may use.
-    ///
     /// # Safety
-    /// `block` was lent by a region and not freed.
+    /// docs/spec/storage/arenas.md, Locked, Marked
     #[must_use]
     pub unsafe fn usable(block: *const u8) -> usize {
         let span = span_of(block);
-        // SAFETY: a lent block's span keeps `class`, `length` and a large span's `bump` unwritten;
-        // they are read as places, so no reference to a header the lock holder writes is made.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe {
             let class = (*span).class;
             if class == LARGE {
@@ -489,15 +456,12 @@ impl Region {
         }
     }
 
-    /// Whether `block` serves `size` bytes at `align` as a fresh block would: it holds them and a
-    /// fresh one would take its class, or as many spans, so a shrink moves to a smaller block.
-    ///
     /// # Safety
-    /// `block` was lent by a region and not freed.
+    /// docs/spec/storage/arenas.md, Locked, Marked
     #[must_use]
     pub unsafe fn fits(block: *const u8, size: usize, align: usize) -> bool {
         let span = span_of(block);
-        // SAFETY: as in `usable`.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         unsafe {
             let class = (*span).class;
             match fit(size, align) {
@@ -510,28 +474,26 @@ impl Region {
         }
     }
 
-    /// Frees `block` into the region that lent it.
-    ///
     /// # Safety
-    /// `block` was lent by a region still alive and is not used again.
+    /// docs/spec/storage/arenas.md, Marked
     pub unsafe fn free(block: *mut u8) {
         let span = span_of(block);
-        // SAFETY: the caller's block lies in a span its region mapped; the region outlives it.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         let region = unsafe { &*(*span).region };
-        // SAFETY: a lent block's span keeps `class` and `length` unwritten.
+        // SAFETY: docs/spec/storage/arenas.md, Locked
         let (class, length) = unsafe { ((*span).class, (*span).length) };
         if class == LARGE {
             region.locked(&mut |inner| {
                 inner.mapped -= length;
                 inner.lent -= length;
-                // SAFETY: the lock is held and a large block's span is on the large list.
+                // SAFETY: docs/spec/storage/arenas.md, Locked
                 unsafe { inner.unlink(span) };
             });
             unmap(span, length);
             return;
         }
         region.locked(&mut |inner| {
-            // SAFETY: the lock is held over the span; the block was one of its slots.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             unsafe {
                 let free = block.cast::<Free>();
                 free.write(Free { next: (*span).free });
@@ -550,18 +512,14 @@ impl Region {
         });
     }
 
-    /// Returns to the system every span nothing is lent from: the empty list, taken whole under
-    /// the lock and unmapped after it. A span of a class that kept a block lent past it is no
-    /// longer fresh: it is lent from before any span made its class's after it, so the blocks a
-    /// later stretch keeps fill the spans earlier ones kept rather than pin spans of their own
-    /// (docs/spec/storage/arenas.md, Regions).
+    /// docs/spec/storage/arenas.md, Regions, Returned
     pub fn release(&self) {
         let mut span = self.locked(&mut |inner| {
             inner.epoch = inner.epoch.wrapping_add(1);
             for class in 0..CLASSES.len() {
                 let mut kept = std::mem::replace(&mut inner.fresh[class], ptr::null_mut());
                 while !kept.is_null() {
-                    // SAFETY: the lock is held over the class's fresh spans, each relinked once.
+                    // SAFETY: docs/spec/storage/arenas.md, Locked
                     unsafe {
                         let next = (*kept).next;
                         inner.link(kept, List::Room);
@@ -573,14 +531,13 @@ impl Region {
             let mut span = empty;
             while !span.is_null() {
                 inner.mapped -= SPAN;
-                // SAFETY: the lock is held over the listed spans.
+                // SAFETY: docs/spec/storage/arenas.md, Locked
                 span = unsafe { (*span).next };
             }
             empty
         });
         while !span.is_null() {
-            // SAFETY: the taken spans are on no list and nothing in them is lent, so no other
-            // thread reaches them.
+            // SAFETY: docs/spec/storage/arenas.md, Locked
             let next = unsafe { (*span).next };
             unmap(span, SPAN);
             span = next;
@@ -602,9 +559,7 @@ impl Default for Region {
     }
 }
 
-/// Every span the region maps goes back to the system, lent blocks' included: an owner drops its
-/// region only once nothing frees into it again (an engine after its runtime; the turn's region
-/// never drops), so no block of it is reached after.
+/// docs/spec/storage/arenas.md, Regions, Returned
 impl Drop for Region {
     fn drop(&mut self) {
         let inner = self.inner.get_mut();
@@ -615,7 +570,7 @@ impl Drop for Region {
         ]) {
             let mut span = std::mem::replace(head, ptr::null_mut());
             while !span.is_null() {
-                // SAFETY: `&mut self` excludes every other user of the region's spans.
+                // SAFETY: docs/spec/storage/arenas.md, Locked
                 let (next, length) = unsafe { ((*span).next, (*span).length) };
                 unmap(span, length);
                 span = next;
@@ -626,9 +581,7 @@ impl Drop for Region {
     }
 }
 
-/// The spans every region maps, one bit a `SPAN`: the top level by the address's bits 32 to 48
-/// (one entry where addresses are 32 bits), a leaf of 2^16 bits below it, made at its first span
-/// and never returned.
+/// docs/spec/storage/arenas.md, Marked
 const TOP: usize = if usize::BITS > 32 { 1 << 16 } else { 1 };
 static MAP: [AtomicPtr<AtomicU64>; TOP] = [const { AtomicPtr::new(ptr::null_mut()) }; TOP];
 const LEAF: usize = (1 << 16) / 64;
@@ -642,7 +595,7 @@ fn leaf(address: usize, make: bool) -> Option<(&'static AtomicU64, u64)> {
             return None;
         }
         let layout = Layout::new::<[AtomicU64; LEAF]>();
-        // SAFETY: the layout is non-zero; zeroed bytes are a valid `[AtomicU64; LEAF]`.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         let fresh = unsafe { System.alloc_zeroed(layout) }.cast::<AtomicU64>();
         if fresh.is_null() {
             return None;
@@ -652,18 +605,18 @@ fn leaf(address: usize, make: bool) -> Option<(&'static AtomicU64, u64)> {
             {
                 Ok(_) => fresh,
                 Err(other) => {
-                    // SAFETY: `fresh` was allocated above with `layout` and never shared.
+                    // SAFETY: docs/spec/storage/arenas.md, Marked
                     unsafe { System.dealloc(fresh.cast(), layout) };
                     other
                 }
             };
     }
-    // SAFETY: a leaf holds `LEAF` words and `index / 64` is below it.
+    // SAFETY: docs/spec/storage/arenas.md, Locked
     let word = unsafe { &*words.add(index / 64) };
     Some((word, 1 << (index % 64)))
 }
 
-/// Sets or clears `span`'s bit, answering whether the map records it as asked.
+/// docs/spec/storage/arenas.md, Marked
 fn mark(span: *mut Span, on: bool) -> bool {
     match leaf(span.addr(), on) {
         Some((word, bit)) if on => {
@@ -678,13 +631,7 @@ fn mark(span: *mut Span, on: bool) -> bool {
     }
 }
 
-/// Whether a region lent `block`. No system block lies in a marked `SPAN`, on any target: `map`
-/// marks a span only once it holds a mapping of a whole number of spans from the span's start,
-/// so the system allocator lends no byte of a marked span while it is mapped (`mmap`'s pages are
-/// the region's alone; wasm's `memalign` gives back only the excess before and after the
-/// `SPAN`-aligned multiple it lends), and `unmap` clears the bit before the system can lend the
-/// pages again. A region's block keeps its span marked while it is lent: `map` fails unless the
-/// mark is recorded, and a span is unmapped only once nothing in it is lent.
+/// docs/spec/storage/arenas.md, Marked
 fn owned(block: *const u8) -> bool {
     leaf(span_of(block).addr(), false)
         .is_some_and(|(word, bit)| word.load(Ordering::Acquire) & bit != 0)
@@ -692,8 +639,7 @@ fn owned(block: *const u8) -> bool {
 
 #[cfg(unix)]
 fn map(length: usize) -> *mut Span {
-    // SAFETY: an anonymous private mapping takes no pointer of ours; the trimmed ends lie within
-    // it, so the `SPAN`-aligned `length` bytes kept are the mapping's own.
+    // SAFETY: docs/spec/storage/arenas.md, Marked
     unsafe {
         let whole = length + SPAN;
         let start = libc::mmap(
@@ -729,7 +675,7 @@ fn map(length: usize) -> *mut Span {
 #[cfg(unix)]
 fn unmap(span: *mut Span, length: usize) {
     mark(span, false);
-    // SAFETY: `span` is a mapping of `length` bytes `map` made, nothing in it lent any more, or its region dropping.
+    // SAFETY: docs/spec/storage/arenas.md, Marked
     unsafe { libc::munmap(span.cast(), length) };
 }
 
@@ -738,10 +684,10 @@ fn map(length: usize) -> *mut Span {
     let Ok(layout) = Layout::from_size_align(length, SPAN) else {
         return ptr::null_mut();
     };
-    // SAFETY: the layout is non-zero.
+    // SAFETY: docs/spec/storage/arenas.md, Marked
     let span = unsafe { System.alloc(layout) }.cast::<Span>();
     if !span.is_null() && !mark(span, true) {
-        // SAFETY: the system allocator lent `span` for `layout` just now.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe { System.dealloc(span.cast(), layout) };
         return ptr::null_mut();
     }
@@ -752,14 +698,12 @@ fn map(length: usize) -> *mut Span {
 fn unmap(span: *mut Span, length: usize) {
     mark(span, false);
     if let Ok(layout) = Layout::from_size_align(length, SPAN) {
-        // SAFETY: `map` allocated `span` from the system allocator with this layout.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe { System.dealloc(span.cast(), layout) };
     }
 }
 
-/// The core's turn: what its thread allocates between [`Turn::begin`] and the guard's drop comes
-/// from the turn's region, whose empty spans return to the system as the turn ends. A block that
-/// outlives the turn keeps its span until it is freed, and the next turn's end returns it.
+/// docs/spec/storage/arenas.md, Regions, Returned
 static TURN: Region = Region::new();
 
 thread_local! {
@@ -776,7 +720,7 @@ fn turn_set(on: bool) -> bool {
         .unwrap_or(false)
 }
 
-/// The turn on this thread, ended by the guard's drop.
+/// docs/spec/storage/arenas.md, Regions
 #[must_use]
 pub struct Turn {
     outer: bool,
@@ -789,7 +733,7 @@ impl Turn {
         }
     }
 
-    /// What the turn's region holds now.
+    /// docs/spec/storage/arenas.md, Regions
     #[must_use]
     pub fn held() -> Held {
         TURN.held()
@@ -805,7 +749,7 @@ impl Drop for Turn {
     }
 }
 
-/// The global allocator a host installs: the system's, but for a turn's blocks.
+/// docs/spec/storage/arenas.md, Regions, Marked
 pub struct Regions;
 
 impl Regions {
@@ -821,8 +765,7 @@ impl Default for Regions {
     }
 }
 
-// SAFETY: each block is lent by the region or the system allocator, and freed or resized by the
-// one `owned` says lent it.
+// SAFETY: docs/spec/storage/arenas.md, Marked
 unsafe impl GlobalAlloc for Regions {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if turning() {
@@ -831,7 +774,7 @@ unsafe impl GlobalAlloc for Regions {
                 return block;
             }
         }
-        // SAFETY: the caller upholds `alloc`'s contract for `layout`.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe { System.alloc(layout) }
     }
 
@@ -839,22 +782,21 @@ unsafe impl GlobalAlloc for Regions {
         if turning() {
             let block = TURN.alloc(layout);
             if !block.is_null() {
-                // SAFETY: the block holds `layout.size()` writable bytes.
+                // SAFETY: docs/spec/storage/arenas.md, Marked
                 unsafe { block.write_bytes(0, layout.size()) };
                 return block;
             }
         }
-        // SAFETY: as for `alloc`.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if owned(block) {
-            // SAFETY: `owned` says a region's span holds the block, and `Region::free` finds that
-            // region from the span; the block's own region is alive, as a lent block's must be.
+            // SAFETY: docs/spec/storage/arenas.md, Marked
             unsafe { Region::free(block) };
         } else {
-            // SAFETY: the system allocator lent it for `layout`.
+            // SAFETY: docs/spec/storage/arenas.md, Marked
             unsafe { System.dealloc(block, layout) };
         }
     }
@@ -862,17 +804,17 @@ unsafe impl GlobalAlloc for Regions {
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         let mine = owned(block);
         if !mine && !turning() {
-            // SAFETY: the system allocator lent it for `layout`; the caller upholds `realloc`'s.
+            // SAFETY: docs/spec/storage/arenas.md, Marked
             return unsafe { System.realloc(block, layout, size) };
         }
-        // SAFETY: `owned` says a region lent the block, which is live.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         if mine && unsafe { Region::fits(block, size, layout.align()) } {
             return block;
         }
-        // SAFETY: `size` with `layout`'s alignment is valid by `realloc`'s contract.
+        // SAFETY: docs/spec/storage/arenas.md, Marked
         let moved = unsafe { self.alloc(Layout::from_size_align_unchecked(size, layout.align())) };
         if !moved.is_null() {
-            // SAFETY: both blocks hold at least the smaller size and do not overlap.
+            // SAFETY: docs/spec/storage/arenas.md, Marked
             unsafe {
                 ptr::copy_nonoverlapping(block, moved, layout.size().min(size));
                 self.dealloc(block, layout);

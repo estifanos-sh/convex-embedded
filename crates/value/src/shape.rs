@@ -2,25 +2,14 @@ use std::sync::Arc;
 
 use crate::{Entries, Object, Reader, Refusal, Value, Writer};
 
-/// The field names a table's schema supplies, so a row under it carries its values without them.
-///
-/// A shape belongs to one store generation: a row is read under the shape of the generation that
-/// wrote it, and a schema change is a new generation, which migration fills by reading each row
-/// under the old shape and writing it under the new one. So no shape ever changes under a stored
-/// row, and a row's value never depends on the shape it was written under.
-///
-/// A row is a presence bitmap over the names, a byte per eight, its unused high bits clear; then
-/// each present field's value in name order; then the fields the shape lacks, as an object's
-/// fields are written (a count, then name and value in ascending order), never a name the shape
-/// holds. Each value keeps its own tag, so a field of any type needs nothing from the schema, and
-/// a row under one shape has exactly one encoding.
+/// docs/spec/runtime/value.yaml, Shaped
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shape {
     names: Vec<Arc<str>>,
 }
 
 impl Shape {
-    /// The shape of these names, put in ascending UTF-8 order, each once.
+    /// docs/spec/runtime/value.yaml, Shaped
     #[must_use]
     pub fn new<N: Into<Arc<str>>>(names: impl IntoIterator<Item = N>) -> Self {
         let mut names: Vec<Arc<str>> = names.into_iter().map(Into::into).collect();
@@ -34,9 +23,7 @@ impl Shape {
         &self.names
     }
 
-    /// Writes the row the object `document` encodes under this shape, every field `skip` names
-    /// (in ascending order) left out as if the object lacked it: a document crosses into the
-    /// store without being built, its collaborative fields dropped without a copy of it.
+    /// docs/spec/runtime/value.yaml, Shaped
     pub fn write_encoded(
         &self,
         document: &[u8],
@@ -47,7 +34,7 @@ impl Shape {
         Ok(())
     }
 
-    /// The row `bytes` encode under this shape, or where they stop being its canonical encoding.
+    /// docs/spec/runtime/value.yaml, Shaped
     pub fn decode(&self, bytes: &[u8]) -> Result<Object, Refusal> {
         let mut input = Reader::new(bytes);
         let fields = self.read(&mut input)?;
@@ -55,9 +42,7 @@ impl Shape {
         Ok(fields)
     }
 
-    /// Writes the row in three walks over the shape's names and the source's fields side by
-    /// side, both in ascending order, so it holds nothing but the bitmap byte it is filling: the
-    /// bitmap, the present fields' values, then the fields the shape lacks.
+    /// docs/spec/runtime/value.yaml, Shaped
     fn write_from(&self, source: &Entries<'_>, skip: &[Arc<str>], out: &mut Writer) {
         let mut extras = 0usize;
         let mut byte = 0u8;
@@ -97,7 +82,7 @@ impl Shape {
         }
     }
 
-    /// The fields `entries` holds in ascending order of name, but those `skip` names.
+    /// docs/spec/runtime/value.yaml, Shaped
     fn kept<'a>(
         entries: &Entries<'a>,
         skip: &'a [Arc<str>],
@@ -108,10 +93,7 @@ impl Shape {
             .filter(move |(name, _)| !skipped.holds(name))
     }
 
-    /// The fields of the row `bytes` encode under this shape, each name and its value's own
-    /// encoding, nothing built: the shape's fields in name order, then the fields it lacks in
-    /// name order. The row is read through once before any field is handed out, so reading them
-    /// cannot fail.
+    /// docs/spec/runtime/value.yaml, Shaped
     pub fn fields<'a>(&'a self, bytes: &'a [u8]) -> Result<Fields<'a>, Refusal> {
         let mut input = Reader::new(bytes);
         let bitmap = input.take(self.names.len().div_ceil(8))?;
@@ -133,8 +115,7 @@ impl Shape {
         Ok(fields)
     }
 
-    /// Reads a row: the shape's fields in name order, then the extra fields in name order, merged
-    /// into one ascending list with the shape's shared names.
+    /// docs/spec/runtime/value.yaml, Shaped
     pub fn read(&self, input: &mut Reader<'_>) -> Result<Object, Refusal> {
         let width = self.names.len().div_ceil(8);
         let mut bitmap = Vec::with_capacity(width);
@@ -184,8 +165,7 @@ impl Shape {
     }
 }
 
-/// A walk through names in ascending order, asked about names in ascending order: each answer
-/// steps past the names below it, so one walk costs the two lists' lengths together.
+/// docs/spec/runtime/value.yaml, Shaped
 struct Cursor<'a> {
     names: &'a [Arc<str>],
     at: usize,
@@ -204,15 +184,15 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// The fields of a stored row ([`Shape::fields`]).
+/// docs/spec/runtime/value.yaml, Shaped
 #[derive(Clone)]
 pub struct Fields<'a> {
     names: &'a [Arc<str>],
     bitmap: &'a [u8],
     input: Reader<'a>,
-    /// The next of the shape's names to look for in the bitmap.
+    /// docs/spec/runtime/value.yaml, Shaped
     at: usize,
-    /// How many of the fields the shape lacks are left, once its own are read.
+    /// docs/spec/runtime/value.yaml, Shaped
     extras: Option<usize>,
 }
 

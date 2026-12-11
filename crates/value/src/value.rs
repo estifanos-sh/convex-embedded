@@ -2,16 +2,7 @@ use std::sync::Arc;
 
 use crate::{Fault, Limits, Minted, Object, Reader, Refusal, Tag, Writer};
 
-/// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
-///
-/// An integer is a zigzag varint, a float its eight little-endian bytes (every NaN as one), text
-/// and bytes their length then themselves, a string a device mints as an id ([`Minted`]) its table
-/// and sixteen bytes behind a tag of its own, an array its count then its items, and an object its
-/// count then its fields in ascending UTF-8 order of their names, each name once. `CommitTs` is
-/// the placeholder a pending commit timestamp stands in as until its commit resolves it. The
-/// decoder admits only these bytes, so a value has exactly one encoding; the one other spelling
-/// [`Self::decode`] reads is a run of a read's records ([`Tag::RECORDS`]), which a collaborative
-/// field's write carries back for the values it read, and which it expands into those values.
+/// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/value.yaml, Integers; docs/spec/runtime/value.yaml, Records
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -35,13 +26,12 @@ impl Value {
         out.finish()
     }
 
-    /// The value `bytes` encode, or where they stop being its canonical encoding.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         Self::decode_with(bytes, &mut Names::default())
     }
 
-    /// [`Self::decode`], its objects' names shared with the last value decoded with `names`
-    /// where they name the same field at the same place.
+    /// docs/spec/runtime/value.yaml, Names
     pub fn decode_with(bytes: &[u8], names: &mut Names) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
         let value = Self::nested(&mut input, 0, names)?;
@@ -49,7 +39,7 @@ impl Value {
         Ok(value)
     }
 
-    /// The [`Self::size`] of the value `bytes` encode, read off them without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn measure(bytes: &[u8]) -> Result<usize, Refusal> {
         Self::walk(&mut Reader::new(bytes), 0, false)
     }
@@ -91,8 +81,7 @@ impl Value {
         }
     }
 
-    /// The encoding of the object holding the `count` `fields`, in ascending order of their
-    /// names, written without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     #[inline]
     pub fn object<'a>(
         out: &mut Writer,
@@ -111,35 +100,31 @@ impl Value {
         Self::nested(input, 0, &mut Names::default())
     }
 
-    /// [`Self::read`], its objects' names shared as [`Self::decode_with`] shares them.
+    /// docs/spec/runtime/value.yaml, Names
     pub fn read_with(input: &mut Reader<'_>, names: &mut Names) -> Result<Self, Refusal> {
         Self::nested(input, 0, names)
     }
 
-    /// Reads past one value of bytes already known canonical without building it: a caller that
-    /// wants a few fields of a row skips the rest at the cost of their bytes, never of an
-    /// allocation.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn skip(input: &mut Reader<'_>) -> Result<(), Refusal> {
         Self::walk(input, 0, false).map(drop)
     }
 
-    /// Reads past one value, answering its bytes unbuilt: a document crosses into the store as
-    /// the encoding it arrived in, which [`crate::Entries`] checks as it reads it.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn span<'a>(input: &mut Reader<'a>) -> Result<&'a [u8], Refusal> {
         let start = input.at();
         Self::walk(input, 0, false)?;
         Ok(input.since(start))
     }
 
-    /// [`Self::span`] and the value's [`Self::size`], read in the one walk.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn sized<'a>(input: &mut Reader<'a>) -> Result<(&'a [u8], usize), Refusal> {
         let start = input.at();
         let size = Self::walk(input, 0, false)?;
         Ok((input.since(start), size))
     }
 
-    /// Whether the value `bytes` encode holds a pending commit timestamp, read off the encoding
-    /// without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn pending(bytes: &[u8]) -> Result<bool, Refusal> {
         let mut input = Reader::new(bytes);
         if Self::pends(&mut input, 0)? {
@@ -175,8 +160,7 @@ impl Value {
         Ok(false)
     }
 
-    /// Hands `found` each id a device minted that the value `bytes` encode holds ([`Tag::ID`]),
-    /// read off the encoding without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn minted<'a>(bytes: &'a [u8], found: &mut dyn FnMut(Minted<'a>)) -> Result<(), Refusal> {
         let mut input = Reader::new(bytes);
         Self::mints(&mut input, 0, found)?;
@@ -215,7 +199,7 @@ impl Value {
         Ok(())
     }
 
-    /// Hands `found` each id a device minted that the value holds, as a string or a record key.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn held_minted<'v>(&'v self, found: &mut dyn FnMut(&'v str)) {
         match self {
             Self::String(text) if Minted::decode(text).is_some() => found(text),
@@ -232,8 +216,7 @@ impl Value {
         }
     }
 
-    /// Writes, for every string and record key `renamed` answers a new text for, that text,
-    /// answering whether one was.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn rename(&mut self, renamed: &dyn Fn(&str) -> Option<String>) -> bool {
         match self {
             Self::String(text) => renamed(text).map(|to| *text = to).is_some(),
@@ -260,8 +243,7 @@ impl Value {
         }
     }
 
-    /// The value `bytes` encode with every pending commit timestamp in it written as `timestamp`,
-    /// copied off the encoding without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt; docs/spec/mutations/commit/timestamps.yaml, Written
     pub fn resolve(bytes: &[u8], timestamp: i64) -> Result<Vec<u8>, Refusal> {
         let mut input = Reader::new(bytes);
         let mut out = Writer::with_capacity(bytes.len());
@@ -310,8 +292,7 @@ impl Value {
         Ok(())
     }
 
-    /// Reads past one value nested `depth` levels down, answering its [`Self::size`]; with
-    /// `check`, refuses what [`Self::nested`] refuses.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     pub(crate) fn walk(
         input: &mut Reader<'_>,
         depth: usize,
@@ -389,8 +370,7 @@ impl Value {
             Tag::STRING => Self::String(Self::text(input, at)?.to_owned()),
             Tag::ID => Self::String(Minted::read(input)?.text()),
             Tag::BYTES => Self::Bytes(input.bytes()?),
-            // The decoder's stack bound, no second depth law: a row is verified at Convex's 16 levels
-            // when the device writes it, and only an internal wrapper of a row nests past that.
+            // docs/spec/runtime/limits/documents.yaml, Document
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
@@ -408,7 +388,7 @@ impl Value {
         })
     }
 
-    /// An array's items: a count, then each item, a run of [`Tag::RECORDS`] standing for as many.
+    /// docs/spec/runtime/value.yaml, Records
     fn items(
         input: &mut Reader<'_>,
         depth: usize,
@@ -427,9 +407,7 @@ impl Value {
         Ok(items)
     }
 
-    /// Appends the values of the [`Tag::RECORDS`] run at `input`, past its tag, to `out`: at most
-    /// `room` of them, each read as `data::Records` writes one, its strings' text taken in order
-    /// from the run's text. Answers how many it held.
+    /// docs/spec/runtime/value.yaml, Records
     fn records(
         input: &mut Reader<'_>,
         depth: usize,
@@ -452,9 +430,7 @@ impl Value {
         Ok(count)
     }
 
-    /// One value as a read's records hold it: a string's tag then its length in bytes and in
-    /// UTF-16 units, its text in `text`, a minted id spelled out as the string it is, and every
-    /// other value, an object's names among it, as [`Self::nested`] reads it.
+    /// docs/spec/runtime/value.yaml, Records
     fn record(
         rows: &mut Reader<'_>,
         text: &mut Reader<'_>,
@@ -472,8 +448,7 @@ impl Value {
         rows.byte()?;
         Ok(match tag {
             Tag::STRING => {
-                // Both lengths count the run's text, not its records, so neither is bounded by
-                // the records left.
+                // docs/spec/runtime/value.yaml, Records
                 let length = rows.u64()?;
                 let units = rows.u64()?;
                 let start = text.at();
@@ -516,7 +491,7 @@ impl Value {
         })
     }
 
-    /// The text of a string tagged at `at`, which no minted id spells: [`Tag::ID`] writes those.
+    /// docs/spec/runtime/value.yaml, Encoded
     fn text<'a>(input: &mut Reader<'a>, at: usize) -> Result<&'a str, Refusal> {
         let text = input.text()?;
         if Minted::decode(text).is_some() {
@@ -529,7 +504,7 @@ impl Value {
         Ok(text)
     }
 
-    /// An object's fields: a count, then each name, strictly ascending, and its value.
+    /// docs/spec/runtime/value.yaml, Names
     fn fields(input: &mut Reader<'_>, depth: usize, names: &mut Names) -> Result<Object, Refusal> {
         let count = input.count()?;
         let mut fields: Vec<(Arc<str>, Value)> = input.reserve(count);
@@ -545,15 +520,13 @@ impl Value {
         Ok(Object::sorted(fields))
     }
 
-    /// The value's size as Convex measures a document (convex-backend `crates/value/src/size.rs`):
-    /// a scalar's marker, eight bytes more for a number, text and bytes between a marker and a
-    /// terminator, and each object field its name and a separator. Walked without recursion.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     #[must_use]
     pub fn size(&self) -> usize {
         Self::sum(std::iter::once(self))
     }
 
-    /// The sizes of `values` and of everything they hold, summed.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     pub(crate) fn sum<'a>(values: impl Iterator<Item = &'a Self>) -> usize {
         let mut stack: Vec<&'a Self> = Vec::new();
         let mut bytes = 0;
@@ -579,9 +552,7 @@ impl Value {
         bytes
     }
 
-    /// How deep the value nests as Convex counts it (convex-backend `crates/value/src/lib.rs`
-    /// `nesting`): one level for each array or object on the deepest path. Walked without
-    /// recursion, holding open only the containers on the path to the value it visits.
+    /// docs/spec/runtime/limits/documents.yaml, Document
     #[must_use]
     pub fn nesting(&self) -> usize {
         if !matches!(self, Self::Array(_) | Self::Object(_)) {
@@ -606,7 +577,7 @@ impl Value {
         }
     }
 
-    /// The field `name` of an object.
+    /// docs/spec/runtime/value.yaml, Encoded
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Self> {
         match self {
@@ -615,7 +586,7 @@ impl Value {
         }
     }
 
-    /// The field `name` of an object, to change in place.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Self> {
         match self {
             Self::Object(fields) => fields.get_mut(name),
@@ -655,9 +626,7 @@ impl Value {
         }
     }
 
-    /// The value an RFC 6901 JSON Pointer names: `""` the whole value, else `/`-separated
-    /// tokens, `~1` spelling `/` and `~0` spelling `~`, an array token a decimal index with no
-    /// leading zero.
+    /// docs/spec/runtime/value.yaml, Names
     #[must_use]
     pub fn pointer(&self, path: &str) -> Option<&Self> {
         if path.is_empty() {
@@ -672,7 +641,7 @@ impl Value {
             })
     }
 
-    /// The value an RFC 6901 JSON Pointer names, to change in place.
+    /// docs/spec/runtime/value.yaml, Names
     pub fn pointer_mut(&mut self, path: &str) -> Option<&mut Self> {
         if path.is_empty() {
             return Some(self);
@@ -698,10 +667,7 @@ fn index(token: &str) -> Option<usize> {
         .flatten()
 }
 
-/// The names of the last object a decode read at each depth: the next object there naming the
-/// same field at the same place shares the name rather than allocating it again, so a list of
-/// like objects holds each of its names once, and a caller decoding values of one shape in turn
-/// ([`Value::decode_with`]) allocates them once.
+/// docs/spec/runtime/value.yaml, Names
 #[derive(Default)]
 pub struct Names(Vec<Depth>);
 
@@ -752,15 +718,14 @@ impl Names {
     }
 }
 
-/// An array or object a walk without recursion holds open, and the place of the next value in
-/// it to visit.
+/// docs/spec/runtime/limits/documents.yaml, Measured
 struct Open<'a> {
     value: &'a Value,
     at: usize,
 }
 
 impl<'a> Open<'a> {
-    /// The next value the container holds, or `None` once it is spent.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     fn next(&mut self) -> Option<&'a Value> {
         let next = match self.value {
             Value::Array(items) => items.get(self.at),

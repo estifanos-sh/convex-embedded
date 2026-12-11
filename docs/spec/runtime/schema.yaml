@@ -135,3 +135,16 @@ Walked:
     in path order, on the device (`crates/storage/src/store/walk.rs`) and the deployment alike
     (fields/lineage.yaml, Row).
   from: [Exported, fields/lineage.Row]
+
+Checked:
+  rule: >-
+    A written row is checked against its table's document validator, compiled once, and refused in
+    the words TypeScript's `validateJson` uses, naming the first fault in Convex's value order: an
+    undeclared field before any other, then fields by name in UTF-8 order, as convex-backend walks
+    them, its path as Convex's `Path:` prints it. A collaborative field is held apart and may be
+    absent; a pending commit timestamp is checked as the `Int64(i64::MAX)` convex-backend validates
+    in its place; a literal equals as `Value.equal` compares (`0` and `-0` apart, every NaN alike);
+    an id is one minted for its table or a hosted id of its table's number, any hosted id while the
+    number is unlearned; a function handle parses as convex-backend's `FunctionHandle::from_str`;
+    and a validator the law does not name refuses nothing.
+  from: [Exported, errors/codes.Argument, principles.Convex]

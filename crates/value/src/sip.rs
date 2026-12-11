@@ -1,9 +1,6 @@
 use crate::Domain;
 
-/// docs/spec/sync/push.yaml, Answered: SipHash-1-3 (Aumasson and Bernstein, 2012; one compression
-/// round a word, three to finish) under the key the first sixteen bytes of the
-/// `remote/record-print-key` digest of a record's seed's UTF-8, as `Sip`
-/// (`packages/embedded/src/lib/sip.ts`) computes it.
+/// docs/spec/sync/push.yaml, Answered
 pub struct Sip {
     k0: u64,
     k1: u64,
@@ -23,7 +20,7 @@ impl Sip {
         }
     }
 
-    /// The hash of `bytes`, its eight bytes little-endian.
+    /// docs/spec/sync/push.yaml, Answered
     #[must_use]
     pub fn hash(&self, bytes: &[u8]) -> [u8; 8] {
         let mut feed = self.feed();
@@ -31,8 +28,7 @@ impl Sip {
         feed.finish()
     }
 
-    /// A hash fed its bytes piece by piece, which [`Feed::finish`] ends as [`Self::hash`] of
-    /// them all, so an encoding is hashed without a buffer of its own.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     #[must_use]
     pub(crate) const fn feed(&self) -> Feed {
         Feed {
@@ -49,8 +45,7 @@ impl Sip {
     }
 }
 
-/// A [`Sip`] hash being fed: its state, the bytes of the word not yet absorbed and how many bytes
-/// it was given.
+/// docs/spec/runtime/value.yaml, Hashed
 #[derive(Debug, Clone)]
 pub(crate) struct Feed {
     state: [u64; 4],
@@ -83,7 +78,7 @@ impl Feed {
         self.held = left.len();
     }
 
-    /// The hash of every byte it was given, its eight bytes little-endian.
+    /// docs/spec/sync/push.yaml, Answered
     #[must_use]
     pub(crate) fn finish(mut self) -> [u8; 8] {
         let mut last = [0; 8];

@@ -1,12 +1,7 @@
 use crate::Value;
 
 impl Value {
-    /// The value the JSON `text` spells, every number a float, read by `serde_json` at its default
-    /// nesting bound and no other: as Convex reads the JSON a deployment carries a validator or a
-    /// schema as, which nests deeper than [`crate::Limits::VALUE_NESTING`] admits a value.
-    ///
-    /// # Errors
-    /// The words `serde_json` gives for text that is not JSON or nests past its bound.
+    /// docs/spec/runtime/value.yaml, Json
     pub fn parse(text: &str) -> Result<Self, String> {
         serde_json::from_str(text)
             .map(plain)

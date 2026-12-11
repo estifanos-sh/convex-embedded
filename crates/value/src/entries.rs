@@ -1,7 +1,6 @@
 use crate::{Reader, Refusal, Tag, Value, Writer};
 
-/// The fields of an object's canonical encoding, read off its bytes in their ascending order:
-/// each name and its value's own encoding, nothing built.
+/// docs/spec/runtime/value.yaml, Unbuilt
 #[derive(Clone)]
 pub struct Entries<'a> {
     input: Reader<'a>,
@@ -9,9 +8,7 @@ pub struct Entries<'a> {
 }
 
 impl<'a> Entries<'a> {
-    /// The fields of the object `object` encodes, or where it stops being a value's canonical
-    /// encoding of one: the whole object is checked before any field is handed out, so reading
-    /// them cannot fail.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn new(object: &'a [u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(object);
         if input.byte()? != Tag::OBJECT {
@@ -24,7 +21,7 @@ impl<'a> Entries<'a> {
         Ok(Self { input, left })
     }
 
-    /// The object `object` encodes with each of `edits` in place, in one buffer sized once.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn patched(object: &[u8], edits: &mut [(&str, Option<&[u8]>)]) -> Result<Vec<u8>, Refusal> {
         edits.sort_unstable_by_key(|(name, _)| *name);
         let fields = Entries::new(object)?;

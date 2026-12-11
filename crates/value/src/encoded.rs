@@ -1,19 +1,18 @@
 use crate::{Reader, Refusal, Value, Writer};
 
-/// A value held as its canonical encoding, built into a [`Value`] only by a reader that walks it:
-/// a schema's validators stay one block each rather than a tree of them.
+/// docs/spec/runtime/value.yaml, Unbuilt
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Encoded(Box<[u8]>);
 
 impl Encoded {
-    /// Reads one value, refusing what [`Value::read`] refuses, without building it.
+    /// docs/spec/runtime/value.yaml, Unbuilt; docs/spec/runtime/value.yaml, Faults
     pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         let start = input.at();
         Value::walk(input, 0, true)?;
         Ok(Self(input.since(start).into()))
     }
 
-    /// The value `bytes` encode, whole.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut input = Reader::new(bytes);
         let encoded = Self::read(&mut input)?;
@@ -30,7 +29,7 @@ impl Encoded {
         out.raw(&self.0);
     }
 
-    /// The value it encodes, built.
+    /// docs/spec/runtime/value.yaml, Unbuilt
     pub fn value(&self) -> Result<Value, Refusal> {
         Value::decode(&self.0)
     }

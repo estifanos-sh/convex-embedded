@@ -1,6 +1,4 @@
-/// An encoded message held in the buffers it was built in: the bytes its writer held, and the
-/// pieces of the [`crate::Parts`] it wrote, moved in rather than copied, standing at `place` among
-/// those bytes. Its bytes, in order, are `bytes[..place]`, each piece, then `bytes[place..]`.
+/// docs/spec/runtime/value.yaml, Parted
 #[derive(Debug, Default)]
 pub struct Message {
     pub bytes: Vec<u8>,
@@ -9,7 +7,7 @@ pub struct Message {
 }
 
 impl Message {
-    /// The bytes it holds in all.
+    /// docs/spec/runtime/value.yaml, Parted
     #[must_use]
     pub fn len(&self) -> usize {
         self.bytes.len() + self.pieces.iter().map(Vec::len).sum::<usize>()
@@ -20,9 +18,7 @@ impl Message {
         self.len() == 0
     }
 
-    /// Writes its bytes, in order, into `out`, which holds exactly `len()` of them: one copy of
-    /// each byte, where `join` makes a buffer first. A shorter `out` ends the write where it runs
-    /// out.
+    /// docs/spec/runtime/value.yaml, Parted
     pub fn write_to(&self, mut out: &mut [u8]) {
         let (head, tail) = self.bytes.split_at(self.place);
         let pieces = std::iter::once(head)
@@ -36,9 +32,7 @@ impl Message {
         }
     }
 
-    /// Its bytes as one buffer, for a host that reads them contiguous: the writer's own, the bytes
-    /// past `place` moved to its end and each piece copied in before them, once, in the room a
-    /// reply sized for its whole keeps.
+    /// docs/spec/runtime/value.yaml, Parted
     #[must_use]
     pub fn join(self) -> Vec<u8> {
         if self.pieces.is_empty() {

@@ -1,6 +1,6 @@
 use crate::{Digest, Hasher, Keyed};
 
-/// A private stream derived from the host's seed. Publishing a draw reveals no later draw.
+/// docs/engineering/shape.yaml, Entropy
 pub struct Entropy {
     secret: Digest,
     counter: u64,
@@ -21,7 +21,7 @@ impl Entropy {
         draw
     }
 
-    /// UUID v4's version and variant bits are fixed; the other 122 bits come from this stream.
+    /// docs/engineering/shape.yaml, Entropy
     #[must_use]
     pub fn uuid(&mut self) -> [u8; 16] {
         let mut id = [0; 16];

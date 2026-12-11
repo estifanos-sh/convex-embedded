@@ -27,7 +27,10 @@ Names:
     A field name is non-control ASCII, as Convex holds it (convex-js `validateObjectField`), so its
     code units are its bytes and their order the order fields are written in; a unit past ASCII is
     refused in Convex's words. A decoded key is stored as an own data property, never through the
-    `__proto__` accessor, and a pointer segment reads only a property the tree holds itself.
+    `__proto__` accessor, and a pointer segment reads only a property the tree holds itself. An
+    object holds its fields in ascending UTF-8 order, each name once, found by binary search and
+    bounded by Convex's 1,024 fields; a decode shares a name with the last object read at the same
+    depth naming the same field at the same place, so like objects hold each name once.
   from: [Encoded, principles.Convex]
 
 Records:
@@ -39,9 +42,12 @@ Records:
 
 Faults:
   rule: >-
-    A refused byte string is `truncated`, `nonCanonical`, `overflow`, `trailing` or `malformed`
-    (`Fault` in `crates/value`): a malformed message unless a codec with its own refusal vocabulary
-    names it in its own words.
+    A refused byte string is truncated (it ends before what it declares), non-canonical (a second
+    spelling: a trailing zero group, a leading zero, keys out of order), an overflow (canonical but
+    past its field's width), surplus (bytes past the message's end, TypeScript's `trailing`) or
+    malformed (a tag, boolean or text out of range): `Fault` in `crates/value` and the TypeScript
+    `Reader` alike, a malformed message unless a codec with its own refusal vocabulary (a merge
+    frame's) names it in its own words.
   from: [Encoded, principles.Typed]
 
 Buffer:
@@ -78,3 +84,55 @@ Revision:
     each id inside its values by lineage id, so one state of one row has one id on the device and
     the deployment alike (mutations/revisions.yaml, Content).
   from: [Canonical, mutations/revisions.Content, fields/lineage.Row]
+
+Unbuilt:
+  rule: >-
+    A value crosses as its canonical encoding and is built into a tree only by a reader that walks
+    it: a validator is one block, a document enters the store as the bytes it arrived in, a row of a
+    page shares the one buffer its answer arrived in, and its size, its pending commit timestamps,
+    its minted ids, a skip past it, an object's fields and a patch of them in one buffer sized once
+    are all read off the bytes. An object's encoding is checked whole before any field is handed
+    out, so reading its fields cannot fail.
+  from: [Encoded, principles.Cost]
+
+Reserved:
+  rule: >-
+    A decoder reserves for a list's claimed count only within the items the bytes left can hold,
+    one byte an item, so a count past the bytes left is a truncation refused before anything is
+    reserved, a list nested in another's first item shares that room, and a longer list grows as
+    its items arrive.
+  from: [Faults, principles.Cost]
+
+Lax:
+  rule: >-
+    Bytes a checksum already proved are their writer's (a log frame, a segment block) are read
+    without the minimal-varint check, which cannot fail there; every other varint read is strict,
+    and the workspace has one LEB128 loop and one varint spelling.
+  from: [Integers, principles.Cost]
+
+Parted:
+  rule: >-
+    A bytes field built in pieces (a page's text and rows) is moved into its message, never copied:
+    a measure counts its pieces apart from the bytes the writer holds, a reader walks them where
+    they stand, and a host that reads a message contiguous joins it once, in the room the reply
+    sized for its whole. A writer's buffer doubles only when that covers what is reserved, so a
+    payload larger than it holds is allocated once, at its size, and a caller's buffer is encoded
+    into in place (sync/contracts.yaml, Sink).
+  from: [Buffer, sync/contracts.Sink, principles.Cost]
+
+Shaped:
+  rule: >-
+    A stored row is written under its table's shape, the field names its schema supplies in
+    ascending order: a presence bitmap over the names, a byte per eight with unused high bits clear,
+    each present field's value in name order, then the fields the shape lacks as an object writes
+    its fields, never a name the shape holds. Each value keeps its tag, so a row under one shape has
+    one encoding; a shape belongs to one store generation, so none changes under a stored row, and a
+    schema change is a new generation migration fills.
+  from: [Encoded, principles.OnePath]
+
+Json:
+  rule: >-
+    JSON a deployment carries a validator or schema as is read by `serde_json` at its default nesting
+    bound, every number a float, as Convex reads it, deeper than a value's nesting admits; text that
+    is not JSON is refused in `serde_json`'s words.
+  from: [principles.Convex]

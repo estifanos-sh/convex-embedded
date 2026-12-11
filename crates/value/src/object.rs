@@ -2,12 +2,7 @@ use std::sync::Arc;
 
 use crate::Value;
 
-/// An object's fields, held in ascending UTF-8 order of their names, each name once: the order a
-/// value encodes and compares its fields in. A name is shared, so a row decoded under a
-/// [`Shape`](crate::Shape) holds its schema's names without copying them.
-///
-/// A lookup is a binary search. An insert past the last name appends; any other moves the names
-/// after it, which is bounded by Convex's 1,024 fields an object.
+/// docs/spec/runtime/value.yaml, Names
 #[derive(Clone, Default, PartialEq)]
 pub struct Object {
     fields: Vec<(Arc<str>, Value)>,
@@ -26,20 +21,19 @@ impl Object {
         }
     }
 
-    /// Fields already in strictly ascending order of their names, each once, taken as they are.
+    /// docs/spec/runtime/value.yaml, Names
     pub(crate) fn sorted(fields: Vec<(Arc<str>, Value)>) -> Self {
         debug_assert!(fields.array_windows().all(|[a, b]| a.0 < b.0));
         Self { fields }
     }
 
-    /// The object's size as Convex measures a document holding its fields (`Value::size`).
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     #[must_use]
     pub fn size(&self) -> usize {
         self.node() + Value::sum(self.values())
     }
 
-    /// What the object adds to its size beside its fields' values: its marker and terminator,
-    /// and each field's name and separator.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     pub(crate) fn node(&self) -> usize {
         2 + self.keys().map(|name| name.len() + 1).sum::<usize>()
     }
@@ -72,7 +66,7 @@ impl Object {
         self.find(name).is_ok()
     }
 
-    /// Sets the field `name`, answering the value it replaced.
+    /// docs/spec/runtime/value.yaml, Names
     pub fn insert(&mut self, name: impl Into<Arc<str>>, value: Value) -> Option<Value> {
         let name = name.into();
         if self.fields.last().is_none_or(|(last, _)| *last < name) {
@@ -120,7 +114,7 @@ impl Object {
         &self.fields
     }
 
-    /// The fields with their shared names, in order.
+    /// docs/spec/runtime/value.yaml, Names
     pub fn entries(
         &self,
     ) -> impl DoubleEndedIterator<Item = (&Arc<str>, &Value)> + ExactSizeIterator {
@@ -129,7 +123,7 @@ impl Object {
 }
 
 impl<K: Into<Arc<str>>> FromIterator<(K, Value)> for Object {
-    /// Sorted once, the later of two fields of one name kept, as repeated inserts would.
+    /// docs/spec/runtime/value.yaml, Names
     fn from_iter<I: IntoIterator<Item = (K, Value)>>(iter: I) -> Self {
         let mut fields: Vec<(Arc<str>, Value)> = iter
             .into_iter()

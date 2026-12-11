@@ -1,12 +1,10 @@
 use crate::Limits;
 
-/// Convex's refusal of a value past a document's bound (convex-backend
-/// `crates/common/src/document.rs` `check_user_size`), its sizes in `humansize`'s `BINARY` format,
-/// which a stored row and a collaborative field's value are both refused in.
+/// docs/spec/runtime/limits/documents.yaml, Document; docs/spec/runtime/limits/transactions.yaml, Text
 pub struct Large;
 
 impl Large {
-    /// The refusal of a value `bytes` long as `Value::size` measures it, or `None` when it fits.
+    /// docs/spec/runtime/limits/documents.yaml, Measured
     #[must_use]
     pub fn refusal(bytes: usize) -> Option<String> {
         (bytes > Limits::DOCUMENT_BYTES).then(|| Self::refused(bytes))

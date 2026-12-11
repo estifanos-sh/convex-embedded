@@ -1,4 +1,4 @@
-/// The host's reading for one core call. It is never a reason to wake the core.
+/// docs/engineering/shape.yaml, Time
 #[derive(Clone, Copy)]
 pub struct Time {
     mono_ms: f64,
@@ -11,7 +11,7 @@ impl Time {
         wall_ms: 0.0,
     };
 
-    /// Both readings must fit the counters and signed nanosecond timestamps the store uses.
+    /// docs/engineering/shape.yaml, Time
     #[must_use]
     pub fn decode(mono_ms: f64, wall_ms: f64) -> Option<Self> {
         ((0.0..18_446_744_073_709_551_616.0).contains(&mono_ms)
@@ -19,7 +19,7 @@ impl Time {
         .then_some(Self { mono_ms, wall_ms })
     }
 
-    /// The monotonic reading as the clock gave it, milliseconds.
+    /// docs/engineering/shape.yaml, Time
     #[must_use]
     pub const fn mono_ms(self) -> f64 {
         self.mono_ms

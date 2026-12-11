@@ -61,3 +61,32 @@ first drops the engine's cached blocks. On those last four the engine's region r
 spans (and the engine's drop all of them) and the host allocator its free pages: `malloc_trim` on glibc, `mallopt(M_PURGE)` on bionic,
 `malloc_zone_pressure_relief` on Darwin. The browser module's linear memory cannot shrink: a span
 it frees is the module allocator's to lend again.
+
+## Spans
+
+A span's 64-byte header at its start holds its length (a whole number of spans), its class (or
+large), the offset of its first slot never lent, its free list and live count, the one list it is
+on (room, fresh, empty, full or large) and the region's release count when it was made its
+class's: a span with room made its class's since the last release is fresh, and a class lends from
+room before fresh. A large block is its mapping's, at an offset past its header.
+
+## Locked
+
+A span's list links, free list, live count, list, epoch and a class span's bump are read and written
+only while its region's lock is held, or while the span is on no list (fresh from the system, or
+taken whole by a release). Its region, class, length and a large span's bump are written before a
+block of it is lent and not again until none is, and are read only through a lent block, as places,
+so no reference to a header the lock holder writes is made. The lock is the platform's unfair lock
+on Darwin, a futex word (free, held, held with a waiter) on Linux and Android, and a yield on the
+browser module's one thread.
+
+## Marked
+
+One address map marks every span any region maps, a bit a span: a top level by the address's
+bits 32 to 48 and leaves of 2^16 bits made at their first span and never returned. A span is marked
+only once it holds a whole mapping of spans from its start (`mmap`'s pages are the region's alone,
+and wasm's `memalign` gives back only the excess around the aligned multiple it lends), and its
+mark is cleared before the system can lend its pages again; mapping fails unless the mark is
+recorded, and a span is unmapped only once nothing in it is lent. So a block lies in a marked span
+exactly when a region lent it, and the global allocator (`Regions`) frees and resizes each block
+by the allocator that lent it, a region's block through its span's region, which outlives it.

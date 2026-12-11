@@ -1,10 +1,6 @@
 use crate::{Hosted, Minted, Object, Value};
 
-/// A table's document validator (convex-js `ValidatorJSON`), compiled once, which checks a
-/// written row and refuses it in the words TypeScript's `validateJson` (`client/validate.ts`)
-/// uses. Where a row breaks it in several
-/// places, the refusal names the first in Convex's value order: an object's undeclared field
-/// before any other fault, then its fields by name in UTF-8 order, as convex-backend walks them.
+/// docs/spec/runtime/schema.yaml, Checked
 pub struct Validator {
     root: Node,
 }
@@ -22,11 +18,11 @@ enum Node {
     Id(Box<str>),
     Literal(Literal),
     Array(Box<Node>),
-    /// Its fields in ascending order of their names.
+    /// docs/spec/runtime/schema.yaml, Checked
     Object(Box<[Field]>),
     Record(Box<(Node, Node)>),
     Union(Box<[Node]>),
-    /// A validator this law does not name, which nothing is refused by.
+    /// docs/spec/runtime/schema.yaml, Checked
     Unknown,
 }
 
@@ -42,12 +38,11 @@ enum Literal {
     Boolean(bool),
     Null,
     Int64(i64),
-    /// A literal no value equals.
+    /// docs/spec/runtime/schema.yaml, Checked
     Never,
 }
 
-/// One step from the row to the value a refusal names: a field, an item, or a record key, which
-/// a path prints as `.name`, `[index]` and `.name key`.
+/// docs/spec/runtime/schema.yaml, Checked
 #[derive(Clone, Copy)]
 enum Step<'a> {
     Field(&'a str),
@@ -56,9 +51,7 @@ enum Step<'a> {
 }
 
 impl Validator {
-    /// The validator `document` declares; each field `absent` names, a dotted path into nested
-    /// objects for one held inside a plain value, may be absent, as a row's collaborative fields
-    /// are, which it holds apart.
+    /// docs/spec/runtime/schema.yaml, Checked
     #[must_use]
     pub fn compile(document: &Value, absent: &[&str]) -> Self {
         let mut root = Self::node(document);
@@ -120,9 +113,7 @@ impl Validator {
         }
     }
 
-    /// What `value` breaks of the validator, named under `root`, or `None` when it holds it.
-    /// `numbers` answers a table's number, which every hosted id of it carries, or `None` while
-    /// the caller has not learned it, when any hosted id is held for the deployment to judge.
+    /// docs/spec/runtime/schema.yaml, Checked
     #[must_use]
     pub fn refusal(
         &self,
@@ -141,7 +132,7 @@ impl Validator {
 }
 
 impl Node {
-    /// Makes the field at the dotted `path` optional, through each object on the way.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn optional(&mut self, path: &str) {
         let Self::Object(fields) = self else {
             return;
@@ -175,8 +166,7 @@ impl Literal {
         }
     }
 
-    /// Whether `value` is this literal, as `Value.equal` compares them: `0` and `-0` apart, every
-    /// NaN alike.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn holds(&self, value: &Value) -> bool {
         match (self, value) {
             (Self::Number(left), Value::Float64(right)) => {
@@ -192,12 +182,11 @@ impl Literal {
     }
 }
 
-/// One check of a row: where it stands, for a refusal to name.
+/// docs/spec/runtime/schema.yaml, Checked
 struct Check<'a> {
     root: &'a str,
     steps: Vec<Step<'a>>,
-    /// How many unions enclose the check: a member's refusal is dropped for the next member or
-    /// the union's own, so inside one a refusal is an empty string, built without an allocation.
+    /// docs/spec/runtime/schema.yaml, Checked
     silent: usize,
     numbers: &'a dyn Fn(&str) -> Option<u32>,
 }
@@ -209,7 +198,7 @@ impl<'a> Check<'a> {
         path
     }
 
-    /// Appends the steps from the root to `path`, as Convex's `Path:` names them.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn path(&self, path: &mut String) {
         for step in &self.steps {
             match step {
@@ -251,7 +240,7 @@ impl<'a> Check<'a> {
         words(&self.at())
     }
 
-    /// Checks `value` against `node`.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn value(&mut self, value: &'a Value, node: &'a Node) -> Option<String> {
         match (node, value) {
             (Node::Union(members), _) => {
@@ -281,8 +270,7 @@ impl<'a> Check<'a> {
             (Node::Any | Node::Unknown, _)
             | (Node::String, Value::String(_))
             | (Node::Number, Value::Float64(_))
-            // A pending commit timestamp is checked as the `Int64(i64::MAX)` convex-backend
-            // validates in its place (`to_document_with_max_commit_ts`).
+            // docs/spec/runtime/schema.yaml, Checked
             | (Node::Bigint | Node::CommitTs, Value::Int64(_) | Value::CommitTs)
             | (Node::Boolean, Value::Boolean(_))
             | (Node::Bytes, Value::Bytes(_))
@@ -349,7 +337,7 @@ impl<'a> Check<'a> {
         }
     }
 
-    /// A declared field the row leaves out: refused unless it is optional, while `open`.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn absent(&mut self, field: &'a Field, open: bool, first: &mut Option<String>) {
         if open && !field.optional {
             self.steps.push(Step::Field(&field.name));
@@ -385,8 +373,7 @@ impl<'a> Check<'a> {
         None
     }
 
-    /// What a record key `text` breaks of `node`, checked as the string it is, but an id, which
-    /// [`Self::record`] names in its own words.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn text(&self, text: &str, node: &Node) -> Option<&'static str> {
         Some(match node {
             Node::String | Node::Any | Node::Unknown | Node::Id(_) => return None,
@@ -419,7 +406,7 @@ impl<'a> Check<'a> {
         })
     }
 
-    /// Whether the string `text` holds `node`, a union's member.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn member(&self, text: &str, node: &Node) -> bool {
         match node {
             Node::Id(table) => self.id(text, table),
@@ -427,8 +414,7 @@ impl<'a> Check<'a> {
         }
     }
 
-    /// Whether the UTF-8 `text` is an id of `table`: one minted for it, or a deployment's of its
-    /// table number, any one while that is unknown.
+    /// docs/spec/runtime/schema.yaml, Checked
     fn id(&self, text: &str, table: &str) -> bool {
         Minted::decode(text).is_some_and(|id| id.table == table)
             || Hosted::decode(text)
@@ -440,8 +426,7 @@ impl<'a> Check<'a> {
             None => return Some(self.said(|at| format!("{at}: record keys must be nonempty"))),
             Some(b'$') => "starts with a reserved '$'",
             Some(b'_') => "starts with a reserved '_'",
-            // A byte outside printable ASCII is a control character or part of a character past
-            // ASCII, which a UTF-16 unit of 127 or more spells.
+            // docs/spec/runtime/schema.yaml, Checked
             _ if key.bytes().any(|byte| !(b' '..0x7f).contains(&byte)) => {
                 "must contain only non-control ASCII characters"
             }
@@ -451,8 +436,7 @@ impl<'a> Check<'a> {
     }
 }
 
-/// Whether `text` is a function handle as convex-backend parses one (`FunctionHandle::from_str`):
-/// docs/spec/errors/codes.yaml, Handle.
+/// docs/spec/runtime/schema.yaml, Checked
 fn handle(text: &str) -> bool {
     text.strip_prefix("function://")
         .and_then(|suffix| suffix.split('#').next())
@@ -460,7 +444,7 @@ fn handle(text: &str) -> bool {
         .is_some()
 }
 
-/// What a refusal says it received, as `received` in `client/validate.ts` words it.
+/// docs/spec/runtime/schema.yaml, Checked
 fn received(value: &Value) -> &'static str {
     match value {
         Value::Null => "; received null",
@@ -474,8 +458,7 @@ fn received(value: &Value) -> &'static str {
     }
 }
 
-/// The refusal of an id minted for `found` where an id of `table` belongs, as Convex words it
-/// (convex-backend `ValidationError::TableNamesDoNotMatch`).
+/// docs/spec/runtime/schema.yaml, Checked
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -492,7 +475,7 @@ fn crossed(path: &str, table: &str, found: &str, text: &str) -> String {
     )
 }
 
-/// The refusal of `text` where an id of `table` belongs.
+/// docs/spec/runtime/schema.yaml, Checked
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -503,7 +486,7 @@ fn foreign(at: &str, table: &str, text: &str) -> String {
     )
 }
 
-/// The int64 convex-js `jsonToConvex` reads from `{"$integer": base64}`: eight little-endian bytes.
+/// docs/spec/runtime/schema.yaml, Checked
 fn int64(base64: &str) -> Option<i64> {
     let mut bits: u32 = 0;
     let mut held = 0;
@@ -530,7 +513,7 @@ fn int64(base64: &str) -> Option<i64> {
     (filled == 8).then(|| i64::from_le_bytes(bytes))
 }
 
-/// `text` as `JSON.stringify` writes a string.
+/// docs/spec/runtime/schema.yaml, Checked
 fn json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');

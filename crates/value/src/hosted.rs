@@ -2,22 +2,20 @@ use crate::{Limits, Reader};
 
 const BASE32: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-/// A document id the deployment mints: base32 of a table number, sixteen random bytes and a
-/// two-byte checksum (convex-backend `id_v6.rs`).
+/// docs/spec/storage/ids.md, Spelled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hosted {
     pub table: u32,
 }
 
 impl Hosted {
-    /// The id `text` spells, or `None` for text of any other shape or whose checksum fails.
+    /// docs/spec/storage/ids.md, Spelled
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         Self::read(text).ok()
     }
 
-    /// The id `text` spells, or why Convex's `DeveloperDocumentId::decode` (convex-backend
-    /// `crates/value/src/id_v6.rs`) refuses it, its checks in Convex's order.
+    /// docs/spec/storage/ids.md, Spelled
     pub fn read(text: &str) -> Result<Self, Undecoded> {
         let length = text.len();
         if !(Limits::SHORTEST_ID..=Limits::LONGEST_ID).contains(&length) {
@@ -69,7 +67,7 @@ impl Hosted {
     }
 }
 
-/// Why text is no hosted id, as Convex's `IdDecodeError` says it.
+/// docs/spec/storage/ids.md, Spelled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undecoded {
     Length(usize),

@@ -1,16 +1,11 @@
 use crate::{Fault, Lax, Refusal, Writer};
 
-/// The decoder of the call protocol over one message. It admits only the canonical encoding: a
-/// varint without trailing zero groups, booleans and tags in range, UTF-8 text, map keys in
-/// ascending order, and no byte after the value, so every message it reads is the one its value
-/// encodes to.
+/// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/value.yaml, Faults
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
-    /// The items the decode's lists may still reserve room for: one a byte it reads, since every
-    /// item takes at least one, so a well-formed message's lists take their counts whole and
-    /// counts that claim the same bytes twice, one list nested in another's first item, share it.
+    /// docs/spec/runtime/value.yaml, Reserved
     room: usize,
 }
 
@@ -24,16 +19,14 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// An empty list with room for `count` items as they decode, within the items the decode may
-    /// still reserve (docs/spec/principles.yaml, Cost): a count is what the sender claims, so a
-    /// longer list grows as its items arrive and never reserves for items its bytes lack.
+    /// docs/spec/runtime/value.yaml, Reserved
     pub fn reserve<T>(&mut self, count: usize) -> Vec<T> {
         let room = count.min(self.room);
         self.room -= room;
         Vec::with_capacity(room)
     }
 
-    /// The refusal of what starts at byte `at`.
+    /// docs/spec/runtime/value.yaml, Faults
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -57,7 +50,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The offset of the next byte to read.
+    /// docs/spec/runtime/value.yaml, Encoded
     #[must_use]
     pub fn at(&self) -> usize {
         self.at
@@ -67,19 +60,19 @@ impl<'a> Reader<'a> {
         self.fault(Fault::Malformed, expected)
     }
 
-    /// The bytes read since offset `start`.
+    /// docs/spec/runtime/value.yaml, Encoded
     #[must_use]
     pub fn since(&self, start: usize) -> &'a [u8] {
         self.bytes.get(start..self.at).unwrap_or_default()
     }
 
-    /// The bytes not yet read.
+    /// docs/spec/runtime/value.yaml, Encoded
     #[must_use]
     pub fn rest(&self) -> &'a [u8] {
         &self.bytes[self.at..]
     }
 
-    /// The next `count` bytes, as a view of the message.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn take(&mut self, count: usize) -> Result<&'a [u8], Refusal> {
         let Some(taken) = self
             .at
@@ -92,7 +85,7 @@ impl<'a> Reader<'a> {
         Ok(taken)
     }
 
-    /// The next `N` bytes, a fixed-width field.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], Refusal> {
         let mut array = [0; N];
         array.copy_from_slice(self.take(N)?);
@@ -123,8 +116,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Minimal LEB128 within 64 bits: a group past the value's last is a second spelling of it,
-    /// so it is refused rather than read.
+    /// docs/spec/runtime/value.yaml, Integers
     pub fn u64(&mut self) -> Result<u64, Refusal> {
         let start = self.at;
         let value = Lax::varint(self.bytes, &mut self.at)
@@ -163,8 +155,7 @@ impl<'a> Reader<'a> {
     pub fn count(&mut self) -> Result<usize, Refusal> {
         let count = self.u64()?;
         match usize::try_from(count) {
-            // Every counted item takes at least one byte, so a count past the bytes left is a
-            // truncation, refused before anything is reserved for it.
+            // docs/spec/runtime/value.yaml, Reserved
             Ok(count) if count <= self.bytes.len() - self.at => Ok(count),
             _ => self.fault(Fault::Truncated, "a count within the message"),
         }
@@ -194,7 +185,7 @@ impl<'a> Reader<'a> {
         self.text().map(str::to_owned)
     }
 
-    /// An id [`Writer::id`] wrote.
+    /// docs/spec/runtime/value.yaml, Encoded
     pub fn id(&mut self) -> Result<String, Refusal> {
         let start = self.at;
         let Some(length) = self.u64()?.checked_sub(1) else {
@@ -239,8 +230,7 @@ impl<'a> Reader<'a> {
         read: &mut dyn FnMut(&mut Self) -> Result<T, Refusal>,
     ) -> Result<Vec<T>, Refusal> {
         let count = self.count()?;
-        // An item of a declared type is at least as large as its encoding only where it holds
-        // its bytes, so its list reserves no more than the bytes left hold.
+        // docs/spec/runtime/value.yaml, Reserved
         let held = (self.bytes.len() - self.at) / size_of::<T>().max(1);
         let mut values = self.reserve(count.min(held));
         for _ in 0..count {
