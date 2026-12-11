@@ -172,6 +172,7 @@ impl<T> Racks<T> {
 /// generator that draws heights, and its finger: at each level, the last node before or at the key
 /// written last, so a write near it, as a sorted commit's next key is, starts its search there.
 struct Cursor {
+    marks: Marks,
     chunk: usize,
     used: usize,
     room: usize,
@@ -184,6 +185,14 @@ struct Cursor {
     shelved: usize,
     seed: u64,
     finger: [u32; LEVELS],
+}
+
+/// Fingers where the last pass of ascending writes jumped (`last`, `at` passed) and this one does.
+#[derive(Default)]
+struct Marks {
+    last: Vec<[u32; LEVELS]>,
+    next: Vec<[u32; LEVELS]>,
+    at: usize,
 }
 
 pub(crate) struct Memtable {
@@ -214,6 +223,7 @@ impl Default for Memtable {
             deleted: AtomicU64::new(0),
             deleted_work: AtomicU64::new(0),
             cursor: Mutex::new(Cursor {
+                marks: Marks::default(),
                 chunk: 0,
                 used: 0,
                 room: 0,
@@ -474,19 +484,44 @@ impl Memtable {
         (node, after)
     }
 
-    /// The last node before `key` at every level, found from the writer's finger: from the
-    /// lowest level where the finger still stands before `key` with nothing between, which
-    /// holds at every level above it too, so the search descends from there and costs the
-    /// distance from the key written last, not the memtable's size. Answers the node after the
-    /// found one at the bottom level.
-    fn seek(&self, key: &[u8], preds: &mut [u32; LEVELS]) -> u32 {
-        let top = self.top.load(Ordering::Relaxed);
+    /// The last node before `key` at every level, the node after it at the bottom, and whether it
+    /// lies past the finger's next: then the search climbs from the last mark `key` passed, or the
+    /// finger, to the lowest level standing before `key` with nothing between, and descends, so it
+    /// costs the distance from a key the pass before or this one wrote, not the memtable's size.
+    fn seek(&self, key: &[u8], cursor: &mut Cursor, preds: &mut [u32; LEVELS]) -> (u32, bool) {
         let before = |node: u32| node == HEAD || self.compare(node, key) == Order::Less;
+        let top = self.top.load(Ordering::Relaxed);
+        *preds = cursor.finger;
+        let ahead = before(preds[0]);
+        let next = self.next(preds[0], 0);
+        if ahead && (next == NIL || self.compare(next, key) != Order::Less) {
+            return (next, false);
+        }
+        let marks = &mut cursor.marks;
+        if !ahead {
+            std::mem::swap(&mut marks.last, &mut marks.next);
+            marks.next.clear();
+            marks.at = 0;
+        }
+        let passed = marks.at;
+        while marks.last.get(marks.at).is_some_and(|mark| before(mark[0])) {
+            marks.at += 1;
+        }
+        let marked = marks.at > passed;
+        if marked && let Some(mark) = marks.last.get(marks.at - 1) {
+            *preds = *mark;
+        }
+        let ahead = ahead || marked;
         let mut level = top;
         let mut node = HEAD;
-        for (at, &pred) in preds.iter().enumerate().take(top) {
+        for (at, &pred) in preds
+            .iter()
+            .enumerate()
+            .take(top)
+            .skip(usize::from(!marked))
+        {
             let next = self.next(pred, at);
-            if before(pred) && (next == NIL || self.compare(next, key) != Order::Less) {
+            if (ahead || before(pred)) && (next == NIL || self.compare(next, key) != Order::Less) {
                 level = at;
                 node = pred;
                 break;
@@ -507,15 +542,15 @@ impl Memtable {
             }
             preds[at] = node;
         }
-        after
+        (after, true)
     }
 
     /// Writes `key`'s newest version, stamped `stamp`, which is later than every stamp it holds:
     /// `None` deletes the key. Only the one writer calls it.
     pub(crate) fn write(&self, key: &[u8], value: Option<Placed>, stamp: u64) {
         let mut cursor = self.writer();
-        let mut preds = cursor.finger;
-        let after = self.seek(key, &mut preds);
+        let mut preds = [HEAD; LEVELS];
+        let (after, jumped) = self.seek(key, &mut cursor, &mut preds);
         let written = value.map_or_default(|value| u64::from(value.len));
         let writes = value.is_some();
         if after != NIL && self.compare(after, key) == Order::Equal {
@@ -541,6 +576,9 @@ impl Memtable {
             if let Some(chain) = self.word(after, NODE_CHAIN) {
                 chain.store(version, Ordering::Release);
             }
+            if jumped {
+                cursor.marks.next.push(preds);
+            }
             cursor.finger = preds;
             return;
         }
@@ -559,6 +597,9 @@ impl Memtable {
         let after = self.next(node, 0);
         if after != NIL {
             self.link_back(after, node);
+        }
+        if jumped {
+            cursor.marks.next.push(preds);
         }
         cursor.finger = preds;
         self.len.fetch_add(1, Ordering::Relaxed);
