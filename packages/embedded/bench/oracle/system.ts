@@ -102,7 +102,8 @@ interface Row {
 
 interface Kept {
   readonly counter: number;
-  readonly intent: Intent;
+  /** What it writes, each character named by the token standing as it where it was keyed. */
+  intent: Intent;
   ops: Edited[];
   readonly refused: boolean;
   /** What its replayed handler writes. */
@@ -879,7 +880,8 @@ export class System {
    * `raced` plain write commits once the device found its records keyed and before its push does,
    * so a record seeded on the value it replaced runs at head, its ops dropped. A push `began` on
    * an older version runs its transaction on that snapshot, beside the pushes committed since, as
-   * Convex runs a mutation that began before them. */
+   * Convex runs a mutation that began before them, never before the view its records are keyed on,
+   * which the device read before it sent them. */
   async #push(
     d: number,
     stale: number,
@@ -913,7 +915,7 @@ export class System {
         (await Field.open(queried(ctx), FIELD, this.#shape, { kind: "value", value: before.value }))
           ?.control.seed ?? digest(before.value),
     );
-    const now = Math.min(began, this.#store.now);
+    const now = Math.min(Math.max(began, device.at), this.#store.now);
     const checked = Math.max(this.#born, now - stale);
     let whole = false;
     let outcomes: readonly Outcome[] = [];
@@ -1484,6 +1486,7 @@ export class System {
     if (device === undefined) return null;
     const value = this.#rows[version]?.value ?? null;
     const pending = this.#shown(device, version);
+    const model = this.#view(device);
     const tie = writerTie(device.writer);
     return await this.#store.read(version, async (ctx) => {
       const unstarted =
@@ -1517,6 +1520,7 @@ export class System {
         }
         const minted = Field.spell(opened.diff(next, Author.device(own), tie, device.offs), own);
         held.ops = Addressed.decode(Addressed.encode(minted, tie), tie);
+        held.intent = model.ids(held.intent);
         held.effect = [held.intent];
         held.pair = this.#pair(opened, !unstarted, version);
         if (unstarted) held.seeded = digest(value);
