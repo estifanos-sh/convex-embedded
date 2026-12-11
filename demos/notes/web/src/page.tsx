@@ -425,7 +425,7 @@ function CrumbTitle(props: { id: Id<"pages"> }): ReactElement {
   );
 }
 
-function Named(props: { id: Id<"pages"> }): ReactElement | null {
+export function Named(props: { id: Id<"pages"> }): ReactElement | null {
   const answer = useQuery(api.pages.get, { id: props.id });
   if (answer === undefined) return null;
   return <>{answer === null ? "Untitled" : named(answer.page) || "Untitled"}</>;

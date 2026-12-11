@@ -12,6 +12,7 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command";
+import { Named } from "./page";
 import { SpaceName } from "./space-name";
 import { router } from "./lib/client";
 import { Banner, Empty, Loading, Region, unheld } from "./ui";
@@ -199,12 +200,17 @@ function Group(props: {
             value={`${id}:${result.hit._id}`}
             onSelect={() => go(result)}
           >
-            <span className="line-clamp-2 text-muted-foreground">
-              {result.snippet.text.slice(0, result.snippet.from)}
-              <mark className="bg-transparent font-medium text-foreground">
-                {result.snippet.text.slice(result.snippet.from, result.snippet.to)}
-              </mark>
-              {result.snippet.text.slice(result.snippet.to)}
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="truncate">
+                <Named id={result.hit.page} />
+              </span>
+              <span className="line-clamp-2 text-muted-foreground">
+                {result.snippet.text.slice(0, result.snippet.from)}
+                <mark className="bg-transparent font-medium text-foreground">
+                  {result.snippet.text.slice(result.snippet.from, result.snippet.to)}
+                </mark>
+                {result.snippet.text.slice(result.snippet.to)}
+              </span>
             </span>
           </CommandItem>
         ),

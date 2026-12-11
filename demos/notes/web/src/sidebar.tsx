@@ -363,7 +363,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
         </span>
       </SidebarMenuButton>
       {pages.status === "Exhausted" && count > 0 ? (
-        <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden">
+        <SidebarMenuBadge className="group-focus-within/menu-item:hidden group-hover/menu-item:hidden max-md:hidden">
           {count}
         </SidebarMenuBadge>
       ) : null}

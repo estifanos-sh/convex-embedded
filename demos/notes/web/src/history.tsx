@@ -1,11 +1,13 @@
 import type { EmbeddedRevision } from "@estifanos-sh/convex-embedded/browser";
 import { useMutation, useQuery } from "convex/react";
-import { useState, type ReactElement } from "react";
+import { X } from "lucide-react";
+import { useEffect, useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 
-import { Icon } from "./icon";
+import { Button } from "@/components/ui/button";
+
 import { Banner, decodeFailure, Loading, when, type Attempt } from "./ui";
 
 /** Why the deployment refused a write, as one line. */
@@ -95,7 +97,14 @@ export function History(props: {
   const revisions = (listed?.page ?? [])
     .filter((revision) => revision.status === "retained")
     .sort((left, right) => left.createdAt - right.createdAt);
-  const { selected, now } = props;
+  const { selected, now, onClose } = props;
+  useEffect(() => {
+    const close = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+    };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [onClose]);
   const first = revisions[0]?.createdAt ?? now;
   const span = Math.max(now - first, 1);
   const shown = selected === null ? null : described(selected);
@@ -113,18 +122,13 @@ export function History(props: {
                   : "Choose a mark on the line to see what it holds.")}
           </p>
         </div>
-        <button
-          className="iconButton"
-          type="button"
-          aria-label="Close history"
-          onClick={props.onClose}
-        >
-          <Icon name="close" size={20} />
-        </button>
+        <Button variant="ghost" size="icon-sm" aria-label="Close history" onClick={onClose}>
+          <X />
+        </Button>
       </header>
       {listed === undefined ? (
         <Loading />
-      ) : (
+      ) : revisions.length === 0 ? null : (
         <>
           <div className="ticks" role="group" aria-label="Versions">
             {revisions.map((revision) => (
@@ -142,25 +146,22 @@ export function History(props: {
             ))}
           </div>
           <div className="tickLabels">
-            <span>{revisions.length === 0 ? "" : label(first, now)}</span>
+            <span>{label(first, now)}</span>
             <span>Now</span>
           </div>
         </>
       )}
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
       <div className="scrubActions">
-        <button
-          className="button"
-          type="button"
+        <Button
+          variant="secondary"
           disabled={attempt.kind === "running"}
           onClick={() => void run(async () => props.onSelect(await save({ id: props.page })))}
         >
           Save a version
-        </button>
+        </Button>
         {selected === null || shown === null ? null : (
-          <button
-            className="button primary"
-            type="button"
+          <Button
             disabled={attempt.kind === "running"}
             onClick={() =>
               void run(async () => {
@@ -171,7 +172,7 @@ export function History(props: {
             }
           >
             {shown.verb}
-          </button>
+          </Button>
         )}
       </div>
     </section>
