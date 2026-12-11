@@ -469,7 +469,8 @@ Versioned:
     Hold), and its settle finds nothing to patch. A call is refused as a restored pair against
     the row version the control keeps, never against the control's own. So after every commit the
     row's entry is the control's row version and the row's value is what the control's state
-    renders; a reader judges an outside write by the value against the control's digest and lays
+    renders, or, for a first state whose row holds items without `_id`s, what it renders less the
+    `_id`s it derives (Assigned); a reader judges an outside write by the value against the control's digest and lays
     the field again from the row (fields/log.yaml, Reseeded), never by the entry against the
     control's version, which a fold that leaves the row's value moves past the entry. A re-seed
     issues counter plus one under a nonce every reader derives alike, and the control names it as
@@ -607,13 +608,22 @@ Assigned:
     lays (fields/log.yaml, Born, Seeded), so the row holds what that seed renders and a device
     laying it renders the same `_id`s, its seed digest that render's, which the deployment's first
     row names (`started_reads`, `started_lands`). A value naming every item is stored as written,
-    and its field stays bare.
+    and its field stays bare. A start of a field whose row a plain write left holding an item
+    without an `_id`, the first or one past a re-seed (fields/log.yaml, Reseeded), writes nothing
+    to the row: the row stays as the application wrote it until a write changes it, as plain
+    Convex leaves a row (principles.Convex), and each such item's `_id` is the one the first state
+    gives it by its place in the row (Born), derived by every reader, never stored. The control
+    keeps the row's own digest, so the first write of the row moves the field past that state,
+    a record's fold writing the row whole with every `_id` and an outside write re-seeding it, its
+    `_id`s derived again under the re-seed's own writer, so none meets the earlier state's.
   from:
     [
       Born,
       fields/kinds.Opaque,
       fields/log.Born,
       fields/log.Seeded,
+      fields/log.Reseeded,
+      principles.Convex,
       fields/lineage.Row,
       sync/push.Serial,
       principles.OnePath,

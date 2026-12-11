@@ -450,6 +450,8 @@ export default defineSchema({
     cursor: cursorValidator(),
     /** docs/spec/fields/log.yaml, Reseeded */
     seeded: v.optional(versionValidator()),
+    /** docs/spec/fields/merge.yaml, Assigned */
+    adopted: v.optional(v.number()),
     kept: v.optional(v.number()),
   })
     .index("by_field", ["field"])

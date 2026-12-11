@@ -21,7 +21,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import type { Edited } from "../../sequence/chunk/fold";
 import type { Op } from "../../sequence/chunk/op";
 import type { Rank } from "../../sequence/chunk/rank";
-import type { Kind } from "../../sequence/schema";
+import { type Kind, Schema } from "../../sequence/schema";
 import type { Doc } from "../server";
 import { Lines } from "../sequenced/lines";
 import { Log, type Past } from "../sequenced/log";
@@ -383,6 +383,9 @@ export class Folder {
         : asked.value;
     if (from === (asked.read ?? asked.value)) field.digest(from, asked.digest);
     await field.adopted(from);
+    const laid = Schema.unnamed(field.kind, from)
+      ? field.digest(await field.value(from))
+      : undefined;
     const first = stored === null ? undefined : field.first;
     if (stored !== null && first !== undefined) {
       await this.#replace(asked.field, stored);
@@ -518,7 +521,8 @@ export class Folder {
     const version: Version = { counter, nonce: this.store.nonce() };
     const handed = field.digest(asked.value);
     const digested = field.digest(value);
-    const shown = outside || digested !== handed;
+    const named = !outside && digested === laid;
+    const shown = outside || (digested !== handed && !named);
     const placed = field.state;
     await this.#write(field, folded, placed.head !== undefined, bodies, counter);
     const state = bodies.state(placed.encode(), control.parts);
@@ -536,7 +540,7 @@ export class Folder {
     const patch = {
       version,
       ...(shown ? { row: version } : {}),
-      digest: digested,
+      digest: named ? handed : digested,
       state: state.state,
       parts: state.parts,
       raw: field.raw ? (true as const) : undefined,
@@ -544,7 +548,13 @@ export class Folder {
       writers: given.n,
       bytes: field.bytes,
       cursor,
-      ...(first === undefined ? {} : { seed: field.control.seed, seeded: field.control.seeded }),
+      ...(first === undefined
+        ? {}
+        : {
+            seed: field.control.seed,
+            seeded: field.control.seeded,
+            adopted: field.control.adopted,
+          }),
       kept,
     };
     const id =

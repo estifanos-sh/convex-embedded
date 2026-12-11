@@ -269,7 +269,6 @@ impl Deployment {
         self.started = true;
         self.version += 1;
         self.kept.clear();
-        self.value = self.render()?;
         Ok(())
     }
 

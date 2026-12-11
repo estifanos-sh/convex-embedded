@@ -386,6 +386,7 @@ export class Field {
       name: place.name,
       version,
       writers: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
+      adopted: Math.max(from?.writers ?? 0, Fold.reserve(kind, value)),
       seed,
       cursor: from?.cursor ?? UNFOLDED,
       ...(from?.row === undefined ? {} : { row: from.row }),
@@ -462,11 +463,16 @@ export class Field {
   /** {@link Assigned}: `value` as its first state renders it ({@link Born}), each list item and
    * tree node it holds without an `_id` named by the one that state gives it and each parent by
    * that `_id`: what a row inserted holding `value` holds. A value naming every item stands. */
-  static async named(this: void, kind: Kind, value: Value): Promise<Value> {
+  static async named(this: void, kind: Kind, value: Value, adopted?: number): Promise<Value> {
     if (!Schema.unnamed(kind, value)) return value;
     const place = { field: "", table: "", rowId: "", name: "" };
     const reads = new Snapshot(Snapshot.born("", "", 0n));
-    const field = Field.seeded(reads, Field.first(place, kind, value), kind, value);
+    const first = Field.first(place, kind, value);
+    const at =
+      adopted === undefined
+        ? first
+        : { ...first, control: { ...first.control, writers: adopted, adopted } };
+    const field = Field.seeded(reads, at, kind, value);
     if ((await field.adopted(value)).length === 0) return value;
     await field.lay();
     return await field.render();
@@ -643,9 +649,10 @@ export class Field {
    * opened ({@link Part.spliced}): the root's keyed chunks that hold its nested containers' keys
    * read first, whose presence no value spells, and a tree whose splice cannot place a node
    * rendered from every document of its container. */
-  async spliced(value: Value): Promise<Value> {
-    if (this.#raw) return value;
+  async spliced(opened: Value): Promise<Value> {
+    if (this.#raw) return opened;
     if (this.#adopted) return Fold.render(this.kind, this.#views);
+    const value = await Field.named(this.kind, opened, this.control.adopted);
     const wholes = new Set<string>();
     for (;;) {
       const rendered = await this.#loaded(() => {
@@ -1077,12 +1084,13 @@ export class Field {
    * units between the common prefix and suffix of that value and `written`'s, one unit past each;
    * a tree's on every document of its container. */
   async correction(
-    value: Value,
+    opened: Value,
     written: Value,
     author: Author,
     tie: Tie,
     counter: { next: number },
   ): Promise<Edited[]> {
+    const value = await Field.named(this.kind, opened, this.control.adopted);
     const out: Edited[] = [];
     for (const part of this.#parts.values()) {
       const address = part.address;
