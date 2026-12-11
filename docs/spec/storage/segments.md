@@ -158,7 +158,9 @@ in a segment's block encoding (prefix-shared keys in restart runs, each value af
 in slabs made once at their size and filled by whole blocks. Once the memtable holds as many bytes
 as the run, the commit that brought it there sorts it into the run: the run's entries and the
 memtable's newest versions merged, the memtable's winning a key both hold, an entry its log's range
-deletions hide left out, and the new run stamped at that commit, so a range deletion stamped later
+deletions hide left out, a block of the run whose keys all lie below the memtable's next key and that
+no range deletion stamped after the run touches laid in whole, its entries and their tally as they
+lie, and the new run stamped at that commit, so a range deletion stamped later
 hides its entries and no earlier one does. A fresh memtable then takes the next commits. A freeze
 sorts the whole memtable, so the frozen log a fold reads is a run alone. The commit's frame has
 landed before its sort, so a sort that fails is not the commit's refusal: it answers

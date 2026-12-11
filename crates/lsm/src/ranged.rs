@@ -147,6 +147,19 @@ impl Ranged {
         self.holding(key).is_some_and(|node| node.stamp > stamp)
     }
 
+    pub(crate) fn touches(&self, lower: &[u8], upper: Option<&[u8]>, stamp: u64) -> bool {
+        fn any(link: &Link, lower: &[u8], upper: Option<&[u8]>, stamp: u64) -> bool {
+            let Some(node) = link.as_deref() else {
+                return false;
+            };
+            let before = upper.is_none_or(|upper| *node.lower < *upper);
+            (before && *node.upper > *lower && node.stamp > stamp)
+                || (*node.lower > *lower && any(&node.left, lower, upper, stamp))
+                || (before && any(&node.right, lower, upper, stamp))
+        }
+        any(&self.root, lower, upper, stamp)
+    }
+
     pub(crate) fn covers(&self, key: &[u8]) -> bool {
         self.holding(key).is_some()
     }
