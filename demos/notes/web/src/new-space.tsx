@@ -186,7 +186,7 @@ export function FirstSpace(props: { onMore: () => void }): ReactElement {
         </EmptyMedia>
         <EmptyTitle>Make your first space</EmptyTitle>
         <EmptyDescription>
-          A space holds your pages and the people you share them with.
+          A space holds your pages. Seal it to your own devices, or share it with people you invite.
         </EmptyDescription>
       </EmptyHeader>
       <EmptyContent>

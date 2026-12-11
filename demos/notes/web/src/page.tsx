@@ -381,7 +381,9 @@ function TopBar(props: {
           {shell.sidebar ? "Hide sidebar" : "Show sidebar"} <Kbd>⌘\</Kbd>
         </TooltipContent>
       </Tooltip>
-      <Separator orientation="vertical" className="my-auto data-vertical:h-4" />
+      {props.title === undefined && above.length === 0 ? null : (
+        <Separator orientation="vertical" className="my-auto data-vertical:h-4" />
+      )}
       <Breadcrumb className="min-w-0 flex-1">
         <BreadcrumbList className="flex-nowrap">
           {props.title === undefined ? null : (
@@ -698,7 +700,7 @@ function Properties(props: {
 export function Home(): ReactElement {
   const lock = useLock();
   return (
-    <div className="flex max-w-3xl flex-col gap-5 px-3 pt-2 pb-24">
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-3 pt-2 pb-24">
       {lock.kind === "locked" ? (
         <AddNotice text="Sealed spaces open once a device that has your notes adds this browser." />
       ) : null}

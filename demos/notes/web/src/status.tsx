@@ -10,7 +10,6 @@ import {
 import { useSyncExternalStore, type ReactElement } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { paused, peers, router } from "./lib/client";
 import { useFailure } from "./lib/failure";
@@ -61,8 +60,9 @@ export function useSync(): Sync {
 }
 
 /**
- * Sync as a quiet glyph that opens Settings, and a word or two beside it once all is not well
- * (offline, sending, linked to a device); only a stop reads in the destructive colour.
+ * Sync in a glyph and a word or two that open Settings, always shown as the mobile apps show it
+ * (Up to date, Offline, Linked to 1 device): muted while all is well, and only a stop reads in the
+ * destructive colour.
  */
 export function Badge(): ReactElement {
   const sync = useSync();
@@ -70,23 +70,15 @@ export function Badge(): ReactElement {
   const quiet = sync.link === "synced" && sync.links === 0;
   const Glyph = glyph(sync);
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant={sync.link === "stopped" ? "destructive" : "ghost"}
-            size={quiet ? "icon-sm" : "sm"}
-            className={quiet ? "text-muted-foreground" : undefined}
-            aria-label={said}
-            onClick={() => router.go({ kind: "settings" })}
-          />
-        }
-      >
-        <Glyph data-icon={quiet ? undefined : "inline-start"} />
-        {quiet ? null : said}
-      </TooltipTrigger>
-      <TooltipContent>{said}</TooltipContent>
-    </Tooltip>
+    <Button
+      variant={sync.link === "stopped" ? "destructive" : "ghost"}
+      size="sm"
+      className={quiet ? "text-muted-foreground" : undefined}
+      onClick={() => router.go({ kind: "settings" })}
+    >
+      <Glyph data-icon="inline-start" />
+      {said}
+    </Button>
   );
 }
 
