@@ -8,33 +8,16 @@ import { CoreFiles } from "../storage/files";
 import type { BlobSurface, FileMetadata } from "../storage/types";
 import type { BlobAnswer, StoreHandle } from "./handle";
 import { MobileUrls } from "./urls";
+import type { Read, Viewed } from "../../../../docs/spec/runtime/hermes.yaml";
 
-/**
- * React Native's `Blob` on iOS and Android: a view (`blobId`, `offset`, `size`) of bytes its native
- * blob module holds, with no `arrayBuffer` and built from no bytes. The module moves a file's bytes
- * between that blob module and the store natively, a chunk at a time into a stage, so no byte of
- * a file reaches JavaScript; a read registers the Blob as React Native's networking does.
- */
+/** {@link Viewed} */
 export class MobileBlobs implements BlobSurface {
   readonly url: MobileUrls;
-  /**
-   * The Blobs whose bytes the module is reading: React Native's blob module holds a Blob's bytes
-   * only until Hermes collects the last Blob over them (`BlobManager`'s collector releases them),
-   * and nothing else need hold one while the module reads it.
-   */
+  /** {@link Viewed} */
   private readonly reading = new Set<Blob>();
-  /**
-   * The bytes the blob module holds for each file a read handed out, by the file's local id, whose
-   * bytes never change. On Android the module holds them as one Java array, so a read while a Blob
-   * over them lives shares them as `slice` does, through the Blob's collector, instead of copying
-   * the file onto the heap again. They are gone once Hermes collects the collector or every Blob
-   * over them is closed.
-   */
+  /** {@link Read} */
   private readonly held = new Map<string, Held>();
-  /**
-   * The export under way for each file, which every read of it awaits: the first to resume builds
-   * the Blob and its collector, and the rest share them, so concurrent reads copy the file once.
-   */
+  /** {@link Read} */
   private readonly exporting = new Map<string, Promise<BlobAnswer>>();
 
   private readonly files: CoreFiles;
@@ -105,7 +88,7 @@ export class MobileBlobs implements BlobSurface {
     }
   }
 
-  /** A Blob over the bytes `key`'s live Blobs hold (those of `blobId`, when named), else none. */
+  /** {@link Read} */
   private share(key: string, type: string, blobId?: string): Blob | undefined {
     const held = this.held.get(key);
     const collector = held?.collector.deref();
@@ -127,7 +110,7 @@ export class MobileBlobs implements BlobSurface {
   }
 }
 
-/** A file's bytes in the blob module, and the collector that releases them. */
+/** {@link Read} */
 interface Held {
   readonly blobId: string;
   readonly size: number;

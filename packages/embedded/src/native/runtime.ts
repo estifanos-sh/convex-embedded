@@ -1,5 +1,12 @@
 import { Platform, TurboModuleRegistry, type TurboModule } from "react-native";
 import type { Labeled } from "../../../../docs/spec/sync/keys.yaml";
+import type {
+  Admitted,
+  Grouped,
+  Idiom,
+  Pack,
+  Random,
+} from "../../../../docs/spec/runtime/hermes.yaml";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedError, storageError } from "../lib/error";
@@ -15,12 +22,12 @@ import { CURRENT_HOST_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./con
 import { JsiDecoder } from "./decoder";
 import { StoreHandle } from "./handle";
 
-/** React Native's own module naming where the JavaScript bundle was loaded from. */
+/** {@link Pack} */
 interface SourceCode extends TurboModule {
   getConstants(): { scriptURL: string };
 }
 
-/** The linked native module, admitted only once it has proved it was built from this package. */
+/** {@link Admitted} */
 export class MobileRuntime {
   private readonly rows: JsiDecoder;
 
@@ -46,7 +53,7 @@ export class MobileRuntime {
       );
     } catch (error) {
       const failure = storageError(error);
-      // A module of another package may have no `admit`, which answers a `TypeError`.
+      // docs/spec/runtime/hermes.yaml, Admitted
       throw failure instanceof EmbeddedError
         ? failure
         : new EmbeddedError(
@@ -58,17 +65,12 @@ export class MobileRuntime {
     return new MobileRuntime(native);
   }
 
-  /** The randomness the module serves Hermes, which has no Web Crypto of its own. */
+  /** {@link Random} */
   random(bytes: Uint8Array): void {
     this.native.random(bytes);
   }
 
-  /**
-   * Places the device pack `pack` in the directory `dir` from where the JavaScript bundle was
-   * loaded: the server that serves it names every file the core streams into place, ICU's section
-   * among them; else the library places them, off this thread, from beside the bundle in the
-   * application, ICU's from the package's own data there.
-   */
+  /** {@link Pack} */
   async place(
     dir: string,
     pack: { root: string; files: Record<string, unknown>; key?: string },
@@ -89,10 +91,7 @@ export class MobileRuntime {
     }
   }
 
-  /**
-   * Deletes the store at `path`, refused while a store holds it open, and the slot of its key, in
-   * the Keychain access group `keychainAccessGroup` on iOS when one is given.
-   */
+  /** {@link Grouped} */
   async delete(path: string, keychainAccessGroup?: string): Promise<void> {
     try {
       await this.native.remove(path, keychainAccessGroup ?? null);
@@ -101,10 +100,7 @@ export class MobileRuntime {
     }
   }
 
-  /**
-   * Opens the store at `path`, its slots in the Keychain access group `keychainAccessGroup` on iOS
-   * when one is given.
-   */
+  /** {@link Grouped} */
   async store(path: string, keychainAccessGroup?: string): Promise<NativeStore> {
     try {
       const host = new Host(nativeLabel());
@@ -122,10 +118,7 @@ export class MobileRuntime {
   }
 }
 
-/**
- * React Native's label of this device ({@link Labeled}): the idiom of an Apple device, or an
- * Android device's maker and model.
- */
+/** {@link Idiom} {@link Labeled} */
 function nativeLabel(): string {
   if (Platform.OS === "android")
     return `${Platform.constants.Manufacturer} ${Platform.constants.Model}`;

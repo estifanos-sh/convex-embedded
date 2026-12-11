@@ -5,16 +5,14 @@ import type { Spot } from "../lib/reader";
 import { Decoded } from "../client/decoded";
 import type { Decoder } from "../storage/decoder";
 import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
+import type { Spots } from "../../../../docs/spec/runtime/native.yaml";
+import type { Built } from "../../../../docs/spec/runtime/hermes.yaml";
 
-/**
- * The values decoded by the library and built into Hermes over JSI. Hermes makes each string in
- * `TextDecoder` slowly, so the library's walk builds every value straight into the runtime: a
- * call's result and a watch's answer and puts.
- */
+/** {@link Built} */
 export class JsiDecoder implements Decoder {
   constructor(private readonly native: Spec) {}
 
-  /** `[value, spots]`, each spot three items: its holder, its index or name, and its text. */
+  /** {@link Spots} */
   value(bytes: Uint8Array, marker: string): Decoded {
     let built: object;
     try {

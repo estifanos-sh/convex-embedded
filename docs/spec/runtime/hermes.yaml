@@ -1,0 +1,144 @@
+# Hermes: the React Native client's JavaScript host, which runs on Hermes over the native module
+# (runtime/native.yaml) and hands it the store, its files and React Native's own surfaces.
+
+Client:
+  rule: >-
+    `ConvexEmbeddedClient(url, options)` is the client (runtime/client.yaml, Surface) over a store
+    of the native module, whose core and runtime run in the module's library; the Metro adapter
+    (`/metro`) supplies the application's functions. Constructing it opens nothing: the store opens
+    on `open()` or the first call (runtime/client.yaml, Opened). Its options are Convex's client
+    options, of which the device refuses the ones it cannot honour (errors/unsupported.yaml,
+    Socket), the application's `@opentelemetry/api` module (runtime/client.yaml, Mirrored), the
+    store's `path` (Located) and its `keychainAccessGroup` (Grouped). An omitted `url` keeps all
+    work on the device. One client is opened per store path, since two over one path contend for
+    one store.
+  from:
+    [
+      runtime/client.Surface,
+      runtime/client.Opened,
+      runtime/client.Mirrored,
+      errors/unsupported.Socket,
+    ]
+
+Located:
+  rule: >-
+    A store's `path` is `embedded.store` by default, an absolute path as it stands, else one
+    relative to `ConvexEmbedded/` in Application Support on iOS and to `convex-embedded/` in
+    `filesDir` on Android; the device pack is placed beside it as `<path>.pack` (Pack). An empty
+    path, or one holding a NUL character, is refused `EMBEDDED_INVALID_ARGUMENT` as the client is
+    constructed.
+  from: [Client, principles.Typed]
+
+Grouped:
+  rule: >-
+    On iOS `keychainAccessGroup` names the Keychain access group both of the store's secret slots,
+    its key and the device's key, are read, filled and cleared in, as Swift's does
+    (runtime/swift.yaml, Keychain): an app and its extensions sharing the group and the store's App
+    Group container share one key, and a group the entitlements do not grant refuses the open
+    `EMBEDDED_INVALID_ARGUMENT` (runtime/native.yaml, Failure). Omitted, it is the application's
+    default group; Android ignores it. Deleting a store is refused while a store holds it open and
+    clears its key's slot in the same group (runtime/native.yaml, Cleared).
+  from: [Client, runtime/swift.Keychain, runtime/native.Failure, runtime/native.Cleared]
+
+Admitted:
+  rule: >-
+    The client takes the native module only once it has proved it was built from this package:
+    a module not linked is refused `EMBEDDED_RUNTIME` naming the direct dependency autolinking needs
+    and the rebuild; a linked one is handed the bridge, wire and storage binding contracts this
+    build was generated with (sync/contracts.yaml, Admit), and its typed refusal passes through as
+    it is, while a module of another package, which may have no `admit` and throws a `TypeError`,
+    is refused `EMBEDDED_RUNTIME` naming the rebuild.
+  from: [sync/contracts.Admit, principles.Typed]
+
+Random:
+  rule: >-
+    Hermes has no Web Crypto of its own, so the native module serves the randomness the runtime
+    needs: `crypto.getRandomValues` and `crypto.randomUUID` (a version 4 UUID) are filled from it
+    into `globalThis.crypto`, each only where the host lacks it, never replacing what it provides.
+  from: [Admitted]
+
+Built:
+  rule: >-
+    A call's result and a watch's answers and puts are built straight into Hermes over JSI by the
+    library's walk (runtime/native.yaml, Rows, Spots), since Hermes makes each string through
+    `TextDecoder` slowly; an answer of another shape than `[value, spots]`, each spot three items,
+    is `EMBEDDED_INVARIANT`.
+  from: [runtime/native.Rows, runtime/native.Spots, principles.Cost, principles.Typed]
+
+Handle:
+  rule: >-
+    A store of the module is named to it by the number its `open` answered (runtime/native.yaml,
+    Named). The library's thread runs its core and performs its IO; JavaScript hands the core the
+    application's inputs and the client the effects each turn leaves it, in order
+    (runtime/native.yaml, Turn). A failed input fails the client; once the client is closed an
+    input is dropped and a call refused with the failure that closed it. Each move of the
+    application to the background fences the store (storage/durability.md, Edges).
+  from: [runtime/native.Named, runtime/native.Turn, storage/durability.Edges, principles.Events]
+
+Closed:
+  rule: >-
+    A store's close stops its replication, then closes the store, which answers every call asked
+    before it (storage/close.md, Drained); it resolves once the store's files are released, and only
+    then is what a call made since still waits on refused `EMBEDDED_CLOSED`.
+  from: [Handle, storage/close.Drained, runtime/client.Closed]
+
+Pack:
+  rule: >-
+    The device pack is placed in its directory from where the JavaScript bundle was loaded: when a
+    server served the bundle, it names every file the core streams into place, Convex's ICU data
+    among them (runtime/pack/place.yaml, Served); otherwise the library places them, off the
+    JavaScript thread, from the application's bundle, ICU's from the package's own data there
+    (runtime/native.yaml, Origin).
+  from: [Located, runtime/pack/place.Served, runtime/native.Origin]
+
+Idiom:
+  rule: >-
+    The device's label (sync/keys.yaml, Labeled) is React Native's: on iOS the family its interface
+    idiom names ("iPhone", "iPad", "Mac", "Apple TV", "Apple Vision Pro", else "Apple device"), on
+    Android the maker and model.
+  from: [sync/keys.Labeled]
+
+Invite:
+  rule: >-
+    An invite's link (sync/keys.yaml, Invited) is presented in the platform's share sheet through
+    React Native's `Share`; a failure is the client's `keys.share` span's and is not thrown. The
+    link is a secret, as the codes are: no span names it.
+  from: [sync/keys.Invited, runtime/client.Traced]
+
+Urls:
+  rule: >-
+    iOS and Android have no object URLs, so a file's local URL (files/reads.yaml, Local) is a
+    `file://` URL in the store's own cache directory, a link to its one export of the file on iOS
+    (runtime/native.yaml, Exported) and a copy of its own on Android (runtime/native.yaml, Copied),
+    which `<Image>` and the media players take as any local file;
+    a file whose bytes the store no longer holds whole answers none. Giving the URL up removes it,
+    closing the store removes them all, and a process removes what an earlier one left.
+  from: [files/reads.Local, runtime/native.Exported, runtime/native.Copied]
+
+Viewed:
+  rule: >-
+    React Native's `Blob` is a view (`blobId`, `offset`, `size`) of bytes its native blob module
+    holds, with no `arrayBuffer` and built from no bytes, so the module moves a file's bytes between
+    that blob module and the store natively, a chunk at a time into the transfer's stage
+    (runtime/native.yaml, Blobs), and no byte of a file reaches JavaScript. A store takes only such
+    a Blob, else is refused `EMBEDDED_INVALID_ARGUMENT`, and the Blob is held while the module reads
+    it, since the blob module keeps its bytes only until Hermes collects the last Blob over them.
+  from: [runtime/native.Blobs, principles.Cost, principles.Typed]
+
+Read:
+  rule: >-
+    A read hands out a Blob React Native's blob module holds, registered as its networking registers
+    one (`BlobManager`): a file whose bytes the store no longer holds whole answers none, and one
+    Android's heap cannot hold is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with the module's
+    text (files/reads.yaml, Heap). A file's bytes never change, so concurrent reads of it share one
+    export, and a read while a Blob over them lives shares those bytes through that Blob's
+    collector, as `slice` does, instead of copying the file again; they are gone once Hermes
+    collects the collector or every Blob over them is closed (`BlobRegistry.has`).
+  from: [Viewed, files/reads.Heap, runtime/native.Exported, principles.Cost]
+
+Untyped:
+  rule: >-
+    The React Native modules the host reaches that React Native ships untyped (`BlobManager`,
+    `BlobRegistry`, the codegen's `UnsafeObject`) are declared with exactly the members the host
+    uses, as React Native's sources define them.
+  from: [Read]

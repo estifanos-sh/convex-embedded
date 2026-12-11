@@ -1,3 +1,4 @@
+import type { Random } from "../../../../docs/spec/runtime/hermes.yaml";
 interface PartialCrypto {
   getRandomValues?: Crypto["getRandomValues"];
   randomUUID?: Crypto["randomUUID"];
@@ -7,11 +8,11 @@ interface CryptoTarget {
   crypto?: PartialCrypto;
 }
 
-/** The Web Crypto randomness the runtime needs, which Hermes lacks and the native module serves. */
+/** {@link Random} */
 export class MobileCrypto {
   constructor(private readonly fill: (bytes: Uint8Array) => void) {}
 
-  /** Fills every missing member of `target.crypto`, leaving what the host already provides. */
+  /** {@link Random} */
   static open(target: CryptoTarget, fill: (bytes: Uint8Array) => void): void {
     const current = target.crypto;
     if (current?.getRandomValues && current.randomUUID) return;

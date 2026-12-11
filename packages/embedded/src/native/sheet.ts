@@ -1,13 +1,9 @@
 import { Share } from "react-native";
 
 import type { Trace } from "../client/trace";
-import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
+import type { Invite } from "../../../../docs/spec/runtime/hermes.yaml";
 
-/**
- * The platform's share sheet presenting an invite link ({@link Invited}), through React Native's
- * `Share`; a failure is the client's `keys.share` span's. The link is a secret, as the codes are:
- * no span names it.
- */
+/** {@link Invite} */
 export class Sheet {
   constructor(private readonly trace: Trace) {}
 

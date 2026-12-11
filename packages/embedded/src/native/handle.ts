@@ -8,17 +8,12 @@ import type { Host } from "../storage/host";
 import { Peer } from "../storage/peer";
 import { Performer } from "../storage/performer";
 import type { Spec } from "../../../platforms/react-native/specs/NativeConvexEmbedded";
-import type { Drained } from "../../../../docs/spec/storage/close.md";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
+import type { Closed, Handle, Read, Urls, Viewed } from "../../../../docs/spec/runtime/hermes.yaml";
 
 export type BlobAnswer = { blobId: string; size: number } | { refused: string } | null;
 
-/**
- * One open store of the native module, named to it by the number `open` answered. The library's
- * thread runs its core and performs its IO; this hands the core the application's inputs and
- * `client` the effects each turn leaves the application, in order. The store fences each time the
- * application moves to the background ({@link Edges}).
- */
+/** {@link Handle} {@link Edges} */
 export class StoreHandle implements Transport {
   readonly client: Performer;
   private readonly background: NativeEventSubscription;
@@ -77,11 +72,7 @@ export class StoreHandle implements Transport {
     }
   }
 
-  /**
-   * Writes the `size` bytes the transfer `op` reads, the file `key` names, to a file of the
-   * store's own cache directory, answering its `file://` URL, or `null` when the store no longer
-   * holds them all.
-   */
+  /** {@link Urls} */
   exportFile(
     key: string,
     op: number,
@@ -91,16 +82,12 @@ export class StoreHandle implements Transport {
     return this.native.exportFile(this.id, key, op, size, contentType);
   }
 
-  /** Removes a file `exportFile` wrote. */
+  /** {@link Urls} */
   releaseFile(url: string): void {
     this.native.releaseFile(this.id, url);
   }
 
-  /**
-   * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
-   * transfer `op` fills, read in place from its blob module in pieces of `chunk` bytes, the last
-   * one shorter.
-   */
+  /** {@link Viewed} */
   importBlob(
     blobId: string,
     offset: number,
@@ -111,12 +98,7 @@ export class StoreHandle implements Transport {
     return this.native.importBlob(this.id, blobId, offset, size, op, chunk);
   }
 
-  /**
-   * Hands React Native's blob module the `size` bytes the transfer `op` reads, the file `key`
-   * names, answering the blob's id and size, or `null` when the store no longer holds them all.
-   * Android answers `refused` with the refusal's text instead when the Java heap cannot hold the
-   * file's bytes.
-   */
+  /** {@link Read} */
   async exportBlob(key: string, op: number, size: number): Promise<BlobAnswer> {
     const answer = record(await this.native.exportBlob(this.id, key, op, size));
     if (answer === undefined) return null;
@@ -129,11 +111,7 @@ export class StoreHandle implements Transport {
     return { blobId, size: length };
   }
 
-  /**
-   * Stops the replication client, then closes the store, which answers every call asked before its
-   * close ({@link Drained}); it resolves once its files are released, and only then refuses what a
-   * call made since still waits on.
-   */
+  /** {@link Closed} */
   async close(): Promise<void> {
     this.background.remove();
     try {
