@@ -14,14 +14,9 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 
-/**
- * The replication client's sockets, which OkHttp owns. OkHttp reads a socket's next frame only once
- * `onMessage` returns, so `onMessage` waits until the core took the frame it was handed: the rest
- * stay in the TCP connection, and nothing queues here. The core keeps every clock of a socket, its
- * reconnect backoff and its silence close, and closes the socket through `close` when one fires.
- */
+/// docs/spec/runtime/kotlin.yaml, Lines
 internal class Sockets(private val owner: Owner) {
-  // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
+  // docs/spec/runtime/kotlin.yaml, Lines
   private val client = OkHttpClient.Builder()
     .connectTimeout(0, TimeUnit.MILLISECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -29,11 +24,7 @@ internal class Sockets(private val owner: Owner) {
     .build()
   private var state: State = State.Idle
 
-  /**
-   * The line the host holds, changed on the host's thread alone: none yet, one primed before the
-   * core dialed (docs/spec/sync/driver.yaml, Early), the one the core dialed, or none since the
-   * core dialed, until it dials again.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Lines
   private sealed interface State {
     data object Idle : State
 
@@ -44,13 +35,7 @@ internal class Sockets(private val owner: Owner) {
     data object Down : State
   }
 
-  /**
-   * Where a socket stands: dialed before the core asked for it (docs/spec/sync/driver.yaml, Early),
-   * and opened so; dialed as the core's numbered socket; told to the core as connected, and its
-   * first frame taken; or let go of. Moved on the host's thread, except that a line's own end
-   * moves it to [Dropped] and its first frame to [Framed] from OkHttp's thread, each by
-   * compare-and-set.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Lines
   private sealed interface Link {
     data object Primed : Link
 
@@ -67,10 +52,10 @@ internal class Sockets(private val owner: Owner) {
 
   private inner class Line(link: Link, val url: String, val header: String) : WebSocketListener() {
     val link = AtomicReference(link)
-    /** Open once the core holds this line as connected, or it went; `onMessage` waits for it. */
+    /// docs/spec/runtime/kotlin.yaml, Lines
     val ready = CountDownLatch(1)
 
-    /** Whether the host holds this line as the one the core dialed: a superseded line's events reach nothing. */
+    /// docs/spec/runtime/kotlin.yaml, Lines
     val live: Boolean get() = (state as? State.Held)?.line === this
 
     val web: WebSocket = client.newWebSocket(request(url, header), this)
@@ -162,7 +147,7 @@ internal class Sockets(private val owner: Owner) {
   private fun request(url: String, convexClientHeader: String): Request =
     Request.Builder().url(url).header("Convex-Client", convexClientHeader).build()
 
-  /** Tells the core [held] is connected, unless its own end came first, and lets its frames through. */
+  /// docs/spec/runtime/kotlin.yaml, Lines
   private fun open(held: Line) {
     val was = held.link.get() as? Link.Dialed ?: return
     if (!held.link.compareAndSet(was, Link.Open(was.socket))) return
@@ -171,10 +156,7 @@ internal class Sockets(private val owner: Owner) {
     held.ready.countDown()
   }
 
-  /**
-   * Sends `message` on `socket`. A socket that cannot take it is let go of and its end reported
-   * here, once; a socket the host no longer holds had its end reported when it was let go of.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Lines
   fun send(socket: Long, message: String) {
     val held = (state as? State.Held)?.line ?: return
     val reason = "FailedToSendMessage: websocket is not connected"
@@ -211,11 +193,7 @@ internal class Sockets(private val owner: Owner) {
     state = State.Down
   }
 
-  /**
-   * Lets go of `held`: none of its events reaches the host again. OkHttp holds a close until the
-   * socket opens, so one still connecting is cancelled: a handshake that never answers would
-   * otherwise keep its connection for good.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Lines
   private fun drop(held: Line, code: Int?, reason: String?) {
     val owned = when (val now = state) {
       is State.Primed -> now.line === held

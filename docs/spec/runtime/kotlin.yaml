@@ -1,0 +1,344 @@
+# Kotlin: the Android library over the core (`packages/kotlin`), in the shape of convex-mobile's
+# Android `ConvexClient`, its Gradle plugin, and the platform it gives a store's core.
+
+Shape:
+  rule: >-
+    The library's public API is convex-mobile's Android client (`dev.convex.android`), its names,
+    signatures and types spelled as the official SDK spells them, its generated bindings' among
+    them (`WebSocketState.CONNECTING`, `NoPointer`, `SubscriptionHandle`, `ClientException`,
+    `MobileConvexClientInterface`, `AuthProvider`, `AuthState`, `ConvexClientWithAuth`, the
+    `Int64`, `Float64`, `Int32`, `Float32` and `ConvexNum` aliases of Convex's JSON numbers, and the
+    `Convex-Client` header naming its version): an application written against it reads and calls
+    the same. What Convex's client lacks is added beside it and named as added: `flush`, `clear`,
+    `close`, `connectionStateFlow`, `protocolFlow`, `failureFlow`, `peersFlow`, `Session`,
+    `EmbeddedStore`, `ServerError.code` and `refusal`, and `ClientException.EmbeddedException`.
+  from: [principles.Convex]
+  source:
+    - name: convex-mobile
+      what: the Android client whose API the library keeps
+      url: https://github.com/get-convex/convex-mobile
+
+Placed:
+  rule: >-
+    A replicated query or mutation and a device-only function run in the core on the device's
+    store, online or offline; every other function runs on the deployment over the one replication
+    socket. A replicated or device-only mutation answers once its rows are committed to the store's
+    file, durable once a later `flush` or `close` returns, and the deployment runs a replicated one
+    again as it syncs; a plain Convex mutation waits in memory for the deployment's answer and is
+    not kept across a restart; a Convex action runs once on the deployment, never queued, and fails
+    `EMBEDDED_OFFLINE` when the deployment cannot be reached. A client whose deployment URL is empty
+    is a device with no deployment: it runs only device-only functions, and every other call fails
+    `EMBEDDED_OFFLINE`.
+  from: [Shape, sync/hosted.Session, sync/hosted.Action, principles.NoLoss]
+
+First:
+  rule: >-
+    A client opens its store, and starts replication, on its first call (`flush` and `clear`
+    included), as the deployment's client connects on its first: the open and the first call run
+    off the caller's thread, so no step of them waits on the frames a main thread draws. Until the
+    open, `webSocketStateFlow` reads `CONNECTING` and `connectionStateFlow` nothing connected and
+    nothing in flight; a client with no deployment never connects.
+  from: [Placed, principles.Events]
+
+Store:
+  rule: >-
+    An `EmbeddedStore` names a store and the application it runs: the store at its path under the
+    app's `files/convex-embedded` directory (the path itself when absolute), its parent created; the
+    pack the Gradle plugin placed under the assets' `<name>.pack/` (`convex-embedded` by default),
+    whose manifest the core installs and maps where it lies in the app's package; its verifying key
+    `<name>.key` beside it; and a cache directory of its own for the files behind local file URLs. A
+    client given none opens the default one over the application's context, which the library's
+    manifest has the system hand a `ContentProvider` at process start, so no application passes
+    it.
+  from: [runtime/pack/place.Placed, runtime/pack/signature.Trusted, runtime/native.Exported]
+
+Packed:
+  rule: >-
+    The Gradle plugin `dev.convex.embedded` is a precompiled script plugin in an included build,
+    the shape Android's own recipes give build logic that registers a generated source with the
+    Android Gradle plugin's variant API, which a script applied with `apply(from)` cannot reach: an
+    application includes that build in its settings (`pluginManagement { includeBuild(...) }`) and
+    applies the plugin to its app module. Its
+    `packConvexEmbedded<Variant>`, one task a variant, runs `platform.mjs` from the application's
+    installation of the package, which finds the application by the rule the Vite and Metro
+    adapters follow, bundles the device functions and compiles them with the packer the package
+    carries; `generateConvexEmbedded` writes what the bundler generates beside the functions
+    (`_embedded/`), run once the functions change and before they are pushed. The pack's sections
+    and manifest are stored uncompressed (`.sec`, `manifest`), so the core maps each where it lies
+    in the package and never copies it. `signingKeyFile`, an
+    input of the pack task, is the developer's Ed25519 private key as a PKCS #8 PEM file: the
+    manifest is signed with it and its public half bundled beside the pack as `<name>.key`. The host
+    library (`libconvex_embedded_host.so`, one per ABI) is what `node tools/build.ts mobile android`
+    writes to the package's JNI libraries.
+  from:
+    [Store, runtime/pack/signature.Signed, runtime/pack/signature.Secret, runtime/pack/dat.Mapped]
+  source:
+    - name: android/gradle-recipes
+      what: a precompiled plugin adding a generated source folder (`addGeneratedSourceFolder`)
+      url: https://github.com/android/gradle-recipes
+
+Located:
+  rule: >-
+    The plugin's `root` is the nearest directory from the project's upward whose `node_modules`
+    holds the package, as Node resolves it, and `convex`, `local` and `name` override the functions
+    directory, the device-only directories and the pack's name. Its tasks run `node` 22.12 or later
+    found, since a Dock-launched Android Studio hands Gradle launchd's `PATH`, in this order: the
+    file `CONVEX_EMBEDDED_NODE` names, `PATH`, Homebrew's and the installer's directories, Volta,
+    fnm's default version and nvm's newest, a task's own `PATH` led by that `node`'s directory. Each
+    search is a value source, so the configuration cache checks it.
+  from: [Packed]
+
+Socket:
+  rule: >-
+    `webSocketStateFlow` reads `CONNECTED` while the replication session's socket is open and
+    `CONNECTING` otherwise (connecting, on the reconnect backoff, or offline), each subscriber told
+    only on a change; `connectionStateFlow`, `protocolFlow` and `failureFlow` publish the core's
+    `status` (sync/status.yaml, Hosts), and a listener of it set on the core's thread hears the
+    last report first, so none made before it is lost.
+  from: [Shape, sync/status.Hosts, sync/status.Facts, principles.Events]
+
+Marshalled:
+  rule: >-
+    `ConvexClient` marshals each call to a `MobileConvexClientInterface`, JSON text in and out, a
+    failure a `ClientException`, as convex-mobile's FFI client does; another one goes through
+    `ffiClientFactory`. Over this library's own client no JSON passes between them: the arguments
+    become one object of the value encoding the core reads, and an answer is read from its value
+    encoding straight into the tree the application's decoder reads.
+  from: [Shape, Tree, runtime/calls.Protocol, principles.Cost]
+
+Tree:
+  rule: >-
+    An answer's value encoding is read into the tree of the Convex JSON `storage::json::write`
+    spells for it: a minted id as its text (`<table>|` and the hex of its sixteen bytes and its
+    Fletcher-16 check), a number as JavaScript's `Number::toString` spells it, and an object as a
+    read-only map of its fields in ascending UTF-8 order, searched by that order, whose key set
+    reaches the fields with no copy, objects at one depth sharing their names' strings. The host's
+    own codec writes and strictly reads the one encoding `crates/value` holds, refusing bytes that
+    are not its canonical encoding or a value Convex refuses, and decodes UTF-8 itself, as
+    `str::from_utf8` accepts it, rather than through a `CharsetDecoder`, which costs a converter and
+    buffers a string.
+  from:
+    [
+      runtime/value.Encoded,
+      runtime/value.Integers,
+      runtime/value.Canonical,
+      runtime/value.Names,
+      runtime/value.Faults,
+      queries/watches.Ordered,
+      runtime/native.Codec,
+    ]
+
+Applied:
+  rule: >-
+    A publication's edits land once for every subscriber holding the same tree, its JSON written
+    once a tree: a landing copies a container the first time an edit touches it, keyed by identity,
+    and writes it in place after; an array it splices is built once, left to right, across every
+    splice addressed to it; a string a run of text edits reaches is copied once into one builder
+    they edit in place, written back before an edit that may move it. A typed decode reuses what its
+    memo kept of every part no edit reached, a list's items by position, through only a
+    plugin-generated class or a collection, since any other may cast its decoder to `JsonDecoder`.
+    The gate counts the containers and references a landing makes and the landings a publish runs,
+    never time.
+  from: [queries/watches.Shared, queries/watches.Unheld, principles.Cost]
+
+Subscribed:
+  rule: >-
+    `subscribe` is a cold `Flow` of `Result`s whose collection holds the query's watch and whose end
+    cancels it: a `ConvexError` the query threw or a `ServerError` carrying its code and refusal is
+    a result, while a value that cannot be decoded as the type asked for is none and cancels the
+    flow with that exception as its cause, as Convex's client does, logged by its class alone, since
+    its message quotes the answer. An answer is decoded off the main thread and sent from it; a
+    subscriber holds at most its latest unsent result, and an end that finds one held hands it
+    before the failure.
+  from: [Shape, queries/watches.Online, queries/watches.Transition, fields/sealed.Recorded]
+
+Thrown:
+  rule: >-
+    A failure reaches the application as convex-mobile's: a `ConvexError` carrying the JSON text of
+    a `ConvexError`'s data, a `ServerError` for any other failure, its message the failure's words
+    alone as the deployment's error message reads, carrying the Convex Embedded `code` and the
+    `refusal` it names (both null for a deployment's own failure), and an `InternalError` for a
+    result that cannot be decoded. A native call that answers no record answers the JSON text of its
+    code, refusal and message; an application branches on the code, never the message.
+  from: [Shape, errors/names.Embedded, errors/codes.Typed, runtime/calls.Coded]
+
+Serial:
+  rule: >-
+    A store's core runs on a thread the host library owns and hands each turn's effects to one
+    serial thread of the host's, which performs them in order and takes every event that reaches the
+    store (sockets, transfers, DNS-SD, the application's calls): every input reaches the core from
+    that thread, through one direct buffer the core reads before `give` returns, and only the
+    device's state, one whole value, is read elsewhere. A call posted to a device that closed after
+    its caller took it finds that thread shut and fails as a call after close.
+  from: [runtime/calls.Exchange, runtime/native.Platform, principles.Explicit]
+
+Jni:
+  rule: >-
+    The host library's JNI (`crates/host/src/abi/jni/mod.rs`) holds one handle per store, a number
+    that is 0 once the host holds none and that the native side refuses: every call but `frame`,
+    `transferChunk` and `transferAppend` returns at once and answers through its callback once,
+    with its reply in a direct buffer, or queues its input, and those three wait on the core's
+    thread and are called from threads that serve nothing else. The library is admitted for the
+    package's own generated contracts first; one built from another package fails its
+    `EMBEDDED_RUNTIME` failure.
+  from: [Serial, runtime/native.Once, sync/contracts.Admit]
+
+Main:
+  rule: >-
+    A turn's answers reach their subscribers in one block queued where a coroutine resumed on
+    `Dispatchers.Main` is queued, ahead of a plain post while a frame's barrier stands, so no
+    main-thread work a later settlement resumes runs before it; the turn's settlements are told
+    once it is queued, and a main thread blocked on one is not needed to settle it. A block still
+    queued once the store stopped taking inputs hands nothing.
+  from: [queries/watches.Transition, queries/watches.Taken, fields/base.Device, principles.Events]
+
+Opened:
+  rule: >-
+    A store's open reads the application's pack while the store opens, the store's key read from its
+    slot before the open reads a byte; a failed reading leaves the open to finish and be closed. The
+    install, the client's arrival and the deployment's start are given in one turn, in that order,
+    unawaited, and a deployment known at the open is dialed before it (sync/driver.yaml, Early).
+  from: [Serial, storage/cipher.Key, runtime/calls.Install, sync/driver.Early]
+
+Closed:
+  rule: >-
+    `close` fences the store once every write is durable, lets its sockets go before the core
+    closes, so no frame reaches a closing core, and releases everything the host holds, the handle
+    of a store that failed included. The core settles every call in flight as it closes (a hosted
+    call a socket already took fails `EMBEDDED_HOSTED_INDETERMINATE`); whatever still waits is
+    refused `EMBEDDED_CLOSED`, as is every call after, and every subscription stops emitting
+    without completing. A second close awaits the first and answers as it did. A core or host that
+    fails refuses everything waiting with its typed failure, a write
+    `EMBEDDED_COMMIT_INDETERMINATE`.
+  from:
+    [
+      Serial,
+      storage/close.Settled,
+      storage/close.Drained,
+      storage/end.Unknown,
+      sync/hosted.Indeterminate,
+    ]
+
+Signed:
+  rule: >-
+    `ConvexClientWithAuth` keeps convex-mobile's login, cached login and logout flows, its
+    `authState` moved under one lock with the bridge its calls read tokens from: a login waits on
+    its provider and ends only if the state is still that login, so a later login or a logout
+    supersedes it, and a bridge that fails to install restores the state it left. The bridge turns
+    the provider's pushed tokens into the core's pulls, the token last pushed or, asked to refresh,
+    a fresh one from the provider's cached login; the core holds the token it read and decides when
+    to read another, so a pushed token installs a new bridge. A call runs as the identity set before
+    it, and the device keeps each identity's rows and writes apart.
+  from: [Shape, runtime/calls.Providers, sync/auth/claims.Holder, principles.Explicit]
+
+Cleared:
+  rule: >-
+    `clear` drops the stored rows of the signed-in user, or of the signed-out partition with no one
+    signed in (their tables, field copies and ids), as a sign-out flow does once no mutation is in
+    flight; writes not yet sent stay in the outbox and sync when the deployment is reachable, other
+    partitions are untouched, and subscriptions read the emptied partition again. The TypeScript
+    client's `reset()`, which erases the whole store and its outbox, has no counterpart.
+  from: [runtime/calls.Store, principles.NoLoss]
+
+Session:
+  rule: >-
+    `Session.open(client)` opens a handle of the store's session and `peersFlow` reports its rooms,
+    each while collected (sync/peers.yaml, Handle, Observed); a handle's state is the store's
+    session state while it is open, whatever the core last said, since only the last handle's close
+    closes the session. For a client whose calls reach no store of this device `open` fails
+    `EMBEDDED_UNSUPPORTED` and `peersFlow` emits nothing. Members on the local network are found
+    through `NsdManager` (Browsed).
+  from: [Shape, sync/peers.Handle, sync/peers.Stance, sync/peers.Observed, sync/peers.Scope]
+
+Browsed:
+  rule: >-
+    Android's DNS-SD is `NsdManager`: the endpoint's advertisement and, from API 34, a browse whose
+    every found instance opens a service-info callback that reports its addresses and each change to
+    them, a lost one ending it. Only wanted keys are held, one instance a key on each network, and a
+    wanted key added is asked for by its label on the running browse, which starts only once a key
+    is wanted. The browse starts again when a Wi-Fi or Ethernet network appears, goes or changes its
+    set of addresses, never for a change of an address's flags or lifetimes; nothing waits on time,
+    and an address a dial cannot use (unspecified, multicast or IPv6 link-local) is not reported.
+    Below API 34 the device advertises and does not browse, since `resolveService` would be a second
+    implementation of it: it is found by its peers and dials them through the relay. Every callback
+    runs on the host's serial thread.
+  from:
+    [
+      sync/peers.Advertised,
+      sync/peers.Book,
+      runtime/calls.Book,
+      Serial,
+      principles.Events,
+      principles.OnePath,
+    ]
+
+Reachable:
+  rule: >-
+    The core's `network` input, which the reconnect clock follows, is Android's default network
+    callback: a switch of networks reports the new one available before the old one lost, so the
+    loss of any network but the one last reported available is no change, and the first report, which registering gives none of
+    while no network exists, is read under the callback's lock.
+  from: [sync/driver.Backoff, principles.Events]
+
+Lines:
+  rule: >-
+    The replication socket is OkHttp's, its connect, read and write timeouts off, as a transfer's
+    are, so each wait ends on its event. OkHttp reads a socket's next frame only once `onMessage`
+    returns, and `onMessage` returns once the core took the frame, so the rest stay in the TCP
+    connection and nothing queues in the host; the core keeps every clock of a socket and closes
+    it through `close`. A line is primed before the core dials (sync/driver.yaml, Early), dialed,
+    connected with its first frame taken, or let go of, moved on the host's thread but for its own
+    end and first frame, each by compare-and-set; a superseded line's events reach nothing, a send
+    that fails lets its socket go and reports its end once, and a line still connecting is cancelled
+    as it is let go of, since OkHttp holds a close until the socket opens.
+  from:
+    [
+      sync/driver.Early,
+      sync/driver.Clocks,
+      sync/driver.Silence,
+      runtime/calls.Socket,
+      principles.Events,
+    ]
+
+Transferred:
+  rule: >-
+    Transfers and fetches run on OkHttp with no timeout: an upload reads its bytes a chunk at a time
+    as OkHttp writes the body, from chunk 0 on every write a retry or redirect makes, and a download
+    appends its body in the pieces it receives, so no file's bytes pass through a heap allocation
+    larger than a chunk. A download ends by its answer or the core's cancel, its answer still
+    following, an upload by its answer alone, and a closing owner cancels every download. An
+    action's `fetch` follows no redirect, as the action follows them itself.
+  from:
+    [
+      runtime/calls.Upload,
+      runtime/calls.Download,
+      runtime/calls.Fetch,
+      sync/driver.Post,
+      principles.Cost,
+    ]
+
+Slotted:
+  rule: >-
+    The Android secret slot (sync/keys.yaml, Slot) is a file beside the store, its seed sealed with
+    AES-GCM under one non-exportable Android Keystore key, the slot's name its additional data,
+    whole as a nonce, the sealed 32 bytes and the tag. A slot is written whole apart from it,
+    synced, and renamed into place, so it is absent or whole; the copy a crash left apart is removed
+    by the slot's next read, fill or empty, a file of any other length is a read that fails
+    `EMBEDDED_STORAGE`, its bytes left as they lie, and a slot sealed under a key this device does
+    not hold reads empty and is filled again. A slot holding a seed this device reads is never
+    written again; a reset removes every slot beside the store.
+  from: [sync/keys.Slot, storage/cipher.Key, runtime/native.Cleared, errors/codes.Storage]
+
+Recovered:
+  rule: >-
+    The `recovery` slot lives in Google's Block Store with cloud backup, which carries it end to end
+    encrypted to the user's new device, only while Block Store answers that end-to-end encryption is
+    available, and in the device's own slot otherwise; each call blocks on Block Store's answer, so
+    it runs off the core's thread, and a slot holding a code is never written again.
+  from: [sync/keys.Recovery, sync/keys.Slot, Slotted]
+
+Sheet:
+  rule: >-
+    An invite's share is the platform's share sheet carrying its link; one the system refuses to
+    start is logged by its error's class, never the link, which is a secret as the codes are.
+  from: [sync/keys.Invited, runtime/calls.Share, fields/sealed.Recorded]

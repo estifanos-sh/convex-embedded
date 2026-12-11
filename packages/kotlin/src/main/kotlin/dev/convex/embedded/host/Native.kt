@@ -2,15 +2,12 @@ package dev.convex.embedded.host
 
 import java.nio.ByteBuffer
 
-/** Where the core's thread answers a posted call: once, on that thread, with the reply in a direct buffer. */
+/// docs/spec/runtime/kotlin.yaml, Jni
 fun interface Settle {
   fun settle(reply: ByteBuffer)
 }
 
-/**
- * What performs a store's effects: each turn's reply, every effect the core released in order (a
- * failed reply once the store failed), on the store's own thread, in a direct buffer the JVM owns.
- */
+/// docs/spec/runtime/kotlin.yaml, Jni
 fun interface Performer {
   fun perform(turn: ByteBuffer)
 }
@@ -22,52 +19,35 @@ interface Released {
   fun shown()
 }
 
-/** Where an open or close answers: once, on a thread the library owns; `error` is null on success. */
+/// docs/spec/runtime/kotlin.yaml, Jni
 fun interface Settled {
   fun settled(handle: Long, error: String?)
 }
 
-/**
- * Where a pack's reading answers: once, on a thread the library owns, with the manifest's hashes
- * and the store's encoded schema, or with `error` and nothing else.
- */
+/// docs/spec/runtime/kotlin.yaml, Jni
 fun interface Placed {
   fun placed(graph: String?, schema: String?, store: ByteArray?, error: String?)
 }
 
-/**
- * The host library's JNI (`crates/host/src/abi/jni/mod.rs`): one handle per store, whose core runs
- * on a thread of its own. Every call but `frame`, `transferChunk` and `transferAppend`
- * returns at once and answers through its callback, or queues its input; those three wait on the
- * core's thread and are called from threads that serve nothing else.
- */
+/// docs/spec/runtime/kotlin.yaml, Jni
 internal object Native {
   init {
     System.loadLibrary("convex_embedded_host")
   }
 
-  /**
-   * Admits the library for this package's generated contracts; one built from another package
-   * throws its `EMBEDDED_RUNTIME` failure.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Jni; docs/spec/sync/contracts.yaml, Admit
   external fun admit(bridge: String, wire: String, storage: String)
 
-  /**
-   * The name of the secret slot the store at `path` keeps its key in, read or filled before `open`
-   * (docs/spec/storage/cipher.md, Key).
-   */
+  /// docs/spec/storage/cipher.md, Key; docs/spec/sync/keys.yaml, Slot
   external fun storeSlot(path: String): String
 
-  /** docs/spec/sync/driver.yaml, Early: the URL, a NUL, then the header; null for a refusal. */
+  /// docs/spec/sync/driver.yaml, Early
   external fun dial(deployment: String, header: String): String?
 
-  /** The value encoding of the Convex value the Convex JSON `text` spells. */
+  /// docs/spec/runtime/kotlin.yaml, Marshalled
   external fun jsonRead(text: String): ByteArray
 
-  /**
-   * Opens the store at `path` under `key`, read from its slot and copied before this returns, its
-   * effects reaching `performer`; `settled` receives its handle.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Opened
   external fun open(
     path: String,
     selectorKey: String,
@@ -77,33 +57,24 @@ internal object Native {
     settled: Settled,
   )
 
-  /**
-   * Reads the application's pack whose manifest is `root`, inside the app's package, where the
-   * build stored it; `placed` receives its hashes and schema.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Opened
   external fun map(root: String, placed: Placed)
 
-  /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
+  /// docs/spec/runtime/kotlin.yaml, Jni
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
 
-  /**
-   * Queues the inputs the first `length` bytes of the direct buffer `inputs` encode for the core's
-   * next turn: the number the store gave the call or watch they open under the number 0, else 0.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Jni
   external fun give(handle: Long, inputs: ByteBuffer, length: Int): Long
 
-  /**
-   * Hands the replication driver one frame of `socket`, waiting until it took it: null once taken,
-   * else the core's reason it reads no more, which the socket is closed with.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Lines, Jni
   external fun frame(handle: Long, socket: Long, message: String): String?
 
-  /** The `index`th chunk the POST `op` sends, in a direct buffer ready to read, or null past the last. */
+  /// docs/spec/runtime/kotlin.yaml, Transferred, Jni
   external fun transferChunk(handle: Long, op: Int, index: Int, reuse: ByteBuffer?): ByteBuffer?
 
   external fun transferAppend(handle: Long, op: Int, piece: ByteBuffer, length: Int)
 
-  /** Closes the store; `settled` is called once it has released its files. */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   external fun close(handle: Long, settled: Settled)
 
   /** docs/spec/queries/watches.yaml, Taken */

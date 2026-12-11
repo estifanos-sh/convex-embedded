@@ -21,18 +21,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-/**
- * The Android host's secret slot (docs/spec/sync/keys.yaml, Slot): each slot a file beside the store
- * at [store], its seed sealed with AES-GCM under one key the Android Keystore holds and never lets
- * leave it, the slot's name its additional data. A slot is written whole apart from it, synced, and
- * renamed into place, so it is absent or whole, and the copy a crash left apart is removed by the
- * slot's next read, fill or empty: one of any other length, which no fill leaves, is a
- * read that fails, refused `EMBEDDED_STORAGE` as a read the file system or the Keystore fails for any
- * reason but the file's absence is, its bytes left as they lie. A slot sealed under a Keystore key
- * this device does not hold (a backup restored to another device, the key invalidated) holds nothing
- * any key here opens, so it reads empty and is filled again. A slot that holds a seed this device can
- * read is never written again.
- */
+/// docs/spec/runtime/kotlin.yaml, Slotted
 internal class Slot(private val store: String, private val markers: File? = null) {
   /** docs/spec/sync/keys.yaml, Slot */
   fun device(name: String, count: Long): ByteArray? {
@@ -85,7 +74,7 @@ internal class Slot(private val store: String, private val markers: File? = null
     }
   }
 
-  /** What the slot [name] holds, null when it is empty. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   fun read(name: String): ByteArray? {
     try {
       unfill(name)
@@ -113,7 +102,7 @@ internal class Slot(private val store: String, private val markers: File? = null
     return opened(sealed, name, key)
   }
 
-  /** The seed [sealed] holds under [key], null when another key sealed it. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   private fun opened(sealed: ByteArray, name: String, key: SecretKey): ByteArray? =
     try {
       val cipher = Cipher.getInstance(CIPHER)
@@ -130,10 +119,10 @@ internal class Slot(private val store: String, private val markers: File? = null
       throw Refused(STORAGE, error)
     }
 
-  /** A read refused with its typed [code], none of which reads the slot empty. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   class Refused(val code: String, cause: Exception?) : Exception("the slot could not be read", cause)
 
-  /** Writes [secret] to the empty slot [name], synced to the disk before it returns. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   fun fill(name: String, secret: ByteArray, count: Long? = null) {
     if (count != null) mark(name, count)
     val file = file(name)
@@ -165,7 +154,7 @@ internal class Slot(private val store: String, private val markers: File? = null
     }
   }
 
-  /** Removes the slot [name], synced to the disk before it returns; an absent slot is empty already. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   fun empty(name: String) {
     marker(name)?.let { marker ->
       try {
@@ -191,10 +180,7 @@ internal class Slot(private val store: String, private val markers: File? = null
     }
   }
 
-  /**
-   * Removes every slot beside the store, its key's and each principal's, which a reset of the store
-   * clears; a store with none is cleared.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Slotted; docs/spec/runtime/native.yaml, Cleared
   fun clear() {
     val beside = File(store)
     val prefix = "${beside.name}-slot-"
@@ -204,7 +190,7 @@ internal class Slot(private val store: String, private val markers: File? = null
 
   private fun file(name: String) = File("$store-slot-$name")
 
-  /** Removes the copy of the slot [name] a crash left apart, answering whether there was one. */
+  /// docs/spec/runtime/kotlin.yaml, Slotted
   private fun unfill(name: String): Boolean =
     try {
       Os.remove("${file(name).path}.filling")
@@ -238,7 +224,7 @@ internal class Slot(private val store: String, private val markers: File? = null
     private const val CIPHER = "AES/GCM/NoPadding"
     private const val NONCE = 12
     private const val TAG = 128
-    /** A whole slot: the nonce, the sealed 32-byte seed and the tag. */
+    /// docs/spec/runtime/kotlin.yaml, Slotted
     private const val WHOLE = NONCE + 32 + TAG / 8
   }
 }

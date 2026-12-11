@@ -36,19 +36,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * The client [ConvexClient] marshals to, over this device's store: queries, mutations and actions
- * run in the core on the device against its durable store, and replicate with the deployment named
- * by [deploymentUrl]. An empty [deploymentUrl] is a device with no deployment, which runs only its
- * device-only functions.
- *
- * The store opens on the first call, as the deployment's client connects on its first.
- *
- * @param clientId the `Convex-Client` header the replication socket sends
- * @param webSocketStateSubscriber told of each change of the replication socket's state, from the
- *   first call on
- * @param store the store to open; by default the application's own
- */
+/// docs/spec/runtime/kotlin.yaml, Placed, First, Marshalled
 class MobileConvexClient(
     private val deploymentUrl: String,
     private val clientId: String,
@@ -57,13 +45,9 @@ class MobileConvexClient(
     private val exporter: SpanExporter? = null,
 ) : MobileConvexClientInterface {
     private val opening = Mutex()
-    /** The landing this client was last handed, which its mutations name (docs/spec/fields/base.yaml, Device). */
+    /// docs/spec/fields/base.yaml, Device
     private val taken = Taken()
-    /**
-     * Where the client's device stands, changed under [opening] alone: not opened yet, open, or
-     * fenced by the close that `done` ends, which every later close awaits
-     * (docs/spec/storage/close.md, Settled).
-     */
+    /// docs/spec/runtime/kotlin.yaml, Closed
     @Volatile
     private var phase: Phase = Phase.Idle
 
@@ -83,21 +67,14 @@ class MobileConvexClient(
         }
     }
 
-    /**
-     * Runs [block] on the device's thread, the first call opening the device off the caller's
-     * thread on its way there: no step of the open, nor the first call itself, waits on the frames
-     * a main thread is drawing.
-     */
+    /// docs/spec/runtime/kotlin.yaml, First, Serial
     private suspend fun <T> hosted(block: suspend (Device) -> T): T {
         val held = (phase as? Phase.Open)?.device
         if (held != null) return on(held, block)
         return withContext(Dispatchers.IO) { on(opened(), block) }
     }
 
-    /**
-     * A device closed after the caller took it has shut its thread: the dispatch is rejected and
-     * cancels the call, which the caller, still running, is told is a call after close.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Serial, Closed
     private suspend fun <T> on(device: Device, block: suspend (Device) -> T): T =
         try {
             withContext(device.host) { block(device) }
@@ -163,28 +140,19 @@ class MobileConvexClient(
         return Phase.Open(opened, monitor)
     }
 
-    /** Runs the query [name] once, on the device or the deployment where it is placed. */
+    /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun query(name: String, args: Map<String, String>): String =
         run(CallKind.Query, name, args).json(64)
 
-    /**
-     * Runs the mutation [name]: a replicated or device-only one answers once committed to the
-     * store's file, online or offline; a plain Convex one once the deployment answers.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun mutation(name: String, args: Map<String, String>): String =
         run(CallKind.Mutation, name, args).json(64)
 
-    /**
-     * Runs the action [name]: a device-only one on the device, a Convex one on the deployment, once,
-     * failing `EMBEDDED_OFFLINE` when it cannot be reached.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Placed
     override suspend fun action(name: String, args: Map<String, String>): String =
         run(CallKind.Action, name, args).json(64)
 
-    /**
-     * Holds the query [name] for [subscriber]: online, its first result is the deployment's copy,
-     * and nothing is delivered until it lands; offline, results come from the store.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Subscribed; docs/spec/queries/watches.yaml, Online
     override suspend fun subscribe(
         name: String,
         args: Map<String, String>,
@@ -208,18 +176,12 @@ class MobileConvexClient(
         }
     }
 
-    /**
-     * Authenticates every call made after it with [token], or as no one when it is null; the device
-     * keeps each identity's rows and writes apart.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Signed
     override suspend fun setAuth(token: String?) {
         install(token?.let { held -> TokenSource { held } })
     }
 
-    /**
-     * Authenticates every call made after it with the tokens [provider] fetches, asked again with
-     * `forceRefresh` when the deployment needs a fresh one, or as no one when it is null.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Signed
     override suspend fun setAuthCallback(provider: AuthTokenProvider?) {
         install(provider?.let { held -> TokenSource { refresh -> held.fetchToken(refresh) } })
     }
@@ -232,11 +194,7 @@ class MobileConvexClient(
         }
     }
 
-    /**
-     * Drops the stored rows of the signed-in user, or of the signed-out partition when no one is
-     * signed in: their tables, field copies and ids. Writes not yet sent stay in the outbox and
-     * sync when the deployment is reachable; nothing is lost. Other users' partitions are untouched.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Cleared
     override suspend fun clear() {
         try {
             hosted { device -> device.clear() }
@@ -245,10 +203,7 @@ class MobileConvexClient(
         }
     }
 
-    /**
-     * Opens one handle of the store's session, or closes one, answered once the core took it, with
-     * the device the store runs on (docs/spec/sync/peers.yaml, Members).
-     */
+    /// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Handle, Members
     internal suspend fun share(open: Boolean): Device =
         try {
             hosted { device ->
@@ -259,10 +214,7 @@ class MobileConvexClient(
             throw internal(error.failure)
         }
 
-    /**
-     * The rooms of the core's `peers` report, each one it sends while collected: the core walks the
-     * report only while a collector observes it (docs/spec/sync/peers.yaml, Observed).
-     */
+    /// docs/spec/sync/peers.yaml, Observed
     internal fun peers(): Flow<List<PeerRoom>> = flow {
         val device = try {
             hosted { it }
@@ -292,7 +244,7 @@ class MobileConvexClient(
         }
     }
 
-    /** Returns once every write committed before it is durable on the device, surviving a power cut. */
+    /// docs/spec/runtime/calls.yaml, Store
     override suspend fun flush() {
         try {
             hosted { device -> device.flush() }
@@ -301,10 +253,7 @@ class MobileConvexClient(
         }
     }
 
-    /**
-     * Closes the store once every write is durable and ends replication; the store settles every
-     * call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Closed
     override suspend fun close() {
         val begun = CompletableDeferred<Unit>()
         val was = opening.withLock { phase.also { if (it !is Phase.Fenced) phase = Phase.Fenced(begun) } }
@@ -325,7 +274,7 @@ class MobileConvexClient(
         }
     }
 
-    /** The result of the call [name], read into the tree the application's decoder reads. */
+    /// docs/spec/runtime/kotlin.yaml, Marshalled, Tree
     internal suspend fun run(kind: CallKind, name: String, args: Map<String, String>): JsonElement {
         val landed = if (kind == CallKind.Mutation) taken.make() else null
         var opened = false
@@ -421,7 +370,7 @@ class MobileConvexClient(
     }
 
     private companion object {
-        /** The arguments' value encoding: one object of the JSON text of each, read by the core. */
+        /// docs/spec/runtime/kotlin.yaml, Marshalled
         fun encode(args: Map<String, String>): ByteArray {
             val text = StringBuilder("{")
             for ((name, json) in args) {
@@ -435,19 +384,19 @@ class MobileConvexClient(
             }
         }
 
-        /** The Convex JSON of the value `bytes` encodes. */
+        /// docs/spec/runtime/kotlin.yaml, Tree
         fun json(bytes: ByteArray): String = values(bytes).json(bytes.size + (bytes.size shr 1))
 
         fun json(value: Value): String = json(Writer().also { it.value(value) }.finish())
 
-        /** The exception for `message` under `code`: the typed one a coded failure is, plain for none. */
+        /// docs/spec/runtime/kotlin.yaml, Thrown
         fun coded(code: String, message: String, refusal: String? = null): ClientException.EmbeddedException =
             ClientException.EmbeddedException(message, EmbeddedErrorCode.of(code), refusal)
 
-        /** A failure as the message the official SDK's exceptions carry: its words alone, as the deployment's own error message reads. */
+        /// docs/spec/runtime/kotlin.yaml, Thrown
         fun text(failure: Failure): String = failure.message
 
-        /** What a handler threw: a `ConvexError`'s data, or a typed error's message. */
+        /// docs/spec/runtime/kotlin.yaml, Thrown
         fun failed(failure: Failure): Held {
             val data = failure.data ?: return Held.Error(text(failure), null, failure.code, failure.refusal)
             val json = json(data)

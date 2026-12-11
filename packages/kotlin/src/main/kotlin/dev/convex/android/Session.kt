@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason (docs/spec/sync/peers.yaml, Gated). */
+/// docs/spec/sync/peers.yaml, Gated, Stance
 enum class PeerRefusal {
     CONTRACT,
     SCHEMA,
@@ -19,28 +19,19 @@ enum class PeerRefusal {
     LIMIT;
 
     internal companion object {
-        /** The refusal the core names `reason`, null for none. */
+        /// docs/spec/sync/peers.yaml, Gated, Stance
         fun decode(reason: String?): PeerRefusal? = entries.firstOrNull { it.name.lowercase() == reason }
     }
 }
 
-/**
- * Where a [Session] stands: open, with the member links whose handshake completed and the reason
- * the latest link was refused until a link opens, null for none; or closed.
- */
+/// docs/spec/sync/peers.yaml, Stance
 sealed class SessionState {
     data class Open(val links: Int, val refused: PeerRefusal?) : SessionState()
 
     data object Closed : SessionState()
 }
 
-/**
- * A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id, and
- * each member account but this device alone, by the user id its verified keyring log names, never
- * the deployment's word; [deepest], the device the room's unheld reference of greatest depth blames
- * (Checked), evidence and never proof, null while none is held; and [convicted], each device a fork
- * proof this device holds convicts (Forked).
- */
+/// docs/spec/sync/peers.yaml, Observed, Room, Checked, Forked
 data class PeerRoom(
     val audience: String,
     val members: List<PeerMember>,
@@ -54,54 +45,33 @@ data class PeerRoom(
         room.convicted.map(::Device),
     )
 
-    /** A device the report names: its user and its key, as `keys.devices()` lists it. */
+    /// docs/spec/sync/peers.yaml, Observed
     data class Device(val user: String, val device: String) {
         internal constructor(device: PeersDevice) : this(device.user, device.device)
     }
 }
 
-/**
- * How far a member's edits have reached this device: the turns of its devices this device holds
- * and those it has heard of, and [via], the user whose device carries them to this one (the member
- * itself when linked directly), null while no link does.
- */
+/// docs/spec/sync/peers.yaml, Observed
 data class PeerMember(val user: String, val held: Long, val heard: Long, val via: String?) {
     internal constructor(user: PeersUser) : this(user.user, user.held, user.heard, user.via)
 }
 
-/**
- * A session this device shares with its principal's other signed-in devices, the devices its
- * account's keyring names (docs/spec/sync/peers.yaml, Scope): while any session of the store
- * is open, each write of this device reaches the members it links to as it lands, and theirs reach
- * it, before the deployment answers; every link is found and dialed by the device itself, and
- * nothing a member does changes what the deployment decides.
- *
- * Not in Convex's client; the TypeScript client's `Session` from `@estifanos-sh/convex-embedded/peer`.
- * Members on the local network are found through `NsdManager`, browsing from API 34; below it the
- * device advertises and is dialed by its peers, and dials them through a relay.
- */
+/// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Handle, Scope
 class Session private constructor(private val client: MobileConvexClient, device: Device) {
-    /** The handle's state, the one value its close and the collector change, each atomically. */
+    /// docs/spec/runtime/kotlin.yaml, Session
     private val state = MutableStateFlow(opened(device.shared.value))
 
-    /** The session's state: the current one, then each move. */
+    /// docs/spec/sync/peers.yaml, Stance
     val stateFlow: StateFlow<SessionState> = state.asStateFlow()
 
     private val following = device.scope.launch {
         device.shared.collect { shared -> state.update { if (it is SessionState.Closed) it else opened(shared) } }
     }
 
-    /**
-     * The state of this open handle as the store's `shared` names it: open while it is, whatever
-     * the core last told, since only the last handle's close closes the store's session.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Session
     private fun opened(shared: SessionState): SessionState = shared as? SessionState.Open ?: SessionState.Open(0, null)
 
-    /**
-     * Closes this handle of the session, returned once its core let it go; the last one's close
-     * unseats its account scope, so another device's write the deployment has not answered
-     * shows no more (docs/spec/sync/peers.yaml, Scope). A second close returns at once.
-     */
+    /// docs/spec/sync/peers.yaml, Handle, Scope
     suspend fun close() {
         if (state.getAndUpdate { SessionState.Closed } is SessionState.Closed) return
         following.cancel()
@@ -112,14 +82,7 @@ class Session private constructor(private val client: MobileConvexClient, device
     }
 
     companion object {
-        /**
-         * Opens a session of [client]'s store, returned once its core holds the handle; it never
-         * waits on a peer, the network or sign-in. From then on, once its account's keyring names
-         * this device, each write it makes is shared.
-         *
-         * @throws ServerError with [ServerError.code] `EMBEDDED_CLOSED` for a client already
-         *   closed, `EMBEDDED_UNSUPPORTED` for one whose calls reach no store of this device
-         */
+        /// docs/spec/runtime/kotlin.yaml, Session; docs/spec/sync/peers.yaml, Handle
         suspend fun open(client: ConvexClient): Session {
             val embedded = client.ffiClient as? MobileConvexClient
                 ?: throw ServerError(

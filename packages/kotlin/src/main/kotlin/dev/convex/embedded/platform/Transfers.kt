@@ -24,14 +24,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody
 import okio.BufferedSink
 
-/**
- * The transfers and fetches the core asks of its host, run on OkHttp: an upload reads its bytes a
- * chunk at a time as OkHttp writes the body, and a download appends its body in the pieces it
- * receives, each by the operation, so no file's bytes pass through a heap allocation larger than a
- * chunk. A download ends by its answer or the core's cancel; an upload ends by its answer alone.
- */
+/// docs/spec/runtime/kotlin.yaml, Transferred
 internal class Transfers(private val owner: Owner) {
-  // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
+  // docs/spec/runtime/kotlin.yaml, Transferred
   private val client = OkHttpClient.Builder()
     .connectTimeout(0, TimeUnit.MILLISECONDS)
     .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -59,7 +54,7 @@ internal class Transfers(private val owner: Owner) {
 
       override fun contentLength() = upload.size
 
-      // A body is written again on a retry or a redirect, so each write starts at chunk 0.
+      // docs/spec/runtime/kotlin.yaml, Transferred
       override fun writeTo(sink: BufferedSink) {
         var index = 0
         var buffer: ByteBuffer? = null
@@ -107,18 +102,18 @@ internal class Transfers(private val owner: Owner) {
       response.code
     }
 
-  /** Cancels the download the core abandoned; its answer still follows. */
+  /// docs/spec/runtime/kotlin.yaml, Transferred
   fun cancel(op: Long) {
     downloads[op]?.cancel()
   }
 
-  /** Cancels every download: the owner closes, so the core no longer asks. */
+  /// docs/spec/runtime/kotlin.yaml, Transferred
   fun abort() {
     for (call in downloads.values) call.cancel()
     downloads.clear()
   }
 
-  /** An action's `fetch`, performed here: redirects are not followed, as the action follows them itself. */
+  /// docs/spec/runtime/kotlin.yaml, Transferred
   fun fetch(op: Long, request: FetchRequest) {
     owner.scope.launch(Dispatchers.IO) {
       val input = try {

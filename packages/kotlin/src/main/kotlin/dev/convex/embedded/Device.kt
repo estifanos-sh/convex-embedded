@@ -61,12 +61,12 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** What the core, or the code around it, refused, as the typed record the core reports. */
+/// docs/spec/runtime/kotlin.yaml, Thrown
 internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
   constructor(message: String) : this(Failure(message = message))
 
   companion object {
-    /** The failure of a native call that answered no record: the JSON text of its code, refusal and message. */
+    /// docs/spec/runtime/kotlin.yaml, Thrown; docs/spec/runtime/calls.yaml, Coded
     fun bridge(text: String): StoreFailure {
       val parsed = try {
         Json.parseToJsonElement(text) as? JsonObject
@@ -79,35 +79,19 @@ internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
   }
 }
 
-/** The deployment a device replicates with, when it has one. */
+/// docs/spec/runtime/kotlin.yaml, Placed
 internal class Deployment(val url: String, val clientId: String)
 
-/**
- * One subscriber of a watch the core shares among every subscription of its query: each answer
- * the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
- */
+/// docs/spec/queries/watches.yaml, Fan, Shared
 internal interface Follower {
-  /**
-   * Reads [answer] or [edits] on the host's thread and returns what hands it to the subscriber,
-   * run on the main thread with the rest of its turn's answers; `null` hands nothing. [unheld]
-   * tells the core it holds no answer to land edits over (docs/spec/queries/watches.yaml, Unheld).
-   */
+  /// docs/spec/queries/watches.yaml, Shared, Unheld; docs/spec/runtime/kotlin.yaml, Main
   fun publish(publication: Publication, unheld: () -> Unit): (() -> Unit)?
 }
 
-/**
- * A store opened on this device: its core, which runs on a thread the library owns and hands this
- * class each turn's effects, and the one serial thread of this class's host code, which performs
- * them and takes every event that reaches it (sockets, transfers, the application's calls). Every
- * input reaches the core from that thread, and no state of the class is written from another;
- * [state] alone is read elsewhere, as one whole value.
- */
+/// docs/spec/runtime/kotlin.yaml, Serial
 internal class Device private constructor(
   val deployment: Deployment?,
-  /**
-   * The landing of the last turn whose block the main thread ran, which a mutation names
-   * (docs/spec/fields/base.yaml, Device); the client's, shared with it.
-   */
+  /// docs/spec/fields/base.yaml, Device; docs/spec/queries/watches.yaml, Taken
   private val taken: Taken,
   private val context: Context,
   /** docs/spec/sync/status.yaml, Exported */
@@ -125,15 +109,10 @@ internal class Device private constructor(
   private val writes = HashSet<Long>()
   private var edges: Pair<Context, ComponentCallbacks2>? = null
   private val watches = HashMap<Long, Follower>()
-  /** The landing the core's last `landed` effect named, on this class's thread. */
+  /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/calls.yaml, Landed
   private var stamp: Long? = null
 
-  /**
-   * Where the host stands, written on its thread alone: [State.Asked] waits on the store's open,
-   * and [State.Fenced] holds the close under way, whose `done` a second close awaits. A failure
-   * keeps the handle, null when the open had not answered yet, for close to free
-   * (docs/spec/storage/close.md, Settled, Drained).
-   */
+  /// docs/spec/runtime/kotlin.yaml, Serial, Closed
   @Volatile
   var state: State = State.Asked
     private set
@@ -151,7 +130,7 @@ internal class Device private constructor(
     data class Closed(val outcome: Result<Unit>) : State
   }
 
-  /** The native host's number while it holds a store, else 0, which the native side refuses. */
+  /// docs/spec/runtime/kotlin.yaml, Jni
   override val handle: Long
     get() = when (val now = state) {
       is State.Open -> now.handle
@@ -159,34 +138,28 @@ internal class Device private constructor(
       is State.Asked, is State.Fenced, is State.Closed -> 0L
     }
 
-  /** What a call made once the store stopped taking inputs fails with, read off the state. */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   private val refusal: StoreFailure
     get() = (state as? State.Ended)?.error ?: StoreFailure(ENDED)
 
   val identity = Identity(this)
-  /** Where replication stands, as the core last reported it. */
+  /// docs/spec/sync/status.yaml, Derived
   private var status: Status? = null
-  /** Where the store's session stands, as the core's `shared` effect last named it. */
+  /// docs/spec/sync/peers.yaml, Stance
   val shared = MutableStateFlow<SessionState>(SessionState.Closed)
-  /**
-   * The rooms of the core's `peers` report, null until it first sent one; the core sends it only
-   * while a reader observes it (docs/spec/sync/peers.yaml, Observed).
-   */
+  /// docs/spec/sync/peers.yaml, Observed
   val rooms = MutableStateFlow<List<PeerRoom>?>(null)
   /** docs/spec/sync/peers.yaml, Observed */
   val keys = MutableStateFlow<KeysReport?>(null)
   private val observers = IntArray(Report.entries.size)
-  /**
-   * Where replication stands, each time the core reports it moved; one set on the core's thread
-   * hears the last report first, so none made before it is lost.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Socket
   var onStatus: ((Status) -> Unit)? = null
     set(value) {
       field = value
       status?.let { value?.invoke(it) }
     }
 
-  /** Posts one encoded call to the core's thread; the reply settles on that thread. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   override suspend fun call(request: ByteArray): ByteArray =
     suspendCancellableCoroutine { continuation ->
       val buffer = ByteBuffer.allocateDirect(request.size)
@@ -208,13 +181,10 @@ internal class Device private constructor(
       }
     }
 
-  /** The one direct buffer lent to the core, which reads it before `give` returns. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   private var inputs = ByteBuffer.allocateDirect(256)
 
-  /**
-   * One reader of the rooms begins, or ends, observing them, from any thread: the core is told,
-   * on the host's thread, when they gain their first reader and lose their last.
-   */
+  /// docs/spec/runtime/calls.yaml, Observed; docs/spec/sync/peers.yaml, Observed
   fun report(report: Report, on: Boolean) {
     scope.launch {
       val was = observed(Report.Peers) to observed(Report.Keys)
@@ -230,10 +200,7 @@ internal class Device private constructor(
   /** docs/spec/sync/peers.yaml, Observed */
   enum class Report { Peers, Keys }
 
-  /**
-   * On the host's thread: queues `input` for the core's next turn; the number the core gave a call
-   * or watch it opens, 0 once the store stopped taking inputs.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   override fun give(input: CoreInput): Long {
     val open = state as? State.Open ?: return 0L
     val out = Writer()
@@ -256,7 +223,7 @@ internal class Device private constructor(
     }
   }
 
-  /** Where the core's thread hands each turn's effects: performed in order on this class's thread. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   private val performer = Performer { turn ->
     val reply = ByteArray(turn.remaining())
     turn.get(reply)
@@ -275,7 +242,7 @@ internal class Device private constructor(
     }
   }
 
-  /** The answer to the call `build` makes under the number the core gives it. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   suspend fun ask(build: (Long) -> CoreInput): CoreAnswer {
     val (call, answered) = withContext(host) { open(build) }
     try {
@@ -285,12 +252,12 @@ internal class Device private constructor(
     }
   }
 
-  /** Whether the call's caller is gone: a call not yet granted never runs. */
+  /// docs/spec/runtime/calls.yaml, Call
   fun abandon(call: Long) {
     give(CoreInput.Abandon(call))
   }
 
-  /** Makes a call and returns the number the core gave it with the answer it will settle. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   fun open(build: (Long) -> CoreInput): Pair<Long, CompletableDeferred<CoreAnswer>> {
     val answered = CompletableDeferred<CoreAnswer>()
     val input = build(0L)
@@ -310,7 +277,7 @@ internal class Device private constructor(
     writes.remove(call)
   }
 
-  /** Opens the watch `build` makes under the number the core gives it, its answers published to `handler`. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   fun watch(handler: Follower, build: (Long) -> CoreInput): Long {
     val watch = give(build(0L))
     if (state is State.Open) {
@@ -326,10 +293,7 @@ internal class Device private constructor(
     give(CoreInput.Unwatch(watch))
   }
 
-  /**
-   * A call's request: its name, its arguments' encoding, what the store must stand as, and for a
-   * mutation the landing [landed] its client was handed when it made it.
-   */
+  /// docs/spec/runtime/calls.yaml, Request; docs/spec/fields/base.yaml, Device
   fun request(kind: CallKind, name: String, args: ByteArray, landed: Long?): CallRequest =
     CallRequest(
       kind = kind,
@@ -339,15 +303,7 @@ internal class Device private constructor(
       landed = if (kind == CallKind.Mutation) landed else null,
     )
 
-  /**
-   * Hands a turn's answers to their subscribers in one block on the main thread, so every watch
-   * holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-   * Transition), unless a mutation the client made is still untaken (Taken): [taken] holds it
-   * then. A block still queued once the store stopped taking inputs hands nothing. The landing the turn stood at,
-   * [stood] when it moved, is the one its calls name once the block handed it. Its settlements are
-   * told once it is queued, so a caller resumed on the main thread runs after it, and a main
-   * thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml, Device).
-   */
+  /// docs/spec/runtime/kotlin.yaml, Main; docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/fields/base.yaml, Device
   private fun land(turn: Turn, stood: Long?) {
     if (turn.landing.isEmpty() && stood == null && turn.took == 0) return
     val at = stamp
@@ -358,16 +314,12 @@ internal class Device private constructor(
     }
   }
 
-  /**
-   * Queues [block] where a coroutine resumed on `Dispatchers.Main` is queued: the main looper
-   * passes those asynchronous messages ahead of a plain post while a frame's barrier stands, so a
-   * plain post could run after the main-thread work a later settlement resumes.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Main
   private fun main(block: () -> Unit) {
     Dispatchers.Main.dispatch(EmptyCoroutineContext, Runnable { block() })
   }
 
-  /** Performs one effect of [turn]: a settlement is told once the turn's block is queued. */
+  /// docs/spec/runtime/kotlin.yaml, Main
   private fun perform(effect: CoreEffect, turn: Turn) {
     when (effect) {
       is CoreEffect.Settle -> {
@@ -433,16 +385,12 @@ internal class Device private constructor(
     }
   }
 
-  /** Performs an effect that reaches the platform, which only an open store asks for. */
+  /// docs/spec/runtime/calls.yaml, Performed
   private fun platform(effect: CoreEffect) {
     if (effect is CoreEffect.Auth) identity.token(effect.op, effect.forceRefreshToken) else platform?.perform(effect)
   }
 
-  /**
-   * Presents the platform's share sheet carrying the invite link [link] (docs/spec/sync/keys.yaml,
-   * Invited); one the system refuses to start is logged, never the link, which is a secret as the
-   * codes are.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Sheet
   private fun share(link: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
     try {
@@ -452,10 +400,7 @@ internal class Device private constructor(
     }
   }
 
-  /**
-   * The core or this host failed: everything waiting on the core is refused with `error`, typed,
-   * and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
-   */
+  /// docs/spec/runtime/kotlin.yaml, Closed; docs/spec/storage/end.md, Unknown
   fun fail(error: Throwable) {
     val handle = when (val now = state) {
       is State.Asked -> null
@@ -472,7 +417,7 @@ internal class Device private constructor(
     writes.clear()
   }
 
-  /** Fences the store each time the application's UI is hidden, the process's `ON_STOP`. */
+  /// docs/spec/storage/durability.md, Edges
   private fun observe(context: Context) {
     val callbacks = object : ComponentCallbacks2 {
       override fun onTrimMemory(level: Int) {
@@ -498,21 +443,12 @@ internal class Device private constructor(
     ask { CoreInput.Reset(it) }
   }
 
-  /**
-   * Closes the store once every write is durable and releases everything the host holds, a failed
-   * store's handle included. The core settles the calls in flight before its close completes;
-   * whatever is still waiting after it is refused `EMBEDDED_CLOSED`. Throws the failure of the
-   * store's last sync, after releasing everything; a second close awaits the first and answers as
-   * it did (docs/spec/storage/close.md, Settled).
-   */
+  /// docs/spec/runtime/kotlin.yaml, Closed; docs/spec/storage/close.md, Settled
   suspend fun close() {
     fenced().await()
   }
 
-  /**
-   * The close under way, begun on the host's thread unless one already was. A device that closed
-   * has shut that thread, so a close that finds it shut reads the outcome off the state.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   private suspend fun fenced(): Deferred<Unit> =
     awaited(state)
       ?: try {
@@ -522,7 +458,7 @@ internal class Device private constructor(
         awaited(state) ?: throw error
       }
 
-  /** The close [now] already holds, under way or done; null when none began. */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   private fun awaited(now: State): Deferred<Unit>? =
     when (now) {
       is State.Fenced -> now.done
@@ -530,10 +466,7 @@ internal class Device private constructor(
       is State.Asked, is State.Open, is State.Ended -> null
     }
 
-  /**
-   * On the host's thread: fences the store and frees it. The sockets go before the core closes,
-   * so no frame reaches a closing core.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   private fun fence(): Deferred<Unit> {
     val handle = when (val now = state) {
       is State.Open -> now.handle
@@ -558,7 +491,7 @@ internal class Device private constructor(
     return done
   }
 
-  /** On the host's thread: the store opened as [handle], which a device that failed meanwhile keeps for close to free. */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   private fun opened(handle: Long) {
     state = (state as? State.Ended)?.copy(handle = handle) ?: State.Open(handle)
   }
@@ -569,7 +502,7 @@ internal class Device private constructor(
   }
 
   private suspend fun start(app: EmbeddedApp) {
-    // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
+    // docs/spec/runtime/kotlin.yaml, Opened
     val calls = withContext(host) {
       if (spans != null) give(CoreInput.Observe(peers = false, keys = false, spans = true))
       val install = open { CoreInput.Install(it, app.root, emptyList(), key = key, cache = cache) }
@@ -610,10 +543,7 @@ internal class Device private constructor(
   }
 
   companion object {
-    /**
-     * Opens the store `store` names and installs the application's functions in its core, its pack
-     * read while the store opens.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Opened
     suspend fun open(
       store: EmbeddedStore,
       deployment: Deployment?,
@@ -626,7 +556,7 @@ internal class Device private constructor(
       } catch (error: IllegalStateException) {
         throw StoreFailure.bridge(error.message ?: "the native library was not admitted")
       }
-      // Held as a result, so a failed reading leaves the open it runs beside to finish and be closed.
+      // docs/spec/runtime/kotlin.yaml, Opened
       val placing = async { runCatching { Native.mapped(store.root) }.also { mark("mapped") } }
       val dialed = deployment?.let { Native.dial(it.url, it.clientId) }?.split('\u0000', limit = 2)
       val device = Device(deployment, taken, store.application, exporter?.let(::Spans))
@@ -681,7 +611,7 @@ internal class Device private constructor(
   }
 }
 
-/** What one turn released: its answers, and the settlements told once its block is queued. */
+/// docs/spec/runtime/kotlin.yaml, Main
 private class Turn {
   val landing = ArrayList<Hand>()
   val settled = ArrayList<() -> Unit>()
@@ -737,7 +667,7 @@ private suspend fun settling(start: (Settled) -> Unit): Long =
     }
   }
 
-/** The handle of the store opened at `path` under `key`, whose effects reach `performer`. */
+/// docs/spec/runtime/kotlin.yaml, Opened
 private suspend fun Native.opened(
   path: String,
   selectorKey: String,
@@ -746,7 +676,7 @@ private suspend fun Native.opened(
   performer: Performer,
 ): Long = settling { open(path, selectorKey, defaultIdentityKey, key, performer, it) }
 
-/** The application whose manifest is `root`, inside the app's package, which the core installs. */
+/// docs/spec/runtime/kotlin.yaml, Opened, Store
 private suspend fun Native.mapped(root: String): EmbeddedApp =
   suspendCancellableCoroutine { continuation ->
     try {
@@ -762,7 +692,7 @@ private suspend fun Native.mapped(root: String): EmbeddedApp =
     }
   }
 
-/** Returns once the store at `handle` has released its files. */
+/// docs/spec/runtime/kotlin.yaml, Closed
 private suspend fun Native.closed(handle: Long) {
   settling { close(handle, it) }
 }

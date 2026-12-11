@@ -10,11 +10,7 @@ import org.junit.Assert.assertTrue
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 
-/**
- * The gate rows of how a landing writes (docs/spec/queries/watches.yaml, Shared): references a
- * landing of k edits places in the containers it writes, and landings a publish runs for S
- * subscribers. Counted work, no clock.
- */
+/// docs/spec/runtime/kotlin.yaml, Applied
 class AppliedBench {
     private fun list(rows: Int) =
         Input.Object(listOf("rows" to Input.Array((0 until rows).map { row(it, "t$it") }))).node()
@@ -99,7 +95,7 @@ class AppliedBench {
     }
 }
 
-/** An input in the value encoding (`Value` in `crates/value`) the core answers in, each object's keys ascending. */
+/// docs/spec/runtime/kotlin.yaml, Applied
 sealed class Input {
     class Number(val value: Double) : Input()
     class Text(val value: String) : Input()

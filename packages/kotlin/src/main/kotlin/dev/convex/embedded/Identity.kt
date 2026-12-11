@@ -7,20 +7,16 @@ import dev.convex.embedded.wire.HostFailureKind
 import dev.convex.embedded.wire.Stand
 import kotlinx.coroutines.launch
 
-/** A token source: the ID token the application's provider holds, fresh when `refresh` asks. */
+/// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
 internal fun interface TokenSource {
   suspend fun token(refresh: Boolean): String?
 }
 
-/**
- * The client's token provider, numbered by the core, which reads its token, admits the identity it
- * names, and runs every call as it. A provider cleared has no source, and its identity is the
- * unauthenticated one.
- */
+/// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
 internal class Identity(private val device: Device) {
   private var source: TokenSource? = null
 
-  /** The provider the core numbered for this client, which its calls and watches are made as. */
+  /// docs/spec/runtime/kotlin.yaml, Signed; docs/spec/runtime/calls.yaml, Providers
   var current = 0L
     private set
 

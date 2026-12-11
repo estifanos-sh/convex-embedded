@@ -7,26 +7,20 @@ import com.google.android.gms.auth.blockstore.RetrieveBytesRequest
 import com.google.android.gms.auth.blockstore.StoreBytesData
 import com.google.android.gms.tasks.Tasks
 
-/**
- * The `recovery` slot (docs/spec/sync/keys.yaml, Slot, Recovery): kept in Google's Block Store with
- * cloud backup, which carries it end to end encrypted to the user's new device, only while Block
- * Store answers that end-to-end encryption is available, and in [local], this device's own slot,
- * otherwise. Each call blocks its caller on Block Store's answer, so it runs off the core's thread.
- * A slot that holds a code is never written again, as [local]'s is not.
- */
+/// docs/spec/runtime/kotlin.yaml, Recovered
 internal class Synced(context: Context, private val local: Slot) {
   private val client = Blockstore.getClient(context)
 
   private fun encrypted(): Boolean = Tasks.await(client.isEndToEndEncryptionAvailable())
 
-  /** What the slot [name] holds, null when it is empty. */
+  /// docs/spec/runtime/kotlin.yaml, Recovered
   fun read(name: String): ByteArray? {
     if (!encrypted()) return local.read(name)
     val request = RetrieveBytesRequest.Builder().setKeys(listOf(name)).build()
     return Tasks.await(client.retrieveBytes(request)).blockstoreDataMap[name]?.bytes
   }
 
-  /** Writes [secret] to the empty slot [name]. */
+  /// docs/spec/runtime/kotlin.yaml, Recovered
   fun fill(name: String, secret: ByteArray) {
     if (!encrypted()) return local.fill(name, secret)
     read(name)?.let { held ->
@@ -37,7 +31,7 @@ internal class Synced(context: Context, private val local: Slot) {
     Tasks.await(client.storeBytes(data))
   }
 
-  /** Removes the slot [name]; an absent slot is empty already. */
+  /// docs/spec/runtime/kotlin.yaml, Recovered
   fun empty(name: String) {
     if (!encrypted()) return local.empty(name)
     Tasks.await(client.deleteBytes(DeleteBytesRequest.Builder().setKeys(listOf(name)).build()))

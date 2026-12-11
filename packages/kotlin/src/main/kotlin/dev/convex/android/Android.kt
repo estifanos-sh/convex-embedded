@@ -7,10 +7,7 @@ import android.database.Cursor
 import android.net.Uri
 import java.util.concurrent.atomic.AtomicReference
 
-/**
- * The application's context, which the library's manifest has the system hand it at process
- * start (as Firebase's does), so a client made with no [EmbeddedStore] finds its files.
- */
+/// docs/spec/runtime/kotlin.yaml, Store
 internal object EmbeddedContext {
     private val held = AtomicReference<Context>()
 
@@ -22,7 +19,7 @@ internal object EmbeddedContext {
     }
 }
 
-/** Hands [EmbeddedContext] the application's context; the library's manifest declares it, and an app never calls it. */
+/// docs/spec/runtime/kotlin.yaml, Store
 class EmbeddedContextProvider : ContentProvider() {
     override fun onCreate(): Boolean {
         EmbeddedContext.hold(requireNotNull(context).applicationContext)

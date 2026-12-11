@@ -8,30 +8,7 @@ import dev.convex.embedded.PackConvexEmbedded
 import dev.convex.embedded.overrides
 import dev.convex.embedded.path
 
-/**
- * Packs the application's Convex functions into the assets `EmbeddedStore.open` reads: the pack's
- * directory, its manifest beside each section, stored uncompressed, which the client maps where
- * they lie in the package.
- * Include this build in the app's settings and apply the plugin to the app module:
- *
- *     pluginManagement { includeBuild("<path to packages/kotlin>/plugin") }
- *     plugins { id("com.android.application"); id("dev.convex.embedded") }
- *
- * Its tasks run `platform.mjs` from the application's installation of
- * `@estifanos-sh/convex-embedded` with `node` (22.12 or later; the file `CONVEX_EMBEDDED_NODE` names,
- * else the first on `PATH`, in Homebrew's, `/usr/local`'s, Volta's, fnm's or nvm's directory),
- * which finds the application by the
- * rule the Vite and Metro adapters follow, bundles the device functions and compiles them with the
- * packer the package carries; `packConvexEmbedded<Variant>` is one task a variant. `generateConvexEmbedded` writes the files the bundler generates
- * beside the functions (`_embedded/`); run it after
- * changing the functions, then push them with `npx convex dev`.
- *
- * `root` is the nearest directory from the project's upward whose `node_modules` holds the
- * package, as Node resolves it; `convex` and `local` override the functions directory and the
- * device-only directories the package finds there, and `name` names the pack (default `convex-embedded`). `signingKeyFile` is the developer's Ed25519 private key, a PKCS #8 PEM file
- * (`signingKeyFile = file("signing.pem")`), an input of the pack task: the pack's manifest is signed with it and its public half is bundled beside the pack as
- * `<name>.key`, the key the device verifies every pack it installs under.
- */
+/// docs/spec/runtime/kotlin.yaml, Packed, Located
 val embedded = extensions.create<ConvexEmbeddedExtension>("convexEmbedded")
 embedded.root.convention(layout.dir(providers.of(ConvexEmbeddedRoot::class) {
   parameters.directory.set(layout.projectDirectory)
@@ -77,7 +54,7 @@ pluginManager.withPlugin("com.android.application") {
       sources.from(functions)
     }
     variant.sources.assets?.addGeneratedSourceDirectory(pack, PackConvexEmbedded::assets)
-    // Stored, so the core maps each file where it lies in the package and never copies it.
+    // docs/spec/runtime/kotlin.yaml, Packed
     variant.androidResources.noCompress.addAll(".sec", "manifest")
   }
 }

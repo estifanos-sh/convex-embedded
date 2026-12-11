@@ -16,32 +16,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.util.concurrent.Executor
 
-/**
- * The local network's DNS-SD on Android, through the system's responder (`NsdManager`): the
- * endpoint's advertisement and the browse that finds its peers (docs/spec/sync/peers.yaml,
- * Advertised and Book). What the browse finds reaches the core as the `found` and `browsed` inputs
- * Apple's `dns_sd` reports (`crates/host/src/endpoint/discovery.rs`).
- *
- * Only keys this device wants to dial are held: an instance whose TXT names any other key ends
- * its callback and is forgotten, however many instances the network names; one that names a
- * wanted key ends the callback of the instance held for that key on its network, so each wanted
- * key holds one instance a network (docs/spec/sync/peers.yaml, Advertised). The core's `browse`
- * effect moves the wanted set ([browse]): a dropped key's instances end their callbacks, and an
- * added key's instance is asked for by its name, the key's label, on the running browse, which
- * starts only when the set stops being empty and browses nothing when no key is wanted.
- *
- * Nothing here waits on time, and the responder's clocks are the system's. A browse starts when a
- * Wi-Fi or Ethernet network appears, goes, or the set of its addresses changes: a change to an
- * address's flags or lifetimes (a router's advertisement refreshes them) is no change, since
- * [LinkAddress]'s equality counts them; a found instance opens a service-info callback, which
- * reports its addresses and every change to them, and a lost one ends it. Every callback runs on
- * the host's serial thread ([Reports.post]), and [close] is called on it.
- *
- * Browsing needs `registerServiceInfoCallback` (API 34); below it the device advertises and does
- * not browse, since following addresses through `resolveService` would be a second
- * implementation of the browse (docs/spec/sync/peers.yaml, Advertised): such a device is found by
- * its peers and dials them through the relay.
- */
+/// docs/spec/runtime/kotlin.yaml, Browsed
 internal class Nearby(private val core: Reports, context: Context, key: ByteArray, port: Int) {
   private val nsd = context.getSystemService(NsdManager::class.java)
   private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -88,7 +63,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     (state as? State.Advertised)?.browse?.open()
   }
 
-  /** The core's `browse` effect: the keys of [add] are wanted and those of [drop] no more, 32 bytes each. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed
   fun browse(add: ByteArray, drop: ByteArray) {
     (state as? State.Advertised)?.browse?.move(labels(add), labels(drop))
   }
@@ -96,7 +71,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
   private fun labels(keys: ByteArray): Set<String> =
     (0 until keys.size / 32).mapTo(HashSet()) { Label.encode(keys.copyOfRange(it * 32, it * 32 + 32)) }
 
-  /** Ends the advertisement and the browse, on the device's thread. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed
   fun close() {
     val now = state as? State.Advertised ?: return
     state = State.Ended
@@ -104,19 +79,19 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
     ended { nsd.unregisterService(registration) }
   }
 
-  /** The browse, the instances it found and the networks it runs on. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed
   @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
   private inner class Browse {
     private val executor = core.executor
 
     private var phase: Phase = Phase.Idle
-    /** Each network's addresses, whose change starts the browse again. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private val links = HashMap<Network, Set<InetAddress>>()
     private val instances = HashMap<String, Instance>()
-    /** The instances naming each key, by its label. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private val keys = HashMap<String, MutableSet<Instance>>()
     private val reported = HashMap<String, List<Pair<InetAddress, Int>>>()
-    /** The labels of the keys this device wants to dial, the only ones held. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private var wanted: Set<String> = emptySet()
 
     private val networks = object : ConnectivityManager.NetworkCallback() {
@@ -161,7 +136,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       for (label in add - own) ask(label)
     }
 
-    /** Follows the instance named [label] on the running browse, as a found one is followed. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun ask(label: String) {
       val info = NsdServiceInfo().apply {
         serviceName = label
@@ -178,7 +153,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       }
     }
 
-    /** Ends the browse and every instance's callback, then browses again: `browsed` first. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun restart() {
       stop()
       core.browsed()
@@ -215,7 +190,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
     }
 
-    /** An instance by its name and the network it was found on. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun name(info: NsdServiceInfo): String = "${info.serviceName}/${info.network}"
 
     private fun found(info: NsdServiceInfo) {
@@ -236,14 +211,14 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       instance.label?.let(::report)
     }
 
-    /** Ends [instance]'s callback and forgets it, its key's addresses reported by the caller. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun forget(instance: Instance) {
       instances.remove(instance.named)
       ended { nsd.unregisterServiceInfoCallback(instance) }
       instance.label?.let { keys[it]?.remove(instance) }
     }
 
-    /** One instance the browse found on one network, and what its service-info callback last said. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private inner class Instance(val named: String, val network: Network?) : NsdManager.ServiceInfoCallback {
       var name: Name = Name.Unknown
 
@@ -292,7 +267,7 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
       override fun onServiceInfoCallbackUnregistered() = Unit
     }
 
-    /** Hands the core where `label`'s key answers when that moved: every address of its instances. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun report(label: String) {
       val key = Label.decode(label) ?: return
       val addresses = keys[label].orEmpty().flatMap { it.addresses }.distinct()
@@ -306,11 +281,11 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
   companion object {
     private const val SERVICE = "_convex-embedded._udp"
 
-    /** Whether a dial can use `address`: not unspecified, multicast, or IPv6 link-local. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private fun usable(address: InetAddress): Boolean =
       !address.isAnyLocalAddress && !address.isMulticastAddress && !(address is Inet6Address && address.isLinkLocalAddress)
 
-    /** Runs `end` on a listener the system may already have dropped, which it refuses. */
+    /// docs/spec/runtime/kotlin.yaml, Browsed
     private inline fun ended(end: () -> Unit) {
       try {
         end()
@@ -321,22 +296,22 @@ internal class Nearby(private val core: Reports, context: Context, key: ByteArra
   }
 }
 
-/** What the browse needs of the host that owns the store's core: its serial thread and the two inputs the browse gives it. */
+/// docs/spec/runtime/kotlin.yaml, Browsed
 internal interface Reports {
-  /** Runs callbacks of the system's responder, on the thread every other call into [Nearby] is made on. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed
   val executor: Executor
 
-  /** Runs [work] on that thread, after what was posted before it. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed
   fun post(work: () -> Unit)
 
-  /** The addresses [key] answers at now, as [Addresses] encodes them; none when it has none. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed; docs/spec/runtime/calls.yaml, Book
   fun found(key: ByteArray, addresses: ByteArray)
 
-  /** The browse started again: every address reported before it is forgotten. */
+  /// docs/spec/runtime/kotlin.yaml, Browsed; docs/spec/runtime/calls.yaml, Book
   fun browsed()
 }
 
-/** A key as its DNS label: RFC 4648's extended hex alphabet, lowercase, 52 characters. */
+/// docs/spec/sync/peers.yaml, Advertised
 internal object Label {
   private const val ALPHABET = "0123456789abcdefghijklmnopqrstuv"
 
@@ -356,7 +331,7 @@ internal object Label {
     return label.toString()
   }
 
-  /** The 32-byte key `label` spells, null for any other text. */
+  /// docs/spec/sync/peers.yaml, Advertised
   fun decode(label: String): ByteArray? {
     if (label.length != 52) return null
     val key = ByteArray(32)
@@ -377,7 +352,7 @@ internal object Label {
   }
 }
 
-/** Addresses as the book carries them: each 16 bytes of IPv6, an IPv4 address mapped, and a big-endian port. */
+/// docs/spec/runtime/calls.yaml, Book
 internal object Addresses {
   fun encode(addresses: List<Pair<InetAddress, Int>>): ByteArray {
     val packed = ByteArray(addresses.size * 18)

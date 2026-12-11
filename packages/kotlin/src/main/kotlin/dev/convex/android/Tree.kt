@@ -21,14 +21,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.jsonPrimitive
 
-/** The tree of the value `encoded` holds in the one encoding `crates/value` writes. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 internal fun values(encoded: ByteArray): JsonElement = Values(encoded).root()
 
-/**
- * Reads the value encoding straight into the tree of the Convex JSON `storage::json::write` spells
- * for it, so an answer reaches the application's decoder with no JSON between them; objects at a
- * depth share names.
- */
+/// docs/spec/runtime/kotlin.yaml, Tree
 private class Values(private val bytes: ByteArray) {
     private var at = 0
     private val names = ArrayList<Array<String>>()
@@ -56,7 +52,7 @@ private class Values(private val bytes: ByteArray) {
         }
     }
 
-    /** A length, which counts bytes still to come. */
+    /// docs/spec/runtime/kotlin.yaml, Tree
     private fun count(): Int {
         val count = varint()
         if (count < 0 || count > bytes.size - at) throw unparsed()
@@ -130,7 +126,7 @@ private class Values(private val bytes: ByteArray) {
         return JsonObject(Fields(shared, nodes))
     }
 
-    /** A field's name, [same] itself where the bytes spell it, as only an ASCII name's can. */
+    /// docs/spec/runtime/kotlin.yaml, Tree
     private fun key(same: String?): String {
         val length = count()
         if (same != null && same.length == length) {
@@ -144,7 +140,7 @@ private class Values(private val bytes: ByteArray) {
         return text(length)
     }
 
-    /** The text of a minted id (`Minted` in `crates/value`): its table, `|`, its sixteen bytes' digits, then a Fletcher-16 of the table and the bytes, low first. */
+    /// docs/spec/runtime/kotlin.yaml, Tree
     private fun minted(): String {
         val length = count()
         if (length == 0 || length + 16 > bytes.size - at) throw unparsed()
@@ -189,11 +185,7 @@ private class Values(private val bytes: ByteArray) {
     }
 }
 
-/**
- * `value`, finite and not negative zero, as JavaScript's `Number.prototype.toString` spells it and
- * `storage::json::number` writes it: an integral value below 2^53 its digits, any other the digits
- * [Double.toString] writes, placed by ECMA-262's Number::toString.
- */
+/// docs/spec/runtime/kotlin.yaml, Tree
 private fun spelled(value: Double): String {
     val magnitude = Math.abs(value)
     if (magnitude < 9007199254740992.0 && magnitude == Math.floor(magnitude)) return value.toLong().toString()
@@ -268,7 +260,7 @@ private fun Array<String>.find(key: String): Int {
     return -(low + 1)
 }
 
-/** An object's fields in Convex's order, ascending UTF-8, which `order` searches by. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 private class Fields(val names: Array<String>, val nodes: Array<JsonElement>) : Map<String, JsonElement> {
     override val size: Int get() = names.size
 
@@ -319,7 +311,7 @@ private class Fields(val names: Array<String>, val nodes: Array<JsonElement>) : 
     }
 }
 
-/** What `JsonObject.keys` hands back, through which an object reaches its [Fields] without a copy. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 private class Keys(val fields: Fields) : AbstractSet<String>() {
     override val size: Int get() = fields.size
 
@@ -382,12 +374,7 @@ private fun StringBuilder.quoted(text: String) {
 
 private const val HEX = "0123456789abcdef"
 
-/**
- * What one landing wrote (docs/spec/queries/watches.yaml, Shared): a container is copied the first
- * time an edit touches it, keyed by identity, and written in place after; an array it splices is
- * built once, left to right, across every splice the core addresses to it, each in the positions
- * the ones before it leave. [replaced] and [removed] are what a [Memo] is told, once per subscriber.
- */
+/// docs/spec/runtime/kotlin.yaml, Applied
 internal class Applied {
     private class Cursor(val source: List<JsonElement>) {
         var next = 0
@@ -400,13 +387,13 @@ internal class Applied {
     val removed = ArrayList<JsonElement>()
     private val texts = LinkedHashMap<List<String>, StringBuilder>()
 
-    /** The work counted: containers made, and references placed in them. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     var containers = 0
         private set
     var references = 0
         private set
 
-    /** Characters a text edit copied or built, apart from the ones it addresses. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     var units = 0
         private set
 
@@ -446,7 +433,7 @@ internal class Applied {
         return node
     }
 
-    /** The string at [path], copied once into a builder the run of text edits to it edits in place. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     private fun held(root: JsonElement, path: List<String>): StringBuilder {
         var found: StringBuilder? = null
         root.edited(path, 0, true) { held ->
@@ -458,7 +445,7 @@ internal class Applied {
         return found ?: throw unlanded()
     }
 
-    /** Writes each string a run of text edits built, once, before an edit that may move it. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     private fun land(root: JsonElement): JsonElement {
         var node = root
         for ((path, text) in texts) {
@@ -696,11 +683,11 @@ internal class Memo {
     object Unmade
 }
 
-/** Only a plugin-generated class or a collection reads through [Structure]: any other may cast its decoder to `JsonDecoder`. */
+/// docs/spec/runtime/kotlin.yaml, Applied
 private class Memoizer<T>(private val inner: DeserializationStrategy<T>, val memo: Memo) : DeserializationStrategy<T> {
     var element: DeserializationStrategy<*>? = null
 
-    /** A list [Memo] splices by position, its object items kept by none of their own (docs/spec/queries/watches.yaml, Shared). */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     @OptIn(kotlinx.serialization.InternalSerializationApi::class)
     val listed: Boolean
         get() = inner is kotlinx.serialization.internal.AbstractCollectionSerializer<*, *, *> &&
@@ -762,7 +749,7 @@ private class Elements(
         return reading.memo.kept(node, deserializer, composite.decodeSerializableElement(descriptor, index, inner), inner.element)
     }
 
-    /** The node kotlinx's `JsonTreeDecoder.elementName` finds at `index`, or the decoder's own answer. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     private fun node(descriptor: SerialDescriptor, index: Int): JsonElement = when {
         container is JsonArray -> container.getOrNull(index)
         container !is JsonObject -> null

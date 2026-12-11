@@ -42,7 +42,7 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
 
     private var slot: Slot<T> = Slot.Idle
 
-    /** Takes what the slot holds under the lock, or parks [taker] there when it holds nothing. */
+    /// docs/spec/runtime/kotlin.yaml, Subscribed
     private fun take(taker: CancellableContinuation<Result<T>>?): Slot<T> =
         synchronized(this) {
             when (val now = slot) {
@@ -110,10 +110,9 @@ private class Results<T>(private val deserializer: DeserializationStrategy<T>) :
             val data = decode()
             return { send(Result.success(data)) }
         } catch (e: Throwable) {
-            // Don't catch when https://github.com/mozilla/uniffi-rs/issues/2194 is fixed.
+            // docs/spec/runtime/kotlin.yaml, Subscribed
             val message = "error handling data from FFI"
-            // A decoding failure's message quotes the answer's JSON, which may hold a code or a
-            // sealed value's plaintext (docs/spec/fields/sealed.yaml, Recorded).
+            // docs/spec/runtime/kotlin.yaml, Subscribed
             Log.e("QuerySubscriber.onUpdate", "$message: ${e::class.java.name}")
             return { end(CancellationException(message, e)) }
         }

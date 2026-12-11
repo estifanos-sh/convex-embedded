@@ -19,7 +19,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            // `node tools/build.ts mobile android` writes `libconvex_embedded_host.so` per ABI.
+            // docs/spec/runtime/kotlin.yaml, Packed
             jniLibs.directories.add("../platforms/react-native/native/android")
         }
     }

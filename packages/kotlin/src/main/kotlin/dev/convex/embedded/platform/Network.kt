@@ -4,7 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 
-/** The platform's reachability events: the one the core's `network` input and the reconnect clock follow. */
+/// docs/spec/runtime/kotlin.yaml, Reachable
 internal class NetworkMonitor(context: Context, private val changed: (Boolean) -> Unit) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private sealed interface Reach {
@@ -22,7 +22,7 @@ internal class NetworkMonitor(context: Context, private val changed: (Boolean) -
             changed(true)
         }
 
-        // Switching networks reports the new default available before the old one lost.
+        // docs/spec/runtime/kotlin.yaml, Reachable
         @Synchronized
         override fun onLost(network: Network) {
             if ((reach as? Reach.Online)?.network != network) return
@@ -31,7 +31,7 @@ internal class NetworkMonitor(context: Context, private val changed: (Boolean) -
         }
     }
 
-    // Registering reports nothing while no network exists: the first report is read under the callback's lock.
+    // docs/spec/runtime/kotlin.yaml, Reachable
     fun start() = synchronized(callback) {
         manager.registerDefaultNetworkCallback(callback)
         if (manager.activeNetwork == null) changed(false)

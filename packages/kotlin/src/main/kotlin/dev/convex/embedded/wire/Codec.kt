@@ -3,19 +3,19 @@ package dev.convex.embedded.wire
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** A refusal of bytes that are not the canonical encoding of what they were read as, or of a value Convex refuses. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 class WireException(message: String) : Exception(message)
 
-/** The failure a core reply reports. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 class WireFailure(val failure: Failure) : Exception(failure.message)
 
-/** How a call reaches the core: its encoded request, answered by its encoded reply. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 interface Transport {
   suspend fun call(request: ByteArray): ByteArray
 }
 
 object Reply {
-  /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   fun <T> read(bytes: ByteArray, read: (Reader) -> T): T {
     val input = Reader(bytes)
     if (input.tag(2) == 1) throw WireFailure(readFailure(input))
@@ -25,7 +25,7 @@ object Reply {
   }
 }
 
-/** The value encoding's tags, as `crates/value/src/tag.rs` declares them. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 private object Tag {
   const val NULL = 0
   const val INT64 = 1
@@ -41,7 +41,7 @@ private object Tag {
   const val NAN = 0x7ff8_0000_0000_0000L
 }
 
-/** A Convex value as the host holds it. A minted id is its text, `<table>|<32 hex digits>`. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 sealed interface Value {
   data object Null : Value
   data class Bool(val value: Boolean) : Value
@@ -61,15 +61,11 @@ sealed interface Value {
   data object CommitTs : Value
 }
 
-/**
- * A minted id: `<table>|<36 lowercase hex digits>`, its sixteen bytes and then two check bytes, a
- * Fletcher-16 of the table's UTF-8 and the bytes (`Minted` in `crates/value`), which the value
- * encoding writes as `Tag.ID`.
- */
+/// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/kotlin.yaml, Tree
 private object Minted {
   const val DIGITS = 36
 
-  /** Where the table of the id `text` spells ends, or -1 for text of any other shape or whose check fails. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   fun split(text: String): Int {
     val split = text.length - DIGITS - 1
     if (split <= 0 || text[split] != '|') return -1
@@ -121,14 +117,14 @@ private object Minted {
   private const val HEX = "0123456789abcdef"
 }
 
-/** The encoder of the call protocol (`crates/binding`): one growing buffer every value appends to. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 class Writer(capacity: Int = 64) {
   private var buffer = ByteArray(capacity)
   private var at = 0
 
   fun finish(): ByteArray = buffer.copyOf(at)
 
-  /** Zeroes what was written, for an input that carried a seed (docs/spec/sync/keys.yaml, Slot). */
+  /// docs/spec/sync/keys.yaml, Slot
   fun wipe() {
     buffer.fill(0, 0, at)
   }
@@ -146,7 +142,7 @@ class Writer(capacity: Int = 64) {
 
   fun bool(value: Boolean) = byte(if (value) 1 else 0)
 
-  /** An unsigned varint of the 64 bits of `value`: minimal LEB128. */
+  /// docs/spec/runtime/value.yaml, Integers
   private fun varint(value: Long) {
     reserve(10)
     var rest = value
@@ -164,7 +160,7 @@ class Writer(capacity: Int = 64) {
 
   fun count(value: Int) = varint(value.toLong())
 
-  /** A signed 64-bit integer, zigzag encoded. */
+  /// docs/spec/runtime/value.yaml, Integers
   fun i64(value: Long) = varint((value shl 1) xor (value shr 63))
 
   fun f64(value: Double) {
@@ -178,7 +174,7 @@ class Writer(capacity: Int = 64) {
     raw(value)
   }
 
-  /** Bytes as they stand, with no length before them. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   fun raw(value: ByteArray) {
     reserve(value.size)
     value.copyInto(buffer, at)
@@ -192,7 +188,7 @@ class Writer(capacity: Int = 64) {
     for (item in items) write(item)
   }
 
-  /** A map's entries in ascending order of their keys' UTF-8 bytes. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   inline fun <T> map(values: Map<String, T>, write: (T) -> Unit) {
     count(values.size)
     for ((key, value) in ordered(values)) {
@@ -213,11 +209,7 @@ class Writer(capacity: Int = 64) {
   fun <T> ordered(values: Map<String, T>): List<Map.Entry<String, T>> =
     values.entries.sortedWith { left, right -> compareUtf8(left.key, right.key) }
 
-  /**
-   * A Convex value in the one encoding `crates/value` reads: every NaN is written as one, a string
-   * of a minted id's shape is written as its table and sixteen bytes, and an object's fields go
-   * in ascending order.
-   */
+  /// docs/spec/runtime/value.yaml, Encoded, Names; docs/spec/runtime/kotlin.yaml, Tree
   fun value(value: Value) = nested(value, 0)
 
   private fun nested(value: Value, depth: Int) {
@@ -270,7 +262,7 @@ class Writer(capacity: Int = 64) {
     if (depth >= Limits.valueNesting) throw WireException("binding message: a value nests past the depth limit")
   }
 
-  /** A field name behind its length: Convex holds every field name to non-control ASCII. */
+  /// docs/spec/runtime/value.yaml, Names
   private fun name(key: String) {
     count(key.length)
     reserve(key.length)
@@ -285,10 +277,7 @@ class Writer(capacity: Int = 64) {
   }
 
   companion object {
-    /**
-     * The order of the two texts' UTF-8 bytes, which is their code points' order; a lone surrogate
-     * counts as the `?` `str` writes for it.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Tree
     fun compareUtf8(left: String, right: String): Int {
       var a = 0
       var b = 0
@@ -307,7 +296,7 @@ class Writer(capacity: Int = 64) {
   }
 }
 
-/** The strict decoder of the call protocol: bytes that are not the canonical encoding are refused. */
+/// docs/spec/runtime/kotlin.yaml, Tree
 class Reader(private val message: ByteArray) {
   private var at = 0
 
@@ -318,7 +307,7 @@ class Reader(private val message: ByteArray) {
     if (at != message.size) refuse("the end of the message")
   }
 
-  /** Everything not yet read. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   val rest: ByteArray get() = message.copyOfRange(at, message.size)
 
   val done: Boolean get() = at == message.size
@@ -334,7 +323,7 @@ class Reader(private val message: ByteArray) {
     return byte == 1
   }
 
-  /** An unsigned varint as `crates/value` reads one: minimal LEB128 within 64 bits. */
+  /// docs/spec/runtime/value.yaml, Integers
   private fun varint(): Long {
     var value = 0L
     for (group in 0 until 10) {
@@ -386,11 +375,7 @@ class Reader(private val message: ByteArray) {
     return slice
   }
 
-  /**
-   * Well-formed UTF-8 as `str::from_utf8` accepts it: no overlong form, surrogate or code point
-   * past U+10FFFF. Decoded here rather than by a `CharsetDecoder`, which costs an ICU converter
-   * and several buffers a string.
-   */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   fun str(): String {
     val length = count()
     val start = at
@@ -430,7 +415,7 @@ class Reader(private val message: ByteArray) {
   }
 
   private companion object {
-    /** The least code point each count of continuation bytes may spell. */
+    /// docs/spec/runtime/kotlin.yaml, Tree
     val LEAST = intArrayOf(0, 0x80, 0x800, 0x10000)
   }
 
@@ -446,7 +431,7 @@ class Reader(private val message: ByteArray) {
     return values
   }
 
-  /** A map whose keys stand in ascending order of their UTF-8 bytes, as a canonical encoding writes it. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   inline fun <T> map(read: () -> T): Map<String, T> {
     val count = count()
     val values = LinkedHashMap<String, T>(count)
@@ -462,7 +447,7 @@ class Reader(private val message: ByteArray) {
 
   inline fun <T> option(read: () -> T): T? = if (bool()) read() else null
 
-  /** A Convex value in the one encoding `crates/value` writes. */
+  /// docs/spec/runtime/kotlin.yaml, Tree
   fun value(): Value = nested(0)
 
   private fun nested(depth: Int): Value {
@@ -531,7 +516,7 @@ class Reader(private val message: ByteArray) {
     return values
   }
 
-  /** A field name: non-control ASCII, so its code units are its bytes. */
+  /// docs/spec/runtime/value.yaml, Names
   private fun name(): String {
     val length = count()
     val text = StringBuilder(length)

@@ -23,7 +23,7 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.process.ExecOperations
 import org.gradle.process.ExecSpec
 
-/** The `convexEmbedded` settings of the `dev.convex.embedded` plugin. */
+/// docs/spec/runtime/kotlin.yaml, Packed, Located
 abstract class ConvexEmbeddedExtension {
   abstract val root: DirectoryProperty
   abstract val convex: Property<String>
@@ -75,14 +75,11 @@ abstract class GenerateConvexEmbedded : ConvexEmbeddedTask() {
 fun overrides(convex: String?, local: List<String>): List<String> =
   listOfNotNull(convex).flatMap { listOf("--convex", it) } + local.flatMap { listOf("--local", it) }
 
-/** `node`'s directory first, then the `PATH` the build inherited. */
+/// docs/spec/runtime/kotlin.yaml, Located
 fun path(node: String): String =
   listOfNotNull(File(node).parent, System.getenv("PATH")).joinToString(File.pathSeparator)
 
-/**
- * The nearest directory from `directory` upward whose `node_modules` holds the package, as Node
- * resolves it. A value source, so the search is part of what the configuration cache checks.
- */
+/// docs/spec/runtime/kotlin.yaml, Located
 abstract class ConvexEmbeddedRoot : ValueSource<String, ConvexEmbeddedRoot.Parameters> {
   interface Parameters : ValueSourceParameters {
     val directory: DirectoryProperty
@@ -97,12 +94,7 @@ abstract class ConvexEmbeddedRoot : ValueSource<String, ConvexEmbeddedRoot.Param
   }
 }
 
-/**
- * The `node` a build runs. A Dock-launched Android Studio hands Gradle's daemon launchd's `PATH`,
- * which holds none of the directories a version manager or an installer puts it in, so the search
- * is, in order: the file `CONVEX_EMBEDDED_NODE` names, `PATH`, Homebrew's and the installer's
- * directories, Volta, fnm's default version, and the newest version nvm installed.
- */
+/// docs/spec/runtime/kotlin.yaml, Located
 abstract class ConvexEmbeddedNode : ValueSource<String, ValueSourceParameters.None> {
   override fun obtain(): String {
     val environment = System.getenv()

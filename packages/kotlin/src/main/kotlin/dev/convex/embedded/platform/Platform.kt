@@ -17,27 +17,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** What a store's platform hands its completions to: the one serial thread every completion runs on. */
+/// docs/spec/runtime/kotlin.yaml, Serial
 internal interface Owner {
-  /** The serial thread, as an executor and as a dispatcher. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   val executor: Executor
   val host: CoroutineDispatcher
   val scope: CoroutineScope
 
-  /** The native host's number while it holds a store, else 0, which the native side refuses. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   val handle: Long
 
-  /** On the serial thread: queues `input` for the core's next turn; the number the core gave a call or watch it opens. */
+  /// docs/spec/runtime/kotlin.yaml, Serial
   fun give(input: CoreInput): Long
 }
 
-/**
- * The IO ends a store's core asks of Android (`BINDING_DECLARATION.performer`): the replication
- * socket, transfers and fetches, the secret slots and their markers, and the local network's
- * DNS-SD (docs/spec/sync/peers.yaml, Advertised), each completion handed to [owner] on its
- * thread. The library's `Device` and React Native's module each perform a store's effects through
- * one.
- */
+/// docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/calls.yaml, Performed
 internal class Platform(private val owner: Owner, private val context: Context, private val slot: Slot) {
   val sockets = Sockets(owner)
   private val transfers = Transfers(owner)
@@ -61,7 +55,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** On the owner's thread: performs one effect the core asks of the platform; any other is not its. */
+  /// docs/spec/runtime/calls.yaml, Performed
   fun perform(effect: CoreEffect) {
     when (effect) {
       is CoreEffect.Connect -> {
@@ -91,7 +85,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** On the owner's thread: the store closes, so no completion reaches the core again. */
+  /// docs/spec/runtime/kotlin.yaml, Closed
   fun close() {
     transfers.abort()
     sockets.closeAll()
@@ -99,7 +93,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     nearby = null
   }
 
-  /** Reads the secret slot [name] on [slots], answered `slotted` (docs/spec/sync/keys.yaml, Slot). */
+  /// docs/spec/runtime/calls.yaml, Slots; docs/spec/sync/keys.yaml, Slot
   private fun slotted(op: Long, name: String, synced: Boolean, count: Long?) {
     val held = if (synced) Synced(context, slot) else null
     owner.scope.launch(slots) {
@@ -121,7 +115,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** Writes [secret] to the empty slot [name] on [slots], answered `filled`. */
+  /// docs/spec/runtime/calls.yaml, Slots; docs/spec/sync/keys.yaml, Slot
   private fun filled(op: Long, name: String, secret: ByteArray, synced: Boolean, count: Long?) {
     val held = if (synced) Synced(context, slot) else null
     owner.scope.launch(slots) {
@@ -137,7 +131,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
     }
   }
 
-  /** Removes the slot [name] on [slots], answered `emptied`. */
+  /// docs/spec/runtime/calls.yaml, Slots; docs/spec/sync/keys.yaml, Slot
   private fun emptied(op: Long, name: String, synced: Boolean) {
     val held = if (synced) Synced(context, slot) else null
     owner.scope.launch(slots) {
@@ -174,7 +168,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
       if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, "launch $name")
     }
 
-    /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
+    /// docs/spec/runtime/calls.yaml, Exchange
     fun effects(reply: ByteArray): List<CoreEffect> =
       Reply.read(reply) { input ->
         input.bool()
@@ -184,12 +178,7 @@ internal class Platform(private val owner: Owner, private val context: Context, 
         out
       }
 
-    /**
-     * The key of the store at [path], read from [slot] before the open reads any byte
-     * (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
-     * before the store opens. A slot that cannot be read or filled throws its [Slot.Refused],
-     * writing nothing.
-     */
+    /// docs/spec/runtime/kotlin.yaml, Opened; docs/spec/storage/cipher.md, Key
     fun key(slot: Slot, path: String): ByteArray {
       val name = Native.storeSlot(path)
       slot.read(name)?.let { return it }

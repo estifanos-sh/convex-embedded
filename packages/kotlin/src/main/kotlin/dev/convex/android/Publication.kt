@@ -6,11 +6,7 @@ import java.util.IdentityHashMap
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 
-/**
- * One publish of a watch the core shares among its subscribers, read and landed once for every
- * subscriber it reaches (docs/spec/queries/watches.yaml, Shared): each subscriber that holds the
- * same tree gets the same landed tree.
- */
+/// docs/spec/runtime/kotlin.yaml, Applied
 internal class Publication(
     val answer: CoreAnswer?,
     val edits: List<WatchEdit>?,
@@ -24,11 +20,11 @@ internal class Publication(
     private val written = IdentityHashMap<JsonElement, String>()
     private var whole: JsonElement? = null
 
-    /** The landings run: one per distinct tree the subscribers hold. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     var lands = 0
         private set
 
-    /** What [held] becomes with the edits landed over it, null where they do not land. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     fun landing(held: JsonElement): Landed? {
         if (landed.containsKey(held)) return landed[held]
         lands++
@@ -43,9 +39,9 @@ internal class Publication(
         return made
     }
 
-    /** The tree of the whole answer [value] encodes, read once. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     fun whole(value: ByteArray): JsonElement = whole ?: values(value).also { whole = it }
 
-    /** The JSON of a landed [tree], written once. */
+    /// docs/spec/runtime/kotlin.yaml, Applied
     fun json(tree: JsonElement, capacity: Int): String = written.getOrPut(tree) { tree.json(capacity) }
 }

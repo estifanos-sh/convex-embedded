@@ -2,13 +2,7 @@ package dev.convex.android
 
 import kotlin.Exception
 
-/**
- * An exception that may be thrown or included in a [Result] when an unexpected error occurs calling
- * a Convex backend function.
- *
- * A failure that carries one of Convex Embedded's error codes has its [code], and the [refusal] it
- * names when it names one; both are null for a failure of the deployment's own. Branch on [code], never on the message.
- */
+/// docs/spec/runtime/kotlin.yaml, Thrown
 class ServerError(
     message: String,
     cause: Exception? = null,
@@ -24,18 +18,7 @@ class ServerError(
     }
 }
 
-/**
- * An exception that may be thrown or included in a [Result] when a `ConvexError` is thrown in a
- * backend function.
- *
- * A [ConvexError] represents an application specific error and the [data] field may carry JSON
- * encoded application specific payload. In simple cases it is a JSON encoded [String], but it can
- * be any sort of JSON object you want to include to carry information about the error.
- *
- * See the
- * [published documentation](https://docs.convex.dev/functions/error-handling/application-errors)
- * for more information.
- */
+/// docs/spec/runtime/kotlin.yaml, Shape, Thrown
 class ConvexError(message: String, val data: String, cause: Exception? = null) :
     Exception(message, cause) {
     companion object {
@@ -44,9 +27,7 @@ class ConvexError(message: String, val data: String, cause: Exception? = null) :
     }
 }
 
-/**
- * An exception thrown when an internal error occurs in the mobile Convex client code.
- */
+/// docs/spec/runtime/kotlin.yaml, Thrown
 class InternalError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     companion object {
         fun from(exception: ClientException.InternalException): InternalError =
@@ -54,7 +35,7 @@ class InternalError(message: String, cause: Throwable? = null) : Exception(messa
     }
 }
 
-/** The error [ConvexClient] throws for this exception: a coded one is a [ServerError] with its code. */
+/// docs/spec/runtime/kotlin.yaml, Thrown
 fun ClientException.toError() = when (this) {
     is ClientException.ConvexException -> ConvexError.from(this)
     is ClientException.InternalException -> InternalError.from(this)
