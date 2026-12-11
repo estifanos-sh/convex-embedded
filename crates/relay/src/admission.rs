@@ -1,6 +1,4 @@
-//! docs/spec/sync/peers.yaml, Admitted: each connection holds one subscription to
-//! `embedded:listed(key)`, admitted on its first value `true` and closed by the first value that
-//! is not, whether it arrives before the server registered the connection or after.
+//! docs/spec/sync/peers.yaml, Admitted; docs/spec/sync/relay.yaml, Listed, Registered
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,18 +11,14 @@ use iroh_relay::server::{Access, AccessControl, ClientRequest, ConnectionId};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-/// The application's export of the component's `listed` (`convex/embedded.ts`).
+/// docs/spec/sync/relay.yaml, Listed
 const LISTED: &str = "embedded:listed";
 
-/// Where an admitted connection stands. Each wait ends on its event: a registration, a value of
-/// the subscription, or the connection's end.
+/// docs/spec/sync/relay.yaml, Registered
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
-    /// `on_connect` admitted it; the server has not registered it, so a disconnect cannot reach
-    /// it yet.
     Admitted,
     Registered,
-    /// Unlisted before its registration: the registration closes it.
     Revoked,
 }
 
@@ -38,7 +32,7 @@ type Connections = Arc<Mutex<HashMap<ConnectionId, Connection>>>;
 
 pub(crate) struct Admission {
     client: ConvexClient,
-    /// The server's clients, once it spawned; a connection waits for them before it is admitted.
+    /// docs/spec/sync/relay.yaml, Listed
     registry: watch::Receiver<Option<Clients>>,
     connections: Connections,
 }
@@ -77,8 +71,7 @@ fn hex(key: &EndpointId) -> String {
     text
 }
 
-/// The subscription answered `id`'s key unlisted: a registered connection closes now, and one
-/// not yet registered at its registration.
+/// docs/spec/sync/relay.yaml, Registered
 fn revoke(connections: &Connections, clients: &Clients, id: ConnectionId) {
     let mut held = connections.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(connection) = held.get_mut(&id) else {

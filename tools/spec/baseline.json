@@ -8,7 +8,7 @@
     "crates/lsm": 0,
     "crates/node": 0,
     "crates/pack": 0,
-    "crates/relay": 23,
+    "crates/relay": 0,
     "crates/remote": 0,
     "crates/runtime": 0,
     "crates/seal": 0,

@@ -1,0 +1,49 @@
+# Relay: the relay server an operator runs for a deployment (`crates/relay`), admitting a connection
+# while the deployment's directory lists its key (sync/peers.yaml, Admitted).
+
+Served:
+  rule: >-
+    `convex-embedded-relay <deployment> <bind> <url>...` is the iroh-relay 1.6.0 server with one
+    access control (Listed). It serves plain HTTP on `bind`, behind the operator's TLS proxy, and
+    offers relay protocol v3 alone over the URLs devices dial it by; it answers the
+    deployment through one Convex Rust client opened before the server spawns.
+  from: [sync/peers.Admitted, sync/peers.Advertised]
+
+Apart:
+  rule: >-
+    The relay is a server, not the device's core: it runs tokio and the Convex Rust client in a
+    Cargo workspace of its own, outside the product's, so neither reaches a shipped device library.
+    It builds only through `node tools/build.ts relay`, against iroh-relay patched by
+    `crates/relay/iroh-relay.patch` with the `on_registered` hook (Registered), into
+    `target/relay`.
+  from: [Served, principles.OnePath]
+
+Listed:
+  rule: >-
+    A connection's admission waits for the server's clients, which exist once the server spawned,
+    then subscribes to `embedded:listed`, the application's export of the component's `listed`
+    (`convex/embedded.ts`), with its key as 64 lowercase hexadecimal digits, and is admitted on the
+    subscription's first value only when that value is `true`. A server that never published its
+    clients, a subscription that fails, an error and any value but `true` deny it with the reason
+    that the directory does not list the key. The subscription stays the connection's until it
+    disconnects (sync/peers.yaml, Admitted).
+  from: [Served, sync/peers.Admitted, sync/peers.Members, principles.Events]
+
+Registered:
+  rule: >-
+    An admitted connection is `Admitted` until the server registers it, then `Registered`; only a
+    registered connection is reachable by the server's `disconnect`. A later answer other than
+    `true` closes a registered connection at once, and marks one not yet registered `Revoked`, which
+    its registration then closes, so a key unlisted between the admission and the registration is
+    cut off by that registration's event, never a clock. A disconnect forgets the connection and
+    aborts its subscription's task.
+  from: [Listed, sync/peers.Admitted, principles.Events, principles.Explicit]
+
+Stopped:
+  rule: >-
+    The relay stops for one of three reasons: its arguments (a missing deployment or bind, a bind
+    that is no socket address, a URL that is no relay URL, or a list of URLs the server refuses), a
+    deployment the Convex client cannot reach, or the server failing to spawn, start its relay service or shut down. It prints
+    the reason once on standard error and exits with failure; an interrupt shuts the server down
+    and exits with success when the shutdown does.
+  from: [Served, principles.Typed]

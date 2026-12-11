@@ -1,4 +1,4 @@
-/// Why the relay stopped: its arguments, the deployment it could not reach, or the server.
+/// docs/spec/sync/relay.yaml, Stopped
 #[derive(Debug)]
 pub(crate) enum Error {
     Usage,

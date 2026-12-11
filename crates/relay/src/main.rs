@@ -1,13 +1,4 @@
-//! `convex-embedded-relay <deployment> <bind> <url>...`: the relay an operator runs for a
-//! deployment (docs/spec/sync/peers.yaml, Admitted), the iroh-relay 1.6.0 server with one access
-//! control. It serves plain HTTP on `bind` behind the operator's TLS proxy, offers relay protocol
-//! v3 alone over the URLs devices dial it by, and admits a connection only while the deployment's
-//! `embedded:listed` answers its key `true`.
-//!
-//! It is a server, not the device's core: it runs tokio and the Convex Rust client, and it lives
-//! outside the product's workspace, so neither reaches a shipped device library
-//! (docs/engineering/shape.yaml, Waits). It builds only through `node tools/build.ts relay`,
-//! against iroh-relay patched with the hook `crates/relay/iroh-relay.patch` adds.
+//! docs/spec/sync/peers.yaml, Admitted; docs/spec/sync/relay.yaml, Served, Apart
 
 mod admission;
 mod error;
