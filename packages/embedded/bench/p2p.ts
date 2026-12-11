@@ -15,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -273,6 +274,8 @@ interface Built {
  */
 interface Kind {
   port: (name: "a" | "b") => number;
+  /** The mobile library its app links, which `tools/build.ts mobile <platform>` writes. */
+  mobile?: "ios" | "android";
   open: (name: "a" | "b", user: string, hop: string, built: Built) => Promise<Host>;
 }
 
@@ -280,6 +283,7 @@ const HOSTS: Record<string, Kind> = {
   // Both simulators run one build, so both dial the port it baked.
   ios: {
     port: () => IOS_HOP,
+    mobile: "ios",
     open: async (name, user, _hop, built) => IosHost.open(name, await built.app(), user),
   },
   node: {
@@ -295,16 +299,19 @@ const HOSTS: Record<string, Kind> = {
   },
   "rn-ios": {
     port: () => 47031,
+    mobile: "ios",
     open: async (name, user, hop, built) =>
       IosHost.open(name, await built.builds.ios(hop), user, reactNative),
   },
   kotlin: {
     port: (name) => (name === "a" ? 47041 : 47042),
+    mobile: "android",
     open: async (name, user, hop, built) =>
       AndroidHost.open(name, await built.builds.kotlin(name, hop), user, kotlinDrill, built.relay),
   },
   "rn-android": {
     port: (name) => (name === "a" ? 47032 : 47033),
+    mobile: "android",
     open: async (name, user, hop, built) =>
       AndroidHost.open(name, await built.builds.android(name, hop), user, nativeDrill, built.relay),
   },
@@ -313,6 +320,32 @@ const HOSTS: Record<string, Kind> = {
 const pair = values.pair.split(",");
 if (pair.length !== 2 || pair.some((kind) => HOSTS[kind] === undefined))
   throw new Error(`--pair takes two of ${Object.keys(HOSTS).join(", ")}, such as ios,node`);
+/**
+ * Refuses a mobile library built from another wire contract than this checkout's before anything
+ * boots: the app would fail only at sign-in (docs/spec/sync/contracts.yaml, Admit).
+ */
+const wire = /CURRENT_WIRE_CONTRACT_ID: &str =\s*"([^"]+)"/.exec(
+  readFileSync(join(ROOT, "crates/storage/src/contract.rs"), "utf8"),
+)?.[1];
+if (wire === undefined) throw new Error("crates/storage/src/contract.rs names no wire contract");
+const NATIVE = join(ROOT, "packages/platforms/react-native/native");
+for (const platform of new Set(pair.flatMap((kind) => HOSTS[kind]?.mobile ?? []))) {
+  const directory =
+    platform === "ios" ? join(NATIVE, "apple/ConvexEmbedded.xcframework") : join(NATIVE, "android");
+  const libraries = existsSync(directory)
+    ? readdirSync(directory, { recursive: true, encoding: "utf8" }).filter((file) =>
+        /libconvex_embedded_host\.(a|so)$/.test(file),
+      )
+    : [];
+  const stale = libraries.filter(
+    (file) => !readFileSync(join(directory, file)).includes(Buffer.from(wire)),
+  );
+  if (libraries.length === 0 || stale.length > 0)
+    throw new Error(
+      `the ${platform} mobile library ${libraries.length === 0 ? "is not built" : `speaks another wire than ${wire} (${stale.join(", ")})`}: run node tools/build.ts mobile ${platform}`,
+    );
+}
+
 const [runs, writes, gap] = [values.runs, values.writes, values.gap].map(Number);
 const hopUrl = (port: number) => `http://127.0.0.1:${port}`;
 mkdirSync(TARGET, { recursive: true });
@@ -441,7 +474,10 @@ const done = (host: Host, step: string, since: number): Promise<Line> =>
     ]),
   );
 
-/** Per write `i` of `from`, the milliseconds until `to` first showed `i` letters of it, and when. */
+/**
+ * Per write `i` of `from`, the milliseconds until `to` first showed `i` letters of it, and when:
+ * signed, so a span below zero shows the clocks' residual skew instead of hiding it.
+ */
 const latencies = (from: Host, to: Host, since: number): Array<{ ms: number; at: number }> => {
   const wrote = from.lines.all.slice(since).flatMap((line) => {
     const match = /^drill wrote (\d+)$/.exec(line.message);
@@ -453,7 +489,7 @@ const latencies = (from: Host, to: Host, since: number): Array<{ ms: number; at:
   });
   return wrote.flatMap(({ i, at }) => {
     const seen = saw.find(({ n }) => n >= i);
-    return seen === undefined ? [] : [{ ms: Math.max(0, seen.at - at), at: seen.at }];
+    return seen === undefined ? [] : [{ ms: seen.at - at, at: seen.at }];
   });
 };
 
