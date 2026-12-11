@@ -370,31 +370,41 @@ impl Keys<'_> {
         Ok(held)
     }
 
-    /// Those of `writers` some field of `identity` holds a row of no answer settled, each once: a
-    /// walk of the identity's held rows, ended once every one of `writers` was seen.
+    /// Those of `writers` some field of `identity` holds a row of no answer settled, each once:
+    /// one seek a field, and one a writer under it, ended once every one of `writers` was seen.
     pub(crate) fn field_pending_writers(
         &self,
         identity: &str,
         writers: &[Writer],
     ) -> Result<Vec<Writer>, StorageError> {
-        let prefix = self.scoped(Table::FieldUnanswered, identity)?;
-        let mut holding = Vec::new();
-        self.range(prefix, None, lsm::Order::Asc, usize::MAX, &mut |key, _| {
-            let rest = key.rest();
-            let writer = rest
-                .len()
-                .checked_sub(sequence::WRITER + 8)
-                .and_then(|at| rest.get(at..at + sequence::WRITER))
-                .and_then(|bytes| <[u8; sequence::WRITER]>::try_from(bytes).ok())
-                .map(Writer);
-            if let Some(writer) = writer
-                && writers.contains(&writer)
-                && !holding.contains(&writer)
-            {
-                holding.push(writer);
-            }
-            Ok(holding.len() < writers.len())
+        let mut places: Vec<Vec<u8>> = Vec::new();
+        self.places_in(Table::FieldUnanswered, identity, &mut |_, place, _| {
+            places.push(place.to_vec());
+            Ok(())
         })?;
+        let mut holding = Vec::new();
+        for place in places {
+            for writer in writers {
+                if holding.contains(writer) {
+                    continue;
+                }
+                let prefix = self
+                    .scoped(Table::FieldUnanswered, identity)?
+                    .fixed(&place)
+                    .fixed(&writer.0);
+                let mut held = false;
+                self.range(prefix, None, lsm::Order::Asc, 1, &mut |_, _| {
+                    held = true;
+                    Ok(false)
+                })?;
+                if held {
+                    holding.push(*writer);
+                }
+            }
+            if holding.len() == writers.len() {
+                break;
+            }
+        }
         Ok(holding)
     }
 
@@ -449,28 +459,16 @@ impl Keys<'_> {
         Ok(last)
     }
 
+    /// Each field of `identity` holding a deferred record: one seek a field.
     pub(crate) fn field_deferred_places(
         &self,
         identity: &str,
     ) -> Result<Vec<FieldPlace>, StorageError> {
         let mut out = Vec::new();
-        let prefix = self.scoped(Table::FieldDeferred, identity)?;
-        self.range(
-            prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let table = self.named(Kind::Table, fields.ordinal()?)?;
-                let id = read_id(&mut fields, &table)?;
-                let field = self.named(Kind::Field, fields.ordinal()?)?;
-                let place = (table, id, field);
-                if out.last() != Some(&place) {
-                    out.push(place);
-                }
-                Ok(true)
-            },
-        )?;
+        self.places_in(Table::FieldDeferred, identity, &mut |at, _, _| {
+            out.push(at);
+            Ok(())
+        })?;
         Ok(out)
     }
 

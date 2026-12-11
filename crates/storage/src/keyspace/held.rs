@@ -13,10 +13,16 @@ use sequence::Writer;
 use super::Keys;
 use super::documents::read_id;
 use super::fields::{FieldPlace, Place};
+use super::key::Fields;
 use super::names::Kind;
 use super::table::Table;
 use crate::error::StorageError;
 use crate::held::{Doc, Dot, Draft, Flush, Kept, Place as Author, Stored, Tip};
+
+/// What [`Keys::places_in`] hands each field: its place, its place's key bytes, and its first
+/// entry's key past the place.
+pub(crate) type Placed<'p> =
+    dyn FnMut(FieldPlace, &[u8], Fields<'_>) -> Result<(), StorageError> + 'p;
 
 impl Keys<'_> {
     fn held_doc_key(
@@ -155,13 +161,28 @@ impl Keys<'_> {
     }
 
     /// Each held field of `identity` that holds a pending record, by its place, and whether one
-    /// of them is its own: one seek a field, past the records of the one before.
+    /// of them is its own.
     pub(crate) fn held_recorded(
         &self,
         identity: &str,
         each: &mut dyn FnMut(FieldPlace, bool),
     ) -> Result<(), StorageError> {
-        let prefix = self.scoped(Table::FieldHeldRecords, identity)?;
+        self.places_in(Table::FieldHeldRecords, identity, &mut |at, _, mut rest| {
+            each(at, rest.ordinal()? == 0);
+            Ok(())
+        })
+    }
+
+    /// Each field `table` keeps an entry of under `identity`, keyed by its place first: its place,
+    /// that place's key bytes, and its first entry's key past the place. One seek a field, past
+    /// the entries of the one before, so a walk costs the fields, never their entries.
+    pub(crate) fn places_in(
+        &self,
+        table: Table,
+        identity: &str,
+        each: &mut Placed<'_>,
+    ) -> Result<(), StorageError> {
+        let prefix = self.scoped(table, identity)?;
         let mut floor = prefix.as_bytes().to_vec();
         loop {
             let mut first = None;
@@ -183,47 +204,36 @@ impl Keys<'_> {
                         .and_then(|at| rest.get(..at))
                         .unwrap_or_default()
                         .to_vec();
-                    first = Some((place, fields.ordinal()? == 0, (table, id, field)));
+                    each((table, id, field), &place, fields)?;
+                    first = Some(place);
                     Ok(false)
                 },
             )?;
-            let Some((place, owned, at)) = first else {
+            let Some(place) = first else {
                 return Ok(());
             };
-            each(at, owned);
             floor = super::key::Key::past(prefix.clone().fixed(&place).as_bytes());
         }
     }
 
     /// Those of `writers` some held field of `identity` holds an own pending record of, answered
     /// or not, each once, by the writer the record was minted under (docs/spec/sync/reclaim.yaml,
-    /// Owners): a walk of the identity's pending records, ended once every one of `writers` was
-    /// seen.
+    /// Owners): of each field holding an own record, only the counters its head's owners give one
+    /// of `writers` are read, ended once every one of `writers` was seen.
     pub(crate) fn held_writers(
         &self,
         identity: &str,
         writers: &[Writer],
     ) -> Result<Vec<Writer>, StorageError> {
         let mut places: Vec<Vec<u8>> = Vec::new();
-        self.range(
-            self.scoped(Table::FieldHeldRecords, identity)?,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                let rest = fields.rest();
-                let table = self.named(Kind::Table, fields.ordinal()?)?;
-                read_id(&mut fields, &table)?;
-                fields.ordinal()?;
-                let place = rest
-                    .len()
-                    .checked_sub(fields.rest().len())
-                    .and_then(|at| rest.get(..at))
-                    .unwrap_or_default();
-                if fields.ordinal()? == 0 && places.last().map(Vec::as_slice) != Some(place) {
+        self.places_in(
+            Table::FieldHeldRecords,
+            identity,
+            &mut |_, place, mut rest| {
+                if rest.ordinal()? == 0 {
                     places.push(place.to_vec());
                 }
-                Ok(true)
+                Ok(())
             },
         )?;
         let mut holding = Vec::new();
@@ -232,26 +242,49 @@ impl Keys<'_> {
             let Some(head) = self.read(head)? else {
                 continue;
             };
-            let containers = Tip::decode(&head)?.containers;
-            let own = self
-                .scoped(Table::FieldHeldRecords, identity)?
-                .fixed(&place)
-                .ordinal(0);
-            self.range(own, None, lsm::Order::Asc, usize::MAX, &mut |_, bytes| {
-                let writer = if containers {
-                    Draft::decode(bytes).map(|record| record.writer)
-                } else {
-                    Kept::decode(bytes).map(|record| record.minted.and_then(|minted| minted.writer))
+            let tip = Tip::decode(&head)?;
+            let mut ranges = Vec::new();
+            let mut from = i64::MIN;
+            for retired in &tip.owners.retired {
+                ranges.push((from, retired.through, retired.writer));
+                from = retired.through;
+            }
+            if let Some(writer) = tip.owners.writer {
+                ranges.push((from, i64::MAX, writer));
+            }
+            for (from, through, owner) in ranges {
+                if !writers.contains(&owner) || holding.contains(&owner) {
+                    continue;
                 }
-                .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
-                if let Some(writer) = writer
-                    && writers.contains(&writer)
-                    && !holding.contains(&writer)
-                {
-                    holding.push(writer);
-                }
-                Ok(holding.len() < writers.len())
-            })?;
+                let own = self
+                    .scoped(Table::FieldHeldRecords, identity)?
+                    .fixed(&place)
+                    .ordinal(0);
+                let after = (from != i64::MIN).then(|| own.clone().int(from).into_bytes());
+                self.range(
+                    own,
+                    after.as_deref(),
+                    lsm::Order::Asc,
+                    usize::MAX,
+                    &mut |mut key, bytes| {
+                        if key.int()? > through {
+                            return Ok(false);
+                        }
+                        let writer = if tip.containers {
+                            Draft::decode(bytes).map(|record| record.writer)
+                        } else {
+                            Kept::decode(bytes)
+                                .map(|record| record.minted.and_then(|minted| minted.writer))
+                        }
+                        .map_err(|refusal| StorageError::unread("a held record", &refusal))?;
+                        if writer == Some(owner) {
+                            holding.push(owner);
+                            return Ok(false);
+                        }
+                        Ok(true)
+                    },
+                )?;
+            }
             if holding.len() == writers.len() {
                 break;
             }

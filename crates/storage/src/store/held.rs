@@ -175,6 +175,11 @@ enum Undo {
         to: String,
         row: String,
     },
+    /// It retired the field `name`'s first landings `retired`, which the floor passed.
+    Retired {
+        name: String,
+        retired: Vec<(u64, u64)>,
+    },
     /// It put the field `name` out of memory, which held `landings`.
     Out {
         name: String,
@@ -313,6 +318,12 @@ impl Holds {
                         unread.insert(from);
                     }
                 }
+                Undo::Retired { name, retired } => {
+                    let kept = self.landings.remove(&name).unwrap_or_default();
+                    let mut landings = retired;
+                    landings.extend(kept);
+                    self.landings.insert(name, landings);
+                }
                 Undo::Out { name, landings } => {
                     if !landings.is_empty() {
                         self.landings.insert(name.clone(), landings);
@@ -420,7 +431,10 @@ impl Holds {
             .fields
             .get(name)
             .zip(handed)
-            .is_some_and(|(field, handed)| handed < field.opened());
+            .is_some_and(|(field, handed)| handed < field.opened())
+            || handed
+                .zip(self.landings.get(name).and_then(|kept| kept.first()))
+                .is_some_and(|(handed, (first, _))| *first != 0 && handed < *first);
         (!older).then(|| self.sequence_at(name, handed))
     }
 
@@ -455,9 +469,11 @@ impl Holds {
 
     /// The fields `names` keep no landing below the floor: the device acknowledges each under one
     /// client, at its sequence at the floor's token, for the core's clients' tokens are store
-    /// tokens and one floor covers them all.
+    /// tokens and one floor covers them all, and each retires its landings the floor passed but
+    /// the last, which names its sequence at the floor.
     fn collect(&mut self, names: &[&String]) -> Result<(), StorageError> {
         for name in names {
+            self.retire(name);
             let version = self.floor.map(|floor| self.sequence_at(name, Some(floor)));
             let Some(field) = self.fields.get_mut(*name) else {
                 continue;
@@ -473,6 +489,26 @@ impl Holds {
             }
         }
         Ok(())
+    }
+
+    /// The field `name`'s landings at or below the floor but the last, which no client can name
+    /// a version before.
+    fn retire(&mut self, name: &str) {
+        let Some(floor) = self.floor else {
+            return;
+        };
+        let Some(landings) = self.landings.get_mut(name) else {
+            return;
+        };
+        let passed = landings.partition_point(|(token, _)| *token <= floor);
+        if passed < 2 {
+            return;
+        }
+        let retired: Vec<(u64, u64)> = landings.drain(..passed - 1).collect();
+        self.note(Undo::Retired {
+            name: name.to_owned(),
+            retired,
+        });
     }
 
     /// docs/spec/fields/log.yaml, Unrendered: each of the fields `before` names keeps its
