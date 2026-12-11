@@ -901,7 +901,8 @@ impl Endpoint {
             if peer != key {
                 continue;
             }
-            if Self::paths(&mut slot.conn, now, direct) {
+            slot.paths.extend_from_slice(direct);
+            if Self::paths(slot, now) {
                 self.counts.rounds += 1;
             }
             self.touch(u32::try_from(at).unwrap_or(u32::MAX));
@@ -909,20 +910,29 @@ impl Endpoint {
     }
 
     /// docs/spec/sync/peers.yaml, Dialed
-    fn paths(conn: &mut Connection, now: Instant, direct: &[SocketAddr]) -> bool {
-        for addr in direct {
-            #[expect(
-                clippy::unused_result_ok,
-                reason = "a peer without multipath, or at its limit of paths, keeps the paths it has"
-            )]
-            conn.open_path_ensure(
+    fn paths(slot: &mut Slot, now: Instant) -> bool {
+        let conn = &mut slot.conn;
+        let before = slot.paths.len();
+        slot.paths.retain(|addr| {
+            match conn.open_path_ensure(
                 FourTuple::new(mapped(*addr), None),
                 PathStatus::Available,
                 now,
-            )
-            .ok();
-        }
-        conn.initiate_nat_traversal_round(now).is_ok()
+            ) {
+                Ok((id, false)) => {
+                    #[expect(
+                        clippy::unused_result_ok,
+                        reason = "a path opened in this call is open"
+                    )]
+                    conn.set_path_max_idle_timeout(now, id, Some(std::time::Duration::ZERO))
+                        .ok();
+                    false
+                }
+                Ok((_, true)) => false,
+                Err(error) => error == noq_proto::PathError::RemoteCidsExhausted,
+            }
+        });
+        slot.paths.len() < before && conn.initiate_nat_traversal_round(now).is_ok()
     }
 
     /// Writes as much of `bytes` to `link`'s stream `stream` as its flow control takes, copied once
@@ -1353,6 +1363,12 @@ impl Endpoint {
         while let Some(event) = slot.conn.poll() {
             self.react(now, Link(at), &mut slot, event);
         }
+        if !slot.paths.is_empty()
+            && matches!(slot.role, Role::Peer(State::Opened { .. }))
+            && Self::paths(&mut slot, now)
+        {
+            self.counts.rounds += 1;
+        }
         self.read(Link(at), &mut slot);
         self.transmit(now, &mut slot, udp);
         let next = slot.conn.poll_timeout();
@@ -1435,6 +1451,8 @@ impl Endpoint {
                     .network_path(PathId::ZERO)
                     .is_ok_and(|path| relay_index(&path.remote()).is_some())
                     .then_some(PathId::ZERO);
+                #[expect(clippy::unused_result_ok, reason = "a path established is open")]
+                conn.set_path_max_idle_timeout(now, id, None).ok();
                 if direct && Some(id) != relay_path {
                     self.counts.direct += 1;
                     if let Some(relay) = relay_path {
@@ -1487,10 +1505,6 @@ impl Endpoint {
                     if let State::Opened { side, .. } = state {
                         let dialed = *side == Side::Dialed;
                         self.opened(link, &mut slot.conn, peer, dialed);
-                        let paths = std::mem::take(&mut slot.paths);
-                        if !paths.is_empty() && Self::paths(&mut slot.conn, now, &paths) {
-                            self.counts.rounds += 1;
-                        }
                     }
                 }
                 Effect::Ended(ended) => {

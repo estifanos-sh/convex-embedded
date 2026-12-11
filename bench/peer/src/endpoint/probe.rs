@@ -5,7 +5,7 @@
 //! dials it the same way. Every wait ends on its event or on the harness's guard.
 
 use std::fmt::Write as _;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use host::endpoint::{Addr, Config, Down, Endpoint, Event, Key, Link, Net, Protocol, Unsent, Url};
@@ -13,6 +13,9 @@ use mio::{Events, Poll, Token};
 
 /// What one step waits for at most before the probe reports it failed.
 const GUARD: Duration = Duration::from_secs(20);
+
+/// The idle a dialed link is watched over once its direct path is up.
+const QUIET: Duration = Duration::from_secs(10);
 
 /// The frame each link echoes: the stock peer's two-byte length, then the bytes.
 const FRAME: &[u8] = b"\x00\x05probe";
@@ -97,9 +100,28 @@ impl Probe {
         })
     }
 
-    /// Turns every side until `done` holds, or the guard passes.
+    /// Turns every side until `done` holds, or [`GUARD`] passes.
     fn until(&mut self, done: &dyn Fn(&[Side]) -> bool) -> bool {
-        let guard = Instant::now() + GUARD;
+        self.within(GUARD, done)
+    }
+
+    /// The first side's datagrams out over `quiet` with nothing sent: none once every path it
+    /// holds is either carrying the link or has ended (docs/spec/sync/peers.yaml, Connection).
+    fn quiet(&mut self, quiet: Duration) -> u64 {
+        let out = |probe: &mut Self| {
+            probe.sides.first_mut().map_or(0, |side| {
+                let counts = side.net.endpoint().counts;
+                counts.datagrams_out - counts.relay_out
+            })
+        };
+        let before = out(self);
+        self.within(quiet, &|_| false);
+        out(self) - before
+    }
+
+    /// Turns every side until `done` holds, or `guard` passes.
+    fn within(&mut self, guard: Duration, done: &dyn Fn(&[Side]) -> bool) -> bool {
+        let guard = Instant::now() + guard;
         loop {
             let now = Instant::now();
             let mut again = false;
@@ -298,6 +320,7 @@ pub(crate) fn refused(relay: &Relay<'_>) -> Result<String, String> {
 fn dialed(
     relay: Option<&Relay<'_>>,
     direct: &dyn Fn(SocketAddr) -> Vec<SocketAddr>,
+    sink: Option<&UdpSocket>,
 ) -> Result<String, String> {
     let mut probe = Probe::open(relay, 2)?;
     if relay.is_some() && !probe.until(&|sides| sides.iter().all(|side| side.relayed.is_some())) {
@@ -315,25 +338,55 @@ fn dialed(
     let path = probe
         .until(&|sides| sides.first().is_some_and(|side| side.direct))
         .then(|| begun.elapsed().as_millis());
-    Ok(format!(
-        "echoed in {} ms, direct path at {path:?} ms",
-        echoed.as_millis()
-    ))
+    let before = sink.map_or(0, drained);
+    let quiet = probe.quiet(QUIET);
+    let idle = sink.map_or(0, drained);
+    let later = probe.quiet(QUIET);
+    let after = sink.map_or(0, drained);
+    let mut line = format!(
+        "echoed in {} ms, direct path at {path:?} ms, {quiet} then {later} datagram(s) out over two {} s idles",
+        echoed.as_millis(),
+        QUIET.as_secs()
+    );
+    if sink.is_some() {
+        write!(
+            line,
+            "; the unanswering address took {before}, then {idle}, then {after}"
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    if later > 0 || after > 0 {
+        return Err(format!("{line}; the link still sends once idle"));
+    }
+    Ok(line)
 }
 
-/// A book holding an address nothing answers at (RFC 5737 TEST-NET-1) beside the relay.
+/// The datagrams `sink` holds, read and counted.
+fn drained(sink: &UdpSocket) -> u64 {
+    let mut buffer = [0u8; 2048];
+    let mut count = 0;
+    while sink.recv(&mut buffer).is_ok() {
+        count += 1;
+    }
+    count
+}
+
+/// A book holding an address that takes datagrams and never answers beside the relay: a socket
+/// of the probe's own, which counts what the link sends it.
 pub(crate) fn blackholed(relay: &Relay<'_>) -> Result<String, String> {
-    dialed(Some(relay), &|_| {
-        vec![SocketAddr::new(Ipv4Addr::new(192, 0, 2, 1).into(), 9)]
-    })
+    let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+    sink.set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let at = sink.local_addr().map_err(|error| error.to_string())?;
+    dialed(Some(relay), &|_| vec![at], Some(&sink))
 }
 
 /// A book holding the peer's own address beside the relay.
 pub(crate) fn direct(relay: &Relay<'_>) -> Result<String, String> {
-    dialed(Some(relay), &|at| vec![at])
+    dialed(Some(relay), &|at| vec![at], None)
 }
 
 /// No relay on either side: the book's address alone.
 pub(crate) fn nearby() -> Result<String, String> {
-    dialed(None, &|at| vec![at])
+    dialed(None, &|at| vec![at], None)
 }

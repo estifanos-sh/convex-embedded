@@ -332,8 +332,12 @@ Dialed:
   rule: >-
     A link is dialed by key alone: the endpoint looks the key up in the book and dials through its
     relay where the key's home relay is its own, else at the book's first local address, and opens
-    every address of the book its dial did not go to as a path once the link is up, where NAT
-    traversal moves it onto a direct path and the relay's backs it (Connection). A QUIC connection
+    every address of the book its dial did not go to as a path once the link is up, each on the
+    link's first turn after the far end issued it a connection id, where NAT traversal moves it
+    onto a direct path and the relay's backs it (Connection). A path whose validation nothing
+    answers ends after three probe timeouts, QUIC's own path validation (RFC 9000 8.2.4), and a
+    path that validated keeps no idle deadline, so an address nothing answers costs a few
+    datagrams and never a probe for the life of the link. A QUIC connection
     opens a path only once its handshake completes (noq-proto 1.6.0, `open_path`), so one dial cannot
     try every address at once, and a dial at an address nothing answers, an emulator's view of its
     host behind its NAT among them, would wait on a handshake no event ends (principles.Events): the

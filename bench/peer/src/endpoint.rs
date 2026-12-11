@@ -7,7 +7,8 @@
 //!   with its token and refuses it without, and a relay offering no protocol v3 refuses ours for
 //!   `version`; a book holding an address nothing answers at beside the relay links, one holding
 //!   the peer's own address links and moves to a direct path, and two endpoints with no relay link
-//!   at the address alone (docs/spec/sync/peers.yaml, Dialed). One row each, `pass` or `FAIL`;
+//!   at the address alone, each link sending nothing once idle, the unanswering address's path
+//!   ended (docs/spec/sync/peers.yaml, Dialed). One row each, `pass` or `FAIL`;
 //! - `probe <url>`: two endpoints of ours link through the relay at `url` and echo a frame, the
 //!   one run that reaches past this machine (n0's public relays: `https://euc1-1.relay.n0.iroh.link`).
 
