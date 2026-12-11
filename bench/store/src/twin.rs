@@ -105,9 +105,12 @@ const FRESH: u32 = 1000;
 /// Shrunk histories every run replays beside its draws, so a change to the draw never loses the
 /// failure each one found. Seed 286: a bare push's record answered replaced names its items
 /// under the judge's index in a row of another digest than the device's render, and a record
-/// written after a power cut sets one of them (docs/spec/fields/log.yaml, Born).
+/// written after a power cut sets one of them (docs/spec/fields/log.yaml, Born). Seed 251:
+/// a chunk answer of the retired writer lands while its admitted record waits unanswered
+/// (docs/spec/sync/reclaim.yaml, Wait).
 const KEPT: &[&str] = &[
     r#"{"seed":286,"kind":"list","size":5,"devices":1,"steps":[{"t":"write","d":0,"pick":0.056656476808711886,"at":0.9343745075166225,"run":0.809860264416784},{"t":"write","d":0,"pick":0.007189565105363727,"at":0.6295718909241259,"run":0.2491203632671386},{"t":"write","d":0,"pick":0.059304338647052646,"at":0.681174831930548,"run":0.4543174437712878},{"t":"fly","d":0},{"t":"write","d":0,"pick":0.3610225236043334,"at":0.14031238062307239,"run":0.6749759456142783},{"t":"refuse","d":0,"pick":0.5997418933548033,"at":0.567169141722843},{"t":"cut","d":0},{"t":"write","d":0,"pick":0.8489571996033192,"at":0.7313190069980919,"run":0.1457100505940616}],"unstarted":true,"named":true,"keys":4,"born":true}"#,
+    r#"{"seed":251,"kind":"text","size":0,"devices":1,"steps":[{"t":"write","d":0,"pick":0.537516464246437,"at":0.5032000858336687,"run":0.42223371053114533},{"t":"fly","d":0},{"t":"hosted","pick":0.07807183382101357,"at":0.32956305937841535,"stale":4},{"t":"cut","d":0}],"unstarted":true,"named":false,"keys":4,"born":true}"#,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
