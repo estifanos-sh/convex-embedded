@@ -1,5 +1,5 @@
-import { compare } from "../lib/compare";
 import { record } from "../lib/record";
+import type { Layout, Root } from "./layout";
 import type {
   Accessors,
   Lazy,
@@ -25,12 +25,6 @@ export interface Rows {
   ): { values: ReadonlyMap<string, unknown>; pending: ReadonlySet<string> };
   /** {@link Accessors} */
   disclose(table: string, field: string): void;
-}
-
-/** {@link Accessors} */
-interface Root {
-  readonly key: string;
-  readonly names: readonly string[];
 }
 
 /** {@link Released} */
@@ -59,7 +53,6 @@ interface Unread {
 export class Disclosure {
   readonly #rows: Rows;
   readonly #read = new Map<string, Set<string>>();
-  readonly #layouts = new WeakMap<readonly Declared[], readonly Root[]>();
   readonly #data: PropertyDescriptor = {
     value: undefined,
     writable: true,
@@ -76,11 +69,11 @@ export class Disclosure {
   watch(
     table: string,
     documents: readonly unknown[],
-    declared: readonly Declared[],
+    layout: Layout,
     unbuilt: readonly unknown[],
   ): void {
-    if (declared.length === 0) return;
-    const roots = this.#roots(declared);
+    const { roots } = layout;
+    if (roots.length === 0) return;
     const handed: Handed = { table, rows: [], ids: [], times: [] };
     this.#handed.push(handed);
     const waiting: (PropertyDescriptor | undefined)[] = [];
@@ -191,23 +184,6 @@ export class Disclosure {
     data.value = value;
     Object.defineProperty(row, key, data);
     data.value = undefined;
-  }
-
-  /** {@link Accessors} */
-  #roots(declared: readonly Declared[]): readonly Root[] {
-    const known = this.#layouts.get(declared);
-    if (known !== undefined) return known;
-    const grouped = new Map<string, string[]>();
-    for (const { field } of declared) {
-      const under = grouped.get(root(field)) ?? [];
-      under.push(field);
-      grouped.set(root(field), under);
-    }
-    const roots = [...grouped]
-      .map(([key, names]) => ({ key, names }))
-      .sort((left, right) => compare(left.key, right.key));
-    this.#layouts.set(declared, roots);
-    return roots;
   }
 
   static readonly #none = { values: new Map<string, unknown>(), pending: new Set<string>() };

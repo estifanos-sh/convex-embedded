@@ -30,8 +30,7 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 
-/// The bench's tally build (`src/tally.rs`): the amalgam with every bytecode dispatch reporting the
-/// file of the function it runs, written beside the build's output, never shipped.
+/// docs/spec/runtime/engine.yaml, Patched, Polled
 fn tallied(quickjs: &std::path::Path) -> Result<std::path::PathBuf, String> {
     const EMPTY: &str = "#else\n#define DUMP_BYTECODE_OR_DONT(pc)\n#endif";
     let source = std::fs::read_to_string(quickjs.join("quickjs-amalgam.c"))

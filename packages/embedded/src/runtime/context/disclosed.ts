@@ -1,4 +1,5 @@
-import { Disclosure, type Declared, type Rows } from "../../schema/disclosure";
+import { Disclosure, type Rows } from "../../schema/disclosure";
+import { Layout } from "../../schema/layout";
 import { record } from "../../lib/record";
 import { Op, type Port } from "./port";
 import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure.yaml";
@@ -6,11 +7,11 @@ import type { Accessors, Lazy } from "../../../../../docs/spec/fields/disclosure
 /** {@link Accessors} {@link Lazy} */
 export class Disclosed {
   readonly #disclosure: Disclosure;
-  readonly #declared: Map<string, readonly Declared[]>;
+  readonly #declared: ReadonlyMap<string, Layout>;
   /** {@link Accessors} {@link Lazy} */
   readonly #lacking: boolean;
 
-  constructor(port: Port, declared: Map<string, readonly Declared[]>, lacking: boolean) {
+  constructor(port: Port, declared: ReadonlyMap<string, Layout>, lacking: boolean) {
     this.#declared = declared;
     this.#lacking = lacking;
     const rows: Rows = {
@@ -46,18 +47,20 @@ export class Disclosed {
   }
 
   /** {@link Accessors} {@link Lazy} */
-  static declared(port: Port): Map<string, readonly Declared[]> {
-    const out = new Map<string, readonly Declared[]>();
+  static declared(port: Port): Map<string, Layout> {
+    const out = new Map<string, Layout>();
     for (const [table, fields] of Object.entries(record(port.sync(Op.tables, {})) ?? {})) {
       if (!Array.isArray(fields)) continue;
       out.set(
         table,
-        fields.flatMap((entry): Declared[] => {
-          const field = record(entry);
-          return typeof field?.field === "string"
-            ? [{ field: field.field, optional: field.optional === true }]
-            : [];
-        }),
+        new Layout(
+          fields.flatMap((entry) => {
+            const field = record(entry);
+            return typeof field?.field === "string"
+              ? [{ field: field.field, optional: field.optional === true }]
+              : [];
+          }),
+        ),
       );
     }
     return out;
@@ -65,10 +68,10 @@ export class Disclosed {
 
   /** {@link Accessors} {@link Lazy} */
   rows<T>(table: string, rows: T[], unbuilt: unknown): T[] {
-    const declared = this.#declared.get(table);
+    const layout = this.#declared.get(table);
     const flags = Array.isArray(unbuilt) ? unbuilt : [];
-    if (declared === undefined || (this.#lacking && !flags.includes(true))) return rows;
-    this.#disclosure.watch(table, rows, declared, flags);
+    if (layout === undefined || (this.#lacking && !flags.includes(true))) return rows;
+    this.#disclosure.watch(table, rows, layout, flags);
     return rows;
   }
 

@@ -1,6 +1,4 @@
-//! The bench's interpreter tally, never in a shipped build (`tools/build.ts` refuses the `tally`
-//! feature): the bytecode instructions QuickJS dispatched by the file of the function that ran
-//! them, and the values and bytes the codec carried between QuickJS and Rust.
+//! docs/spec/runtime/engine.yaml, Polled, Built, Encoded
 
 use std::cell::RefCell;
 use std::ffi::CStr;
@@ -9,34 +7,34 @@ use rustc_hash::FxHashMap;
 
 use crate::sys::{self, JSContext};
 
-/// What ran and crossed since the last [`taken`].
+/// docs/spec/runtime/engine.yaml, Polled, Built, Encoded
 #[derive(Clone, Debug, Default)]
 pub struct Tally {
-    /// Bytecode instructions dispatched, by the file of the function that ran them.
+    /// docs/spec/runtime/engine.yaml, Polled
     pub ops: FxHashMap<String, u64>,
-    /// Bytecode instructions dispatched, by `file:function:line:column` of the function that ran them.
+    /// docs/spec/runtime/engine.yaml, Polled
     pub functions: FxHashMap<String, u64>,
-    /// Values built into QuickJS from bytes: a run's arguments, each port answer and row.
+    /// docs/spec/runtime/engine.yaml, Built
     pub built: u64,
     pub built_bytes: u64,
-    /// Values encoded out of QuickJS into bytes: each port call's argument, each result.
+    /// docs/spec/runtime/engine.yaml, Encoded
     pub encoded: u64,
     pub encoded_bytes: u64,
 }
 
 #[derive(Default)]
-struct Counting {
+struct Ledger {
     tally: Tally,
-    /// Each file atom's name, keyed by the context that holds the atom.
+    /// docs/spec/runtime/engine.yaml, Polled
     names: FxHashMap<(usize, u32), String>,
     counts: FxHashMap<(usize, u32, u32, i32, i32), u64>,
 }
 
 thread_local! {
-    static COUNTING: RefCell<Counting> = RefCell::new(Counting::default());
+    static LEDGER: RefCell<Ledger> = RefCell::new(Ledger::default());
 }
 
-/// Called by the tally build's dispatch before every bytecode instruction.
+/// docs/spec/runtime/engine.yaml, Polled
 #[unsafe(no_mangle)]
 extern "C" fn convex_embedded_tally(
     ctx: *mut JSContext,
@@ -45,7 +43,7 @@ extern "C" fn convex_embedded_tally(
     line: i32,
     column: i32,
 ) {
-    COUNTING.with_borrow_mut(|counting| {
+    LEDGER.with_borrow_mut(|counting| {
         *counting
             .counts
             .entry((ctx as usize, filename, name, line, column))
@@ -55,7 +53,7 @@ extern "C" fn convex_embedded_tally(
                 .names
                 .entry((ctx as usize, atom))
                 .or_insert_with(|| {
-                    // SAFETY: the atom is a live function's file or name in `ctx`.
+                    // SAFETY: docs/spec/runtime/engine.yaml, Freed
                     unsafe {
                         let mut len = 0;
                         let text = sys::JS_AtomToCStringLen(ctx, &raw mut len, atom);
@@ -73,23 +71,23 @@ extern "C" fn convex_embedded_tally(
 }
 
 pub(crate) fn built(bytes: usize) {
-    COUNTING.with_borrow_mut(|counting| {
+    LEDGER.with_borrow_mut(|counting| {
         counting.tally.built += 1;
         counting.tally.built_bytes += bytes as u64;
     });
 }
 
 pub(crate) fn encoded(bytes: usize) {
-    COUNTING.with_borrow_mut(|counting| {
+    LEDGER.with_borrow_mut(|counting| {
         counting.tally.encoded += 1;
         counting.tally.encoded_bytes += bytes as u64;
     });
 }
 
-/// What ran and crossed on this thread since the last call, which starts the count again.
+/// docs/spec/runtime/engine.yaml, Polled, Built, Encoded
 #[must_use]
 pub fn taken() -> Tally {
-    COUNTING.with_borrow_mut(|counting| {
+    LEDGER.with_borrow_mut(|counting| {
         let mut tally = std::mem::take(&mut counting.tally);
         for ((ctx, file, name, line, column), count) in counting.counts.drain() {
             let named = |atom| {
