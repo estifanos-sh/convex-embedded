@@ -1,16 +1,10 @@
-//! The bench's journal: an engine's batches as frames of one file of its own `Io`, as the store's
-//! outbox keeps them (docs/spec/storage/outbox.md, Batch), so a power cut the bench scripts over
-//! the `Io`'s writes cuts them as it cuts the outbox's. A frame is its body's length (`u32`), the
-//! body (the store, `u64` sequence, `u64` synced mark and the payload) and its checksum (`u32`);
-//! a read stops at the first frame whose length or checksum fails, and an open cuts what follows
-//! (docs/spec/storage/outbox.md, Tail and Cut). A retire past its last batch empties it, so a
-//! store that closed leaves nothing for its next open to read.
+//! docs/spec/storage/lsm.yaml, Journaled
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::{Error, File, Io, Journal};
 
-/// The bytes a frame takes beside its payload.
+/// docs/spec/storage/lsm.yaml, Journaled
 const ROOM: usize = 4 + 16 + 8 + 8 + 4;
 
 pub(crate) struct Spool {
@@ -18,14 +12,14 @@ pub(crate) struct Spool {
     held: Mutex<Held>,
 }
 
-/// Where the next frame goes, and the sequence of the last frame written.
+/// docs/spec/storage/lsm.yaml, Journaled
 struct Held {
     end: u64,
     last: Option<u64>,
 }
 
 impl Spool {
-    /// The journal `name` holds in `io`, cut past its last whole frame.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn open(io: &dyn Io, name: &str) -> Result<Self, Error> {
         let file = io.open(name)?;
         let bytes = whole(file.as_ref())?;
@@ -43,7 +37,7 @@ impl Spool {
     }
 }
 
-/// A frame read back: its body's fields and where it ends.
+/// docs/spec/storage/lsm.yaml, Journaled
 struct Frame<'b> {
     store: &'b [u8],
     sequence: u64,
@@ -64,7 +58,7 @@ fn number(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// The whole frames `bytes` holds from its start, up to the first that fails.
+/// docs/spec/storage/lsm.yaml, Journaled
 fn frames(bytes: &[u8]) -> impl Iterator<Item = Frame<'_>> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -139,8 +133,7 @@ impl Journal for Spool {
         Ok(())
     }
 
-    /// A cut that loses the truncate leaves frames below `sequence`, which no replay from it
-    /// reads, ahead of those appended after.
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn retire(&self, _: &[u8; 16], sequence: u64) {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if held.last.is_some_and(|last| last < sequence) && self.file.truncate(0).is_ok() {

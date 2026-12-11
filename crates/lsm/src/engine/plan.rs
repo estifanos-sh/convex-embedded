@@ -1,4 +1,4 @@
-//! Planning a job: slices, splices and carries.
+//! docs/spec/storage/lsm.yaml, Planned
 
 use crate::Error;
 use crate::cipher::Cipher;
@@ -67,7 +67,7 @@ impl Engine {
             }
         };
         let mut state = self.state()?;
-        // No step but this one moves the segments, so the run planned above still stands.
+        // docs/spec/storage/maintenance.md, Locks
         state.merges.insert(
             0,
             Run {
@@ -86,15 +86,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Calls again for the clear a merge that failed or was dropped was writing.
+    /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn recall(state: &mut State) {
         if let Clear::Merged(_, target) = std::mem::replace(&mut state.clear, Clear::Idle) {
             state.clear = Clear::Called(target);
         }
     }
 
-    /// The merge of `mem`, when it folds one, and `members` into segment `id`: its deletions go
-    /// when the run reaches the oldest segment, and are kept in its table otherwise.
+    /// docs/spec/storage/lsm.yaml, Planned
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -148,9 +147,7 @@ impl Engine {
         })
     }
 
-    /// Writes up to `budget` bytes of the newest merge's output, resuming past the last key it
-    /// wrote; when its run is exhausted, finishes and publishes it. Answers the bytes written and
-    /// whether it finished. A merge that fails is dropped from those under way.
+    /// docs/spec/storage/lsm.yaml, Planned
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -200,8 +197,7 @@ impl Engine {
         })
     }
 
-    /// Publishes a finished merge's segment in its run's place: in the manifest, synced, then to
-    /// the segments, its run's retired.
+    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/durability.md, Order
     pub(super) fn splice(
         state: &mut State,
         members: &[Arc<Segment>],
@@ -233,7 +229,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Publishes a clear's segment in front of its run, which stays (segments.md, Clear).
+    /// docs/spec/storage/segments.md, Clear
     pub(super) fn insert(
         state: &mut State,
         members: &[Arc<Segment>],
@@ -262,10 +258,7 @@ impl Engine {
         Ok(())
     }
 
-    /// [`Self::slice`]'s writing, outside the state lock: answers the bytes written and whether
-    /// the merge's segment is whole. A merge that keeps its deletions weighs each by what it hides
-    /// in the segments older than its run, as the version it pins names them, and writes only
-    /// those that hide something there (docs/spec/storage/segments.md, Weight).
+    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Weight
     pub(super) fn slice_job(&self, job: &mut Job, budget: usize) -> Result<(usize, bool), Error> {
         let run = job.members.clone();
         let members: Vec<&Segment> = run.iter().map(|segment| &**segment).collect();
@@ -335,8 +328,7 @@ impl Engine {
         Ok((slice.written, finished))
     }
 
-    /// Seals a merge whose run [`Self::slice_job`] wrote whole, carrying its last block, and
-    /// answers the bytes the seal wrote, its segment and its run.
+    /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn seal(&self, job: Job) -> Result<(usize, Segment, Vec<Arc<Segment>>), Error> {
         let Job {
             members,
@@ -354,8 +346,7 @@ impl Engine {
         Ok((written, segment, members))
     }
 
-    /// Writes the run's entries within `bounds` until the slice's budget is spent, each deletion
-    /// kept only if it hides something in `older`; answers whether the bounds are exhausted.
+    /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn pass(
         &self,
         job: &mut Job,
@@ -387,8 +378,7 @@ impl Engine {
             };
             let entry = entry?;
             let (key, value) = (entry.key(), entry.value());
-            // An entry past the budget is left for the next slice, which resumes after the
-            // last key written; a slice always writes one, so a large entry still advances.
+            // docs/spec/storage/lsm.yaml, Planned
             let cost = key.len() + value.map_or_default(<[u8]>::len) + 9;
             if slice.written > 0 && slice.written.saturating_add(cost) > slice.budget {
                 return Ok(false);
@@ -413,9 +403,7 @@ impl Engine {
         }
     }
 
-    /// The segments of `version` older than a run whose members are `members`: past its oldest,
-    /// or all of them for a fold that takes in none. A run the version does not name is an error:
-    /// reading it as having nothing older would drop every deletion the merge writes.
+    /// docs/spec/storage/segments.md, Weight
     pub(super) fn older<'v>(
         version: &'v Version,
         members: &[Arc<Segment>],
@@ -431,9 +419,7 @@ impl Engine {
         }
     }
 
-    /// What a deletion of `key` hides in `older`: the work of the entry the newest segment
-    /// holding the key holds, and nothing once a range deletion there covers it. `held` keeps
-    /// each segment's block the last lookup read.
+    /// docs/spec/storage/segments.md, Weight
     pub(super) fn hidden(
         older: &[Arc<Segment>],
         key: &[u8],
@@ -452,11 +438,7 @@ impl Engine {
         Ok(0)
     }
 
-    /// Caches the block a merge just closed when reads kept hitting a block of its inputs that
-    /// held the same keys, so the publish that drops the inputs' blocks keeps what reads hit. A
-    /// hot block carries no more bytes than it held: a small input's block spans the keys of
-    /// many of a large one's, and caching every output block over it would grow the cache with
-    /// the store rather than with what reads hit (docs/spec/storage/segments.md, Hot).
+    /// docs/spec/storage/segments.md, Hot
     pub(super) fn carry(
         &self,
         (builder, carried): (&mut Builder, &mut Carried),

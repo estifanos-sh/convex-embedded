@@ -1,0 +1,417 @@
+# LSM: the store's log-structured engine (`crates/lsm`), its formats, its reads and the steps that
+# fold and merge it, beside the storage rules it carries out (storage/segments.md, storage/maintenance.md).
+
+Engine:
+  rule: >-
+    The store's key-value engine is log-structured: a commit's batch rides one frame of the store's
+    outbox (storage/outbox.md, Batch) and lands in the live log's memtable; maintenance folds the
+    frozen log, in bounded steps, into an immutable sorted segment, and merges segments by the tier
+    rule (storage/segments.md, Fold; Tier), ordering each output before the manifest naming it and
+    that manifest before the deletion of what it retires (storage/durability.md, Order). An open
+    reads the newest manifest slot that opens and replays the logs it names; a reader pins a version
+    and takes neither lock (storage/segments.md, Pin).
+  from:
+    [
+      storage/segments.Fold,
+      storage/segments.Tier,
+      storage/segments.Pin,
+      storage/durability.Order,
+      storage/outbox.Batch,
+    ]
+
+Failures:
+  rule: >-
+    Every failure leaves the engine as its typed `Error`, never a panic, which crosses a binding as
+    nothing: a file the platform failed; bytes that do not open or parse, `Corrupt`; a format bound
+    crossed, `Limit`, with nothing written (storage/segments.md, Lengths); a commit whose frame the
+    journal cut after a failed write, `Withdrawn`, not applied, though a crash before the next sync
+    may keep it; a failed durable sync, or a failure after a frame landed, `Indeterminate`, which
+    ends the instance so that later calls answer `Ended` (storage/end.md, Sync); and a commit past
+    a close's target, or any read once closed, `Fenced`.
+  from: [principles.Typed, storage/end.Sync, storage/end.Corrupt, storage/segments.Lengths]
+
+Packed:
+  rule: >-
+    A segment block's entries, and a batch's operations, are one LZ4 block in the file
+    (docs/engineering/size.yaml, Blocks), and the cache holds blocks unpacked, so only a miss
+    decodes. A packer keeps LZ4's match table across packs, since a pack of a ~100 B batch would
+    otherwise allocate 8 KiB for one, and packs a buffer made with room for it behind its entries
+    in that same buffer, allocating nothing of its own.
+  from: [principles.Cost]
+  source:
+    - name: LZ4
+      what: the block compression
+      url: https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md
+
+Summed:
+  rule: >-
+    The checksum the pool's slot headers, the outbox's ranges and the bench's journal frames carry
+    is the low 32 bits of XXH64 (seed 0), as zstd frames carry: a browser has no CRC instruction,
+    and XXH64's four multiply lanes check a cold block about four times faster in WebAssembly than
+    a table-driven CRC32C, with no table to ship. Bytes arriving in pieces are summed in whole
+    32-byte stripes, the open stripe held until the next piece or the finish. A torn range passes
+    it about once in 2^32. A unit the engine seals is checked by its tag alone
+    (storage/cipher.md, Units).
+  from: [storage/cipher.Units, principles.Cost]
+  source:
+    - name: XXH64
+      what: the checksum
+      url: https://github.com/Cyan4973/xxHash/blob/dev/doc/xxhash_spec.md
+
+Clock:
+  rule: >-
+    One block cache serves every segment of an engine: blocks, index partitions and filters as
+    they lie unpacked, keyed by segment and then number (a partition and its filter past every
+    block number), bounded together by the bytes they hold and evicted by CLOCK. The ring's front
+    goes next; an entry hit since the ring last passed it goes to the back instead; a block a long
+    scan read enters at the front, so a scan evicts only what it read itself. A block a merge
+    carried is marked carried, not hot, until a read hits it (storage/segments.md, Hot). Segment
+    ids are never reused, so a deleted segment's keys stay in the ring until it passes them or
+    they outnumber the live ones, and its keys, which the engine assigns, hash by one multiply.
+    Its mutex is never held over I/O (storage/segments.md, Arc).
+  from: [storage/segments.Admission, storage/segments.Hot, storage/segments.Arc]
+  source:
+    - name: CLOCK
+      what: the eviction order
+      url: https://en.wikipedia.org/wiki/Page_replacement_algorithm#Clock
+
+Counted:
+  rule: >-
+    What the engine counts for the bench (file operations by class of file, each write that grows
+    a file and each size asked; cipher messages and the nonces drawn while recorded; the keys a
+    transaction touched; named phases; and the bytes, keys and versions memtables, runs and the
+    cache hold) is read as plain integers, changes nothing the store does, and is reported, never
+    gated (storage/reads.md, Counts). A counted file keeps its size as its writes left it, so a
+    count asks the file no size the store would not.
+  from: [storage/reads.Counts, principles.Typed]
+
+Filtered:
+  rule: >-
+    A partition's Bloom filter is blocked: each key sets six bits by double hashing within one
+    64-byte line its hash's high half picks, ten bits a key, so a probe touches one cache line and
+    a key the partition lacks passes about 1% of the time. The hash is FNV-1a through a SplitMix64
+    finalizer, so every bit depends on every byte. `Options::filtered`, a function of a key's bytes
+    alone and the same for every segment, leaves out keys read only by range; a point read of one
+    searches the blocks with no filter to rule it out.
+  from: [storage/segments.Partitions, principles.Cost]
+  source:
+    - name: Cache-, hash- and space-efficient Bloom filters
+      what: the blocked filter (Putze, Sanders and Singler, 2007)
+      url: https://algo2.iti.kit.edu/documents/cacheefficientbloomfilters-jea.pdf
+
+Filed:
+  rule: >-
+    The engine reaches its files through one `Io`: an open creates a file when absent, a delete of
+    a name not there succeeds, a retire deletes a name no manifest names without making the delete
+    durable (the next open collects it), and a file's write is durable once a later sync returns.
+    An order makes every write before it precede every later write on any file without making it
+    durable: `F_BARRIERFSYNC` on Apple, whose `fcntl` reads only the descriptor its file holds open
+    for the call, a sync elsewhere. A directory's files are created at once, their names ordered by
+    one barrier of the directory (storage/durability.md, Names), and a file that held no bytes is
+    opened only by its first write. Files in memory, for a platform with no durable storage, keep
+    bytes in fixed 64 KiB pages that never move, zeros past the end.
+  from: [storage/durability.Names, storage/durability.Barrier, storage/durability.Fence]
+
+Pooled:
+  rule: >-
+    Where files must be opened before the engine runs (OPFS's sync access handles open only
+    asynchronously), the engine's files are names over a fixed pool of slots
+    (storage/segments.md, Pool), each headed `[magic u32][name length u32][name][checksum u32]`.
+    A header of zeros, torn or failing its checksum is a free slot; another format's magic, or two
+    slots naming one file, refuse the open. No header needs a sync of its own: the engine syncs a
+    file before a manifest names it, retires only files no manifest names, deletes durably a name
+    it may create again, and the next open deletes, durably, every file no manifest names before it
+    opens or creates one, so a slot names only a file some header wholly named.
+  from: [storage/segments.Pool, storage/durability.Order, storage/durability.Ownership]
+
+Sealed:
+  rule: >-
+    The cipher is AES-256-GCM over each unit in place (storage/cipher.md, Units): the keystream
+    made eight counter blocks at a time, which the AES instructions pipeline, and GHASH taking every
+    whole block of a call at once, a message sealed in one call or across many with its tag at the
+    end. A key is the store's secret and 32 fresh bytes of the open, its counted nonces' salt and
+    the id a store it creates takes. A unit's additional data, at most 49 bytes on the stack, begins
+    with its kind, so no tag holds for a unit of another kind, then the store's id (zeros for a
+    manifest slot, which holds it) and where it lies (storage/cipher.md, Data). A segment's
+    partitions seal at 2^63 and its filters at 2^63 + 2^62 past their numbers, its table at
+    2^64 − 1, under the segment's salt; the outbox, not the engine, seals the log's batches, with a
+    cipher beside the engine's counting from 2^63 (storage/cipher.md, Nonce).
+  from: [storage/cipher.Units, storage/cipher.Nonce, storage/cipher.Data, storage/cipher.Store]
+
+Batched:
+  rule: >-
+    A commit's batch is its operations in order, each `[kind u8][key length varint][key]` and, for
+    a write, `[value length varint][value]`, encoded once into the journal's own frame; a range
+    deletion's operation holds its lower and upper bound. Each field's length is checked against
+    its bound before anything is written (storage/segments.md, Lengths). A batch the journal opened
+    had its tag hold, so its varints are read lax.
+  from: [storage/outbox.Batch, storage/segments.Lengths]
+
+Journaled:
+  rule: >-
+    A log is a generation of the journal's batches, never a file: the store's outbox keeps them
+    (storage/outbox.md, Batch), and the engine names each batch by its sequence and the first
+    sequence no completed sync covered. A log keeps no buffer, which would hold the largest
+    commit's bytes resident. It remembers the end it last synced, so a fence with nothing appended
+    since syncs nothing (storage/maintenance.md, Fence), but a freeze only orders the log it
+    retires, so the next log owes its next sync for the earlier one's unsynced writes, and a flush
+    that ordered other files syncs even with nothing appended. Once a published manifest no longer
+    replays a batch the journal may drop it (storage/outbox.md, Recycled). The bench's journal
+    lays batches in a file of its own `Io` as `[length u32][store, sequence, synced mark,
+    payload][checksum u32]`, read up to the first frame that fails and cut past it, and a retire
+    past its last batch empties it.
+  from:
+    [
+      storage/outbox.Batch,
+      storage/outbox.Recycled,
+      storage/outbox.Tail,
+      storage/maintenance.Fence,
+      storage/durability.Commit,
+    ]
+
+Woken:
+  rule: >-
+    The maintenance machine stands open, fenced at its close's target, or closed, and its
+    pressure is soft while commits owe work steps have not done, hard once the log passed its
+    backlog. A commit's wake while a step it handed out has not run asks nothing, so a host that
+    queues each step at its tail runs every job queued before it first; an idle wake may take a
+    step even when one handed out earlier never ran, and only while work is under way or called
+    for (storage/maintenance.md, Called).
+  from:
+    [
+      storage/maintenance.Machine,
+      storage/maintenance.Unit,
+      storage/maintenance.Called,
+      storage/maintenance.Backpressure,
+    ]
+
+Manifest:
+  rule: >-
+    A store is its manifest: the live log's generation and first sequence, the frozen log a fold
+    under way writes, and the segments that hold everything before, newest first. Two fixed slots
+    hold the two latest, each `[nonce][payload length u32]` then its sealed payload and tag; a
+    publish writes over the older slot and syncs it, so a torn publish leaves the other. A slot of
+    zeros was never written, and the newest slot that opens is the store; when neither opens and
+    one holds bytes the store is foreign (storage/cipher.md, Foreign). The slots are read without
+    creating their file, so a store with none is the empty store.
+  from: [storage/cipher.Foreign, storage/cipher.Store, storage/durability.Order]
+
+Format:
+  rule: >-
+    A segment is its blocks, each `[length u32][size u32]` then its entries and restarts packed
+    (Packed) and sealed at its number; after each run of blocks its index partition and then that
+    partition's filter (storage/segments.md, Partitions); then its table, sealed as one message;
+    then a footer `[table offset u64][table length u32][salt 12][tag 16][magic u32]`. An entry is
+    `[shared varint][suffix length varint][suffix][value varint]` and the value: its key the
+    first `shared` bytes of the key before it then the suffix, the value varint 0 for a deletion
+    and its length plus one otherwise. Every sixteenth entry from the first shares nothing, a
+    restart, and the entries are followed by each restart's offset `[u32]` and their count `[u32]`,
+    checked to lie within the entries, in order, the first at their start. The table holds its
+    partitions' first keys and places, the block count, the largest key, its range deletions, the
+    work its entries stand for (each key, value and nine bytes), the values it holds, the bytes its
+    deletions hide in older segments (storage/segments.md, Weight), and the segment's own id, which
+    an open checks, so no file stands for another segment. Every offset a decode reads is checked
+    to lie within its unit.
+  from: [Packed, storage/segments.Partitions, storage/segments.Weight, storage/cipher.Units]
+
+Firsts:
+  rule: >-
+    A partition and the table search their units' first keys alike: the prefix every first key
+    shares, then each key's next eight bytes as a big-endian zero-padded word, and the rest in a
+    heap, so a search ranks words without a branch and compares whole keys only among those whose
+    words tie (Graefe's "poor man's normalized keys"). A partition closes at 4 KiB of index and
+    filter (`RocksDB`'s `metadata_block_size`), so a point read's partition and filter cost about a
+    block's, and holds its blocks' places, their ends and the work through each.
+  from: [storage/segments.Partitions, principles.Cost]
+  source:
+    - name: Modern B-Tree Techniques
+      what: poor man's normalized keys (Graefe, 2011)
+      url: https://doi.org/10.1561/1900000028
+
+Built:
+  rule: >-
+    A builder writes a segment one sorted, unique entry at a time across many calls, holding the
+    open block, the open partition's block ends and key hashes, and its partitions' first keys and
+    places in lists of fixed pages that never move, so a list grows by a bounded amount in any one
+    step. It writes closed blocks 256 KiB at a time (an OPFS write costs about 4 µs a call, so 16
+    KiB writes move 3.5 GB/s in Chromium where 256 KiB move 12) and syncs every 8 MiB of entries,
+    so the sync that finishes a large segment covers only its tail. Its seal writes the open block,
+    the open partition, the table whole and the footer, then syncs; the file is a segment only once
+    that sync returns, and a builder's salt is drawn as it truncates its file, sealing no other.
+  from: [Format, storage/segments.Partitions, storage/maintenance.Bounded, storage/cipher.Nonce]
+
+Point:
+  rule: >-
+    A point read searches the transaction, then the live memtable and its run, then the frozen
+    log's, then the segments newest first, and stops at the first that holds the key or whose range
+    deletions cover it, each holding what is newer than what they hide. In a segment
+    it finds the partition by the table, probes its filter, and only where the filter may hold the
+    key reads the partition and then the block, whose restarts it searches and one restart run it
+    walks, comparing each key as it lies and rebuilding none. A batch of ascending keys shares its
+    lookups: a key within the blocks a segment last read is found there without the filter or the
+    cache, and a block it misses is read with the uncached blocks after it in its partition that
+    the batch will reach, so neighbouring keys cost about one seek per block they span. A merge's
+    lookups ascend the same way past the cache, and a range deletion's hidden bytes cost a search
+    and its two edge blocks.
+  from:
+    [
+      storage/segments.Partitions,
+      storage/segments.Admission,
+      storage/segments.Weight,
+      principles.Cost,
+    ]
+
+Scanned:
+  rule: >-
+    A scan merges its sources by key: the transaction's entries over the memtables and runs, whose
+    keys it copies out into two reused buffers and whose values it borrows, and the segments its
+    keys reach. In a segment it rebuilds keys only as it reaches them, ascending in slices that
+    double from one entry to a restart run's, descending a restart run at a time, so a scan that
+    stops early parses about what it returns. Its first read of uncached blocks takes one block and
+    each later one doubles, within one partition, the segments read together sharing one 512 KiB
+    readahead; past its first two blocks a scan caches what it reads cold. What scans set up (each
+    segment's lane and reader, the merge's members and heap, key buffers and walks) is lent from
+    one transaction to the next, holding no block or bytes once taken back, so a scan after the
+    first allocates none of it; a merge keeps each member's reader across its slices and never
+    reads a byte twice.
+  from:
+    [
+      storage/segments.Partitions,
+      storage/segments.Admission,
+      storage/segments.Amplification,
+      principles.Cost,
+    ]
+
+Merged:
+  rule: >-
+    A merge of sorted sources keeps their heads in a binary heap, the earliest source winning a key
+    several hold and the later ones reading on past it. Range deletions are swept beside it: each
+    source's next range boundary in the walk's direction waits in an ordered set and is crossed
+    once, so ranges cost a logarithm of the sources a boundary, never a probe of each earlier
+    source an entry, and a source a range hides is moved past it by its index (as RocksDB's
+    `table/merging_iterator.cc` seeks a child). Deleted ranges are kept disjoint and coalesced, an
+    insert noting what it coalesced so a savepoint takes it back.
+  from: [storage/segments.Amplification, storage/segments.Clear, principles.Cost]
+
+Fragments:
+  rule: >-
+    A memtable's range deletions are disjoint fragments, each stamped by the newest deletion
+    covering it, in a persistent treap ordered by lower bound: a deletion, newer than every one
+    before it, paints its range over the fragments there, copying only the path it changes, so
+    every version keeps its fragments for a pointer, and an entry is deleted exactly when its key's
+    fragment is stamped after it. A deletion, a lookup and a step each cost a logarithm of the
+    fragments.
+  from: [storage/segments.Pin, principles.Cost]
+
+Listed:
+  rule: >-
+    A memtable is a skip list of one node a key, each holding its versions newest first, each
+    stamped by its operation's place in commit order, so a reader at a stamp takes a key's first
+    version stamped at or before it, and a key just written costs a search and one step. Nodes,
+    versions and keys lie in chunks of 32-bit atomic words (14 bits a word's place in its chunk)
+    that never move; the one writer fills a record with relaxed stores and publishes it by a release
+    store of the link or chain head reaching it, which a reader's acquire load sees whole, so no
+    code is `unsafe`. A node reaches each level above its first one time in four, sixteen levels at
+    most; a write searches from the finger its last write left, so a sorted commit's next key costs
+    the distance from the last; keys compare eight bytes at a time. Each node links back to its
+    predecessor at the bottom level, set before it is linked in and its successor's after, so a
+    descending walk reaches every node an ascending one does.
+  from: [storage/segments.Memtable, storage/segments.Lengths, principles.Cost]
+  source:
+    - name: Pebble arenaskl
+      what: the 32-bit arena offsets
+      url: https://github.com/cockroachdb/pebble/tree/master/internal/arenaskl
+
+Slabs:
+  rule: >-
+    A sorted run lays 4 KiB blocks, each as a segment's block lies unpacked, in slabs made once at
+    what the sort may still write, at most four 64 KiB spans less the 64-byte header the page
+    allocator keeps (`value::region`), a block that does not fit a slab's rest starting the next, so
+    a run is never twice resident while it is made. Every restart is kept in key order beside the
+    blocks, so a point read compares whole keys where they lie; a descending walk reads a restart
+    run at a time and hands it out last first.
+  from: [storage/segments.Sorted, storage/segments.Memtable, principles.Cost]
+
+Versioned:
+  rule: >-
+    A version is the engine's state at one commit, immutable: the live log's memtable and run up to
+    its stamp, the frozen log's, and the segments newest first, shared by every version published
+    since they last changed. A version counts the commits attempted, counted before the append, so
+    two reads under one count read one state; a fold or merge moves no value and leaves the count.
+    A swap's replaced version, which may hold a folded memtable's last reference, drops after the
+    pin's lock is released, and a replaced segment's file goes once no version reads it
+    (storage/segments.md, Retired).
+  from: [storage/segments.Pin, storage/segments.Arc, storage/segments.Retired]
+
+Transacted:
+  rule: >-
+    A transaction stages over the engine and its commit is one frame; nothing staged commits
+    nothing, and a transaction dropped abandons what it staged. Each read pins the current version,
+    a snapshot's every read the one it pinned. A write's transaction admits no block to the cache
+    (storage/segments.md, Admission). Reads hand values borrowed from the transaction, a memtable,
+    a run or a cached block, and the caller copies what it keeps.
+  from:
+    [
+      storage/segments.Staged,
+      storage/segments.Admission,
+      storage/segments.Pin,
+      storage/durability.Savepoint,
+    ]
+
+Planned:
+  rule: >-
+    A merge takes the newest free segments (newer than every merge under way and past those the
+    fold takes in), and each older one joins while the run before it reaches half its weight, since
+    a run that had to reach the whole would never merge a fold slightly smaller than the last
+    (storage/segments.md, Tier). The newest run's merge is written first, so small merges finish
+    within a step or two while a large one runs. A slice writes until its budget is spent, at least
+    one entry, and the next resumes past the last key written; a merge keeps a deletion only where
+    it hides something older than its run, and drops deletions once its run reaches the oldest
+    segment. A finished merge's output is published in its run's place, a clear's in front of its
+    run. A failed merge, or one a close or discard drops, is retired with its output, which no
+    manifest names, and a clear it was writing is called again.
+  from:
+    [
+      storage/segments.Tier,
+      storage/segments.Weight,
+      storage/segments.Clear,
+      storage/durability.Ownership,
+      storage/maintenance.Bounded,
+    ]
+
+Bounded:
+  rule: >-
+    A store runs by `Options`: an 8 MiB backlog of log, past which a commit freezes the log for a
+    fold; a 32 MiB block cache; and a file bound of at least twelve segments and merge outputs,
+    raised to three per level of the store (its levels, those folds during its largest merge add,
+    and the merges' outputs), so a fold never waits on a merge that grows with the store, and kept
+    within the files the pool holds beside the manifest, a fold's segment and the files its owner
+    reserves (storage/segments.md, Bound). At the bound a fold waits on the merges, the newest
+    first; the logs an open replays stay within three backlogs (storage/maintenance.md,
+    Backpressure), and a step does at most one 256 KiB write of what it builds.
+  from:
+    [
+      storage/segments.Bound,
+      storage/segments.Pool,
+      storage/maintenance.Backpressure,
+      storage/maintenance.Bounded,
+    ]
+
+Opened:
+  rule: >-
+    An open reads the newest manifest, deletes every segment or log it does not name before opening
+    or creating any file (in a fixed pool they would otherwise hold slots for good), and replays its
+    logs (storage/end.md, Torn), a store whose first manifest the open published replaying nothing;
+    a manifest the key does not open refuses it before any other file is read. A sort of a replayed
+    frame that fails answers `Indeterminate`, never `Corrupt` (storage/segments.md, Sorted). A
+    delete takes the manifest first, so one cut short leaves an empty store whose open collects the
+    rest, and a store is held exactly when its manifest's file is. A discard ends the engine
+    making nothing durable, letting go of its memtables, segments and cache and deleting its files.
+  from:
+    [
+      Manifest,
+      storage/end.Torn,
+      storage/segments.Sorted,
+      storage/cipher.Foreign,
+      storage/durability.Ownership,
+    ]

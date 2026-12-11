@@ -1,4 +1,4 @@
-//! A transaction's snapshot, commit and append.
+//! docs/spec/storage/lsm.yaml, Transacted
 
 use crate::Error;
 use crate::frame;
@@ -13,7 +13,7 @@ use super::{
 };
 
 impl Engine {
-    /// A transaction over the engine: its reads see its own writes, and its commit is one frame.
+    /// docs/spec/storage/lsm.yaml, Transacted
     #[must_use]
     pub fn transaction(self: &Arc<Self>) -> Transaction {
         Transaction {
@@ -27,16 +27,13 @@ impl Engine {
         }
     }
 
-    /// docs/spec/storage/segments.md, Staged: keeps `layer`'s buffers, emptied, for the next
-    /// transaction.
+    /// docs/spec/storage/segments.md, Staged
     pub(super) fn restage(&self, mut layer: Layer) {
         layer.empty();
         *self.staging.lock().unwrap_or_else(PoisonError::into_inner) = layer;
     }
 
-    /// A transaction a write runs in: as [`Self::transaction`], but the blocks its reads decode
-    /// pass the cache by, so a write never evicts what queries keep reading
-    /// (docs/spec/storage/segments.md, Admission).
+    /// docs/spec/storage/segments.md, Admission
     #[must_use]
     pub fn writing(self: &Arc<Self>) -> Transaction {
         let mut transaction = self.transaction();
@@ -44,8 +41,7 @@ impl Engine {
         transaction
     }
 
-    /// A transaction whose every read answers from the engine's current version, whatever
-    /// commits or steps follow: one state, read on any thread without the engine's lock.
+    /// docs/spec/storage/lsm.yaml, Transacted; docs/spec/storage/segments.md, Pin
     pub fn snapshot(self: &Arc<Self>) -> Result<Transaction, Error> {
         Ok(Transaction {
             engine: Arc::clone(self),
@@ -56,10 +52,7 @@ impl Engine {
         })
     }
 
-    /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
-    /// A commit does no maintenance, unless its log is past its backlog while that log's fold or
-    /// the step that freezes it is still owed: then it pays at once its share of that fold against
-    /// the room left before the logs an open replays reach `REPLAYED` backlogs.
+    /// docs/spec/storage/maintenance.md, Backpressure
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let appended = self.append(&batch, durable);
         self.restage(batch.ops);
@@ -71,9 +64,7 @@ impl Engine {
         let Ok(mut state) = self.state() else {
             return Ok(());
         };
-        // The commit is done once its frame landed: maintenance that fails after it never
-        // becomes the commit's error. One that leaves durability unknown ends the engine; any
-        // other is left to the next step, which retries it and surfaces it.
+        // docs/spec/storage/maintenance.md, Backpressure; docs/spec/storage/lsm.yaml, Failures
         match paid {
             Ok(done) => state.debt = state.debt.saturating_sub(done as u64),
             Err(Error::Indeterminate) => self.end(&mut state),
@@ -86,19 +77,14 @@ impl Engine {
         Ok(())
     }
 
-    /// [`Self::commit`] under the state lock: appends the frame, applies it to the memtable and
-    /// accrues the commit's quota, the share of the work owed that its bytes take of the room left
-    /// before the log reaches its backlog, recalculated at every commit as
-    /// `tigerbeetle/src/lsm/compaction.zig` paces compaction (values remaining over beats
-    /// remaining), so the work owed is accrued by the time the log reaches its backlog and no
-    /// commit owes the late rest at once. Answers the budget the commit pays at once, if any.
+    /// docs/spec/storage/maintenance.md, Debt
     pub(super) fn append(&self, batch: &Batch, durable: bool) -> Result<Option<usize>, Error> {
         let size = frame::size(batch.ops.ops())?;
         let mut state = self.state()?;
         if state.stage != Stage::Open {
             return Err(Error::Fenced);
         }
-        // Counted before the append: a failed one may have moved the log.
+        // docs/spec/storage/lsm.yaml, Versioned
         state.commits += 1;
         let before = state.log.size();
         let deleted = state.live.memtable.deleted();
@@ -125,8 +111,7 @@ impl Engine {
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
         let stamp = state.stamp;
-        // The frame landed: a sort that fails is not the commit's to refuse, and the engine ends
-        // with its durability unknown, as a failed sync ends it, so the reopen's replay sorts again.
+        // docs/spec/storage/segments.md, Sorted
         if state.live.settle(stamp).is_err() {
             self.end(&mut state);
             self.publish(&mut state);
@@ -152,15 +137,14 @@ impl Engine {
             let room = (REPLAYED * self.options.backlog).saturating_sub(frozen + before);
             Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
         } else {
-            // The step that freezes the log is queued behind this commit: it freezes it now.
+            // docs/spec/storage/maintenance.md, Backpressure
             state.asked.handed().then_some(0)
         };
         self.publish(&mut state);
         Ok(pay.map(|pay| usize::try_from(pay).unwrap_or(usize::MAX)))
     }
 
-    /// The share of `work` that `part` bytes take of `room`, rounded down: all of it once they
-    /// fill the room.
+    /// docs/spec/storage/maintenance.md, Debt
     pub(super) fn share(work: u64, part: u64, room: u64) -> u64 {
         if part >= room {
             return work;
@@ -168,12 +152,7 @@ impl Engine {
         u64::try_from(u128::from(work) * u128::from(part) / u128::from(room)).unwrap_or(work)
     }
 
-    /// One bounded step of about `budget` bytes of work, or of the debt when that is more, up to
-    /// the most a step does, so steps keep pace with commits queued ahead of them: the log's
-    /// zeros when it calls for them, then fold and merge work with what the budget leaves. It
-    /// writes the zeros under the state lock, so no frame lands among them, and the rest holding
-    /// only the work lock, taking the state lock to read what it slices and to publish what it
-    /// finished.
+    /// docs/spec/storage/maintenance.md, Bounded, Locks, Zeros
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let (phase, budget) = {
@@ -216,10 +195,7 @@ impl Engine {
         result
     }
 
-    /// A host's step: the fold or merges under way or called for. While closing it folds the log
-    /// to the close target, finishes the merges under way, and plans one only when the file bound
-    /// holds that fold behind: a merge left unfinished would be written again from its start once
-    /// the store reopens.
+    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/close.md, Steps
     pub(super) fn stepped(
         &self,
         work: &mut Work,
@@ -232,8 +208,7 @@ impl Engine {
         }
     }
 
-    /// Up to about `budget` bytes of maintenance: the frozen log's fold first, then the merges.
-    /// A fold the file bound holds back waits on merges instead of running them all to their end.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub(super) fn run(&self, work: &mut Work, budget: usize) -> Result<usize, Error> {
         let (done, progress) = self.fold_step(work, budget)?;
         if progress == Progress::Unfolded || done >= budget {
@@ -242,8 +217,7 @@ impl Engine {
         Ok(done + self.advance(work, budget - done)?)
     }
 
-    /// Bytes of fold and merge work under way or called for. It reads each merge's own total
-    /// and the newest run, so it costs the merges under way and the file bound, never the store.
+    /// docs/spec/storage/maintenance.md, Owed
     pub(crate) fn pending(&self, state: &State) -> u64 {
         let called = if state.frozen.is_none() && self.folds(state) {
             state.log.size().max(1)

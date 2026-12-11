@@ -1,6 +1,4 @@
-//! A commit's batch: its operations, each `[kind u8][key length varint][key]` and, for a write,
-//! `[value length varint][value]`, which the journal frames and seals beside the calls the commit
-//! wrote (docs/spec/storage/outbox.md, Batch).
+//! docs/spec/storage/lsm.yaml, Batched
 
 use std::sync::Arc;
 
@@ -8,13 +6,13 @@ use crate::Error;
 use crate::segment::{Entries, Keyed};
 use crate::version::{Copied, Copies};
 
-/// The bytes a batch's frame header takes, counted with its tag in a log's size.
+/// docs/spec/storage/lsm.yaml, Journaled
 pub(crate) const HEADER: usize = 20;
 const WRITE: u8 = 1;
 const DELETE: u8 = 2;
 const RANGE: u8 = 3;
 
-/// One field of an operation, its bytes below `most` (docs/spec/storage/segments.md, Lengths).
+/// docs/spec/storage/lsm.yaml, Batched; docs/spec/storage/segments.md, Lengths
 struct Field {
     most: usize,
     what: &'static str,
@@ -32,16 +30,16 @@ const VALUE: Field = Field {
     bound: "2^31 bytes",
 };
 
-/// One operation of a commit, applied in order, borrowed from the transaction's layer.
+/// docs/spec/storage/lsm.yaml, Batched
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op<'a> {
     Write(&'a [u8], &'a [u8]),
     Delete(&'a [u8]),
-    /// Deletes every key in `[lower, upper)`.
+    /// docs/spec/storage/lsm.yaml, Batched
     Range(&'a [u8], &'a [u8]),
 }
 
-/// One operation as its frame holds it, borrowed from the frame's bytes.
+/// docs/spec/storage/lsm.yaml, Batched
 #[derive(Clone, Copy)]
 pub(crate) enum Framed<'a> {
     Write(&'a [u8], &'a [u8]),
@@ -49,7 +47,7 @@ pub(crate) enum Framed<'a> {
     Range(&'a [u8], &'a [u8]),
 }
 
-/// The bytes a varint of `value` takes.
+/// docs/spec/storage/lsm.yaml, Batched
 pub(crate) const fn width(value: usize) -> usize {
     value::Writer::width(value as u64)
 }
@@ -58,8 +56,7 @@ pub(crate) fn varint(out: &mut Vec<u8>, value: usize) {
     value::Writer::varint(out, value as u64);
 }
 
-/// One entry a scan reads: borrowed from a transaction, a memtable's or its run's with its key
-/// copied out and its value borrowed, or a slot of a segment block whose keys the scan rebuilt.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) enum Item<'a> {
     Borrowed(&'a [u8], Option<&'a [u8]>),
     Copied(Arc<Copied>, Option<&'a [u8]>),
@@ -75,7 +72,7 @@ impl Item<'_> {
         }
     }
 
-    /// The value, or `None` for a deletion.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn value(&self) -> Option<&[u8]> {
         match self {
             Self::Borrowed(_, value) | Self::Copied(_, value) => *value,
@@ -84,18 +81,17 @@ impl Item<'_> {
     }
 }
 
-/// Entries in key order, from one place the engine keeps them: one of a fixed set of kinds, so a
-/// scan's sources sit in its one vector without an allocation each.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) enum Source<'a> {
     Empty,
-    /// The transaction's own writes and deletions, borrowed.
+    /// docs/spec/storage/lsm.yaml, Scanned
     Overlay(crate::staged::Overlay<'a>),
     Mem(Copies<'a>),
     Segment(Entries<'a>),
 }
 
 impl<'a> Source<'a> {
-    /// Moves on to its entries at or past `key` ascending, or below it descending, if it can.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn seek(&mut self, key: &'a [u8]) {
         if let Self::Segment(entries) = self {
             entries.seek(key);
@@ -124,8 +120,7 @@ impl<'a> Iterator for Source<'a> {
     }
 }
 
-/// The payload bytes `ops` encode to, or the refusal of the first length past its bound
-/// (docs/spec/storage/segments.md, Lengths).
+/// docs/spec/storage/lsm.yaml, Batched; docs/spec/storage/segments.md, Lengths
 pub(crate) fn size<'a>(ops: impl Iterator<Item = Op<'a>>) -> Result<usize, Error> {
     let mut size = 0usize;
     for op in ops {
@@ -142,7 +137,7 @@ pub(crate) fn size<'a>(ops: impl Iterator<Item = Op<'a>>) -> Result<usize, Error
 }
 
 impl Field {
-    /// The bytes `field` takes in a payload.
+    /// docs/spec/storage/lsm.yaml, Batched
     fn take(&self, field: &[u8]) -> Result<usize, Error> {
         if field.len() >= self.most {
             return Err(Error::limit(self.what, self.bound));
@@ -151,8 +146,7 @@ impl Field {
     }
 }
 
-/// Appends `op` to `out` up to its second field (a write's value, a range's upper bound), and
-/// answers that field: the caller writes it next.
+/// docs/spec/storage/lsm.yaml, Batched
 pub(crate) fn head<'a>(out: &mut Vec<u8>, op: Op<'a>) -> Option<&'a [u8]> {
     let (kind, key, second) = match op {
         Op::Write(key, value) => (WRITE, key, Some(value)),
@@ -167,7 +161,7 @@ pub(crate) fn head<'a>(out: &mut Vec<u8>, op: Op<'a>) -> Option<&'a [u8]> {
     Some(second)
 }
 
-/// The operations of a batch the journal opened, so its varints are read lax.
+/// docs/spec/storage/lsm.yaml, Batched
 pub(crate) fn ops(payload: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     let mut out = Vec::new();
     let mut payload = value::Lax::new(payload);
@@ -190,7 +184,7 @@ pub(crate) fn ops(payload: &[u8]) -> Result<Vec<Framed<'_>>, Error> {
     Ok(out)
 }
 
-/// A `[length u32][bytes]` field and what follows it.
+/// docs/spec/storage/lsm.yaml, Batched
 pub(crate) fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     let short = || Error::corrupt("record", "truncated field");
     let (size, rest) = bytes.split_first_chunk::<4>().ok_or_else(short)?;
@@ -198,8 +192,7 @@ pub(crate) fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     rest.split_at_checked(size).ok_or_else(short)
 }
 
-/// A length as the formats store it, far below 4 GiB once each commit is within its bounds
-/// (docs/spec/storage/segments.md, Lengths).
+/// docs/spec/storage/segments.md, Lengths
 pub(crate) fn length(size: usize) -> u32 {
     u32::try_from(size).unwrap_or(u32::MAX)
 }

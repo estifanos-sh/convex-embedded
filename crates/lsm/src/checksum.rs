@@ -1,8 +1,4 @@
-//! The checksum every log frame, segment block, segment table and manifest carries: the low 32
-//! bits of XXH64 (seed 0), as zstd frames carry. A browser has no CRC instruction, and XXH64's
-//! four 64-bit multiply lanes check a cold block about four times faster in WASM than a
-//! table-driven CRC32C (8 MiB: 1.0 ms against 3.9 ms), with no lookup table to ship. A torn
-//! or corrupted range passes it about once in 2^32, as it would a 32-bit CRC.
+//! docs/spec/storage/lsm.yaml, Summed
 
 const P1: u64 = 0x9E37_79B1_85EB_CA87;
 const P2: u64 = 0xC2B2_AE3D_27D4_EB4F;
@@ -16,8 +12,7 @@ fn round(acc: u64, input: u64) -> u64 {
         .wrapping_mul(P1)
 }
 
-/// XXH64 over bytes that arrive in pieces: a segment's table is checksummed as it is written,
-/// whole 32-byte stripes at a time, and the bytes past the last stripe at the end.
+/// docs/spec/storage/lsm.yaml, Summed
 pub(crate) struct Checksum {
     lanes: [u64; 4],
     total: u64,
@@ -31,7 +26,7 @@ impl Checksum {
         }
     }
 
-    /// Takes in the whole stripes of `stripes`; a caller hands what is left to `digest`.
+    /// docs/spec/storage/lsm.yaml, Summed
     pub(crate) fn update(&mut self, stripes: &[u8]) {
         for stripe in stripes.as_chunks::<32>().0 {
             for (value, word) in self.lanes.iter_mut().zip(stripe.as_chunks::<8>().0) {
@@ -41,7 +36,7 @@ impl Checksum {
         }
     }
 
-    /// The XXH64 of every stripe so far followed by `rest`, fewer than 32 bytes.
+    /// docs/spec/storage/lsm.yaml, Summed
     fn digest(&self, rest: &[u8]) -> u64 {
         let lanes = self.lanes;
         let mut hash = if self.total >= 32 {
@@ -85,14 +80,13 @@ impl Checksum {
         hash ^ (hash >> 32)
     }
 
-    /// The checksum of every stripe so far followed by `rest`, fewer than 32 bytes.
+    /// docs/spec/storage/lsm.yaml, Summed
     pub(crate) fn finish(&self, rest: &[u8]) -> u32 {
         u32::try_from(self.digest(rest) & u64::from(u32::MAX)).unwrap_or_default()
     }
 }
 
-/// [`Checksum`] over pieces of any length: whole stripes go in as they complete, and the bytes of
-/// the stripe still open wait until the next piece or the finish.
+/// docs/spec/storage/lsm.yaml, Summed
 pub struct Accumulator {
     checksum: Checksum,
     open: [u8; 32],
@@ -140,7 +134,7 @@ impl Accumulator {
     }
 }
 
-/// The checksum of `bytes`.
+/// docs/spec/storage/lsm.yaml, Summed
 #[must_use]
 pub fn of(bytes: &[u8]) -> u32 {
     let whole = bytes.len() / 32 * 32;

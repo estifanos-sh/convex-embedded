@@ -1,22 +1,20 @@
-//! Every file operation a store makes, counted by the class of file it reaches, for the bench
-//! alone: a write that ends past the file's size grows it, which on APFS is a metadata
-//! transaction (`maintenance.md`, Growth), and a sync on Apple is a whole device cache flush.
+//! docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/maintenance.md, Growth
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Error, File, Io};
 
-/// The files a store keeps, by what they hold.
+/// docs/spec/storage/lsm.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Class {
     Log,
     Manifest,
     Segment,
     Arena,
-    /// The outbox's files of calls.
+    /// docs/spec/storage/lsm.yaml, Counted
     Outbox,
-    /// The outbox's kept files, which an open never reads (docs/spec/storage/outbox.md, Shelved).
+    /// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/outbox.md, Shelved
     Kept,
 }
 
@@ -30,7 +28,7 @@ impl Class {
         Self::Kept,
     ];
 
-    /// The class of the file `name`, as the engine, the arenas and the outbox name theirs.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn of(name: &str) -> Self {
         if name.contains(".log.") {
@@ -61,25 +59,25 @@ impl Class {
     }
 }
 
-/// What one class of file was asked to do.
+/// docs/spec/storage/lsm.yaml, Counted
 #[derive(Clone, Copy, Default)]
 pub struct Tally {
     pub writes: u64,
     pub bytes: u64,
-    /// Writes that ended past the file's size, growing it.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub extends: u64,
     pub truncates: u64,
     pub syncs: u64,
     pub orders: u64,
     pub reads: u64,
-    /// Bytes the reads asked for.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub fetched: u64,
-    /// Times the file was asked its size, by the store or to count an extend.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub sizes: u64,
 }
 
 impl Tally {
-    /// What was done since `before`.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub const fn since(self, before: Self) -> Self {
         Self {
@@ -106,7 +104,7 @@ const READS: usize = 6;
 const FETCHED: usize = 7;
 const SIZES: usize = 8;
 
-/// The counters of every class.
+/// docs/spec/storage/lsm.yaml, Counted
 pub struct Counts {
     classes: [[AtomicU64; 9]; Class::ALL.len()],
     full: AtomicU64,
@@ -129,7 +127,7 @@ impl Counts {
         }
     }
 
-    /// Fails every write longer than `bytes`, 0 none: a full disk a short write still fits.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub fn fill(&self, bytes: u64) {
         self.full.store(bytes, Ordering::Relaxed);
     }
@@ -155,7 +153,7 @@ impl Counts {
         }
     }
 
-    /// Each class's tally so far, in [`Class::ALL`]'s order.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn read(&self) -> [Tally; Class::ALL.len()] {
         self.classes.each_ref().map(|class| {
@@ -179,7 +177,7 @@ impl Counts {
     }
 }
 
-/// `Io` whose files' operations land in `counts`, each by its file's class.
+/// docs/spec/storage/lsm.yaml, Counted
 pub struct Counted {
     io: Arc<dyn Io>,
     counts: &'static Counts,
@@ -189,9 +187,7 @@ struct CountedFile {
     file: Arc<dyn File>,
     class: Class,
     counts: &'static Counts,
-    /// The file's size as its writes and truncates left it, [`UNKNOWN`] until the first learns
-    /// it from the file: asking the file on every write would count a `fstat` the store never
-    /// makes.
+    /// docs/spec/storage/lsm.yaml, Counted
     size: AtomicU64,
 }
 
@@ -203,7 +199,7 @@ impl Counted {
         Self { io, counts }
     }
 
-    /// `file`, opened outside an `Io`, its operations counted as `class`'s.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn file(file: Arc<dyn File>, class: Class, counts: &'static Counts) -> Arc<dyn File> {
         Arc::new(CountedFile {
@@ -303,8 +299,7 @@ impl File for CountedFile {
     }
 }
 
-/// The cipher's messages, for the bench alone: those sealed and opened since the process began,
-/// and, while [`Aead::record`] holds, every nonce drawn, so a gate counts any drawn twice.
+/// docs/spec/storage/lsm.yaml, Counted
 pub struct Aead {
     sealed: AtomicU64,
     opened: AtomicU64,
@@ -334,7 +329,7 @@ impl Aead {
         self.opened.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Messages sealed and opened so far.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn read(&self) -> (u64, u64) {
         (
@@ -343,7 +338,7 @@ impl Aead {
         )
     }
 
-    /// Starts recording every nonce drawn, the record emptied.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub fn record(&self) {
         if let Ok(mut drawn) = self.drawn.lock() {
             *drawn = Some(std::collections::HashSet::new());
@@ -351,7 +346,7 @@ impl Aead {
         self.repeated.store(0, Ordering::Relaxed);
     }
 
-    /// Stops recording: the nonces drawn while it held, and how many of them were drawn before.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn recorded(&self) -> (u64, u64) {
         let drawn = self
@@ -365,16 +360,15 @@ impl Aead {
     }
 }
 
-/// What transactions touch, for the bench alone: while [`Touched::record`] holds, the key of every
-/// point read and of every staged write or deletion, in the order made.
+/// docs/spec/storage/lsm.yaml, Counted
 pub struct Touched {
     keys: std::sync::Mutex<Option<Keys>>,
 }
 
-/// The keys [`Touched`] holds, each with how it was touched.
+/// docs/spec/storage/lsm.yaml, Counted
 pub type Keys = Vec<(Touch, Vec<u8>)>;
 
-/// How a transaction touched a key.
+/// docs/spec/storage/lsm.yaml, Counted
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Touch {
     Read,
@@ -395,14 +389,14 @@ impl Touched {
         }
     }
 
-    /// Starts recording, the record emptied.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub fn record(&self) {
         if let Ok(mut keys) = self.keys.lock() {
             *keys = Some(Vec::new());
         }
     }
 
-    /// What was recorded since [`Self::record`], recording stopped.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[must_use]
     pub fn take(&self) -> Keys {
         self.keys
@@ -413,14 +407,13 @@ impl Touched {
     }
 }
 
-/// The two hooks the bench installs to count the work inside a named phase of the engine: entering
-/// it and leaving it, as `storage::PHASES` has them.
+/// docs/spec/storage/lsm.yaml, Counted
 pub static PHASES: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
 
-/// A phase's hooks: what enters it and what leaves it.
+/// docs/spec/storage/lsm.yaml, Counted
 pub type Hooks = (fn(&'static str), fn());
 
-/// A named phase of the engine's work, entered when built and left when dropped.
+/// docs/spec/storage/lsm.yaml, Counted
 #[must_use]
 pub struct Phase;
 

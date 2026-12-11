@@ -19,36 +19,27 @@ mod commit;
 mod flush;
 mod plan;
 
-/// Bytes of work one maintenance step does at most: one write of the segment its fold or merge
-/// builds, so a step's output reaches its file in one write.
+/// docs/spec/storage/maintenance.md, Bounded
 pub const STEP: usize = segment::WRITE;
 
-/// Backlogs the logs an open replays stay within: the frozen log's, the next log's up to its
-/// backlog, and the room past it in which a commit pays its share of the fold the frozen log
-/// still owes.
+/// docs/spec/storage/lsm.yaml, Bounded
 const REPLAYED: u64 = 3;
 
-/// docs/spec/storage/segments.md, Clear: what a deletion accrues while a clear is under way.
+/// docs/spec/storage/segments.md, Clear
 const PACE: u64 = 4;
 
-/// How an engine runs; `Options::default()` is what the store runs with.
+/// docs/spec/storage/lsm.yaml, Bounded
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// Log bytes past which a commit folds the log into a segment, bounding replay and the
-    /// memtable.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub backlog: u64,
-    /// Bytes of segment blocks the engine keeps cached, as they lie in their files.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub cache: usize,
-    /// Segments and merge outputs past which a fold waits on the merges under way, at least: the
-    /// engine raises the bound to three per level of the store, so a fold never waits on a merge
-    /// that grows with the store, and keeps it within the files its `Io` can hold beside the
-    /// manifest, both logs and a fold's segment.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub files: usize,
-    /// Files of a fixed pool its owner keeps beside the engine's, which no bound of it counts on.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub reserved: usize,
-    /// Whether a segment's Bloom filter holds `key`: a key only ever read by range needs none,
-    /// and a point read of a key it leaves out searches each segment's blocks without one. A
-    /// function of the key's bytes alone, the same for every segment a store holds.
+    /// docs/spec/storage/lsm.yaml, Filtered
     pub filtered: fn(&[u8]) -> bool,
 }
 
@@ -64,22 +55,20 @@ impl Default for Options {
     }
 }
 
-/// What one checkpoint step did: the bytes of log it folded and merge input it read, and the
-/// bytes of that work still pending.
+/// docs/spec/storage/maintenance.md, Bounded
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Step {
     pub work: usize,
     pub remaining: u64,
 }
 
-/// A live key and its value.
+/// docs/spec/storage/lsm.yaml, Transacted
 pub type Row = (Vec<u8>, Vec<u8>);
 
-/// What a scan hands each live entry to, borrowed: its key and value. It answers whether the
-/// scan goes on.
+/// docs/spec/storage/lsm.yaml, Transacted
 pub type Visit<'v> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'v;
 
-/// The writes of one commit, applied together or not at all.
+/// docs/spec/storage/lsm.yaml, Transacted
 #[derive(Default)]
 pub struct Batch {
     ops: Layer,
@@ -97,18 +86,14 @@ impl Batch {
     }
 }
 
-/// What of the segment blocks and index and filter partitions a read decodes the block cache
-/// keeps (docs/spec/storage/segments.md, Admission). A block or partition the cache already holds
-/// is read from it whatever the read admits.
+/// docs/spec/storage/segments.md, Admission
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
-    /// The cache keeps both, as a query's reads, which come back to them, want.
+    /// docs/spec/storage/segments.md, Admission
     Cache,
-    /// The cache keeps the partitions, never the blocks: a write's reads, which look up keys
-    /// queries may never read, each through a partition's filter.
+    /// docs/spec/storage/segments.md, Admission
     Index,
-    /// The cache keeps neither: a merge's reads, and bytes the caller reads once and in sequence
-    /// (a file's chunks, an image's), so streaming them evicts nothing reads keep hitting.
+    /// docs/spec/storage/segments.md, Admission
     Pass,
 }
 
@@ -123,25 +108,20 @@ pub struct Engine {
     name: String,
     options: Options,
     cache: Arc<Cache>,
-    /// The store's key, which seals every unit it writes.
+    /// docs/spec/storage/lsm.yaml, Sealed
     cipher: Arc<Cipher>,
     state: Mutex<State>,
-    /// The fold and merges under way: only a step takes it, so steps run one at a time. A step
-    /// writes its slices holding it alone and takes `state` only to read its inputs and to
-    /// publish, so a commit or a wake waits on a publish, never a slice. `work` is always taken
-    /// before `state`.
+    /// docs/spec/storage/maintenance.md, Locks
     work: Mutex<Work>,
-    /// docs/spec/storage/segments.md, Staged: the buffers the last commit emptied, which the next
-    /// transaction stages in.
+    /// docs/spec/storage/segments.md, Staged
     staging: Mutex<Layer>,
-    /// The version readers pin: the lock is held only to clone or swap the `Arc`, never across
-    /// a read, a commit, a maintenance step or the drop of the version a swap replaced.
+    /// docs/spec/storage/segments.md, Arc
     current: Mutex<Arc<Version>>,
-    /// Entries scans stepped onto, live or deleted (`Engine::steps`).
+    /// docs/spec/storage/reads.md, Counts
     steps: AtomicU64,
-    /// Point lookups and scans transactions asked of the store (`Engine::counters`).
+    /// docs/spec/storage/reads.md, Counts
     operations: AtomicU64,
-    /// Deletions and range deletions folds and merges wrote (`Engine::counters`).
+    /// docs/spec/storage/reads.md, Counts
     deletions: AtomicU64,
     clears: AtomicU64,
     marked: AtomicU64,
@@ -150,89 +130,82 @@ pub struct Engine {
     published: AtomicU64,
 }
 
-/// What reads cost: see [`Engine::counters`].
+/// docs/spec/storage/reads.md, Counts
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     pub operations: u64,
     pub steps: u64,
     pub hits: u64,
     pub misses: u64,
-    /// Entries scans and merges parsed from segment blocks, returned or not.
+    /// docs/spec/storage/reads.md, Counts
     pub decoded: u64,
-    /// Deletions and range deletions folds and merges wrote into segments.
+    /// docs/spec/storage/reads.md, Counts
     pub deletions: u64,
-    /// Clears begun (docs/spec/storage/segments.md, Clear).
+    /// docs/spec/storage/reads.md, Counts
     pub clears: u64,
-    /// Those of them of the keys scans marked.
+    /// docs/spec/storage/reads.md, Counts
     pub marked: u64,
-    /// Clears whose merge began, those of them beside a merge under way, and those published.
+    /// docs/spec/storage/reads.md, Counts
     pub planned: u64,
     pub beside: u64,
     pub published: u64,
 }
 
-/// What steps write between publishes: the frozen log's fold and the merges under way, each
-/// mirrored in `State` by what a wake reads of it.
+/// docs/spec/storage/lsm.yaml, Planned
 #[derive(Default)]
 struct Work {
     fold: Option<Job>,
-    /// Newest run first, as `State::merges`.
+    /// docs/spec/storage/lsm.yaml, Planned
     jobs: Vec<Job>,
 }
 
-/// A merge under way: its run's segments, the segment it writes, and the last key written, where
-/// the next slice resumes. The run stays contiguous in the manifest, which grows only at its front
-/// while the merge runs, and the output is named by no manifest until it is whole. A fold is the
-/// merge whose newest source is the frozen memtable, before the newest segments it takes in.
+/// docs/spec/storage/lsm.yaml, Planned
 struct Job {
-    /// The frozen memtable a fold writes.
+    /// docs/spec/storage/segments.md, Fold
     mem: Option<Mem>,
-    /// Newest first.
+    /// docs/spec/storage/lsm.yaml, Planned
     members: Vec<Arc<Segment>>,
-    /// Whether the run reaches the oldest segment, so its deletions go.
+    /// docs/spec/storage/lsm.yaml, Planned
     oldest: bool,
-    /// A clear's keys, the only ones it reads (docs/spec/storage/segments.md, Clear).
+    /// docs/spec/storage/segments.md, Clear
     spans: Option<Ranges>,
     ranges: Ranges,
-    /// What each member's scan read ahead, kept from one slice to the next.
+    /// docs/spec/storage/lsm.yaml, Scanned
     readers: Vec<Lane>,
     builder: Builder,
     after: Option<Vec<u8>>,
-    /// Bytes of work the run's entries stand for.
+    /// docs/spec/storage/lsm.yaml, Planned
     total: u64,
-    /// Bytes of the run's entries read so far.
+    /// docs/spec/storage/lsm.yaml, Planned
     read: u64,
     carried: Carried,
 }
 
-/// By the segment and number of each hot block a merge carried output over, the bytes it may
-/// still carry over that block (docs/spec/storage/segments.md, Hot).
+/// docs/spec/storage/segments.md, Hot
 type Carried = std::collections::BTreeMap<(u64, usize), usize>;
 
 impl Job {
-    /// Bytes of work the merge has left: its entries', and its segment's table's.
+    /// docs/spec/storage/maintenance.md, Owed
     fn left(&self) -> u64 {
         self.total.saturating_sub(self.read) + self.builder.sealing()
     }
 }
 
-/// What a wake reads of a merge under way.
+/// docs/spec/storage/lsm.yaml, Woken
 struct Run {
-    /// The run's newest segment.
+    /// docs/spec/storage/lsm.yaml, Woken
     first: u64,
-    /// Bytes of work the merge has left, as of its last slice.
+    /// docs/spec/storage/lsm.yaml, Woken
     left: u64,
 }
 
-/// A log frozen for a fold under way: commits land in the next log while this one's memtable is
-/// written into a segment in slices, and reads see it between the two; a close's has none
-/// (docs/spec/storage/close.md, Steps).
+/// docs/spec/storage/segments.md, Fold; docs/spec/storage/close.md, Steps
 struct Frozen {
     log: Option<Log>,
     mem: Mem,
     generation: u64,
     fold: Fold,
-    /// Bytes of work the fold has left, as of its last slice.
+    /// docs/spec/storage/maintenance.md, Owed
     left: u64,
 }
 
@@ -240,7 +213,7 @@ struct Frozen {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fold {
     Unplanned,
-    /// The newest segments it takes in, which its segment replaces.
+    /// docs/spec/storage/segments.md, Fold
     Planned {
         taken: usize,
     },
@@ -291,41 +264,36 @@ impl Asked {
 }
 
 pub(crate) struct State {
-    /// The current log's writes and deletions, every value resident.
+    /// docs/spec/storage/segments.md, Sorted
     live: Mem,
     frozen: Option<Frozen>,
-    /// Newest first, shared with every version published since the last change to them, so a
-    /// commit's publish copies none of them.
+    /// docs/spec/storage/lsm.yaml, Versioned
     segments: Arc<[Arc<Segment>]>,
-    /// Segments a merge replaced that a pinned version may still read: each file goes once
-    /// nothing but this list holds it.
+    /// docs/spec/storage/segments.md, Retired
     retired: Vec<Arc<Segment>>,
-    /// The stamp of the last operation applied: each operation of a commit takes the next.
+    /// docs/spec/storage/lsm.yaml, Versioned
     stamp: u64,
     pub(crate) log: Log,
     slots: Slots,
     pub(crate) manifest: Manifest,
-    /// Work commits accrued and maintenance has not yet done, never more than the work owed: each
-    /// commit accrues the share of the owed work not yet accrued that its bytes take of the room
-    /// left before its log reaches the backlog.
+    /// docs/spec/storage/maintenance.md, Debt
     pub(crate) debt: u64,
     pub(crate) stage: Stage,
     pub(crate) asked: Asked,
-    /// Merges under way on disjoint runs, newest run first: `Work::jobs`, as a wake reads them.
+    /// docs/spec/storage/lsm.yaml, Planned
     merges: Vec<Run>,
     clear: Clear,
-    /// docs/spec/storage/segments.md, Clear: the keys scans marked, the most one wasted there.
+    /// docs/spec/storage/segments.md, Clear
     marked: Ranges,
     wasted: u64,
-    /// The id the next segment written takes.
+    /// docs/spec/storage/lsm.yaml, Format
     next: u64,
-    /// Commits attempted since open: while it holds, every read answers the same state.
+    /// docs/spec/storage/lsm.yaml, Versioned
     commits: u64,
 }
 
 impl Engine {
-    /// Deletes every file the store named `name` keeps in `io`. The manifest goes first, so a
-    /// delete cut short leaves an empty store whose open collects the segments left.
+    /// docs/spec/storage/lsm.yaml, Opened
     pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
         io.delete(&format!("{name}.manifest"))?;
         let segments = format!("{name}.segment.");
@@ -337,21 +305,18 @@ impl Engine {
         Ok(())
     }
 
-    /// Whether `io` holds a store named `name`: the file of its manifest, which a delete takes
-    /// first.
+    /// docs/spec/storage/lsm.yaml, Opened
     pub fn holds(io: &dyn Io, name: &str) -> Result<bool, Error> {
         io.has(&format!("{name}.manifest"))
     }
 
-    /// Opens the store named `name`: its newest manifest, the segments it names, and the valid
-    /// prefix of its journal, under the bench's one key.
+    /// docs/spec/storage/lsm.yaml, Opened, Journaled
     #[cfg(feature = "counters")]
     pub fn open(io: Arc<dyn Io>, name: &str) -> Result<Self, Error> {
         Self::spooled(io, name, Options::default())
     }
 
-    /// Opens the store named `name` to run by `options` under the bench's one key, its commits in
-    /// a [`crate::spool::Spool`], a file of `io`'s beside those `options.reserved` keeps.
+    /// docs/spec/storage/lsm.yaml, Opened, Journaled
     #[cfg(feature = "counters")]
     pub fn spooled(io: Arc<dyn Io>, name: &str, options: Options) -> Result<Self, Error> {
         let journal: Arc<dyn Journal> = Arc::new(crate::spool::Spool::open(
@@ -365,16 +330,14 @@ impl Engine {
         Self::open_with(io, name, options, &crate::cipher::bench(), &journal)
     }
 
-    /// The manifest of the store named `name` and the cipher it is sealed under, a new store's
-    /// first manifest published (docs/spec/storage/cipher.md, Store), and whether it was.
+    /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/cipher.md, Store
     fn keyed(
         io: &dyn Io,
         name: &str,
         key: &Key,
     ) -> Result<(Slots, Manifest, Arc<Cipher>, bool), Error> {
         let mut cipher = Cipher::new(key);
-        // Files a crash left that the newest manifest does not name go before any file is opened
-        // or created: in a pool of fixed size they could otherwise hold every slot.
+        // docs/spec/storage/lsm.yaml, Opened
         Self::collect(io, name, &Slots::newest(io, name, &cipher)?);
         let (slots, mut manifest) = Slots::open(io, name, &cipher)?;
         let fresh = manifest.version == 0;
@@ -387,9 +350,7 @@ impl Engine {
         Ok((slots, manifest, Arc::new(cipher), fresh))
     }
 
-    /// Opens the store named `name` to run by `options`, sealed under `key`, its commits in
-    /// `journal`. A store whose manifest `key` does not open is refused, corrupt, before any
-    /// other file is read.
+    /// docs/spec/storage/lsm.yaml, Opened
     pub fn open_with(
         io: Arc<dyn Io>,
         name: &str,
@@ -455,11 +416,7 @@ impl Engine {
         })
     }
 
-    /// The frozen and live logs of `manifest` as spans of `journal`'s batches, replayed: the
-    /// batches from the frozen log's first on, each one sequence past the one before; a batch
-    /// out of that order, or a store needing a batch the journal no longer holds, is the store's
-    /// own bytes lost (docs/spec/storage/outbox.md, Batch). A store whose first manifest this open
-    /// published (`fresh`) never committed, so the journal holds no batch of it.
+    /// docs/spec/storage/lsm.yaml, Opened; docs/spec/storage/end.md, Torn
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
@@ -506,8 +463,7 @@ impl Engine {
             for op in ops {
                 Self::replay(into, op, &mut along, stamp);
             }
-            // A frame that opened is the store's: a sort of it that fails answers the open
-            // `Indeterminate`, which the owner retries, never `Corrupt`, which resets the store.
+            // docs/spec/storage/segments.md, Sorted
             unsorted = into.settle(*stamp).is_err();
             next += 1;
             durable = durable.max(synced);
@@ -546,7 +502,7 @@ impl Engine {
         Ok((frozen, live, log))
     }
 
-    /// Applies one replayed operation to `mem`, stamped next.
+    /// docs/spec/storage/lsm.yaml, Opened
     fn replay(mem: &mut Mem, op: Framed<'_>, along: &mut crate::memtable::Along, stamp: &mut u64) {
         *stamp += 1;
         match op {
@@ -556,7 +512,7 @@ impl Engine {
         }
     }
 
-    /// What `state` holds, as a version readers pin.
+    /// docs/spec/storage/lsm.yaml, Versioned
     fn captured(state: &State, filtered: fn(&[u8]) -> bool) -> Version {
         Version {
             filtered,
@@ -569,12 +525,10 @@ impl Engine {
         }
     }
 
-    /// Publishes what `state` holds to readers, and lets go of each replaced segment no pinned
-    /// version still reads.
+    /// docs/spec/storage/lsm.yaml, Versioned
     fn publish(&self, state: &mut State) {
         let mut version = Self::captured(state, self.options.filtered);
-        // The replaced version may hold the last reference to a folded memtable: it is dropped
-        // after the pin's lock is released, and before the sweep counts the segments it held.
+        // docs/spec/storage/lsm.yaml, Versioned
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = Arc::get_mut(&mut current) {
             std::mem::swap(held, &mut version);
@@ -588,7 +542,7 @@ impl Engine {
         self.sweep(state);
     }
 
-    /// Lets go of each replaced segment no pinned version still reads.
+    /// docs/spec/storage/lsm.yaml, Versioned
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -608,13 +562,13 @@ impl Engine {
         });
     }
 
-    /// Ends the engine: durability became unknown, and nothing answers after.
+    /// docs/spec/storage/lsm.yaml, Failures
     fn end(&self, state: &mut State) {
         state.stage = Stage::Ended;
         self.publish(state);
     }
 
-    /// The version a reader reads, pinned: it stands whatever commits or steps follow.
+    /// docs/spec/storage/segments.md, Pin
     pub(crate) fn pin(&self) -> Result<Arc<Version>, Error> {
         let version = Arc::clone(&self.current.lock().unwrap_or_else(PoisonError::into_inner));
         match version.stage {
@@ -624,10 +578,7 @@ impl Engine {
         }
     }
 
-    /// Deletes every segment and log of the store that `manifest` does not name: what a crash
-    /// between a publish and its deletes, or during a fold or merge, left behind. A pool of
-    /// files holds a fixed number, so each would otherwise hold a slot for good. A delete that
-    /// fails leaves its file for the next open.
+    /// docs/spec/storage/lsm.yaml, Opened
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -657,14 +608,12 @@ impl Engine {
         Ok(state)
     }
 
-    /// The engine's version: it moves with every commit and nothing else, so two reads under one
-    /// version read one state. Folds and merges move no value and leave it.
+    /// docs/spec/storage/lsm.yaml, Versioned
     pub fn version(&self) -> Result<u64, Error> {
         Ok(self.pin()?.commits)
     }
 
-    /// The live value of `key` in `version`, copied once out of the memtable or the segment's
-    /// block that holds it.
+    /// docs/spec/storage/lsm.yaml, Point
     fn owned(version: &Version, key: &[u8], admit: Admit) -> Result<Option<Vec<u8>>, Error> {
         let mut found = None;
         version.read_with(key, admit, &mut |held| {
@@ -673,9 +622,7 @@ impl Engine {
         Ok(found)
     }
 
-    /// What reads cost so far, as plain integers: lookups and scans asked, entries scans stepped
-    /// onto, the segment blocks reads found cached or decoded from a file, the entries scans and
-    /// merges parsed from blocks, and the deletions folds and merges wrote.
+    /// docs/spec/storage/reads.md, Counts
     pub fn counters(&self) -> Counters {
         let (hits, misses, decoded) = self.cache.counts();
         Counters {
@@ -693,8 +640,7 @@ impl Engine {
         }
     }
 
-    /// The bytes the live and frozen memtables and their sorted runs hold, as made and as filled,
-    /// for the bench's resident count.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn tally(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;
@@ -711,8 +657,7 @@ impl Engine {
         Ok(tally)
     }
 
-    /// The keys and versions the live and frozen memtables and their sorted runs hold, for the
-    /// bench's count of records a write makes.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn census(&self) -> Result<[u64; 2], Error> {
         let state = self.state()?;
@@ -729,16 +674,12 @@ impl Engine {
         Ok(census)
     }
 
-    /// Drops every cached block and partition.
+    /// docs/spec/storage/lsm.yaml, Clock
     pub fn uncache(&self) {
         self.cache.clear();
     }
 
-    /// What the engine holds in memory, for the bench's floor: its memtables and sorted runs as
-    /// filled, the blocks and partitions its cache holds, its segments' tables (their partitions'
-    /// first keys and places, and range deletions), its segments, the bytes of the values its
-    /// memtables and runs hold, the sorted runs' share of the first, and the memtables and runs
-    /// as made.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn resident(&self) -> Result<[u64; 7], Error> {
         let [made, memtables] = self.tally()?;
@@ -778,20 +719,19 @@ impl Engine {
         Ok([state.log.size(), frozen])
     }
 
-    /// The store's key, which the store's arenas seal their records under.
+    /// docs/spec/storage/lsm.yaml, Sealed
     #[must_use]
     pub const fn cipher(&self) -> &Arc<Cipher> {
         &self.cipher
     }
 
-    /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows
-    /// with the deletions it steps over until a merge drops them, counted for the store's gates.
+    /// docs/spec/storage/reads.md, Counts
     pub fn steps(&self) -> u64 {
         self.steps.load(Ordering::Relaxed)
     }
 }
 
-/// docs/spec/storage/segments.md, Clear: its freeze, then its merge, the segment it writes.
+/// docs/spec/storage/segments.md, Clear
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Clear {
     Idle,
@@ -800,7 +740,7 @@ enum Clear {
     Merged(u64, Target),
 }
 
-/// docs/spec/storage/segments.md, Clear: every key, or the marked ones and the work wasted there.
+/// docs/spec/storage/segments.md, Clear
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     Whole,
@@ -817,47 +757,44 @@ struct Stored {
 }
 
 impl Stored {
-    /// docs/spec/storage/segments.md, Clear: what a deletion the logs hold hides.
+    /// docs/spec/storage/segments.md, Clear
     const fn mean(&self) -> u64 {
         self.valued / if self.values == 0 { 1 } else { self.values }
     }
 }
 
-/// What a merge's slice may write, has written, and the last key it wrote.
+/// docs/spec/storage/lsm.yaml, Planned
 struct Slice {
     budget: usize,
     written: usize,
     last: Vec<u8>,
 }
 
-/// Where a frozen log's fold stands after a slice.
+/// docs/spec/storage/lsm.yaml, Planned
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Progress {
-    /// No fold is under way: no frozen log remains, or the one the step froze is folded from the
-    /// next step on.
+    /// docs/spec/storage/lsm.yaml, Planned
     Done,
-    /// The fold is under way.
+    /// docs/spec/storage/lsm.yaml, Planned
     Unfolded,
-    /// The file bound holds the fold back until the merges under way finish.
+    /// docs/spec/storage/lsm.yaml, Bounded
     Held,
 }
 
-/// Writes staged over an engine. Dropping it abandons them.
+/// docs/spec/storage/lsm.yaml, Transacted
 pub struct Transaction {
     engine: Arc<Engine>,
     overlay: Layer,
-    /// The version every read answers from, for a snapshot; otherwise each read pins the
-    /// engine's current one.
+    /// docs/spec/storage/lsm.yaml, Transacted
     pinned: Option<Arc<Version>>,
-    /// What its scans keep from one to the next, lent by its owner ([`Self::lend`]); a scan
-    /// inside another's visit takes none.
+    /// docs/spec/storage/lsm.yaml, Scanned
     scratch: std::cell::Cell<Scratch>,
-    /// What its reads may cache of what they decode: a write's, no block.
+    /// docs/spec/storage/segments.md, Admission
     admit: Admit,
 }
 
 impl Transaction {
-    /// What a read asking `admit` admits: no block in a write's transaction.
+    /// docs/spec/storage/segments.md, Admission
     fn admitted(&self, admit: Admit) -> Admit {
         match (self.admit, admit) {
             (_, Admit::Pass) => Admit::Pass,
@@ -885,14 +822,13 @@ impl Transaction {
         }
     }
 
-    /// Hands the live value of `key` to `visit`, borrowed from the transaction, the memtable or
-    /// a cached block; answers whether there was one.
+    /// docs/spec/storage/lsm.yaml, Point
     #[cfg(feature = "counters")]
     pub fn read_with(&self, key: &[u8], visit: &mut dyn FnMut(&[u8])) -> Result<bool, Error> {
         self.read_as(key, self.admit, visit)
     }
 
-    /// [`Self::read_with`], keeping the blocks it decodes in the cache as `admit` says.
+    /// docs/spec/storage/lsm.yaml, Point
     pub fn read_as(
         &self,
         key: &[u8],
@@ -913,8 +849,7 @@ impl Transaction {
         }
     }
 
-    /// Hands the live value of each of `keys` to `visit` with its position among them; keys in
-    /// ascending order share lookups. Answers the seeks the engine made.
+    /// docs/spec/storage/lsm.yaml, Point
     pub fn read_many(
         &self,
         keys: &[&[u8]],
@@ -946,9 +881,7 @@ impl Transaction {
         Ok(out)
     }
 
-    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, borrowed from
-    /// the transaction, the memtable or a cached block, until it breaks: the caller copies what it
-    /// keeps.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub fn visit(
         &self,
         lower: Bound<&[u8]>,
@@ -960,7 +893,7 @@ impl Transaction {
         self.visit_as(lower, upper, order, limit, self.admit, visit)
     }
 
-    /// [`Self::visit`], keeping the blocks it decodes in the cache as `admit` says.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub fn visit_as(
         &self,
         lower: Bound<&[u8]>,
@@ -995,15 +928,12 @@ impl Transaction {
         self.engine.mark(walk)
     }
 
-    /// Stages `value` under `key`, both copied into the transaction's buffer.
+    /// docs/spec/storage/segments.md, Staged
     pub fn write(&mut self, key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) {
         self.staged_write(key.as_ref(), Some(value.as_ref()));
     }
 
-    /// Stages under `key` the value `encode` appends to the transaction's buffer, which it
-    /// writes there rather than into a buffer of its own the engine copies (docs/spec/storage/segments.md,
-    /// Staged); answers the value. `encode` only appends: the bytes before it are the
-    /// transaction's.
+    /// docs/spec/storage/segments.md, Staged
     pub fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
         #[cfg(feature = "counters")]
         crate::counted::TOUCHED.touch(crate::counted::Touch::Write, key);
@@ -1023,47 +953,45 @@ impl Transaction {
         }
     }
 
-    /// Deletes every key in `[lower, upper)`, including what the transaction staged there.
+    /// docs/spec/storage/segments.md, Staged
     pub fn delete_range(&mut self, lower: impl AsRef<[u8]>, upper: impl AsRef<[u8]>) {
         self.overlay.delete_range(lower.as_ref(), upper.as_ref());
     }
 
-    /// Opens a savepoint over what the transaction stages next (docs/spec/storage/durability.md,
-    /// Savepoint).
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn savepoint(&mut self) -> Savepoint {
         self.overlay.savepoint()
     }
 
-    /// Takes back what the transaction staged since `savepoint`, and closes it.
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn rollback_to(&mut self, savepoint: Savepoint) {
         self.overlay.rollback_to(savepoint);
     }
 
-    /// Keeps what the transaction staged since `savepoint`, and closes it.
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn release(&mut self, savepoint: Savepoint) {
         self.overlay.release(savepoint);
     }
 
-    /// Whether it staged a write.
+    /// docs/spec/storage/lsm.yaml, Transacted
     #[must_use]
     pub fn staged(&self) -> bool {
         !self.overlay.is_empty()
     }
 
-    /// Hands its scans what an earlier transaction's set up ([`Self::scratch`]), so a scan
-    /// allocates none of it again.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub fn lend(&self, scratch: Scratch) {
         self.scratch.set(scratch);
     }
 
-    /// What its scans set up, holding nothing they read, for a later transaction's.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub fn scratch(&self) -> Scratch {
         let mut scratch = self.scratch.take();
         scratch.release();
         scratch
     }
 
-    /// Commits every staged write as one frame; nothing staged commits nothing.
+    /// docs/spec/storage/lsm.yaml, Transacted
     pub fn commit(mut self, durable: bool) -> Result<(), Error> {
         if self.overlay.is_empty() {
             return if durable {
@@ -1085,9 +1013,7 @@ impl Drop for Transaction {
     }
 }
 
-/// What one in-process comparison of a memtable and the sorted run made from it counted: the log
-/// bytes its commits framed, the bytes each holds as filled, the keys and versions the memtable
-/// holds, and the median instructions per round of a point read of every key from each.
+/// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/segments.md, Sorted
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Probe {
@@ -1101,10 +1027,7 @@ pub struct Probe {
     pub sorts: Sorts,
 }
 
-/// What a log's commits cost in sorts (docs/spec/storage/segments.md, Sorted): the sorts, the
-/// bytes they wrote and the instructions their settles took, the most the memtable and run held
-/// at once (a sort's new run beside the old one and the memtable), and what the memtable and run
-/// held after each commit, summed.
+/// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/segments.md, Sorted
 #[cfg(feature = "counters")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Sorts {
@@ -1116,7 +1039,7 @@ pub struct Sorts {
     pub commits: u64,
 }
 
-/// Applies `batches` to one log's memtable as commits do, each settled as a commit settles it.
+/// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/segments.md, Sorted
 #[cfg(feature = "counters")]
 fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Error> {
     let held = |mem: &Mem| {
@@ -1156,9 +1079,7 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
     Ok(out)
 }
 
-/// Applies `batches` to one memtable as commits do, sorts it into a run, and reads every key from
-/// each, the two alternating for `rounds` rounds, `instructions` read around each pass; and
-/// counts the sorts the same commits cost, each settled as a commit settles it.
+/// docs/spec/storage/lsm.yaml, Counted; docs/spec/storage/segments.md, Sorted
 #[cfg(feature = "counters")]
 pub fn probe(
     batches: Vec<Batch>,

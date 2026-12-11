@@ -1,6 +1,4 @@
-//! A growing list kept in fixed-size pages: a push allocates at most one page and never moves
-//! what the list holds, so a builder's block and partition lists grow by a bounded amount in any
-//! one step, however large the segment.
+//! docs/spec/storage/lsm.yaml, Built
 
 use std::ops::{Index, IndexMut};
 
@@ -21,7 +19,7 @@ impl<T> Default for Pages<T> {
 }
 
 impl<T> Pages<T> {
-    /// Items a page holds; every item kept in pages is far smaller than a page.
+    /// docs/spec/storage/lsm.yaml, Built
     const PER: usize = PAGE_BYTES / std::mem::size_of::<T>();
 
     pub(crate) fn push(&mut self, item: T) {
@@ -40,7 +38,7 @@ impl<T> Pages<T> {
         self.len
     }
 
-    /// Empties it, keeping its first page.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn clear(&mut self) {
         self.pages.truncate(1);
         if let Some(page) = self.pages.first_mut() {

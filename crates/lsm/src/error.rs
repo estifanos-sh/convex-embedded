@@ -6,26 +6,24 @@ pub enum Error {
     Io { file: String, detail: String },
     #[error("{what} is corrupt: {detail}")]
     Corrupt { what: &'static str, detail: String },
-    /// A bound of the engine's format crossed: nothing was written.
+    /// docs/spec/storage/lsm.yaml, Failures
     #[error("{what} exceeds {bound}")]
     Limit {
         what: &'static str,
         bound: &'static str,
     },
-    /// A durable sync failed: what it covered may or may not be durable.
+    /// docs/spec/storage/lsm.yaml, Failures
     #[error("a durable sync failed; what it covered is indeterminate")]
     Indeterminate,
-    /// A commit's log write failed and the engine cut its frame from the log: the commit is not
-    /// applied, though a crash before the next sync may still keep it.
+    /// docs/spec/storage/lsm.yaml, Failures
     #[error(
         "a commit's log write failed; its frame was cut, and only a crash before the next sync keeps it"
     )]
     Withdrawn,
-    /// A durable sync failed on this instance earlier; the owner reopens the same files.
+    /// docs/spec/storage/lsm.yaml, Failures
     #[error("the engine ended after a failed durable sync")]
     Ended,
-    /// The engine is closing or closed: its close captured the log's end, and it takes no
-    /// commit past it; once closed, it answers no read.
+    /// docs/spec/storage/lsm.yaml, Failures
     #[error("the engine is closing and takes no more commits")]
     Fenced,
 }

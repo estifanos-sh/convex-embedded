@@ -1,6 +1,4 @@
-//! What a reader reads: the engine's state at one commit, immutable, swapped whole as commits,
-//! folds and merges publish. A reader pins one and reads it without the engine's lock: the live
-//! memtable up to the version's stamp, the frozen memtable, and the segments the version names.
+//! docs/spec/storage/lsm.yaml, Versioned
 
 use std::ops::Bound;
 use std::sync::Arc;
@@ -16,9 +14,7 @@ use crate::segment::{Lane, Near, RESTART, Reach, Segment};
 use crate::sorted::{Kept, Sorted};
 use crate::staged::{Layer, Staged};
 
-/// One log's writes: the memtable the latest commits landed in, every version of each key, over
-/// the run its earlier commits were sorted into, one entry a key, and the log's range deletions
-/// (docs/spec/storage/segments.md, Sorted).
+/// docs/spec/storage/segments.md, Sorted
 #[derive(Clone)]
 pub(crate) struct Mem {
     pub(crate) memtable: Arc<Memtable>,
@@ -36,19 +32,19 @@ impl Default for Mem {
     }
 }
 
-/// No range deletions: the shadow of a memtable whose log's deletions its sorted run carries.
+/// docs/spec/storage/lsm.yaml, Fragments
 static UNRANGED: Ranged = Ranged::EMPTY;
 
-/// docs/spec/storage/segments.md, Clear: what a scan stepped onto, and walked dead past its due.
+/// docs/spec/storage/segments.md, Clear
 pub(crate) struct Walk {
     pub(crate) stepped: u64,
     pub(crate) wasted: u64,
-    /// The first and last dead keys it stepped onto, once it wasted at least what it was due.
+    /// docs/spec/storage/segments.md, Clear
     pub(crate) dead: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl Walk {
-    /// The keys `[lower, upper)` its dead lie in.
+    /// docs/spec/storage/segments.md, Clear
     pub(crate) fn span(self) -> Option<Span> {
         let (first, last) = self.dead?;
         let (lower, mut upper) = if first <= last {
@@ -61,12 +57,12 @@ impl Walk {
     }
 }
 
-/// Keys `[lower, upper)`.
+/// docs/spec/storage/segments.md, Clear
 pub(crate) type Span = (Box<[u8]>, Box<[u8]>);
 
-/// What a memtable says of one key at a stamp.
+/// docs/spec/storage/lsm.yaml, Point
 enum Found<'a> {
-    /// Its value, borrowed from the memtable.
+    /// docs/spec/storage/lsm.yaml, Point
     Value(&'a [u8]),
     Deleted,
     Silent,
@@ -77,7 +73,7 @@ impl Mem {
         self.memtable.write(key, value, stamp);
     }
 
-    /// Shelves one commit's `values`, in the order its writes follow; answers where they lie.
+    /// docs/spec/storage/segments.md, Memtable
     pub(crate) fn shelve<'a>(
         &self,
         values: impl Iterator<Item = &'a [u8]> + Clone,
@@ -85,7 +81,7 @@ impl Mem {
         crate::memtable::Along::new(self.memtable.shelve(crate::memtable::packed(values)))
     }
 
-    /// Deletes every key in `[lower, upper)` from the operation stamped `stamp` on.
+    /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
         self.ranges.paint(lower, upper, stamp);
     }
@@ -94,10 +90,7 @@ impl Mem {
         self.memtable.is_empty() && self.sorted.is_none() && self.ranges.is_empty()
     }
 
-    /// Sorts the memtable into the run once it holds as many bytes as the run, so the memtable,
-    /// every version of each key, stays within half of what the two hold, the run grows by about a
-    /// third a sort, and the sorts write about twice the bytes logged
-    /// (docs/spec/storage/segments.md, Sorted). `stamp` is the last operation applied.
+    /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn settle(&mut self, stamp: u64) -> Result<(), Error> {
         let held = self.memtable.held();
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
@@ -107,7 +100,7 @@ impl Mem {
         self.sort(stamp)
     }
 
-    /// Sorts the memtable into the run whatever it holds: a frozen log's, which the fold reads.
+    /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn sort(&mut self, stamp: u64) -> Result<(), Error> {
         if self.memtable.is_empty() {
             return Ok(());
@@ -120,13 +113,12 @@ impl Mem {
         Ok(())
     }
 
-    /// The work a fold of its newest versions stands for: each key, value and nine bytes, a key
-    /// both the memtable and the run hold counted in each.
+    /// docs/spec/storage/segments.md, Weight
     pub(crate) fn work(&self) -> u64 {
         self.memtable.work() + self.sorted.as_deref().map_or_default(Sorted::work)
     }
 
-    /// Keys whose newest version is a deletion, and the work they stand for.
+    /// docs/spec/storage/segments.md, Weight
     pub(crate) fn deleted(&self) -> (u64, u64) {
         let (deleted, work) = self
             .sorted
@@ -138,7 +130,7 @@ impl Mem {
         )
     }
 
-    /// Keys it holds, deletions among them.
+    /// docs/spec/storage/segments.md, Weight
     pub(crate) fn len(&self) -> usize {
         self.memtable.len() + self.sorted.as_deref().map_or_default(Sorted::len)
     }
@@ -170,9 +162,7 @@ impl Mem {
         })
     }
 
-    /// Its entries a reader at `stamp` sees within the bounds, `None` for a deletion, as merge
-    /// members: the memtable's, then the run's, which carries the log's range deletions. Their
-    /// buffers come from `spare`, and go back to it through [`Member::spare`].
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn members<'a>(
         &'a self,
         (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
@@ -207,31 +197,27 @@ impl Mem {
     }
 }
 
-/// Where a memtable source reads its entries: the memtable's versions a reader sees, or the
-/// sorted run's, all stamped at the run's stamp.
+/// docs/spec/storage/lsm.yaml, Scanned
 enum Cursor<'a> {
     Fresh(crate::memtable::Entries<'a>),
     Sorted(crate::sorted::Entries<'a>, u64),
 }
 
-/// A memtable's or its sorted run's entries as a scan reads them: each value borrowed where it
-/// lies, in the memtable's shelf or the run's slab, and each key copied out, since neither keeps
-/// it whole, into one of two buffers. The merge holds at most the item it hands out and the head
-/// it reads past, so a buffer no item holds any more is refilled, and a scan allocates two.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) struct Copies<'a> {
     cursor: Cursor<'a>,
     mem: &'a Mem,
     keys: [Option<Arc<Copied>>; 2],
 }
 
-/// One key a memtable source copied out.
+/// docs/spec/storage/lsm.yaml, Scanned
 #[derive(Default, Clone)]
 pub(crate) struct Copied {
     pub(crate) key: Vec<u8>,
 }
 
 impl<'a> Copies<'a> {
-    /// Hands its buffers back to `spare`: its key buffers no item holds any more, and its run's.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn spare(self, spare: &mut Buffers) {
         for held in self.keys.into_iter().flatten() {
             if Arc::strong_count(&held) == 1 {
@@ -243,7 +229,7 @@ impl<'a> Copies<'a> {
         }
     }
 
-    /// A buffer no item holds: one of its two, else a new one.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn buffer(&mut self) -> Arc<Copied> {
         for held in &mut self.keys {
             if let Some(free) = held.take_if(|held| Arc::get_mut(held).is_some()) {
@@ -253,8 +239,7 @@ impl<'a> Copies<'a> {
         Arc::default()
     }
 
-    /// Copies the next key into `key` and answers its value, `None` for a deletion or a key a
-    /// range deletion stamped later hides; `None` once the walk ends.
+    /// docs/spec/storage/lsm.yaml, Scanned
     #[expect(
         clippy::option_option,
         reason = "the walk's end and a deletion are both answers a step gives"
@@ -300,19 +285,19 @@ impl<'a> Iterator for Copies<'a> {
     }
 }
 
-/// The engine's state at one commit.
+/// docs/spec/storage/lsm.yaml, Versioned
 pub(crate) struct Version {
     pub(crate) live: Mem,
     pub(crate) frozen: Option<Mem>,
-    /// Newest first.
+    /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) segments: Arc<[Arc<Segment>]>,
-    /// The stamp of the last operation it holds: a reader sees no later entry of `live`.
+    /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) stamp: u64,
-    /// Commits attempted when it was published: two reads under one count read one state.
+    /// docs/spec/storage/lsm.yaml, Versioned
     pub(crate) commits: u64,
     /// docs/spec/storage/close.md, Terminal
     pub(crate) stage: crate::maintenance::Stage,
-    /// Which keys the segments' filters hold (`Options::filtered`).
+    /// docs/spec/storage/lsm.yaml, Filtered
     pub(crate) filtered: fn(&[u8]) -> bool,
 }
 
@@ -321,8 +306,7 @@ impl Version {
         std::iter::once(&self.live).chain(self.frozen.as_ref())
     }
 
-    /// Hands the live value of `key` to `visit`, borrowed from a memtable or a segment's block;
-    /// answers whether there was one.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn read_with(
         &self,
         key: &[u8],
@@ -358,10 +342,7 @@ impl Version {
         Ok(false)
     }
 
-    /// Hands the live value of each of `keys` to `visit` with its position among them. Keys in
-    /// ascending order share their segment lookups: one within the blocks a segment last read is
-    /// found without a seek, so a batch of neighbouring keys costs about one seek per block it
-    /// spans. Answers the seeks it made.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn read_many(
         &self,
         overlay: &Layer,
@@ -419,9 +400,7 @@ impl Version {
         Ok(seeks)
     }
 
-    /// Hands up to `limit` live entries within the bounds to `visit`, in `order`, with
-    /// `overlay`'s writes and deletions over them, until it breaks; what the scan sets up comes
-    /// from the transaction's `scratch` and goes back to it.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn visit_over(
         &self,
         (overlay, scratch): (&Layer, &mut Scratch),
@@ -503,8 +482,7 @@ impl Version {
         let wasted = (dead + merge.hidden()).saturating_sub(fair);
         let (sources, held) = merge.into_parts();
         *heap = held;
-        // std collects a vector's own iterator in place, so the members, emptied, keep this
-        // scan's allocation for the next.
+        // docs/spec/storage/lsm.yaml, Scanned
         *members = sources
             .into_iter()
             .filter_map(|member| {
@@ -521,7 +499,7 @@ impl Version {
     }
 }
 
-/// Whether no key lies within the bounds.
+/// docs/spec/storage/lsm.yaml, Scanned
 fn crossed(lower: Bound<&[u8]>, upper: Bound<&[u8]>) -> bool {
     match (lower, upper) {
         (Bound::Included(low), Bound::Included(high)) => low > high,
@@ -542,11 +520,7 @@ fn ordered<'a>(
     Source::Overlay(overlay.within(lower, upper, descending))
 }
 
-/// What a transaction's scans keep from one to the next, which its owner lends it and takes back
-/// for the next transaction (`Transaction::lend`, `Transaction::scratch`), so a scan allocates
-/// none of it once one before it ran: each segment's lane, the merge's members and heap, the
-/// memtable sources' key buffers and the sorted runs' walks, and the first and last dead key a
-/// scan stepped onto. Taken back, it holds no block, partition or bytes read ahead.
+/// docs/spec/storage/lsm.yaml, Scanned
 #[derive(Default)]
 pub struct Scratch {
     lanes: Vec<Lane>,
@@ -558,13 +532,13 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// Lets go of what its scans read, keeping its buffers' room.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn release(&mut self) {
         self.lanes.iter_mut().for_each(Lane::release);
     }
 }
 
-/// The buffers a memtable's sources take: two key buffers each, and a sorted run's walk.
+/// docs/spec/storage/lsm.yaml, Scanned
 #[derive(Default)]
 pub(crate) struct Buffers {
     keys: Vec<Arc<Copied>>,

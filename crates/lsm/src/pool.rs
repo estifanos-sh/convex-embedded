@@ -1,21 +1,4 @@
-//! Named files over a fixed pool of raw files. A browser worker can open OPFS sync access handles
-//! only asynchronously, so the worker opens the whole pool before the engine runs and the engine
-//! names, creates, and deletes files inside it synchronously. A slot's header names the file it
-//! holds: `[magic u32][name length u32][name][checksum u32]`, the checksum over what precedes it,
-//! made durable by the file's own first sync. A delete truncates the slot to nothing and syncs
-//! that; a retire truncates it alone. A slot whose header is zeros, torn or fails its checksum is
-//! free; one that starts with another format's magic was written by something else, and the pool
-//! refuses to open over it, as it refuses two slots naming one file.
-//!
-//! Neither a new file's header nor a retired file's truncation needs a sync of its own. A power
-//! cut keeps any subset of a file's unsynced writes, so a reused slot can hold its old header, its
-//! new one, or a mixture of the two and of the bytes it held before; the checksum turns every
-//! mixture into a free slot, so a slot names only a file some header wholly named. The engine syncs
-//! every file before a manifest names it, which makes its header and the truncation of whatever
-//! the slot held before durable with it, and it retires only files no manifest names any more. A
-//! crash before that sync leaves a slot that is free or names a file no manifest names, an old one
-//! or the new one, and the next open deletes every such file, durably, before it opens or creates
-//! one. The engine deletes durably a name it may create again, so no two slots name one file.
+//! docs/spec/storage/lsm.yaml, Pooled
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -35,7 +18,7 @@ struct PoolFile {
 }
 
 impl PoolIo {
-    /// The pool over `slots`, reading which file each slot holds.
+    /// docs/spec/storage/lsm.yaml, Pooled
     pub fn open(slots: Vec<Arc<dyn File>>) -> Result<Self, Error> {
         let names = slots
             .iter()
@@ -43,9 +26,7 @@ impl PoolIo {
                 let mut header = vec![0; usize::try_from(HEADER).unwrap_or(4096)];
                 let read = slot.read(0, &mut header)?;
                 let header = &header[..read];
-                // A slot that starts with another format's magic belongs to something else, such
-                // as another store's database, and the pool never takes it over. One whose header
-                // is zeros or torn is free: its header never reached storage.
+                // docs/spec/storage/lsm.yaml, Pooled
                 let foreign = header
                     .iter()
                     .zip(MAGIC.to_le_bytes())
@@ -76,7 +57,7 @@ impl PoolIo {
         })
     }
 
-    /// The header naming `name`.
+    /// docs/spec/storage/lsm.yaml, Pooled
     fn header(name: &str) -> Vec<u8> {
         let mut header = MAGIC.to_le_bytes().to_vec();
         header.extend_from_slice(&length(name.len()).to_le_bytes());
@@ -102,7 +83,7 @@ impl PoolIo {
 }
 
 impl PoolIo {
-    /// Truncates `name`'s slot to nothing and frees it, syncing the truncation when `durable`.
+    /// docs/spec/storage/lsm.yaml, Pooled
     fn free(&self, name: &str, durable: bool) -> Result<(), Error> {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = names.iter().position(|held| held.as_deref() == Some(name)) {

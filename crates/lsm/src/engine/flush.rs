@@ -1,4 +1,4 @@
-//! A flush, a freeze and a fold, and the engine's close.
+//! docs/spec/storage/lsm.yaml, Engine
 
 use crate::Error;
 use crate::maintenance::{Maintenance, Stage};
@@ -12,9 +12,7 @@ use super::STEP;
 use super::{Clear, Engine, Fold, Frozen, Options, Progress, State, Target, Work};
 
 impl Engine {
-    /// Makes every commit so far durable, and with `ordered` the writes the caller ordered on
-    /// other files: the log syncs then even with nothing appended since its last, since on Apple
-    /// a barrier is made durable only by the next full sync of any file.
+    /// docs/spec/storage/lsm.yaml, Journaled; docs/spec/storage/durability.md, Fence
     pub fn flush(&self, ordered: bool) -> Result<(), Error> {
         let mut state = self.state()?;
         if ordered {
@@ -27,10 +25,7 @@ impl Engine {
         synced
     }
 
-    /// Freezes the log for a sliced fold: orders it, starts the next log, and publishes a manifest
-    /// naming both and `segments`, so later commits land in the next log while the frozen one is
-    /// folded. Answers the frozen log it displaced: a fold that just finished freezes the next in
-    /// the same publish that names its segment.
+    /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Journaled
     pub(super) fn freeze(
         &self,
         state: &mut State,
@@ -66,8 +61,7 @@ impl Engine {
         }))
     }
 
-    /// Whether the live log calls for a fold: it is past its backlog, or the engine is closing
-    /// and it holds anything.
+    /// docs/spec/storage/maintenance.md, Called
     pub(super) fn folds(&self, state: &State) -> bool {
         match state.stage {
             Stage::Open => state.log.size() > self.options.backlog,
@@ -76,11 +70,7 @@ impl Engine {
         }
     }
 
-    /// Writes up to about `budget` bytes of the frozen log's fold, or freezes the live log when
-    /// it calls for one, starting a fold when none is under way; once the segment is whole,
-    /// publishes it in the place of the frozen log and the segments it took in, and deletes that
-    /// log. Answers the work done and where the fold stands. A failed fold deletes its segment and
-    /// starts over at the next step.
+    /// docs/spec/storage/segments.md, Fold; docs/spec/storage/lsm.yaml, Planned
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -96,7 +86,7 @@ impl Engine {
             let clearing = self.clear_begin(&mut state);
             if state.frozen.is_none() && (self.folds(&state) || clearing) {
                 if state.stage == Stage::Open {
-                    // A freeze's syncs are a step's worth of work: the fold starts at the next.
+                    // docs/spec/storage/maintenance.md, Bounded
                     let segments = state.manifest.segments.clone();
                     self.freeze(&mut state, segments)?;
                     self.publish(&mut state);
@@ -184,12 +174,7 @@ impl Engine {
         Err(failed)
     }
 
-    /// Plans the frozen log's fold: it takes in the newest free segments the tier rule merges it
-    /// with, so no segment is written only to be merged at once, while its work stays within what
-    /// the store writes of each byte anyway, once by its fold and once a level: the commits
-    /// filling the next log owe no more a byte than that, and a deeper run, which the logs an open
-    /// replays need not wait on, follows as a merge. Answers its memtable, the segments it takes
-    /// in, whether they reach the oldest, and its segment's id.
+    /// docs/spec/storage/segments.md, Fold
     pub(super) fn fold_plan(
         &self,
         state: &mut State,
@@ -211,9 +196,7 @@ impl Engine {
         Some((mem, members, oldest, id))
     }
 
-    /// Publishes a whole fold's segment in the place of the frozen log and the segments it took
-    /// in, and answers that log, which the caller deletes. A live log that already calls for a
-    /// fold is frozen in the same publish, saving its sync.
+    /// docs/spec/storage/segments.md, Fold
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \
@@ -272,11 +255,7 @@ impl Engine {
         Ok(retired)
     }
 
-    /// How many of the `older` segments, newest first, a run whose newest weight is `weight`
-    /// takes in: each joins while the run before it reaches half its weight and the run stays
-    /// within `most`. A run must only reach half: one that had to reach the whole would never
-    /// merge a fold slightly smaller than the one before, and a store of shrinking folds would
-    /// keep one segment per fold.
+    /// docs/spec/storage/lsm.yaml, Planned; docs/spec/storage/segments.md, Tier
     pub(super) fn tier(weight: u64, older: &[Arc<Segment>], most: u64) -> usize {
         let mut total = weight;
         older
@@ -292,13 +271,7 @@ impl Engine {
             .count()
     }
 
-    /// The end of the newest run of `free` to merge, when it holds two segments at least: through
-    /// the oldest segment all newer ones together reach half the weight of. A merge of it leaves
-    /// every segment weighing more than twice all newer ones together, so a store keeps at most
-    /// log3(bytes / fold) + 1 segments whatever the sizes of its folds, and rewrites each byte
-    /// about as often. A segment's weight counts what its deletions hide, so the bytes newer
-    /// segments hide stay under half the oldest's, and a store at rest holds at most twice the
-    /// work of its live entries.
+    /// docs/spec/storage/segments.md, Tier, Rest
     pub(super) fn planned(free: &[Arc<Segment>]) -> Option<usize> {
         let mut newer: u64 = 0;
         let mut end = None;
@@ -325,10 +298,7 @@ impl Engine {
         }
     }
 
-    /// Captures the log's end as the close target, makes every commit to it durable, and
-    /// folds the log to it and finishes the merges under way in bounded steps; the engine takes
-    /// no commit after, and once closed lets go of its segments and cache and answers no read.
-    /// A close of a closed engine does nothing.
+    /// docs/spec/storage/close.md, Target, Steps
     #[cfg(feature = "counters")]
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
@@ -339,9 +309,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Ends the engine without making anything durable, for a store that keeps nothing past its
-    /// close: lets go of its memtables, segments and cache, and deletes its files, so a store in
-    /// memory frees what it held. Later calls answer as after a close.
+    /// docs/spec/storage/lsm.yaml, Opened
     pub fn discard(&self) -> Result<(), Error> {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state()?;
@@ -357,8 +325,7 @@ impl Engine {
         Self::delete(self.io.as_ref(), &self.name)
     }
 
-    /// Captures the close target and syncs the log to it: answers the target, or the one an
-    /// earlier close captured.
+    /// docs/spec/storage/close.md, Target
     pub(crate) fn close_capture(&self, state: &mut State) -> Result<(u64, u64), Error> {
         if let Stage::Fenced { target } = state.stage {
             return Ok(target);
@@ -375,7 +342,7 @@ impl Engine {
         Ok(target)
     }
 
-    /// The engine's maintenance state machine.
+    /// docs/spec/storage/maintenance.md, Machine
     #[must_use]
     pub fn maintenance(&self) -> Maintenance<'_> {
         Maintenance::new(self)

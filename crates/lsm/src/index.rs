@@ -1,32 +1,4 @@
-//! A segment's block index and Bloom filter, partitioned (`RocksDB`'s partitioned index and
-//! filters, wiki "Partitioned Index/Filters"): the blocks are cut into runs, each run's index one
-//! partition and its filter ([`crate::filter::Filter`]) another unit, both right after the run's
-//! blocks, which reads go through the block cache for: a point read probes the filter, then the
-//! partition, and a scan reads the partition alone. A segment keeps resident only its table
-//! ([`Table`]): the first key and places of each partition, its range deletions and its counts,
-//! some 24 bytes and a key a partition. A builder writes each partition and filter as they fill
-//! ([`PART`]), so it holds one partition's index and key hashes, never a whole segment's.
-//!
-//! Both levels search first keys alike ([`Firsts`]): `[count u32][prefix length u32][prefix]`, a
-//! `[word u64]` each, a `[key end u32]` each (where its first key's bytes past the prefix end in
-//! the heap), then the heap. The prefix is the one every first key shares, and a word the eight
-//! bytes of a first key past it, big-endian and zero-padded. Words order as their keys do
-//! wherever they differ, so a search compares words, branch-free, and compares whole keys only
-//! among those whose words tie with the key's (Graefe's "poor man's normalized keys").
-//!
-//! A partition ([`Part`]): `[number u64]` (its first block's number in the segment), `[start
-//! u64]` (where that block starts in the file), `[before u64]` (the work of the entries before
-//! it), its blocks' [`Firsts`], `[end u64]` a block (where it ends in the file), then `[work u64]`
-//! a block (the work of its entries and those before it). Its filter, right after it, holds the
-//! keys of its blocks that `Options::filtered` admits. A key past a block's last reads that block
-//! and finds nothing there, which its filter makes rare.
-//!
-//! The table: its partitions' [`Firsts`], `[at u64]`, `[size u32]`, `[filter u32]` (its filter's
-//! size, right after it) and `[number u32]` a partition, the segment's block count `[u32]`, its
-//! largest key `[length u32][last]`, its range deletions `[count u32]` and `[lower length
-//! u32][lower][upper length u32][upper]` each, the work its entries stand for `[work u64]`, the
-//! entries it holds that are values `[values u64]`, the bytes its deletions hide in older segments
-//! `[hidden u64]`, and the segment's own id `[id u64]`.
+//! docs/spec/storage/lsm.yaml, Format, Firsts; docs/spec/storage/segments.md, Partitions
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -37,15 +9,13 @@ use crate::frame::length;
 use crate::pages::Pages;
 use crate::range::Ranges;
 
-/// Bytes of index and filter a partition closes at, once a block closes past them: `RocksDB`'s
-/// `metadata_block_size`, so a point read's partition and filter cost about a block's.
+/// docs/spec/storage/lsm.yaml, Firsts
 pub(crate) const PART: usize = 4 * 1024;
 
-/// Bytes a page of keys holds; a key longer gets a page of its own.
+/// docs/spec/storage/lsm.yaml, Built
 const KEY_PAGE: usize = 16_384;
 
-/// Keys end to end in pages that never grow past what they were made with, so the keys already
-/// held never move.
+/// docs/spec/storage/lsm.yaml, Built
 #[derive(Default)]
 pub(crate) struct Keys {
     places: Pages<Key>,
@@ -84,7 +54,7 @@ impl Keys {
         &self.pages[place.page as usize][start..start + place.len as usize]
     }
 
-    /// Empties it, keeping its first page.
+    /// docs/spec/storage/lsm.yaml, Built
     fn clear(&mut self) {
         self.places.clear();
         self.pages.truncate(1);
@@ -94,11 +64,11 @@ impl Keys {
     }
 }
 
-/// Units a builder has closed, in order: each one's first key and place.
+/// docs/spec/storage/lsm.yaml, Built
 pub(crate) struct Closed<P> {
     places: Pages<P>,
     firsts: Keys,
-    /// The first keys' bytes.
+    /// docs/spec/storage/lsm.yaml, Built
     bytes: usize,
 }
 
@@ -135,14 +105,14 @@ impl<P> Closed<P> {
         self.firsts.get(number)
     }
 
-    /// Empties it, keeping what it allocated.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn clear(&mut self) {
         self.places.clear();
         self.firsts.clear();
         self.bytes = 0;
     }
 
-    /// The prefix every first key shares: the first's and the last's.
+    /// docs/spec/storage/lsm.yaml, Built
     fn prefix(&self) -> &[u8] {
         let Some(last) = self.len().checked_sub(1) else {
             return &[];
@@ -151,13 +121,13 @@ impl<P> Closed<P> {
         &first[..common(first, last)]
     }
 
-    /// The bytes its [`Firsts`] take, encoded.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn encoded(&self) -> usize {
         let (count, prefix) = (self.len(), self.prefix().len());
         8 + prefix + count * 12 + self.bytes - count * prefix
     }
 
-    /// Appends its [`Firsts`] to `out`.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         let prefix = self.prefix();
         let count = self.len();
@@ -179,13 +149,12 @@ impl<P> Closed<P> {
     }
 }
 
-/// How many leading bytes `a` and `b` share.
+/// docs/spec/storage/lsm.yaml, Firsts
 pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
-/// The first eight bytes of `key`, big-endian and zero-padded: a key orders below another
-/// whenever its word does.
+/// docs/spec/storage/lsm.yaml, Firsts
 pub(crate) fn word(key: &[u8]) -> u64 {
     let mut bytes = [0; 8];
     let take = key.len().min(8);
@@ -193,7 +162,7 @@ pub(crate) fn word(key: &[u8]) -> u64 {
     u64::from_be_bytes(bytes)
 }
 
-/// A little-endian word of `bytes` at `at`, which a decode checked lies within them.
+/// docs/spec/storage/lsm.yaml, Firsts
 fn u64_at(bytes: &[u8], at: usize) -> u64 {
     bytes
         .get(at..)
@@ -215,14 +184,14 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment table", detail.to_owned())
 }
 
-/// Reads a unit's fields in order, each checked to lie within it.
+/// docs/spec/storage/lsm.yaml, Format
 struct Cursor<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Cursor<'a> {
-    /// The next `size` bytes and their place, past which it moves.
+    /// docs/spec/storage/lsm.yaml, Format
     fn take(&mut self, size: usize) -> Result<(Range<usize>, &'a [u8]), Error> {
         let taken = self
             .bytes
@@ -255,14 +224,13 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
-    /// A `[length u32][bytes]` field.
+    /// docs/spec/storage/lsm.yaml, Format
     fn field(&mut self) -> Result<&'a [u8], Error> {
         let size = self.u32()?;
         Ok(self.take(size)?.1)
     }
 
-    /// Where `count` little-endian words of `N` bytes start, each at least `floor` and the one
-    /// before, and past them with `strict`.
+    /// docs/spec/storage/lsm.yaml, Format
     fn ascending<const N: usize>(
         &mut self,
         count: usize,
@@ -289,7 +257,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// The first keys of a level's units, laid out in its owner's bytes as a search reads them.
+/// docs/spec/storage/lsm.yaml, Firsts
 #[derive(Clone, Copy)]
 struct Firsts {
     count: usize,
@@ -323,14 +291,14 @@ impl Firsts {
         &bytes[self.prefix]
     }
 
-    /// Unit `number`'s first key past the prefix.
+    /// docs/spec/storage/lsm.yaml, Firsts
     fn suffix<'b>(&self, bytes: &'b [u8], number: usize) -> &'b [u8] {
         let end = |number: usize| u32_at(bytes, self.keys + number * 4) as usize;
         let start = number.checked_sub(1).map_or_default(end);
         &bytes[self.heap + start..self.heap + end(number)]
     }
 
-    /// How unit `number`'s first key orders against `key`.
+    /// docs/spec/storage/lsm.yaml, Firsts
     fn order(&self, bytes: &[u8], number: usize, key: &[u8]) -> Ordering {
         let prefix = self.prefix(bytes);
         let lead = key.get(..prefix.len()).unwrap_or(key);
@@ -341,7 +309,7 @@ impl Firsts {
         }
     }
 
-    /// The first unit whose first key is past `key`, or is `key` itself unless `inclusive`.
+    /// docs/spec/storage/lsm.yaml, Firsts
     fn bound(&self, bytes: &[u8], key: &[u8], inclusive: bool) -> usize {
         let prefix = self.prefix(bytes);
         let lead = key.get(..prefix.len()).unwrap_or(key);
@@ -369,7 +337,7 @@ impl Firsts {
         low
     }
 
-    /// How many words lie below `word`, found without a branch on the words.
+    /// docs/spec/storage/lsm.yaml, Firsts
     fn rank(&self, bytes: &[u8], word: u64) -> usize {
         let words = bytes[self.words..self.words + self.count * 8]
             .as_chunks::<8>()
@@ -393,8 +361,7 @@ impl Firsts {
     }
 }
 
-/// Where a partition lies, as a builder records it: its place in the file, its filter's size
-/// right after it, and its first block.
+/// docs/spec/storage/lsm.yaml, Built
 pub(crate) struct Placed {
     pub(crate) at: u64,
     pub(crate) size: u32,
@@ -402,19 +369,18 @@ pub(crate) struct Placed {
     pub(crate) number: u32,
 }
 
-/// Where a block ends, as a builder records it, and the work through its entries.
+/// docs/spec/storage/lsm.yaml, Built
 pub(crate) struct Ended {
     pub(crate) end: u64,
     pub(crate) work: u64,
 }
 
-/// One partition of a segment's block index, read in place: in the buffer its file was
-/// read into, its tag past its end, since a shrink to its length would copy it whole.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) struct Part {
     bytes: Vec<u8>,
-    /// The segment it belongs to.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) segment: u64,
-    /// The segment's number of its first block.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) number: usize,
     start: u64,
     before: u64,
@@ -424,8 +390,7 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    /// Appends the partition of `blocks`, the first numbered `number` in the segment and
-    /// starting at `start` after entries of `before` work.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn encode(
         (number, start, before): (usize, u64, u64),
         blocks: &Closed<Ended>,
@@ -443,13 +408,12 @@ impl Part {
         }
     }
 
-    /// The bytes the partition of `blocks` takes.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn encoded(blocks: &Closed<Ended>) -> usize {
         24 + blocks.encoded() + blocks.len() * 16
     }
 
-    /// The partition in `bytes`, of segment `segment`, its offsets checked so every read of it
-    /// stays within it.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn decode(bytes: Vec<u8>, segment: u64) -> Result<Self, Error> {
         let mut cursor = Cursor {
             bytes: &bytes,
@@ -479,17 +443,17 @@ impl Part {
         })
     }
 
-    /// The bytes it holds, as the cache counts them: what it allocated.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn held(&self) -> usize {
         std::mem::size_of::<Self>() + self.bytes.capacity()
     }
 
-    /// Whether it indexes the segment's block `number`.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn has(&self, number: usize) -> bool {
         number >= self.number && number - self.number < self.firsts.count
     }
 
-    /// The segment's number of its last block.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn last(&self) -> usize {
         self.number + self.firsts.count - 1
     }
@@ -498,20 +462,20 @@ impl Part {
         u64_at(&self.bytes, self.ends + local * 8)
     }
 
-    /// Where the segment's block `number`, which it indexes, starts in the file.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn at(&self, number: usize) -> u64 {
         (number - self.number)
             .checked_sub(1)
             .map_or(self.start, |before| self.end(before))
     }
 
-    /// The bytes block `number` takes in the file.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn size(&self, number: usize) -> u32 {
         let local = number - self.number;
         u32::try_from(self.end(local) - self.at(number)).unwrap_or(u32::MAX)
     }
 
-    /// The work of the entries before block `number`.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn before(&self, number: usize) -> u64 {
         (number - self.number)
             .checked_sub(1)
@@ -520,21 +484,18 @@ impl Part {
             })
     }
 
-    /// How block `number`'s first key orders against `key`.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn order(&self, number: usize, key: &[u8]) -> Ordering {
         self.firsts.order(&self.bytes, number - self.number, key)
     }
 
-    /// The segment's number of its first block whose first key is past `key` (or is `key` unless
-    /// `inclusive`), its blocks' end when none is: for a key its range holds, the end of the
-    /// blocks before it.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
         self.number + self.firsts.bound(&self.bytes, key, inclusive)
     }
 }
 
-/// A sealed segment's table, read in place and resident: its partitions, last key, range
-/// deletions, work, the bytes its deletions hide and the id of the segment that wrote it.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) struct Table {
     bytes: Box<[u8]>,
     firsts: Firsts,
@@ -542,7 +503,7 @@ pub(crate) struct Table {
     sizes: usize,
     filters: usize,
     numbers: usize,
-    /// Its blocks.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) blocks: usize,
     /// docs/spec/storage/segments.md, Partitions
     first: Box<[u8]>,
@@ -555,8 +516,7 @@ pub(crate) struct Table {
 }
 
 impl Table {
-    /// Appends the table of partitions `parts` over `blocks` blocks, `last` the largest key, then
-    /// `ranges` and the segment's work, values, hidden bytes and id.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn encode(
         parts: &Closed<Placed>,
         (blocks, last): (usize, &[u8]),
@@ -592,13 +552,12 @@ impl Table {
         }
     }
 
-    /// The bytes the table of `parts` takes, with `ranges` bytes of range deletions and a last
-    /// key of `last` bytes.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn encoded(parts: &Closed<Placed>, ranges: usize, last: usize) -> usize {
         parts.encoded() + parts.len() * 20 + 8 + last + 4 + ranges + 32
     }
 
-    /// The table in `bytes`, its offsets checked so every read of it stays within it.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
         let mut cursor = Cursor {
             bytes: &bytes,
@@ -661,13 +620,13 @@ impl Table {
         })
     }
 
-    /// The bytes it holds.
+    /// docs/spec/storage/lsm.yaml, Format
     #[cfg(feature = "counters")]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes.len()
     }
 
-    /// Where partition `part` lies in the file, and its bytes.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn place(&self, part: usize) -> (u64, u32) {
         (
             u64_at(&self.bytes, self.ats + part * 8),
@@ -675,7 +634,7 @@ impl Table {
         )
     }
 
-    /// Where partition `part`'s filter lies in the file, and its bytes.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn filter(&self, part: usize) -> (u64, u32) {
         let (at, size) = self.place(part);
         (
@@ -684,7 +643,7 @@ impl Table {
         )
     }
 
-    /// The segment's number of partition `part`'s first block; its block count past the last.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn number(&self, part: usize) -> usize {
         if part >= self.firsts.count {
             return self.blocks;
@@ -692,7 +651,7 @@ impl Table {
         u32_at(&self.bytes, self.numbers + part * 4) as usize
     }
 
-    /// The partition indexing block `number`.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn holding(&self, number: usize) -> usize {
         let (mut low, mut high) = (0, self.firsts.count);
         while low + 1 < high {
@@ -706,24 +665,23 @@ impl Table {
         low
     }
 
-    /// How block `number`'s first key orders against `key`, when it is the first of its
-    /// partition: answered from the table alone.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn order(&self, number: usize, key: &[u8]) -> Option<Ordering> {
         let part = self.holding(number);
         (self.number(part) == number).then(|| self.firsts.order(&self.bytes, part, key))
     }
 
-    /// The partition whose blocks' range holds `key`: the last whose first key is at most `key`.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn containing(&self, key: &[u8]) -> Option<usize> {
         self.firsts.bound(&self.bytes, key, true).checked_sub(1)
     }
 
-    /// The first partition whose first key is past `key`, or is `key` unless `inclusive`.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn bound(&self, key: &[u8], inclusive: bool) -> usize {
         self.firsts.bound(&self.bytes, key, inclusive)
     }
 
-    /// Whether `key` lies within the segment's keys, by two comparisons.
+    /// docs/spec/storage/lsm.yaml, Firsts
     pub(crate) fn within(&self, key: &[u8]) -> bool {
         self.firsts.count > 0
             && self.firsts.order(&self.bytes, 0, key) != Ordering::Greater
@@ -738,8 +696,7 @@ impl Table {
         &self.bytes[self.last]
     }
 
-    /// The partitions that may hold a key within the bounds, `first..=last`, or `None` when none
-    /// can.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn overlapping(
         &self,
         lower: Bound<&[u8]>,

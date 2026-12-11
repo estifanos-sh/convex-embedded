@@ -1,24 +1,4 @@
-//! An immutable sorted run. Blocks of entries, each `[length u32][size u32]` then the entries and
-//! the block's restarts packed ([`crate::block`]) and sealed at the block's number under the
-//! segment's salt, `length` bytes of them unpacking to `size` bytes, then the tag, which covers
-//! them, the header, the segment's id and where the block lies (docs/spec/storage/cipher.md,
-//! Units; Nonce). An entry is
-//! `[shared varint][suffix length varint][suffix][value varint]` and, when present, the
-//! value: the key is the first `shared` bytes of the key before it in the block then the suffix,
-//! so keys that share a table, partition and index prefix store it once per run of entries; the
-//! value varint is 0 for a deletion and the value's length plus one otherwise. Every
-//! `RESTART`th entry, from the first, shares nothing and so holds its whole key: a restart. The
-//! entries are followed by each restart's offset `[u32]` and their count `[u32]`, so a read finds
-//! a key in a block unpacked, by a search of its restarts and a walk of one run, and the cache
-//! keeps blocks unpacked. Each run of blocks is followed by its partition of the block index
-//! ([`crate::index::Part`]), sealed at `PARTS` past its number under the salt, then its Bloom
-//! filter ([`crate::filter::Filter`]), sealed at `FILTERS` past its number, each read through the
-//! cache like a block (docs/spec/storage/segments.md, Partitions). Then the
-//! segment's table ([`crate::index::Table`]), resident from open: its partitions' first keys and
-//! places, its range deletions, the work its entries stand for ([`Segment::work`]), the bytes its
-//! deletions hide in older segments ([`Segment::hidden`]) and the segment's own id, which an open
-//! checks against the id it was asked for, so a file never stands for another segment, sealed as
-//! one message; then a footer `[table offset u64][table length u32][nonce 12][tag 16][magic u32]`.
+//! docs/spec/storage/lsm.yaml, Format; docs/spec/storage/cipher.md, Units, Nonce; docs/spec/storage/segments.md, Partitions
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -35,117 +15,103 @@ use crate::range::Ranges;
 use crate::{Error, File, Io};
 
 const BLOCK: usize = 4 * 1024;
-/// Bytes of closed blocks a builder writes at once: an OPFS write costs about 4 µs a call beside
-/// its bytes, so 16 KiB writes move 3.5 GB/s in Chromium where 256 KiB writes move 12.
+/// docs/spec/storage/lsm.yaml, Built
 pub(crate) const WRITE: usize = 256 * 1024;
-/// Bytes a scan's first read of uncached blocks takes: one block, so a short scan reads about
-/// what it returns. Each later read of the same scan doubles it, up to `READAHEAD_MAX`.
+/// docs/spec/storage/lsm.yaml, Scanned
 const READAHEAD: usize = BLOCK;
-/// The readahead of every segment a scan or merge reads together: each one's share is its most.
+/// docs/spec/storage/lsm.yaml, Scanned
 const READAHEAD_MAX: usize = 512 * 1024;
-/// Blocks a scan caches like a point read's before it caches the rest cold: a short scan repeats
-/// like a point read, and a long one must not evict the working set.
+/// docs/spec/storage/lsm.yaml, Scanned
 const CACHED: usize = 2;
 pub(crate) const FOOTER: usize = 16 + NONCE + TAG;
-/// Blocks of one input a merge's hot check looks at for one block it writes: an output block
-/// holds about one input block's entries, and a few more cover the edges of its range.
+/// docs/spec/storage/segments.md, Hot
 const HOT: usize = 8;
 const MAGIC: u32 = 0x4c53_4d3b;
-/// A block's length and size.
+/// docs/spec/storage/lsm.yaml, Format
 const HEADER: usize = 8;
-/// Where a segment's table is sealed under its salt: past every block's number.
+/// docs/spec/storage/lsm.yaml, Sealed
 const TABLE: u64 = u64::MAX;
-/// Where a segment's partitions are sealed under its salt, each at this plus its number: past
-/// every block's number, below the table's.
+/// docs/spec/storage/lsm.yaml, Sealed
 const PARTS: u64 = 1 << 63;
 /// docs/spec/storage/cipher.md, Nonce
 const FILTERS: u64 = PARTS | 1 << 62;
-/// Entries from one restart to the next: a read of a key walks at most this many.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) const RESTART: usize = 16;
 
-/// Where a block lies in its file, and its bytes.
+/// docs/spec/storage/lsm.yaml, Format
 type Site = (u64, u32);
 
 pub(crate) struct Segment {
     pub(crate) id: u64,
     file: Arc<dyn File>,
     cipher: Arc<Cipher>,
-    /// The salt its blocks are sealed under, each at its number, its partitions past `PARTS`
-    /// and its table at [`TABLE`] (docs/spec/storage/cipher.md, Nonce).
+    /// docs/spec/storage/lsm.yaml, Sealed; docs/spec/storage/cipher.md, Nonce
     salt: [u8; NONCE],
     table: Table,
     cache: Arc<Cache>,
-    /// The work its entries stand for: each key, value and nine bytes, as folds and merges count
-    /// it, so which runs merge is a function of the entries.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) work: u64,
-    /// The entries it holds that are values, not deletions.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) values: u64,
-    /// The bytes its deletions hide in the segments older than it when it was written: each
-    /// deletion's the entry it hides, and each range's the blocks it spans.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) hidden: u64,
 }
 
-/// A segment being written, one entry at a time, so a merge can write it across many calls. Its
-/// file becomes a segment only when `finish` syncs it. It holds the open block, the open
-/// partition's block index and key hashes, and its partitions' first keys and places, never a
-/// whole segment's index or filter (docs/spec/storage/segments.md, Partitions).
+/// docs/spec/storage/lsm.yaml, Built; docs/spec/storage/segments.md, Partitions
 pub(crate) struct Builder {
     id: u64,
     file: Arc<dyn File>,
     at: u64,
     out: Vec<u8>,
-    /// The open partition's closed blocks: each one's first key, end and work.
+    /// docs/spec/storage/lsm.yaml, Built
     blocks: Closed<Ended>,
-    /// The partitions written: each one's first key and place.
+    /// docs/spec/storage/lsm.yaml, Built
     parts: Closed<Placed>,
-    /// Blocks closed so far.
+    /// docs/spec/storage/lsm.yaml, Built
     count: usize,
-    /// Where the open partition's first block starts, and the work of the entries before it.
+    /// docs/spec/storage/lsm.yaml, Built
     start: u64,
     before: u64,
-    /// The hashes of the keys `filtered` admits in the open partition's blocks and the open block.
+    /// docs/spec/storage/lsm.yaml, Built
     hashes: Vec<u64>,
-    /// Scratch a partition's filter is built in, and the units encoded and sealed in.
+    /// docs/spec/storage/lsm.yaml, Built
     bits: Vec<u64>,
     unit: Vec<u8>,
-    /// The first and last keys of the block closed last, which a merge's hot check reads.
+    /// docs/spec/storage/lsm.yaml, Built
     closed_first: Vec<u8>,
     closed_last: Vec<u8>,
     block: Vec<u8>,
-    /// The open block's first key, while it holds an entry.
+    /// docs/spec/storage/lsm.yaml, Built
     first: Vec<u8>,
-    /// The key pushed last into the open block, which the next one shares its prefix with.
+    /// docs/spec/storage/lsm.yaml, Built
     last: Vec<u8>,
-    /// The open block's restarts: where each lies in it.
+    /// docs/spec/storage/lsm.yaml, Built
     restarts: Vec<u32>,
-    /// Entries in the open block.
+    /// docs/spec/storage/lsm.yaml, Built
     entries: usize,
     filtered: fn(&[u8]) -> bool,
     work: u64,
     values: u64,
     hidden: u64,
-    /// Entry bytes the blocks in `out` hold, and those written since the file last synced:
-    /// writes and syncs are paced by the entries.
+    /// docs/spec/storage/lsm.yaml, Built
     buffered: usize,
     unsynced: u64,
-    /// The entries of the block closed last, and whether `closed` has answered it yet: a merge
-    /// caches it when the blocks it replaces were hot.
+    /// docs/spec/storage/lsm.yaml, Built
     last_block: Vec<u8>,
     fresh: bool,
-    /// The block being closed, packed.
+    /// docs/spec/storage/lsm.yaml, Built
     packed: Vec<u8>,
     packer: block::Packer,
     cipher: Arc<Cipher>,
-    /// The salt drawn for this file, which the footer stores: no other builder seals under it.
+    /// docs/spec/storage/lsm.yaml, Built
     salt: [u8; NONCE],
 }
 
-/// Entry bytes a builder writes between syncs, so the sync that finishes a large segment covers
-/// only its tail.
+/// docs/spec/storage/lsm.yaml, Built
 const SYNC_EVERY: u64 = 8 * 1024 * 1024;
 
 impl Builder {
-    /// A builder of segment `id`, whose filters hold the keys `filtered` admits.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn open(
         io: &dyn Io,
         base: &str,
@@ -194,7 +160,7 @@ impl Builder {
         self.id
     }
 
-    /// The block closed since the last call, once: its number and its first and last keys.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn closed(&mut self) -> Option<(usize, &[u8], &[u8])> {
         if !std::mem::take(&mut self.fresh) {
             return None;
@@ -203,13 +169,12 @@ impl Builder {
         Some((number, &self.closed_first, &self.closed_last))
     }
 
-    /// The bytes of the block closed last.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) const fn closed_size(&self) -> usize {
         self.last_block.len()
     }
 
-    /// Caches the block closed last under this segment, as a block reads keep hitting, so the
-    /// segment serves them once it is published. Costs a copy of one block.
+    /// docs/spec/storage/segments.md, Hot
     pub(crate) fn carry(&self, cache: &Cache) -> Result<(), Error> {
         let Some(number) = self.count.checked_sub(1) else {
             return Ok(());
@@ -219,12 +184,12 @@ impl Builder {
         Ok(())
     }
 
-    /// Counts `bytes` of older segments its deletions hide.
+    /// docs/spec/storage/segments.md, Weight
     pub(crate) fn hide(&mut self, bytes: u64) {
         self.hidden = self.hidden.saturating_add(bytes);
     }
 
-    /// Appends an entry; entries come sorted and unique by key.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn push(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<(), Error> {
         if (self.filtered)(key) {
             self.hashes.push(filter::hash(key));
@@ -313,7 +278,7 @@ impl Builder {
         Ok(())
     }
 
-    /// Writes the open partition after its blocks, their index, then the filter of their keys.
+    /// docs/spec/storage/lsm.yaml, Built
     fn close_part(&mut self) {
         let Some(last) = self.blocks.len().checked_sub(1) else {
             return;
@@ -370,8 +335,7 @@ impl Builder {
         Ok(())
     }
 
-    /// Work its seal has left, as [`Self::seal`] spends it: the open block's and partition's
-    /// bytes, and the table, which grows with each partition written until the seal.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn sealing(&self) -> u64 {
         let part = if !self.blocks.is_empty() || !self.block.is_empty() {
             Part::encoded(&self.blocks) + Filter::bytes(self.hashes.len())
@@ -381,10 +345,7 @@ impl Builder {
         (self.block.len() + part + Table::encoded(&self.parts, 0, self.last.len()) + FOOTER) as u64
     }
 
-    /// Writes what follows the last entry: the open block, the open partition, the table and the
-    /// footer, then syncs the file, and hands the builder to `then`, which may carry the block
-    /// it closed last. Answers the bytes written. The table holds some 24 bytes and a key a
-    /// partition, so it is written whole.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn seal(
         mut self,
         ranges: &Ranges,
@@ -446,7 +407,7 @@ pub(crate) struct Sealed {
 }
 
 impl Sealed {
-    /// The segment it wrote, its table read in place from what the seal encoded.
+    /// docs/spec/storage/lsm.yaml, Built
     pub(crate) fn finish(self, cache: &Arc<Cache>) -> Segment {
         let Self {
             builder: this,
@@ -466,16 +427,15 @@ impl Sealed {
     }
 }
 
-/// One block unpacked: its entries and restarts.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) struct Block {
     bytes: Vec<u8>,
-    /// Where its entries end in `bytes`: its restarts follow.
+    /// docs/spec/storage/lsm.yaml, Format
     end: usize,
     restarts: usize,
 }
 
-/// One entry as it lies in a block's entries: the length its key shares with the key before it,
-/// the rest of the key, and where its value lies, `None` for a deletion.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) struct Entry<'a> {
     pub(crate) shared: usize,
     pub(crate) suffix: &'a [u8],
@@ -489,7 +449,7 @@ fn malformed(detail: &str) -> Error {
     Error::corrupt("segment block", detail.to_owned())
 }
 
-/// The footer's table offset, table length, salt and tag, when its magic is ours.
+/// docs/spec/storage/lsm.yaml, Format
 fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; TAG])> {
     let (table_at, rest) = footer.split_first_chunk::<8>()?;
     let (length, rest) = rest.split_first_chunk::<4>()?;
@@ -505,7 +465,7 @@ fn footer_fields(footer: &[u8; FOOTER]) -> Option<(u64, u32, [u8; NONCE], [u8; T
     })
 }
 
-/// How many leading bytes `a` and `b` share, compared eight bytes at a time.
+/// docs/spec/storage/lsm.yaml, Format
 pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
     let (left, _) = a.as_chunks::<8>();
     let (right, _) = b.as_chunks::<8>();
@@ -518,7 +478,7 @@ pub(crate) fn common(a: &[u8], b: &[u8]) -> usize {
 }
 
 impl Block {
-    /// The additional data of the block of segment `id` at `at` whose header is `head`.
+    /// docs/spec/storage/lsm.yaml, Sealed
     fn data(cipher: &Cipher, id: u64, at: u64, head: [u8; 8]) -> Data {
         Data::new(
             Kind::Block,
@@ -527,7 +487,7 @@ impl Block {
         )
     }
 
-    /// The packed length and the size the block at the start of `bytes` names.
+    /// docs/spec/storage/lsm.yaml, Format
     fn head(bytes: &[u8]) -> Result<(usize, usize, [u8; 8]), Error> {
         let head: [u8; 8] = *bytes.first_chunk().ok_or_else(|| malformed("truncated"))?;
         let word =
@@ -535,7 +495,7 @@ impl Block {
         Ok((word(0) as usize, word(4) as usize, head))
     }
 
-    /// Opens in place the block `number` that `segment` stores at `at` in `bytes`.
+    /// docs/spec/storage/lsm.yaml, Sealed
     fn unseal(segment: &Segment, number: usize, at: u64, bytes: &mut [u8]) -> Result<(), Error> {
         let (cipher, id) = (&*segment.cipher, segment.id);
         let (packed, _, head) = Self::head(bytes)?;
@@ -553,7 +513,7 @@ impl Block {
         Ok(())
     }
 
-    /// The block an opened `bytes` hold: its header, then its entries and restarts packed.
+    /// docs/spec/storage/lsm.yaml, Format
     fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let (packed, size, _) = Self::head(bytes)?;
         let end = HEADER
@@ -565,8 +525,7 @@ impl Block {
         Self::open(block::unpack(body, size)?)
     }
 
-    /// The block `bytes` hold: its entries, then its restarts, which must each lie within the
-    /// entries, in order, the first at their start.
+    /// docs/spec/storage/lsm.yaml, Format
     fn open(bytes: Vec<u8>) -> Result<Self, Error> {
         let count = bytes
             .last_chunk()
@@ -596,7 +555,7 @@ impl Block {
         Ok(block)
     }
 
-    /// Its entries and restarts, borrowed.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) const fn view(&self) -> View<'_> {
         View {
             bytes: self.bytes.as_slice(),
@@ -617,7 +576,7 @@ impl Block {
         self.view().entry(at)
     }
 
-    /// The bytes it holds, as the cache counts them: what it allocated.
+    /// docs/spec/storage/lsm.yaml, Clock
     pub(crate) fn size(&self) -> usize {
         std::mem::size_of::<Self>() + self.bytes.capacity()
     }
@@ -635,19 +594,17 @@ impl Block {
     }
 }
 
-/// One block's entries and restarts as they lie unpacked, borrowed from a cached block or from a
-/// memtable's sorted run, which keeps its blocks in the same encoding.
+/// docs/spec/storage/lsm.yaml, Format
 #[derive(Clone, Copy)]
 pub(crate) struct View<'a> {
     bytes: &'a [u8],
-    /// Where its entries end in `bytes`: its restarts follow.
+    /// docs/spec/storage/lsm.yaml, Format
     end: usize,
     restarts: usize,
 }
 
 impl<'a> View<'a> {
-    /// The block `bytes` hold, its restarts' count in its last four bytes, written by this
-    /// process: its restarts are not checked as an opened file's are.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
         let count = bytes
             .last_chunk()
@@ -660,22 +617,22 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The entries' bytes.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn entries(self) -> &'a [u8] {
         &self.bytes[..self.end]
     }
 
-    /// Where its entries end: past the last.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) const fn end(self) -> usize {
         self.end
     }
 
-    /// Restarts it holds.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) const fn restarts(self) -> usize {
         self.restarts
     }
 
-    /// Where restart `number` lies among the entries; `open` checked each.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn restart(self, number: usize) -> usize {
         let at = self.end + number * 4;
         let mut word = [0; 4];
@@ -683,9 +640,9 @@ impl<'a> View<'a> {
         u32::from_le_bytes(word) as usize
     }
 
-    /// The entry at `at` among the entries, and where the next starts.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn entry(self, at: usize) -> Result<(Entry<'a>, usize), Error> {
-        // The block's tag held when it was read, so its varints are read lax.
+        // docs/spec/storage/lsm.yaml, Format
         let mut cursor = value::Lax::new(self.entries().get(at..).unwrap_or_default());
         let parsed = (|| {
             let shared = cursor.usize()?;
@@ -709,7 +666,7 @@ impl<'a> View<'a> {
         Ok((entry, at + cursor.at()))
     }
 
-    /// The whole key restart `number` holds.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn restart_key(self, number: usize) -> Result<&'a [u8], Error> {
         let (entry, _) = self.entry(self.restart(number))?;
         if entry.shared != 0 {
@@ -718,9 +675,7 @@ impl<'a> View<'a> {
         Ok(entry.suffix)
     }
 
-    /// Hands what the block holds for `key` to `visit`: its value, or `None` for its deletion;
-    /// answers whether it holds the key. A search of the restarts, then a walk of one run that
-    /// compares each key as it lies, never rebuilding one.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn find(
         self,
         key: &[u8],
@@ -732,22 +687,20 @@ impl<'a> View<'a> {
         self.walk(key, (self.restart(run), self.run_end(run)), visit)
     }
 
-    /// [`Self::find`] within one restart run, its entries from `at` up to `stop`.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn walk(
         self,
         key: &[u8],
         (at, stop): (usize, usize),
         visit: &mut dyn FnMut(Option<&'a [u8]>),
     ) -> Result<bool, Error> {
-        // The block's tag held when it was read, so its varints are read lax, by one cursor over
-        // the run rather than one an entry.
+        // docs/spec/storage/lsm.yaml, Point
         let run = self
             .entries()
             .get(at..stop)
             .ok_or_else(|| malformed("a restart run outside the entries"))?;
         let mut cursor = value::Lax::new(run);
-        // The bytes the key before shares with `key`, and that key's length: a key sharing more
-        // with the key before than that key shares with `key` orders as that key did, below.
+        // docs/spec/storage/lsm.yaml, Point
         let (mut matched, mut previous) = (0, 0);
         while cursor.at() < run.len() {
             let parsed = (|| {
@@ -767,8 +720,7 @@ impl<'a> View<'a> {
             }
             previous = shared + suffix.len();
             if shared <= matched {
-                // One scan finds both the bytes the entry shares with `key` past its prefix and
-                // the first byte they differ at, which orders them.
+                // docs/spec/storage/lsm.yaml, Point
                 let rest = key.get(shared..).unwrap_or_default();
                 let same = common(suffix, rest);
                 match suffix.get(same).cmp(&rest.get(same)) {
@@ -784,8 +736,7 @@ impl<'a> View<'a> {
         Ok(false)
     }
 
-    /// The restart run the key `bound` falls in: the last whose first key is at most `bound`, if
-    /// any is.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn run(self, bound: &[u8]) -> Result<Option<usize>, Error> {
         let (mut low, mut high) = (0, self.restarts);
         while low < high {
@@ -799,7 +750,7 @@ impl<'a> View<'a> {
         Ok(low.checked_sub(1))
     }
 
-    /// Where restart run `number` ends among the entries.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn run_end(self, number: usize) -> usize {
         if number + 1 < self.restarts {
             self.restart(number + 1)
@@ -809,8 +760,7 @@ impl<'a> View<'a> {
     }
 }
 
-/// Entries of one block with their keys rebuilt, which a scan hands out by slot. The values stay
-/// where they lie in the block.
+/// docs/spec/storage/lsm.yaml, Scanned
 #[derive(Default)]
 pub(crate) struct Keyed {
     block: Option<Arc<Block>>,
@@ -819,9 +769,9 @@ pub(crate) struct Keyed {
 }
 
 struct Slot {
-    /// Where the key ends in `keys`: it starts where the slot before's ends.
+    /// docs/spec/storage/lsm.yaml, Scanned
     key: u32,
-    /// The value's place among the block's entries; `None` for a deletion.
+    /// docs/spec/storage/lsm.yaml, Scanned
     value: Option<(u32, u32)>,
 }
 
@@ -843,7 +793,7 @@ impl Keyed {
         Some(&self.block.as_deref()?.entries()[start..start + size as usize])
     }
 
-    /// Starts over on `block`, keeping what it allocated.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn reset(&mut self, block: &Arc<Block>) {
         if self.slots.capacity() == 0 {
             self.slots.reserve(RESTART);
@@ -866,7 +816,7 @@ impl Keyed {
 }
 
 impl Block {
-    /// The work of its entries within `[lower, upper)`: each key, value and nine bytes.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn within(&self, lower: &[u8], upper: &[u8]) -> Result<u64, Error> {
         let mut at = self.run(lower)?.map_or_default(|run| self.restart(run));
         let (mut key, mut bytes) = (Vec::new(), 0);
@@ -885,7 +835,7 @@ impl Block {
     }
 }
 
-/// Rebuilds in `key`, which holds the key before it, the key `entry` holds.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) fn rebuild(key: &mut Vec<u8>, entry: &Entry<'_>) -> Result<(), Error> {
     if entry.shared > key.len() {
         return Err(malformed("a prefix longer than the key before it"));
@@ -911,22 +861,17 @@ fn short(key: &[u8], lower: Bound<&[u8]>) -> bool {
     }
 }
 
-/// Where a scan stands in the block it reads.
+/// docs/spec/storage/lsm.yaml, Scanned
 enum Place {
-    /// It reads the next block.
+    /// docs/spec/storage/lsm.yaml, Scanned
     Next,
-    /// Ascending: the next entry starts at this offset.
+    /// docs/spec/storage/lsm.yaml, Scanned
     At(usize),
-    /// Descending: the runs below this restart run are still to read, the last one first.
+    /// docs/spec/storage/lsm.yaml, Scanned
     Below(usize),
 }
 
-/// The entries of one segment's blocks within the bounds, in the scan's order, their keys rebuilt
-/// only as the scan reaches them: ascending, from the restart run the lower bound falls in, in
-/// slices that double from one entry to a restart run's, each key built on `key`, the one before;
-/// descending, one restart run at a time from the one the upper bound falls in. A scan that stops
-/// early parses about the entries it returns. Each slice refills the one before's buffer once the
-/// merge has let go of its slots, else the spare one, which its [`Lane`] keeps past the scan.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) struct Entries<'a> {
     blocks: Blocks<'a>,
     lower: Bound<&'a [u8]>,
@@ -936,12 +881,11 @@ pub(crate) struct Entries<'a> {
     key: &'a mut Vec<u8>,
     current: Option<Arc<Keyed>>,
     spare: &'a mut Option<Arc<Keyed>>,
-    /// The next slot of `current` to hand out: ascending, from its first; descending, the slot
-    /// past it, from its last.
+    /// docs/spec/storage/lsm.yaml, Scanned
     slot: usize,
     take: usize,
     end: End,
-    /// Whether the blocks were narrowed to the bounds.
+    /// docs/spec/storage/lsm.yaml, Scanned
     bounded: bool,
 }
 
@@ -959,7 +903,7 @@ impl End {
 }
 
 impl Entries<'_> {
-    /// Places the scan at the start of `block` in its direction.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn enter(&mut self, block: Arc<Block>) -> Result<(), Error> {
         self.key.clear();
         self.place = if self.blocks.descending {
@@ -979,7 +923,7 @@ impl Entries<'_> {
         Ok(())
     }
 
-    /// Rebuilds the block's next slice into `keyed`; answers the entries it parsed.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn fill(&mut self, keyed: &mut Keyed) -> Result<usize, Error> {
         let Some(block) = self.block.as_ref() else {
             return Ok(0);
@@ -1044,7 +988,7 @@ impl Entries<'_> {
         Ok(parsed)
     }
 
-    /// Seeks within the slice handed out when it reaches `key`, whose block the index has passed.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn within(&mut self, key: &[u8]) -> bool {
         let Some(current) = &self.current else {
             return false;
@@ -1075,8 +1019,7 @@ impl Entries<'_> {
         reached
     }
 
-    /// The buffer the next slice fills: the last one's once nothing holds its slots, else the
-    /// spare's, else a new one; the last one becomes the spare when still held.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn reuse(&mut self) -> Arc<Keyed> {
         let spare = match self.current.take() {
             Some(mut held) => {
@@ -1096,7 +1039,7 @@ impl Entries<'_> {
 }
 
 impl Drop for Entries<'_> {
-    /// Leaves the slice it handed out last to its lane, for the next scan to refill.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn drop(&mut self) {
         if self.spare.is_none() {
             *self.spare = self.current.take();
@@ -1122,7 +1065,7 @@ impl<'a> Entries<'a> {
         }
     }
 
-    /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn seek(&mut self, key: &'a [u8]) {
         if self.end.reached() || self.within(key) {
             return;
@@ -1178,8 +1121,7 @@ impl<'a> Entries<'a> {
         Ok(())
     }
 
-    /// Narrows the blocks to read, which the table bounded by partitions, to those the bounds
-    /// reach, once: the far end's partition first, so the near end's stays held for the walk.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn bound(&mut self) -> Result<(), Error> {
         if std::mem::replace(&mut self.bounded, true) {
             return Ok(());
@@ -1211,7 +1153,7 @@ impl<'a> Entries<'a> {
         Ok(())
     }
 
-    /// The first block a scan from `lower` reads.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn low(
         segment: &Segment,
         lower: Bound<&[u8]>,
@@ -1228,7 +1170,7 @@ impl<'a> Entries<'a> {
         })
     }
 
-    /// The last block a scan to `upper` reads, if any.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn high(
         segment: &Segment,
         upper: Bound<&[u8]>,
@@ -1306,8 +1248,7 @@ impl<'a> Iterator for Entries<'a> {
     }
 }
 
-/// Consecutive blocks of one segment a batched read decoded together, from block `first`, and
-/// the one its keys, which ascend, have reached.
+/// docs/spec/storage/lsm.yaml, Point
 pub(crate) struct Run {
     first: usize,
     blocks: Vec<Arc<Block>>,
@@ -1324,9 +1265,7 @@ impl Run {
     }
 }
 
-/// What a walk of ascending lookups in one segment keeps from one lookup to the next: the
-/// partition and filter it last read, the block it last read, and the run of blocks a batched
-/// read last decoded. Each serves the next lookup while the key lies in it.
+/// docs/spec/storage/lsm.yaml, Point
 #[derive(Default)]
 pub(crate) struct Near {
     part: Option<Arc<Part>>,
@@ -1335,8 +1274,7 @@ pub(crate) struct Near {
     run: Option<Run>,
 }
 
-/// How far a batched read reaches past the key it looks up: its last key, and the keys it has
-/// left, this one among them.
+/// docs/spec/storage/lsm.yaml, Point
 #[derive(Clone, Copy)]
 pub(crate) struct Reach<'a> {
     pub(crate) last: &'a [u8],
@@ -1403,7 +1341,7 @@ impl Segment {
         })
     }
 
-    /// The additional data of the partition or filter of segment `id` at `at`.
+    /// docs/spec/storage/lsm.yaml, Sealed
     fn unit_data(kind: Kind, cipher: &Cipher, id: u64, at: u64) -> Data {
         Data::new(
             kind,
@@ -1434,19 +1372,18 @@ impl Segment {
         Ok(bytes)
     }
 
-    /// The bytes its table holds in memory.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn table_bytes(&self) -> usize {
         self.table.bytes()
     }
 
-    /// What the tier rule weighs it at: its work and the bytes its deletions hide, so a run of
-    /// deletions merges with the segments holding what they deleted.
+    /// docs/spec/storage/segments.md, Weight
     pub(crate) fn weight(&self) -> u64 {
         self.work.saturating_add(self.hidden)
     }
 
-    /// Partition `part`, from the cache or its file; a merge's read reads it past the cache.
+    /// docs/spec/storage/lsm.yaml, Point
     fn part(&self, part: usize, admit: Admit) -> Result<Arc<Part>, Error> {
         let touch = admit != Admit::Pass;
         if let Some(held) = self.cache.part(self.id, part, touch) {
@@ -1496,7 +1433,7 @@ impl Segment {
         kept.as_deref().ok_or_else(beyond)
     }
 
-    /// Partition `part`, kept in `held` for the lookups after it.
+    /// docs/spec/storage/lsm.yaml, Point
     fn part_at<'h>(
         &self,
         part: usize,
@@ -1513,7 +1450,7 @@ impl Segment {
         held.as_deref().ok_or_else(beyond)
     }
 
-    /// The partition indexing block `number`, kept in `held` for the lookups after it.
+    /// docs/spec/storage/lsm.yaml, Point
     fn holding<'h>(
         &self,
         number: usize,
@@ -1534,8 +1471,7 @@ impl Segment {
             .ok_or_else(beyond)
     }
 
-    /// How block `number`'s first key orders against `key`: from the table for a partition's
-    /// first block, else from its partition.
+    /// docs/spec/storage/lsm.yaml, Point
     fn order(
         &self,
         number: usize,
@@ -1549,7 +1485,7 @@ impl Segment {
         }
     }
 
-    /// Whether block `number`'s range holds `key`.
+    /// docs/spec/storage/lsm.yaml, Point
     fn covers(
         &self,
         number: usize,
@@ -1562,7 +1498,7 @@ impl Segment {
                 || self.order(number + 1, key, held, admit)? == Ordering::Greater))
     }
 
-    /// The block that would hold `key`: the last whose first key is at most `key`, if any is.
+    /// docs/spec/storage/lsm.yaml, Point
     fn containing(
         &self,
         key: &[u8],
@@ -1578,8 +1514,7 @@ impl Segment {
             .checked_sub(1))
     }
 
-    /// The first block whose first key is past `key`, or is `key` itself unless `inclusive`: the
-    /// end of the blocks before it.
+    /// docs/spec/storage/lsm.yaml, Point
     fn bound(
         &self,
         key: &[u8],
@@ -1593,7 +1528,7 @@ impl Segment {
         }
     }
 
-    /// The work of the entries before block `number`; past the last, all of them.
+    /// docs/spec/storage/lsm.yaml, Point
     fn before(
         &self,
         number: usize,
@@ -1606,10 +1541,7 @@ impl Segment {
         Ok(self.holding(number, held, admit)?.before(number))
     }
 
-    /// The bytes a range deletion of `[lower, upper)` hides here: the blocks wholly within it,
-    /// by the block index, at the work each records, and the entries within it of the two blocks
-    /// at its edges, by reading them, so a range costs a search and two blocks at most. A merge
-    /// asks it, so it reads past the cache.
+    /// docs/spec/storage/segments.md, Weight; docs/spec/storage/lsm.yaml, Point
     pub(crate) fn spanned(
         &self,
         lower: &[u8],
@@ -1638,7 +1570,7 @@ impl Segment {
         Ok(bytes)
     }
 
-    /// Block `number`, read past the cache and kept in `near` for the lookups after it.
+    /// docs/spec/storage/lsm.yaml, Point
     fn passing(&self, number: usize, near: &mut Near) -> Result<Arc<Block>, Error> {
         if let Some((_, block)) = near.block.as_ref().filter(|(at, _)| *at == number) {
             return Ok(Arc::clone(block));
@@ -1650,9 +1582,7 @@ impl Segment {
         Ok(block)
     }
 
-    /// The block that may hold `key`, whose filter hash is `hash`, by the table, the partition's
-    /// filter and the partition: its number and place, or `None` when the segment cannot hold the
-    /// key. A key the filter rules out reads no partition.
+    /// docs/spec/storage/lsm.yaml, Point
     fn find(
         &self,
         key: &[u8],
@@ -1676,10 +1606,7 @@ impl Segment {
         Ok(Some((number, (part.at(number), part.size(number)))))
     }
 
-    /// The work of what the segment holds for `key`, whose filter hash is `hash`: its key, value
-    /// and nine bytes, `None` when it holds nothing. A merge's lookups ascend, so each reuses
-    /// `near`, the partition and block the last one read, while the key lies in them, and reads
-    /// past the cache.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn weigh(
         &self,
         key: &[u8],
@@ -1707,11 +1634,7 @@ impl Segment {
         Ok(work)
     }
 
-    /// Whether reads keep hitting a cached block of this segment holding keys from `first` to
-    /// `last` that `take` accepts, handed the block's segment and number and the bytes it holds.
-    /// Looks at no more than `HOT` blocks, by the partitions the cache holds alone, so a check
-    /// reads nothing, and costs nothing for a segment the cache holds no block of: a block reads
-    /// hit was found through its partition, which a query's read admitted beside it.
+    /// docs/spec/storage/segments.md, Hot
     pub(crate) fn hot(
         &self,
         first: &[u8],
@@ -1749,14 +1672,12 @@ impl Segment {
         false
     }
 
-    /// Keys deleted in this segment and anything older; its own entries are newer than them.
+    /// docs/spec/storage/lsm.yaml, Format
     pub(crate) fn ranges(&self) -> &Ranges {
         &self.table.ranges
     }
 
-    /// Hands what the segment holds for `key`, whose filter hash is `hash`, to `visit`, borrowed
-    /// from its block: the value, or `None` for its deletion. Answers whether the segment holds
-    /// the key.
+    /// docs/spec/storage/lsm.yaml, Point
     pub(crate) fn read(
         &self,
         key: &[u8],
@@ -1770,8 +1691,7 @@ impl Segment {
         self.block(number, place, admit)?.find(key, visit)
     }
 
-    /// The block of `run` whose range holds `key`, moving it on past the blocks before; `None`
-    /// when `key` lies before the block reached or past the run.
+    /// docs/spec/storage/lsm.yaml, Point
     fn reach(
         &self,
         run: &mut Run,
@@ -1793,9 +1713,7 @@ impl Segment {
         Ok(None)
     }
 
-    /// [`Self::read`] for one key of an ascending batch: a key within the blocks the batch last
-    /// read here (`near`) is found there without the filter or the cache. The blocks the batch
-    /// reads become `near`'s, and cost one seek.
+    /// docs/spec/storage/lsm.yaml, Point
     #[expect(
         clippy::too_many_arguments,
         reason = "a batched lookup: the key, its hash and reach, what the batch keeps, its seeks, \
@@ -1832,10 +1750,7 @@ impl Segment {
         }
     }
 
-    /// Block `number`, read with the uncached blocks after it in its partition that the batch
-    /// will reach when it has at least one key left for each: a batch of neighbouring keys reads
-    /// its blocks in one file read, and a sparse one reads only the blocks it needs. The batch
-    /// holds the run, so a block the cache does not keep is still decoded once.
+    /// docs/spec/storage/lsm.yaml, Point
     fn ahead(
         &self,
         number: usize,
@@ -1892,7 +1807,7 @@ impl Segment {
         Ok(Run::new(number, blocks))
     }
 
-    /// Block `number`, which lies at `place`: from the cache, or its file, cached as `admit` says.
+    /// docs/spec/storage/lsm.yaml, Point; docs/spec/storage/segments.md, Admission
     fn block(&self, number: usize, (at, size): Site, admit: Admit) -> Result<Arc<Block>, Error> {
         let touch = admit == Admit::Cache;
         if let Some(block) = self.cache.read(self.id, number, touch) {
@@ -1909,10 +1824,7 @@ impl Segment {
         Ok(block)
     }
 
-    /// Entries within the bounds, ascending or descending, tombstones included, read through
-    /// `lane`, whose reader keeps what it read ahead for the next scan of the segment it is
-    /// handed to. The table bounds the blocks by partition; the scan's first step narrows them by
-    /// the partitions at its ends.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -1955,26 +1867,22 @@ impl Segment {
     }
 }
 
-/// The blocks a scan of one segment read ahead and has not yet handed out, and the size of its
-/// next read. A merge keeps one for each member across its slices, so a slice that stops partway
-/// through what the last read took resumes there, never reading those bytes again.
+/// docs/spec/storage/lsm.yaml, Scanned
 struct Reader {
     window: usize,
     most: usize,
     buffer: Vec<u8>,
     buffered: std::ops::Range<usize>,
-    /// Where each block of `buffered` lies in the file and its bytes.
+    /// docs/spec/storage/lsm.yaml, Scanned
     places: Vec<Site>,
-    /// Which blocks of `buffered` are opened in place: a later scan handed the reader decodes them
-    /// again without opening them twice.
+    /// docs/spec/storage/lsm.yaml, Scanned
     opened: Vec<bool>,
-    /// The partition its scans last read.
+    /// docs/spec/storage/lsm.yaml, Scanned
     part: Option<Arc<Part>>,
 }
 
 impl Reader {
-    /// A reader for one of `sources` segments read together: each one's share of one readahead,
-    /// so a scan or merge holds about one however many segments it reads.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn new(sources: usize) -> Self {
         Self {
             window: READAHEAD,
@@ -1987,7 +1895,7 @@ impl Reader {
         }
     }
 
-    /// As [`Self::new`] made it, its buffers' room kept: a new scan reads nothing the last left.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn reset(&mut self, sources: usize) {
         self.window = READAHEAD;
         self.most = (READAHEAD_MAX / sources.max(1)).max(READAHEAD);
@@ -1997,9 +1905,7 @@ impl Reader {
     }
 }
 
-/// One segment's share of the scans that read it: the reader, the key its entries are rebuilt
-/// on and the slice they are handed out in, each kept from one scan to the next, so a scan after
-/// the first allocates none of them.
+/// docs/spec/storage/lsm.yaml, Scanned
 pub(crate) struct Lane {
     reader: Reader,
     key: Vec<u8>,
@@ -2007,7 +1913,7 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    /// A lane for one of `sources` segments read together.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn new(sources: usize) -> Self {
         Self {
             reader: Reader::new(sources),
@@ -2016,13 +1922,12 @@ impl Lane {
         }
     }
 
-    /// Ready for a new scan of one of `sources` segments.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn reset(&mut self, sources: usize) {
         self.reader.reset(sources);
     }
 
-    /// Lets go of what its scans read: the partition, the bytes read ahead and the block its
-    /// slice was rebuilt from, keeping the room of its keys and slots.
+    /// docs/spec/storage/lsm.yaml, Scanned
     pub(crate) fn release(&mut self) {
         self.reader.part = None;
         self.reader.buffer = Vec::new();
@@ -2033,19 +1938,17 @@ impl Lane {
     }
 }
 
-/// The blocks a scan reads, in its order. A run of uncached blocks of one partition comes in one
-/// file read, the run growing from `READAHEAD` to the reader's most bytes; past its first `CACHED`
-/// blocks the scan caches what it reads cold.
+/// docs/spec/storage/lsm.yaml, Scanned
 struct Blocks<'a> {
     segment: &'a Segment,
-    /// The blocks still to yield, `low..=high`.
+    /// docs/spec/storage/lsm.yaml, Scanned
     low: usize,
     high: usize,
     descending: bool,
     reader: &'a mut Reader,
-    /// Blocks yielded so far.
+    /// docs/spec/storage/lsm.yaml, Scanned
     read: usize,
-    /// The block yielded last.
+    /// docs/spec/storage/lsm.yaml, Scanned
     last: usize,
     admit: Admit,
 }
@@ -2100,9 +2003,7 @@ impl Blocks<'_> {
         Ok(block)
     }
 
-    /// The blocks one read takes to reach `number`, in the scan's direction: consecutive blocks
-    /// of its partition within the window, `number` among them, their places in the reader's,
-    /// in file order. Answers the first.
+    /// docs/spec/storage/lsm.yaml, Scanned
     fn run(&mut self, number: usize) -> Result<usize, Error> {
         let reader = &mut *self.reader;
         let part = self.segment.holding(number, &mut reader.part, self.admit)?;

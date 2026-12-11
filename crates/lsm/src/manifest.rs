@@ -4,21 +4,17 @@ use crate::cipher::{Cipher, Data, Kind, NONCE, TAG};
 use crate::{Error, File, Io};
 
 const SLOT: u64 = 4096;
-/// A slot's nonce and payload length, before its sealed payload and tag.
+/// docs/spec/storage/lsm.yaml, Manifest
 const HEAD: usize = NONCE + 4;
 
-/// What a store is: the log generation that continues it, the sequence of that log's first
-/// frame, the frozen log a fold under way is writing into a segment, and the segments that hold
-/// everything before, newest first. Two fixed slots hold the two latest versions; a publish
-/// overwrites the older one, so a torn publish leaves the other. Each slot is sealed under the
-/// store's key, and names the store's id, which every other unit's additional data carries.
+/// docs/spec/storage/lsm.yaml, Manifest
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Manifest {
     pub(crate) version: u64,
     pub(crate) store: [u8; 16],
     pub(crate) generation: u64,
     pub(crate) first: u64,
-    /// The frozen log's generation and first sequence; its frames all precede `first`.
+    /// docs/spec/storage/lsm.yaml, Manifest
     pub(crate) frozen: Option<(u64, u64)>,
     pub(crate) segments: Vec<u64>,
 }
@@ -38,8 +34,7 @@ fn foreign() -> Error {
 }
 
 impl Slots {
-    /// The newest manifest the store's slots hold, read without creating their file; before the
-    /// first publish, the empty store.
+    /// docs/spec/storage/lsm.yaml, Manifest
     pub(crate) fn newest(io: &dyn Io, name: &str, cipher: &Cipher) -> Result<Manifest, Error> {
         let path = format!("{name}.manifest");
         if !io.has(&path)? {
@@ -48,7 +43,7 @@ impl Slots {
         Self::read(io.open(&path)?.as_ref(), cipher)
     }
 
-    /// The slots, and the newest manifest they hold; before the first publish, the empty store.
+    /// docs/spec/storage/lsm.yaml, Manifest
     pub(crate) fn open(
         io: &dyn Io,
         name: &str,
@@ -70,9 +65,7 @@ impl Slots {
         }
     }
 
-    /// The newest slot that opens. A slot of zeros was never written; one that holds bytes no
-    /// slot's key opens was torn, or sealed under another key or by another layout: when neither
-    /// slot opens and one holds bytes, the store cannot be read (docs/spec/storage/cipher.md, Key).
+    /// docs/spec/storage/lsm.yaml, Manifest
     fn read(file: &dyn File, cipher: &Cipher) -> Result<Manifest, Error> {
         let mut newest = Self::empty();
         let mut written = false;
@@ -93,7 +86,7 @@ impl Slots {
         Ok(newest)
     }
 
-    /// Writes `manifest` over the older slot and syncs it: from then on it is the store.
+    /// docs/spec/storage/lsm.yaml, Manifest
     pub(crate) fn publish(&self, manifest: &Manifest, cipher: &Cipher) -> Result<(), Error> {
         let bytes = manifest.encode(manifest.version % 2, cipher);
         if bytes.len() as u64 > SLOT {
@@ -136,7 +129,7 @@ impl Manifest {
         out
     }
 
-    /// The manifest slot `slot` holds in `bytes`, opened in place, when it opens.
+    /// docs/spec/storage/lsm.yaml, Manifest
     fn decode(bytes: &mut [u8], slot: u64, cipher: &Cipher) -> Option<Self> {
         let (head, rest) = bytes.split_first_chunk_mut::<HEAD>()?;
         let nonce: [u8; NONCE] = *head.first_chunk()?;

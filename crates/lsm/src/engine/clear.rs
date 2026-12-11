@@ -1,4 +1,4 @@
-//! Clears, marks and the merges they wait on.
+//! docs/spec/storage/segments.md, Clear
 
 use crate::Error;
 use crate::maintenance::Stage;
@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use super::{Clear, Engine, Frozen, STEP, State, Target, Work};
 
 impl Engine {
-    /// docs/spec/storage/segments.md, Clear: whether one is called for, and of every key.
+    /// docs/spec/storage/segments.md, Clear
     pub(super) fn clears(state: &State) -> Option<bool> {
         if state.clear != Clear::Idle || state.stage != Stage::Open {
             return None;
@@ -25,9 +25,7 @@ impl Engine {
         (state.wasted.saturating_mul(stored.mean()) >= STEP as u64).then_some(false)
     }
 
-    /// A clear of marked keys runs beside the merges under way: it reads their runs, which stay
-    /// whole until it publishes in front of them, since it is sliced first. One of every key
-    /// replaces the runs it merges, so it waits for them.
+    /// docs/spec/storage/segments.md, Clear
     pub(super) fn clear_due(state: &State) -> bool {
         let beside = match &state.clear {
             Clear::Called(Target::Spans(..)) => true,
@@ -41,7 +39,7 @@ impl Engine {
         matches!(state.clear, Clear::Frozen(_)) && state.frozen.is_none()
     }
 
-    /// Answers whether the step freezes the live log for a clear.
+    /// docs/spec/storage/segments.md, Clear
     pub(super) fn clear_begin(&self, state: &mut State) -> bool {
         if let Some(whole) = Self::clears(state) {
             let marked = std::mem::take(&mut state.marked);
@@ -61,8 +59,7 @@ impl Engine {
         freezes && !state.live.is_empty()
     }
 
-    /// Marks the keys a scan walked dead entries in, and while a clear is under way owes it what the
-    /// scan wasted (docs/spec/storage/segments.md, Clear).
+    /// docs/spec/storage/segments.md, Clear
     pub(super) fn mark(&self, walk: Walk) -> Result<(), Error> {
         let wasted = walk.wasted;
         if let Some((lower, upper)) = walk.span() {
@@ -82,15 +79,12 @@ impl Engine {
         Self::clears(state).is_some() || Self::clear_freezes(state) || Self::clear_due(state)
     }
 
-    /// Bytes of work due by the time the log reaches its backlog: the frozen log's fold and the
-    /// merges under way or called for. The fold a log past its backlog calls for is the next
-    /// log's commits' to owe.
+    /// docs/spec/storage/maintenance.md, Debt
     pub(super) fn owed(state: &State) -> u64 {
         Self::folding(state) + Self::merges(state)
     }
 
-    /// Bytes of work the logs an open replays wait on: the frozen log's fold, and while the file
-    /// bound holds it back, the merges it waits on.
+    /// docs/spec/storage/maintenance.md, Backpressure
     pub(super) fn due(&self, state: &State) -> u64 {
         if state.frozen.is_some() && self.held(state) {
             Self::owed(state)
@@ -99,7 +93,7 @@ impl Engine {
         }
     }
 
-    /// Bytes of the frozen log's fold left to write.
+    /// docs/spec/storage/maintenance.md, Owed
     pub(super) fn folding(state: &State) -> u64 {
         state
             .frozen
@@ -107,8 +101,7 @@ impl Engine {
             .map_or_default(|frozen| frozen.left.max(1))
     }
 
-    /// Bytes of the merges under way left to write, and of the merge the segments or a clear call
-    /// for.
+    /// docs/spec/storage/maintenance.md, Owed
     pub(super) fn merges(state: &State) -> u64 {
         let merging = state.merges.iter().map(|run| run.left.max(1)).sum::<u64>();
         let free = Self::free(state);
@@ -132,19 +125,13 @@ impl Engine {
         merging + planned + cleared
     }
 
-    /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a
-    /// merge under way or called for would bring them back under it. The newest merges run
-    /// first, so the hold ends soon: the bound grows with the store's depth.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub(super) fn held(&self, state: &State) -> bool {
         state.segments.len() + state.merges.len() + state.retired.len() >= self.bound(state)
             && Self::merging(state)
     }
 
-    /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
-    /// level of the store (its levels, those the folds landing during its largest merge make,
-    /// and the merges' outputs), so a fold never waits on a merge that grows with the store; and
-    /// within what the files hold beside the manifest, a fold's segment and the files the owner
-    /// reserved, its journal's among them.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub(crate) fn bound(&self, state: &State) -> usize {
         let wanted = self.options.files.max(4 * self.levels(state) + 2);
         self.io.capacity().map_or(wanted, |capacity| {
@@ -152,7 +139,7 @@ impl Engine {
         })
     }
 
-    /// The levels tiering keeps for what the segments hold, folded a backlog at a time.
+    /// docs/spec/storage/lsm.yaml, Bounded
     pub(super) fn levels(&self, state: &State) -> usize {
         let stored: u64 = state.segments.iter().map(|segment| segment.work).sum();
         let folds = (stored / self.options.backlog.max(1)).max(1);
@@ -163,10 +150,7 @@ impl Engine {
         !state.merges.is_empty() || Self::called(state).is_some()
     }
 
-    /// Plans a merge of the newest run when the segments call for one, then writes up to
-    /// `budget` bytes toward the merges under way, the newest run's first: small merges then
-    /// finish within a step or two and keep the segments few while a large one runs. Answers
-    /// the bytes of work done.
+    /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn advance(&self, work: &mut Work, budget: usize) -> Result<usize, Error> {
         self.plan(work)?;
         let mut left = budget;
@@ -182,8 +166,7 @@ impl Engine {
         Ok(budget - left)
     }
 
-    /// The newest segments a merge may take: newer than every merge under way, and past those
-    /// the fold under way takes in.
+    /// docs/spec/storage/lsm.yaml, Planned
     pub(super) fn free(state: &State) -> &[Arc<Segment>] {
         let start = state.frozen.as_ref().map_or_default(Frozen::taken);
         let end = state
@@ -199,8 +182,7 @@ impl Engine {
         &state.segments[start..end.max(start)]
     }
 
-    /// Drops every merge under way: their outputs are named by no manifest, and later plans start
-    /// over.
+    /// docs/spec/storage/lsm.yaml, Planned
     #[expect(
         clippy::unused_result_ok,
         reason = "a file left behind is one no manifest names, which the next open's collection \

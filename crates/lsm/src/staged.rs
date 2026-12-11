@@ -1,14 +1,4 @@
-//! A transaction's writes and deletions over the engine (docs/spec/storage/segments.md, Staged).
-//!
-//! Its keys and values lie end to end in one buffer, and its keys are nodes of one vector: a
-//! treap ordered by key (Seidel and Aragon, "Randomized Search Trees", Algorithmica 16, 1996),
-//! each node also linked to its neighbours in key order, so a scan steps from one entry to the
-//! next by one link and a commit reads them in order without a walk of the tree. A node's
-//! priority is a bijective hash of its place in the vector (`SplitMix64`'s finalizer: Steele, Lea
-//! and Flood, "Fast Splittable Pseudorandom Number Generators", OOPSLA 2014), so no two collide and
-//! no order of keys a caller stages shapes the tree. A node a range deletion or a savepoint takes
-//! out is unlinked and its slot left, so the buffers only grow until the commit empties them, and
-//! the engine keeps them for its next transaction.
+//! docs/spec/storage/segments.md, Staged
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -18,19 +8,16 @@ use crate::range::{Bounds, Ranges};
 
 const NIL: usize = usize::MAX;
 
-/// docs/spec/storage/segments.md, Staged: empties `buffer` for its next use, keeping the room
-/// the most any use filled grew it to, up to one block of the page allocator's largest size class
-/// ([`value::region::LARGEST`]); a buffer past it is a mapping of its own, which keeping would
-/// charge for good.
+/// docs/spec/storage/segments.md, Staged
 pub fn keep<T>(buffer: &mut Vec<T>) {
     buffer.clear();
     buffer.shrink_to(value::region::LARGEST / size_of::<T>().max(1));
 }
 
-/// Where bytes lie in the layer's buffer.
+/// docs/spec/storage/segments.md, Staged
 type Span = (usize, usize);
 
-/// What a layer holds for a key.
+/// docs/spec/storage/segments.md, Staged
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Deleted,
@@ -45,11 +32,11 @@ struct Node {
     right: usize,
     prev: usize,
     next: usize,
-    /// Whether the tree and the order reach it: a node taken out keeps its slot.
+    /// docs/spec/storage/segments.md, Staged
     linked: bool,
 }
 
-/// The treap over the layer's keys and the order beside it.
+/// docs/spec/storage/segments.md, Staged
 struct Tree {
     nodes: Vec<Node>,
     root: usize,
@@ -68,7 +55,7 @@ impl Default for Tree {
     }
 }
 
-/// A node's priority: a bijection of its place, so a parent's is above its children's.
+/// docs/spec/storage/segments.md, Staged
 const fn priority(at: usize) -> u64 {
     let mut mixed = (at as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
     mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -76,7 +63,7 @@ const fn priority(at: usize) -> u64 {
     mixed ^ (mixed >> 31)
 }
 
-/// Which child of a node a link names, or the root.
+/// docs/spec/storage/segments.md, Staged
 #[derive(Clone, Copy)]
 enum Link {
     Root,
@@ -90,7 +77,7 @@ impl Tree {
         &bytes[start..end]
     }
 
-    /// The node linked under `key`, or its neighbours in key order, either `NIL`.
+    /// docs/spec/storage/segments.md, Staged
     fn find(&self, bytes: &[u8], key: &[u8]) -> Result<usize, (usize, usize)> {
         let (mut at, mut before, mut after) = (self.root, NIL, NIL);
         while at != NIL {
@@ -117,7 +104,7 @@ impl Tree {
         }
     }
 
-    /// Links node `at`, whose key `key` no linked node holds, between its neighbours `near`.
+    /// docs/spec/storage/segments.md, Staged
     fn link(&mut self, bytes: &[u8], at: usize, key: &[u8], (before, after): (usize, usize)) {
         let rank = priority(at);
         let (mut link, mut down) = (Link::Root, self.root);
@@ -143,7 +130,7 @@ impl Tree {
         }
     }
 
-    /// Splits the subtree at `at` into its keys below `key` and those above it.
+    /// docs/spec/storage/segments.md, Staged
     fn split(&mut self, bytes: &[u8], mut at: usize, key: &[u8]) -> (usize, usize) {
         let (mut below, mut above) = (Link::Root, Link::Root);
         let (mut low, mut high) = (NIL, NIL);
@@ -173,7 +160,7 @@ impl Tree {
         (low, high)
     }
 
-    /// Takes node `at` out of the tree and the order; its slot stays.
+    /// docs/spec/storage/segments.md, Staged
     fn unlink(&mut self, bytes: &[u8], at: usize) {
         let key = self.key(bytes, at);
         let (mut link, mut down) = (Link::Root, self.root);
@@ -207,7 +194,7 @@ impl Tree {
         self.nodes[at].linked = false;
     }
 
-    /// One subtree of `low`'s keys and `high`'s, every one of `low`'s below every one of `high`'s.
+    /// docs/spec/storage/segments.md, Staged
     fn join(&mut self, mut low: usize, mut high: usize) -> usize {
         let (mut root, mut hole) = (NIL, Link::Root);
         loop {
@@ -235,7 +222,7 @@ impl Tree {
         }
     }
 
-    /// The first linked node within `lower`, ascending.
+    /// docs/spec/storage/segments.md, Staged
     fn first_from(&self, bytes: &[u8], lower: Bound<&[u8]>) -> usize {
         let (key, open) = match lower {
             Bound::Unbounded => return self.first,
@@ -255,7 +242,7 @@ impl Tree {
         found
     }
 
-    /// The last linked node within `upper`, descending.
+    /// docs/spec/storage/segments.md, Staged
     fn last_to(&self, bytes: &[u8], upper: Bound<&[u8]>) -> usize {
         let (key, open) = match upper {
             Bound::Unbounded => return self.last,
@@ -281,23 +268,20 @@ impl Tree {
     }
 }
 
-/// A transaction's writes and deletions over the engine. Every point entry is newer than any of
-/// the layer's ranges that covers it, since a range deletion takes out the points it covers.
+/// docs/spec/storage/segments.md, Staged
 #[derive(Default)]
 pub(crate) struct Layer {
-    /// Every key and value staged, end to end, and the range bounds the undo log names.
+    /// docs/spec/storage/segments.md, Staged
     bytes: Vec<u8>,
     tree: Tree,
     pub(crate) ranges: Ranges,
-    /// docs/spec/storage/durability.md, Savepoint: what each write staged under an open savepoint
-    /// replaced, newest last.
+    /// docs/spec/storage/durability.md, Savepoint
     undo: Vec<Undo>,
-    /// Whether an open savepoint takes back by the undo log: one opened over an empty layer, under
-    /// none that notes, takes back by clearing it, so the writes staged under it note nothing.
+    /// docs/spec/storage/durability.md, Savepoint
     noting: bool,
 }
 
-/// docs/spec/storage/durability.md, Savepoint: where a transaction stood when it was opened.
+/// docs/spec/storage/durability.md, Savepoint
 #[derive(Debug, Clone, Copy)]
 pub struct Savepoint(Opened);
 
@@ -307,19 +291,19 @@ enum Opened {
     Noted { at: usize, outer: bool },
 }
 
-/// What a layer stages under a key.
+/// docs/spec/storage/durability.md, Savepoint
 pub(crate) enum Staged<'a> {
     Value(&'a [u8]),
     Deleted,
 }
 
-/// What one staged write replaced in its layer.
+/// docs/spec/storage/durability.md, Savepoint
 enum Undo {
-    /// A key no node held linked: the node the write linked.
+    /// docs/spec/storage/durability.md, Savepoint
     Absent(usize),
-    /// A node's entry before the write, or before a range deletion took it out.
+    /// docs/spec/storage/durability.md, Savepoint
     Point(usize, Entry),
-    /// A range inserted from the bounds at `Span`, and the ranges it coalesced and took out.
+    /// docs/spec/storage/durability.md, Savepoint
     Range(Span, Vec<Bounds>),
 }
 
@@ -358,8 +342,7 @@ impl Layer {
         }
     }
 
-    /// Stages under `key` the value `encode` appends to the buffer, encoded where it lies rather
-    /// than copied in, and answers it. `encode` only appends.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn write_with(&mut self, key: &[u8], encode: &mut dyn FnMut(&mut Vec<u8>)) -> &[u8] {
         let start = self.bytes.len();
         encode(&mut self.bytes);
@@ -385,9 +368,7 @@ impl Layer {
         &self.bytes[from..to]
     }
 
-    /// Where the value encoded from `start` to the buffer's end lies: over `held`, a value no undo
-    /// log names, where it fits or ends the buffer before it, as [`Self::overwrite`] places one
-    /// copied in.
+    /// docs/spec/storage/segments.md, Staged
     fn settle(&mut self, held: Option<Span>, start: usize) -> Span {
         let end = self.bytes.len();
         let length = end - start;
@@ -405,7 +386,7 @@ impl Layer {
         }
     }
 
-    /// Links a node for `key`, which no linked node holds, between its neighbours `near`.
+    /// docs/spec/storage/segments.md, Staged
     fn link(&mut self, key: &[u8], entry: Entry, near: (usize, usize)) {
         let span = self.append(key);
         let at = self.tree.nodes.len();
@@ -425,8 +406,7 @@ impl Layer {
         }
     }
 
-    /// Where `bytes` lie once appended: an empty one names no place, so no span lies past the
-    /// last bytes appended and a rewrite may take their room back ([`Self::overwrite`]).
+    /// docs/spec/storage/segments.md, Staged
     fn append(&mut self, bytes: &[u8]) -> Span {
         if bytes.is_empty() {
             return (0, 0);
@@ -436,8 +416,7 @@ impl Layer {
         (start, self.bytes.len())
     }
 
-    /// Writes `value` over the value at `span`, which no undo log names, where it fits or ends
-    /// the buffer, so a key a transaction rewrites holds one value's bytes, not one a write.
+    /// docs/spec/storage/segments.md, Staged
     fn overwrite(&mut self, (start, end): Span, value: &[u8]) -> Span {
         if end == self.bytes.len() {
             self.bytes.truncate(start);
@@ -476,7 +455,7 @@ impl Layer {
         self.undo.push(Undo::Range(span, joined));
     }
 
-    /// What the layer stages under `key`, if anything.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn get(&self, key: &[u8]) -> Option<Staged<'_>> {
         let at = self.tree.find(&self.bytes, key).ok()?;
         Some(match self.valued(self.tree.nodes[at].entry) {
@@ -492,11 +471,9 @@ impl Layer {
         }
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: opens a savepoint over what the layer stages
-    /// next.
+    /// docs/spec/storage/durability.md, Savepoint
     pub(crate) fn savepoint(&mut self) -> Savepoint {
-        // Under a savepoint that notes, the undo log names the layer's slots, so emptying the
-        // layer would take back that savepoint's work too.
+        // docs/spec/storage/durability.md, Savepoint
         if !self.noting && self.is_empty() {
             return Savepoint(Opened::Bare);
         }
@@ -508,7 +485,7 @@ impl Layer {
         savepoint
     }
 
-    /// Takes back every write staged since `savepoint`, and closes it.
+    /// docs/spec/storage/durability.md, Savepoint
     pub(crate) fn rollback_to(&mut self, savepoint: Savepoint) {
         let Savepoint(Opened::Noted { at: mark, .. }) = savepoint else {
             self.bytes.clear();
@@ -538,13 +515,12 @@ impl Layer {
         self.close(savepoint);
     }
 
-    /// Keeps every write staged since `savepoint`, and closes it: a savepoint around it still
-    /// takes them back.
+    /// docs/spec/storage/durability.md, Savepoint
     pub(crate) fn release(&mut self, savepoint: Savepoint) {
         self.close(savepoint);
     }
 
-    /// The undo log's room is kept for the transaction's next savepoint, and freed with it.
+    /// docs/spec/storage/durability.md, Savepoint
     fn close(&mut self, savepoint: Savepoint) {
         self.noting = match savepoint.0 {
             Opened::Bare => false,
@@ -559,8 +535,7 @@ impl Layer {
         self.tree.first == NIL && self.ranges.is_empty()
     }
 
-    /// docs/spec/storage/segments.md, Staged: empties the layer for the engine's next
-    /// transaction, each buffer keeping its room as [`keep`] does.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn empty(&mut self) {
         self.tree.clear();
         self.ranges.clear();
@@ -570,12 +545,12 @@ impl Layer {
         keep(&mut self.undo);
     }
 
-    /// Whether it holds room worth keeping for another transaction.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn roomy(&self) -> bool {
         self.bytes.capacity() > 0 || self.tree.nodes.capacity() > 0
     }
 
-    /// Its points in key order: each key and its value, `None` for a deletion.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn points(&self) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> + Clone {
         let mut at = self.tree.first;
         std::iter::from_fn(move || {
@@ -589,7 +564,7 @@ impl Layer {
         })
     }
 
-    /// The layer as operations that rebuild it: its ranges, then its points.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn ops(&self) -> impl Iterator<Item = Op<'_>> {
         self.ranges
             .iter()
@@ -600,7 +575,7 @@ impl Layer {
             }))
     }
 
-    /// Its entries within the bounds, in `descending` order or ascending.
+    /// docs/spec/storage/segments.md, Staged
     pub(crate) fn within<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -621,11 +596,11 @@ impl Layer {
     }
 }
 
-/// A transaction's own entries within a scan's bounds, in its order.
+/// docs/spec/storage/segments.md, Staged
 pub(crate) struct Overlay<'a> {
     layer: &'a Layer,
     at: usize,
-    /// The bound the walk stops at: the lower one descending, the upper one ascending.
+    /// docs/spec/storage/segments.md, Staged
     end: Bound<&'a [u8]>,
     descending: bool,
 }

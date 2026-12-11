@@ -2,19 +2,11 @@ use std::sync::Arc;
 
 use crate::range::{Ranges, Shadow};
 
-/// A memtable's range deletions, as fragments: disjoint key ranges `[lower, upper)`, each with
-/// the stamp of the newest deletion covering it. A deletion is newer than every one before it, so
-/// it paints its range over whatever fragments lay there, and an entry is deleted exactly when
-/// the fragment holding its key is stamped after it.
-///
-/// The fragments sit in a persistent treap ordered by lower bound: a deletion copies only the
-/// path it changes and shares the rest, so every version keeps the fragments it was captured
-/// with for the cost of a pointer, and a deletion, a lookup and a step of a walk each cost a
-/// logarithm of the fragments.
+/// docs/spec/storage/lsm.yaml, Fragments
 #[derive(Clone, Default)]
 pub(crate) struct Ranged {
     root: Link,
-    /// The `SplitMix64` state the next node's priority is drawn from.
+    /// docs/spec/storage/lsm.yaml, Fragments
     seed: u64,
 }
 
@@ -42,7 +34,7 @@ impl Node {
     }
 }
 
-/// Splits `link` into the fragments whose lower bound lies below `key` and the rest.
+/// docs/spec/storage/lsm.yaml, Fragments
 fn split(link: &Link, key: &[u8]) -> (Link, Link) {
     let Some(node) = link else {
         return (None, None);
@@ -56,7 +48,7 @@ fn split(link: &Link, key: &[u8]) -> (Link, Link) {
     }
 }
 
-/// Joins two treaps, every fragment of `left` below every one of `right`.
+/// docs/spec/storage/lsm.yaml, Fragments
 fn join(left: Link, right: Link) -> Link {
     match (left, right) {
         (None, link) | (link, None) => link,
@@ -99,8 +91,7 @@ impl Ranged {
         })
     }
 
-    /// Deletes every key in `[lower, upper)` from the operation stamped `stamp` on, which is
-    /// newer than every deletion it holds.
+    /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn paint(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
         if lower >= upper {
             return;
@@ -127,7 +118,7 @@ impl Ranged {
         self.root = join(join(join(left, painted), tail), right);
     }
 
-    /// The fragment holding `key`.
+    /// docs/spec/storage/lsm.yaml, Fragments
     fn holding(&self, key: &[u8]) -> Option<&Node> {
         let mut link = &self.root;
         let mut below = None;
@@ -142,7 +133,7 @@ impl Ranged {
         below.filter(|node| key < &*node.upper)
     }
 
-    /// Whether a deletion stamped after `stamp` covers `key`: the entry at `stamp` is deleted.
+    /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn hides(&self, key: &[u8], stamp: u64) -> bool {
         self.holding(key).is_some_and(|node| node.stamp > stamp)
     }
@@ -168,7 +159,7 @@ impl Ranged {
         self.root.is_none()
     }
 
-    /// Adds every deleted range to `ranges`, which coalesces them.
+    /// docs/spec/storage/lsm.yaml, Fragments
     pub(crate) fn fill(&self, ranges: &mut Ranges) {
         let mut stack: Vec<&Node> = Vec::new();
         let mut link = self.root.as_deref();

@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
-/// A range's lower and upper bounds.
+/// docs/spec/storage/lsm.yaml, Merged
 pub(crate) type Bounds = (Box<[u8]>, Box<[u8]>);
 
-/// Deleted key ranges `[lower, upper)`, disjoint and coalesced.
+/// docs/spec/storage/lsm.yaml, Merged
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ranges(BTreeMap<Box<[u8]>, Box<[u8]>>);
 
@@ -13,7 +13,7 @@ impl Ranges {
         self.join(lower, upper, None);
     }
 
-    /// Inserts `[lower, upper)`, noting in `joined` each range it coalesced and took out.
+    /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn join(
         &mut self,
         lower: Box<[u8]>,
@@ -69,7 +69,7 @@ impl Ranges {
         self.0.clear();
     }
 
-    /// Takes back the insert from `lower` that coalesced and took out `joined`.
+    /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn unjoin(&mut self, lower: &[u8], joined: Vec<Bounds>) {
         let first = joined
             .iter()
@@ -90,11 +90,9 @@ impl Ranges {
     }
 }
 
-/// Disjoint deleted key ranges a merge sweeps as it walks.
+/// docs/spec/storage/lsm.yaml, Merged
 pub(crate) trait Shadow {
-    /// Whether a range holds `key`, and the boundary a walk from `key` in its direction crosses
-    /// next, where that answer changes: ascending, a key at or past it; descending, a key below
-    /// it.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>);
 }
 

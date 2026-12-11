@@ -5,16 +5,9 @@ use crate::cipher::TAG;
 use crate::frame::{self, HEADER};
 use crate::staged::Layer;
 
-/// Where an engine's commits lie when a file the engine does not own holds them: the store's
-/// outbox, whose frames each carry one commit's batch beside the calls it committed
-/// (docs/spec/storage/outbox.md, Batch). The engine names each batch by its sequence and the
-/// first sequence no completed sync covered, and the journal seals it.
+/// docs/spec/storage/lsm.yaml, Journaled
 pub trait Journal: Send + Sync {
-    /// Appends the batch `sequence` of store `store`, recording `synced`, its payload the `size`
-    /// bytes `encode` appends to the buffer it is handed, so the batch is encoded once, into the
-    /// journal's own frame: one frame, with whatever the journal staged for the same commit. A
-    /// failed write answers `Withdrawn` once what it laid is cut, and a failed cut
-    /// `Indeterminate`.
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn append(
         &self,
         store: &[u8; 16],
@@ -23,29 +16,22 @@ pub trait Journal: Send + Sync {
         size: usize,
         encode: &mut dyn FnMut(&mut Vec<u8>),
     ) -> Result<(), Error>;
-    /// Makes every batch appended so far durable.
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn sync(&self) -> Result<(), Error>;
-    /// Orders every batch appended so far before every later write, on any file.
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn order(&self) -> Result<(), Error>;
-    /// Hands each batch of `store` from sequence `from` on to `apply`, in the order appended:
-    /// its sequence, synced mark and payload. The journal reads no frame past its torn tail
-    /// (docs/spec/storage/outbox.md, Tail), and refuses, corrupt, a replay rot it passed may have
-    /// taken a batch of (docs/spec/storage/outbox.md, Rot).
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn replay(
         &self,
         store: &[u8; 16],
         from: u64,
         apply: &mut dyn FnMut(u64, u64, &[u8]),
     ) -> Result<(), Error>;
-    /// No batch of `store` below `sequence` is replayed again: a fold made it durable in a
-    /// segment a published manifest names (docs/spec/storage/outbox.md, Recycled).
+    /// docs/spec/storage/lsm.yaml, Journaled
     fn retire(&self, store: &[u8; 16], sequence: u64);
 }
 
-/// One generation of the commit log: a span of the journal's batches, not a file. The journal
-/// cuts what follows its last whole frame and seals each batch (docs/spec/storage/outbox.md, Tail
-/// and Cut), so a log holds only where its next batch goes and what a sync covered.
-/// docs/spec/storage/durability.md
+/// docs/spec/storage/lsm.yaml, Journaled
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Synced {
     Owed,
@@ -57,17 +43,14 @@ pub(crate) struct Log {
     store: [u8; 16],
     end: u64,
     next: u64,
-    /// The end the log was last synced to: a sync with nothing past it has nothing to make
-    /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
-    /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
+    /// docs/spec/storage/lsm.yaml, Journaled
     synced: Synced,
-    /// The sequence of the first frame no completed sync covered, which every frame records.
+    /// docs/spec/storage/lsm.yaml, Journaled
     durable: u64,
 }
 
 impl Log {
-    /// The log of store `store` whose frames `journal` keeps: its next frame, the bytes its
-    /// frames since its first already take, and the first frame no sync is known to cover.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn journaled(
         journal: &Arc<dyn Journal>,
         store: [u8; 16],
@@ -83,13 +66,12 @@ impl Log {
         }
     }
 
-    /// The next generation's log, its first frame `first`.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn following(&self, first: u64) -> Self {
         Self::journaled(&self.journal, self.store, (first, 0, self.durable))
     }
 
-    /// Lets the journal drop every batch `manifest` no longer replays: those below its frozen
-    /// log's first frame, or its live log's when no fold is under way.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn retire(&self, manifest: &crate::manifest::Manifest) {
         self.journal.retire(
             &self.store,
@@ -97,15 +79,12 @@ impl Log {
         );
     }
 
-    /// The bytes a frame of `size` payload bytes takes, its header and tag beside it.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) const fn spanned(size: usize) -> usize {
         HEADER + size + TAG
     }
 
-    /// Appends `ops`, whose payload is `size` bytes, as one batch. A failed write answers
-    /// `Withdrawn` once its frame is cut, and a failed sync or cut `Indeterminate`. The log keeps
-    /// no buffer of its own: one kept from one commit to the next would hold the largest commit's
-    /// bytes resident.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn append(&mut self, ops: &Layer, size: usize, durable: bool) -> Result<(), Error> {
         let mut encode = |out: &mut Vec<u8>| {
             for op in ops.ops() {
@@ -124,8 +103,7 @@ impl Log {
         Ok(())
     }
 
-    /// Orders the log's writes before every later write, as a freeze needs before a manifest
-    /// names the next log; only a fence's [`Self::sync`] makes them durable.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn order(&self) -> Result<(), Error> {
         self.journal.order().map_err(|_| Error::Indeterminate)
     }
@@ -147,17 +125,14 @@ impl Log {
         Ok(())
     }
 
-    /// Owes this log's next sync for `earlier`'s writes no sync covered. A freeze only orders the
-    /// log it retires: on Apple that is `F_BARRIERFSYNC`, which the next full sync of any file
-    /// makes durable, and a fold may retire that log before a fence, so the fence that follows
-    /// syncs this one even when nothing was appended to it.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) fn inherit(&mut self, earlier: &Self) {
         if earlier.synced != Synced::To(earlier.end) {
             self.synced = Synced::Owed;
         }
     }
 
-    /// Owes the next sync for writes no sync of this log covers, made on other files.
+    /// docs/spec/storage/lsm.yaml, Journaled
     pub(crate) const fn owe(&mut self) {
         self.synced = Synced::Owed;
     }

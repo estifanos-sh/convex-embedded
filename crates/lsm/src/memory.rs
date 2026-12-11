@@ -5,12 +5,10 @@ use crate::{Error, File, Io};
 
 type Files = Mutex<BTreeMap<String, Bytes>>;
 
-/// Bytes a file's pages hold each.
+/// docs/spec/storage/lsm.yaml, Filed
 const PAGE: usize = 64 * 1024;
 
-/// A file's bytes in fixed-size pages: a write allocates only the pages it reaches and never moves
-/// what the file holds, and a truncate frees the pages past its end. Every byte past `len` is
-/// zero, so a write past the end reads zeros in the gap.
+/// docs/spec/storage/lsm.yaml, Filed
 #[derive(Default)]
 struct Bytes {
     pages: Vec<Box<[u8]>>,
@@ -46,7 +44,7 @@ impl Bytes {
         self.len = self.len.max(end);
     }
 
-    /// Allocates the pages up to `end`.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn reach(&mut self, end: usize) {
         while self.pages.len() * PAGE < end {
             self.pages.push(vec![0; PAGE].into_boxed_slice());
@@ -69,7 +67,7 @@ impl Bytes {
     }
 }
 
-/// Files in memory, for a store the platform gives no durable storage.
+/// docs/spec/storage/lsm.yaml, Filed
 #[derive(Default)]
 pub struct MemoryIo {
     files: Arc<Files>,

@@ -1,33 +1,4 @@
-//! A log's latest writes and deletions, every version of each key, until they are sorted into the
-//! log's run ([`crate::sorted::Sorted`]), readable by any thread
-//! while one writer adds to it (the `LevelDB` memtable contract: the writer is serialized outside,
-//! readers take no lock and need only the memtable to outlive their read).
-//!
-//! A skip list holds one node per key, ordered by key, and each node a chain of the key's
-//! versions, newest first, each stamped with its operation's place in commit order: a reader at a
-//! snapshot takes, of each key, the first version stamped at or before it, and never sees a later
-//! commit's. A key's newest version is its chain's head, so a read of what was just written
-//! costs the search and one step, however often the key was rewritten. Range deletions are kept
-//! beside it, in the engine's version (`Ranged`).
-//!
-//! Nodes, links, keys and versions lie in an arena of 32-bit word chunks that are made once and
-//! never move, every word an atomic and every address one word, as Pebble's `arenaskl` offsets
-//! are. The writer fills a record's words with relaxed stores and publishes it by a release store
-//! of the link or chain head that reaches it; a reader's acquire load of that word sees
-//! everything written before. A commit's values are copied once into one shelf, a buffer set in
-//! its slot before any version naming it is published, and each version names its slot and its
-//! offset there, so a read borrows its value for as long as it holds the memtable. One buffer a
-//! commit, not one a value: the memtable's values are a few large blocks that live and die with
-//! it, never thousands of small ones scattered among the commit's transient allocations, which
-//! would pin the allocator's pages after the commit freed its own. So nothing here is `unsafe`,
-//! and a key costs its bytes rounded up to words and three words beside its links, about one and
-//! a third, and a version six words.
-//!
-//! Each node also links back to the node before it at the bottom level, so a descending walk
-//! steps by one link as an ascending one does. The writer sets a node's back link before linking
-//! it in and the next node's back link to it after, so a reader following back links reaches
-//! every node a walk forward would, and passes over only nodes linked in after its snapshot,
-//! whose versions it does not see.
+//! docs/spec/storage/lsm.yaml, Listed; docs/spec/storage/segments.md, Memtable
 
 use std::cmp::Ordering as Order;
 use std::ops::Bound;
@@ -36,33 +7,26 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::Error;
 
-/// Bits of an address that name a word in its chunk; the rest name the chunk.
+/// docs/spec/storage/lsm.yaml, Listed
 const OFFSET: u32 = 14;
 const MASK: usize = (1 << OFFSET) - 1;
-/// Words an arena chunk is made with, unless a record needs more: it then gets a chunk of its
-/// own. A chunk never grows, so each full chunk leaves less than one record unused. It is 7 KiB,
-/// the largest of a page allocator's size classes (`value::region`) nine of which fill a 64 KiB
-/// span, so a memtable a sort has just emptied costs a few KiB, not a span.
+/// docs/spec/storage/segments.md, Memtable
 const CHUNK: usize = 7 * 1024 / size_of::<AtomicU32>();
-/// Racks a table makes, the `k`th holding `1 << k` places, so its places number every `u32`.
+/// docs/spec/storage/lsm.yaml, Listed
 const RACKS: usize = 32;
-/// Levels of the skip list. A node reaches each level above its first with probability one in
-/// four, so the top level is about `log4` of the keys and 16 index any memtable addressable.
+/// docs/spec/storage/lsm.yaml, Listed
 const LEVELS: usize = 16;
-/// The address that names no record.
+/// docs/spec/storage/lsm.yaml, Listed
 const NIL: u32 = u32::MAX;
-/// The head node, the arena's first record: before every key, at every level.
+/// docs/spec/storage/lsm.yaml, Listed
 const HEAD: u32 = 0;
 
-/// A node's words: its key's length (docs/spec/storage/segments.md, Lengths) and its height, its
-/// chain's head, its back link, then one link a level and its key.
+/// docs/spec/storage/lsm.yaml, Listed; docs/spec/storage/segments.md, Lengths
 const NODE_SHAPE: usize = 0;
 const NODE_CHAIN: usize = 1;
 const NODE_BACK: usize = 2;
 const NODE_LINKS: usize = 3;
-/// A version's words: its stamp's high and low halves, its value's length
-/// (docs/spec/storage/segments.md, Lengths) and whether it writes, the next older version, then
-/// its value's shelf, `NIL` for an empty value or a deletion, and its offset in that shelf.
+/// docs/spec/storage/lsm.yaml, Listed; docs/spec/storage/segments.md, Lengths
 const VERSION_STAMP: usize = 0;
 const VERSION_SHAPE: usize = 2;
 const VERSION_OLDER: usize = 3;
@@ -71,14 +35,12 @@ const VERSION_AT: usize = 5;
 const VERSION_WORDS: usize = 6;
 const WRITE: u32 = 1 << 31;
 
-/// What [`Memtable::newest`] hands each key's newest version to: the key, its stamp and its value,
-/// `None` for a deletion.
+/// docs/spec/storage/segments.md, Sorted
 pub(crate) type Newest<'a> = dyn FnMut(&[u8], u64, Option<&[u8]>) -> Result<(), Error> + 'a;
-/// A shelf's slot, set once by the writer before any version naming it is published.
+/// docs/spec/storage/segments.md, Memtable
 type Slot = OnceLock<Box<[u8]>>;
 
-/// Where a written value lies: its shelf, its offset there and its length. An empty value names
-/// no shelf.
+/// docs/spec/storage/segments.md, Memtable
 #[derive(Clone, Copy)]
 pub(crate) struct Placed {
     pub(crate) shelf: u32,
@@ -86,7 +48,7 @@ pub(crate) struct Placed {
     pub(crate) len: u32,
 }
 
-/// The values of one shelf in the order they lie there, each placed after the one before.
+/// docs/spec/storage/segments.md, Memtable
 pub(crate) struct Along {
     shelf: u32,
     at: u32,
@@ -97,7 +59,7 @@ impl Along {
         Self { shelf, at: 0 }
     }
 
-    /// Where the next value, `len` bytes, lies.
+    /// docs/spec/storage/segments.md, Memtable
     pub(crate) fn place(&mut self, len: usize) -> Placed {
         let len = u32::try_from(len).unwrap_or(u32::MAX);
         let placed = Placed {
@@ -110,7 +72,7 @@ impl Along {
     }
 }
 
-/// `values` copied one after another into one buffer, a shelf.
+/// docs/spec/storage/segments.md, Memtable
 pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<[u8]> {
     let mut packed = Vec::with_capacity(values.clone().map(<[u8]>::len).sum());
     for value in values {
@@ -119,16 +81,12 @@ pub(crate) fn packed<'a>(values: impl Iterator<Item = &'a [u8]> + Clone) -> Box<
     packed.into_boxed_slice()
 }
 
-/// Places numbered from zero, each set once, in racks that never move: the `k`th rack holds
-/// `1 << k` places and is made when its first place is taken, so a table costs under twice the
-/// places it has taken, and the first costs one place, whichever commit takes it
-/// (docs/spec/storage/segments.md, Memtable).
+/// docs/spec/storage/segments.md, Memtable
 struct Racks<T> {
     racks: [OnceLock<Box<[OnceLock<T>]>>; RACKS],
 }
 
-/// The rack place `at` lies in and its index there; none for `usize::MAX`, which a 32-bit
-/// target's `NIL` slot reads as.
+/// docs/spec/storage/segments.md, Memtable
 const fn place(at: usize) -> Option<(usize, usize)> {
     let Some(next) = at.checked_add(1) else {
         return None;
@@ -137,7 +95,7 @@ const fn place(at: usize) -> Option<(usize, usize)> {
     Some((rack, next - (1 << rack)))
 }
 
-/// Places the racks hold once `taken` are taken.
+/// docs/spec/storage/segments.md, Memtable
 #[cfg(feature = "counters")]
 const fn made(taken: usize) -> usize {
     match taken.checked_sub(1) {
@@ -158,7 +116,7 @@ impl<T> Racks<T> {
         self.racks.get(rack)?.get()?.get(index)
     }
 
-    /// Place `at`, its rack made if none is yet.
+    /// docs/spec/storage/segments.md, Memtable
     fn take(&self, at: usize) -> Option<&OnceLock<T>> {
         let (rack, index) = place(at)?;
         self.racks
@@ -168,26 +126,24 @@ impl<T> Racks<T> {
     }
 }
 
-/// What the writer alone keeps: the chunk being filled and its free words, the chunks made, the
-/// generator that draws heights, and its finger: at each level, the last node before or at the key
-/// written last, so a write near it, as a sorted commit's next key is, starts its search there.
+/// docs/spec/storage/lsm.yaml, Listed
 struct Cursor {
     marks: Marks,
     chunk: usize,
     used: usize,
     room: usize,
     chunks: usize,
-    /// Words of the chunks made.
+    /// docs/spec/storage/lsm.yaml, Listed
     words: usize,
-    /// Value slots taken.
+    /// docs/spec/storage/lsm.yaml, Listed
     slots: usize,
-    /// Bytes of the values shelved.
+    /// docs/spec/storage/lsm.yaml, Listed
     shelved: usize,
     seed: u64,
     finger: [u32; LEVELS],
 }
 
-/// Fingers where the last pass of ascending writes jumped (`last`, `at` passed) and this one does.
+/// docs/spec/storage/lsm.yaml, Listed
 #[derive(Default)]
 struct Marks {
     last: Vec<[u32; LEVELS]>,
@@ -197,17 +153,17 @@ struct Marks {
 
 pub(crate) struct Memtable {
     chunks: Racks<Box<[AtomicU32]>>,
-    /// Slots of value shelves.
+    /// docs/spec/storage/lsm.yaml, Listed
     values: Racks<Box<[u8]>>,
-    /// Levels some node reaches: a search starts at the highest.
+    /// docs/spec/storage/lsm.yaml, Listed
     top: AtomicUsize,
-    /// Keys it holds a version of, deletions among them.
+    /// docs/spec/storage/lsm.yaml, Listed
     len: AtomicUsize,
-    /// The work a fold of its newest versions stands for, as a segment counts its entries'.
+    /// docs/spec/storage/lsm.yaml, Listed
     work: AtomicU64,
-    /// Keys whose newest version is a deletion.
+    /// docs/spec/storage/lsm.yaml, Listed
     deleted: AtomicU64,
-    /// The share of `work` those deletions stand for.
+    /// docs/spec/storage/lsm.yaml, Listed
     deleted_work: AtomicU64,
     cursor: Mutex<Cursor>,
 }
@@ -242,7 +198,7 @@ impl Default for Memtable {
     }
 }
 
-/// One version a reader found: its address.
+/// docs/spec/storage/lsm.yaml, Listed
 #[derive(Clone, Copy)]
 pub(crate) struct Spot(u32);
 
@@ -255,7 +211,7 @@ impl Memtable {
         Some(self.chunks.get(chunk)?.get()?)
     }
 
-    /// The words from the record at `address` to its chunk's end.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn record(&self, address: u32) -> &[AtomicU32] {
         let chunk = usize::try_from(address >> OFFSET).unwrap_or(usize::MAX);
         let word = usize::try_from(address).unwrap_or(usize::MAX) & MASK;
@@ -264,7 +220,7 @@ impl Memtable {
             .unwrap_or_default()
     }
 
-    /// The word `at` words into the record at `address`.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn word(&self, address: u32, at: usize) -> Option<&AtomicU32> {
         self.record(address).get(at)
     }
@@ -274,13 +230,12 @@ impl Memtable {
             .map_or_default(|word| word.load(Ordering::Relaxed))
     }
 
-    /// The shelf slot numbered `slot`.
+    /// docs/spec/storage/segments.md, Memtable
     fn slot(&self, slot: u32) -> Option<&Slot> {
         self.values.get(usize::try_from(slot).ok()?)
     }
 
-    /// Sets the next slot to `values`, one commit's values one after another, which the versions
-    /// written from them name by their offsets; answers its number, `NIL` for no bytes.
+    /// docs/spec/storage/segments.md, Memtable
     pub(crate) fn shelve(&self, values: Box<[u8]>) -> u32 {
         if values.is_empty() {
             return NIL;
@@ -299,7 +254,7 @@ impl Memtable {
         u32::try_from(taken).unwrap_or(NIL)
     }
 
-    /// Takes `words` fresh words of the arena; answers their address.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn take(&self, cursor: &mut Cursor, words: usize) -> u32 {
         if cursor.room - cursor.used >= words {
             let address = (cursor.chunk << OFFSET) | cursor.used;
@@ -313,8 +268,7 @@ impl Memtable {
         }
         cursor.chunks += 1;
         cursor.words += room;
-        // The writer fills whichever chunk has more room left, so a record given a chunk of its
-        // own leaves the chunk being filled to the records after it.
+        // docs/spec/storage/lsm.yaml, Listed
         if room - words >= cursor.room - cursor.used {
             cursor.chunk = made;
             cursor.used = words;
@@ -323,14 +277,14 @@ impl Memtable {
         u32::try_from(made << OFFSET).unwrap_or(NIL)
     }
 
-    /// Writes each of `words` into the words of `record` from `at`, in order.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn fill(record: &[AtomicU32], at: usize, words: impl Iterator<Item = u32>) {
         for (word, value) in record.get(at..).unwrap_or_default().iter().zip(words) {
             word.store(value, Ordering::Relaxed);
         }
     }
 
-    /// `bytes` as words of four, the last padded with zeros, each read by `word`.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn words(bytes: &[u8], word: fn([u8; 4]) -> u32) -> impl Iterator<Item = u32> + '_ {
         let (whole, rest) = bytes.as_chunks::<4>();
         let last = (!rest.is_empty()).then(|| {
@@ -341,7 +295,7 @@ impl Memtable {
         whole.iter().map(move |chunk| word(*chunk)).chain(last)
     }
 
-    /// A node of `height` levels for `key` whose chain starts at `chain`, linked nowhere yet.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn node(&self, cursor: &mut Cursor, key: &[u8], height: usize, chain: u32) -> u32 {
         let address = self.take(cursor, NODE_LINKS + height + key.len().div_ceil(4));
         let record = self.record(address);
@@ -356,7 +310,7 @@ impl Memtable {
         address
     }
 
-    /// A version stamped `stamp` writing the value `value` places, or deleting, before `older`.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn version(&self, cursor: &mut Cursor, value: Option<Placed>, stamp: u64, older: u32) -> u32 {
         let address = self.take(cursor, VERSION_WORDS);
         let record = self.record(address);
@@ -374,8 +328,7 @@ impl Memtable {
         address
     }
 
-    /// A height drawn from `SplitMix64`: one level, and one more for each pair of trailing zero
-    /// bits, so each level holds about a quarter of the one below.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn height(cursor: &mut Cursor) -> usize {
         cursor.seed = cursor.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut drawn = cursor.seed;
@@ -396,7 +349,7 @@ impl Memtable {
         }
     }
 
-    /// The node before `node` at the bottom level, as its back link reads.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn back(&self, node: u32) -> u32 {
         self.word(node, NODE_BACK)
             .map_or(NIL, |back| back.load(Ordering::Acquire))
@@ -408,23 +361,19 @@ impl Memtable {
         }
     }
 
-    /// Up to eight bytes of a key as a big-endian word, zeros past them: words compare as the
-    /// bytes do, and keys equal over their words by length, so a key compares eight bytes at a
-    /// time.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn piece(bytes: &[u8]) -> u64 {
         let mut word = [0u8; 8];
         word[..bytes.len()].copy_from_slice(bytes);
         u64::from_be_bytes(word)
     }
 
-    /// Node `node`'s key against `key`.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn compare(&self, node: u32, key: &[u8]) -> Order {
         Self::against(self.record(node), key)
     }
 
-    /// The key of the node whose record is `record` against `key`, eight bytes at a time: two of
-    /// its words, the second zero past its last, against whole pieces read straight from the key,
-    /// only its last partial piece assembled.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn against(record: &[AtomicU32], key: &[u8]) -> Order {
         let shape = record
             .get(NODE_SHAPE)
@@ -453,9 +402,7 @@ impl Memtable {
         len.cmp(&key.len())
     }
 
-    /// The last node whose key is less than `key`, or at most it with `inclusive`, the head when
-    /// none is; the node after it as the search read it, the first past it in that order but
-    /// for one the writer links between them afterwards.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn search(&self, key: &[u8], inclusive: bool) -> (u32, u32) {
         let mut node = HEAD;
         let mut links = self.record(HEAD);
@@ -484,10 +431,7 @@ impl Memtable {
         (node, after)
     }
 
-    /// The last node before `key` at every level, the node after it at the bottom, and whether it
-    /// lies past the finger's next: then the search climbs from the last mark `key` passed, or the
-    /// finger, to the lowest level standing before `key` with nothing between, and descends, so it
-    /// costs the distance from a key the pass before or this one wrote, not the memtable's size.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn seek(&self, key: &[u8], cursor: &mut Cursor, preds: &mut [u32; LEVELS]) -> (u32, bool) {
         let before = |node: u32| node == HEAD || self.compare(node, key) == Order::Less;
         let top = self.top.load(Ordering::Relaxed);
@@ -545,8 +489,7 @@ impl Memtable {
         (after, true)
     }
 
-    /// Writes `key`'s newest version, stamped `stamp`, which is later than every stamp it holds:
-    /// `None` deletes the key. Only the one writer calls it.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn write(&self, key: &[u8], value: Option<Placed>, stamp: u64) {
         let mut cursor = self.writer();
         let mut preds = [HEAD; LEVELS];
@@ -612,7 +555,7 @@ impl Memtable {
             .fetch_add(key.len() as u64 + written + 9, Ordering::Relaxed);
     }
 
-    /// Node `node`'s newest version stamped at or before `stamp`.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn at(&self, node: u32, stamp: u64) -> Option<Spot> {
         let mut version = self
             .word(node, NODE_CHAIN)
@@ -626,7 +569,7 @@ impl Memtable {
         None
     }
 
-    /// `key`'s version a reader at `stamp` sees: its newest stamped at or before it.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn get(&self, key: &[u8], stamp: u64) -> Option<Spot> {
         let (_, node) = self.search(key, false);
         if node == NIL || self.compare(node, key) != Order::Equal {
@@ -635,7 +578,7 @@ impl Memtable {
         self.at(node, stamp)
     }
 
-    /// The version at `spot`: its stamp, and whether it writes a value rather than deleting.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn stamp(&self, spot: Spot) -> (u64, bool) {
         (
             self.stamped(spot.0),
@@ -648,7 +591,7 @@ impl Memtable {
             | u64::from(self.load(version, VERSION_STAMP + 1))
     }
 
-    /// The value at `spot`, borrowed from its shelf; a deletion's is empty.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn value(&self, spot: Spot) -> &[u8] {
         let at = usize::try_from(self.load(spot.0, VERSION_AT)).unwrap_or(usize::MAX);
         self.slot(self.load(spot.0, VERSION_VALUE))
@@ -657,7 +600,7 @@ impl Memtable {
             .unwrap_or_default()
     }
 
-    /// The bytes of the value at `spot`.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn value_len(&self, spot: Spot) -> usize {
         usize::try_from(self.load(spot.0, VERSION_SHAPE) & !WRITE).unwrap_or(0)
     }
@@ -666,8 +609,7 @@ impl Memtable {
         Self::spell(self.record(node), out);
     }
 
-    /// Appends the key of the node whose record is `record` to `out`, each whole word one
-    /// fixed-width store rather than a copy, then the last word's bytes past them.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn spell(record: &[AtomicU32], out: &mut Vec<u8>) {
         let shape = record
             .get(NODE_SHAPE)
@@ -687,8 +629,7 @@ impl Memtable {
         }
     }
 
-    /// Hands `visit` each key's newest version in key order. What a sort reads: each node's and
-    /// each version's words found once.
+    /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn newest(&self, visit: &mut Newest<'_>) -> Result<(), Error> {
         let load = |record: &[AtomicU32], at: usize| {
             record
@@ -726,7 +667,7 @@ impl Memtable {
         Ok(())
     }
 
-    /// The last node, or the head when there is none.
+    /// docs/spec/storage/lsm.yaml, Listed
     fn last(&self) -> u32 {
         let mut node = HEAD;
         for level in (0..self.top.load(Ordering::Relaxed)).rev() {
@@ -741,8 +682,7 @@ impl Memtable {
         node
     }
 
-    /// The version at or before `stamp` of each key the bounds admit, in key order or its
-    /// reverse. A step costs one link either way.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -773,8 +713,7 @@ impl Memtable {
         }
     }
 
-    /// The work a fold of its newest versions stands for: each key, value and nine bytes, as
-    /// [`crate::segment::Segment::work`] counts them.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn work(&self) -> u64 {
         self.work.load(Ordering::Relaxed)
     }
@@ -787,7 +726,7 @@ impl Memtable {
         self.deleted_work.load(Ordering::Relaxed)
     }
 
-    /// Keys it holds a version of, deletions among them.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn len(&self) -> usize {
         self.len.load(Ordering::Relaxed)
     }
@@ -796,15 +735,14 @@ impl Memtable {
         self.len() == 0
     }
 
-    /// The bytes it holds as filled so far: its arena's records, its value slots and its values.
+    /// docs/spec/storage/lsm.yaml, Counted
     pub(crate) fn held(&self) -> usize {
         let cursor = self.writer();
         let filled = cursor.words - (cursor.room - cursor.used);
         filled * size_of::<AtomicU32>() + cursor.slots * size_of::<Slot>() + cursor.shelved
     }
 
-    /// The bytes it holds, its arena's chunks and value shelves as made and every value, then as
-    /// filled so far, for the bench's resident count.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn tally(&self) -> [u64; 2] {
         let values = self.values();
@@ -816,7 +754,7 @@ impl Memtable {
         })
     }
 
-    /// The bytes of every value it holds, for the bench's resident count.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn values(&self) -> u64 {
         let mut values = 0;
@@ -832,7 +770,7 @@ impl Memtable {
         values
     }
 
-    /// The keys it holds and their versions, for the bench's count of records a write makes.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn census(&self) -> [u64; 2] {
         let mut census = [0; 2];
@@ -850,11 +788,10 @@ impl Memtable {
     }
 }
 
-/// A memtable's versions a reader at `stamp` sees within bounds, in one direction: each key with
-/// its version.
+/// docs/spec/storage/lsm.yaml, Listed
 pub(crate) struct Entries<'a> {
     memtable: &'a Memtable,
-    /// The next node to take, `NIL` once the walk ends.
+    /// docs/spec/storage/lsm.yaml, Listed
     node: u32,
     lower: Bound<&'a [u8]>,
     upper: Bound<&'a [u8]>,
@@ -863,8 +800,7 @@ pub(crate) struct Entries<'a> {
 }
 
 impl Entries<'_> {
-    /// Appends the next key to `out` and answers its version, or leaves `out` as it was once
-    /// the walk ends, so a caller copies every key into one buffer it reuses.
+    /// docs/spec/storage/lsm.yaml, Listed
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Option<Spot> {
         let memtable = self.memtable;
         loop {

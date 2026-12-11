@@ -1,17 +1,6 @@
-//! A log-structured key-value engine, the store's.
-//!
-//! Every unit it writes is sealed with AES-256-GCM under the store's key (`cipher`). A commit
-//! appends one sealed frame to the log; a durable commit or `flush` syncs it.
-//! Maintenance folds the frozen memtable, in bounded steps, into a new immutable sorted segment
-//! (and merges segments until each weighs more than twice all newer ones together), orders it
-//! before a manifest naming it and a fresh log, orders that, and only then deletes what the old
-//! manifest named. Recovery reads the newest valid manifest slot, replays the frozen log and then
-//! the prefix of the live one whose frames open. Reads pin a version and take neither the state lock
-//! nor the work lock.
-//!
-//! Architecture: `docs/content/architecture/crates/lsm.md`.
+//! docs/spec/storage/lsm.yaml, Engine
 
-// A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
+// docs/spec/storage/lsm.yaml, Failures
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod block;

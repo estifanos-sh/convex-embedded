@@ -2,36 +2,33 @@ use std::sync::Arc;
 
 use crate::Error;
 
-/// The files an engine keeps, by name.
+/// docs/spec/storage/lsm.yaml, Filed
 pub trait Io: Send + Sync {
-    /// Opens `name`, creating it empty when absent.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn open(&self, name: &str) -> Result<Arc<dyn File>, Error>;
-    /// Deletes `name`; a name not there is already deleted.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn delete(&self, name: &str) -> Result<(), Error>;
-    /// Deletes `name`, which no manifest names any more, without making the delete durable: a
-    /// crash may leave the file, which the next open's collection deletes.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn retire(&self, name: &str) -> Result<(), Error> {
         self.delete(name)
     }
-    /// Whether `name` exists.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn has(&self, name: &str) -> Result<bool, Error>;
-    /// The name of every file there is.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn names(&self) -> Result<Vec<String>, Error>;
-    /// How many files it can hold at once, when it holds a fixed number.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn capacity(&self) -> Option<usize> {
         None
     }
 }
 
-/// One open file. A write is durable only once a later `sync` returns.
+/// docs/spec/storage/lsm.yaml, Filed
 pub trait File: Send + Sync {
-    /// Reads into `buffer` from `at`, returning how many bytes the file held there.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn read(&self, at: u64, buffer: &mut [u8]) -> Result<usize, Error>;
     fn write(&self, at: u64, bytes: &[u8]) -> Result<(), Error>;
     fn sync(&self) -> Result<(), Error>;
-    /// Orders every write made so far before every later one, on any file, without making them
-    /// durable: a power cut keeps a prefix of the writes in the order they were ordered, and the
-    /// next [`Self::sync`] makes them durable. A host with no cheaper barrier syncs.
+    /// docs/spec/storage/lsm.yaml, Filed
     fn order(&self) -> Result<(), Error> {
         self.sync()
     }

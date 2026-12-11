@@ -6,14 +6,7 @@ use crate::frame::{Item, Source};
 use crate::range::Shadow;
 use crate::version::Buffers;
 
-/// Sorted sources merged into one, the earliest source winning a key several hold, and a key
-/// an earlier source's range deletes left out. The sources' heads sit in a binary heap, so each
-/// entry costs a logarithm of the sources in comparisons, never a pass over them. Range
-/// deletions are swept alongside: each source's next boundary waits in an ordered set and is
-/// crossed once, so they cost a logarithm of the sources per boundary the walk passes, never a
-/// probe of every earlier source per entry; a source a range hides is moved past it by its index
-/// (`RocksDB`'s `table/merging_iterator.cc`, which seeks a child past a covering range tombstone).
-/// docs/spec/storage/reads.md
+/// docs/spec/storage/lsm.yaml, Merged
 #[derive(Clone, Copy)]
 enum Heads {
     Unread,
@@ -22,23 +15,21 @@ enum Heads {
 
 pub(crate) struct Merge<'a> {
     members: Vec<Member<'a>>,
-    /// The sources holding a head, ordered by it: the top is the next entry.
+    /// docs/spec/storage/lsm.yaml, Merged
     heap: Vec<usize>,
     heads: Heads,
-    /// Each source's next range boundary in the walk's direction, past which whether its ranges
-    /// hold the walk's key changes.
+    /// docs/spec/storage/lsm.yaml, Merged
     edges: BTreeSet<(&'a [u8], usize)>,
-    /// The sources whose ranges hold the walk's key.
+    /// docs/spec/storage/lsm.yaml, Merged
     shaded: BTreeSet<usize>,
-    /// Whether every source's ranges were placed at the walk's first key.
+    /// docs/spec/storage/lsm.yaml, Merged
     swept: bool,
     descending: bool,
-    /// Entries range deletions hid from the walk so far.
+    /// docs/spec/storage/lsm.yaml, Merged
     hidden: u64,
 }
 
-/// One source of a merge: its entries, its range deletions, which hide what later sources hold,
-/// and its head.
+/// docs/spec/storage/lsm.yaml, Merged
 pub(crate) struct Member<'a> {
     source: Source<'a>,
     shadow: &'a dyn Shadow,
@@ -71,7 +62,7 @@ impl<'a> Member<'a> {
         }
     }
 
-    /// Hands its source's buffers back to `spare`, once its head lets go of the one it holds.
+    /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn spare(self, spare: &mut Buffers) {
         let Self { source, head, .. } = self;
         drop(head);
@@ -82,7 +73,7 @@ impl<'a> Member<'a> {
 }
 
 impl<'a> Merge<'a> {
-    /// The merge of `members`, its heap built in `heap`, which [`Self::heap`] hands back.
+    /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn new(members: Vec<Member<'a>>, mut heap: Vec<usize>, descending: bool) -> Self {
         heap.clear();
         heap.reserve(members.len());
@@ -102,13 +93,12 @@ impl<'a> Merge<'a> {
         self.hidden
     }
 
-    /// Its members and its heap's buffer, for the next merge.
+    /// docs/spec/storage/lsm.yaml, Merged
     pub(crate) fn into_parts(self) -> (Vec<Member<'a>>, Vec<usize>) {
         (self.members, self.heap)
     }
 
-    /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's
-    /// direction, and for one key the earlier source.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn before(&self, a: usize, b: usize) -> bool {
         let key = |index: usize| self.members[index].head.key();
         match key(a).cmp(key(b)) {
@@ -118,7 +108,7 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// Reads the next entry of source `index` and puts it in the heap when there is one.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn advance(&mut self, index: usize) -> Result<(), Error> {
         let member = &mut self.members[index];
         member.head = match member.source.next().transpose()? {
@@ -165,7 +155,7 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// Takes the top source out of the heap.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn pop(&mut self) -> Option<usize> {
         let top = *self.heap.first()?;
         let last = self.heap.pop()?;
@@ -176,7 +166,7 @@ impl<'a> Merge<'a> {
         Some(top)
     }
 
-    /// Places source `index`'s ranges at `key`: whether they hold it, and their next boundary.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn shade(&mut self, index: usize, key: &[u8]) {
         let ranges: &'a dyn Shadow = self.members[index].shadow;
         let (inside, edge) = ranges.edge(key, self.descending);
@@ -190,8 +180,7 @@ impl<'a> Merge<'a> {
         }
     }
 
-    /// Whether a source before `winner` deletes `key`, each key asked for further in the walk's
-    /// direction than the last.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn covered(&mut self, key: &[u8], winner: usize) -> bool {
         if !self.swept {
             self.swept = true;
@@ -222,7 +211,7 @@ impl<'a> Merge<'a> {
         self.shaded.first().is_some_and(|&first| first < winner)
     }
 
-    /// Moves source `winner` past the newest range hiding `key` from it, which holds every key between.
+    /// docs/spec/storage/lsm.yaml, Merged
     fn skip(&mut self, key: &[u8], winner: usize) {
         let Some(&first) = self.shaded.first() else {
             return;
@@ -266,7 +255,7 @@ impl<'a> Merge<'a> {
             self.heads = Heads::Read {
                 taken: Some(winner),
             };
-            // Later sources holding the same key lose it: each reads on past it.
+            // docs/spec/storage/lsm.yaml, Merged
             while let Some(&next) = self.heap.first() {
                 let same = self.members[next].head.key() == item.key();
                 if !same {

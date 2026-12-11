@@ -1,13 +1,4 @@
-//! A memtable's writes sorted into one run, one entry a key
-//! (docs/spec/storage/segments.md, Sorted): its blocks laid in slabs, each as a segment's block lies unpacked ([`View`]), keys
-//! sharing their prefixes within restart runs and each value after its key. Only a key's newest
-//! version is kept, and one a range deletion of its memtable hides is left out, so every entry
-//! stands at the stamp the run was made at. A point read searches every restart's key where it
-//! lies, and walks one restart run; a scan rebuilds keys as it walks.
-//!
-//! A slab is made once at its size and filled by whole blocks, so a run is written without
-//! growing or shrinking a buffer, either of which copies what it held beside the copy: a run is
-//! never twice resident while it is made.
+//! docs/spec/storage/lsm.yaml, Slabs; docs/spec/storage/segments.md, Sorted
 
 use std::cmp::Ordering;
 use std::ops::Bound;
@@ -18,23 +9,18 @@ use crate::memtable::Memtable;
 use crate::ranged::Ranged;
 use crate::segment::{RESTART, View, common, rebuild};
 
-/// Bytes of entries a block holds before it closes: a segment's block.
+/// docs/spec/storage/lsm.yaml, Slabs
 const BLOCK: usize = 4 * 1024;
-/// The most bytes a slab is made with, unless one block needs more: four 64 KiB spans less the 64
-/// bytes a page allocator keeps before a block that size (`value::region`'s `HEAD`). A slab is made
-/// at what the sort may still write, up to this, and the block that does not fit a slab's rest
-/// starts the next, so a slab leaves less than a block unused.
+/// docs/spec/storage/lsm.yaml, Slabs
 const SLAB: usize = 4 * 64 * 1024 - 64;
 
 pub(crate) struct Sorted {
     slabs: Box<[Vec<u8>]>,
-    /// Each block's slab and where it starts there: it ends where the next in its slab starts, the
-    /// last at the slab's end.
+    /// docs/spec/storage/lsm.yaml, Slabs
     blocks: Box<[(u32, u32)]>,
-    /// Every restart, in key order, so a point read compares whole keys where they lie rather
-    /// than parsing an entry at each step of its search.
+    /// docs/spec/storage/lsm.yaml, Slabs
     restarts: Box<[Restart]>,
-    /// The stamp of the last operation it holds: a range deletion stamped later hides its entries.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) stamp: u64,
     tally: Tally,
 }
@@ -56,38 +42,34 @@ impl Tally {
     }
 }
 
-/// A restart: its block, and where its entry starts there, a shared length of 0 and then its key
-/// as a field.
+/// docs/spec/storage/lsm.yaml, Slabs
 #[derive(Clone, Copy)]
 struct Restart {
     block: u32,
     at: u32,
 }
 
-/// A run being written, one entry at a time, in key order.
+/// docs/spec/storage/lsm.yaml, Slabs
 struct Writer {
     slabs: Vec<Vec<u8>>,
     blocks: Vec<(u32, u32)>,
     index: Vec<Restart>,
-    /// The most the sort still writes: what it may write less the blocks laid.
+    /// docs/spec/storage/lsm.yaml, Slabs
     left: usize,
-    /// The open block.
+    /// docs/spec/storage/lsm.yaml, Slabs
     block: Vec<u8>,
-    /// The open block's restarts.
+    /// docs/spec/storage/lsm.yaml, Slabs
     restarts: Vec<u32>,
-    /// The key pushed last into the open block, which the next one shares its prefix with.
+    /// docs/spec/storage/lsm.yaml, Slabs
     last: Vec<u8>,
-    /// Entries in the open block.
+    /// docs/spec/storage/lsm.yaml, Slabs
     entries: usize,
     open: Tally,
     tally: Tally,
 }
 
 impl Writer {
-    /// A writer for at most `entries` entries whose keys, values and nine bytes each come to at
-    /// most `work`, nine bytes being three varints of up to 21 bits. Each block adds its restarts
-    /// and their count, so it writes at most `room` bytes: its first slab is made at that, at most
-    /// a slab's, and its restarts once at what those need.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn new(work: u64, entries: usize) -> Self {
         let work = usize::try_from(work).unwrap_or(usize::MAX);
         let blocks = work.div_ceil(BLOCK) + 1;
@@ -142,7 +124,7 @@ impl Writer {
         }
     }
 
-    /// Ends the open block with its restarts and their count, and lays it in a slab.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn close(&mut self) {
         if self.entries == 0 {
             return;
@@ -228,10 +210,7 @@ impl Writer {
 }
 
 impl Sorted {
-    /// The newest version of each key `memtable` holds over the entries of `older`, the run its
-    /// memtable was sorted into before, less what `ranges` hides of either: made at `stamp`, the
-    /// last operation either holds. One pass over both in key order, each key compared once and
-    /// each old entry's key rebuilt where it is read, never copied out.
+    /// docs/spec/storage/segments.md, Sorted
     pub(crate) fn new(
         memtable: &Memtable,
         older: Option<&Self>,
@@ -321,7 +300,7 @@ impl Sorted {
         laid.get(start as usize..end).unwrap_or_default()
     }
 
-    /// The last block whose first key is at most `key`, if any is.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn block(&self, key: &[u8]) -> Result<Option<usize>, Error> {
         let (mut low, mut high) = (0, self.blocks());
         while low < high {
@@ -335,7 +314,7 @@ impl Sorted {
         Ok(low.checked_sub(1))
     }
 
-    /// The whole key `restart` holds, where it lies in its block.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn restart_key(&self, restart: Restart) -> &[u8] {
         let Some(&(slab, start)) = self.blocks.get(restart.block as usize) else {
             return &[];
@@ -347,8 +326,7 @@ impl Sorted {
             .unwrap_or_default()
     }
 
-    /// What it holds for `key`, `None` for nothing: a search of every restart's key, then a walk
-    /// of one restart run.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Kept<'_>>, Error> {
         let restarts = &*self.restarts;
         let (mut low, mut high) = (0, restarts.len());
@@ -378,8 +356,7 @@ impl Sorted {
         Ok(found)
     }
 
-    /// Its entries within the bounds, ascending or descending, deletions among them, walked in
-    /// `buffers`, which [`Entries::buffers`] hands back.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn entries<'a>(
         &'a self,
         (lower, upper): (Bound<&'a [u8]>, Bound<&'a [u8]>),
@@ -404,12 +381,12 @@ impl Sorted {
         }
     }
 
-    /// Keys it holds, deletions among them.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn len(&self) -> usize {
         usize::try_from(self.tally.len).unwrap_or(usize::MAX)
     }
 
-    /// The work a fold of it stands for: each key, value and nine bytes.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) const fn work(&self) -> u64 {
         self.tally.work
     }
@@ -422,14 +399,14 @@ impl Sorted {
         self.tally.deleted_work
     }
 
-    /// The bytes it holds: its slabs as made, where its blocks start and its restarts.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn held(&self) -> usize {
         self.slabs.iter().map(Vec::capacity).sum::<usize>()
             + self.blocks.len() * size_of::<(u32, u32)>()
             + self.restarts.len() * size_of::<Restart>()
     }
 
-    /// Bytes of the values it holds, for the bench's resident count.
+    /// docs/spec/storage/lsm.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn values(&self) -> Result<u64, Error> {
         let mut entries = self.entries(
@@ -446,20 +423,18 @@ impl Sorted {
     }
 }
 
-/// A run's entries from a place in one of its blocks to its end, each key rebuilt in [`Self::key`]
-/// over the one before, as the block shares its prefix.
+/// docs/spec/storage/lsm.yaml, Slabs
 #[derive(Default)]
 struct Walk {
     block: usize,
-    /// The next entry's offset in the block.
+    /// docs/spec/storage/lsm.yaml, Slabs
     at: usize,
     key: Vec<u8>,
     first: bool,
 }
 
 impl Walk {
-    /// Rebuilds the next key of `sorted` in [`Self::key`] and answers what the run holds for it,
-    /// or `None` once the walk ends.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn next<'a>(&mut self, sorted: &'a Sorted) -> Result<Option<Kept<'a>>, Error> {
         let mut view = sorted.view(self.block);
         while self.at >= view.end() {
@@ -511,7 +486,7 @@ fn overrun() -> Error {
     Error::corrupt("a sorted run", "an entry overruns its block")
 }
 
-/// What the run holds for a key: its value, borrowed from the run, or its deletion.
+/// docs/spec/storage/lsm.yaml, Slabs
 #[derive(Clone, Copy)]
 pub(crate) enum Kept<'a> {
     Value(&'a [u8]),
@@ -526,7 +501,7 @@ impl<'a> Kept<'a> {
         }
     }
 
-    /// Its value, `None` for a deletion.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) const fn value(self) -> Option<&'a [u8]> {
         match self {
             Self::Value(value) => Some(value),
@@ -535,14 +510,13 @@ impl<'a> Kept<'a> {
     }
 }
 
-/// One entry of a restart run a descending walk read: where its key lies in `keys`, and where its
-/// value lies in the run's bytes, `None` for a deletion.
+/// docs/spec/storage/lsm.yaml, Slabs
 struct Held {
     key: (u32, u32),
     value: Option<(u32, u32)>,
 }
 
-/// The buffers a walk of a run rebuilds its keys in, kept from one scan to the next.
+/// docs/spec/storage/lsm.yaml, Slabs
 #[derive(Default)]
 pub(crate) struct Buffers {
     key: Vec<u8>,
@@ -550,10 +524,7 @@ pub(crate) struct Buffers {
     keys: Vec<u8>,
 }
 
-/// A run's entries within bounds, in one direction. Ascending, it walks each block from the
-/// restart run the lower bound falls in; descending, it reads one restart run at a time from the
-/// one the upper bound falls in and hands its entries out last first.
-/// docs/spec/storage/reads.md
+/// docs/spec/storage/lsm.yaml, Slabs, Scanned
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     Fresh,
@@ -567,16 +538,15 @@ pub(crate) struct Entries<'a> {
     upper: Bound<&'a [u8]>,
     descending: bool,
     pass: Pass,
-    /// Ascending: the walk itself. Descending: its block, the restart runs of the block still to
-    /// read (the last one first) as its offset, and its key the one read last.
+    /// docs/spec/storage/lsm.yaml, Slabs
     walk: Walk,
-    /// Descending: the run read last, its entries still to hand out.
+    /// docs/spec/storage/lsm.yaml, Slabs
     run: Vec<Held>,
     keys: Vec<u8>,
 }
 
 impl<'a> Entries<'a> {
-    /// Its buffers, emptied, for the next walk.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn buffers(self) -> Buffers {
         let (mut key, mut run, mut keys) = (self.walk.key, self.run, self.keys);
         key.clear();
@@ -585,7 +555,7 @@ impl<'a> Entries<'a> {
         Buffers { key, run, keys }
     }
 
-    /// Places the walk at its first entry.
+    /// docs/spec/storage/lsm.yaml, Slabs
     fn start(&mut self) -> Result<(), Error> {
         self.pass = Pass::Begun;
         let sorted = self.sorted;
@@ -625,8 +595,7 @@ impl<'a> Entries<'a> {
         Ok(())
     }
 
-    /// Appends the next key to `out` and answers what the run holds for it, or leaves `out` as it
-    /// was once the walk ends.
+    /// docs/spec/storage/lsm.yaml, Slabs
     pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Result<Option<Kept<'a>>, Error> {
         if self.pass == Pass::Fresh {
             self.start()?;
