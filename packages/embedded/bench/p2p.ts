@@ -1,4 +1,4 @@
-// node packages/embedded/bench/p2p.ts --pair <kind>,<kind> [--runs 7] [--writes 20] [--gap 300]
+// node packages/embedded/bench/p2p.ts --pair <kind>,<kind> [--runs 7] [--writes 20] [--gap 300] [--logs]
 //
 // Two devices of one user, each the notes demo on a host, link with their deployment cut and
 // exchange writes both ways (docs/spec/sync/peers.yaml, Members, Dialed and Return). The deployment
@@ -251,6 +251,7 @@ const { values } = parseArgs({
     runs: { type: "string", default: "7" },
     writes: { type: "string", default: "20" },
     gap: { type: "string", default: "300" },
+    logs: { type: "boolean", default: false },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -421,7 +422,8 @@ const nodeApplication = async (): Promise<string> => {
 /**
  * The bench's stock relay, which the devices dial at its own URL: protocol v3 signs the URL a
  * device dialed (docs/spec/sync/peers.yaml, Dialed), so no hop can stand in front of it. What it
- * carried is read off its process by `nettop`, macOS's per-process socket counts.
+ * carried is read off its process by `nettop`, macOS's per-process socket counts, or on Linux off
+ * its process's read and write counts, which a relay spends on its sockets alone.
  */
 const relayed = async (): Promise<{
   url: string;
@@ -438,6 +440,12 @@ const relayed = async (): Promise<{
   const [ready, url] = line.split(" ");
   if (ready !== "ready" || url === undefined) throw new Error(`the relay said ${line}`);
   const carried = async (): Promise<number> => {
+    if (process.platform === "linux") {
+      const io = readFileSync(`/proc/${String(relay.pid)}/io`, "utf8");
+      const count = (name: string) =>
+        Number(new RegExp(`^${name}: (\\d+)$`, "m").exec(io)?.[1] ?? 0);
+      return count("rchar") + count("wchar");
+    }
     const csv = await exec("nettop", ["-P", "-L", "1", "-x", "-n"]);
     const row =
       csv
@@ -698,7 +706,7 @@ try {
       result.error = error instanceof Error ? error.message : String(error);
       result.tail = tails(a, b);
     } finally {
-      if (result.pass !== true) {
+      if (result.pass !== true || values.logs) {
         const logs = join(TARGET, "logs");
         mkdirSync(logs, { recursive: true });
         for (const host of [a, b]) {

@@ -45,15 +45,21 @@ class Device {
               ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shown(v)]))
               : value;
     let last = "";
-    Reflect.get(client, Symbol.for("convex-embedded.handle"))?.peers?.subscribe(
-      (report: unknown) => {
-        const { counts: _counts, ...rest } = record(report) ?? {};
-        const line = JSON.stringify(shown(rest));
-        if (line === last) return;
-        last = line;
-        this.print(`peers ${line}`);
-      },
-    );
+    const handle = Reflect.get(client, Symbol.for("convex-embedded.handle"));
+    let keyed = "";
+    handle?.keys?.subscribe((report: unknown) => {
+      const line = JSON.stringify(shown(report));
+      if (line === keyed) return;
+      keyed = line;
+      this.print(`keys ${line}`);
+    });
+    handle?.peers?.subscribe((report: unknown) => {
+      const { counts: _counts, ...rest } = record(report) ?? {};
+      const line = JSON.stringify(shown(rest));
+      if (line === last) return;
+      last = line;
+      this.print(`peers ${line}`);
+    });
   }
 
   static async open(application: string, path: string, url: string, name: string): Promise<Device> {
@@ -201,6 +207,12 @@ class Device {
         break;
       }
       case "request": {
+        // The space's rows held before the keys unlock, as an app's space list holds them
+        // (docs/spec/sync/peers.yaml, Keyrings).
+        this.hold("spaces:list", { paginationOpts: ALL });
+        await this.until("spaces:list", { paginationOpts: ALL }, (answer) =>
+          Device.listed(answer).length > 0 ? true : undefined,
+        );
         const request = await this.until("_embedded/keys:state", {}, (answer) => {
           const keys = record(answer);
           if (keys?.kind === "unlocked") return "none";
