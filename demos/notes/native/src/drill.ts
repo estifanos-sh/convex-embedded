@@ -176,7 +176,7 @@ export class Drill {
     }
     if (verb === "open") {
       const found = await this.#titled(id);
-      this.#open(found.page);
+      await this.#open(found.page);
       this.navigator.open(found.space, found.page, false);
       return;
     }
@@ -344,14 +344,18 @@ export class Drill {
 
   /**
    * Holds the reads the page's editor holds (`pages:get`, whose `meta` row a write to its blocks
-   * reads, its outline and its blocks), so they answer from the store once the deployment is cut
-   * (docs/spec/principles.yaml, Deterministic: a watch opened while cut loads until the deployment
-   * returns).
+   * reads, its outline and its blocks), once each has answered, so they answer from the store once
+   * the deployment is cut (docs/spec/principles.yaml, Deterministic: a watch still loading when it
+   * is cut loads until the deployment returns).
    */
-  #open(page: Id<"pages">): void {
-    this.#hold(api.pages.get, { id: page }, () => undefined);
-    this.#hold(api.pages.outline, { id: page }, () => undefined);
-    this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => undefined);
+  async #open(page: Id<"pages">): Promise<void> {
+    await Promise.all([
+      new Promise<void>((resolve) => this.#hold(api.pages.get, { id: page }, () => resolve())),
+      new Promise<void>((resolve) => this.#hold(api.pages.outline, { id: page }, () => resolve())),
+      new Promise<void>((resolve) =>
+        this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => resolve()),
+      ),
+    ]);
   }
 
   /** The page's first block, once it holds one, as its held read answers it. */
