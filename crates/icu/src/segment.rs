@@ -1,5 +1,4 @@
-//! Segmenters (V8's `js-segmenter.cc` and `js-segments.cc`): the boundaries of a string, and
-//! whether each word segment is word-like.
+//! docs/spec/runtime/icu.yaml, Segmented
 
 use std::ffi::c_char;
 use std::rc::Rc;
@@ -43,7 +42,7 @@ struct Segmenter {
     words: bool,
 }
 
-/// `Intl.Segmenter`'s break iterators.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Segmenters {
     cache: Cache<Segmenter>,
     reader: Rc<Reader>,
@@ -57,8 +56,7 @@ impl Segmenters {
         }
     }
 
-    /// The break iterator for the resolved `locale`: granularity `0` grapheme, `1` word, `2`
-    /// sentence.
+    /// docs/spec/runtime/icu.yaml, Segmented
     #[inline(never)]
     pub fn open(&mut self, locale: &str, granularity: i32) -> Result<u32, Error> {
         let reader = &self.reader;
@@ -72,7 +70,7 @@ impl Segmenters {
             reader.with(|| {
                 let id = Id::tag(locale)?;
                 let mut status = 0;
-                // SAFETY: the id is NUL-terminated; the iterator starts on no text.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let made =
                     unsafe { ubrk_open(kind, id.ptr(), std::ptr::null(), 0, &raw mut status) };
                 Ok(Segmenter {
@@ -83,7 +81,7 @@ impl Segmenters {
         })
     }
 
-    /// The segments of `units` (UTF-16): each start and whether it is word-like, then the length.
+    /// docs/spec/runtime/icu.yaml, Segmented
     #[inline(never)]
     pub fn segments(&self, segmenter: u32, units: &[u16]) -> Result<Bytes, Error> {
         let Segmenter { iterator, words } = self.cache.get(segmenter)?;
@@ -91,28 +89,27 @@ impl Segmenters {
         let it = iterator.ptr();
         self.reader.with(|| {
             let mut status = 0;
-            // SAFETY: the iterator reads `units` in place until it is set to no text again below,
-            // before `units` is released.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ubrk_setText(it, units.as_ptr(), length, &raw mut status) };
             check(status)?;
             let mut answer = Bytes::default();
             let mut out = answer.writer();
-            // SAFETY: the iterator is live and holds `units`.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let mut start = unsafe { ubrk_first(it) };
             loop {
-                // SAFETY: as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let end = unsafe { ubrk_next(it) };
                 if end == DONE {
                     break;
                 }
                 out.number(i64::from(start));
-                // SAFETY: as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let word = *words && unsafe { ubrk_getRuleStatus(it) } >= WORD_NONE_LIMIT;
                 out.text(if word { b"1" } else { b"0" });
                 start = end;
             }
             out.number(i64::from(length));
-            // SAFETY: as above; the iterator holds the empty static text after this.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ubrk_setText(it, EMPTY.as_ptr(), 0, &raw mut status) };
             Ok(answer)
         })?

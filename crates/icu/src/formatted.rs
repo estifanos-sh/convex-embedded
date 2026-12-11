@@ -1,5 +1,4 @@
-//! A formatted value's text and the fields ICU marks in it (`UFormattedValue`), and V8's
-//! flattening of nested fields into parts.
+//! docs/spec/runtime/icu.yaml, Flattened
 
 use std::marker::PhantomData;
 
@@ -37,28 +36,27 @@ unsafe extern "C" {
     ) -> UBool;
 }
 
-/// A formatted value inside a result borrowed for `'r`: its text lives as long as the borrow.
+/// docs/spec/runtime/icu.yaml, Owned
 #[derive(Clone, Copy)]
 pub(crate) struct Formatted<'r>(*const UFormattedValue, PhantomData<&'r ()>);
 
 impl<'r> Formatted<'r> {
     /// # Safety
-    /// `value` is the formatted value of a result the caller holds borrowed for `'r`, which
-    /// nothing formats into again before the borrow ends.
+    /// docs/spec/runtime/icu.yaml, Owned
     pub(crate) const unsafe fn new(value: *const UFormattedValue) -> Self {
         Self(value, PhantomData)
     }
 
-    /// The formatted string.
+    /// docs/spec/runtime/icu.yaml, Owned
     pub(crate) fn text(self) -> Result<&'r [UChar], Error> {
         let mut status = 0;
         let mut length = 0;
-        // SAFETY: the value is live for `'r`, and so is the text it answers (`new`).
+        // SAFETY: docs/spec/runtime/icu.yaml, Owned
         let text = unsafe { ufmtval_getString(self.0, &raw mut length, &raw mut status) };
         check(status)?;
         match usize::try_from(length) {
             Ok(length) if length > 0 && !text.is_null() => {
-                // SAFETY: ICU answered `length` units at `text`, live for `'r` as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Owned
                 Ok(unsafe { std::slice::from_raw_parts(text, length) })
             }
             _ => Ok(&[]),
@@ -66,7 +64,7 @@ impl<'r> Formatted<'r> {
     }
 }
 
-/// A field of a formatted string: its id and the code units it covers.
+/// docs/spec/runtime/icu.yaml, Flattened
 #[derive(Clone, Copy)]
 pub(crate) struct Span {
     pub(crate) field: i32,
@@ -75,7 +73,7 @@ pub(crate) struct Span {
 }
 
 impl Span {
-    /// The units of `text` the span covers.
+    /// docs/spec/runtime/icu.yaml, Flattened
     pub(crate) fn of(self, text: &[UChar]) -> &[UChar] {
         let start = usize::try_from(self.start).unwrap_or(0);
         let limit = usize::try_from(self.limit).unwrap_or(0);
@@ -87,14 +85,12 @@ impl Span {
     }
 }
 
-/// A walk over formatted values' fields with what flattening them reuses from call to call, one
-/// per service.
-/// The spans a walk found, and the two sources' first and last indexes.
+/// docs/spec/runtime/icu.yaml, Flattened
 type Walked<'a> = (&'a [Span], [(i32, i32); 2]);
 
 pub(crate) struct Fields {
     position: Option<Owned<UConstrainedFieldPosition>>,
-    /// Spans a walk collects, reused from call to call.
+    /// docs/spec/runtime/icu.yaml, Flattened
     pub(crate) regions: Vec<Span>,
     stack: Vec<usize>,
     parts: Vec<Span>,
@@ -115,7 +111,7 @@ impl Fields {
             return Ok(position.ptr());
         }
         let mut status = 0;
-        // SAFETY: ICU answers a new position or a failed status.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe { ucfpos_open(&raw mut status) };
         Ok(self
             .position
@@ -123,8 +119,7 @@ impl Fields {
             .ptr())
     }
 
-    /// Each field of `value` in `category` (or every category, where none), as its category and
-    /// span.
+    /// docs/spec/runtime/icu.yaml, Flattened
     pub(crate) fn each(
         &mut self,
         value: Formatted<'_>,
@@ -133,16 +128,16 @@ impl Fields {
     ) -> Result<(), Error> {
         let position = self.position()?;
         let mut status = 0;
-        // SAFETY: the position is this walk's own.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { ucfpos_reset(position, &raw mut status) };
         if let Some(category) = category {
-            // SAFETY: as above.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ucfpos_constrainCategory(position, category, &raw mut status) };
         }
-        // SAFETY: the value is live (`Formatted`) and the position is this walk's own.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         while unsafe { ufmtval_nextPosition(value.0, position, &raw mut status) } != 0 {
             let (mut start, mut limit) = (0, 0);
-            // SAFETY: the position holds the field the walk just reached.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let (category, field) = unsafe {
                 ucfpos_getIndexes(position, &raw mut start, &raw mut limit, &raw mut status);
                 (
@@ -162,9 +157,7 @@ impl Fields {
         check(status)
     }
 
-    /// `FlattenRegionsToParts` over the fields of `value` in `category` (every category where
-    /// none), the fields of `spans` apart (fields 0 and 1, the two ends of a range): the run of
-    /// innermost fields covering `text`, field -1 for what no field covers.
+    /// docs/spec/runtime/icu.yaml, Flattened
     pub(crate) fn parts(
         &mut self,
         value: Formatted<'_>,
@@ -201,8 +194,7 @@ impl Fields {
 }
 
 impl Fields {
-    /// The run of innermost fields covering a text of `length` units, of the spans `collect`
-    /// pushes; field -1 for what no span covers.
+    /// docs/spec/runtime/icu.yaml, Flattened
     pub(crate) fn flattened(
         &mut self,
         length: i32,
@@ -220,8 +212,7 @@ impl Fields {
     }
 }
 
-/// Nested field spans (the first covering the whole string) as the run of innermost fields they
-/// cover, into `out`.
+/// docs/spec/runtime/icu.yaml, Flattened
 pub(crate) fn flatten(regions: &mut [Span], stack: &mut Vec<usize>, out: &mut Vec<Span>) {
     out.clear();
     stack.clear();

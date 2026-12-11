@@ -1,5 +1,4 @@
-//! Number formatters (V8's `js-number-format.cc`): the options become the skeleton of the
-//! formatter V8 builds, and the parts are flattened from ICU's fields as V8 flattens them.
+//! docs/spec/runtime/icu.yaml, Numbered
 
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, c_char};
@@ -96,7 +95,7 @@ unsafe extern "C" {
     fn ucurr_getDefaultFractionDigits(code: *const UChar, status: *mut Status) -> i32;
 }
 
-/// ICU's `UParseError`, which a skeleton's parse writes.
+/// docs/spec/runtime/icu.yaml, Numbered
 #[repr(C)]
 struct ParseError {
     line: i32,
@@ -105,16 +104,14 @@ struct ParseError {
     post: [UChar; 16],
 }
 
-/// A number the way ECMA-402's `ToIntlMathematicalValue` hands it on: a `Number`, or the exact
-/// decimal string of a `BigInt` or a numeric string.
+/// docs/spec/runtime/icu.yaml, Numbered
 #[derive(Clone, Copy, Debug)]
 pub enum Value<'a> {
     Double(f64),
     Decimal(&'a str),
 }
 
-/// The shim's options string (`intl/number.ts`), `key=value` pairs joined by `;`, read in one
-/// pass: a key it lacks reads as "".
+/// docs/spec/runtime/icu.yaml, Answered
 #[derive(Default)]
 pub(crate) struct Options<'a> {
     numbering_system: &'a str,
@@ -172,13 +169,12 @@ impl<'a> Options<'a> {
     }
 }
 
-/// An option's integer, or 0.
+/// docs/spec/runtime/icu.yaml, Answered
 fn integer(text: &str) -> i32 {
     text.parse().unwrap_or(0)
 }
 
-/// A skeleton, written in ASCII straight into the UTF-16 ICU parses: one is a few dozen units, so
-/// it lives on the stack.
+/// docs/spec/runtime/icu.yaml, Numbered
 pub(crate) struct Skeleton {
     units: [UChar; 256],
     length: usize,
@@ -192,7 +188,7 @@ impl Skeleton {
         }
     }
 
-    /// A stem or option: a space before a stem, none before the first one.
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn stem(&mut self, text: &str) {
         if self.length > 0 {
             self.push(" ");
@@ -227,7 +223,7 @@ impl Skeleton {
         i32::try_from(self.length).unwrap_or(0)
     }
 
-    /// The notation V8 sets, where it sets one: any but the standard one.
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn notation(&mut self, spec: &Options<'_>) {
         match spec.notation {
             "scientific" => self.stem("scientific"),
@@ -238,7 +234,7 @@ impl Skeleton {
         }
     }
 
-    /// The rounding mode, integer width and precision V8 sets (`SetDigitOptionsToFormatter`).
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn digits(&mut self, spec: &Options<'_>) {
         self.stem(match spec.rounding_mode {
             "ceil" => "rounding-mode-ceiling",
@@ -276,9 +272,7 @@ impl Skeleton {
                 _ => self.fraction(min_fraction, max_fraction),
             }
         } else {
-            // `incrementExact(increment, -maximumFractionDigits)`: ECMA-402 holds the minimum
-            // fraction digits equal to the maximum where an increment is set, and the skeleton's
-            // fraction digits are both.
+            // docs/spec/runtime/icu.yaml, Numbered
             self.stem("precision-increment/");
             self.increment(increment, max_fraction);
         }
@@ -302,7 +296,7 @@ impl Skeleton {
         self.repeat(b'#', max - min);
     }
 
-    /// `increment` with `digits` fraction digits: 5 with 2 is `0.05`.
+    /// docs/spec/runtime/icu.yaml, Numbered
     fn increment(&mut self, increment: i32, digits: i32) {
         let mut text = [0u8; 10];
         let mut at = text.len();
@@ -334,8 +328,7 @@ impl Skeleton {
         }
     }
 
-    /// The whole skeleton of `Intl.NumberFormat`'s options, its numbering system `nu` (not
-    /// `latn`) adopted as V8 adopts its symbols.
+    /// docs/spec/runtime/icu.yaml, Numbered
     fn of(spec: &Options<'_>, nu: &[u8]) -> Self {
         let mut out = Self::new();
         if nu != b"latn" {
@@ -401,10 +394,10 @@ impl Skeleton {
         out
     }
 
-    /// The formatter of this skeleton in `locale`.
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn formatter(&self, locale: &Id) -> Result<Owned<UNumberFormatter>, Error> {
         let mut status = 0;
-        // SAFETY: the skeleton's units and the NUL-terminated id live for the call.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe {
             unumf_openForSkeletonAndLocale(
                 self.units.as_ptr(),
@@ -416,7 +409,7 @@ impl Skeleton {
         Owned::new(made, status, unumf_close)
     }
 
-    /// `GetRangeFormatter`: the range formatter of this skeleton in `locale`.
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn range(&self, locale: &Id) -> Result<Owned<UNumberRangeFormatter>, Error> {
         let mut status = 0;
         let mut error = ParseError {
@@ -425,7 +418,7 @@ impl Skeleton {
             pre: [0; 16],
             post: [0; 16],
         };
-        // SAFETY: the skeleton's units and the NUL-terminated id live for the call.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe {
             unumrf_openForSkeletonWithCollapseAndIdentityFallback(
                 self.units().as_ptr(),
@@ -441,8 +434,7 @@ impl Skeleton {
     }
 }
 
-/// A sanctioned simple unit (`IsSanctionedUnitIdentifier`) as ICU's measure unit, its type and
-/// subtype.
+/// docs/spec/runtime/icu.yaml, Numbered
 fn sanctioned(unit: &str) -> Option<&'static str> {
     Some(match unit {
         "acre" => "area-acre",
@@ -494,7 +486,7 @@ fn sanctioned(unit: &str) -> Option<&'static str> {
     })
 }
 
-/// Each locale id's numbering system, found once: its name and whether it is algorithmic.
+/// docs/spec/runtime/icu.yaml, Numbered
 pub(crate) struct Systems(Cache<()>);
 
 impl Systems {
@@ -502,15 +494,14 @@ impl Systems {
         Self(Cache::new())
     }
 
-    /// `NumberingSystem::createInstance(locale)`: its name and whether it is algorithmic.
+    /// docs/spec/runtime/icu.yaml, Numbered
     pub(crate) fn of(&mut self, id: &Id) -> Result<(&[u8], bool), Error> {
         let at = self.0.index(&[id.bytes()], |out| {
             let mut status = 0;
-            // SAFETY: the id is NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let system = unsafe { unumsys_open(id.ptr(), &raw mut status) };
             let system = Owned::new(system, status, unumsys_close)?;
-            // SAFETY: the system is live; its name is a NUL-terminated string it owns, copied
-            // before it closes.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 out.text(CStr::from_ptr(unumsys_getName(system.ptr())).to_bytes());
                 out.text(if unumsys_isAlgorithmic(system.ptr()) == 0 {
@@ -526,8 +517,7 @@ impl Systems {
         Ok((name, answer.next() == Some("1")))
     }
 
-    /// The numbering system `Intl.NumberFormat` writes in: `latn` for an algorithmic one, or
-    /// where there is none.
+    /// docs/spec/runtime/icu.yaml, Numbered
     fn number(&mut self, id: &Id) -> &[u8] {
         match self.of(id) {
             Ok((name, false)) => name,
@@ -536,7 +526,7 @@ impl Systems {
     }
 }
 
-/// One result a service formats every number into, opened at its first use.
+/// docs/spec/runtime/icu.yaml, Owned
 pub(crate) struct Results {
     number: RefCell<Option<Owned<UFormattedNumber>>>,
     range: RefCell<Option<Owned<UFormattedNumberRange>>>,
@@ -550,7 +540,7 @@ impl Results {
         }
     }
 
-    /// `value` formatted by `formatter` into the number result, which `read` reads.
+    /// docs/spec/runtime/icu.yaml, Owned
     pub(crate) fn format<T>(
         &self,
         formatter: &Owned<UNumberFormatter>,
@@ -562,18 +552,18 @@ impl Results {
             Some(result) => result,
             empty => {
                 let mut status = 0;
-                // SAFETY: ICU answers a new result or a failed status.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let made = unsafe { unumf_openResult(&raw mut status) };
                 empty.insert(Owned::new(made, status, unumf_closeResult)?)
             }
         };
         let mut status = 0;
         match value {
-            // SAFETY: the formatter and the result are live.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             Value::Double(value) => unsafe {
                 unumf_formatDouble(formatter.ptr(), value, result.ptr(), &raw mut status);
             },
-            // SAFETY: as above, and the decimal lives for the call.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             Value::Decimal(text) => unsafe {
                 unumf_formatDecimal(
                     formatter.ptr(),
@@ -588,9 +578,7 @@ impl Results {
         read(result)
     }
 
-    /// The range from `start` to `end` formatted by `formatter` into the range result, which
-    /// `read` reads. Where one end is a decimal string, both are: `decimal` writes a double as the
-    /// decimal ICU holds of it.
+    /// docs/spec/runtime/icu.yaml, Owned
     pub(crate) fn range<T>(
         &self,
         formatter: &Owned<UNumberRangeFormatter>,
@@ -604,7 +592,7 @@ impl Results {
             Some(result) => result,
             empty => {
                 let mut status = 0;
-                // SAFETY: ICU answers a new result or a failed status.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let made = unsafe { unumrf_openResult(&raw mut status) };
                 empty.insert(Owned::new(made, status, unumrf_closeResult)?)
             }
@@ -612,7 +600,7 @@ impl Results {
         let mut status = 0;
         match (start, end) {
             (Value::Double(start), Value::Double(end)) => {
-                // SAFETY: the formatter and the result are live.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe {
                     unumrf_formatDoubleRange(
                         formatter.ptr(),
@@ -630,8 +618,7 @@ impl Results {
                 };
                 let (start, end) = (held(start)?, held(end)?);
                 let (first, second) = (start.bytes(), end.bytes());
-                // SAFETY: the formatter and the result are live, and both decimals live for the
-                // call.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe {
                     unumrf_formatDecimalRange(
                         formatter.ptr(),
@@ -650,40 +637,40 @@ impl Results {
     }
 }
 
-/// The formatted value of a number result.
+/// docs/spec/runtime/icu.yaml, Owned
 pub(crate) fn number_value(result: &Owned<UFormattedNumber>) -> Result<Formatted<'_>, Error> {
     let mut status = 0;
-    // SAFETY: the result is live.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let value = unsafe { unumf_resultAsValue(result.ptr(), &raw mut status) };
     check(status)?;
-    // SAFETY: the value is the result's, borrowed with it.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     Ok(unsafe { Formatted::new(value) })
 }
 
-/// The formatted value of a range result.
+/// docs/spec/runtime/icu.yaml, Owned
 pub(crate) fn range_value(result: &Owned<UFormattedNumberRange>) -> Result<Formatted<'_>, Error> {
     let mut status = 0;
-    // SAFETY: the result is live.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let value = unsafe { unumrf_resultAsValue(result.ptr(), &raw mut status) };
     check(status)?;
-    // SAFETY: the value is the result's, borrowed with it.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     Ok(unsafe { Formatted::new(value) })
 }
 
-/// `Intl.NumberFormat`'s formatter; its range formatter is built at its first range.
+/// docs/spec/runtime/icu.yaml, Kept
 struct Number {
     formatter: Owned<UNumberFormatter>,
     unit: bool,
     range: OnceCell<Owned<UNumberRangeFormatter>>,
 }
 
-/// `Intl.NumberFormat`'s formatters.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Numbers {
     cache: Cache<Number>,
     systems: Systems,
     results: Results,
     fields: RefCell<Fields>,
-    /// What writes a double as the decimal ICU holds of it: the unlimited precision formatter.
+    /// docs/spec/runtime/icu.yaml, Numbered
     exact: OnceCell<Owned<UNumberFormatter>>,
     reader: Rc<Reader>,
 }
@@ -700,8 +687,7 @@ impl Numbers {
         }
     }
 
-    /// The formatter for the resolved `locale` and the shim's options string `spec`, and what it
-    /// answered: its numbering system.
+    /// docs/spec/runtime/icu.yaml, Numbered
     #[inline(never)]
     pub fn open(&mut self, locale: &str, spec: &str) -> Result<(u32, &[u8]), Error> {
         let (reader, systems) = (&self.reader, &mut self.systems);
@@ -713,7 +699,7 @@ impl Numbers {
         Ok((at, self.cache.answer(at)?))
     }
 
-    /// `formatToParts`: type and value of each part.
+    /// docs/spec/runtime/icu.yaml, Numbered
     #[inline(never)]
     pub fn format(&self, formatter: u32, value: Value<'_>) -> Result<crate::Bytes, Error> {
         let number = self.cache.get(formatter)?;
@@ -731,7 +717,7 @@ impl Numbers {
         })?
     }
 
-    /// `formatRangeToParts`: type, value and source of each part.
+    /// docs/spec/runtime/icu.yaml, Numbered
     #[inline(never)]
     pub fn range(
         &self,
@@ -769,7 +755,7 @@ impl Numbers {
         })?
     }
 
-    /// The fraction digits ISO 4217 gives an upper-case currency code, or 2 (`CurrencyDigits`).
+    /// docs/spec/runtime/icu.yaml, Numbered
     #[inline(never)]
     pub fn currency_digits(&self, code: &str) -> Result<i32, Error> {
         let mut units = [0; 8];
@@ -778,14 +764,13 @@ impl Numbers {
         }
         self.reader.with(|| {
             let mut status = 0;
-            // SAFETY: the code is NUL-terminated within its 8 units.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let digits = unsafe { ucurr_getDefaultFractionDigits(units.as_ptr(), &raw mut status) };
             if status > 0 { 2 } else { digits }
         })
     }
 
-    /// `value` as the decimal string ICU's quantity of the double holds (its shortest digits,
-    /// ties to even), which a range of a double and a decimal formats from.
+    /// docs/spec/runtime/icu.yaml, Numbered
     fn exact(&self, value: f64) -> Result<Chars, Error> {
         if value.is_infinite() {
             return Ok(Chars::of(if value > 0.0 {
@@ -803,7 +788,7 @@ impl Numbers {
         self.results
             .format(formatter, Value::Double(value), |result| {
                 Chars::written(&mut |out, capacity, status| {
-                    // SAFETY: the result is live and `out` holds `capacity` bytes and one more.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe { unumf_resultToDecimalNumber(result.ptr(), out, capacity, status) }
                 })
             })
@@ -832,7 +817,7 @@ impl Number {
     }
 }
 
-/// `ConstructParts`: each part's type and text, and its source when `sources`.
+/// docs/spec/runtime/icu.yaml, Flattened
 fn parts(
     fields: &mut Fields,
     formatted: Formatted<'_>,
@@ -868,7 +853,7 @@ fn parts(
     Ok(answer)
 }
 
-/// The `formatToParts` type of a number field.
+/// docs/spec/runtime/icu.yaml, Numbered
 pub(crate) fn number_part(part: Span, text: &[UChar], nan: bool) -> &'static str {
     let units = part.of(text);
     match part.field {

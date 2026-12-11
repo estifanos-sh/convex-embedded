@@ -1,5 +1,4 @@
-//! Time zone rules (`zoneinfo64.res`, the file ICU4C reads them from), read through the pack at
-//! the first call that needs them, for `Temporal`. V8 hands `temporal_capi` the same data.
+//! docs/spec/runtime/icu.yaml, Zoned
 
 use std::rc::Rc;
 
@@ -13,21 +12,19 @@ use crate::{Error, failed};
 
 pub use timezone_provider::provider::TimeZoneProvider;
 
-/// The provider `Temporal` computes with: names normalized as CLDR spells them, offsets from the
-/// rules.
+/// docs/spec/runtime/icu.yaml, Zoned
 pub type Provider = ZoneInfo64TzdbProvider<'static>;
 
-/// The entry ICU4C's time zone rules are installed as.
+/// docs/spec/runtime/icu.yaml, Zoned
 const ENTRY: &str = "icu/zoneinfo64.res";
 
-/// The provider over the lease its rules live in. The rules borrow the lease's bytes, so the
-/// provider is declared first: it drops before the bytes do.
+/// docs/spec/runtime/icu.yaml, Zoned
 struct Held {
     provider: Provider,
     _lease: Lease,
 }
 
-/// The time zone rules of one engine.
+/// docs/spec/runtime/icu.yaml, Zoned
 pub struct Zones {
     held: Option<Held>,
     reader: Rc<Reader>,
@@ -38,7 +35,7 @@ impl Zones {
         Self { reader, held: None }
     }
 
-    /// The provider, reading the rules at the first call.
+    /// docs/spec/runtime/icu.yaml, Zoned
     #[inline(never)]
     pub fn provider(&mut self) -> Result<&Provider, Error> {
         let held = match self.held.take() {
@@ -51,14 +48,12 @@ impl Zones {
     fn read(&self) -> Result<Held, Error> {
         let lease = self.reader.lease(ENTRY)?;
         let bytes = lease.as_ref();
-        // SAFETY: a `u32` is four bytes any of which is a valid value, and the lease starts 16-byte
-        // aligned, so the words are the bytes it holds.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let (head, words, tail) = unsafe { bytes.align_to::<u32>() };
         if !head.is_empty() || !tail.is_empty() {
             return Err(failed(-1));
         }
-        // SAFETY: the bytes stay where they are until the lease drops, which `Held` keeps for as
-        // long as the provider that reads them.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let words: &'static [u32] =
             unsafe { std::slice::from_raw_parts(words.as_ptr(), words.len()) };
         let rules = ZoneInfo64::try_from_u32s(words).map_err(|_| failed(-1))?;

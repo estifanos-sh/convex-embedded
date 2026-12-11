@@ -1,5 +1,4 @@
-//! Relative time formatters (V8's `js-relative-time-format.cc`): numeric or named offsets, and
-//! the number's parts found inside the text.
+//! docs/spec/runtime/icu.yaml, Relative
 
 use std::cell::RefCell;
 use std::ffi::c_char;
@@ -25,7 +24,7 @@ const CATEGORY_NUMBER: i32 = 2;
 const INTEGER_FIELD: i32 = 0;
 const GROUPING_FIELD: i32 = 6;
 
-/// The units by the shim's index, `second` to `year`; ICU numbers them from `year` down.
+/// docs/spec/runtime/icu.yaml, Relative
 const UNITS: [&str; 8] = [
     "second", "minute", "hour", "day", "week", "month", "quarter", "year",
 ];
@@ -72,7 +71,7 @@ unsafe extern "C" {
     );
 }
 
-/// `Intl.RelativeTimeFormat`'s formatters.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Relatives {
     cache: Cache<Owned<URelativeDateTimeFormatter>>,
     result: Slot<UFormattedRelativeDateTime>,
@@ -90,8 +89,7 @@ impl Relatives {
         }
     }
 
-    /// The formatter for the resolved `tag` (its numbering system among its extensions) in a
-    /// style: `0` long, `1` short, `2` narrow.
+    /// docs/spec/runtime/icu.yaml, Relative
     #[inline(never)]
     pub fn open(&mut self, tag: &str, style: i32) -> Result<u32, Error> {
         if !(0..=2).contains(&style) {
@@ -104,8 +102,7 @@ impl Relatives {
         })
     }
 
-    /// `formatToParts` of `value` in the unit (`0` second to `7` year): type, value and unit of
-    /// each part, `""` for a literal's unit; `automatic` names the offsets ICU has a word for.
+    /// docs/spec/runtime/icu.yaml, Relative
     #[inline(never)]
     pub fn format(
         &self,
@@ -122,7 +119,7 @@ impl Relatives {
         self.reader.with(|| {
             self.result.with(|result| {
                 let mut status = 0;
-                // SAFETY: the formatter and the result are live.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe {
                     if automatic {
                         ureldatefmt_formatToResult(
@@ -144,7 +141,7 @@ impl Relatives {
                     ureldatefmt_resultAsValue(result.ptr(), &raw mut status)
                 };
                 check(status)?;
-                // SAFETY: the value is the result's, read before it formats again.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe { Formatted::new(value) };
                 let text = value.text()?;
                 let mut fields = self.fields.try_borrow_mut().map_err(|_| failed(-1))?;
@@ -158,7 +155,7 @@ fn open(tag: &str, style: i32) -> Result<Owned<URelativeDateTimeFormatter>, Erro
     let mut locale = Id::tag(tag)?;
     let number = |locale: &Id| {
         let mut status = 0;
-        // SAFETY: the id is NUL-terminated; no pattern and no parse error are asked for.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe {
             unum_open(
                 DECIMAL,
@@ -174,18 +171,17 @@ fn open(tag: &str, style: i32) -> Result<Owned<URelativeDateTimeFormatter>, Erro
     let (mut made, mut status) = number(&locale);
     if status == MISSING_RESOURCE {
         if !made.is_null() {
-            // SAFETY: the format is the failed open's own, closed once.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { unum_close(made) };
         }
         locale = locale.without(c"nu")?;
         (made, status) = number(&locale);
     }
     let number = Owned::new(made, status, unum_close)?;
-    // SAFETY: the format is live; a format other than a decimal one ignores the attribute.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     unsafe { unum_setAttribute(number.ptr(), MINIMUM_GROUPING_DIGITS, -2) };
     let mut status = 0;
-    // SAFETY: the id is NUL-terminated; the formatter adopts the number format, even when it
-    // fails, so it is released from its owner first.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let made = unsafe {
         ureldatefmt_open(
             locale.ptr(),
@@ -198,8 +194,7 @@ fn open(tag: &str, style: i32) -> Result<Owned<URelativeDateTimeFormatter>, Erro
     Owned::new(made, status, ureldatefmt_close)
 }
 
-/// The parts of `text`: the literals between the number's fields, and the number's fields (its
-/// integer split around its group separators), each with the unit.
+/// docs/spec/runtime/icu.yaml, Relative
 fn parts(
     fields: &mut Fields,
     value: Formatted<'_>,

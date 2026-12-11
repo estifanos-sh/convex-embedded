@@ -1,0 +1,138 @@
+# ICU: how the device's `Intl` calls ICU4C over Convex's data (`crates/icu`), each service as
+# V8 14.9 builds it (runtime/intl.yaml, Data), so every locale-sensitive answer is a Convex deployment's.
+
+Pinned:
+  rule: >-
+    The build checks the ICU data against the SHA-256 of Convex's `icudtl.dat` (`deno_core_icudata`
+    0.77.0: ICU 77, Chromium's filter, tz 2025b), the digest a pack's `icu` section is, and compiles
+    ICU4C 77.1's `common`, `i18n` and `stubdata` for a native target, configured as V8 configures it
+    where that changes behaviour and without what no service of `Intl` reaches (conversion,
+    transliteration, file access).
+  from: [runtime/intl.Data]
+  source:
+    - name: ICU4C 77.1
+      what: the library compiled
+      url: https://github.com/unicode-org/icu/releases/tag/release-77-1
+
+Loaded:
+  rule: >-
+    ICU's patched loader (`udata.cpp`) reads each item it opens (`icudt77l/coll/de.res`) as the
+    pack's entry (`icu/coll/de.res`), through the pack of the `Icu` whose call is in flight on that
+    thread, the reader put back on return and on unwind alike. An entry is resident from its first
+    open, read once however often ICU opens it again, and an item shorter than ICU's header is
+    malformed. A read that fails fails the call, whatever ICU made of it (runtime/intl.yaml, Absent). Once no
+    `Icu` is open no thread is inside ICU, so its caches, which point into leases, are cleaned
+    before a lease is let go; with no item read none points into one.
+  from: [runtime/intl.Untouched, runtime/intl.Absent]
+
+Owned:
+  rule: >-
+    Each object ICU opens is closed once, when its owner drops, and closed even where the open's
+    status failed; a service declares its pack last, so its objects drop first. A service formats
+    every value into one result opened at its first use, and reads each formatted value, borrowed
+    from that result, before formatting into it again.
+  from: [principles.Explicit]
+
+Called:
+  rule: >-
+    Every call into ICU hands it strings NUL-terminated or as pointer and length live for the call,
+    and buffers holding the capacity it is told; a string ICU answers is static or its object's
+    until that object's next call or close, and is read before either. A write that overflowed is
+    asked again with room enough. A status at or below zero succeeds, a failure is `Icu error` where
+    V8 throws one, and an enumeration's failure ends its list, as V8's loop over it does.
+  from: [Owned, runtime/intl.Data]
+
+Answered:
+  rule: >-
+    A call answers strings, each a little-endian `u32` length and its UTF-8, UTF-16 written as UTF-8
+    as ICU's `toUTF8` writes it (an unpaired surrogate as U+FFFD). The shim's options string
+    (`intl/*.ts`) is `key=value` pairs joined by `;`, read in one pass, a key it lacks read as `""`
+    and an integer it lacks as 0.
+  from: [runtime/intl.Data]
+
+Kept:
+  rule: >-
+    A service keeps each formatter it builds under its key (the locale and options), built once and
+    found again by its index beside the answer its open gave; a part of a formatter only a range
+    needs (an interval format, a range formatter, a second calendar) is built at its first range.
+  from: [principles.Cost]
+
+Locales:
+  rule: >-
+    Locales are read as V8's `intl-objects.cc` reads them from ICU: a tag's canonical form
+    (`ValidateAndCanonicalizeUnicodeLocaleId`, then ICU's `Locale::canonicalize` and its alias
+    replacement in `AliasReplacer::replace`'s order over the `metadata` bundle), each service's
+    available locales (`BuildLocaleSet`, `BestAvailableLocale`, a locale counted once its script is
+    removed), Unicode extension values ICU accepts (`IsValidNumberingSystem`, `IsValidCalendar`,
+    `IsValidCollation`), likely subtags, a locale's week data (`Calendar::setWeekData`), text
+    direction, and `Intl.supportedValuesOf`, sorted. A locale ICU makes bogus is the empty id.
+  from: [runtime/intl.Data]
+
+Collated:
+  rule: >-
+    `Intl.Collator` is V8's `JSCollator::New`: the resolved locale's collator, its `co`, `kn` and
+    `kf` keywords resolved, its attributes set from the options and read back, comparing as
+    `Intl::CompareStrings`.
+  from: [Locales]
+
+Dated:
+  rule: >-
+    `Intl.DateTimeFormat` is V8's `js-date-time-format.cc`: the time zone (an offset as
+    `GetOffsetTimeZone`, a name canonicalized as `CanonicalizeTimeZoneID`) and calendar, its
+    Gregorian change as V8 sets it, the pattern chosen from a skeleton or styles with the hour cycle
+    replaced as V8 replaces it, parts by `UDateFormatField`, and ranges by an interval format; V8's
+    revert of ICU 72's narrow no-break space before a day period, and in a range the thin space
+    (crbug 1414292), is kept. `Intl.DurationFormat`'s separator is `GetSeparator`'s.
+  from: [Locales, Kept]
+
+Numbered:
+  rule: >-
+    `Intl.NumberFormat` is V8's `js-number-format.cc`: the options become the skeleton V8 builds
+    (notation, rounding mode, integer width and precision as `SetDigitOptionsToFormatter` sets them,
+    an increment as ECMA-402 holds it), its numbering system adopted as V8 adopts it (`latn` for an
+    algorithmic one), a number handed on as `ToIntlMathematicalValue` hands it, a double as the
+    decimal ICU holds of it, and parts flattened as `ConstructParts` does.
+  from: [Locales, Flattened]
+
+Plural:
+  rule: >-
+    `Intl.PluralRules` is V8's `js-plural-rules.cc`: ICU's rules for the locale, cardinal or
+    ordinal, selecting over the number V8's formatter rounds it to, half up where the options name
+    no mode, categories in V8's order.
+  from: [Numbered]
+
+Listed:
+  rule: "`Intl.ListFormat` is V8's `js-list-format.cc` over ICU's list formatter."
+  from: [Locales]
+
+Relative:
+  rule: >-
+    `Intl.RelativeTimeFormat` is V8's `js-relative-time-format.cc`: numeric or named offsets, the
+    number's parts found inside the text.
+  from: [Numbered]
+
+Segmented:
+  rule: >-
+    `Intl.Segmenter` is V8's `js-segmenter.cc` and `js-segments.cc`: a string's boundaries by the
+    locale's break iterator, and whether each word segment is word-like.
+  from: [Locales]
+
+Named:
+  rule: >-
+    `Intl.DisplayNames` is V8's `js-display-names.cc`: a name ICU writes, of its own data, or the
+    code itself, a name ICU refuses being none.
+  from: [Locales]
+
+Flattened:
+  rule: >-
+    A formatted value's parts are V8's `FlattenRegionsToParts` over the fields ICU marks in it
+    (`UFormattedValue`): nested fields become the run of innermost fields they cover, and text no
+    field covers is a literal.
+  from: [Owned]
+
+Zoned:
+  rule: >-
+    `Temporal`'s time zone rules are ICU4C's `zoneinfo64.res`, read through the pack at the first
+    call that needs them, names normalized as CLDR spells them, the rules borrowing their lease's
+    bytes and dropped before it.
+  from: [Loaded, runtime/globals.Temporal]

@@ -1,14 +1,4 @@
-//! Locales as V8 14.9 reads them from ICU (`src/objects/intl-objects.cc`): canonical language
-//! tags, each service's available locales, and the extension values ICU accepts.
-//!
-//! V8 builds a service's whole set of available locales at its first use, opening every locale's
-//! bundle to validate it; here one candidate's membership is decided by the same test over the
-//! locales that could produce it, so only their bundles are read.
-//!
-//! ICU canonicalizes a locale only in C++ (`Locale::canonicalize`). Its alias step
-//! (`AliasReplacer`, `common/locid.cpp`) is ported here over the same `metadata` bundle, its
-//! quirks kept, since every one of them shows in a tag `Intl` answers: ICU loads every alias into
-//! tables of its own at its first canonicalization, where this looks each up in the bundle.
+//! docs/spec/runtime/icu.yaml, Locales
 
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, c_char};
@@ -38,15 +28,14 @@ const AVAILABLE_WITH_LEGACY_ALIASES: i32 = 2;
 const ZONE_CANONICAL_LOCATION: i32 = 2;
 const SUNDAY: i32 = 1;
 const SATURDAY: i32 = 7;
-/// Monday to Saturday, then Sunday (`UCalendarDaysOfWeek`).
+/// docs/spec/runtime/icu.yaml, Locales
 const DAYS: [i32; 7] = [2, 3, 4, 5, 6, 7, 1];
-/// `Calendar::setWeekData`'s week before any data: Sunday first, one day, a Saturday-Sunday
-/// weekend whole.
+/// docs/spec/runtime/icu.yaml, Locales
 const WEEK: [i32; 6] = [SUNDAY, 1, SATURDAY, 0, SUNDAY, DAY_MILLIS];
 const DAY_MILLIS: i32 = 86_400_000;
-/// `fw`'s values, Sunday first (`Calendar::setWeekData`).
+/// docs/spec/runtime/icu.yaml, Locales
 const FIRST_DAYS: [&[u8]; 7] = [b"sun", b"mon", b"tue", b"wed", b"thu", b"fri", b"sat"];
-/// `gValidRegionMap` (`loclikely.cpp`): a bit for each two-letter region, `AA` first.
+/// docs/spec/runtime/icu.yaml, Locales
 const VALID_REGIONS: [u32; 22] = [
     0xeedf_597c,
     0xdedd_bdef,
@@ -74,12 +63,12 @@ const VALID_REGIONS: [u32; 22] = [
 const CURRENCY_COMMON: u32 = 1;
 const CURRENCY_NON_DEPRECATED: u32 = 8;
 const LONG_NAME: i32 = 1;
-/// A language subtag this long makes ICU's `Locale` bogus (`ULOC_LANG_CAPACITY`).
+/// docs/spec/runtime/icu.yaml, Locales
 const LANGUAGE_CAPACITY: usize = 12;
-/// `U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "coll"`: the collation tree of ICU's data.
+/// docs/spec/runtime/icu.yaml, Locales
 const COLLATION: &CStr = c"icudt77l-coll";
 
-/// `KNOWN_CANONICALIZED` (`locid.cpp`): ids ICU skips the alias step for, sorted.
+/// docs/spec/runtime/icu.yaml, Locales
 const KNOWN: [&[u8]; 178] = [
     b"af",
     b"af_ZA",
@@ -261,7 +250,7 @@ const KNOWN: [&[u8]; 178] = [
     b"zu_ZA",
 ];
 
-/// The units `Intl.supportedValuesOf("unit")` lists (`IsSanctionedUnitIdentifier`).
+/// docs/spec/runtime/icu.yaml, Locales
 const UNITS: [&[u8]; 45] = [
     b"acre",
     b"bit",
@@ -413,7 +402,7 @@ unsafe extern "C" {
     fn ucurr_openISOCurrencies(kind: u32, status: *mut Status) -> *mut UEnumeration;
 }
 
-/// What `Intl.supportedValuesOf` lists.
+/// docs/spec/runtime/icu.yaml, Locales
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Values {
@@ -425,7 +414,7 @@ pub enum Values {
     Unit = 5,
 }
 
-/// The keyword values `Intl.Locale` lists for a locale.
+/// docs/spec/runtime/icu.yaml, Locales
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Keywords {
@@ -433,7 +422,7 @@ pub enum Keywords {
     Collations = 1,
 }
 
-/// A service whose available locales V8 resolves against, as the shim names it (`intl/icu.ts`).
+/// docs/spec/runtime/icu.yaml, Locales
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
     Collator,
@@ -458,7 +447,7 @@ impl Service {
     }
 }
 
-/// Locale identifiers, each service's membership answers kept once found.
+/// docs/spec/runtime/icu.yaml, Locales, Kept
 pub struct Locales {
     available: FxHashMap<(String, String), bool>,
     aliases: OnceCell<Aliases>,
@@ -476,8 +465,7 @@ impl Locales {
         }
     }
 
-    /// The canonical form of a structurally valid language tag, `""` where V8 throws
-    /// (`ValidateAndCanonicalizeUnicodeLocaleId` past its structural check and its fast path).
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn canonical(&self, tag: &str) -> Result<Bytes, Error> {
         let canonical = self.reader.with(|| self.tagged(tag).ok())?;
@@ -492,17 +480,16 @@ impl Locales {
         let locale = Id::read(&Chars::lowered(tag))?;
         Fields::of(locale.bytes()).ok_or_else(|| failed(ILLEGAL_ARGUMENT))?;
         let built = built(|builder| {
-            // SAFETY: the builder is live and the id NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ulocbld_setLocale(builder, locale.ptr(), -1) };
         })?;
         language_tag(&self.canonicalize(&built)?)
     }
 
-    /// `Locale::canonicalize` of an id (`Locale::init` with its `canonicalize`): ICU's own
-    /// canonicalization, then the alias step.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn canonicalize(&self, id: &Chars) -> Result<Chars, Error> {
         let name = Chars::written(&mut |out, capacity, status| {
-            // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { uloc_canonicalize(id.ptr(), out, capacity, status) }
         })?;
         let fields = Fields::of(name.bytes()).ok_or_else(|| failed(ILLEGAL_ARGUMENT))?;
@@ -513,7 +500,7 @@ impl Locales {
             return Ok(name);
         };
         let named = Chars::written(&mut |out, capacity, status| {
-            // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { uloc_getName(replaced.ptr(), out, capacity, status) }
         })?;
         Fields::of(named.bytes()).ok_or_else(|| failed(ILLEGAL_ARGUMENT))?;
@@ -528,8 +515,7 @@ impl Locales {
         Ok(self.aliases.get_or_init(|| opened))
     }
 
-    /// `BestAvailableLocale`: the longest prefix of `tag` (a tag without extensions) in the
-    /// available locales of the service the shim names (`intl/icu.ts`), or `""`.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn available<'a>(&mut self, service: &str, tag: &'a str) -> Result<&'a str, Error> {
         let mut candidate = tag;
@@ -562,8 +548,7 @@ impl Locales {
         Ok(member)
     }
 
-    /// Whether `wanted` is in the set of available locales V8 builds for `service`: a locale ICU
-    /// lists that is `wanted`, or is it once its script is dropped, and that the service keeps.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn listed(&self, service: Service, wanted: &[u8]) -> bool {
         let matches = |name: &[u8]| {
             (name == wanted
@@ -575,15 +560,15 @@ impl Locales {
         let mut found = false;
         match service {
             Service::Collator => {
-                // SAFETY: a count of ICU's own.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let count = unsafe { ucol_countAvailable() };
                 found = (0..count).any(|index| {
-                    // SAFETY: the index is below the count; ICU answers a static id or null.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let id = unsafe { ucol_getAvailable(index) };
                     if id.is_null() {
                         return false;
                     }
-                    // SAFETY: as above, a NUL-terminated id.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let id = Chars::of(unsafe { CStr::from_ptr(id) }.to_bytes());
                     matches(language_tag(&id).as_ref().map_or(&[][..], Chars::bytes))
                 });
@@ -598,12 +583,12 @@ impl Locales {
             }),
             _ => {
                 let mut status = 0;
-                // SAFETY: ICU answers a new enumeration or a failed status.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let locales = unsafe {
                     uloc_openAvailableByType(AVAILABLE_WITH_LEGACY_ALIASES, &raw mut status)
                 };
                 if let Ok(locales) = Owned::new(locales, status, uenum_close) {
-                    // An enumeration's failure ends its list, as V8's loop over it does.
+                    // docs/spec/runtime/icu.yaml, Called
                     enumerate(&locales, &mut |name| {
                         if found {
                             return;
@@ -622,7 +607,7 @@ impl Locales {
         found
     }
 
-    /// `RemoveLocaleScriptTag`: `xx-Yyyy-ZZ` as `xx-ZZ`, or none for a locale without a script.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn shortened(&self, name: &[u8]) -> Option<Chars> {
         let canonical = self.canonicalize(&Chars::of(name)).ok()?;
         let id = canonical.bytes();
@@ -636,8 +621,7 @@ impl Locales {
         ))
     }
 
-    /// Whether ICU accepts `value` for the Unicode extension `key` (`nu`, `ca` or `co`) of the
-    /// locale `base` (`IsValidNumberingSystem`, `IsValidCalendar`, `IsValidCollation`).
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn valid(&self, key: &str, value: &str, base: &str) -> Result<bool, Error> {
         self.reader.with(|| {
@@ -649,15 +633,15 @@ impl Locales {
                         return false;
                     }
                     let name = Chars::of(value);
-                    // SAFETY: the name is NUL-terminated.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let system = unsafe { unumsys_openByName(name.ptr(), &raw mut status) };
                     return Owned::new(system, status, unumsys_close).is_ok_and(|system| {
-                        // SAFETY: the system is live.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe { unumsys_isAlgorithmic(system.ptr()) == 0 }
                     });
                 }
                 "ca" => {
-                    // SAFETY: the key and the root's empty id are NUL-terminated.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         ucal_getKeywordValuesForLocale(
                             c"ca".as_ptr(),
@@ -674,7 +658,7 @@ impl Locales {
                     let Ok(locale) = Id::tag(base) else {
                         return false;
                     };
-                    // SAFETY: the key and the id are NUL-terminated.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         ucol_getKeywordValuesForLocale(
                             c"co".as_ptr(),
@@ -703,14 +687,13 @@ impl Locales {
         })
     }
 
-    /// `Intl.Locale.prototype.maximize` (or `minimize`) of a tag: the likely subtags added to it
-    /// or removed from it.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn likely(&self, tag: &str, minimize: bool) -> Result<Bytes, Error> {
         self.reader.with(|| {
             let locale = Id::tag(tag)?;
             let likely = Chars::written(&mut |out, capacity, status| {
-                // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe {
                     if minimize {
                         uloc_minimizeSubtags(locale.ptr(), out, capacity, status)
@@ -729,7 +712,7 @@ impl Locales {
         })?
     }
 
-    /// The calendars or collations in common use where a locale is.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn keywords(&self, kind: Keywords, tag: &str) -> Result<Bytes, Error> {
         self.reader.with(|| {
@@ -740,12 +723,12 @@ impl Locales {
                 Keywords::Collations => (c"co", c"collation"),
             };
             let values = if kind == Keywords::Calendars {
-                // SAFETY: the key and the id are NUL-terminated.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe {
                     ucal_getKeywordValuesForLocale(key.as_ptr(), locale.ptr(), 1, &raw mut status)
                 }
             } else {
-                // SAFETY: as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe {
                     ucol_getKeywordValuesForLocale(key.as_ptr(), locale.ptr(), 1, &raw mut status)
                 }
@@ -766,17 +749,17 @@ impl Locales {
         })?
     }
 
-    /// The numbering system a locale writes numbers in.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn numbering(&self, tag: &str) -> Result<Bytes, Error> {
         self.reader.with(|| {
             let locale = Id::tag(tag)?;
             let mut status = 0;
-            // SAFETY: the id is NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let system = unsafe { unumsys_open(locale.ptr(), &raw mut status) };
             let system = Owned::new(system, status, unumsys_close)?;
             let mut answer = Bytes::default();
-            // SAFETY: the system is live; its name is a NUL-terminated string it owns.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             answer
                 .writer()
                 .text(unsafe { CStr::from_ptr(unumsys_getName(system.ptr())) }.to_bytes());
@@ -784,23 +767,23 @@ impl Locales {
         })?
     }
 
-    /// The canonical time zones of a region, sorted.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn zones(&self, region: &str) -> Result<Bytes, Error> {
         let region = Chars::of(region);
         self.reader.with(|| zones(region.ptr()))?
     }
 
-    /// Whether a locale is written right to left.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn right_to_left(&self, tag: &str) -> Result<bool, Error> {
         self.reader.with(|| {
-            // SAFETY: the id is NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             Id::tag(tag).is_ok_and(|locale| unsafe { uloc_isRightToLeft(locale.ptr()) } != 0)
         })
     }
 
-    /// A locale's first day of the week, then its weekend days, `1` Monday to `7` Sunday.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn week(&self, tag: &str) -> Result<Vec<i32>, Error> {
         self.reader.with(|| {
@@ -814,8 +797,7 @@ impl Locales {
                 .position(|&day| keyword(&locale, c"fw").bytes() == day)
                 .and_then(|at| i32::try_from(at).ok())
                 .map_or(first, |at| at + SUNDAY);
-            // `getDayOfWeekType`: a day from the onset to the cease is no weekday, whenever in it
-            // the weekend starts or ends.
+            // docs/spec/runtime/icu.yaml, Locales
             let weekend = |day: i32| match onset.cmp(&cease) {
                 std::cmp::Ordering::Equal => day == onset,
                 std::cmp::Ordering::Less => (onset..=cease).contains(&day),
@@ -829,7 +811,7 @@ impl Locales {
         })?
     }
 
-    /// `Intl.supportedValuesOf`, sorted.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     pub fn values(&self, kind: Values) -> Result<Bytes, Error> {
         self.reader.with(|| {
@@ -843,7 +825,7 @@ impl Locales {
                         c"collation"
                     };
                     let values = if kind == Values::Calendar {
-                        // SAFETY: the key and the root's empty id are NUL-terminated.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe {
                             ucal_getKeywordValuesForLocale(
                                 c"ca".as_ptr(),
@@ -853,7 +835,7 @@ impl Locales {
                             )
                         }
                     } else {
-                        // SAFETY: the keyword is NUL-terminated.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe { ucol_getKeywordValues(legacy.as_ptr(), &raw mut status) }
                     };
                     enumerate(&Owned::new(values, status, uenum_close)?, &mut |value| {
@@ -868,7 +850,7 @@ impl Locales {
                     .unwrap_or_default();
                 }
                 Values::Currency => {
-                    // SAFETY: ICU answers a new enumeration or a failed status.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let codes = unsafe {
                         ucurr_openISOCurrencies(
                             CURRENCY_COMMON | CURRENCY_NON_DEPRECATED,
@@ -888,16 +870,16 @@ impl Locales {
                     }
                 }
                 Values::NumberingSystem => {
-                    // SAFETY: ICU answers a new enumeration or a failed status.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let names = unsafe { unumsys_openAvailableNames(&raw mut status) };
                     enumerate(&Owned::new(names, status, uenum_close)?, &mut |name| {
                         let mut status = 0;
                         let text = Chars::of(name);
-                        // SAFETY: the name is NUL-terminated.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         let system = unsafe { unumsys_openByName(text.ptr(), &raw mut status) };
                         let decimal =
                             Owned::new(system, status, unumsys_close).is_ok_and(|system| {
-                                // SAFETY: the system is live.
+                                // SAFETY: docs/spec/runtime/icu.yaml, Called
                                 unsafe { unumsys_isAlgorithmic(system.ptr()) == 0 }
                             });
                         if decimal {
@@ -914,10 +896,10 @@ impl Locales {
     }
 }
 
-/// The canonical time zones of `region` (null for every region), sorted.
+/// docs/spec/runtime/icu.yaml, Locales
 fn zones(region: *const c_char) -> Result<Bytes, Error> {
     let mut status = 0;
-    // SAFETY: the region is NUL-terminated or null.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let ids = unsafe {
         ucal_openTimeZoneIDEnumeration(
             ZONE_CANONICAL_LOCATION,
@@ -933,7 +915,7 @@ fn zones(region: *const c_char) -> Result<Bytes, Error> {
     Ok(sorted.answer())
 }
 
-/// Strings gathered back to back, answered in byte order.
+/// docs/spec/runtime/icu.yaml, Locales
 #[derive(Default)]
 struct Sorted {
     text: Vec<u8>,
@@ -960,11 +942,10 @@ impl Sorted {
     }
 }
 
-/// The keys of the `plurals` bundle's `locales` table (`PluralRules::getAvailableLocales`), each
-/// handed to `each` until it answers true.
+/// docs/spec/runtime/icu.yaml, Locales
 fn plurals(mut each: impl FnMut(&[u8]) -> bool) {
     let mut status = 0;
-    // SAFETY: the name is NUL-terminated; ICU answers a new bundle or a failed status.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let Ok(rules) = Owned::new(
         unsafe { ures_openDirect(std::ptr::null(), c"plurals".as_ptr(), &raw mut status) },
         status,
@@ -972,7 +953,7 @@ fn plurals(mut each: impl FnMut(&[u8]) -> bool) {
     ) else {
         return;
     };
-    // SAFETY: the bundle is live and the key NUL-terminated.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let locales = unsafe {
         ures_getByKey(
             rules.ptr(),
@@ -988,7 +969,7 @@ fn plurals(mut each: impl FnMut(&[u8]) -> bool) {
     loop {
         let mut status = 0;
         let held = fill.as_ref().map_or(std::ptr::null_mut(), Owned::ptr);
-        // SAFETY: the table is live; `held` is null or the bundle the last call answered.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let next = unsafe { ures_getNextResource(locales.ptr(), held, &raw mut status) };
         if fill.is_none() && !next.is_null() {
             fill = Owned::new(next, 0, ures_close).ok();
@@ -996,26 +977,26 @@ fn plurals(mut each: impl FnMut(&[u8]) -> bool) {
         if next.is_null() || status == INDEX_OUTOFBOUNDS || status > 0 {
             return;
         }
-        // SAFETY: the resource is live; its key is a NUL-terminated string of ICU's data.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let key = unsafe { ures_getKey(next) };
         if key.is_null() {
             return;
         }
-        // SAFETY: as above.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         if each(unsafe { CStr::from_ptr(key) }.to_bytes()) {
             return;
         }
     }
 }
 
-/// `name` with each `_` as `-`.
+/// docs/spec/runtime/icu.yaml, Locales
 fn dashed(name: &[u8]) -> Chars {
     let mut out = Chars::of(name);
     out.map(|byte| if byte == b'_' { b'-' } else { byte });
     out
 }
 
-/// Whether `BuildLocaleSet` keeps a listed locale for a service.
+/// docs/spec/runtime/icu.yaml, Locales
 fn kept(service: Service, name: &[u8]) -> bool {
     let (path, key) = match service {
         Service::Collator => (COLLATION.as_ptr(), None),
@@ -1027,11 +1008,11 @@ fn kept(service: Service, name: &[u8]) -> bool {
     validates(&id(name), path, key) || (name == b"nb" && validates(&id(b"no"), path, key))
 }
 
-/// `Locale(name).getName()`, the empty id of a bogus locale where ICU makes it one.
+/// docs/spec/runtime/icu.yaml, Locales
 fn id(name: &[u8]) -> Chars {
     let name = Chars::of(name);
     Chars::written(&mut |out, capacity, status| {
-        // SAFETY: the name is NUL-terminated and `out` holds `capacity` bytes and one more.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { uloc_getName(name.ptr(), out, capacity, status) }
     })
     .ok()
@@ -1039,18 +1020,17 @@ fn id(name: &[u8]) -> Chars {
     .unwrap_or_else(|| Chars::of(""))
 }
 
-/// `ValidateResource`: the locale's own bundle (or its parent's, without country, then without
-/// script) holds `key`.
+/// docs/spec/runtime/icu.yaml, Locales
 fn validates(locale: &Chars, path: *const c_char, key: Option<&CStr>) -> bool {
     let mut status = 0;
-    // SAFETY: the path is NUL-terminated or null and the id NUL-terminated.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let bundle = unsafe { ures_open(path, locale.ptr(), &raw mut status) };
     let opened = status == 0;
     let found = Owned::new(bundle, status, ures_close).is_ok_and(|bundle| {
         opened
             && key.is_none_or(|key| {
                 let mut status = 0;
-                // SAFETY: the bundle is live and the key NUL-terminated.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let found = unsafe {
                     ures_getByKey(
                         bundle.ptr(),
@@ -1081,19 +1061,19 @@ fn validates(locale: &Chars, path: *const c_char, key: Option<&CStr>) -> bool {
     }
 }
 
-/// The Unicode extension type of a keyword value ICU lists, or the value itself.
+/// docs/spec/runtime/icu.yaml, Locales
 fn typed(legacy: &CStr, value: &[u8]) -> Chars {
     let text = Chars::of(value);
-    // SAFETY: both are NUL-terminated; ICU answers a static string, the value itself, or null.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let converted = unsafe { uloc_toUnicodeLocaleType(legacy.as_ptr(), text.ptr()) };
     if converted.is_null() {
         return text;
     }
-    // SAFETY: as above, a NUL-terminated string live for this call.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     Chars::of(unsafe { CStr::from_ptr(converted) }.to_bytes())
 }
 
-/// `AddIfAvailable`: whether the English name of a currency differs from its code.
+/// docs/spec/runtime/icu.yaml, Locales
 fn titled(code: &[u8]) -> bool {
     let mut units: [UChar; 4] = [0; 4];
     for (unit, &byte) in units.iter_mut().zip(code) {
@@ -1102,8 +1082,7 @@ fn titled(code: &[u8]) -> bool {
     let length = code.len().min(3);
     let mut status = 0;
     let mut written = 0;
-    // SAFETY: the code is NUL-terminated in `units` and the locale is; ICU answers a name of its
-    // data (or the code itself) `written` units long.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let name = unsafe {
         ucurr_getName(
             units.as_ptr(),
@@ -1117,32 +1096,31 @@ fn titled(code: &[u8]) -> bool {
     if status > 0 || name.is_null() {
         return false;
     }
-    // SAFETY: as above.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let name = unsafe { std::slice::from_raw_parts(name, usize::try_from(written).unwrap_or(0)) };
     name != units.get(..length).unwrap_or_default()
 }
 
-/// The id a `LocaleBuilder` that `set` filled builds.
+/// docs/spec/runtime/icu.yaml, Locales
 fn built(set: impl FnOnce(*mut ULocaleBuilder)) -> Result<Chars, Error> {
-    // SAFETY: ICU answers a new builder.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let builder = Owned::new(unsafe { ulocbld_open() }, 0, ulocbld_close)?;
     set(builder.ptr());
     Chars::written(&mut |out, capacity, status| {
-        // SAFETY: the builder is live and `out` holds `capacity` bytes and one more.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { ulocbld_buildLocaleID(builder.ptr(), out, capacity, status) }
     })
 }
 
-/// `Locale::toLanguageTag`: the BCP 47 tag of an id, written leniently.
+/// docs/spec/runtime/icu.yaml, Locales
 fn language_tag(id: &Chars) -> Result<Chars, Error> {
     Chars::written(&mut |out, capacity, status| {
-        // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { uloc_toLanguageTag(id.ptr(), out, capacity, 0, status) }
     })
 }
 
-/// `ulocimp_getRegionForSupplementalData(id, true)`: the region of `rg`, of the id, of `sd`, or of
-/// the id's likely subtags, upper-case; empty where none is.
+/// docs/spec/runtime/icu.yaml, Locales
 fn week_region(locale: &Id) -> Chars {
     let keyed = |key: &CStr| {
         let value = keyword(locale, key);
@@ -1173,7 +1151,7 @@ fn week_region(locale: &Id) -> Chars {
         .or_else(|| keyed(c"sd"))
         .or_else(|| {
             let likely = Chars::written(&mut |out, capacity, status| {
-                // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uloc_addLikelySubtags(locale.ptr(), out, capacity, status) }
             })
             .ok()?;
@@ -1182,16 +1160,16 @@ fn week_region(locale: &Id) -> Chars {
         .unwrap_or_else(|| Chars::of(""))
 }
 
-/// The value of the keyword `key` of `locale`, empty where it has none.
+/// docs/spec/runtime/icu.yaml, Locales
 fn keyword(locale: &Id, key: &CStr) -> Chars {
     Chars::written(&mut |out, capacity, status| {
-        // SAFETY: the id and key are NUL-terminated and `out` holds `capacity` bytes and one more.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { uloc_getKeywordValue(locale.ptr(), key.as_ptr(), out, capacity, status) }
     })
     .unwrap_or_else(|_| Chars::of(""))
 }
 
-/// One table of a bundle of ICU's data, and the one bundle each lookup in it fills.
+/// docs/spec/runtime/icu.yaml, Locales
 struct Table {
     table: Owned<UResourceBundle>,
     fill: RefCell<Option<Owned<UResourceBundle>>>,
@@ -1200,14 +1178,14 @@ struct Table {
 impl Table {
     fn open(bundle: &CStr, table: &CStr) -> Result<Self, Error> {
         let mut status = 0;
-        // SAFETY: the name is NUL-terminated; ICU answers a new bundle or a failed status.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let opened = Owned::new(
             unsafe { ures_openDirect(std::ptr::null(), bundle.as_ptr(), &raw mut status) },
             status,
             ures_close,
         )?;
         let mut status = 0;
-        // SAFETY: the bundle is live and the key NUL-terminated.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let found = unsafe {
             ures_getByKey(
                 opened.ptr(),
@@ -1222,15 +1200,14 @@ impl Table {
         })
     }
 
-    /// `Calendar::setWeekData`'s six values for `region`, else for the world (`001`).
+    /// docs/spec/runtime/icu.yaml, Locales
     fn week(&self, region: &Chars) -> Result<[i32; 6], Error> {
         let mut fill = self.fill.try_borrow_mut().map_err(|_| failed(-1))?;
         let mut found = std::ptr::null_mut();
         for key in [region.ptr(), c"001".as_ptr()] {
             let mut status = 0;
             let held = fill.as_ref().map_or(std::ptr::null_mut(), Owned::ptr);
-            // SAFETY: the table is live, the key NUL-terminated, and `held` null or the bundle
-            // the last lookup answered, which this one fills again.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             found = unsafe { ures_getByKey(self.table.ptr(), key, held, &raw mut status) };
             if fill.is_none() && !found.is_null() {
                 *fill = Some(Owned::new(found, 0, ures_close)?);
@@ -1248,13 +1225,13 @@ impl Table {
             return Ok(WEEK);
         }
         let (mut length, mut status) = (0, 0);
-        // SAFETY: the resource is live; ICU answers its vector of `length` integers.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let vector = unsafe { ures_getIntVector(found, &raw mut length, &raw mut status) };
         crate::check(status)?;
         if vector.is_null() || length != 6 {
             return Err(failed(INVALID_FORMAT));
         }
-        // SAFETY: as above, six integers.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let values = unsafe { std::slice::from_raw_parts(vector, 6) };
         let mut week = WEEK;
         week.copy_from_slice(values);
@@ -1269,7 +1246,7 @@ impl Table {
     }
 }
 
-/// Bytes `start..end` of some text.
+/// docs/spec/runtime/icu.yaml, Locales
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Span(usize, usize);
 
@@ -1286,16 +1263,14 @@ impl Span {
         self.1.saturating_sub(self.0)
     }
 
-    /// Orders `spans` by the bytes of `text` they hold; spans holding the same bytes are
-    /// interchangeable, so the order of ties is free.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn order(spans: &mut [Self], text: &[u8]) {
         spans.sort_unstable_by(|a, b| a.of(text).cmp(b.of(text)));
     }
 }
 
-/// What `Locale::init` reads of a locale id: its language, script, country and variant, and
-/// where its keywords start.
+/// docs/spec/runtime/icu.yaml, Locales
 struct Fields {
     language: Span,
     script: Span,
@@ -1305,10 +1280,10 @@ struct Fields {
 }
 
 impl Fields {
-    /// The fields of `id`, or none where ICU makes its locale bogus.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn of(id: &[u8]) -> Option<Self> {
         let at = id.iter().position(|&byte| byte == b'@');
-        // At most four fields, split at `_` before the keywords; the last runs to `@` or `.`.
+        // docs/spec/runtime/icu.yaml, Locales
         let mut fields = [Span::default(); 4];
         let mut count = 1;
         while count < fields.len() {
@@ -1374,8 +1349,7 @@ impl Fields {
     }
 }
 
-/// The `metadata` bundle's alias tables (`AliasDataBuilder::build`), and the one bundle each
-/// lookup fills.
+/// docs/spec/runtime/icu.yaml, Locales
 struct Aliases {
     language: Owned<UResourceBundle>,
     script: Owned<UResourceBundle>,
@@ -1388,7 +1362,7 @@ struct Aliases {
 impl Aliases {
     fn open() -> Result<Self, Error> {
         let mut status = 0;
-        // SAFETY: the name is NUL-terminated; ICU answers a new bundle or a failed status.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let metadata = Owned::new(
             unsafe { ures_openDirect(std::ptr::null(), c"metadata".as_ptr(), &raw mut status) },
             status,
@@ -1396,7 +1370,7 @@ impl Aliases {
         )?;
         let table = |bundle: &Owned<UResourceBundle>, key: &CStr| {
             let mut status = 0;
-            // SAFETY: the bundle is live and the key NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let found = unsafe {
                 ures_getByKey(
                     bundle.ptr(),
@@ -1418,7 +1392,7 @@ impl Aliases {
         })
     }
 
-    /// The replacement `table` holds for `key`, appended to `text`.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn find(
         &self,
         table: &Owned<UResourceBundle>,
@@ -1428,8 +1402,7 @@ impl Aliases {
         let mut fill = self.fill.try_borrow_mut().map_err(|_| failed(-1))?;
         let mut status = 0;
         let held = fill.as_ref().map_or(std::ptr::null_mut(), Owned::ptr);
-        // SAFETY: the table is live, the key NUL-terminated, and `held` null or the bundle the
-        // last lookup answered, which this one fills again.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let found = unsafe { ures_getByKey(table.ptr(), key.ptr(), held, &raw mut status) };
         if fill.is_none() && !found.is_null() {
             *fill = Some(Owned::new(found, 0, ures_close)?);
@@ -1439,8 +1412,7 @@ impl Aliases {
         }
         crate::check(status)?;
         let mut length = 0;
-        // SAFETY: the resource is live and the key NUL-terminated; ICU answers a string of its
-        // data `length` units long.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let replacement = unsafe {
             ures_getStringByKey(
                 found,
@@ -1453,20 +1425,18 @@ impl Aliases {
         if replacement.is_null() {
             return Err(failed(-1));
         }
-        // SAFETY: as above.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let units = unsafe {
             std::slice::from_raw_parts(replacement, usize::try_from(length).unwrap_or(0))
         };
         let start = text.len();
-        // ICU's alias data is invariant ASCII, which `u_UCharsToChars` narrows unit by unit.
+        // docs/spec/runtime/icu.yaml, Locales
         text.extend(units.iter().map(|&unit| u8::try_from(unit).unwrap_or(0)));
         Ok(Some(Span(start, text.len())))
     }
 }
 
-/// A language replacement split as `parseLanguageReplacement` splits it. A field after a script,
-/// region or variant that more fields follow is read as empty, as ICU reads it, so such a
-/// replacement only ever counts as one with extensions.
+/// docs/spec/runtime/icu.yaml, Locales
 struct Parsed {
     language: Span,
     script: Option<Span>,
@@ -1526,8 +1496,7 @@ impl Parsed {
     }
 }
 
-/// `replaceLanguage`'s passes in ICU's order: whether each matches the language (else `und`),
-/// the region and a variant.
+/// docs/spec/runtime/icu.yaml, Locales
 const LANGUAGE_PASSES: &[(bool, bool, bool)] = &[
     (true, true, true),
     (true, true, false),
@@ -1536,8 +1505,7 @@ const LANGUAGE_PASSES: &[(bool, bool, bool)] = &[
     (false, false, true),
 ];
 
-/// `AliasReplacer::replace` over one canonicalized id: its fields as spans of `text`, which
-/// starts as the id and gathers every replacement the tables answer.
+/// docs/spec/runtime/icu.yaml, Locales
 struct Replacer<'a> {
     locales: &'a Locales,
     aliases: &'a Aliases,
@@ -1547,7 +1515,7 @@ struct Replacer<'a> {
     language: Option<Span>,
     script: Option<Span>,
     region: Option<Span>,
-    /// Lower-cased, each once, sorted at the start and again for the output.
+    /// docs/spec/runtime/icu.yaml, Locales
     variants: Vec<Span>,
 }
 
@@ -1603,12 +1571,12 @@ impl<'a> Replacer<'a> {
         span.map_or(&[][..], |span| span.of(&self.text))
     }
 
-    /// `notEmpty`.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn filled(span: Option<Span>) -> bool {
         span.is_some_and(|span| !span.is_empty())
     }
 
-    /// `same`: both null, or both the same string.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn same(&self, a: Option<Span>, b: Option<Span>) -> bool {
         match (a, b) {
             (None, None) => true,
@@ -1617,7 +1585,7 @@ impl<'a> Replacer<'a> {
         }
     }
 
-    /// The id the alias tables make of this one, or none where they change nothing.
+    /// docs/spec/runtime/icu.yaml, Locales
     fn replace(mut self) -> Result<Option<Chars>, Error> {
         let mut changed = false;
         while self.step()? {
@@ -1643,7 +1611,7 @@ impl<'a> Replacer<'a> {
         Ok((out != id).then(|| Chars::of(out)))
     }
 
-    /// One replacement in `AliasReplacer::replace`'s order: whether one applied.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn step(&mut self) -> Result<bool, Error> {
         for &(language, region, variants) in LANGUAGE_PASSES {
@@ -1654,7 +1622,7 @@ impl<'a> Replacer<'a> {
         Ok(self.territory()? || self.script()? || self.variant()?)
     }
 
-    /// `outputToString`, appended to the text.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn output(&mut self) {
         if let Some(Span(start, end)) = self.language {
@@ -1685,8 +1653,7 @@ impl<'a> Replacer<'a> {
         }
     }
 
-    /// `replaceLanguage`: the language alias of the language (or `und`), the region and a
-    /// variant, each as asked.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn language(&mut self, language: bool, region: bool, variants: bool) -> Result<bool, Error> {
         if (region && self.region.is_none()) || (variants && self.variants.is_empty()) {
@@ -1768,8 +1735,7 @@ impl<'a> Replacer<'a> {
         Ok(false)
     }
 
-    /// `replaceTerritory`: a region's alias, the one of several the likely region of the language
-    /// and script names, or else the first.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn territory(&mut self) -> Result<bool, Error> {
         let Some(region) = self.region else {
@@ -1789,14 +1755,14 @@ impl<'a> Replacer<'a> {
                     .map_or(&b"und"[..], |language| language.of(&self.text));
                 let script = self.field(self.script);
                 let built = built(|builder| {
-                    // SAFETY: the builder is live and each field is the length given.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         ulocbld_setLanguage(builder, language.as_ptr().cast(), length(language));
                         ulocbld_setScript(builder, script.as_ptr().cast(), length(script));
                     }
                 })?;
                 let likely = Chars::written(&mut |out, capacity, status| {
-                    // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe { uloc_addLikelySubtags(built.ptr(), out, capacity, status) }
                 })?;
                 let country = Fields::of(likely.bytes())
@@ -1816,7 +1782,7 @@ impl<'a> Replacer<'a> {
         Ok(true)
     }
 
-    /// `replaceScript`.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn script(&mut self) -> Result<bool, Error> {
         let Some(script) = self.script else {
@@ -1831,7 +1797,7 @@ impl<'a> Replacer<'a> {
         Ok(true)
     }
 
-    /// `replaceVariant`, with its removal of `hepburn` where `heploc` is replaced.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn variant(&mut self) -> Result<bool, Error> {
         for index in 0..self.variants.len() {
@@ -1867,12 +1833,12 @@ impl<'a> Replacer<'a> {
         Ok(false)
     }
 
-    /// The id with its `rg`, `sd` and `t` keywords replaced, or none where none is.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn keyworded(&mut self) -> Result<Option<Chars>, Error> {
         let id = Chars::of(self.id);
         let mut status = 0;
-        // SAFETY: the id is NUL-terminated; ICU answers a new enumeration, or null for none.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let keys = unsafe { uloc_openKeywords(id.ptr(), &raw mut status) };
         crate::check(status)?;
         if keys.is_null() {
@@ -1896,8 +1862,7 @@ impl<'a> Replacer<'a> {
                 continue;
             }
             let Ok(value) = Chars::written(&mut |out, capacity, status| {
-                // SAFETY: the id and key are NUL-terminated and `out` holds `capacity` bytes and
-                // one more.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uloc_getKeywordValue(id.ptr(), key.as_ptr(), out, capacity, status) }
             }) else {
                 continue;
@@ -1918,8 +1883,7 @@ impl<'a> Replacer<'a> {
         Ok(edited)
     }
 
-    /// `replaceSubdivision`: a subdivision's alias, its first code where it is one ICU accepts
-    /// (a region as `zzzz` of it), or none at all.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn subdivision(&mut self, value: &[u8]) -> Result<Option<Chars>, Error> {
         let aliases = self.aliases;
@@ -1950,8 +1914,7 @@ impl<'a> Replacer<'a> {
         Ok(Some(Chars::of(code.get(..length).unwrap_or_default())))
     }
 
-    /// `replaceTransformedExtensions`: a `t` keyword's language canonicalized and lower-cased,
-    /// then its fields sorted by key, each value as its Unicode extension type.
+    /// docs/spec/runtime/icu.yaml, Locales
     #[inline(never)]
     fn transformed(&mut self, value: &[u8]) -> Result<Chars, Error> {
         let key = transform_key(value, 0);
@@ -1964,7 +1927,7 @@ impl<'a> Replacer<'a> {
         if language > 0 {
             let tag = value.get(..language).unwrap_or_default();
             let built = built(|builder| {
-                // SAFETY: the builder is live and the tag is the length given.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { ulocbld_setLanguageTag(builder, tag.as_ptr().cast(), length(tag)) };
             })?;
             let tag = language_tag(&self.locales.canonicalize(&built)?)?;
@@ -2002,13 +1965,12 @@ impl<'a> Replacer<'a> {
             out.extend_from_slice(key);
             out.push(b'-');
             let (key, typed) = (Chars::of(key), Chars::of(rest));
-            // SAFETY: both are NUL-terminated; ICU answers a static string, the value itself, or
-            // null.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let converted = unsafe { uloc_toUnicodeLocaleType(key.ptr(), typed.ptr()) };
             if converted.is_null() {
                 out.extend_from_slice(rest);
             } else {
-                // SAFETY: as above, a NUL-terminated string live for this call.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 out.extend_from_slice(unsafe { CStr::from_ptr(converted) }.to_bytes());
             }
         }
@@ -2016,8 +1978,7 @@ impl<'a> Replacer<'a> {
     }
 }
 
-/// `ultag_getTKeyStart` from `from`: where the first `-`-separated subtag that is a `tkey` (a
-/// letter and a digit) starts.
+/// docs/spec/runtime/icu.yaml, Locales
 fn transform_key(text: &[u8], from: usize) -> Option<usize> {
     let tkey = |subtag: &[u8]| matches!(subtag, [letter, digit] if letter.is_ascii_alphabetic() && digit.is_ascii_digit());
     let mut start = from;
@@ -2035,7 +1996,7 @@ fn transform_key(text: &[u8], from: usize) -> Option<usize> {
     }
 }
 
-/// A field's length as ICU counts it.
+/// docs/spec/runtime/icu.yaml, Locales
 fn length(field: &[u8]) -> i32 {
     i32::try_from(field.len()).unwrap_or(i32::MAX)
 }

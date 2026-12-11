@@ -1,4 +1,4 @@
-//! List formatters (V8's `js-list-format.cc`).
+//! docs/spec/runtime/icu.yaml, Listed
 
 use std::cell::RefCell;
 use std::ffi::c_char;
@@ -38,7 +38,7 @@ unsafe extern "C" {
     );
 }
 
-/// The UTF-16 of a call's strings, kept from call to call.
+/// docs/spec/runtime/icu.yaml, Listed
 #[derive(Default)]
 struct Strings {
     units: Vec<UChar>,
@@ -46,7 +46,7 @@ struct Strings {
     pointers: Vec<*const UChar>,
 }
 
-/// `Intl.ListFormat`'s formatters.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Lists {
     cache: Cache<Owned<UListFormatter>>,
     result: Slot<UFormattedList>,
@@ -66,8 +66,7 @@ impl Lists {
         }
     }
 
-    /// The formatter for the resolved `locale`: type `0` conjunction, `1` disjunction, `2` unit;
-    /// style `0` long, `1` short, `2` narrow.
+    /// docs/spec/runtime/icu.yaml, Listed
     #[inline(never)]
     pub fn open(&mut self, locale: &str, kind: i32, style: i32) -> Result<u32, Error> {
         if !(0..=2).contains(&kind) || !(0..=2).contains(&style) {
@@ -81,7 +80,7 @@ impl Lists {
                 reader.with(|| {
                     let id = Id::tag(locale)?;
                     let mut status = 0;
-                    // SAFETY: the id is NUL-terminated.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let made =
                         unsafe { ulistfmt_openForType(id.ptr(), kind, style, &raw mut status) };
                     Owned::new(made, status, ulistfmt_close)
@@ -90,7 +89,7 @@ impl Lists {
         )
     }
 
-    /// `formatToParts` of the strings: type and value of each part.
+    /// docs/spec/runtime/icu.yaml, Listed
     #[inline(never)]
     pub fn format(&self, list: u32, items: &[&str]) -> Result<Bytes, Error> {
         let formatter = self.cache.get(list)?;
@@ -117,8 +116,7 @@ impl Lists {
         self.reader.with(|| {
             self.result.with(|result| {
                 let mut status = 0;
-                // SAFETY: the formatter and the result are live; each pointer and length names
-                // one string's units, which live for the call.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe {
                     ulistfmt_formatStringsToResult(
                         formatter.ptr(),
@@ -131,7 +129,7 @@ impl Lists {
                     ulistfmt_resultAsValue(result.ptr(), &raw mut status)
                 };
                 check(status)?;
-                // SAFETY: the value is the result's, read before it formats again.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe { Formatted::new(value) };
                 let text = value.text()?;
                 let mut answer = Bytes::default();

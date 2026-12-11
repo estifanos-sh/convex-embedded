@@ -1,6 +1,4 @@
-//! Date formatters (V8's `js-date-time-format.cc`): the time zone and calendar, the pattern
-//! chosen from a skeleton or styles with the hour cycle V8 forces, the instant written in parts,
-//! and the interval format of a range.
+//! docs/spec/runtime/icu.yaml, Dated
 
 use std::cell::{OnceCell, RefCell};
 use std::ffi::{CStr, c_char};
@@ -154,8 +152,7 @@ unsafe extern "C" {
     ) -> *const UChar;
 }
 
-/// A formatter; its interval format and the two calendars a range sets are built at its first
-/// range.
+/// docs/spec/runtime/icu.yaml, Kept
 struct Date {
     format: Owned<UDateFormat>,
     interval: OnceCell<Interval>,
@@ -167,7 +164,7 @@ struct Interval {
     to: Owned<UCalendar>,
 }
 
-/// `Intl.DateTimeFormat`'s formatters.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Dates {
     cache: Cache<Date>,
     systems: RefCell<Systems>,
@@ -189,7 +186,7 @@ impl Dates {
         }
     }
 
-    /// The id `resolvedOptions` answers for a time zone name, `""` for one V8 refuses.
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn zone(&self, name: &str) -> Result<Bytes, Error> {
         self.reader.with(|| {
@@ -203,8 +200,7 @@ impl Dates {
         })
     }
 
-    /// `GetSeparator`: the separator `Intl.DurationFormat` joins clock fields with in a locale,
-    /// the time separator of its numbering system's symbols (`DateFormatSymbols`).
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn time_separator(&self, tag: &str) -> Result<Bytes, Error> {
         let mut systems = self.systems.try_borrow_mut().map_err(|_| failed(-1))?;
@@ -223,14 +219,13 @@ impl Dates {
         })?
     }
 
-    /// The hour cycle (`h11`, `h12`, `h23` or `h24`) a locale's times use
-    /// (`getDefaultHourCycle`).
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn cycle(&self, tag: &str) -> Result<Bytes, Error> {
         self.reader.with(|| {
             let generator = generator(&Id::tag(tag)?)?;
             let mut status = 0;
-            // SAFETY: the generator is live.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let cycle = unsafe { udatpg_getDefaultHourCycle(generator.ptr(), &raw mut status) };
             check(status)?;
             let mut answer = Bytes::default();
@@ -244,11 +239,7 @@ impl Dates {
         })?
     }
 
-    /// The formatter for the locale `tag` (its calendar, numbering system and hour cycle the
-    /// ones V8 resolved) and the shim's options string `spec` (`zone`; a `skeleton`, or `date`
-    /// and `time` styles, `full` to `short`; `cycle`, the hour cycle V8 forces on the pattern;
-    /// `plain=1` to match a skeleton as `DateFormat::createInstanceForSkeleton` does), and what
-    /// it answered: its pattern, calendar, numbering system and the skeleton of its pattern.
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn open(&mut self, tag: &str, spec: &str) -> Result<(u32, &[u8]), Error> {
         let (reader, systems) = (&self.reader, self.systems.get_mut());
@@ -260,14 +251,14 @@ impl Dates {
         Ok((at, self.cache.answer(at)?))
     }
 
-    /// `formatToParts` of the instant `ms`: type and value of each part.
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn format(&self, format: u32, ms: f64) -> Result<Bytes, Error> {
         let date = self.cache.get(format)?;
         self.reader.with(|| {
             self.positions.with(|positions| {
                 let text = Units::written(&mut |out, capacity, status| {
-                    // SAFETY: the format and the iterator are live; `out` holds `capacity` units.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         udat_formatForFields(
                             date.format.ptr(),
@@ -288,7 +279,7 @@ impl Dates {
                 let parts = fields.flattened(length(text)?, |regions| {
                     loop {
                         let (mut start, mut limit) = (0, 0);
-                        // SAFETY: the iterator holds the fields the format just wrote.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         let field = unsafe {
                             ufieldpositer_next(positions.ptr(), &raw mut start, &raw mut limit)
                         };
@@ -312,7 +303,7 @@ impl Dates {
         })?
     }
 
-    /// `formatRangeToParts` from `start` to `end`: type, value and source of each part.
+    /// docs/spec/runtime/icu.yaml, Dated
     #[inline(never)]
     pub fn range(&self, format: u32, start: f64, end: f64) -> Result<Bytes, Error> {
         let date = self.cache.get(format)?;
@@ -322,14 +313,14 @@ impl Dates {
                 Ok(made)
             })?;
             let mut status = 0;
-            // SAFETY: both calendars are this formatter's own.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 ucal_setMillis(interval.from.ptr(), start, &raw mut status);
                 ucal_setMillis(interval.to.ptr(), end, &raw mut status);
             }
             check(status)?;
             self.result.with(|result| {
-                // SAFETY: the format, both calendars and the result are live.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe {
                     udtitvfmt_formatCalendarToResult(
                         interval.format.ptr(),
@@ -341,7 +332,7 @@ impl Dates {
                     udtitvfmt_resultAsValue(result.ptr(), &raw mut status)
                 };
                 check(status)?;
-                // SAFETY: the value is the result's, read before it formats again.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let value = unsafe { Formatted::new(value) };
                 let text = value.text()?;
                 let mut answer = Bytes::default();
@@ -375,8 +366,7 @@ impl Dates {
         })?
     }
 
-    /// The interval format of the formatter's skeleton, in its locale and time zone, and the
-    /// two calendars a range hands it: clones of the formatter's own.
+    /// docs/spec/runtime/icu.yaml, Dated, Kept
     fn interval(&self, at: u32, date: &Date) -> Result<Interval, Error> {
         let tag = self.cache.key(at)?.next().unwrap_or_default();
         let skeleton = crate::Strings(self.cache.answer(at)?)
@@ -384,15 +374,15 @@ impl Dates {
             .unwrap_or_default();
         let skeleton: Vec<UChar> = skeleton.encode_utf16().collect();
         let locale = Id::tag(tag)?;
-        // SAFETY: the format is live and owns its calendar.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let calendar = unsafe { udat_getCalendar(date.format.ptr()) };
         let zone = Units::written(&mut |out, capacity, status| {
-            // SAFETY: the calendar is live and `out` holds `capacity` units.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { ucal_getTimeZoneID(calendar, out, capacity, status) }
         })?;
         let zone = zone.units();
         let mut status = 0;
-        // SAFETY: the id is NUL-terminated and the skeleton and zone live for the call.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let format = unsafe {
             udtitvfmt_open(
                 locale.ptr(),
@@ -406,7 +396,7 @@ impl Dates {
         let format = Owned::new(format, status, udtitvfmt_close)?;
         let clone = || {
             let mut status = 0;
-            // SAFETY: the calendar is live.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let made = unsafe { ucal_clone(calendar, &raw mut status) };
             Owned::new(made, status, ucal_close)
         };
@@ -424,12 +414,12 @@ fn length(units: &[UChar]) -> Result<i32, Error> {
 
 fn generator(locale: &Id) -> Result<Owned<UDateTimePatternGenerator>, Error> {
     let mut status = 0;
-    // SAFETY: the id is NUL-terminated.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let made = unsafe { udatpg_open(locale.ptr(), &raw mut status) };
     Owned::new(made, status, udatpg_close)
 }
 
-/// A resource bundle opened from `open`, which answers it and its status.
+/// docs/spec/runtime/icu.yaml, Dated
 fn bundle(
     open: impl FnOnce(&mut Status) -> *mut UResourceBundle,
 ) -> Option<Owned<UResourceBundle>> {
@@ -438,12 +428,11 @@ fn bundle(
     Owned::new(made, status, ures_close).ok()
 }
 
-/// The time separator of the locale's numbering system (`NumberElements/<system>/symbols/
-/// timeSeparator`, each with fallback), where it is one unit.
+/// docs/spec/runtime/icu.yaml, Dated
 fn separator(locale: &Id, systems: &mut Systems) -> Option<UChar> {
     let (system, _) = systems.of(locale).ok()?;
     let system = crate::Chars::of(std::str::from_utf8(system).ok()?);
-    // SAFETY: the id is NUL-terminated.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let root = bundle(|status| unsafe { ures_open(ptr::null(), locale.ptr(), status) })?;
     let mut table = root;
     for key in [
@@ -451,13 +440,13 @@ fn separator(locale: &Id, systems: &mut Systems) -> Option<UChar> {
         system.ptr(),
         c"symbols".as_ptr(),
     ] {
-        // SAFETY: the bundle is live and the key NUL-terminated.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         table = bundle(|status| unsafe {
             ures_getByKeyWithFallback(table.ptr(), key, ptr::null_mut(), status)
         })?;
     }
     let (mut length, mut status) = (0, 0);
-    // SAFETY: as above; the string is the bundle's data, read before the bundle closes.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let text = unsafe {
         ures_getStringByKey(
             table.ptr(),
@@ -469,12 +458,11 @@ fn separator(locale: &Id, systems: &mut Systems) -> Option<UChar> {
     if status > 0 || text.is_null() || length != 1 {
         return None;
     }
-    // SAFETY: ICU answered one unit at `text`.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     Some(unsafe { *text })
 }
 
-/// V8 reverts ICU 72's narrow no-break space before a day period (<https://crbug.com/1414292>), and
-/// in a range the thin space too.
+/// docs/spec/runtime/icu.yaml, Dated
 const fn plain(unit: UChar, thin: bool) -> UChar {
     match unit {
         0x202f => 0x20,
@@ -483,7 +471,7 @@ const fn plain(unit: UChar, thin: bool) -> UChar {
     }
 }
 
-/// The `formatToParts` type of a `UDateFormatField`.
+/// docs/spec/runtime/icu.yaml, Dated
 const fn kind(field: i32) -> &'static str {
     match field {
         -1 => "literal",
@@ -531,8 +519,7 @@ fn open(
         })?;
         let length = length(skeleton)?;
         Units::written(&mut |out, capacity, status| {
-            // SAFETY: the generator is live, the skeleton lives for the call and `out` holds
-            // `capacity` units.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 udatpg_getBestPatternWithOptions(
                     generator.ptr(),
@@ -548,7 +535,7 @@ fn open(
     };
     let opened = |time: i32, date: i32, pattern: &[UChar]| -> Result<Owned<UDateFormat>, Error> {
         let mut status = 0;
-        // SAFETY: the id is NUL-terminated and the zone and pattern live for the call.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe {
             udat_open(
                 time,
@@ -586,28 +573,27 @@ fn open(
             made
         }
     };
-    // SAFETY: the format is live and owns its calendar.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let calendar = unsafe { udat_getCalendar(format.ptr()) };
     let mut status = 0;
-    // SAFETY: the calendar is live; its type is a static string.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let kind = unsafe { CStr::from_ptr(ucal_getType(calendar, &raw mut status)) };
     check(status)?;
     if kind == c"gregorian" {
-        // SAFETY: the calendar is the format's own and nothing else holds it; V8 sets the
-        // Gregorian change on the calendar it hands the format, here set on it in place.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { ucal_setGregorianChange(calendar.cast_mut(), GREGORIAN_CHANGE, &raw mut status) };
         check(status)?;
     }
     let pattern = pattern(&format)?;
     let shape = skeleton(pattern.units())?;
-    // SAFETY: the type is NUL-terminated; ICU answers a static string or null.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let unicode = unsafe { uloc_toUnicodeLocaleType(c"calendar".as_ptr(), kind.as_ptr()) };
     let (system, _) = systems.of(&locale)?;
     out.units(pattern.units());
     let calendar = if unicode.is_null() {
         kind
     } else {
-        // SAFETY: a non-null answer is ICU's static NUL-terminated string.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { CStr::from_ptr(unicode) }
     };
     out.text(calendar.to_bytes());
@@ -621,16 +607,16 @@ fn open(
 
 fn pattern(format: &Owned<UDateFormat>) -> Result<Units, Error> {
     Units::written(&mut |out, capacity, status| {
-        // SAFETY: the format is live and `out` holds `capacity` units.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe { udat_toPattern(format.ptr(), 0, out, capacity, status) }
     })
 }
 
-/// `DateTimePatternGenerator::staticGetSkeleton`.
+/// docs/spec/runtime/icu.yaml, Dated
 fn skeleton(pattern: &[UChar]) -> Result<Units, Error> {
     let length = length(pattern)?;
     Units::written(&mut |out, capacity, status| {
-        // SAFETY: the pattern lives for the call and `out` holds `capacity` units.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         unsafe {
             udatpg_getSkeleton(
                 ptr::null_mut(),
@@ -644,7 +630,7 @@ fn skeleton(pattern: &[UChar]) -> Result<Units, Error> {
     })
 }
 
-/// The pattern character of an hour cycle.
+/// docs/spec/runtime/icu.yaml, Dated
 fn hour(cycle: &str) -> Option<UChar> {
     Some(UChar::from(match cycle {
         "h11" => b'K',
@@ -659,7 +645,7 @@ fn hourly(unit: UChar) -> bool {
     matches!(u8::try_from(unit), Ok(b'H' | b'h' | b'K' | b'k'))
 }
 
-/// `ReplaceHourCycleInPattern`.
+/// docs/spec/runtime/icu.yaml, Dated
 fn replace_cycle(pattern: &[UChar], cycle: &str) -> Vec<UChar> {
     let Some(to) = hour(cycle) else {
         return pattern.to_vec();
@@ -684,7 +670,7 @@ fn replace_cycle(pattern: &[UChar], cycle: &str) -> Vec<UChar> {
     out
 }
 
-/// `HourCycleFromPattern`.
+/// docs/spec/runtime/icu.yaml, Dated
 fn pattern_cycle(pattern: &[UChar]) -> &'static str {
     let mut quoted = false;
     for &unit in pattern {
@@ -700,7 +686,7 @@ fn pattern_cycle(pattern: &[UChar]) -> &'static str {
     ""
 }
 
-/// `ReplaceSkeleton`: the hours in the cycle's character, the day periods out.
+/// docs/spec/runtime/icu.yaml, Dated
 fn replace_skeleton(skeleton: &[UChar], cycle: &str) -> Vec<UChar> {
     let to = hour(cycle).unwrap_or(0);
     skeleton
@@ -710,7 +696,7 @@ fn replace_skeleton(skeleton: &[UChar], cycle: &str) -> Vec<UChar> {
         .collect()
 }
 
-/// A time zone V8 accepts: the id ICU opens it by, and the one `resolvedOptions` answers.
+/// docs/spec/runtime/icu.yaml, Dated
 struct Zone {
     icu: Vec<UChar>,
     resolved: String,
@@ -731,7 +717,7 @@ impl Zone {
         let length = length(&icu).ok()?;
         let mut system = 0;
         let canonical = Units::written(&mut |out, capacity, status| {
-            // SAFETY: the id lives for the call and `out` holds `capacity` units.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 ucal_getCanonicalTimeZoneID(
                     icu.as_ptr(),
@@ -753,7 +739,7 @@ impl Zone {
     }
 }
 
-/// `GetOffsetTimeZone`: `±hh`, `±hhmm` or `±hh:mm` in minutes.
+/// docs/spec/runtime/icu.yaml, Dated
 fn offset(name: &str) -> Option<i32> {
     let (sign, rest) = if let Some(rest) = name.strip_prefix('+') {
         (1, rest)
@@ -781,7 +767,7 @@ fn offset(name: &str) -> Option<i32> {
     (hours <= 23 && minutes <= 59).then_some(sign * (hours * 60 + minutes))
 }
 
-/// `ToTitleCaseTimezoneLocation`.
+/// docs/spec/runtime/icu.yaml, Dated
 fn title(input: &str) -> Option<String> {
     let mut out = String::with_capacity(input.len());
     let mut word = 0;
@@ -808,7 +794,7 @@ fn title(input: &str) -> Option<String> {
     Some(out)
 }
 
-/// `CanonicalizeTimeZoneID`: the case ICU names a zone in, or none for a name V8 refuses.
+/// docs/spec/runtime/icu.yaml, Dated
 fn cased(input: &str) -> Option<String> {
     const SPECIAL: [&str; 16] = [
         "America/Argentina/ComodRivadavia",

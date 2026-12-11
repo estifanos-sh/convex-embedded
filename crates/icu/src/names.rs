@@ -1,4 +1,4 @@
-//! Display names (V8's `js-display-names.cc`).
+//! docs/spec/runtime/icu.yaml, Named
 
 use std::cell::OnceCell;
 use std::ffi::c_char;
@@ -21,7 +21,7 @@ const NO_SUBSTITUTE: i32 = (3 << 8) + 1;
 const LONG_NAME: i32 = 1;
 const USING_DEFAULT_WARNING: Status = -127;
 
-/// The date fields `Intl.DisplayNames` names, and ICU's `UDateTimePatternField` of each.
+/// docs/spec/runtime/icu.yaml, Named
 const FIELDS: [(&str, i32); 12] = [
     ("era", 0),
     ("year", 1),
@@ -98,7 +98,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// What a name is of.
+/// docs/spec/runtime/icu.yaml, Named
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Kind {
@@ -110,14 +110,14 @@ pub enum Kind {
     Field = 5,
 }
 
-/// One locale's names; the date field names are opened at the first one asked for.
+/// docs/spec/runtime/icu.yaml, Named
 struct Table {
     names: Owned<ULocaleDisplayNames>,
     locale: Id,
     generator: OnceCell<Owned<UDateTimePatternGenerator>>,
 }
 
-/// `Intl.DisplayNames`' name tables.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Names {
     cache: Cache<Table>,
     reader: Rc<Reader>,
@@ -131,9 +131,7 @@ impl Names {
         }
     }
 
-    /// The names in the resolved `locale` with the shim's options string `spec`: `style` `0`
-    /// long, `1` short, `2` narrow; `dialect=1` for dialect names; `substitute=1` to fall back to
-    /// the code.
+    /// docs/spec/runtime/icu.yaml, Named
     #[inline(never)]
     pub fn open(&mut self, locale: &str, spec: &str) -> Result<u32, Error> {
         let reader = &self.reader;
@@ -161,7 +159,7 @@ impl Names {
                         },
                     ];
                     let mut status = 0;
-                    // SAFETY: the id is NUL-terminated and the contexts live for the call.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     let names = unsafe {
                         uldn_openForContext(locale.ptr(), contexts.as_ptr(), 4, &raw mut status)
                     };
@@ -174,8 +172,7 @@ impl Names {
             })
     }
 
-    /// The name of a canonical `code` (a language tag, region, script, currency, calendar or date
-    /// field): one string, or none where there is none.
+    /// docs/spec/runtime/icu.yaml, Named
     #[inline(never)]
     pub fn of(
         &self,
@@ -208,7 +205,7 @@ impl Names {
     }
 }
 
-/// A name ICU wrote, or one of its own data, or the code itself, or none.
+/// docs/spec/runtime/icu.yaml, Named
 #[cfg_attr(
     target_pointer_width = "64",
     expect(
@@ -227,7 +224,7 @@ impl Table {
     fn name(&self, kind: Kind, code: &str, style: i32, substitute: bool) -> Result<Name, Error> {
         let names = self.names.ptr();
         let text = crate::Chars::of(code);
-        // A name ICU refuses (`isBogus` where there is none) is no name.
+        // docs/spec/runtime/icu.yaml, Named
         let written = |write: &dyn Fn(*mut UChar, i32, &mut Status) -> i32| {
             Ok(
                 Units::written(&mut |out, capacity, status| write(out, capacity, status))
@@ -238,24 +235,24 @@ impl Table {
             Kind::Language => {
                 let locale = Id::tag(code)?;
                 written(&|out, capacity, status| {
-                    // SAFETY: the table is live, the id NUL-terminated, and `out` holds `capacity`.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe { uldn_localeDisplayName(names, locale.ptr(), out, capacity, status) }
                 })
             }
             Kind::Region => written(&|out, capacity, status| {
-                // SAFETY: as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uldn_regionDisplayName(names, text.ptr(), out, capacity, status) }
             }),
             Kind::Script => written(&|out, capacity, status| {
-                // SAFETY: as above.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 unsafe { uldn_scriptDisplayName(names, text.ptr(), out, capacity, status) }
             }),
             Kind::Calendar => {
-                // SAFETY: both are NUL-terminated; ICU answers a static string or null.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let legacy = unsafe { uloc_toLegacyType(c"calendar".as_ptr(), text.ptr()) };
                 let value = if legacy.is_null() { text.ptr() } else { legacy };
                 written(&|out, capacity, status| {
-                    // SAFETY: as above.
+                    // SAFETY: docs/spec/runtime/icu.yaml, Called
                     unsafe {
                         uldn_keyValueDisplayName(
                             names,
@@ -279,8 +276,7 @@ impl Table {
             *slot = UChar::from(byte.to_ascii_uppercase());
         }
         let (mut choice, mut length, mut status) = (0, 0, 0);
-        // SAFETY: the code is NUL-terminated within its 8 units, the id is NUL-terminated, and
-        // ICU answers its own static name.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let name = unsafe {
             ucurr_getName(
                 upper.as_ptr(),
@@ -296,7 +292,7 @@ impl Table {
             return Ok(if substitute { Name::Code } else { Name::None });
         }
         match usize::try_from(length) {
-            // SAFETY: ICU answered `length` units of its own data, which lives as long as ICU.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             Ok(length) if !name.is_null() => Ok(Name::Held(unsafe {
                 std::slice::from_raw_parts(name, length)
             })),
@@ -310,7 +306,7 @@ impl Table {
         };
         let generator = crate::lazily(&self.generator, || {
             let mut status = 0;
-            // SAFETY: the id is NUL-terminated.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let made = unsafe { udatpg_open(self.locale.ptr(), &raw mut status) };
             let made = Owned::new(made, status, udatpg_close)?;
             Ok(made)
@@ -320,7 +316,7 @@ impl Table {
             _ => 2,
         };
         Units::written(&mut |out, capacity, status| {
-            // SAFETY: the generator is live and `out` holds `capacity` units.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 udatpg_getFieldDisplayName(generator.ptr(), field, width, out, capacity, status)
             }

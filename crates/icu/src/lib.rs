@@ -1,26 +1,4 @@
-//! ICU4C 77.1 over the ICU data Convex's runtime hands V8 (`deno_core_icudata` 0.77.0: Chromium's
-//! filter, tz 2025b), so every locale-sensitive answer is the one a Convex deployment computes.
-//! It knows nothing of JavaScript: a service of [`Icu`] takes resolved options and answers plain
-//! values, and the engine's natives adapt them (`crates/runtime/src/native/intl`).
-//!
-//! ICU's data is read an item at a time from the host's [`Pack`], synchronously, at the item's
-//! first open, and an item Convex's dataset lacks is ICU's own missing resource (`data.rs`), apart
-//! from a failed read, [`Error::Pack`] (docs/spec/runtime/intl.yaml, Untouched, Absent). Beside
-//! those:
-//!
-//! - What ICU read stays resident until the last `Icu` closes and ICU is torn down, since ICU's
-//!   process-wide caches keep pointers into it.
-//! - A formatter is built once per (locale, options) and kept, owned by its service, until the
-//!   `Icu` closes; a service answers its index.
-//! - No I/O but the pack's reads, no clock, no environment: ICU's default time zone and locale are
-//!   never read, every call names its own.
-//!
-//! Each service calls ICU4C's C API where V8 14.9's `src/objects/js-*.cc` calls its C++ API, call
-//! for call. ICU replaces a locale's aliases only in C++, so [`locale`] ports that step. Natively
-//! ICU4C links into this crate; in the browser it is a WebAssembly module of its own that shares the engine's
-//! memory, which the host instantiates at the first call into it.
-//!
-//! Architecture: `docs/content/architecture/crates/icu.md`.
+//! docs/spec/runtime/icu.yaml, Pinned, Loaded, Called
 
 pub mod collator;
 mod data;
@@ -46,12 +24,10 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use crate::data::Reader;
 
-/// The digest of the data every item is read from, Convex's `icudtl.dat`, which this build pins
-/// (`build.rs`): a pack's `icu` section is this file or the engine refuses it, so no pack changes
-/// an `Intl` answer.
+/// docs/spec/runtime/icu.yaml, Pinned
 pub const DATA: pack::Digest = pack::Digest::spelled(env!("CONVEX_ICU_DATA").as_bytes());
 
-/// ICU over one engine's pack: its services, each with the formatters it built.
+/// docs/spec/runtime/icu.yaml, Owned, Kept
 pub struct Icu {
     pub locale: locale::Locales,
     pub collator: collator::Collators,
@@ -66,7 +42,7 @@ pub struct Icu {
 }
 
 impl Icu {
-    /// ICU reading `pack`. Nothing is read until a service needs an item.
+    /// docs/spec/runtime/icu.yaml, Loaded
     #[must_use]
     pub fn open(pack: Box<dyn Pack>) -> Self {
         let reader = Rc::new(Reader::open(pack));
@@ -85,12 +61,12 @@ impl Icu {
     }
 }
 
-/// Why a call into ICU answered nothing.
+/// docs/spec/runtime/icu.yaml, Called
 #[derive(Debug)]
 pub enum Error {
-    /// The pack failed to answer an item ICU opened.
+    /// docs/spec/runtime/icu.yaml, Loaded
     Pack(pack::Error),
-    /// ICU's own failure, its `UErrorCode`: where V8 throws its "Icu error".
+    /// docs/spec/runtime/icu.yaml, Called
     Icu(i32),
 }
 
@@ -105,13 +81,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// ICU's `UErrorCode`: zero and the warnings below it succeed.
+/// docs/spec/runtime/icu.yaml, Called
 type Status = i32;
 
-/// ICU's UTF-16 code unit.
+/// docs/spec/runtime/icu.yaml, Called
 type UChar = u16;
 
-/// ICU's `UBool`, an `int8_t` (`umachine.h`).
+/// docs/spec/runtime/icu.yaml, Called
 type UBool = i8;
 
 const ILLEGAL_ARGUMENT: Status = 1;
@@ -124,7 +100,7 @@ const fn failed(status: Status) -> Error {
     Error::Icu(status)
 }
 
-/// `status` as a result.
+/// docs/spec/runtime/icu.yaml, Called
 const fn check(status: Status) -> Result<(), Error> {
     if status > 0 {
         return Err(failed(status));
@@ -132,7 +108,7 @@ const fn check(status: Status) -> Result<(), Error> {
     Ok(())
 }
 
-/// Declares opaque ICU types, only ever behind a pointer.
+/// docs/spec/runtime/icu.yaml, Called
 macro_rules! opaque {
     ($($name:ident),* $(,)?) => {
         $(
@@ -179,15 +155,14 @@ unsafe extern "C" {
     fn uenum_close(values: *mut UEnumeration);
 }
 
-/// An object ICU opened, closed once when this drops.
+/// docs/spec/runtime/icu.yaml, Owned
 struct Owned<T> {
     ptr: NonNull<T>,
     close: unsafe extern "C" fn(*mut T),
 }
 
 impl<T> Owned<T> {
-    /// What an open answered with its `status`; an object it made is closed even where the
-    /// status failed it.
+    /// docs/spec/runtime/icu.yaml, Owned
     fn new(
         ptr: *mut T,
         status: Status,
@@ -202,7 +177,7 @@ impl<T> Owned<T> {
         self.ptr.as_ptr()
     }
 
-    /// The object, for an owner that adopts it.
+    /// docs/spec/runtime/icu.yaml, Owned
     fn release(self) -> *mut T {
         std::mem::ManuallyDrop::new(self).ptr()
     }
@@ -210,12 +185,12 @@ impl<T> Owned<T> {
 
 impl<T> Drop for Owned<T> {
     fn drop(&mut self) {
-        // SAFETY: ICU opened the object for `close`, which closes it once.
+        // SAFETY: docs/spec/runtime/icu.yaml, Owned
         unsafe { (self.close)(self.ptr.as_ptr()) };
     }
 }
 
-/// What `cell` holds, made by `make` the first time.
+/// docs/spec/runtime/icu.yaml, Kept
 fn lazily<T>(
     cell: &std::cell::OnceCell<T>,
     make: impl FnOnce() -> Result<T, Error>,
@@ -227,25 +202,25 @@ fn lazily<T>(
     Ok(cell.get_or_init(|| value))
 }
 
-/// The NUL-terminated strings ICU names `UEnumeration`'s items with, each handed to `each`.
+/// docs/spec/runtime/icu.yaml, Called
 fn enumerate(values: &Owned<UEnumeration>, each: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
     loop {
         let mut status = 0;
         let mut length = 0;
-        // SAFETY: the enumeration is live; it answers a string it owns until its next call.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let next = unsafe { uenum_next(values.ptr(), &raw mut length, &raw mut status) };
         check(status)?;
         if next.is_null() {
             return Ok(());
         }
-        // SAFETY: as above, `length` bytes at `next`.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         each(unsafe {
             std::slice::from_raw_parts(next.cast(), usize::try_from(length).unwrap_or(0))
         });
     }
 }
 
-/// Bytes held on the stack where they fit, the heap where they do not.
+/// docs/spec/runtime/icu.yaml, Called
 const INLINE: usize = 96;
 #[expect(
     clippy::cast_possible_truncation,
@@ -254,7 +229,7 @@ const INLINE: usize = 96;
 )]
 const INLINE_CAPACITY: i32 = INLINE as i32 - 1;
 
-/// A NUL-terminated string for ICU, such as a locale id.
+/// docs/spec/runtime/icu.yaml, Called
 pub(crate) struct Chars {
     inline: [u8; INLINE],
     heap: Vec<u8>,
@@ -268,19 +243,19 @@ impl Chars {
         }
     }
 
-    /// `text` cut at its first NUL, as C reads it.
+    /// docs/spec/runtime/icu.yaml, Called
     pub(crate) fn of(text: impl AsRef<[u8]>) -> Self {
         Self::joined(&[text.as_ref()], b'_')
     }
 
-    /// `text` lower-cased (ASCII), cut at its first NUL.
+    /// docs/spec/runtime/icu.yaml, Called
     pub(crate) fn lowered(text: &str) -> Self {
         let mut out = Self::of(text);
         out.map(|byte| byte.to_ascii_lowercase());
         out
     }
 
-    /// Each byte as `each` maps it.
+    /// docs/spec/runtime/icu.yaml, Called
     pub(crate) fn map(&mut self, each: impl Fn(u8) -> u8) {
         let held = if self.heap.is_empty() {
             &mut self.inline[..]
@@ -292,8 +267,7 @@ impl Chars {
         }
     }
 
-    /// The first part, then each nonempty part after it behind `separator`, each cut at its
-    /// first NUL.
+    /// docs/spec/runtime/icu.yaml, Called
     pub(crate) fn joined(parts: &[&[u8]], separator: u8) -> Self {
         fn cut<'a>(part: &&'a [u8]) -> &'a [u8] {
             part.split(|&byte| byte == 0).next().unwrap_or_default()
@@ -338,8 +312,7 @@ impl Chars {
         out
     }
 
-    /// The string `write` answers, given a buffer and its capacity, asked again with room enough
-    /// where it overflowed.
+    /// docs/spec/runtime/icu.yaml, Called
     fn written(write: &mut dyn FnMut(*mut c_char, i32, &mut Status) -> i32) -> Result<Self, Error> {
         let mut out = Self::empty();
         let mut status = 0;
@@ -378,8 +351,7 @@ impl Chars {
         }
     }
 
-    /// This locale id with the keyword `key` set to `value`, or removed where `value` is null or
-    /// empty (`uloc_setKeywordValue`).
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn keyword(&self, key: *const c_char, value: *const c_char) -> Result<Self, Error> {
         let id = self.bytes();
         Self::written(&mut |out, capacity, status| {
@@ -387,8 +359,7 @@ impl Chars {
                 *status = BUFFER_OVERFLOW;
                 return i32::try_from(id.len() + INLINE).unwrap_or(i32::MAX);
             }
-            // SAFETY: `out` holds at least `capacity` bytes, more than the id, so room for it and
-            // its NUL; the key and value are NUL-terminated or a null value.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe {
                 std::ptr::copy_nonoverlapping(id.as_ptr(), out.cast::<u8>(), id.len());
                 *out.add(id.len()) = 0;
@@ -398,20 +369,20 @@ impl Chars {
     }
 }
 
-/// An ICU locale id.
+/// docs/spec/runtime/icu.yaml, Locales
 pub(crate) struct Id(Chars);
 
 impl Id {
-    /// `Locale::forLanguageTag`: the id of the whole of `tag`, or ICU's refusal.
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn tag(tag: &str) -> Result<Self, Error> {
         Self::read(&Chars::of(tag))
     }
 
-    /// `Locale::forLanguageTag` of a tag already held for ICU.
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn read(text: &Chars) -> Result<Self, Error> {
         let mut parsed = 0;
         let id = Chars::written(&mut |out, capacity, status| {
-            // SAFETY: `text` is NUL-terminated and `out` holds `capacity` bytes and one more.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { uloc_forLanguageTag(text.ptr(), out, capacity, &raw mut parsed, status) }
         })?;
         if usize::try_from(parsed).ok() != Some(text.bytes().len()) {
@@ -420,10 +391,10 @@ impl Id {
         Ok(Self(id))
     }
 
-    /// `Locale::setUnicodeKeywordValue`: this id with the Unicode extension `key` set to `value`.
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn keyword(&self, key: &std::ffi::CStr, value: &str) -> Result<Self, Error> {
         let value = Chars::of(value);
-        // SAFETY: both are NUL-terminated; ICU answers static strings or null.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let (key, value) = unsafe {
             (
                 uloc_toLegacyKey(key.as_ptr()),
@@ -436,9 +407,9 @@ impl Id {
         self.0.keyword(key, value).map(Self)
     }
 
-    /// This id without the Unicode extension `key` (`Locale::setUnicodeKeywordValue(key, nullptr)`).
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn without(&self, key: &std::ffi::CStr) -> Result<Self, Error> {
-        // SAFETY: the key is NUL-terminated; ICU answers a static string or null.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let key = unsafe { uloc_toLegacyKey(key.as_ptr()) };
         if key.is_null() {
             return Err(failed(ILLEGAL_ARGUMENT));
@@ -446,10 +417,10 @@ impl Id {
         self.0.keyword(key, std::ptr::null()).map(Self)
     }
 
-    /// The id's language, script and region, without its keywords (`Locale::getBaseName`).
+    /// docs/spec/runtime/icu.yaml, Locales
     pub(crate) fn base(&self) -> Result<Self, Error> {
         Chars::written(&mut |out, capacity, status| {
-            // SAFETY: the id is NUL-terminated and `out` holds `capacity` bytes and one more.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             unsafe { uloc_getBaseName(self.ptr(), out, capacity, status) }
         })
         .map(Self)
@@ -464,8 +435,7 @@ impl Id {
     }
 }
 
-/// The options string the shim hands an open (`intl/*.ts`): `key=value` pairs joined by `;`, a
-/// key it lacks read as "".
+/// docs/spec/runtime/icu.yaml, Answered
 #[derive(Clone, Copy)]
 struct Spec<'a>(&'a str);
 
@@ -477,13 +447,13 @@ impl<'a> Spec<'a> {
             .unwrap_or_default()
     }
 
-    /// The key's integer, or 0.
+    /// docs/spec/runtime/icu.yaml, Answered
     fn number(self, key: &str) -> i32 {
         self.get(key).parse().unwrap_or(0)
     }
 }
 
-/// What a call answers: strings, each a little-endian `u32` length and its UTF-8.
+/// docs/spec/runtime/icu.yaml, Answered
 #[derive(Default)]
 pub struct Bytes(Vec<u8>);
 
@@ -503,7 +473,7 @@ impl Bytes {
     }
 }
 
-/// Writes an answer's strings.
+/// docs/spec/runtime/icu.yaml, Answered
 struct Writer<'a>(&'a mut Vec<u8>);
 
 impl Writer<'_> {
@@ -514,8 +484,7 @@ impl Writer<'_> {
         self.0.extend_from_slice(text);
     }
 
-    /// UTF-16 as UTF-8, `map` applied to each code unit and an unpaired surrogate written as
-    /// U+FFFD, as ICU's `toUTF8` writes it.
+    /// docs/spec/runtime/icu.yaml, Answered
     fn units_with(&mut self, units: &[UChar], map: impl Fn(UChar) -> UChar) {
         let decoded = || char::decode_utf16(units.iter().map(|&unit| map(unit)));
         let length: usize = decoded().map(|unit| unit.map_or(3, char::len_utf8)).sum();
@@ -558,7 +527,7 @@ impl Writer<'_> {
     }
 }
 
-/// The strings of an answer's bytes, in order.
+/// docs/spec/runtime/icu.yaml, Answered
 pub struct Strings<'a>(pub &'a [u8]);
 
 impl<'a> Iterator for Strings<'a> {
@@ -573,25 +542,20 @@ impl<'a> Iterator for Strings<'a> {
     }
 }
 
-/// Items of one kind, each built once for its key and found again by its index; the answer each
-/// open gave is kept beside it.
-///
-/// A key is a list of strings. Each entry holds its key and its answer in one allocation of
-/// exactly their size, so an open keeps no slack of amortized growth, and a lookup that hits
-/// allocates nothing at all.
+/// docs/spec/runtime/icu.yaml, Kept
 struct Cache<T> {
     slots: FxHashMap<u64, u32>,
     entries: Vec<Entry<T>>,
-    /// Where a build writes its answer before it is kept: reused, so it grows once.
+    /// docs/spec/runtime/icu.yaml, Kept
     scratch: Vec<u8>,
 }
 
 struct Entry<T> {
     item: T,
-    /// The key's parts, each ended by `END`, then the answer.
+    /// docs/spec/runtime/icu.yaml, Kept
     bytes: Box<[u8]>,
     key: u32,
-    /// The entry before it with the same hash, or `u32::MAX`.
+    /// docs/spec/runtime/icu.yaml, Kept
     prior: u32,
 }
 
@@ -605,7 +569,7 @@ impl<T> Entry<T> {
     }
 }
 
-/// No key part holds this byte, which no UTF-8 holds.
+/// docs/spec/runtime/icu.yaml, Kept
 const END: u8 = 0xff;
 
 impl<T> Cache<T> {
@@ -640,8 +604,7 @@ impl<T> Cache<T> {
         key.is_empty()
     }
 
-    /// The index of the item for `parts`, built by `build` (which writes its answer) the first
-    /// time.
+    /// docs/spec/runtime/icu.yaml, Kept
     fn index(
         &mut self,
         parts: &[&[u8]],
@@ -688,7 +651,7 @@ impl<T> Cache<T> {
         self.entry(at).map(Entry::answer)
     }
 
-    /// The parts of the item's key.
+    /// docs/spec/runtime/icu.yaml, Kept
     fn key(&self, at: u32) -> Result<impl Iterator<Item = &str>, Error> {
         let key = self.entry(at)?.key();
         let key = key.trim_suffix(&[END]);
@@ -698,8 +661,7 @@ impl<T> Cache<T> {
     }
 }
 
-/// The one result object a service formats every value into, opened at its first use: each call
-/// reads it before the next formats into it again.
+/// docs/spec/runtime/icu.yaml, Owned
 struct Slot<T> {
     held: std::cell::RefCell<Option<Owned<T>>>,
     open: unsafe extern "C" fn(*mut Status) -> *mut T,
@@ -718,14 +680,14 @@ impl<T> Slot<T> {
         }
     }
 
-    /// `use` of the result, which it formats into and reads.
+    /// docs/spec/runtime/icu.yaml, Owned
     fn with<R>(&self, using: impl FnOnce(&Owned<T>) -> Result<R, Error>) -> Result<R, Error> {
         let mut held = self.held.try_borrow_mut().map_err(|_| failed(-1))?;
         let result = match &mut *held {
             Some(result) => result,
             empty => {
                 let mut status = 0;
-                // SAFETY: the open answers a new result or a failed status.
+                // SAFETY: docs/spec/runtime/icu.yaml, Called
                 let made = unsafe { (self.open)(&raw mut status) };
                 empty.insert(Owned::new(made, status, self.close)?)
             }
@@ -734,7 +696,7 @@ impl<T> Slot<T> {
     }
 }
 
-/// A UTF-16 string ICU writes, held on the stack where it fits.
+/// docs/spec/runtime/icu.yaml, Called
 pub(crate) struct Units {
     inline: [UChar; INLINE],
     heap: Vec<UChar>,
@@ -742,8 +704,7 @@ pub(crate) struct Units {
 }
 
 impl Units {
-    /// The string `write` answers, given a buffer and its capacity, asked again with room enough
-    /// where it overflowed.
+    /// docs/spec/runtime/icu.yaml, Called
     fn written(write: &mut dyn FnMut(*mut UChar, i32, &mut Status) -> i32) -> Result<Self, Error> {
         let mut out = Self {
             inline: [0; INLINE],

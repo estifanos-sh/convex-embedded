@@ -1,5 +1,4 @@
-//! Plural rules (V8's `js-plural-rules.cc`): ICU's rules for a locale, selecting over the number
-//! V8's formatter rounds it to.
+//! docs/spec/runtime/icu.yaml, Plural
 
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -19,7 +18,7 @@ opaque!(UPluralRules);
 const CARDINAL: i32 = 0;
 const ORDINAL: i32 = 1;
 
-/// The categories in the order V8 answers them.
+/// docs/spec/runtime/icu.yaml, Plural
 const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
@@ -47,15 +46,14 @@ unsafe extern "C" {
     fn uplrules_getKeywords(rules: *const UPluralRules, status: *mut Status) -> *mut UEnumeration;
 }
 
-/// One locale's rules and the formatter that rounds what they select over; the range formatter
-/// is built at the first range.
+/// docs/spec/runtime/icu.yaml, Plural, Kept
 struct Plural {
     rules: Owned<UPluralRules>,
     formatter: Owned<UNumberFormatter>,
     range: OnceCell<Owned<UNumberRangeFormatter>>,
 }
 
-/// `Intl.PluralRules`' rules.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Plurals {
     cache: Cache<Plural>,
     results: Results,
@@ -71,8 +69,7 @@ impl Plurals {
         }
     }
 
-    /// The rules for the resolved `locale`, cardinal or `ordinal`, rounding as the shim's
-    /// options string `spec` says, and what they answered: their categories in V8's order.
+    /// docs/spec/runtime/icu.yaml, Plural
     #[inline(never)]
     pub fn open(&mut self, locale: &str, ordinal: bool, spec: &str) -> Result<(u32, &[u8]), Error> {
         let reader = &self.reader;
@@ -85,7 +82,7 @@ impl Plurals {
         Ok((at, self.cache.answer(at)?))
     }
 
-    /// The category of `value`.
+    /// docs/spec/runtime/icu.yaml, Plural
     #[inline(never)]
     pub fn select(&self, rules: u32, value: f64) -> Result<Bytes, Error> {
         let plural = self.cache.get(rules)?;
@@ -93,7 +90,7 @@ impl Plurals {
             self.results
                 .format(&plural.formatter, Value::Double(value), |result| {
                     keyword(|out, capacity, status| {
-                        // SAFETY: the rules and the result are live; `out` holds `capacity` units.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe {
                             uplrules_selectFormatted(
                                 plural.rules.ptr(),
@@ -108,7 +105,7 @@ impl Plurals {
         })?
     }
 
-    /// The category of the range from `start` to `end`.
+    /// docs/spec/runtime/icu.yaml, Plural
     #[inline(never)]
     pub fn range(&self, rules: u32, start: f64, end: f64) -> Result<Bytes, Error> {
         let plural = self.cache.get(rules)?;
@@ -128,7 +125,7 @@ impl Plurals {
                 unreached,
                 |result| {
                     keyword(|out, capacity, status| {
-                        // SAFETY: the rules and the result are live; `out` holds `capacity` units.
+                        // SAFETY: docs/spec/runtime/icu.yaml, Called
                         unsafe {
                             uplrules_selectForRange(
                                 plural.rules.ptr(),
@@ -161,7 +158,7 @@ impl Plural {
             Self::rules(&resolved, kind)?
         };
         let mut status = 0;
-        // SAFETY: the rules are live.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let keywords = unsafe { uplrules_getKeywords(rules.ptr(), &raw mut status) };
         let mut found = 0u8;
         enumerate(
@@ -189,12 +186,12 @@ impl Plural {
 
     fn rules(id: &Id, kind: i32) -> Result<Owned<UPluralRules>, Error> {
         let mut status = 0;
-        // SAFETY: the id is NUL-terminated.
+        // SAFETY: docs/spec/runtime/icu.yaml, Called
         let made = unsafe { uplrules_openForType(id.ptr(), kind, &raw mut status) };
         Owned::new(made, status, uplrules_close)
     }
 
-    /// The notation and digits of the options, rounding half up where they name no mode.
+    /// docs/spec/runtime/icu.yaml, Plural
     fn skeleton(spec: &Options<'_>) -> Skeleton {
         let mut skeleton = Skeleton::new();
         skeleton.digits(spec);
@@ -203,7 +200,7 @@ impl Plural {
     }
 }
 
-/// The keyword `select` writes as UTF-16, as an answer.
+/// docs/spec/runtime/icu.yaml, Plural
 fn keyword(select: impl FnOnce(*mut UChar, i32, &mut Status) -> i32) -> Result<Bytes, Error> {
     let mut units = [0; 16];
     let mut status = 0;

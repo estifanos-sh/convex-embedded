@@ -1,5 +1,4 @@
-//! Collators (V8's `js-collator.cc`, `JSCollator::New`): the collator of the resolved locale, its
-//! attributes set from the options and read back as `resolvedOptions` reads them.
+//! docs/spec/runtime/icu.yaml, Collated
 
 use std::ffi::c_char;
 use std::rc::Rc;
@@ -42,7 +41,7 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-/// `Intl.Collator`'s collators.
+/// docs/spec/runtime/icu.yaml, Kept
 pub struct Collators {
     cache: Cache<Owned<UCollator>>,
     reader: Rc<Reader>,
@@ -56,10 +55,7 @@ impl Collators {
         }
     }
 
-    /// The collator for `tag` (its `co`, `kn` and `kf` keywords resolved) and the shim's options
-    /// string `spec` (`sensitivity`: "base", "accent", "case", "variant" or ""; `punctuation`: `1`
-    /// to ignore it, `0` not to, "" as the locale does), and what it resolved to: whether it
-    /// ignores punctuation, whether it is numeric, its case first and its sensitivity.
+    /// docs/spec/runtime/icu.yaml, Collated
     #[inline(never)]
     pub fn open(&mut self, tag: &str, spec: &str) -> Result<(u32, &[u8]), Error> {
         let reader = &self.reader;
@@ -71,7 +67,7 @@ impl Collators {
         Ok((at, self.cache.answer(at)?))
     }
 
-    /// `Intl::CompareStrings`: `-1`, `0` or `1`.
+    /// docs/spec/runtime/icu.yaml, Collated
     #[inline(never)]
     pub fn compare(&self, collator: u32, left: &str, right: &str) -> Result<i32, Error> {
         let collator = self.cache.get(collator)?;
@@ -82,7 +78,7 @@ impl Collators {
         };
         self.reader.with(|| {
             let mut status = 0;
-            // SAFETY: the collator is live and both strings live for the call.
+            // SAFETY: docs/spec/runtime/icu.yaml, Called
             let order = unsafe {
                 ucol_strcollUTF8(
                     collator.ptr(),
@@ -100,7 +96,7 @@ impl Collators {
 
 fn collator(locale: *const c_char) -> Result<Owned<UCollator>, Error> {
     let mut status = 0;
-    // SAFETY: the locale id is NUL-terminated.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let made = unsafe { ucol_open(locale, &raw mut status) };
     Owned::new(made, status, ucol_close)
 }
@@ -117,7 +113,7 @@ fn open(tag: &str, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Owned<UCollat
         "variant" => Some((TERTIARY, OFF)),
         _ => None,
     };
-    // SAFETY: the collator is live and this open's own.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     unsafe {
         if let Some((strength, case_level)) = sensitivity {
             ucol_setStrength(it, strength);
@@ -130,7 +126,7 @@ fn open(tag: &str, spec: Spec<'_>, out: &mut Writer<'_>) -> Result<Owned<UCollat
         }
     }
     check(status)?;
-    // SAFETY: as above.
+    // SAFETY: docs/spec/runtime/icu.yaml, Called
     let (ignores, numeric, first, case_level, strength) = unsafe {
         (
             ucol_getAttribute(it, ALTERNATE_HANDLING, &raw mut status) == SHIFTED,

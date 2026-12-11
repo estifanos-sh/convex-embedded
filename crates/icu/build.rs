@@ -1,12 +1,4 @@
-//! Checks the pinned data against its digest, then compiles ICU4C for a native target.
-//!
-//! ICU4C 77.1's `common`, `i18n` and `stubdata` sources, with `convex-embedded.patch` applied,
-//! are fetched by `tools/build.ts sources` (`tools/sources.ts` pins the release's digest). The
-//! `icudtl.dat` `Cargo.lock` pins must be the one with [`DATA`]'s digest: Convex's own, which a
-//! new ICU pin replaces together with this crate's sources.
-//!
-//! A WebAssembly target compiles nothing here: the browser loads ICU4C as a module of its own,
-//! which `tools/build.ts` builds from the same sources.
+//! docs/spec/runtime/icu.yaml, Pinned
 
 use std::fmt::Write as _;
 use std::fs;
@@ -16,8 +8,7 @@ use sha2::{Digest, Sha256};
 
 include!("../sources.rs");
 
-/// The SHA-256 of Convex's `icudtl.dat` (`deno_core_icudata` 0.77.0: ICU 77, Chromium's filter,
-/// tz 2025b).
+/// docs/spec/runtime/icu.yaml, Pinned
 const DATA: &str = "1cf67874b5a87a8363a86fb3f81e3cbbed54d389062dab8fb52308d5cf8c8612";
 
 fn main() -> Result<(), String> {
@@ -41,7 +32,7 @@ fn hex(bytes: &[u8]) -> String {
         })
 }
 
-/// The pinned `icudtl.dat` is Convex's.
+/// docs/spec/runtime/icu.yaml, Pinned
 fn data() -> Result<(), String> {
     let pinned = hex(deno_core_icudata::ICU_DATA);
     if pinned != DATA {
@@ -52,8 +43,7 @@ fn data() -> Result<(), String> {
     Ok(())
 }
 
-/// ICU4C as V8 configures it where it changes behaviour, and without what no service of `Intl`
-/// reaches: conversion, transliteration and file access (`src/data.rs` reads every item).
+/// docs/spec/runtime/icu.yaml, Pinned
 fn compile(icu: &Path) {
     let mut build = cc::Build::new();
     build
