@@ -102,6 +102,7 @@ Wrapped:
   source:
     - name: Hybrid Public Key Encryption (RFC 9180)
       what: base mode, single shot, with HKDF-SHA256
+      url: https://www.rfc-editor.org/rfc/rfc9180
     - name: X-Wing, the Hybrid KEM (draft-connolly-cfrg-xwing-kem)
       what: ML-KEM-768 and X25519 under one SHA3-256 combiner, the KEM each wrap encapsulates by
       url: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
@@ -111,7 +112,6 @@ Wrapped:
     - name: Module-Lattice-Based Key-Encapsulation Mechanism Standard (FIPS 203)
       what: ML-KEM-768
       url: https://csrc.nist.gov/pubs/fips/203/final
-      url: https://www.rfc-editor.org/rfc/rfc9180
     - name: ChaCha20 and Poly1305 for IETF Protocols (RFC 8439)
       what: the AEAD each wrap seals under
       url: https://www.rfc-editor.org/rfc/rfc8439
