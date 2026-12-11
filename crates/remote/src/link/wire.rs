@@ -1,22 +1,18 @@
-//! What every scope's stream says of the keyrings (docs/spec/sync/peers.yaml, Keyrings), and the
-//! replica a carried record pushes as (Carried).
+//! docs/spec/sync/peers.yaml, Keyrings
 
 use storage::{KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap};
 use value::{Reader, Refusal, Writer};
 
 use super::senders::Range;
 
-/// The replica an author's records are pushed as and the root it was first minted as
-/// (docs/spec/mutations/admission.yaml, Carried).
+/// docs/spec/mutations/admission.yaml, Carried
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Replica {
     pub id: [u8; 16],
     pub root: [u8; 16],
 }
 
-/// What an end holds of one keyring (docs/spec/sync/peers.yaml, Keyrings): its root, its log's
-/// length and the digest of its last entry, and the sender records it holds under it as one
-/// range, their count and the sum (XOR) of their ids.
+/// docs/spec/sync/peers.yaml, Keyrings
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tip {
     pub root: [u8; 32],
@@ -25,10 +21,7 @@ pub struct Tip {
     pub senders: Range,
 }
 
-/// Key records of one keyring an end holds and the far end's tip showed it lacks
-/// (docs/spec/sync/peers.yaml, Keyrings): the log's entries from `from`, the kept tip's place
-/// first, with the recipients each `Key` filed, its newest wrap to the principal's account, its
-/// sender records, and the ranges of sender records the far end answers ([`Senders::answer`](super::senders::Senders::answer)).
+/// docs/spec/sync/peers.yaml, Keyrings
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Records {
     pub root: [u8; 32],

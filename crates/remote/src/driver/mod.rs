@@ -1,23 +1,4 @@
-//! The replication driver as a state machine (docs/spec/sync/driver.yaml): every wait
-//! is a named state its input ends, and every call does bounded work and returns. A host hands it
-//! [`Input`]s and performs the [`Effect`]s it answers with; the driver touches no socket, holds no
-//! timer, and waits on nothing but the store (`Store`, `store.rs`).
-//!
-//! The waits, each with the input that ends it:
-//! - `Deployment`: a round trip (a page request, a snapshot request, a push, an upload's
-//!   reservation or binding, the identity read), held in the operation table by the wire id its
-//!   answer carries. The sync client keeps every query and unanswered mutation across connections
-//!   and sends them again on each new one, as Convex's client does, so such a wait always names a
-//!   live request and ends on the `Frame` answering it.
-//! - `Dialed` (`Link::Dialed`, `session.rs`): `Connected` or `Closed`.
-//! - `Token` (`Link::Token`, `session.rs`, an identity call's token): `Token`.
-//! - `Failed`: the link after a failure, an entry the store refused, a transfer walk that
-//!   failed, an identity read that failed: the reconnect clock (`clock::Reconnect`) or
-//!   `Network(true)`. Its failures start over once everything that failed has succeeded.
-//! - `Unreachable` (`Down::Unreachable`, `session.rs`): `Network(true)`.
-//!
-//! The clocks are the driver's own arithmetic over the time each call hands it: the host wakes it
-//! at [`RemoteDriver::wake`] and it fires what came due ([`RemoteDriver::due`]).
+//! docs/spec/sync/driver.yaml, Inputs, Ends; docs/spec/sync/remote.yaml, Turn, Clocked
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -78,27 +59,21 @@ use subscription::{PullLane, Written};
 use unlogged::Unlogged;
 use uploads::Uploads;
 
-/// Settled rows one store job reads to release, so each job stays bounded; a turn runs as many
-/// as the rows due through the answered time take (docs/spec/sync/pages.yaml, Applied).
+/// docs/spec/sync/pages.yaml, Applied; docs/spec/sync/remote.yaml, Turn
 const SETTLED_BATCH: usize = 256;
 
-/// The pull subscription a client publishes: the query `fn(args)` the server re-runs to
-/// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so
-/// the client publishes exact query descriptors rather than a client-computed range.
+/// docs/spec/sync/remote.yaml, Scoped
 #[derive(Debug, Clone, PartialEq)]
 pub struct RemoteSubscription {
-    /// The `FunctionReference` path of the app query the server re-runs for this subscription.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub pull_fn: Box<str>,
-    /// The query's args after validator-derived local ids have been translated to hosted ids.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub pull_args: Value,
-    /// TS-authoritative retained-result cache key, stored verbatim by the pull apply.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub result_cache_key: Box<str>,
-    /// Boxed, as `end` is: almost every subscription has neither, and each is held once per
-    /// scope entry.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub cursor: Option<Box<RemoteCursor>>,
-    /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or
-    /// at the end of the range for a `null` one. The deployment's page ends there too. It is no
-    /// part of the entry's key: a pin that moves re-opens the entry's pages in place.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub end: Option<Box<Value>>,
 }
 
@@ -109,9 +84,7 @@ impl RemoteSubscription {
         value::Hex::encode(&remote_subscription_key(self))
     }
 
-    /// Whether held pages can serve this query: an unpaginated query, or a page of any whole
-    /// number of rows, which the deployment opens in pieces. A later page opens after the held
-    /// page its cursor continues. Any other entry is refused.
+    /// docs/spec/sync/remote.yaml, Scoped
     #[must_use]
     pub fn paged(&self) -> bool {
         let Value::Object(args) = &self.pull_args else {
@@ -132,9 +105,7 @@ pub struct RemoteCursor {
     pub boundary: Value,
 }
 
-/// A change to the hosted query subscriptions a host publishes: the subscriptions it took on and
-/// those it let go since its last write. A new driver holds none, so its first write holds every
-/// subscription.
+/// docs/spec/sync/remote.yaml, Scoped
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteScope {
     pub hold: Vec<Arc<RemoteSubscription>>,
@@ -143,8 +114,7 @@ pub struct RemoteScope {
     pub leave: Vec<Arc<RemoteSubscription>>,
 }
 
-/// A subscription's identity: the digest of its function, arguments and cursor, whose binary
-/// encoding orders an object's fields by name.
+/// docs/spec/sync/remote.yaml, Scoped
 fn remote_subscription_key(subscription: &RemoteSubscription) -> value::Digest {
     let mut hash = value::Hasher::new(value::Domain::SUBSCRIPTION_KEY);
     hash.bytes(subscription.pull_fn.as_bytes())
@@ -159,7 +129,7 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> value::Digest {
     hash.finish()
 }
 
-/// The parts of the driver the bench frees one at a time to count what each holds.
+/// docs/spec/sync/remote.yaml, Counted
 #[cfg(feature = "counters")]
 #[derive(Debug, Clone, Copy)]
 pub enum Part {
@@ -171,29 +141,18 @@ pub enum Part {
     Paged,
 }
 
-/// A host's call to the driver, answered by `Effect::Answer` under the call's id.
+/// docs/spec/sync/remote.yaml, Called
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    /// Something happened locally (`local_progress`), or the host asks for progress: the driver
-    /// brings its pages in line with the scope, and its uploads when local work may have queued
-    /// one. Answered at once with what remains pending.
+    /// docs/spec/sync/remote.yaml, Turn
     Pull { local_progress: bool },
-    /// docs/spec/sync/auth/switch.yaml, `InPlace`: answered by the identity the deployment
-    /// accepts; an identity read of the provider it replaces answers that the read closed.
+    /// docs/spec/sync/auth/switch.yaml, `InPlace`
     Authenticate { provider: Option<u32> },
-    /// A change to the scope.
+    /// docs/spec/sync/remote.yaml, Scoped
     Scope(RemoteScope),
-    /// Runs the deployment's action `path` once, as Convex's client does: it goes on the session's
-    /// socket, now or on the connection being opened, and is never sent again. Answered by how it
-    /// ended; refused `EMBEDDED_OFFLINE` while the session cannot reach the deployment.
+    /// docs/spec/sync/remote.yaml, Called
     Action { path: String, args: ConvexArgs },
-    /// Runs the deployment's mutation `path`, as Convex's client does: in request order, sent
-    /// again on each new connection while unanswered, and answered once the session's queries
-    /// read its commit. One numbered `request` by an earlier driver of the core's session goes
-    /// again under it, which the deployment answers with that request's outcome when it ran it.
-    /// One that a client may replay (`receipt`: its mutation id and that client) is kept as the
-    /// client's receipt before it is sent. A driver that ends first
-    /// answers it `Answered::Unanswered`, for the next to send again.
+    /// docs/spec/sync/remote.yaml, Called, Numbered
     Mutation {
         path: String,
         args: ConvexArgs,
@@ -202,21 +161,19 @@ pub enum Command {
         /// docs/spec/sync/push.yaml, Forward
         forward: bool,
     },
-    /// Adds the deployment's query `path` to the session's query set as the host's `query`: each
-    /// result a transition moves reaches the host as `Effect::Results`. A query subscribed again
-    /// replaces it.
+    /// docs/spec/sync/remote.yaml, Called
     Subscribe {
         query: u64,
         path: String,
         args: ConvexArgs,
     },
-    /// Takes the host's `query` out of the query set.
+    /// docs/spec/sync/remote.yaml, Called
     Unsubscribe { query: u64 },
-    /// Ends the driver: the socket goes, and every call after answers that it closed.
+    /// docs/spec/sync/remote.yaml, Ended
     Close,
 }
 
-/// What a call answers.
+/// docs/spec/sync/remote.yaml, Called
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answered {
     Tick(RemoteTick),
@@ -225,9 +182,7 @@ pub enum Answered {
     Failed(RemoteMutationCause),
     Action(ActionEnd),
     Mutation(ActionEnd),
-    /// The driver ended before the deployment answered the mutation numbered `request`; `sent`
-    /// whether a socket took it, so the deployment may have run it. Sent again under `request` on
-    /// the core's session, it runs once.
+    /// docs/spec/sync/remote.yaml, Ended
     Unanswered {
         request: SessionRequestSeqNumber,
         sent: bool,
@@ -235,17 +190,14 @@ pub enum Answered {
     Done,
 }
 
-/// How an action or a mutation of the deployment's ended: the deployment answered it, or what it
-/// was sent on went before an answer came, so the deployment may have run it (Convex's
-/// "Connection lost while action was in flight").
+/// docs/spec/sync/remote.yaml, Called
 #[derive(Debug, Clone, PartialEq)]
 pub enum ActionEnd {
     Answered(FunctionResult),
     Lost,
 }
 
-/// What a host hands the driver: its calls, the completions of the effects it performed, each by
-/// the id the effect named, and the events it observes.
+/// docs/spec/sync/remote.yaml, Turn
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input<'a> {
     Call {
@@ -256,12 +208,12 @@ pub enum Input<'a> {
         socket: OpId,
         result: Result<(), String>,
     },
-    /// One frame of `socket`, taken on the credit the last `Effect::Receive` granted.
+    /// docs/spec/sync/remote.yaml, Turn
     Frame {
         socket: OpId,
         text: &'a str,
     },
-    /// `socket` closed: the driver asked, or the peer closed it.
+    /// docs/spec/sync/remote.yaml, Linked
     Closed {
         socket: OpId,
         reason: String,
@@ -275,27 +227,24 @@ pub enum Input<'a> {
         op: OpId,
         result: Result<RemoteUploadReply, String>,
     },
-    /// A download's HTTP status, its body appended to the stage the effect named.
+    /// docs/spec/sync/remote.yaml, Downloaded
     Downloaded {
         op: OpId,
         result: Result<u32, String>,
     },
-    /// The host's network went up or down.
+    /// docs/spec/sync/remote.yaml, Clocked
     Network(bool),
 }
 
-/// What advances the driver: one of its host's inputs, or one of its clocks come due.
+/// docs/spec/sync/remote.yaml, Turn
 enum Event<'a> {
     Input(Input<'a>),
     Due(Cause),
-    /// The core's directory listing changed (docs/spec/sync/peers.yaml, Members).
+    /// docs/spec/sync/peers.yaml, Members
     Listed,
 }
 
-/// Whose client prints the lines of a deployment answer: the host's call that asked for it, the
-/// host's queries it answers, the author of a record a batch ran (the worker the store names, or
-/// the mutation the core ran), or the watches answering into the retained result a held page
-/// files under (docs/spec/sync/hosted.yaml, Logs).
+/// docs/spec/sync/hosted.yaml, Logs; docs/spec/sync/remote.yaml, Routed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Call(u64),
@@ -307,7 +256,7 @@ pub enum Route {
     Page(String),
 }
 
-/// What the driver asks of its host, in order.
+/// docs/spec/sync/remote.yaml, Turn
 #[derive(Debug)]
 pub enum Effect {
     Connect {
@@ -319,7 +268,7 @@ pub enum Effect {
         socket: OpId,
         frame: String,
     },
-    /// Credit for one frame of `socket`: the host hands over the next frame only then.
+    /// docs/spec/sync/remote.yaml, Turn
     Receive {
         socket: OpId,
     },
@@ -328,7 +277,7 @@ pub enum Effect {
     },
     Auth {
         op: OpId,
-        /// The provider the session is bound to: the token is its, or none.
+        /// docs/spec/sync/remote.yaml, Tokens
         provider: u32,
         force_refresh: bool,
     },
@@ -336,25 +285,21 @@ pub enum Effect {
         op: OpId,
         request: RemoteUploadRequest,
     },
-    /// Read `url`, appending its body under `op` in appends of any size; `chunk` is the store's
-    /// unit, the buffer that fills without a copy.
+    /// docs/spec/sync/remote.yaml, Downloaded
     Download {
         op: OpId,
         url: String,
         chunk: u32,
     },
-    /// Abandon the download `op`: its socket went, the session's partition moved, or the driver
-    /// closed. The host still answers `Input::Downloaded`, which drops its stage. An upload is
-    /// never cancelled: its answer settles what the store holds.
+    /// docs/spec/sync/remote.yaml, Downloaded
     Cancel {
         op: OpId,
     },
     /// docs/spec/sync/auth/switch.yaml, Refused
     Refused,
-    /// What a turn did that its host observes.
+    /// docs/spec/sync/remote.yaml, Turn
     Tick(RemoteTick),
-    /// The latest result of each of the host's queries one transition moved, together: Convex's
-    /// consistent view of its query set.
+    /// docs/spec/sync/remote.yaml, Called
     Results(Vec<(u64, Arc<FunctionResult>)>),
     Answer {
         call: u64,
@@ -365,36 +310,31 @@ pub enum Effect {
         route: Route,
         logged: crate::sync::Logged,
     },
-    /// The driver ended, closed (`Ok`) or by the error it ended with; every call after it answers
-    /// so.
+    /// docs/spec/sync/remote.yaml, Ended
     Ended(Result<(), RemoteExit>),
 }
 
-/// The driver's life (docs/spec/sync/driver.yaml, Post; docs/spec/sync/auth/switch.yaml, Ends):
-/// the session's link is `Ended` in every state but `Live`.
+/// docs/spec/sync/driver.yaml, Post; docs/spec/sync/auth/switch.yaml, Ends; docs/spec/sync/remote.yaml, Ended
 enum Run {
     Live,
-    /// The host closed the driver: its close calls answer once no POST is unanswered, and each
-    /// answer that comes settles as its upload's receipt.
+    /// docs/spec/sync/remote.yaml, Ended
     Fenced {
         calls: Vec<u64>,
     },
-    /// Closed (`Ok`) or ended by the error every later call answers.
+    /// docs/spec/sync/remote.yaml, Ended
     Ended(Result<(), RemoteExit>),
 }
 
-/// An answer the identity read holds back until it accepts the session's identity.
+/// docs/spec/sync/remote.yaml, Identified
 type Parked = (Waiter, FunctionResult, Option<Timestamp>);
 
 /// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/sync/replication.yaml, Unaccepted
 enum Identity {
-    /// The identity read has not yet accepted the session's identity: push, seed and upload
-    /// answers wait in `held` for it.
+    /// docs/spec/sync/remote.yaml, Identified
     Paused {
         held: Vec<Parked>,
     },
-    /// Its last answer was no accept: no push goes, and none of their answers waits, through
-    /// every pause until a read accepts.
+    /// docs/spec/sync/remote.yaml, Identified
     Unaccepted {
         held: Vec<Parked>,
     },
@@ -405,15 +345,13 @@ enum Identity {
 /// docs/spec/sync/driver.yaml, Reset
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reset {
-    /// The identity read's last answer did not say `reset`.
+    /// docs/spec/sync/driver.yaml, Reset
     Clear,
-    /// It last answered `reset`.
+    /// docs/spec/sync/driver.yaml, Reset
     Answered,
-    /// The deployment refused the `reset` this session sent, which nothing it wrote can answer: it
-    /// is sent again on the read's next answer, whatever it says, or on the next connect, whichever
-    /// comes first. The read's last answer did not say `reset`.
+    /// docs/spec/sync/driver.yaml, Reset
     Refused,
-    /// `Refused`, where the read's last answer said `reset`.
+    /// docs/spec/sync/driver.yaml, Reset
     Contested,
 }
 
@@ -440,12 +378,11 @@ impl Reset {
 /// docs/spec/sync/push.yaml, Serial; docs/spec/sync/pages.yaml, Untaken
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Replay {
-    /// The store's page attempts wait to be resolved, nothing replaying until they are.
+    /// docs/spec/sync/remote.yaml, Staged
     Unchecked,
-    /// As `Unchecked`, while a lost page write fenced replay before.
+    /// docs/spec/sync/remote.yaml, Staged
     UncheckedFenced,
-    /// A page write lost to a crash fenced replay: until the scope is written and every held
-    /// query's page has landed again.
+    /// docs/spec/sync/remote.yaml, Staged
     Fenced,
     Open,
 }
@@ -455,7 +392,7 @@ impl Replay {
         matches!(self, Self::UncheckedFenced | Self::Fenced)
     }
 
-    /// The state once a page write's outcome is unknown: its attempts wait to be resolved.
+    /// docs/spec/sync/remote.yaml, Staged
     const fn unchecked(self) -> Self {
         match self {
             Self::Unchecked | Self::Open => Self::Unchecked,
@@ -463,7 +400,7 @@ impl Replay {
         }
     }
 
-    /// The state once the fence a lost page write set is lifted.
+    /// docs/spec/sync/remote.yaml, Staged
     const fn lifted(self) -> Self {
         match self {
             Self::Unchecked | Self::UncheckedFenced => Self::Unchecked,
@@ -472,8 +409,7 @@ impl Replay {
     }
 }
 
-/// A host's ask of the rows lane: a scope write, or a pull's reconcile behind the writes made
-/// before it.
+/// docs/spec/sync/remote.yaml, Turn
 enum Scoped {
     Write(RemoteScope),
     Reconcile,
@@ -486,11 +422,10 @@ enum Fault {
     Panicked,
 }
 
-/// docs/spec/sync/pages.yaml, Held: whether rows applied settlements wrote may still wait to
-/// leave the device.
+/// docs/spec/sync/pages.yaml, Held
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Settled {
-    /// Set by every settlement, and from the start, since a store reopened may hold some.
+    /// docs/spec/sync/remote.yaml, Released
     Kept,
     Released,
 }
@@ -508,20 +443,19 @@ pub struct RemoteDriver {
     directory: Directory,
     keyrings: keyrings::Keyrings,
     carries: carried::Carries,
-    /// What the host asked of the rows lane, in the order it asked, waiting for the lane to
-    /// finish its pass.
+    /// docs/spec/sync/remote.yaml, Turn
     scopes: VecDeque<Scoped>,
-    /// The pull calls this input answers once its turn is done.
+    /// docs/spec/sync/remote.yaml, Turn
     pulled: Vec<u64>,
-    /// The socket holding the credit the last `Effect::Receive` granted, until a frame takes it.
+    /// docs/spec/sync/remote.yaml, Turn
     credit: Option<OpId>,
-    /// Where the identity reads stand with the reconnect clock.
+    /// docs/spec/sync/remote.yaml, Retried
     attach: Retry,
-    /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
+    /// docs/spec/sync/remote.yaml, Turn
     last_observed_pending: Option<RemoteWork>,
     replay: Replay,
     identity: Identity,
-    /// The host's call the session's identity reads answer.
+    /// docs/spec/sync/remote.yaml, Identified
     reader: u64,
     reset: Reset,
     settled: Settled,
@@ -531,9 +465,7 @@ pub struct RemoteDriver {
 }
 
 impl RemoteDriver {
-    /// Opens a driver on the core's one session, authenticating under its provider for the
-    /// host's call `reader` (docs/spec/sync/auth/switch.yaml, `InPlace`); refused when the store
-    /// cannot answer.
+    /// docs/spec/sync/auth/switch.yaml, `InPlace`
     pub fn open(
         config: RemoteConfig,
         store: Arc<EmbeddedStore>,
@@ -574,23 +506,21 @@ impl RemoteDriver {
         Ok(driver)
     }
 
-    /// docs/spec/sync/peers.yaml, Members: what the device's directory row says, none while its
-    /// endpoint is closed or its key unheld.
+    /// docs/spec/sync/peers.yaml, Members
     pub fn list(&mut self, now: value::Time, listing: Option<&Card>) {
         if self.directory.list(listing) {
             self.event(now, Event::Listed);
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: each held room's ask of its co-members' home relays.
+    /// docs/spec/sync/peers.yaml, Homes
     pub fn home(&mut self, now: value::Time, asked: &[Home]) {
         if self.directory.home(asked) {
             self.event(now, Event::Listed);
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the held records placement filed, each pending until
-    /// its author's push is decided.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn placed(&mut self, now: value::Time, held: Vec<storage::PlacedHeld>) {
         if !held.is_empty() {
             self.pushes.place(held);
@@ -598,8 +528,7 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided at their held
-    /// fields' cells, each leaving the held state as its landing or its taking back says.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn left(&mut self, now: value::Time, left: Vec<storage::LeftHeld>) {
         if !left.is_empty() {
             self.pushes.leave(left);
@@ -607,15 +536,12 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Followed: a member's frame placed into a field this device does
-    /// not follow waits on its landing, which only the driver's turn starts.
+    /// docs/spec/fields/log.yaml, Followed
     pub fn wanted(&mut self, now: value::Time) {
         self.event(now, Event::Listed);
     }
 
-    /// docs/spec/sync/peers.yaml, Return: no record of this device's at or past `below` is pushed
-    /// while an open session holds it back, and one below `asked`, which it heard a carrier's push
-    /// admit, goes by its counter and seed (docs/spec/mutations/admission.yaml, Asked).
+    /// docs/spec/sync/peers.yaml, Return; docs/spec/mutations/admission.yaml, Asked
     pub fn share(&mut self, now: value::Time, below: Option<u64>, asked: Option<u64>) {
         if self.pushes.shared != below || self.pushes.asked != asked {
             self.pushes.shared = below;
@@ -624,13 +550,12 @@ impl RemoteDriver {
         }
     }
 
-    /// Whether a directory answer moved the book's members since this was last asked.
+    /// docs/spec/sync/remote.yaml, Listed
     pub fn listed(&mut self) -> bool {
         self.directory.moved()
     }
 
-    /// docs/spec/sync/keys.yaml, Held: the keyring reads the core wants held, and the appends it
-    /// signed since, by keys `reloaded` when they were loaded afresh since they last asked.
+    /// docs/spec/sync/keys.yaml, Held
     pub fn keyrings(
         &mut self,
         now: value::Time,
@@ -643,44 +568,43 @@ impl RemoteDriver {
         }
     }
 
-    /// Every keyring answer since the core last took them.
+    /// docs/spec/sync/remote.yaml, Keyrings
     pub fn keyring_answers(&mut self) -> Vec<KeyringAnswer> {
         self.keyrings.answers()
     }
 
-    /// docs/spec/mutations/admission.yaml, Carried: other replicas' records the core's session
-    /// released to push since it last handed some.
+    /// docs/spec/mutations/admission.yaml, Carried
     pub fn carry(&mut self, now: value::Time, records: Vec<Carry>) {
         if self.carries.carry(records) {
             self.event(now, Event::Listed);
         }
     }
 
-    /// The resolves the pull lane sent and the rows they named (docs/spec/sync/pages.yaml, Echo).
+    /// docs/spec/sync/pages.yaml, Echo
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn resolves(&self) -> (u64, u64) {
         self.pulls.resolves()
     }
 
-    /// Every carried record's answer since the core last took them.
+    /// docs/spec/sync/remote.yaml, Relayed
     pub fn carried(&mut self) -> Vec<CarriedAnswer> {
         self.carries.answers()
     }
 
-    /// The effects the inputs so far asked for, in order.
+    /// docs/spec/sync/remote.yaml, Turn
     pub fn effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.session.effects)
     }
 
-    /// As a page write a lost commit left unapplied is read again.
+    /// docs/spec/sync/remote.yaml, Staged
     #[cfg(feature = "counters")]
     pub fn discard(&mut self, page_id: &str) -> RemoteResult<()> {
         self.rows
             .discard(&mut self.session, &mut self.pulls, page_id)
     }
 
-    /// The driver's next identity adoption fails as a commit the store withdrew does.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn refuse_write(&self) {
         self.session.store.refuse();
@@ -712,50 +636,49 @@ impl RemoteDriver {
         }
     }
 
-    /// Held records the driver's mints read to size their calls.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn walked(&self) -> u64 {
         self.pushes.walked()
     }
 
-    /// Chunk answers held back for a copy's rows, and those still held back
-    /// (docs/spec/sync/reclaim.yaml, Wait).
+    /// docs/spec/sync/reclaim.yaml, Wait; docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn deferred(&self) -> (u64, usize) {
         self.pushes.deferred()
     }
 
-    /// The reads the held fields hold open.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn reads(&self) -> usize {
         self.pushes.reads()
     }
 
-    /// The transitions the held fields took up.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn transitions(&self) -> u64 {
         self.pushes.transitions()
     }
 
-    /// The held fields' pairs the page answers named.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn paged(&self) -> u64 {
         self.pulls.paged.taken
     }
 
-    /// Operations outstanding in the driver's table.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn outstanding(&self) -> usize {
         self.session.ops.len()
     }
 
-    /// The in-flight lookups the session's client has made, which the scale gates count.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub const fn looks(&self) -> u64 {
@@ -804,7 +727,7 @@ impl RemoteDriver {
         .join(" | ")
     }
 
-    /// Returns the core's table after this driver's waits have ended.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub fn retire(self) -> Operations {
         let mut operations = self.session.ops;
@@ -812,8 +735,7 @@ impl RemoteDriver {
         operations
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room units each answer landed since this was last
-    /// asked carried, in the order they landed.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn rooms(&mut self) -> Vec<Vec<u8>> {
         self.rows.rooms()
     }
@@ -830,20 +752,19 @@ impl RemoteDriver {
         self.rows.sent(subscription)
     }
 
-    /// Whether the driver has granted `socket` a frame that no frame has taken yet.
+    /// docs/spec/sync/remote.yaml, Turn
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {
         self.credit == Some(socket)
     }
 
-    /// The core's table, which a host's transfer reads its upload's content and its download's
-    /// stage from by the operation it performs.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub const fn operations(&self) -> &Operations {
         &self.session.ops
     }
 
-    /// The core's table, for the transfers the host asks for beside the driver's own.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub const fn operations_mut(&mut self) -> &mut Operations {
         &mut self.session.ops
     }
@@ -857,34 +778,32 @@ impl RemoteDriver {
         )
     }
 
-    /// Whether the session's socket is open: Convex's `isWebSocketConnected`.
+    /// docs/spec/sync/remote.yaml, Linked
     #[must_use]
     pub const fn connected(&self) -> bool {
         self.session.open()
     }
 
-    /// The session's failed attempts since the deployment last answered it.
+    /// docs/spec/sync/remote.yaml, Linked
     #[must_use]
     pub const fn drops(&self) -> u32 {
         self.session.drops()
     }
 
-    /// Why the session's last connection ended: Convex's `lastCloseReason`.
+    /// docs/spec/sync/remote.yaml, Linked
     #[must_use]
     pub fn last_close_reason(&self) -> &str {
         &self.session.last_close_reason
     }
 
-    /// The application's mutations in flight as Convex counts them, the protocol's own requests
-    /// and the push batches, whose writes the store counts, never among them; its actions in
-    /// flight; and the wall instant the oldest was requested at.
+    /// docs/spec/sync/remote.yaml, Called
     #[must_use]
     pub fn inflight(&self) -> (usize, usize, Option<f64>) {
         let base = &self.session.base;
         (base.inflight(), base.actions(), base.oldest())
     }
 
-    /// Frees `part`, which the bench counts the bytes of.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn shed(&mut self, part: Part) {
         match part {
@@ -897,14 +816,14 @@ impl RemoteDriver {
         }
     }
 
-    /// The core's stale-completion count, carried across drivers as operation ids are.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn stale(&self) -> usize {
         self.session.ops.stale
     }
 
-    /// Whether the driver has ended.
+    /// docs/spec/sync/remote.yaml, Ended
     #[must_use]
     pub const fn ended(&self) -> bool {
         !self.live()
@@ -919,8 +838,7 @@ impl RemoteDriver {
         !matches!(self.identity, Identity::Accepted)
     }
 
-    /// The earliest instant one of the driver's clocks comes due at: its reconnect backoff, or the
-    /// silence of the socket it waits on.
+    /// docs/spec/sync/remote.yaml, Clocked
     #[must_use]
     pub fn wake(&self) -> Option<Wake> {
         if !self.live() {
@@ -937,7 +855,7 @@ impl RemoteDriver {
         Wake::min(reconnect, silence)
     }
 
-    /// Fires the clocks come due by `now`, each a turn of its own.
+    /// docs/spec/sync/remote.yaml, Clocked
     pub fn due(&mut self, now: value::Time) {
         if !self.live() {
             return;
@@ -950,14 +868,12 @@ impl RemoteDriver {
         }
     }
 
-    /// Whether a frame of the socket the driver waits on waits in its host's queue, which holds the
-    /// silence clock: a frame kept back for credit is never silence.
+    /// docs/spec/sync/remote.yaml, Clocked
     pub fn queued(&mut self, now: value::Time, waiting: bool) {
         self.session.silence.queued(waiting, now);
     }
 
-    /// Takes one input, does the turn it calls for, and appends the effects it asks for. A
-    /// failure no turn outlives ends the driver.
+    /// docs/spec/sync/remote.yaml, Turn, Ended
     pub fn input(&mut self, now: value::Time, input: Input<'_>) {
         self.event(now, Event::Input(input));
     }
@@ -976,7 +892,7 @@ impl RemoteDriver {
                     },
                     Run::Fenced { calls },
                 ) => calls.push(call),
-                // docs/spec/storage/close.md, Settled: a second close answers as the first.
+                // docs/spec/storage/close.md, Settled
                 (
                     Input::Call {
                         call,
@@ -988,8 +904,7 @@ impl RemoteDriver {
                     if let Ok(Some(Host::Post(posted))) =
                         self.session.ops.complete(op, Completion::Upload)
                     {
-                        // An ended driver has no turn to fail: a store that cannot keep the
-                        // receipt has ended too.
+                        // docs/spec/sync/remote.yaml, Ended
                         #[expect(
                             clippy::unused_result_ok,
                             reason = "an ended driver has no turn to fail: a store that cannot \
@@ -1041,8 +956,7 @@ impl RemoteDriver {
                 self.answer_pulls();
             }
             Err(error) => {
-                // What the turn settled before it failed is in the store: the host sees it
-                // before the end.
+                // docs/spec/sync/remote.yaml, Ended
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
                 self.observe(tick);
@@ -1057,9 +971,7 @@ impl RemoteDriver {
         }
     }
 
-    /// The driver ended by a panic its host caught: what it held is let go, and every call
-    /// answers the panic.
-    /// docs/spec/storage/close.md, Settled
+    /// docs/spec/storage/close.md, Settled; docs/spec/sync/remote.yaml, Ended
     pub fn panicked(&mut self, exit: RemoteExit) {
         match self.run {
             Run::Live | Run::Fenced { .. } => self.finish(Err(exit)),
@@ -1067,8 +979,7 @@ impl RemoteDriver {
         }
     }
 
-    /// A clock's instant came: the reconnect clock ends every wait on it, the silence clock closes
-    /// the socket the session waited on; a scheduled job is the core's to run.
+    /// docs/spec/sync/remote.yaml, Clocked
     fn fire(&mut self, cause: Cause, tick: &mut RemoteTick) -> RemoteResult<()> {
         match cause {
             Cause::Silence => {
@@ -1124,11 +1035,7 @@ impl RemoteDriver {
                     Received::Refused => self.refreshed()?,
                     Received::Nothing => {}
                 }
-                // A refusal of a reset while no identity read is outstanding means the stamp moved
-                // since the last answer said no reset runs: a reset begun since, or this refusal
-                // sent apart from and after that answer, as Convex sends a failed mutation's
-                // answer (`crates/sync/src/worker.rs`, its `select_biased!`). The read tells them
-                // apart, and its answer holds or sends the round trips held meanwhile.
+                // docs/spec/sync/remote.yaml, Resets
                 if self.session.base.reset_refused() && self.live() && !self.session.ops.reading() {
                     self.session.stamp()?;
                 }
@@ -1199,7 +1106,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The host's network went up, which ends every wait on the reconnect clock at once, or down.
+    /// docs/spec/sync/remote.yaml, Clocked
     fn reach(&mut self, up: bool, tick: &mut RemoteTick) -> RemoteResult<()> {
         let open = self.session.open();
         self.session.network(up)?;
@@ -1211,9 +1118,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The actions a session that is down cannot run: each fails as the link did. Its identity
-    /// read waits on, as a query of Convex's client does across a reconnect: the next socket
-    /// subscribes it again, and a token it waits for still answers it.
+    /// docs/spec/sync/remote.yaml, Called
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
@@ -1231,8 +1136,7 @@ impl RemoteDriver {
         self.session.effects.extend(ends);
     }
 
-    /// Ends every action unanswered, as the socket goes: one sent on it is lost, since the
-    /// deployment may be running it, and one never sent ends with `unsent`.
+    /// docs/spec/sync/remote.yaml, Called
     fn abandon_actions(&mut self, unsent: &dyn Fn() -> RemoteError) -> Vec<Effect> {
         let mut ends = Vec::new();
         for (request, sent) in self.session.base.abandon() {
@@ -1272,8 +1176,7 @@ impl RemoteDriver {
         }
     }
 
-    /// A socket opened: every query runs again, and, after the network was down, every
-    /// `Failed` wait ends.
+    /// docs/spec/sync/remote.yaml, Linked, Retried
     fn reconnected(&mut self, offline: bool, tick: &mut RemoteTick) -> RemoteResult<()> {
         tick.connected = Some(true);
         tick.reconnected = true;
@@ -1289,7 +1192,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// The reconnect clock fired or the network came up: every `Failed` wait ends.
+    /// docs/spec/sync/remote.yaml, Retried
     fn retry(&mut self) {
         self.session.ops.reconnect.fired();
         self.attach.fired();
@@ -1313,8 +1216,7 @@ impl RemoteDriver {
                 self.downloads.pulled();
                 self.scopes.push_back(Scoped::Reconcile);
                 self.pulled.push(call);
-                // The core forgets what remains pending when it pulls after an attach or a local
-                // commit: this turn reports it, unchanged or not.
+                // docs/spec/sync/remote.yaml, Turn
                 self.last_observed_pending = None;
             }
             Command::Authenticate { provider } => self.authenticate(call, provider)?,
@@ -1369,8 +1271,7 @@ impl RemoteDriver {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
                 // docs/spec/storage/close.md, Settled
                 self.run = Run::Fenced { calls: vec![call] };
-                // docs/spec/sync/pages.yaml, Held: a release the host made before the close marks
-                // its pages closing first.
+                // docs/spec/sync/pages.yaml, Held; docs/spec/sync/remote.yaml, Turn
                 while let Some(asked) = self.scopes.pop_front() {
                     if let Scoped::Write(scope) = asked {
                         self.scope_write(scope)?;
@@ -1434,8 +1335,7 @@ impl RemoteDriver {
         Ok((crate::protocol::push_function()?.into_udf_path(), args))
     }
 
-    /// Answers this input's pull calls with what remains pending; what the turns did reaches the
-    /// host through `Effect::Tick`, in one ordered stream.
+    /// docs/spec/sync/remote.yaml, Turn
     fn answer_pulls(&mut self) {
         if self.pulled.is_empty() {
             return;
@@ -1453,8 +1353,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Ends the driver: the uploads it holds claimed are let go for the next driver, every call
-    /// still waiting answers, and nothing connects again.
+    /// docs/spec/sync/remote.yaml, Ended
     fn finish(&mut self, ended: Result<(), RemoteExit>) {
         self.downloads.abandon(&mut self.session);
         let released = self.uploads.abandon(&mut self.session);
@@ -1472,7 +1371,7 @@ impl RemoteDriver {
         let mismatched = matches!(&ended, Err(exit) if exit.ending == crate::Halt::Mismatch);
         self.session.ops.mismatched |= mismatched;
         if ended.is_err() && !mismatched {
-            // The client started in this one's place waits for the backoff, as a reconnect does.
+            // docs/spec/sync/remote.yaml, Ended
             let session = &mut self.session;
             session
                 .ops
@@ -1516,7 +1415,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Answers the close calls once no POST is unanswered, then reports the driver ended.
+    /// docs/spec/sync/remote.yaml, Ended
     fn closed(&mut self) {
         let Run::Fenced { calls } = &mut self.run else {
             return;
@@ -1534,7 +1433,7 @@ impl RemoteDriver {
         self.run = Run::Ended(Ok(()));
     }
 
-    /// One frame of `socket`, its console output released before the answer it carries is routed.
+    /// docs/spec/sync/remote.yaml, Routed
     fn received(
         &mut self,
         socket: OpId,
@@ -1546,8 +1445,7 @@ impl RemoteDriver {
         Ok(received)
     }
 
-    /// Names the console output the frame carried and releases it to the clients that print it
-    /// (docs/spec/sync/hosted.yaml, Printed).
+    /// docs/spec/sync/hosted.yaml, Printed
     fn heard(&mut self) -> RemoteResult<()> {
         for heard in self.session.base.take_heard() {
             if let Asked::Query(query) = heard.asked {
@@ -1606,7 +1504,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Routes a mutation's answer to the lane whose round trip it answers.
+    /// docs/spec/sync/remote.yaml, Tabled
     fn route(&mut self, answered: Response, tick: &mut RemoteTick) -> RemoteResult<()> {
         let at = answered.ts;
         let Some(waiter) = self.session.ops.answered(answered.request_id) else {
@@ -1649,8 +1547,7 @@ impl RemoteDriver {
         }
     }
 
-    /// docs/spec/sync/reset.md, Epoch, Denied: an identity answer naming another epoch than the
-    /// store replicated ends the instance, the writes it denied the store kept `rejected` first.
+    /// docs/spec/sync/reset.md, Epoch, Denied
     fn moved(
         session: &Session,
         pushes: &mut PushLane,
@@ -1663,7 +1560,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Takes up each query round trip whose result a transition brought.
+    /// docs/spec/sync/remote.yaml, Tabled
     fn ready(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         while self.live() {
             let pages = !self.authenticating() && self.rows.reaches(&self.session);
@@ -1720,8 +1617,7 @@ impl RemoteDriver {
             if identity {
                 Self::moved(&self.session, &mut self.pushes, results.get(&subscriber))?;
             }
-            // docs/spec/sync/reset.md, Identity, Adopted: the read stays subscribed, so the next
-            // reset's begin and end reach the store as its answers, whatever the device sends.
+            // docs/spec/sync/reset.md, Identity, Adopted
             let kept = identity && !self.session.ops.watching();
             // docs/spec/sync/pages.yaml, Subscribed
             if matches!(waiter, Waiter::Page | Waiter::Open { .. }) {
@@ -1809,8 +1705,7 @@ impl RemoteDriver {
             Waiter::Directory => self.directory.answered(&result, tick),
             Waiter::Keyring { id } => self.keyrings.answered(id, &result),
             Waiter::Carry => self.carries.answered(&result, tick),
-            // While the session authenticates in place, the host's identity read is outstanding
-            // and sends the held round trips once it answers which partition they belong to.
+            // docs/spec/sync/remote.yaml, Identified
             Waiter::Stamp | Waiter::Epoch if self.authenticating() => {}
             Waiter::Stamp | Waiter::Epoch => self.session.resend()?,
             Waiter::Identity { call } => {
@@ -1827,7 +1722,7 @@ impl RemoteDriver {
                     }
                 };
                 if leaving {
-                    // The claims go back in the partition they were taken in, before the move.
+                    // docs/spec/sync/remote.yaml, Uploaded
                     self.uploads.abandon(&mut self.session)?;
                 }
                 let answer = answer.and_then(|(accepted, deployment)| {
@@ -1873,8 +1768,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Begin: the identity read answered `reset`. Its first such
-    /// answer, a `stalled` one, or any while a refused `reset` is owed sends one.
+    /// docs/spec/sync/reset.md, Begin
     fn reset_read(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
         let send = match self.reset {
             Reset::Clear | Reset::Refused | Reset::Contested => true,
@@ -1887,8 +1781,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Begin: the identity read answered otherwise; a refused `reset`
-    /// owed goes now, whatever it said.
+    /// docs/spec/sync/reset.md, Begin
     fn unreset(&mut self) -> RemoteResult<()> {
         if self.reset.owed() {
             self.session.reset()?;
@@ -1907,7 +1800,7 @@ impl RemoteDriver {
         tick.notice(session::function_result_error(storage::WIRE_ENDPOINT_PUSH, result).cause());
     }
 
-    /// Takes up what the store reported of followed fields (docs/spec/sync/pages.yaml, Closed).
+    /// docs/spec/sync/pages.yaml, Closed
     fn fields_turn(&mut self) -> RemoteResult<bool> {
         let through = self.through().map(i64::from);
         let rows = &self.rows;
@@ -1942,8 +1835,7 @@ impl RemoteDriver {
         Ok(moved)
     }
 
-    /// The turn every input ends with: settle what arrived, take up the feeds' answers, dispatch,
-    /// bring the pages in line, land the page writes they staged, and release what settled.
+    /// docs/spec/sync/remote.yaml, Turn
     fn turn(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         self.require_attempts_resolved()?;
         let fenced = self.replay.fenced();
@@ -1958,8 +1850,7 @@ impl RemoteDriver {
         if !mismatched && self.fields_turn()? && !self.authenticating() {
             self.settle_and_dispatch(tick)?;
         }
-        // docs/spec/fields/merge.yaml, Holds: a row the feeds rendered takes its held answers in
-        // the turn of its render.
+        // docs/spec/fields/merge.yaml, Holds
         if !mismatched && !self.authenticating() && self.pushes.withholding() {
             tick.merge(
                 self.pushes
@@ -1996,8 +1887,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/auth/switch.yaml, Paused; whether a feed's row landed
-    /// (docs/spec/fields/feeds.yaml, Tail).
+    /// docs/spec/sync/auth/switch.yaml, Paused; docs/spec/fields/feeds.yaml, Tail
     fn lanes(&mut self, tick: &mut RemoteTick) -> RemoteResult<bool> {
         let paused = self.authenticating();
         if !paused {
@@ -2057,8 +1947,7 @@ impl RemoteDriver {
         Ok(landed)
     }
 
-    /// Takes up what the watches answered, then lands every page write the lane staged, taking up
-    /// what each landing changed, and whether a feed's row landed.
+    /// docs/spec/sync/remote.yaml, Staged
     fn queue_changed_results(&mut self) -> RemoteResult<(RemoteTick, bool)> {
         let mut tick = RemoteTick::default();
         let mut landed = false;
@@ -2078,8 +1967,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Lifts the replay fence a lost page write set once the scope is written and every held
-    /// query's page has landed again.
+    /// docs/spec/sync/remote.yaml, Staged
     fn rows_fence_release(&mut self) {
         if self.rows.scoped()
             && self.replay.fenced()
@@ -2123,7 +2011,7 @@ impl RemoteDriver {
             if let Some(page_id) = RowsLane::page_id(&subscription) {
                 self.rows
                     .discard(&mut self.session, &mut self.pulls, page_id)?;
-                // Replay waits until every held query's page is written again.
+                // docs/spec/sync/remote.yaml, Staged
                 fenced = true;
             }
         }
@@ -2162,8 +2050,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Finishes the turn's tick: what settled is released, and its pending and store counts are
-    /// read.
+    /// docs/spec/sync/remote.yaml, Turn
     fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         if tick.settled() {
             self.settled = Settled::Kept;
@@ -2182,9 +2069,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Hands the core what the turn did, when it must see it, then the next frame's credit: the
-    /// core takes up a tick before the frame behind it, so a frame is never taken ahead of what
-    /// the one before it did.
+    /// docs/spec/sync/remote.yaml, Turn
     fn observe(&mut self, tick: RemoteTick) {
         if self.should_observe(&tick) {
             self.session.effects.push(Effect::Tick(tick));
@@ -2197,10 +2082,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Arms the reconnect clock when a `Failed` wait began, its first wait following how the
-    /// session's last connection ended when the session waits, and lets its failures start over
-    /// once everything that failed has succeeded and the session has synced past its last
-    /// reconnect (Convex's `hasSyncedPastLastReconnect`).
+    /// docs/spec/sync/remote.yaml, Retried
     fn waits(&mut self) {
         let session = self.session.retrying();
         let retrying = session
@@ -2230,10 +2112,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Lets the rows applied settlements wrote that no held query lists leave the device, once
-    /// every held page has answered at the deployment time the latest results were read at,
-    /// `through`: a device keeps a row only while a query it holds lists it or its own write to it
-    /// is pending.
+    /// docs/spec/sync/remote.yaml, Released
     fn settled_release(&mut self, tick: &mut RemoteTick, through: Timestamp) -> RemoteResult<()> {
         if self.settled == Settled::Released {
             return Ok(());
@@ -2262,10 +2141,7 @@ impl RemoteDriver {
         }
     }
 
-    /// The deployment time every held page has landed an answer read at or after in the store,
-    /// with nothing to land, open or take up: `None` until then (docs/spec/sync/pages.yaml, Quiet).
-    /// The one release decision: the settled rows and the records answered retracted beside them
-    /// leave through it in one turn (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/sync/pages.yaml, Quiet; docs/spec/fields/log.yaml, Prepared; docs/spec/sync/remote.yaml, Released
     fn through(&self) -> Option<Timestamp> {
         let latest = self.session.results_ts?;
         if !self.pulls.writes.pending.is_empty() || !self.rows.quiet(&self.session) {
@@ -2274,11 +2150,7 @@ impl RemoteDriver {
         self.rows.answered_through(latest)
     }
 
-    /// Answers the deployment's mutations whose commits the device reads, after the tick that
-    /// landed their rows, so the core reruns the watches they moved first, and once no held field
-    /// trails the row a page showed, so a write after the answer runs on the device; with no scope
-    /// written, or the pages stopped by a mismatch, no page waits, and the transition decides
-    /// (docs/spec/sync/hosted.yaml, Resolved).
+    /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/sync/remote.yaml, Released
     fn land(&mut self) {
         if !self.hosted.landing() {
             return;
@@ -2293,8 +2165,7 @@ impl RemoteDriver {
         }
     }
 
-    /// Settle what the socket delivered, take up the feeds' answers and install what they could
-    /// not continue, then let the push lane send its next batch.
+    /// docs/spec/sync/remote.yaml, Turn
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let answered = self.pushes.answered;
         let pushed = self.pushes.settle(&mut self.session)?;
@@ -2356,7 +2227,7 @@ impl RemoteDriver {
         Ok((tick, moved))
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: what one entry's write came to.
+    /// docs/spec/sync/pages.yaml, Untaken
     fn complete_unit(
         &mut self,
         generation: u64,
@@ -2404,8 +2275,7 @@ impl RemoteDriver {
         Ok((tick, moved))
     }
 
-    /// The tick a landed write reports, whether a tail it filed waits, and whether a feed's row
-    /// moved.
+    /// docs/spec/sync/remote.yaml, Staged
     fn written(
         &mut self,
         mut written: storage::RemotePageWriteResult,
@@ -2448,8 +2318,7 @@ impl RemoteDriver {
         Ok((tick, stood, landed))
     }
 
-    /// Whether the observer must see this tick: one that changed only `pending` too, since its
-    /// only feed for it is the tick, which [`RemoteTick::has_observable_progress`] ignores.
+    /// docs/spec/sync/remote.yaml, Turn
     fn should_observe(&mut self, tick: &RemoteTick) -> bool {
         let pending_changed = tick.pending.is_some() && tick.pending != self.last_observed_pending;
         if pending_changed {

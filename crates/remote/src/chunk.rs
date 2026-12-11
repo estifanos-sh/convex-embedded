@@ -1,21 +1,17 @@
-//! Reassembly of chunked `Transition` frames, scoped to one WebSocket connection.
-//!
-//! A deployment may split a single `Transition` across several `TransitionChunk` frames. The sync
-//! client rejects a raw chunk outright, so the transport joins the sequence and hands the driver the
-//! `Transition` the protocol promises.
+//! docs/spec/sync/link.yaml, Chunked
 
 use crate::{RemoteError, RemoteResult, sync::ServerMessage};
 
 #[derive(Debug)]
 struct Assembly {
-    /// The parts joined so far, and how many.
+    /// docs/spec/sync/link.yaml, Chunked
     assembled: String,
     parts: u32,
     total_parts: u32,
     transition_id: String,
 }
 
-/// Joins `TransitionChunk` frames for the lifetime of one WebSocket connection.
+/// docs/spec/sync/link.yaml, Chunked
 #[derive(Debug, Default)]
 pub(crate) struct TransitionChunkDecoder {
     pending: Option<Assembly>,
@@ -27,20 +23,12 @@ impl TransitionChunkDecoder {
         Self::default()
     }
 
-    /// Drop any partially assembled `Transition`.
-    ///
-    /// A chunk sequence belongs to the connection that began it. Parts left over from a dropped
-    /// connection would splice into the next connection's frames and assemble a message the
-    /// deployment never sent, so every host must call this on connect, on transport error, and on
-    /// close.
+    /// docs/spec/sync/link.yaml, Chunked
     pub(crate) fn reset(&mut self) {
         self.pending = None;
     }
 
-    /// Decode one inbound text frame.
-    ///
-    /// Returns `None` while a chunk sequence is still incomplete: the frame was consumed and there
-    /// is no message for the driver yet.
+    /// docs/spec/sync/link.yaml, Chunked
     pub(crate) fn accept(&mut self, raw: &str) -> RemoteResult<Option<ServerMessage>> {
         let decoded = self.decode(raw);
         if decoded.is_err() {

@@ -10,7 +10,7 @@ pub type QuerySetVersion = u32;
 pub type IdentityVersion = u32;
 pub type SessionRequestSeqNumber = u32;
 
-/// A deployment commit timestamp: nanoseconds since the epoch, never past `i64::MAX`.
+/// docs/spec/sync/link.yaml, Decoded
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Timestamp(u64);
 
@@ -28,8 +28,7 @@ impl Timestamp {
             .ok_or_else(|| RemoteError::protocol("timestamp past i64::MAX"))
     }
 
-    /// The wire spelling of a `u64` JavaScript cannot hold as a number: its eight little-endian
-    /// bytes in base64.
+    /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn encode(self) -> String {
         STANDARD.encode(self.0.to_le_bytes())
     }
@@ -57,7 +56,7 @@ impl From<Timestamp> for i64 {
     }
 }
 
-/// The session state a transition moves between: the query set, the identity, and the snapshot.
+/// docs/spec/sync/link.yaml, Chains
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StateVersion {
     pub query_set: QuerySetVersion,
@@ -91,8 +90,7 @@ impl SessionId {
     }
 }
 
-/// A function's argument array, encoded once as the JSON the wire carries and shared by every
-/// message that resends it.
+/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SerializedArgs(Arc<str>);
 
@@ -110,14 +108,14 @@ impl SerializedArgs {
     }
 }
 
-/// The raw JSON, unescaped, so a reader can search it for the text it carries.
+/// docs/spec/sync/link.yaml, Written
 impl fmt::Debug for SerializedArgs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "SerializedArgs({})", self.0)
     }
 }
 
-/// A function path as written, `module:function`, checked against the deployment's grammar.
+/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UdfPath(Arc<str>);
 
@@ -127,8 +125,7 @@ impl UdfPath {
         &self.0
     }
 
-    /// The path the deployment resolves: the module with its `.js` extension and the function
-    /// named, `default` when omitted. Two spellings of one function share it.
+    /// docs/spec/sync/link.yaml, Written
     #[must_use]
     pub fn canonical(&self) -> Self {
         let (module, function) = self.0.rsplit_once(':').unwrap_or((&*self.0, "default"));
@@ -153,7 +150,7 @@ impl UdfPath {
             && name.len() <= 64
     }
 
-    /// A relative module path whose components are plain names, with no extension but `.js`.
+    /// docs/spec/sync/link.yaml, Written
     fn module(module: &str) -> bool {
         let last = module.rsplit('/').next().unwrap_or_default();
         module.split('/').all(|component| {
@@ -199,13 +196,13 @@ impl fmt::Display for UdfPath {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AuthenticationToken {
-    /// A JWT the application's identity provider issued.
+    /// docs/spec/sync/link.yaml, Chains
     User(String),
-    /// Logged out.
+    /// docs/spec/sync/link.yaml, Chains
     #[default]
     None,
 }
 
-/// A function's console output, one line each, as the deployment wrote it: `[LEVEL] text`.
+/// docs/spec/sync/hosted.yaml, Logs
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogLinesMessage(pub Vec<String>);

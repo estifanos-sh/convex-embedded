@@ -1,6 +1,4 @@
-//! What the sync edge does with a function's value on its way to a watch, for the bench alone: the
-//! frame bytes it reads, each copy of the value it makes and that copy's bytes, and how many of
-//! those copies changed the value's encoding.
+//! docs/spec/sync/link.yaml, Counted
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,7 +11,7 @@ pub struct Crossings {
     transcodes: AtomicU64,
 }
 
-/// The counts [`Crossings::take`] answers.
+/// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Crossed {
     pub inbound: u64,
@@ -36,13 +34,13 @@ impl Crossings {
         self.inbound.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
-    /// A copy of a value that keeps its encoding.
+    /// docs/spec/sync/link.yaml, Counted
     pub fn copy(&self, bytes: usize) {
         self.copies.fetch_add(1, Ordering::Relaxed);
         self.copied.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
-    /// A copy of a value into another encoding: a tree counts at its JSON's length.
+    /// docs/spec/sync/link.yaml, Counted
     pub fn transcode(&self, bytes: usize) {
         self.copy(bytes);
         self.transcodes.fetch_add(1, Ordering::Relaxed);

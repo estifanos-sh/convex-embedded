@@ -1,11 +1,10 @@
 use crate::{ConvexArgs, sync::Value};
 
-/// A wire number: JSON and JavaScript carry every number as a double.
+/// docs/spec/sync/link.yaml, Decoded
 pub(crate) struct Number;
 
 impl Number {
-    /// The integer an `f64` holds exactly, or `None`: a fraction or a magnitude past `i64` is
-    /// not an integer at all.
+    /// docs/spec/sync/link.yaml, Decoded
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the value is finite, integral, and inside i64's range on the line above"
@@ -16,7 +15,7 @@ impl Number {
         (value.fract() == 0.0 && (-LIMIT..LIMIT).contains(&value)).then_some(value as i64)
     }
 
-    /// A count as the double the wire carries; every count here is far below 2^53.
+    /// docs/spec/sync/link.yaml, Written
     #[expect(
         clippy::cast_precision_loss,
         reason = "ordinals, byte sizes, and milliseconds all sit far below 2^53"
@@ -27,12 +26,12 @@ impl Number {
     }
 }
 
-/// A Convex object built a field at a time, as a request's arguments carry it.
+/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, Default)]
 pub(crate) struct Object(::value::Object);
 
 impl Object {
-    /// The object holding `fields`, to which more are added.
+    /// docs/spec/sync/link.yaml, Written
     #[must_use]
     pub(crate) const fn of(fields: ::value::Object) -> Self {
         Self(fields)
@@ -49,7 +48,7 @@ impl Object {
         self.value(name, Value::String(text.to_owned()))
     }
 
-    /// A count or millisecond time, as the double JavaScript reads it.
+    /// docs/spec/sync/link.yaml, Written
     #[must_use]
     pub(crate) fn number(self, name: &str, number: i64) -> Self {
         self.value(name, Value::Float64(Number::encode(number)))
@@ -65,7 +64,7 @@ impl Object {
         self.0
     }
 
-    /// The arguments `{ request }` that send this object.
+    /// docs/spec/sync/link.yaml, Written
     #[must_use]
     pub(crate) fn request(self) -> ConvexArgs {
         ::value::Object::from([("request".to_owned(), self.finish())])

@@ -1,4 +1,4 @@
-//! Membership deletes: held, signed, streamed and applied.
+//! docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
 
 use storage::room::{DELETED, Fact, Keep, Order, Room};
 
@@ -7,10 +7,7 @@ use super::wired::Wired;
 use super::{Deleted, Digest, Key, Moved, Out, Stream, Writer};
 
 impl Stream {
-    /// docs/spec/sync/keys.yaml, Added: this end's own run deleted the membership row of the
-    /// account `root` at the audience log's length `at`: the delete, signed by `sign` (the device
-    /// key's signature of a digest), withholds every frame from that account at once and rides
-    /// every frame this end writes until the log orders the `Remove`.
+    /// docs/spec/sync/keys.yaml, Added
     pub fn deleted(
         &mut self,
         root: &Key,
@@ -38,19 +35,14 @@ impl Stream {
         .1
     }
 
-    /// docs/spec/sync/peers.yaml, Room: a membership delete in its signed form, this end's own or
-    /// a link's, held where its remover is a device the room's logs seat, its signature that
-    /// device key's, and its account one the logs seat that no delete held here removes yet; it
-    /// withholds every frame from that account at once and streams on to every link. Answers
-    /// whether it was held: a delete that fails a check is never held, so no member makes an end
-    /// withhold an account by its word alone. One event, which keeps the delete.
+    /// docs/spec/sync/peers.yaml, Room
     pub fn delete(&mut self, deletion: &Deletion) -> bool {
         self.lend(|stream, order| stream.deleting(order, deletion))
             .0
             .unwrap_or_default()
     }
 
-    /// [`Self::delete`] in the event under way.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn deleting(&mut self, order: &mut Order<'_, '_>, deletion: &Deletion) -> bool {
         let statement = match self.held(order.room, deletion) {
             Deleted::Refused => return false,
@@ -75,8 +67,7 @@ impl Stream {
         true
     }
 
-    /// docs/spec/sync/peers.yaml, Room: `deletion` checked as [`Self::delete`] checks it and held,
-    /// withholding its account at once.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn held(&mut self, room: &mut Room, deletion: &Deletion) -> Deleted {
         let statement =
             Deletion::statement(&self.name, &deletion.root, deletion.at, deletion.remover);
@@ -104,8 +95,7 @@ impl Stream {
         Deleted::New(statement)
     }
 
-    /// The heads queued for `account`'s links are dropped: the next acknowledgement would send them
-    /// to an account every frame is withheld from.
+    /// docs/spec/sync/peers.yaml, Room, Fingers
     pub(super) fn silence(&mut self, account: u32) {
         for (link, far) in &self.links {
             if far.author.account == account {
@@ -153,7 +143,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
+    /// docs/spec/sync/peers.yaml, Room
     pub fn removed(&mut self, account: u32) -> Moved {
         let moved = self
             .lend(|_, order| {
@@ -167,9 +157,7 @@ impl Stream {
         moved
     }
 
-    /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of the account
-    /// `root`, which decides its devices' undecided frames at the place the logs seated it.
-    /// Answers whether the logs ever seated it here.
+    /// docs/spec/sync/peers.yaml, Room
     pub fn removed_root(&mut self, root: &Key) -> Option<Moved> {
         self.members
             .placed(root)

@@ -1,17 +1,8 @@
-//! A record's outcome, from the moment it is sent until it is applied, refused typed and kept, or
-//! replayed: one state union and one total step, the device's port of `lean/Embedded/Outcome.lean`
-//! (the deployment's is `packages/embedded/src/component/outcome.ts`), held to it by
-//! `node packages/embedded/bench/run.ts --race trace --domain outcome`.
-//!
-//! The device takes the entry a record goes as (`Send`, `Ask`, `Past`), the answer (`Deliver`), and
-//! its call's failure or close (`Fail`, `Refused`, `Close`); the deployment's admission and run
-//! (`Admit`, `Ran`) and the store's replay and rotation are the model's, held here so the trace
-//! replays the whole machine. A caller performs the effects a step returns and decides nothing
-//! the step decided. An event a state does not take changes nothing and does nothing.
+//! docs/spec/sync/remote.yaml, Stepped
 
 use crate::push::RejectionCode;
 
-/// How an applied record's run wrote its collaborative fields (docs/spec/fields/merge.yaml, Head).
+/// docs/spec/fields/merge.yaml, Head
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Merge,
@@ -19,24 +10,22 @@ pub enum Verdict {
     None,
 }
 
-/// How the deployment answered one record (docs/spec/mutations/admission.yaml, Verdict).
+/// docs/spec/mutations/admission.yaml, Verdict
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Applied(Verdict),
     Refused(RejectionCode),
-    /// A counter the device acknowledged, whose receipt the deployment has retired.
+    /// docs/spec/sync/remote.yaml, Stepped
     Acked,
-    /// A counter past the next the deployment admits: the device sends again from
-    /// `ready_through + 1`.
+    /// docs/spec/sync/remote.yaml, Stepped
     OutOfOrder,
-    /// A record minting below its replica's clock: authored again from `clock`.
+    /// docs/spec/sync/remote.yaml, Stepped
     Clock,
     /// docs/spec/mutations/admission.yaml, Unbound
     Unbound,
-    /// Its counter holds another record, of another seed (docs/spec/sync/reclaim.yaml, Taken).
+    /// docs/spec/sync/reclaim.yaml, Taken
     Taken,
-    /// Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
-    /// it, until the row's settle passes the answer's bound (docs/spec/fields/log.yaml, Hold).
+    /// docs/spec/fields/log.yaml, Hold
     Held,
 }
 
@@ -57,7 +46,7 @@ impl Refusal {
     }
 }
 
-/// What a receipt holds as a settled record's outcome.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Receipt {
     Applied(Verdict),
@@ -65,34 +54,30 @@ pub enum Receipt {
     LimitExceeded,
 }
 
-/// What the deployment admits a record on, one variant for each case its facts decide, in their
-/// order (docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend;
-/// docs/spec/sync/reclaim.yaml, Settled, Taken, Sealed).
+/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend; docs/spec/sync/reclaim.yaml, Settled, Taken, Sealed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admit {
-    /// Its push is under another identity than its replica's.
+    /// docs/spec/sync/remote.yaml, Stepped
     Unbound,
-    /// A record of its call before it was answered past it.
+    /// docs/spec/sync/remote.yaml, Stepped
     After,
-    /// Its counter is at or below the replica's `acked`, its receipt retired.
+    /// docs/spec/sync/remote.yaml, Stepped
     Retired,
-    /// Its receipt holds another claim of its seed.
+    /// docs/spec/sync/remote.yaml, Stepped
     Other,
-    /// Its receipt holds another record's seed.
+    /// docs/spec/sync/remote.yaml, Stepped
     Taken,
     Receipted(Receipt),
-    /// Past the next counter.
+    /// docs/spec/sync/remote.yaml, Stepped
     Past,
-    /// At the next counter, minting below its replica's clock.
+    /// docs/spec/sync/remote.yaml, Stepped
     Behind,
-    /// At the next counter or past it, its writer sealed.
+    /// docs/spec/sync/remote.yaml, Stepped
     Sealed,
     Next,
 }
 
-/// What the deployment's run of an admitted record did: wrote, threw with data that fits its
-/// receipt, threw with data that does not (docs/spec/mutations/settlement.yaml, Oversized), or
-/// crossed a limit.
+/// docs/spec/mutations/settlement.yaml, Oversized
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ran {
     Wrote(Verdict),
@@ -103,22 +88,19 @@ pub enum Ran {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// The push lane takes the record into a call whole, or as its stub.
+    /// docs/spec/sync/remote.yaml, Stepped
     Send,
     /// docs/spec/mutations/admission.yaml, Asked
     Ask,
-    /// The record alone passes its call's argument bound (docs/spec/sync/push.yaml, Stub).
+    /// docs/spec/sync/push.yaml, Stub
     Past,
     Admit(Admit),
     Ran(Ran),
-    /// The deployment's trial of its rows' hold did not hold them, refused none of its own, and
-    /// their backlog is smaller than its last `held` answer's: answered unrun, its counter
-    /// unspent (docs/spec/fields/log.yaml, Hold).
+    /// docs/spec/fields/log.yaml, Hold
     Hold,
-    /// Its row's owed key is answered (docs/spec/fields/log.yaml, Owed).
+    /// docs/spec/fields/log.yaml, Owed
     Pass,
-    /// `gap`: the record stands at its call's front and the answer's `readyThrough` is more than
-    /// one below its counter.
+    /// docs/spec/sync/remote.yaml, Stepped
     Deliver {
         gap: bool,
     },
@@ -135,8 +117,7 @@ pub enum Event {
     Rotate,
 }
 
-/// What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped, Refused;
-/// docs/spec/mutations/admission.yaml, Asked).
+/// docs/spec/sync/push.yaml, Stub, Untyped, Refused; docs/spec/mutations/admission.yaml, Asked
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Entry {
     #[default]
@@ -162,33 +143,31 @@ pub enum State {
     Refused(RejectionCode),
     Forgotten,
     Ended,
-    /// Held unsent, and every record after it, on its row's owed key.
+    /// docs/spec/sync/remote.yaml, Stepped
     Parked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
-    /// The deployment answers it unrun.
+    /// docs/spec/sync/remote.yaml, Stepped
     Answer(Answer),
-    /// The deployment answers it from its receipt (docs/spec/sync/push.yaml, Lost).
+    /// docs/spec/sync/push.yaml, Lost
     Receipted,
-    /// The deployment answers it `clock`, with its replica's clock.
+    /// docs/spec/sync/remote.yaml, Stepped
     Clocked,
     Admitted,
-    /// The deployment refuses it unrun, spending its counter and writing its receipt.
+    /// docs/spec/sync/remote.yaml, Stepped
     Refuse(RejectionCode),
     Receipt,
     Apply(Verdict),
-    /// Kept as a `rejected` revision with its code (docs/spec/mutations/revisions.yaml, Archive).
+    /// docs/spec/mutations/revisions.yaml, Archive
     Archive(RejectionCode),
-    /// The replica is reclaimed through the answer's `readyThrough` (docs/spec/sync/reclaim.yaml,
-    /// Settled).
+    /// docs/spec/sync/reclaim.yaml, Settled
     Reclaim,
-    /// The replica rotates, fenced, before the record goes again, it and every later one moved to
-    /// the fresh writer (docs/spec/sync/reclaim.yaml, Taken).
+    /// docs/spec/sync/reclaim.yaml, Taken
     Remint,
     Reclock,
-    /// It goes again, and every record after it in its call.
+    /// docs/spec/sync/remote.yaml, Stepped
     Resend,
     Unbind,
     /// docs/spec/mutations/admission.yaml, Asked
@@ -203,11 +182,11 @@ pub enum Effect {
     End,
     Replayed,
     Renamed,
-    /// It and every record after it wait unsent, its row's key added to the owed watch.
+    /// docs/spec/sync/remote.yaml, Stepped
     Owe,
 }
 
-/// A step's effects: at most two, in order.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Effects([Option<Effect>; 2]);
 
@@ -249,7 +228,7 @@ impl Ran {
 const LIMIT: RejectionCode = RejectionCode::Inadmissible(storage::Refusal::LimitExceeded);
 
 impl State {
-    /// What a record on the wire went as.
+    /// docs/spec/sync/remote.yaml, Stepped
     #[must_use]
     pub const fn entry(self) -> Option<Entry> {
         match self {
@@ -355,9 +334,7 @@ impl State {
     }
 }
 
-/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked;
-/// docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped, Refused: an ask runs nothing and is answered past the counters
-/// admitted; a stub is refused unrun with its code, spending its counter.
+/// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked; docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped, Refused
 fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     let told = |answer| {
         (
@@ -395,11 +372,7 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     }
 }
 
-/// docs/spec/sync/push.yaml, Settles; docs/spec/mutations/admission.yaml, Unbound, Asked;
-/// docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed, Taken: an asked
-/// record registers nothing, an answer that does not admit it pushes it whole from then on, and a
-/// record the deployment did not settle goes again with every later one (`Resend`), under a fresh
-/// writer where its counter holds another record (`Remint`).
+/// docs/spec/sync/push.yaml, Settles; docs/spec/mutations/admission.yaml, Unbound, Asked; docs/spec/sync/reset.md, Forgotten; docs/spec/sync/reclaim.yaml, Reclaimed, Taken
 const fn delivered(entry: Entry, answer: Answer, gap: bool) -> (State, Effects) {
     const RECLAIMED: RejectionCode = RejectionCode::Reclaimed;
     match (entry, answer, gap) {

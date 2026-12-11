@@ -4,8 +4,7 @@ use storage::RetainedRevision;
 pub struct RemoteWork {
     pub inflight: usize,
     pub mutations: usize,
-    /// Subscriptions whose latest result the store refused; they are held, not owed, until the
-    /// deployment publishes a different result.
+    /// docs/spec/sync/link.yaml, Ticked
     pub refused: usize,
     pub scope: usize,
     pub settlements: usize,
@@ -18,12 +17,12 @@ pub struct RemoteWork {
     pub paused: Option<Paused>,
 }
 
-/// What the session waits on to sign in (docs/spec/sync/status.yaml, Paused).
+/// docs/spec/sync/status.yaml, Paused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Paused {
-    /// A token it asked of its holder: for its next connection, or for an identity read.
+    /// docs/spec/sync/link.yaml, Ticked
     Token,
-    /// The deployment's answer of whom its token names (docs/spec/sync/auth/switch.yaml, Paused).
+    /// docs/spec/sync/auth/switch.yaml, Paused
     Identity,
 }
 
@@ -35,7 +34,7 @@ impl RemoteWork {
     }
 }
 
-/// docs/spec/fields/log.yaml, Wedged: the typed failure a call waiting at the barrier is refused.
+/// docs/spec/fields/log.yaml, Wedged
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wedged {
     pub code: String,
@@ -43,8 +42,7 @@ pub struct Wedged {
     pub message: String,
 }
 
-/// A record's terminal meaning that is safe to surface outside the remote driver: a rejected one
-/// carries only the deployment's closed rejection code.
+/// docs/spec/sync/link.yaml, Failed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteMutationOutcome {
     Applied,
@@ -60,7 +58,7 @@ impl RemoteMutationOutcome {
         }
     }
 
-    /// The law an inadmissible append broke, apart from the code that says it was one.
+    /// docs/spec/errors/codes.yaml, Inadmissible
     #[must_use]
     pub const fn refusal(self) -> Option<storage::Refusal> {
         match self {
@@ -78,19 +76,14 @@ impl RemoteMutationOutcome {
     }
 }
 
-/// Longest cause message that may leave the driver. A hosted application error is untrusted text
-/// of unbounded length; a device diagnostic must stay small enough to carry on every tick.
+/// docs/spec/sync/link.yaml, Failed
 const CAUSE_MESSAGE_MAX: usize = 512;
 
-/// Why one replay was rejected before an `embedded:push` settlement.
-///
-/// This is a bounded, live-only diagnostic. It is deliberately not persisted and never enters the
-/// settlement wire shape — the durable disposition remains `EMBEDDED_REJECTED`. Without it a thrown hosted error is
-/// indistinguishable from every other rejection once it reaches the device.
+/// docs/spec/sync/link.yaml, Failed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationCause {
     pub code: Option<String>,
-    /// Bounded by `CAUSE_MESSAGE_MAX` at construction.
+    /// docs/spec/sync/link.yaml, Failed
     pub message: String,
 }
 
@@ -102,7 +95,7 @@ impl RemoteMutationCause {
         }
     }
 
-    /// The single-line form carried on [`TickEvent::PushError`].
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub fn describe(&self) -> String {
         match &self.code {
@@ -118,7 +111,7 @@ impl From<String> for RemoteMutationCause {
     }
 }
 
-/// Bound one untrusted single-line failure message before it rides on a tick.
+/// docs/spec/sync/link.yaml, Failed
 pub(crate) fn bounded_cause(message: &str) -> String {
     if message.len() <= CAUSE_MESSAGE_MAX {
         return message.to_owned();
@@ -130,46 +123,41 @@ pub(crate) fn bounded_cause(message: &str) -> String {
     format!("{}…", &message[..end])
 }
 
-/// One terminal mutation settlement produced after its local durable transaction commits.
+/// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationSettlement {
     pub mutation_id: String,
     pub function: String,
     pub outcome: RemoteMutationOutcome,
-    /// Bounded diagnostic for a rejection the server never described in a settlement.
+    /// docs/spec/sync/link.yaml, Failed
     pub cause: Option<RemoteMutationCause>,
     pub retained_revisions: Vec<RetainedRevision>,
-    /// Milliseconds between dispatching the push and observing its verdict.
+    /// docs/spec/sync/link.yaml, Ticked
     pub hosted_ms: u64,
-    /// The rows the deployment's answer carried, each as its run left it.
+    /// docs/spec/sync/link.yaml, Ticked
     pub rows: usize,
-    /// Each row this mutation inserted that the settlement mapped to its hosted id, by table, local
-    /// id and hosted id: the event a reader waiting for that row's hosted id waits on.
+    /// docs/spec/sync/link.yaml, Ticked
     pub mapped: Vec<(String, String, String)>,
-    /// docs/spec/sync/peers.yaml, Released: the principal record its room frames project, as
-    /// their signed headers state it, none for a record its commit framed in no room.
+    /// docs/spec/sync/peers.yaml, Released
     pub framed: Option<crate::link::room::Principal>,
 }
 
-/// A replicated query refused on its own, or cleared of its refusal: reported on that query's
-/// watch, never as the connection's state.
+/// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
-    /// Why it is refused, or `None` once it answers again.
+    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     pub message: Option<String>,
-    /// The Embedded code and refusal the deployment refused it with, when it typed the refusal.
+    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     pub code: Option<String>,
     pub refusal: Option<String>,
-    /// The `ConvexError` data the application's handler threw, which its watch's error carries.
+    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     pub data: Option<crate::sync::Value>,
-    /// The deployment time the refusal was taken up at; a refusal the device makes itself carries
-    /// none, and answers at once.
+    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     pub at: Option<i64>,
 }
 
-/// A row one turn changed: the whole row when `fields` is empty, else only those collaborative
-/// fields of it, which moves none of its index keys.
+/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangedRow {
     pub table: String,
@@ -177,12 +165,12 @@ pub struct ChangedRow {
     pub fields: Vec<String>,
     /// docs/spec/queries/watches.yaml, Paged
     pub paged: bool,
-    /// A deployment's record delivered the row deleted (docs/spec/sync/keys.yaml, Added).
+    /// docs/spec/sync/keys.yaml, Added
     pub deleted: bool,
 }
 
 impl ChangedRow {
-    /// Every row `commit` wrote or deleted, whole.
+    /// docs/spec/sync/link.yaml, Ticked
     fn committed(commit: &storage::CommitResult) -> impl Iterator<Item = Self> + '_ {
         commit.rows.iter().map(|row| Self {
             table: row.table.clone(),
@@ -194,85 +182,66 @@ impl ChangedRow {
     }
 }
 
-/// One thing a turn did that a host acts on, in the order the turns did them: a host applies a
-/// tick's events in turn, so a row's invalidation never overtakes a result rerun before it.
+/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, PartialEq)]
 pub enum TickEvent {
-    /// A row the turn changed, named so a reader of others is not run again.
+    /// docs/spec/sync/link.yaml, Ticked
     Row(ChangedRow),
-    /// A row a release kept unchanged: its applied write holds it no longer, so a run that holds
-    /// it withheld runs again, as does a refused run reading its table by a range
-    /// (docs/spec/queries/watches.yaml, `OwnWrites`, Unsettled).
+    /// docs/spec/queries/watches.yaml, `OwnWrites`, Unsettled
     Kept(storage::RowKey),
-    /// A retained result's cache key whose entry the turn durably rewrote. These watches are
-    /// table-invisible by construction (a scalar, aggregate or transformed result changed
-    /// server-side with no member or projection row), so the runtime reruns them by key.
+    /// docs/spec/sync/link.yaml, Ticked
     Result(String),
-    /// A replicated query whose refusal began or ended.
+    /// docs/spec/queries/watches.yaml, Refused; docs/spec/sync/link.yaml, Ticked
     Refusal(QueryRefusal),
-    /// A local after-image retained because an authoritative row displaced it.
+    /// docs/spec/sync/link.yaml, Ticked
     Revision(RetainedRevision),
-    /// A terminal mutation settlement, after its local durable transaction committed.
+    /// docs/spec/sync/link.yaml, Ticked; docs/spec/sync/push.yaml, Settles
     Settlement(RemoteMutationSettlement),
-    /// A subscription that failed permanently: a retained result whose checkpoint manifest is
-    /// incompatible, corrupt or unsatisfiable, or a hosted cursor boundary the deployment
-    /// evicted. Each is reported once and then held without re-attempt until its input changes
-    /// (the remote protocol "reports a diagnostic, and does not silently choose or delete
-    /// either"); or a refusal the driver heals itself ([`RemoteTick::notice`]), which
-    /// `pull_diagnostics` does not count.
+    /// docs/spec/sync/link.yaml, Ticked
     Diagnostic(RemoteMutationCause),
-    /// A rejected replay's cause, as `code: message`.
+    /// docs/spec/sync/link.yaml, Failed
     PushError(String),
 }
 
-/// What one driver turn did, reported to the host once the turn's durable work has committed.
+/// docs/spec/sync/link.yaml, Ticked
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteTick {
-    /// What the turns did that a host acts on, in order.
+    /// docs/spec/sync/link.yaml, Ticked
     pub events: Vec<TickEvent>,
-    /// The latest connectivity transition observed by the native host.
+    /// docs/spec/sync/link.yaml, Ticked
     pub connected: Option<bool>,
     pub rows_applied: usize,
     pub pull_attempted: usize,
     pub push_accepted: usize,
     pub push_attempted: usize,
-    /// Server messages the transport delivered. It counts transport frames only: rows a page
-    /// write applied are reported by `rows_applied`, `pull_changes_applied` and `pull_snapshots`,
-    /// never here.
+    /// docs/spec/sync/link.yaml, Ticked
     pub received: usize,
     pub reconnected: bool,
-    /// Durable replays the server applied and the local store settled. It counts the push lane's
-    /// completed work only: a pull that sweeps projections out of a narrowed membership set is
-    /// reported by `rows_applied` and `pull_snapshots`, never here.
+    /// docs/spec/sync/link.yaml, Ticked
     pub pushed: usize,
-    /// Replays the server rejected; skipped so one poison record cannot wedge the pump.
+    /// docs/spec/sync/link.yaml, Ticked
     pub push_failed: usize,
-    /// Push calls whose merge witness must be refreshed before replay can continue.
+    /// docs/spec/sync/link.yaml, Ticked
     pub push_rebases: usize,
-    /// Records of this replica a push answered whose entries a feed page or a snapshot placed:
-    /// each may end the wait of a deferred mutation (docs/spec/mutations/online.yaml, Barrier).
+    /// docs/spec/mutations/online.yaml, Barrier
     pub placed: usize,
-    /// The lineage of each pair a feed page, a snapshot or a row filed (docs/spec/storage/ids.md,
-    /// Unnamed): a value rendered before it named the row by the id another replica minted.
+    /// docs/spec/storage/ids.md, Unnamed
     pub named: Vec<String>,
     pub sent: usize,
     pub store_jobs: usize,
-    /// Longest hosted round trip among the settlements.
+    /// docs/spec/sync/link.yaml, Ticked
     pub push_hosted_ms_max: u64,
-    /// docs/spec/sync/status.yaml, Hosted: what each push call answered this turn spent on the
-    /// deployment.
+    /// docs/spec/sync/status.yaml, Hosted
     pub hosted: Vec<crate::push::Hosted>,
-    /// Completions the core dropped as stale across drivers: a socket's events after it was
-    /// superseded, a token for a link that moved on, an answer to nothing issued.
+    /// docs/spec/sync/link.yaml, Ticked
     pub stale: usize,
-    /// `RowChange` events applied from the remote pull stream.
+    /// docs/spec/sync/link.yaml, Ticked
     pub pull_changes_applied: usize,
-    /// Complete membership snapshots committed.
+    /// docs/spec/sync/link.yaml, Ticked
     pub pull_snapshots: usize,
-    /// The diagnostics the latest turn reported ([`TickEvent::Diagnostic`]): a host holds its
-    /// connection in error while it is not zero, and the turn after clears it.
+    /// docs/spec/sync/link.yaml, Ticked
     pub pull_diagnostics: usize,
-    /// Authoritative durable and driver-owned work remaining after the latest turn.
+    /// docs/spec/sync/link.yaml, Ticked
     pub pending: Option<RemoteWork>,
 }
 
@@ -281,13 +250,12 @@ impl RemoteTick {
         self.events.push(TickEvent::Kept(row));
     }
 
-    /// A row the turn changed.
+    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn row(&mut self, row: ChangedRow) {
         self.events.push(TickEvent::Row(row));
     }
 
-    /// What a page or settlement wrote: its commits' rows, taken from it, each `paged` where a
-    /// page's `projection` disclosed it and `deleted` where its record delivered it deleted.
+    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn projected(
         &mut self,
         projection: &mut storage::AuthoritativeApplyResult,
@@ -310,9 +278,7 @@ impl RemoteTick {
         }
     }
 
-    /// A row a settled record wrote, by the id the store files it under now: its pending write
-    /// ended, a change whatever value the settlement left it, so a watch waiting on that write
-    /// runs again though no commit moved it (docs/spec/queries/watches.yaml, Unsettled).
+    /// docs/spec/queries/watches.yaml, Unsettled
     pub(crate) fn ended(&mut self, table: &str, id: String) {
         self.events.push(TickEvent::Row(ChangedRow {
             table: table.to_owned(),
@@ -323,7 +289,7 @@ impl RemoteTick {
         }));
     }
 
-    /// Every row `commit` wrote or deleted, whole.
+    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn committed(&mut self, commit: &storage::CommitResult) {
         self.events
             .extend(ChangedRow::committed(commit).map(TickEvent::Row));
@@ -347,15 +313,13 @@ impl RemoteTick {
         self.events.push(TickEvent::Settlement(settlement));
     }
 
-    /// A permanent pull failure the turn reports.
+    /// docs/spec/sync/link.yaml, Ticked
     pub fn diagnostic(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.pull_diagnostics += 1;
         self.events.push(TickEvent::Diagnostic(cause.into()));
     }
 
-    /// A refusal the driver heals itself (a field's capability the deployment refused, which a
-    /// page discloses again): reported, but never holding the session in error, so no watch
-    /// answers from the store for it while the deployment is reachable.
+    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn notice(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.events.push(TickEvent::Diagnostic(cause.into()));
     }
@@ -370,9 +334,7 @@ impl RemoteTick {
             .any(|event| matches!(event, TickEvent::Settlement(_)))
     }
 
-    /// Folds a later turn's tick into this one, as a host applying the two in turn would see
-    /// them: its events after this one's, its counters added, and the state it carries (its
-    /// connectivity, pending snapshot and diagnostics) the latest.
+    /// docs/spec/sync/link.yaml, Ticked
     pub fn then(&mut self, later: Self) {
         let diagnostics = later.pull_diagnostics;
         self.merge(later);
@@ -394,8 +356,7 @@ impl RemoteTick {
             || self.reconnected
     }
 
-    /// Folds what the same turn did later into this tick: its events after this one's and its
-    /// counters added.
+    /// docs/spec/sync/link.yaml, Ticked
     pub(crate) fn merge(&mut self, other: Self) {
         if self.events.is_empty() {
             self.events = other.events;

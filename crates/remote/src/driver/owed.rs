@@ -10,31 +10,27 @@ use crate::{RemoteResult, fields::Spans};
 
 use super::session::{Session, failure_parts};
 
-/// The rows one watch names: Convex's index ranges a query reads, less one, over the four a row
-/// costs `embedded:pull` `owed` (its log row, the field's live mark, a shown mark, a flagged row);
-/// the deployment's `Meter.OWED` reserves five a row, a control among them, short of Convex's
-/// warning line, and answers owed the rows it leaves unread (docs/spec/fields/log.yaml, Owed).
+/// docs/spec/fields/log.yaml, Owed
 const NAMED: usize = (Limits::INDEX_RANGES - 1) / 4;
 
 #[derive(Default)]
 pub(crate) struct Owed {
     watch: Option<Watch>,
-    /// The rows the store held unshown at its count of changes, read while a barrier holds.
+    /// docs/spec/sync/remote.yaml, Metered
     read: Option<(u64, Vec<Unshown>)>,
-    /// docs/spec/fields/log.yaml, Hold: the watch of a `held` record's row key.
+    /// docs/spec/fields/log.yaml, Hold
     row: Option<(SubscriberId, Wait)>,
 }
 
 struct Watch {
     id: SubscriberId,
     rows: Vec<Unshown>,
-    /// The stamp of the answer last taken up.
+    /// docs/spec/sync/remote.yaml, Metered
     taken: Option<u64>,
 }
 
 impl Owed {
-    /// `reached`: the results reach every push the deployment answered, so an answer is read
-    /// past the commit of each row it names.
+    /// docs/spec/sync/remote.yaml, Metered
     pub(crate) fn turn(&mut self, session: &mut Session, reached: bool) -> RemoteResult<()> {
         if let (true, Some(watch)) = (reached, &mut self.watch) {
             let stamp = session.base.latest_results().stamp(&watch.id);
@@ -101,9 +97,7 @@ impl Owed {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Owed, Hold: whether the row key `wait` names is answered,
-    /// its row's settle past the bound, the row gone or wedged; the watch follows the key the
-    /// push lane waits on, and ends with it.
+    /// docs/spec/fields/log.yaml, Owed, Hold
     pub(crate) fn passed(
         &mut self,
         session: &mut Session,
@@ -135,8 +129,7 @@ impl Owed {
         Ok(passed)
     }
 
-    /// Reported only while a barrier holds, so a deferred write or a tail with no call waiting
-    /// moves no pending count.
+    /// docs/spec/sync/remote.yaml, Metered
     pub(crate) fn owes(&self, session: &Session) -> RemoteResult<bool> {
         session.store.read(|store| {
             if store.remote().envelope().barrier().is_none() {
@@ -151,8 +144,7 @@ impl Owed {
         })
     }
 
-    /// docs/spec/fields/log.yaml, Wedged: a failed watch refuses the call waiting on it with the
-    /// code its failure carries.
+    /// docs/spec/fields/log.yaml, Wedged
     pub(crate) fn wedged(&self, session: &Session) -> Option<Box<Wedged>> {
         let watch = self.watch.as_ref()?;
         let invariant = |message: String| {
@@ -186,7 +178,7 @@ impl Owed {
         }
     }
 
-    /// The indices of the named rows the answer holds owed, or none when it is no answer.
+    /// docs/spec/sync/remote.yaml, Metered
     fn answer(session: &Session, watch: SubscriberId) -> Option<Vec<f64>> {
         let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(&watch) else {
             return None;

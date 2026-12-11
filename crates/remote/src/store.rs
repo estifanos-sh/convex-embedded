@@ -7,17 +7,12 @@ use crate::driver::uploads::{Posted, Settled};
 use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
-/// The store as the driver sees it on the core's thread: every job runs where it is asked for,
-/// inline, since the core feeds the driver only while no run holds the store's gate. A session
-/// authenticates as one identity, so a job runs only while the store stands in the partition the
-/// session is bound to, the one it found on its first job, and never to another: the negotiation
-/// that moves the store ends it.
+/// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
 pub(crate) struct Store {
     held: Arc<EmbeddedStore>,
     jobs: Cell<usize>,
     partition: RefCell<Option<String>>,
-    /// The root of the partition it was read in, which every rotation and clear of that
-    /// partition keeps.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     root: RefCell<Option<(String, [u8; 16])>>,
     #[cfg(feature = "counters")]
     refusing: Cell<bool>,
@@ -49,19 +44,18 @@ impl Store {
         }
     }
 
-    /// The store jobs run since the session opened, which a tick counts.
+    /// docs/spec/sync/link.yaml, Counted
     pub(crate) fn jobs(&self) -> usize {
         self.jobs.get()
     }
 
-    /// Whether `partition` is another than the one the session is bound to.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn leaves(&self, partition: &str) -> RemoteResult<bool> {
         self.fenced()?;
         Ok(!self.held.identity().named(partition))
     }
 
-    /// Whether the store stands outside the partition the session is bound to: moved under the
-    /// session by another identity's admission, which ends the session as a move does.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn moved(&self) -> bool {
         self.partition
             .borrow()
@@ -69,11 +63,7 @@ impl Store {
             .is_some_and(|bound| !self.held.identity().named(bound))
     }
 
-    /// The one non-generic job body. The work runs as one [`EmbeddedStore::job`], so one that
-    /// panics answers its error instead of leaving its caller waiting. An `unfenced` job is a
-    /// POST's answer: it writes only the upload its claim names, in the partition that claim was
-    /// taken in, so no move it spans can carry it into another identity's data
-    /// (docs/spec/sync/auth/partitions.yaml, Post).
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Post
     #[inline(never)]
     fn run(
         &self,
@@ -87,13 +77,13 @@ impl Store {
         self.held.job(work)
     }
 
-    /// Refuses while the store stands outside the partition the session is bound to.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fence(&self) -> Result<String, StorageError> {
         self.fenced()?;
         Ok(self.held.identity().key())
     }
 
-    /// [`Self::fence`] without a copy of the partition's key: what every job checks.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     fn fenced(&self) -> Result<(), StorageError> {
         let identity = self.held.identity();
         let mut partition = self.partition.borrow_mut();
@@ -112,8 +102,7 @@ impl Store {
         Ok(self.fence()?)
     }
 
-    /// The store's replica id, read from the store's own memory once the fence admits the
-    /// session, and by a job only before the store holds it.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn replica(&self) -> RemoteResult<[u8; 16]> {
         self.fenced()?;
         match self.held.replica_held() {
@@ -122,7 +111,7 @@ impl Store {
         }
     }
 
-    /// The root of the store's replica, read by a job once for each partition.
+    /// docs/spec/sync/link.yaml, Driven; docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn root(&self) -> RemoteResult<[u8; 16]> {
         let key = self.fence()?;
         if let Some((held, root)) = &*self.root.borrow()
@@ -148,9 +137,7 @@ impl Store {
         result.unwrap_or_else(|| Err(terminated().into()))
     }
 
-    /// Settles a POST's answer through the claim it was issued under
-    /// (docs/spec/sync/auth/partitions.yaml, Post): the one job that runs whatever partition the
-    /// store stands in.
+    /// docs/spec/sync/auth/partitions.yaml, Post
     pub(crate) fn settle(
         &self,
         posted: &Posted,
@@ -163,8 +150,7 @@ impl Store {
         })
     }
 
-    /// A job on the core's session, which no identity partition holds: it runs whatever partition
-    /// the store stands in.
+    /// docs/spec/sync/auth/partitions.yaml, Session
     pub(crate) fn session<T>(
         &self,
         work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
@@ -172,7 +158,7 @@ impl Store {
         self.exec(true, work)
     }
 
-    /// Run one read on the store; the job may also refuse what it finds there.
+    /// docs/spec/sync/link.yaml, Driven
     pub(crate) fn read<T>(
         &self,
         work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
@@ -187,7 +173,7 @@ impl Store {
         self.exec(false, work)
     }
 
-    /// The next identity adoption fails as a commit the store withdrew does.
+    /// docs/spec/sync/link.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) fn refuse(&self) {
         self.refusing.set(true);
@@ -201,7 +187,7 @@ impl Store {
         Ok(())
     }
 
-    /// A durable write whose failure is the store's own, as a page write's is.
+    /// docs/spec/sync/link.yaml, Driven
     pub(crate) fn apply<T>(
         &self,
         work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,

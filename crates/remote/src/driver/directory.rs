@@ -1,9 +1,4 @@
-//! docs/spec/sync/peers.yaml, Members: the device's directory row, and its principal's rows, which
-//! the book keeps. The rows are read only while the core hands a [`Card`] (its endpoint open
-//! under a held key), and the row is written only when an answer lacks the listing's key at its
-//! relay: each write waits on an answer, never on time. Beside them, each room the core holds
-//! asks its co-members' home relays (docs/spec/sync/peers.yaml, Homes), read only while the
-//! listing is handed too.
+//! docs/spec/sync/peers.yaml, Members, Homes
 
 use std::collections::BTreeMap;
 
@@ -18,8 +13,7 @@ use crate::{RemoteResult, protocol};
 use super::ops::Waiter;
 use super::session::{Session, function_result_error};
 
-/// What the device's directory row says: its key, that key's proof for `principal` (the
-/// partition the store stands in) and the endpoint's home relay.
+/// docs/spec/sync/remote.yaml, Listed
 #[derive(Clone, PartialEq, Eq)]
 pub struct Card {
     pub principal: String,
@@ -28,15 +22,14 @@ pub struct Card {
     pub relay: Option<String>,
 }
 
-/// docs/spec/sync/peers.yaml, Homes: one room's ask, its audience's keyring root (hex) and the
-/// keys of the member devices its verified logs name less this device's, sorted.
+/// docs/spec/sync/peers.yaml, Homes
 #[derive(Clone, PartialEq, Eq)]
 pub struct Home {
     pub root: String,
     pub keys: Vec<[u8; 32]>,
 }
 
-/// A room's ask in flight: the keys it named and its subscription.
+/// docs/spec/sync/remote.yaml, Listed
 struct Housed {
     keys: Vec<[u8; 32]>,
     watch: Watch,
@@ -46,26 +39,25 @@ struct Housed {
 pub(crate) struct Directory {
     listing: Option<Card>,
     watch: Option<Watch>,
-    /// The rooms' asks as the core last handed them, and each one's subscription by root.
+    /// docs/spec/sync/remote.yaml, Listed
     asked: Vec<Home>,
     homes: BTreeMap<String, Housed>,
-    /// The listing a row write in flight was sent for.
+    /// docs/spec/sync/remote.yaml, Listed
     writing: Option<Card>,
-    /// The deployment refused the listing's row, which is not sent again until the listing changes.
+    /// docs/spec/sync/remote.yaml, Listed
     refused: bool,
-    /// The book's members changed since the core last took them.
+    /// docs/spec/sync/remote.yaml, Listed
     moved: bool,
 }
 
 struct Watch {
     id: SubscriberId,
-    /// The stamp of the answer last taken up.
+    /// docs/spec/sync/remote.yaml, Listed
     taken: Option<u64>,
 }
 
 impl Directory {
-    /// The core's listing, none while its endpoint is closed or its key unheld; a listing that
-    /// changed is checked against the answer in hand again.
+    /// docs/spec/sync/remote.yaml, Listed
     pub(crate) fn list(&mut self, listing: Option<&Card>) -> bool {
         if self.listing.as_ref() == listing {
             return false;
@@ -78,7 +70,7 @@ impl Directory {
         true
     }
 
-    /// The rooms' asks the core holds now; answers whether they moved.
+    /// docs/spec/sync/remote.yaml, Listed
     pub(crate) fn home(&mut self, asked: &[Home]) -> bool {
         if self.asked == asked {
             return false;
@@ -87,7 +79,7 @@ impl Directory {
         true
     }
 
-    /// Whether the book's members changed since this was last asked.
+    /// docs/spec/sync/remote.yaml, Listed
     pub(crate) const fn moved(&mut self) -> bool {
         std::mem::replace(&mut self.moved, false)
     }
@@ -144,9 +136,7 @@ impl Directory {
         Ok(())
     }
 
-    /// docs/spec/sync/peers.yaml, Homes: a subscription for each room's ask while the listing is
-    /// held, one whose keys moved taking the old one's place; each new answer rewrites its room's
-    /// homes in the book, and a room no longer asked has its homes dropped.
+    /// docs/spec/sync/peers.yaml, Homes
     fn housed(&mut self, session: &mut Session) -> RemoteResult<()> {
         let asked = if self.listing.is_some() {
             std::mem::take(&mut self.asked)
@@ -227,7 +217,7 @@ impl Directory {
         Ok(())
     }
 
-    /// The keys and home relays a `homes` answer names, none when it is no answer.
+    /// docs/spec/sync/remote.yaml, Listed
     fn homes(result: Option<&FunctionResult>) -> Option<Vec<([u8; 32], Option<String>)>> {
         let Some(FunctionResult::Value(answer)) = result else {
             return None;
@@ -256,10 +246,7 @@ impl Directory {
             .collect()
     }
 
-    /// The row write was answered: a refusal of the listing in hand holds until the listing
-    /// changes, and the watch answering again with the row is what a success ends on. A refusal
-    /// of a listing since moved has the answer in hand checked against the new one again, as no
-    /// other answer is owed.
+    /// docs/spec/sync/remote.yaml, Listed
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         let sent = self.writing.take();
         if matches!(result, FunctionResult::Value(_)) {
@@ -273,8 +260,7 @@ impl Directory {
         }
     }
 
-    /// The principal, its members and the deployment's relays an answer names, none when it is no
-    /// answer.
+    /// docs/spec/sync/remote.yaml, Listed
     #[expect(
         clippy::type_complexity,
         reason = "the answer's two parts, read in one place"

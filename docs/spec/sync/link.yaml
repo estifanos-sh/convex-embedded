@@ -1,0 +1,224 @@
+# Link: the remote crate's protocol, sync client and peer links (`crates/remote`): the Convex sync
+# protocol without I/O, the wire it reads and writes, the held writer's calls and the room streams.
+
+Driven:
+  rule: >-
+    The replication driver, its sync client and each room stream are state machines their host
+    advances with inputs (frames, completions, the clocks' events, the host's calls) and that answer
+    with effects for the host to perform: none touches a socket, keeps a timer or waits on anything
+    but the store, whose jobs run inline on the core's thread, each one store job, so a job that
+    panics answers its error instead of leaving its caller waiting. The durable engine is the
+    store's, which stays network-free.
+  from: [sync/driver.Inputs, principles.Events, principles.Explicit]
+
+Chunked:
+  rule: >-
+    A deployment may split one `Transition` across several `TransitionChunk` frames; the transport
+    joins them and hands the driver the `Transition` they make, a chunk still incomplete handing
+    nothing. A chunk sequence belongs to the connection that began it: what is joined so far is let
+    go on connect, on a transport error and on close, so no part of a dropped connection splices
+    into the next one's frames as a message the deployment never sent.
+  from: [Driven, principles.Convex]
+
+Chains:
+  rule: >-
+    Two version chains order a session, each starting at zero on every connection: each
+    `ModifyQuerySet` names as its base the query-set version the previous one produced, and each
+    `Authenticate` the identity version the previous one produced; a `Transition` starts at the
+    state version (query set, identity, snapshot) the previous one ended at, and one that breaks a
+    chain restarts the connection. A new connection is re-established with its identity, the whole
+    query set as one modification from version zero, and every unanswered mutation in request
+    order, whatever was queued for the old connection dropped, its versions naming that
+    connection's chains.
+  from: [Driven, sync/driver.Ends, principles.Convex]
+
+Requests:
+  rule: >-
+    Mutations and actions are numbered in one sequence, as Convex's client numbers them, a session's
+    successor client numbering past every request an earlier one numbered and resending a mutation
+    under the id it went with, which the deployment answers from that request's outcome. A mutation
+    goes again on every connection until answered, and once committed stays in flight until a
+    transition reaches its timestamp (Convex's `Completed`), the application's own alone counted as
+    `inflightMutations`; an action handed to a socket is never sent again (Convex's
+    `RequestManager.restart`) and is let go when that socket goes. From a `setAuth` until the next
+    `Authenticate` is queued every request is held and then follows it in request order
+    (`WebSocketManager.pause`), mutations made under an identity the session is moving off are
+    withheld from every new connection until resumed, and signing out a session that names no user
+    sends nothing, as convex-js clears auth only while it holds one. The session has synced past its
+    last restart once everything that restart sent again is answered
+    (`hasSyncedPastLastReconnect`); a failure the deployment closed a connection with is laid on
+    the first mutation handed to it unanswered, and on none while an action is handed over
+    unanswered (sync/push.yaml, Closed).
+  from: [Chains, sync/driver.Backoff, sync/push.Closed, principles.Convex, principles.NoLoss]
+
+Results:
+  rule: >-
+    Subscribers of one function and arguments share one query on the wire, each subscriber's id
+    unique for the query's life, and the path of each function is held once, as written and
+    canonical. A query's latest result is held as its encoding with its digest and a stamp that
+    moves only when a different result arrives, so a new connection's answers from scratch are no
+    new result and a reader finds what changed since its stamp in stamp order, never by visiting
+    every query or comparing results; once its one reader has taken it up only its digest is kept,
+    and one shared by readers is held once. A result reaches its subscribers only while its query is
+    in the local set, one computed before the deployment applied an unsubscribe kept apart, and a
+    refusal while the deployment's state is reset to this build's contract reaches none, the query
+    running again as the reset ends (sync/reset.md, Refused).
+  from: [Chains, principles.Cost, principles.Deterministic]
+
+Decoded:
+  rule: >-
+    A frame is read in one pass whatever the order of its fields, a function's value kept as its
+    encoding read straight from the frame's text and an error's data built once, never through a
+    JSON tree, so an answer's rows are read off the bytes it arrived as and only what the device
+    keeps is built (sync/pages.yaml, Lean). An answer is read strictly: an object naming a field
+    outside its known ones is refused, an absent field and `null` are told apart wherever the
+    protocol does, an integer is a double with no fraction within `i64` or an `Int64`, and a count,
+    clock, seq or millisecond time is a nonnegative one; a list sent as pages of Convex's 8,192
+    items is read as their items in order (sync/push.yaml, Sent). A `u64` JavaScript cannot hold as
+    a number goes as its eight little-endian bytes in base64.
+  from: [sync/pages.Lean, principles.Typed, principles.Cost]
+
+Written:
+  rule: >-
+    The client sends only the messages the driver needs, never an event, each written into one
+    allocation sized to its text. A request's arguments are written as Convex JSON straight from the
+    values the request holds, borrowed where they are large, never first copied into a value tree,
+    as the one-element array the wire carries, encoded once and shared by every message that sends
+    it again; their size is measured as Convex measures a function's arguments, which bounds a call.
+    Every count and time goes as the double JavaScript reads, each a safe integer. A function path
+    is checked against the deployment's grammar and named canonically, its module with `.js` and
+    its function `default` where omitted, so two spellings of one function are one.
+  from: [sync/push.Batch, principles.Convex, principles.Cost]
+
+Origin:
+  rule: >-
+    A deployment is named by its origin, `http(s)://authority` with an optional trailing slash and
+    nothing else, its scheme read case-insensitively and its authority spelled as the WHATWG URL
+    standard spells an origin's host and port (lowercase, the port in decimal, none where it is the
+    scheme's default), so every spelling of one deployment names one origin; it is parsed without a
+    URL library, whose IDNA tables a host always ASCII never needs. Data held under no identity is
+    held under a partition key that is not hex, so it never collides with an identity's digest.
+  from: [sync/driver.Url, principles.Cost]
+
+Failed:
+  rule: >-
+    A driver failure keeps its kind: a store failure raised inside a store job passes through whole,
+    its code and transience kept, and any other is an invariant of the driver; a failure's code is
+    the narrowest registered one it carries, `EMBEDDED_REPLICATION` only where it carries none, and
+    a driver that ended answers every later call with the code and message of the error or panic
+    that ended it. A cause leaving the driver is one line of at most 512 bytes, for a hosted
+    error's message is untrusted text of any length, and a refusal's reason from the deployment is
+    bounded likewise; both are reported live and never kept, the durable disposition of a refused
+    record being its closed code and its thrown data alone (errors/redaction.yaml, Settlement).
+  from: [errors/redaction.Settlement, errors/codes.Typed, principles.Typed]
+
+Ticked:
+  rule: >-
+    A driver turn reports what it did to its host once its durable work has committed: the events
+    a host acts on, in the order the turns did them, so a host applying them in turn never sees a
+    row's invalidation overtake a result rerun before it, and the turn's counts. A later turn's tick
+    folds onto an earlier one as a host applying both would see them, its events after, its counts
+    added and its state the latest. A permanent pull failure is reported once and held without a
+    new attempt until its input changes, and holds the connection in error while its count is not
+    zero; a refusal the driver heals itself is reported and holds nothing in error.
+  from: [Driven, sync/status.Paused, principles.Events, principles.Deterministic]
+
+Stack:
+  rule: >-
+    The browser module's owner worker runs on a stack of 1 MiB, Rust's own default for wasm, sized
+    off the linked module's call graph: the deepest direct chain, a settlement write under a store
+    call, about 95 KiB, at most about 71 KiB more a `dyn` call, and the deepest recursion a value's
+    nesting of 64 levels at about 4.5 KiB each, every other recursion bounded by a field's 16
+    levels, a 32-bit hash or a balanced tree's height, so three nested `dyn` calls and one such
+    recursion stay under 600 KiB.
+  from: [runtime/addon.Module, principles.Cost]
+
+Counted:
+  rule: >-
+    The work the gates count (lookups, visits, store jobs, copies of a value across the sync edge,
+    landings) is counted where it is done, and what only the bench reads (its counts, a cut that ends
+    the driver once a call's records settled, as a process killed there ends) is compiled only under
+    the bench's `counters` feature, which no shipped build carries.
+  from: [principles.Typed, principles.Cost]
+
+Called:
+  rule: >-
+    A held writer has one call on the wire at a time, the next going on its answer (sync/push.yaml,
+    Serial), and nothing in sending waits on a fold or a feed. A call carries the longest prefix of
+    the writer's records whose runs each fit Convex's 1 s user time at the warning line, whose
+    predicted time and contexts fit the system line and the push's 64 contexts (a run's rows read,
+    its transport and its log, and the call's check and a refusal's two held back), and whose field
+    rows fit a document (runtime/limits/transactions.yaml, Line, Predicted). A closed call goes
+    again in halves (sync/push.yaml, Untyped); a record answered not run goes first in the next call
+    as minted, byte for byte; a call answered `unread` goes again with its check reading every
+    chunk; and one the push lane keeps is sent again as it sizes it, every record still minted.
+  from:
+    [
+      sync/push.Serial,
+      sync/push.Untyped,
+      runtime/limits/transactions.Line,
+      runtime/limits/transactions.Predicted,
+    ]
+
+Folded:
+  rule: >-
+    A held record leaves pending only by its field's status and its writer's markers at a transition
+    at or past its push's commit, markers refusing first, then the statuses showing what is folded,
+    then the chunk answers landing, and its overlay drops once a chunk answer read at or past that
+    transition has landed, for a page pair an outside write restored can read current while the
+    chunks are not. A chunk answer read before one already landed lands nothing, for a push's answer
+    can land its commit's chunks ahead of a transition read before it. A field's chunk read stays
+    open until its first answer, then while its page's pair is not its answer's, a record of its
+    writer is pending, a folded record waits on an answer past its fold or a refusal asked; a
+    retired writer's status is read while records of it are pending, and the markers of every
+    writer a held record may name. Verdicts are taken in the commit that settles their push, so a
+    store that reopens holds each verdict exactly when it no longer queues the push.
+  from:
+    [
+      Called,
+      fields/log.Hold,
+      fields/log.Flipped,
+      fields/log.Unlanded,
+      sync/reclaim.Wait,
+      principles.Events,
+    ]
+
+Framed:
+  rule: >-
+    On a room stream a message is its length, a canonical varint, then its body: a frame's header as
+    the bytes its author signed and its writes by their cells' names, so each end numbers its cells
+    its own way, by the ordinals its store mints. A link's unread bytes are held from the first
+    unread message on, the read prefix dropped once it is at least half the buffer, and a length is
+    judged against the bound as soon as it has arrived (sync/peers.yaml, Bounded).
+  from: [sync/peers.Bounded, sync/peers.Room, principles.Cost]
+
+Forest:
+  rule: >-
+    The spanning forest Tree names is kept as each link joins or leaves the set, never recomputed
+    whole: a joining link replaces the heaviest tree link on the cycle it closes where it is
+    lighter, and a leaving tree link is replaced by the lightest link across the cut it opens, found
+    among the links of the smaller side, the two sides walked in turn, which with no ties is the
+    forest Kruskal's gives the set (`lean/Embedded/Peer.lean`, `kept_kruskal`). The forest is held
+    as Sleator and Tarjan's link-cut trees, each link a node between its ends, so the heaviest link
+    on a path costs an amortized logarithm of its part. A room's ring moves one account's devices
+    in or out by a binary search on its places, and a refinger joins the new links before the old
+    leave, so a leaving tree link's replacement is already in the set.
+  from: [sync/peers.Tree, sync/peers.Fingers, principles.Cost]
+  source:
+    - name: Sleator and Tarjan, A Data Structure for Dynamic Trees (1983)
+      what: link-cut trees, a path's maximum in an amortized logarithm
+      url: https://doi.org/10.1016/0022-0000(83)90006-5
+
+Reconciled:
+  rule: >-
+    A keyring's sender records are reconciled between two ends by range-based set reconciliation
+    over their ids, each the leading 16 bytes of the digest of the record's own bytes, which sign
+    its generation and sender key's id: a range is a prefix of nibbles, its count and the XOR of
+    its ids, a range of none asks for every record under it and one of one names its record, and an
+    answer sends the records the far end lacks and the sixteen ranges a nibble below each range the
+    two disagree on, so an exchange costs what the sets differ by, never the sets.
+  from: [sync/peers.Keyrings, principles.Cost]
+  source:
+    - name: Meyer, Range-Based Set Reconciliation (2023)
+      what: ranges of a sorted set compared by fingerprint, split until they agree
+      url: https://arxiv.org/abs/2212.13567

@@ -1,5 +1,4 @@
-//! The row-sync wire: the `embedded:pull` reads that open and re-run the pages a replica holds and
-//! the standing `rows` reads that watch them (docs/spec/sync/pages.yaml, Stateless).
+//! docs/spec/sync/pages.yaml, Stateless
 
 use crate::{
     ConvexArgs, RemoteError, RemoteResult,
@@ -9,21 +8,21 @@ use crate::{
     sync::{Timestamp, Value},
 };
 
-/// One page an `open` reads: a query's first page, or a later page of a held list.
+/// docs/spec/sync/pages.yaml, Stateless, Watch
 #[derive(Debug, Clone, PartialEq)]
 pub struct Open {
     pub function: String,
     pub args: Value,
     /// docs/spec/sync/pages.yaml, Order
     pub after: Option<Value>,
-    /// The row a local cursor stands after, for a later page no held page continues.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     pub boundary: Option<Value>,
-    /// Where the device pinned the page's end: past a row, or at the end of the range.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     pub end: Option<Value>,
 }
 
 impl Open {
-    /// The open as its request names it.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     #[must_use]
     pub fn fields(&self) -> ::value::Object {
         let mut open = Object::default()
@@ -42,17 +41,16 @@ impl Open {
     }
 }
 
-/// One page request: a read through `embedded:pull`.
+/// docs/spec/sync/pages.yaml, Stateless, Watch
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageRequest {
     Open {
         open: ::value::Object,
     },
     Rerun {
-        /// docs/spec/sync/pages.yaml, Watch: the page's span as its read answered it.
+        /// docs/spec/sync/pages.yaml, Watch
         span: ::value::Object,
-        /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, whose
-        /// bodies the answer leaves out.
+        /// docs/spec/sync/pages.yaml, Fingerprint
         known: Vec<u8>,
         /// docs/spec/sync/peers.yaml, Scope
         scoped: Vec<storage::RemotePrint>,
@@ -60,7 +58,7 @@ pub enum PageRequest {
 }
 
 impl PageRequest {
-    /// The request's arguments.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     #[must_use]
     pub fn args(&self) -> ConvexArgs {
         let (request, kind) = match self {
@@ -81,8 +79,7 @@ impl PageRequest {
     }
 }
 
-/// What `embedded:pull` read for a watching replica's open or re-run: each page's rows as of one
-/// snapshot, read off the bytes the answer arrived as.
+/// docs/spec/sync/pages.yaml, Watch, Lean
 pub struct PageRead<'a> {
     answer: &'a ::value::Shared,
     read: Result<(Items<'a>, Items<'a>), PageAnswer>,
@@ -139,8 +136,7 @@ impl<'a> PageRead<'a> {
     }
 }
 
-/// The seam a read's registered span keeps with the page and its `rows` read and re-run send:
-/// the span but its `dirty`, none when the span is no object.
+/// docs/spec/sync/pages.yaml, Stateless, Watch
 fn seam(registered: &[u8]) -> RemoteResult<Option<Value>> {
     let Ok(page) = Spans::open(registered, "embedded:pull read span") else {
         return Ok(None);
@@ -154,11 +150,10 @@ fn seam(registered: &[u8]) -> RemoteResult<Option<Value>> {
     Ok(Some(Value::Object(seam)))
 }
 
-/// A held page's span: its standing `rows` read, which answers its rows' fingerprints as they
-/// read now and the rows of it the device does not hold (docs/spec/sync/pages.yaml, Watch).
+/// docs/spec/sync/pages.yaml, Watch
 pub struct Span;
 
-/// docs/spec/fields/feeds.yaml, Tail: one followed field a `rows` read names.
+/// docs/spec/fields/feeds.yaml, Tail
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Follows {
     pub field: String,
@@ -195,8 +190,7 @@ impl Follows {
     }
 }
 
-/// What a `rows` read answered: the rows the device does not hold, that it holds just the rows and
-/// part it named, that the span no longer fits one page and is to be re-run, or its refusal.
+/// docs/spec/sync/pages.yaml, Stateless, Watch
 #[derive(Debug, Clone, PartialEq)]
 pub enum Spanned {
     Rows(Box<PageAnswer>),
@@ -206,8 +200,7 @@ pub enum Spanned {
 }
 
 impl Span {
-    /// docs/spec/sync/pages.yaml, Watch: the `rows` read of the span `seam` names, the rows
-    /// `known` does not name and its part unless it is `result`.
+    /// docs/spec/sync/pages.yaml, Watch
     #[must_use]
     pub fn rows(
         seam: &::value::Object,
@@ -242,8 +235,7 @@ impl Span {
         rows.request()
     }
 
-    /// A `rows` answer for `page_id`, read off its bytes, its rows named by fingerprint: each
-    /// one it carries or one of `held`, which is sorted by fingerprint.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     pub fn fetched(
         answer: &::value::Shared,
         page_id: &str,
@@ -310,8 +302,7 @@ impl Span {
         request.value("scoped", Value::Array(rows))
     }
 
-    /// docs/spec/sync/pages.yaml, Withholds: the count of the withheld rows `held` holds and the
-    /// sum of their fingerprints, none where it holds none.
+    /// docs/spec/sync/pages.yaml, Withholds
     #[must_use]
     pub fn withholds(held: &[storage::RemotePrint]) -> Option<[u8; 12]> {
         let mut count = 0_u32;
@@ -333,8 +324,7 @@ impl Span {
         Some(withholds)
     }
 
-    /// The rows of `held` it does not return, whose fingerprint is their `table|id`'s
-    /// (docs/spec/sync/pages.yaml, Fingerprint).
+    /// docs/spec/sync/pages.yaml, Fingerprint
     fn withheld(held: &[storage::RemotePrint]) -> impl Iterator<Item = &storage::RemotePrint> {
         held.iter()
             .filter(|row| storage::Fingerprint::withheld(&row.table, &row.id).print == row.print)
@@ -348,7 +338,7 @@ impl Span {
         Ok(prints)
     }
 
-    /// The split, holding or refusal `value` answers, or its fields when it answers none.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     fn other<'a>(
         answer: &'a ::value::Shared,
         page_id: &str,
@@ -373,14 +363,12 @@ impl Span {
     }
 }
 
-/// What the deployment answered for one page of a read.
+/// docs/spec/sync/pages.yaml, Watch, Fingerprint
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageAnswer {
-    /// Its rows: every one it holds, full documents only for the rows the device does not hold
-    /// (docs/spec/sync/pages.yaml, Fingerprint).
+    /// docs/spec/sync/pages.yaml, Fingerprint
     Rows { page_id: String, page: PullPage },
-    /// A split's remainder, held dirty with nothing read yet, which the device re-runs over its
-    /// span.
+    /// docs/spec/sync/pages.yaml, Stateless, Watch
     Remnant {
         page_id: String,
         seam: Option<Value>,
@@ -390,21 +378,21 @@ pub enum PageAnswer {
         code: String,
         refusal: Option<String>,
     },
-    /// The handler threw: the page holds no rows, and stays held so a later grant re-runs it.
+    /// docs/spec/queries/watches.yaml, Refused
     Refused {
         page_id: String,
         refused: String,
-        /// The Embedded code the run was refused with, and its `refusal`, when it was typed.
+        /// docs/spec/queries/watches.yaml, Refused
         code: Option<String>,
         refusal: Option<String>,
-        /// The `ConvexError` data an application's handler threw, read from its Convex JSON.
+        /// docs/spec/queries/watches.yaml, Refused; docs/spec/errors/redaction.yaml, Data
         data: Option<Value>,
         seam: Option<Value>,
     },
 }
 
 impl PageAnswer {
-    /// The answer with its rows read at `snapshot`.
+    /// docs/spec/sync/pages.yaml, Watch, Fingerprint
     #[must_use]
     pub fn at(mut self, snapshot: Option<Timestamp>) -> Self {
         if let Self::Rows { page, .. } = &mut self {
@@ -413,7 +401,7 @@ impl PageAnswer {
         self
     }
 
-    /// Whether the answer leaves its part standing, carrying none.
+    /// docs/spec/sync/pages.yaml, Watch, Fingerprint
     #[must_use]
     pub const fn stands(&self) -> bool {
         matches!(
@@ -438,8 +426,7 @@ impl PageAnswer {
         }
     }
 
-    /// One page's answer, `page_id` and `seam` its own: an open's or a re-run's every member.
-    /// The device reads a page's rows from its members and its own cursor.
+    /// docs/spec/sync/pages.yaml, Watch, Lean
     fn decode_one(
         fields: &Spans<'_>,
         answer: &::value::Shared,
@@ -496,8 +483,7 @@ impl PageAnswer {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Withholds: an answer naming withheld rows other than the page's,
-/// which waits for the read subscribed again, as one naming a row the page does not hold.
+/// docs/spec/sync/pages.yaml, Withholds
 #[cold]
 #[optimize(size)]
 #[inline(never)]

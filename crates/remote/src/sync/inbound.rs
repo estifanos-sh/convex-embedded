@@ -32,7 +32,7 @@ pub enum StateModification {
     },
 }
 
-/// The messages a deployment sends.
+/// docs/spec/sync/link.yaml, Decoded
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerMessage {
     Transition {
@@ -42,7 +42,7 @@ pub enum ServerMessage {
         client_clock_skew: Option<i64>,
         server_ts: Option<Timestamp>,
     },
-    /// One part of a `Transition` too large for one frame; the transport reassembles it.
+    /// docs/spec/sync/link.yaml, Chunked
     TransitionChunk {
         chunk: String,
         part_number: u32,
@@ -71,7 +71,7 @@ pub enum ServerMessage {
     Ping,
 }
 
-/// A key of an object whose fields are `known`, as the name it is among them; `None` for any other.
+/// docs/spec/sync/link.yaml, Decoded
 struct Key(&'static [&'static str]);
 
 impl<'de> DeserializeSeed<'de> for Key {
@@ -94,7 +94,7 @@ impl Visitor<'_> for Key {
     }
 }
 
-/// An error's data, read by [`Seed`] straight from its text.
+/// docs/spec/sync/link.yaml, Decoded
 struct Settled(Value);
 
 impl<'de> Deserialize<'de> for Settled {
@@ -107,7 +107,7 @@ impl<'de> Deserialize<'de> for Settled {
     }
 }
 
-/// A message's or a modification's type, one of `known`, read in place: any other is `unknown`.
+/// docs/spec/sync/link.yaml, Decoded
 struct Kind {
     known: &'static [&'static str],
     unknown: &'static str,
@@ -137,7 +137,7 @@ impl Visitor<'_> for Kind {
     }
 }
 
-/// A timestamp read from its wire spelling in place.
+/// docs/spec/sync/link.yaml, Decoded
 struct Stamp(Timestamp);
 
 impl<'de> Deserialize<'de> for Stamp {
@@ -310,9 +310,7 @@ impl<'de> Visitor<'de> for Modified {
     }
 }
 
-/// One frame's fields, each read from its text in the one pass over the frame, whatever order
-/// they come in: a function's value kept as its text for its reader ([`Returned`]), an error's
-/// data straight into a [`Value`], never through a JSON tree.
+/// docs/spec/sync/link.yaml, Decoded
 #[derive(Default)]
 struct Frame {
     kind: Option<&'static str>,
@@ -372,8 +370,7 @@ impl Frame {
         unknown: "unknown sync message type",
     };
 
-    /// A function's outcome as a response spells it: a value on success, else the message and,
-    /// for an application error, its data.
+    /// docs/spec/sync/link.yaml, Decoded
     fn outcome(
         success: Option<bool>,
         result: Option<Returned>,
@@ -491,7 +488,7 @@ impl<'de> Visitor<'de> for Frame {
 }
 
 impl ServerMessage {
-    /// One text frame from the sync endpoint, read in one pass.
+    /// docs/spec/sync/link.yaml, Decoded
     pub fn decode(raw: &str) -> RemoteResult<Self> {
         #[cfg(feature = "counters")]
         super::CROSSINGS.read(raw.len());
@@ -505,7 +502,7 @@ impl ServerMessage {
         frame.message()
     }
 
-    /// The message's type as the wire names it.
+    /// docs/spec/sync/link.yaml, Decoded
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {

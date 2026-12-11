@@ -1,4 +1,4 @@
-//! Draining pending uploads through the push endpoint's reservations and the host's POST.
+//! docs/spec/sync/remote.yaml, Uploaded
 
 use std::collections::BTreeSet;
 
@@ -19,73 +19,49 @@ use crate::{
     upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Reservation, Upload},
 };
 
-/// The upload lane: the host's blob transfer between a push that reserves the upload and one
-/// that binds the file it stored.
-///
-/// The transfer runs beside the driver, never inside a turn: a reservation that answers an upload
-/// URL hands the host its POST (`Effect::Upload`), and pushes, feeds and pages carry on while the
-/// bytes move. The POST's answer (`Input::Uploaded`) keeps the file it stored as the upload's
-/// receipt and binds it: a binding that fails leaves the receipt for a retry to bind, so a file's
-/// bytes are posted once. The lane moves one file at a time, so a replica holds at most one
-/// unbound reservation.
-///
-/// A POST outlives its lane (docs/spec/files/upload.yaml, Orphan): its operation carries the claim it was
-/// issued under ([`Posted`]), and its answer is kept as its upload's receipt in the partition the
-/// upload was claimed in, whichever driver takes it, if any, and wherever the store stands then.
-/// Until it comes, no walk claims that upload again.
+/// docs/spec/files/upload.yaml, Orphan
 #[derive(Default)]
 pub(super) struct Uploads {
-    /// Every upload the lane holds claimed, which [`Self::abandon`] lets go of however the driver
-    /// ends, but the one its POST in flight holds: a claim of this stay passes by an upload this
-    /// stay holds.
+    /// docs/spec/sync/remote.yaml, Uploaded
     claimed: BTreeSet<String>,
     walk: Walk,
     step: Step,
-    /// The last walk released an upload it could not move: the next waits for the host's
-    /// reconnect clock, and the lane has not ended a walk without failure since.
+    /// docs/spec/sync/remote.yaml, Uploaded
     retry: Retry,
-    /// The clock fired since the walk that failed: the next turn walks again.
+    /// docs/spec/sync/remote.yaml, Uploaded
     owed: bool,
     /// docs/spec/files/upload.yaml, Twice
     struck: BTreeSet<String>,
 }
 
-/// The lane's walk of the upload queue, from its front to its end, once: a request or a POST
-/// pauses it and its answer carries it on. Each claim passes the place of the one before, so an
-/// upload the deployment refused never stands in front of those behind it. The uploads it could
-/// not move stay claimed until it ends, so no claim of the walk meets them again, and are then
-/// released for the next walk.
+/// docs/spec/sync/remote.yaml, Uploaded
 #[derive(Default)]
 struct Walk {
     after: Option<UploadPlace>,
     failed: Vec<String>,
 }
 
-/// What the lane waits on.
+/// docs/spec/sync/remote.yaml, Uploaded
 #[derive(Default)]
 enum Step {
     #[default]
     Idle,
-    /// The reservation of `upload`, whose bytes `content` holds.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Reserved { upload: PendingUpload, content: u64 },
-    /// The host's POST `op` of `upload`'s bytes.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Posted { op: OpId, upload: PendingUpload },
-    /// The binding of the file its receipt names to `upload`.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Bound { upload: PendingUpload },
 }
 
-/// What the deployment answered a reservation or a binding: its value; its refusal of the
-/// upload, `EMBEDDED_INVALID_ARGUMENT`, which a reservation asking again would only repeat but a
-/// binding's new reservation and POST may cure; or its rejection of the file a binding names,
-/// `EMBEDDED_REJECTED`, which no attempt cures (docs/spec/files/upload.yaml, Bind).
+/// docs/spec/files/upload.yaml, Bind
 enum Answer {
     Value(Returned),
     Refused(RemoteError),
     Rejected(RemoteError),
 }
 
-/// A POST the lane issued: the claim its answer settles, the replica whose reservation issued its
-/// URL, and the content its bytes are read from.
+/// docs/spec/sync/remote.yaml, Uploaded
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Posted {
     pub(crate) claim: UploadClaim,
@@ -93,24 +69,19 @@ pub(crate) struct Posted {
     pub(crate) content: u64,
 }
 
-/// What a POST's answer left on its upload.
+/// docs/spec/sync/remote.yaml, Uploaded
 pub(crate) enum Settled {
-    /// The file it stored is the upload's receipt, and the lane that issued it still holds the
-    /// upload claimed, to bind it.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Held(UploadReceipt),
-    /// The claim is let go for the next walk of its partition, the file kept as the receipt when
-    /// the POST stored one.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Released,
-    /// The transfer failed, or the claim no longer holds its upload: the lane's walk fails it.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Failed(RemoteError),
     Refused(RemoteError),
 }
 
 impl Posted {
-    /// Settles the POST's answer `reply` on the upload its claim names, in the partition that
-    /// claim was taken in and only while it still holds the upload: whatever partition the store
-    /// stands in, nothing else is written. With `hold`, and while the store stands in that
-    /// partition in the stay that claimed it, the claim stays for the issuing lane to bind.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(crate) fn settle(
         &self,
         store: &EmbeddedStore,
@@ -147,17 +118,17 @@ impl Posted {
 }
 
 impl Uploads {
-    /// Whether the lane waits for the host's reconnect clock.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn retrying(&self) -> bool {
         self.retry.waiting()
     }
 
-    /// Whether a walk failed and no walk has ended without failure since.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn failing(&self) -> bool {
         self.retry.failing()
     }
 
-    /// The reconnect clock fired, or the network came up: the next turn walks again.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn retry(&mut self) {
         if self.retry.waiting() {
             self.retry.fired();
@@ -165,17 +136,15 @@ impl Uploads {
         }
     }
 
-    /// Whether the clock fired for a walk that has not run yet.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) const fn owed(&self) -> bool {
         self.owed
     }
 
-    /// Carries the lane's walk on until a request or a POST pauses it or the walk ends, and moves
-    /// nothing while one is under way or the lane waits for the clock.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        // A reservation names the epoch the store replicated: the lane stays owed until the
-        // identity read that names it (docs/spec/sync/reset.md, Pushed).
+        // docs/spec/sync/reset.md, Pushed
         if !matches!(self.step, Step::Idle) || self.retry.waiting() || session.epoch()?.is_none() {
             return Ok(tick);
         }
@@ -190,8 +159,7 @@ impl Uploads {
         Ok(tick)
     }
 
-    /// The deployment answered the reservation or binding on the wire. `next` carries the walk on
-    /// after a binding; a lane fenced from replay pauses there.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn answered(
         &mut self,
         session: &mut Session,
@@ -256,12 +224,7 @@ impl Uploads {
         Ok(tick)
     }
 
-    /// The host answered the POST `op`, which `posted` issued: the file it stored is kept as its
-    /// upload's receipt. The lane's own POST binds it while the store stands where it claimed the
-    /// upload; a failed transfer ends the walk, releasing its upload for the next, which waits for
-    /// the clock. A POST an earlier driver issued, or one whose partition the store left, lets
-    /// its claim go for that partition's next walk, owed now, as does the lane's own without
-    /// `hold`, which ends its walk. Only a failure of the store ends the driver.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn uploaded(
         &mut self,
         session: &mut Session,
@@ -303,9 +266,7 @@ impl Uploads {
         Ok(tick)
     }
 
-    /// Lets go of every upload the lane holds claimed as the driver ends, so the next driver on
-    /// this stay claims them again; a receipt stays with its upload. A POST in flight keeps its
-    /// claim and its operation, which its answer settles.
+    /// docs/spec/sync/remote.yaml, Uploaded
     pub(super) fn abandon(&mut self, session: &mut Session) -> RemoteResult<()> {
         if let Step::Posted { upload, .. } = std::mem::take(&mut self.step) {
             self.claimed.remove(&upload.local_storage_id);
@@ -315,8 +276,7 @@ impl Uploads {
         self.release(session, claimed.into_iter().collect())
     }
 
-    /// Takes the walk's next uploads until one needs the deployment or the host, or the walk
-    /// ends.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn walk_on(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
         while let Some(claimed) = self.claim(session)? {
             match claimed {
@@ -352,7 +312,7 @@ impl Uploads {
         self.end(session)
     }
 
-    /// Binds the file `receipt` names to the reservation of the replica it was posted under.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn bind(
         &mut self,
         session: &mut Session,
@@ -371,8 +331,7 @@ impl Uploads {
         Ok(())
     }
 
-    /// Hands the host the POST of `upload`'s bytes, which `content` holds, to `upload_url`, under
-    /// the claim the lane holds on it.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn post(
         &mut self,
         session: &mut Session,
@@ -399,8 +358,7 @@ impl Uploads {
         Ok(())
     }
 
-    /// An upload the walk could not move: it stays claimed until the walk ends, reported as a
-    /// diagnostic when the deployment answered so.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn failed(
         &mut self,
         tick: &mut RemoteTick,
@@ -433,7 +391,7 @@ impl Uploads {
         Ok(false)
     }
 
-    /// Ends the walk, releasing what it could not move: the next walk then waits for the clock.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn end(&mut self, session: &Session) -> RemoteResult<()> {
         let walk = std::mem::take(&mut self.walk);
         self.retry = if walk.failed.is_empty() {
@@ -473,11 +431,7 @@ impl Uploads {
         })
     }
 
-    /// Claim the walk's next pending upload, with what completing it needs: the hosted storage id
-    /// an earlier attempt already mapped, the receipt of a POST that stored its file, or the
-    /// content that holds the bytes to send. An upload whose bytes the store does not hold as it
-    /// names them is dropped instead: they can never be sent, and the deployment binds only bytes
-    /// its digest names.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn claim(&mut self, session: &Session) -> RemoteResult<Option<Claimed>> {
         let (claimed, place) = Self::next(session, self.walk.after.take())?;
         self.walk.after = place;
@@ -490,8 +444,7 @@ impl Uploads {
         Ok(claimed)
     }
 
-    /// The upload claimed past `after`, and its place, which the walk's next claim passes. An
-    /// upload a POST still unanswered holds is passed by.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn next(
         session: &Session,
         after: Option<UploadPlace>,
@@ -538,8 +491,7 @@ impl Uploads {
         })
     }
 
-    /// Completes `upload` as the file the deployment stored as `storage_id`: the store files it
-    /// under that id, and the rows naming it are named to `tick`.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn complete(
         &mut self,
         session: &Session,
@@ -569,8 +521,7 @@ impl Uploads {
         }
     }
 
-    /// Drops an upload the deployment refused to reserve, as one whose bytes the store does not
-    /// hold: no upload will map its file, so replays naming it settle refused.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
         self.claimed.remove(&upload.local_storage_id);
         self.struck.remove(&upload.local_storage_id);
@@ -626,9 +577,7 @@ impl Uploads {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
-    /// A reservation's or binding's answer. The deployment refuses an upload only as
-    /// `EMBEDDED_INVALID_ARGUMENT` and rejects a bound file only as `EMBEDDED_REJECTED`; any other
-    /// failure may not recur.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn classify(result: FunctionResult) -> RemoteResult<Answer> {
         let code = match &result {
             FunctionResult::ConvexError(error) => Self::code(&error.data),
@@ -647,7 +596,7 @@ impl Uploads {
         Ok(answer(function_result_error(WIRE_ENDPOINT_PUSH, &result)))
     }
 
-    /// The claim this stay holds on `upload`, which its POST carries.
+    /// docs/spec/sync/remote.yaml, Uploaded
     fn claimed(session: &Session, upload: &PendingUpload) -> RemoteResult<Option<UploadClaim>> {
         let local_storage_id = upload.local_storage_id.clone();
         session
@@ -663,12 +612,12 @@ fn lost(local_storage_id: &str) -> RemoteError {
     RemoteError::Protocol(format!("claimed upload {local_storage_id} lost its lease"))
 }
 
-/// One claimed upload and what completing it needs.
+/// docs/spec/sync/remote.yaml, Uploaded
 enum Claimed {
     Mapped(PendingUpload, String),
-    /// Its POST stored the file its receipt names, which is left to bind.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Posted(PendingUpload, UploadReceipt),
     Unsent(PendingUpload, u64),
-    /// Dropped, with why.
+    /// docs/spec/sync/remote.yaml, Uploaded
     Unsendable(String),
 }

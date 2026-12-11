@@ -1,41 +1,31 @@
-//! A page's answer, from the moment the deployment builds it until the device has taken it up,
-//! held it, or read the page again: one state union and one total step, the device's port of
-//! `lean/Embedded/Pages.lean` (the deployment's is `packages/embedded/src/server/pages.ts`), held
-//! to it by `node packages/embedded/bench/run.ts --race trace --domain pages`.
-//!
-//! The device sees its watch's latest answer against the page (`See`), takes up what it fetched
-//! (`Take`, `Desync`), and the store lands, untakes or refuses the write; the deployment's read
-//! (`Read`) is the model's, held here so the trace replays the whole machine. A caller performs the
-//! effects a step returns and decides nothing the step decided. An event a state does not take
-//! changes nothing and does nothing.
+//! docs/spec/sync/remote.yaml, Stepped
 
-/// What a `rows` read's run found, in the order the deployment's facts decide
-/// (docs/spec/sync/pages.yaml, Watch, Owed, Known).
+/// docs/spec/sync/pages.yaml, Watch, Owed, Known
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Read {
-    /// Its tiling held other than one read piece.
+    /// docs/spec/sync/remote.yaml, Stepped
     Pieces,
     Refused,
-    /// The read carried an owed count.
+    /// docs/spec/sync/remote.yaml, Stepped
     Owed,
-    /// Its run ended past another row than the span's end.
+    /// docs/spec/sync/remote.yaml, Stepped
     Moved,
-    /// It carries nothing the read does not name.
+    /// docs/spec/sync/remote.yaml, Stepped
     Same,
-    /// It carries rows, its part standing.
+    /// docs/spec/sync/remote.yaml, Stepped
     Rows,
-    /// Its part moved.
+    /// docs/spec/sync/remote.yaml, Stepped
     Whole,
 }
 
-/// A rows answer's part: standing, or carried whole.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Stands,
     Whole,
 }
 
-/// What the deployment answers a page's watch (docs/spec/sync/pages.yaml, Watch).
+/// docs/spec/sync/pages.yaml, Watch
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     Split,
@@ -44,41 +34,39 @@ pub enum Answer {
     Rows(Part),
 }
 
-/// How a page's watch stands to the page when its latest answer is seen, in the order the device
-/// decides (docs/spec/sync/pages.yaml, Watch, Applied).
+/// docs/spec/sync/pages.yaml, Watch, Applied
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seen {
-    /// It names another span, part, owed count or bound.
+    /// docs/spec/sync/remote.yaml, Stepped
     Off,
-    /// It names other rows, and is the open or its answer is one it took.
+    /// docs/spec/sync/remote.yaml, Stepped
     Drifted,
-    /// It holds no answer it has not taken.
+    /// docs/spec/sync/remote.yaml, Stepped
     Taken,
-    /// Its answer came before the newest push the session's results reach.
+    /// docs/spec/sync/remote.yaml, Stepped
     Fenced,
-    /// It is the open, naming the page.
+    /// docs/spec/sync/remote.yaml, Stepped
     Opened,
-    /// It names other rows.
+    /// docs/spec/sync/remote.yaml, Stepped
     Drifts,
     Names,
 }
 
-/// Whether the watch an answer was fetched through names the page's rows.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rel {
     Drifts,
     Names,
 }
 
-/// What a fetched answer names against the page, in the order the device compares
-/// (docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Owed, Watch).
+/// docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Owed, Watch
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Names {
-    /// The rows and part the store refused of the page.
+    /// docs/spec/sync/remote.yaml, Stepped
     Refused,
-    /// Other rows than those, the store having refused the page.
+    /// docs/spec/sync/remote.yaml, Stepped
     Refusal,
-    /// What the page holds; for a refusal, one the page holds owed.
+    /// docs/spec/sync/remote.yaml, Stepped
     Held,
     Other,
 }
@@ -88,19 +76,19 @@ pub enum Event {
     Read(Read),
     See(Seen),
     Take(Answer, Names),
-    /// The fetched answer names rows its page's fingerprints cannot read.
+    /// docs/spec/sync/remote.yaml, Stepped
     Desync,
-    /// The session's results reach the push the page waits on.
+    /// docs/spec/sync/remote.yaml, Stepped
     Reach,
-    /// The page's watch is subscribed again naming what the page holds.
+    /// docs/spec/sync/remote.yaml, Stepped
     Watch,
-    /// The open's result lands as its pages' answers.
+    /// docs/spec/sync/remote.yaml, Stepped
     Lands,
     Ran,
     Land,
     /// docs/spec/sync/pages.yaml, Untaken
     Untake,
-    /// The store refuses the page's write the first time: the page is cleared and read again.
+    /// docs/spec/sync/remote.yaml, Stepped
     Discard,
     /// docs/spec/queries/watches.yaml, `StoreRefused`
     Refuse,
@@ -120,8 +108,7 @@ pub enum State {
     Staged,
 }
 
-/// How a taken answer finds its page: standing, its part and what it says kept, or asked, its
-/// answer replacing them.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
     Stood,
@@ -130,28 +117,28 @@ pub enum Kept {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
-    /// The deployment answers the watch.
+    /// docs/spec/sync/remote.yaml, Stepped
     Answer(Answer),
     Rewatch,
-    /// The page waits on the push fence (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     Fence,
     Reopen,
-    /// The page's store refusal is let go of.
+    /// docs/spec/sync/remote.yaml, Stepped
     Unrefuse,
-    /// Its follows' moves are let go of (docs/spec/fields/feeds.yaml, Tail).
+    /// docs/spec/fields/feeds.yaml, Tail
     Unfollow,
     Took,
     /// docs/spec/queries/pagination.yaml, Complete
     Lapse,
     Rerun,
     Desync,
-    /// The watch answered what the page holds.
+    /// docs/spec/sync/remote.yaml, Stepped
     Held,
-    /// The watch answered what the store holds of its refused page.
+    /// docs/spec/sync/remote.yaml, Stepped
     Stands,
     /// docs/spec/sync/pages.yaml, Owed
     Report,
-    /// The page holds other rows than its watch names: watched again.
+    /// docs/spec/sync/remote.yaml, Stepped
     Drift,
     Settle,
     Take(Kept),
@@ -163,11 +150,10 @@ pub enum Effect {
     Refusal,
 }
 
-/// The most effects a step gives.
+/// docs/spec/sync/remote.yaml, Stepped
 const CAP: usize = 5;
 
-/// A step's effects, in order: each step's are an array whose length is checked against the cap
-/// as it compiles, so none is dropped.
+/// docs/spec/sync/remote.yaml, Stepped
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Effects([Option<Effect>; CAP]);
 
@@ -197,8 +183,7 @@ impl Effects {
 }
 
 impl Read {
-    /// docs/spec/sync/pages.yaml, Watch, Owed, Known: an owed read, a moved end or other than one
-    /// read piece is `split`; nothing to carry is `holds`.
+    /// docs/spec/sync/pages.yaml, Watch, Owed, Known
     #[must_use]
     pub const fn answer(self) -> Answer {
         match self {
@@ -298,10 +283,7 @@ fn seen_as(seen: Seen) -> (State, Effects) {
     }
 }
 
-/// docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, `StoreRefused`: a split
-/// reads the page again; an answer that changes nothing the page holds is held, through a watch
-/// naming other rows only when it carries the rows (a bare `holds` waits for the read subscribed
-/// again); a refused page's answer naming its refused rows stands, any other reads it again.
+/// docs/spec/sync/pages.yaml, Watch, Owed; docs/spec/queries/watches.yaml, `StoreRefused`
 fn taken(rel: Rel, answer: Answer, names: Names) -> (State, Effects) {
     fn held<const N: usize>(rel: Rel, first: [Effect; N]) -> (State, Effects) {
         let effects = match rel {

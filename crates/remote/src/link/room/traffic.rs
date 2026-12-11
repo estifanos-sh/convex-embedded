@@ -1,5 +1,4 @@
-//! What crosses the links: this end's own writes, the rows they move, the frames it takes, and where
-//! each goes.
+//! docs/spec/sync/peers.yaml, Projected
 
 use storage::room::{Event, Order, Record};
 
@@ -10,27 +9,14 @@ use super::{
     Push, Sign, Stream, Taken, Value, Write, packed,
 };
 
-/// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
+/// docs/spec/sync/peers.yaml, Projected
 pub type Ours<'a> = dyn Fn(usize, &str, &str, Option<&Value>) -> bool + 'a;
 
-/// What frames a room's writes at a place of [`frames`]' streams, given its stream and its order
-/// lent in the commit's transaction, answering the frame's digest, none where that stream writes
-/// no frame (docs/spec/sync/peers.yaml, Forked).
+/// docs/spec/sync/peers.yaml, Forked
 pub type Framer<'a> =
     dyn FnMut(usize, &mut Stream, &mut Order<'_, '_>, &[Named]) -> Option<[u8; 32]> + 'a;
 
-/// docs/spec/sync/peers.yaml, Projected, Departed: the commit of `push`, whose run wrote `written`,
-/// projected into the room of each of `streams` inside that commit's transaction, `event`, each
-/// room's order lent to it once a pass: `ours` answering whether a row, given its whole image, is
-/// the room's at that place, framed by `frame` (given the room's place, its stream, its order and
-/// its writes, it answers the frame's digest). A room the record moves a row out of frames first,
-/// its departures and the rest of its projection in its one frame, so the arrival of that row
-/// elsewhere names that frame's digest; a room the record writes nothing of frames nothing.
-///
-/// # Errors
-/// A room's event that failed in the commit's transaction, which fails the commit: a room whose
-/// order an earlier event dropped is seated again from its records first, so only the store's
-/// failure, or a record of it that does not decode, fails a commit.
+/// docs/spec/sync/peers.yaml, Projected, Departed
 pub fn frames(
     event: &Event<'_, '_>,
     streams: &mut [&mut Stream],
@@ -79,9 +65,7 @@ pub fn frames(
 }
 
 impl Stream {
-    /// This end's own write, built in the commit of its write, carrying every delete it holds
-    /// unordered, then sent behind its burst's fence to every link that takes its author; none
-    /// once a proof this end holds convicts it (docs/spec/sync/peers.yaml, Forked).
+    /// docs/spec/sync/peers.yaml, Forked
     pub fn write(
         &mut self,
         writes: Vec<Write>,
@@ -109,15 +93,13 @@ impl Stream {
         .flatten()
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
-    /// `principal`, applied or rejected: its frame no longer waits on a verdict, as its record in
-    /// the store stopped waiting in the settle's commit.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn answered(&mut self, principal: Principal) -> Moved {
         self.order(|room, _| room.answered(&principal.writer, principal.counter))
             .1
     }
 
-    /// This end's own frame, written: kept, and crossed to every link.
+    /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn sent(&mut self, order: &mut Order<'_, '_>, frame: &Frame) {
         order.facts.framed();
         self.keep(frame);
@@ -127,18 +109,14 @@ impl Stream {
         }
     }
 
-    /// `frame`'s writes by their cells' names, as the wire carries them.
+    /// docs/spec/sync/link.yaml, Framed
     pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
         self.lend(|_, order| order.spoken(&frame.header, &frame.writes))
             .0
             .unwrap_or_default()
     }
 
-    /// `frame` to `link`'s far end: nothing to an account this end withholds from, nothing anchored
-    /// on a root before the first the far end holds a log of, which it would refuse, held back while
-    /// it is anchored past the log the far end showed (docs/spec/sync/peers.yaml, Room), else
-    /// whole, its header alone where this end holds no body of it (Projected); an own frame first
-    /// behind the fence of its burst.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn cross(&mut self, order: &mut Order<'_, '_>, link: u32, frame: &Frame) {
         let Some(account) = self.links.get(&link).map(|far| far.author.account) else {
             return;
@@ -184,9 +162,7 @@ impl Stream {
         });
     }
 
-    /// A frame another end sent or relayed, over `link` or from the deployment's lane: placed,
-    /// then streamed to the links that take its author and headed to the others; a fork it proves
-    /// sent round (docs/spec/sync/peers.yaml, Forked).
+    /// docs/spec/sync/peers.yaml, Forked
     pub fn take(&mut self, link: Option<u32>, frame: &Frame) -> Taken {
         self.lend(|stream, order| {
             let taken = stream.taking(order, link, frame);
@@ -272,9 +248,7 @@ impl Stream {
         taken
     }
 
-    /// docs/spec/sync/peers.yaml, Projected, Forked: a frame whose body the sending end no longer
-    /// held, its signed header alone: kept for the body that a later take brings, placing nothing
-    /// and waited on by nothing, and streamed on as a header to the links that take its author.
+    /// docs/spec/sync/peers.yaml, Projected, Forked
     pub(super) fn headed(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -317,8 +291,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: the departure of the row `(table, row)` from this room,
-    /// its id alone, stating the epoch it leaves; none where the row is not here.
+    /// docs/spec/sync/peers.yaml, Departed
     pub fn departure(&mut self, table: &str, row: &str) -> Option<Named> {
         self.lend(|_, order| Self::departing(order, table, row))
             .0
@@ -341,9 +314,7 @@ impl Stream {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Projected, Departed: the departures of the rows `push` moved out
-    /// of this room: each row this end met here and holds here whose image `ours` no longer
-    /// answers is this room's, its id alone.
+    /// docs/spec/sync/peers.yaml, Projected, Departed
     pub(super) fn departing_rows(
         &self,
         order: &Order<'_, '_>,
@@ -368,9 +339,7 @@ impl Stream {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: `named`, a record's projection into this room, made
-    /// the arrival of each row it writes that the record's departures, by row and digest, moved
-    /// out of another room and that this end does not hold here.
+    /// docs/spec/sync/peers.yaml, Departed
     pub(super) fn arriving(
         &self,
         order: &Order<'_, '_>,
@@ -393,9 +362,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: `named`, the row's whole state as its mover holds it,
-    /// made the arrival of `(table, row)` from the departure `departure`: led by the row's own
-    /// cell naming that departure, its writes of the row in the epoch the arrival opens.
+    /// docs/spec/sync/peers.yaml, Departed
     pub fn arrival(table: &str, row: &str, departure: [u8; 32], named: &mut Vec<Named>) {
         for write in named
             .iter_mut()
@@ -418,8 +385,7 @@ impl Stream {
         );
     }
 
-    /// `named` with each staying write stating the epoch this end holds its row in, an arrival's
-    /// writes of its row and every motion as given.
+    /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn stated(order: &Order<'_, '_>, named: &[Named]) -> Vec<Named> {
         let arrived: BTreeSet<(&str, &str)> = named
             .iter()
@@ -445,10 +411,7 @@ impl Stream {
         self.lend(|_, order| order.lost()).0.unwrap_or_default()
     }
 
-    /// [`Self::lost`] in the event under way.
-    ///
-    /// # Errors
-    /// The event's.
+    /// docs/spec/sync/peers.yaml, Projected
     pub fn lost_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -467,11 +430,7 @@ impl Stream {
             .flatten()
     }
 
-    /// [`Self::withdraw`] in the event under way, which [`Self::lost_in`] found the departure in:
-    /// a failure rolls both back, so the room judges the departure again as it is seated again.
-    ///
-    /// # Errors
-    /// The event's.
+    /// docs/spec/sync/peers.yaml, Projected
     pub fn withdraw_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -504,19 +463,7 @@ impl Stream {
         self.framing(order, &[withdrawal], Principal::default(), sign)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: one fold unit of the row `(table, row)` an answer
-    /// carried, landed whole and kept in this event's transaction, unless it repeats the unit's
-    /// last landing the store keeps, which then moves nothing: `unit` names its plain fields
-    /// (empty) or one collaborative field, `cells` each cell's name and source, `marks` the
-    /// unit's marks. A source's op index is its write's place in the frame this end holds, the
-    /// first where it holds none, whose turn the marks decide. A source whose frame inserted the
-    /// row under the id its author minted names the row's hosted id landing (Released): the marks
-    /// decide that frame's writes at every unit of the minted row too, so the row its insert
-    /// brought goes as the hosted one lands, never showing twice. `epoch` is the row's epoch the
-    /// answer's plain unit states (Departed), which every unit of the row lands under.
-    ///
-    /// Every unit of `rows`, each row's table, id and units, lands in one event, so an answer
-    /// costs one store transaction a room however many rows and units it carries.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) -> Moved {
         if rows.is_empty() {
             return Moved::default();
@@ -524,8 +471,7 @@ impl Stream {
         self.lend(|_, order| order.land(rows)).1
     }
 
-    /// `named` keyed as this end keys cells, a cell met first keyed now: a harness that writes and
-    /// takes by key names its cells in its own order first.
+    /// docs/spec/sync/link.yaml, Framed
     pub fn number(&mut self, named: &[Named]) -> Vec<Write> {
         self.lend(|_, order| {
             named
@@ -547,10 +493,7 @@ impl Stream {
         .unwrap_or_default()
     }
 
-    /// A record's writes to rows `ours` answers are this room's, by name
-    /// (docs/spec/sync/peers.yaml, Projected): what its run wrote, `written`, never the rest of the
-    /// row its after-image holds (Effects), so a value another account's write rendered into the
-    /// store's row never goes as this end's own.
+    /// docs/spec/sync/peers.yaml, Projected
     pub fn project(
         &mut self,
         record: Record<'_>,
@@ -561,7 +504,7 @@ impl Stream {
             .unwrap_or_default()
     }
 
-    /// [`Self::project`] in the event under way, on its order.
+    /// docs/spec/sync/peers.yaml, Projected
     pub(super) fn projected(
         order: &Order<'_, '_>,
         (push, written, held): Record<'_>,
@@ -571,10 +514,7 @@ impl Stream {
         Self::stated(order, &named)
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Room: this end's own write of `named`, its body's digest
-    /// and its header's under the room's id, the header signed by `sign` (the device key's
-    /// signature of a digest), then sent as [`Self::write`] sends; none once a proof this end holds
-    /// convicts it (Forked).
+    /// docs/spec/sync/peers.yaml, Ranked, Room
     pub fn frame(
         &mut self,
         named: &[Named],
@@ -586,7 +526,7 @@ impl Stream {
             .flatten()
     }
 
-    /// [`Self::frame`] in the event under way, on its order.
+    /// docs/spec/sync/peers.yaml, Projected
     pub fn framing(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -641,8 +581,7 @@ impl Stream {
         Some(frame)
     }
 
-    /// Whether `signature` is the device key's the room's logs give `header`'s author, of the
-    /// header's digest.
+    /// docs/spec/sync/peers.yaml, Signed
     pub(super) fn signed(&self, header: &Header, signature: &[u8; 64]) -> bool {
         self.members
             .key(header.author)

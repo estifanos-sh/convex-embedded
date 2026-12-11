@@ -1,5 +1,4 @@
-//! Settling one record's answer: checked against the queued mutation it answers and bound to
-//! local addresses, then written with the record's own answer in one store transaction.
+//! docs/spec/sync/remote.yaml, Settled
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +18,7 @@ use crate::{
     sync::{Timestamp, Value},
 };
 
-/// One record's answer as the store takes it, and what its outcome's step settled it as: applied
-/// with its verdict, or refused with its code (`super::outcome`).
+/// docs/spec/sync/remote.yaml, Settled
 pub(super) struct Settlement<'a> {
     pub envelope: &'a PushEnvelope,
     pub answer: &'a RecordAnswer,
@@ -30,11 +28,7 @@ pub(super) struct Settlement<'a> {
 }
 
 impl Settlement<'_> {
-    /// Settle the mutation and its record, with `verdicts`, those of the held records it carried,
-    /// answered in its commit (docs/spec/fields/log.yaml, Prepared): what the verdicts wrote
-    /// beside. A counter the deployment retired before the device held its answer settles as
-    /// reclaimed: its outcome is not known here, and the rows the next pull carries are the
-    /// deployment's.
+    /// docs/spec/fields/log.yaml, Prepared
     pub(super) fn write(
         &self,
         session: &Session,
@@ -139,8 +133,7 @@ impl Settlement<'_> {
         Ok((tick, answered))
     }
 
-    /// Each row an `applied` answer maps, by table, the local id its insert was allocated and the
-    /// hosted id the deployment answered.
+    /// docs/spec/sync/remote.yaml, Settled
     fn mapped(&self) -> Vec<(String, String, String)> {
         self.answer
             .inserts
@@ -153,8 +146,7 @@ impl Settlement<'_> {
     }
 }
 
-/// Writes the settlement of `queued`, and `verdicts`, those of the held records it carried, in its
-/// commit.
+/// docs/spec/sync/remote.yaml, Settled
 fn settle(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
@@ -177,8 +169,7 @@ fn settle(
     }
 }
 
-/// Each unsent record the settlement's respelling refused, told as a push error, as a held
-/// record's refusal is (docs/spec/fields/merge.yaml, Assigned).
+/// docs/spec/fields/merge.yaml, Assigned
 fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
     for rejection in refused {
         tick.push_failed += 1;
@@ -186,8 +177,7 @@ fn respelled(tick: &mut RemoteTick, refused: &[storage::Rejection]) {
     }
 }
 
-/// Each row `queued` wrote, its write now ended, by the id the store files it under, which an
-/// earlier record of its batch may have moved to its hosted id (docs/spec/storage/ids.md, Behind).
+/// docs/spec/storage/ids.md, Behind
 fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) -> RemoteResult<()> {
     for (table, row_id) in &queued.local_images {
         tick.ended(table, filed(store, table, row_id)?);
@@ -195,9 +185,7 @@ fn ended(store: &EmbeddedStore, queued: &PushEnvelope, tick: &mut RemoteTick) ->
     Ok(())
 }
 
-/// A refused record's outcome, each row it wrote named by the id the store files it under now:
-/// an earlier record of its batch that inserted the row settled first and filed it under its
-/// hosted id (docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected).
+/// docs/spec/storage/ids.md, Behind; docs/spec/sync/pages.yaml, Rejected
 fn rejected<'a>(
     store: &EmbeddedStore,
     queued: &'a PushEnvelope,
@@ -223,9 +211,7 @@ fn rejected<'a>(
     })
 }
 
-/// The rows an answer names, each bound to the local row it replaces: those it carries, then each
-/// its `same` ranges name by its place. A row the deployment's run wrote that this device holds no
-/// row of is left to row sync.
+/// docs/spec/sync/remote.yaml, Settled
 fn authoritative_projections(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
@@ -276,10 +262,7 @@ fn authoritative_projections(
     Ok(projections)
 }
 
-/// The table and hosted id of the row `change` names, its shape checked: a row the device holds
-/// no row of is passed by these alone, never built. A row an earlier record of the batch
-/// inserted went by the id its device minted, which that record's settlement has bound to its
-/// hosted id by now (docs/spec/storage/ids.md, Behind).
+/// docs/spec/storage/ids.md, Behind
 fn addressed<'a>(
     store: &EmbeddedStore,
     queued: &'a PushEnvelope,
@@ -329,16 +312,12 @@ fn addressed<'a>(
     }
 }
 
-/// Whether `fields` encodes an object.
+/// docs/spec/sync/remote.yaml, Settled
 fn object(fields: &value::Shared) -> bool {
     fields.bytes().first() == Some(&value::Tag::OBJECT)
 }
 
-/// docs/spec/sync/push.yaml, Answered: the row `change` names as the deployment holds it, and
-/// the plain hash the store keeps of it, a row the record inserted with the creation time its
-/// device gave it: a row the record left as its device holds it is the device's own, with the
-/// collaborative values it holds, each id it names of a row the record inserted bound to the
-/// hosted id `minted` names it by. [`addressed`] checked its shape.
+/// docs/spec/sync/push.yaml, Answered
 fn answered(
     queued: &PushEnvelope,
     rows: &Rows<'_>,
@@ -419,9 +398,7 @@ fn answered(
     }
 }
 
-/// The hosted id an id this device minted names, for the ids an answered row binds: a row the
-/// record inserted takes the id its answer names (`own`), one an earlier record of the push
-/// inserted the id that record's settlement filed, which the store holds by now.
+/// docs/spec/sync/remote.yaml, Settled
 struct Minted<'a> {
     store: &'a EmbeddedStore,
     own: &'a BTreeMap<&'a str, (&'a str, &'a str)>,
@@ -436,8 +413,7 @@ impl Minted<'_> {
     }
 }
 
-/// docs/spec/sync/push.yaml, Answered: each string and field name of `row` that is an id this
-/// device minted for a row whose insert an answer bound, as the hosted id it took; whether any was.
+/// docs/spec/sync/push.yaml, Answered
 fn bound(row: &mut value::Object, minted: &Minted<'_>) -> RemoteResult<bool> {
     let mut renamed = Vec::new();
     let mut any = false;
@@ -477,18 +453,13 @@ fn bound_value(value: &mut Value, minted: &Minted<'_>) -> RemoteResult<bool> {
     })
 }
 
-/// The rows a push names by hosted id, looked up once for every authoritative row it answers:
-/// each insert the run made, by the device ordinal it took, and each row the push wrote, by the
-/// id the store files it under now (docs/spec/storage/ids.md, Behind).
+/// docs/spec/storage/ids.md, Behind
 struct Rows<'a> {
     inserted: BTreeMap<(&'a str, &'a str), usize>,
     written: BTreeMap<String, (&'a str, Cow<'a, str>)>,
-    /// The table and hosted id each row the record inserted took, by the id its device minted
-    /// for it.
+    /// docs/spec/sync/remote.yaml, Settled
     minted: BTreeMap<&'a str, (&'a str, &'a str)>,
-    /// The place among the record's rows of each it wrote, by table and the id its device holds
-    /// it by, where the answer carries a row whole: such a row the record inserted keeps the
-    /// creation time its device gave it.
+    /// docs/spec/sync/remote.yaml, Settled
     images: BTreeMap<(&'a str, &'a str), usize>,
 }
 
@@ -557,8 +528,7 @@ impl<'a> Rows<'a> {
         })
     }
 
-    /// The local row an authoritative row replaces: one the push inserted or wrote, or one the
-    /// device holds under the hosted id; `None` when the device holds no row of it.
+    /// docs/spec/sync/remote.yaml, Settled
     fn local_id(
         &self,
         store: &EmbeddedStore,
@@ -598,9 +568,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-/// The code and words a refusal's `ConvexError` data carries, which the deployment's redaction of
-/// its reason (`[Request ID: <id>] Server Error`) leaves out (docs/spec/errors/redaction.yaml,
-/// Redacted).
+/// docs/spec/errors/redaction.yaml, Redacted
 fn described(data: &value::Value) -> Option<(&str, &str)> {
     let value::Value::Object(fields) = data else {
         return None;
@@ -613,9 +581,7 @@ fn described(data: &value::Value) -> Option<(&str, &str)> {
     }
 }
 
-/// The deployment's run wins on inserts: an applied answer names, by the device's ordinal and in
-/// ascending order, each insert the run made a row for, and the device binds each to its hosted
-/// id. Every insert it leaves out names a row the run did not make, which the device drops.
+/// docs/spec/sync/remote.yaml, Settled
 fn inserts<'a>(
     envelope: &'a PushEnvelope,
     answer: &RecordAnswer,
@@ -668,7 +634,7 @@ fn inserts<'a>(
     Ok((mappings, dropped))
 }
 
-/// The row an insert the deployment's run did not make leaves by.
+/// docs/spec/sync/remote.yaml, Settled
 fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget<'_> {
     storage::RemoteRowTarget {
         table: &declared.table,
@@ -677,7 +643,7 @@ fn unmade(declared: &crate::push::InsertRef) -> storage::RemoteRowTarget<'_> {
     }
 }
 
-/// An applied answer names each function the run scheduled, once, in ordinal order.
+/// docs/spec/sync/remote.yaml, Settled
 fn schedules(
     envelope: &PushEnvelope,
     answer: &RecordAnswer,
@@ -706,8 +672,7 @@ fn schedules(
         .collect()
 }
 
-/// docs/spec/sync/peers.yaml, Released: the principal record the push's room frames project, as
-/// their signed headers state it.
+/// docs/spec/sync/peers.yaml, Released
 fn framed(envelope: &PushEnvelope) -> Option<crate::link::room::Principal> {
     envelope
         .frames
@@ -734,8 +699,7 @@ fn uploads(envelope: &PushEnvelope, answer: &RecordAnswer) -> RemoteResult<()> {
     Ok(())
 }
 
-/// The settled entries an applied answer must return: one per declaration, in ordinal order. A
-/// refused answer carries none, which its settlement refuses before it reads them.
+/// docs/spec/sync/remote.yaml, Settled
 fn in_order(
     declared: usize,
     settled: impl ExactSizeIterator<Item = usize>,

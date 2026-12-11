@@ -1,4 +1,4 @@
-//! The stream's links: dialing, keyring tips, and the events that open and end a link.
+//! docs/spec/sync/peers.yaml, Link, Gated
 
 use storage::room::{Order, Room};
 
@@ -10,7 +10,7 @@ use super::{
 };
 
 impl Stream {
-    /// docs/spec/sync/peers.yaml, Fingers: the finger links this end holds no link to, dialed.
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn dial(&mut self) {
         let linked: BTreeSet<Author> = self.links.values().map(|far| far.author).collect();
         let convicted: BTreeSet<Author> = self
@@ -27,8 +27,7 @@ impl Stream {
         }
     }
 
-    /// One of this end's own session events: the witness's next account, dialed where no link
-    /// reaches it, its step ended at once where one does.
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn event(&mut self) {
         let Some(root) = self.witness.event() else {
             return;
@@ -53,7 +52,7 @@ impl Stream {
         }
     }
 
-    /// A link to `key` opened: a member's, which hears this end's vector; any other key's refused.
+    /// docs/spec/sync/peers.yaml, Link, Gated
     pub fn linked(&mut self, link: u32, key: &Key) -> Moved {
         self.lend(|stream, order| stream.linking(order, link, key))
             .1
@@ -132,8 +131,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Keyrings: of `tips`, what this end holds of each keyring,
-    /// the room's audience's, told to every link where it moved.
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn keyrings(&mut self, tips: &[Tip]) -> Moved {
         let tips: Vec<Tip> = tips
             .iter()
@@ -153,9 +151,7 @@ impl Stream {
         .1
     }
 
-    /// docs/spec/sync/peers.yaml, Keyrings: this end's tips to `link`, `reply` when they answer
-    /// the far end's, which answers them with records alone. A link to an account a delete or
-    /// `Remove` this end holds removed hears nothing of the keyring.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub fn tell(&mut self, link: u32, reply: bool) -> Moved {
         self.lend(|stream, order| stream.tell_in(order.room, link, reply))
             .1
@@ -176,9 +172,7 @@ impl Stream {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Keyrings: the audience's key records the far end of `link`
-    /// lacks: its log entries and sender records, never a wrap, which is to this end's own
-    /// account, and the sender ranges this end answers it with.
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     pub fn keys(&mut self, link: u32, records: Vec<Records>) {
         let records: Vec<Records> = records
             .into_iter()
@@ -208,9 +202,7 @@ impl Stream {
         });
     }
 
-    /// The tips links told and the key records each link brought since this was last asked, for
-    /// the host's one verifier to answer and take as the deployment's answers of the same reads
-    /// (docs/spec/sync/keys.yaml, Held): never trusted by the link that carried them.
+    /// docs/spec/sync/keys.yaml, Held
     pub fn asked(&mut self) -> (Vec<Told>, Vec<(u32, Records)>) {
         (
             std::mem::take(&mut self.asked),
@@ -218,9 +210,7 @@ impl Stream {
         )
     }
 
-    /// docs/spec/sync/peers.yaml, Room: a link's tips of the room's audience keyring, which show
-    /// how far the far end's log reaches at the successions its `hello` stated, releasing the
-    /// frames held back from it there.
+    /// docs/spec/sync/peers.yaml, Room
     pub(super) fn told(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -245,8 +235,7 @@ impl Stream {
         }
     }
 
-    /// The frames held back from `link` that the log its far end showed now reaches, streamed in
-    /// anchor order, so each author's in turn order.
+    /// docs/spec/sync/peers.yaml, Room, Fingers
     pub(super) fn release(&mut self, order: &mut Order<'_, '_>, link: u32) {
         let Some(far) = self.links.get_mut(&link) else {
             return;
@@ -293,7 +282,7 @@ impl Stream {
             .is_some_and(|far| !self.withholds(room, far.author.account))
     }
 
-    /// The link ended: a witness step over it ends with it.
+    /// docs/spec/sync/peers.yaml, Fingers
     pub fn unlinked(&mut self, link: u32) {
         if let Some(far) = self.links.remove(&link) {
             self.ended(far.author.account);
@@ -310,7 +299,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each author's route.
+    /// docs/spec/sync/peers.yaml, Observed
     #[must_use]
     pub fn routes(&self) -> Vec<(Author, Route)> {
         self.members
@@ -319,8 +308,7 @@ impl Stream {
             .collect()
     }
 
-    /// docs/spec/sync/peers.yaml, Observed: each delete held, its account and the member devices
-    /// whose frames show they hold it.
+    /// docs/spec/sync/peers.yaml, Observed
     #[must_use]
     pub fn removals(&self) -> Vec<(u32, u32)> {
         self.room(|room| {

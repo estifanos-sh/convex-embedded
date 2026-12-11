@@ -1,9 +1,4 @@
-//! The held fields' subscriptions (`arch/writers/wcutover-wire.md`, Pull): the `chunks`,
-//! `status` and `markers` reads [`Held::wanted`] names, held open on `embedded:pull`, and each
-//! session transition of their answers taken up whole by [`Held::transition`], with the pairs the
-//! page answers named of the held fields' rows ([`Paged`]). A query [`Held::wanted`] stops naming
-//! closes; one whose arguments change (a chunk answer's control version) goes as a fresh
-//! subscription.
+//! docs/spec/sync/remote.yaml, Transited
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,13 +21,10 @@ use crate::{
     sync::{FunctionResult, QueryId, SubscriberId, Value},
 };
 
-/// What a transition settled, and what its transaction wrote: the commits that showed the views
-/// it moved, and the `rejected` revisions it kept.
+/// docs/spec/sync/remote.yaml, Transited
 pub(crate) type Taken = (Vec<Settled>, storage::Written);
 
-/// Each refused or replaced record of `settled` is kept as a `rejected` revision of its row, in
-/// the transaction that answered it (docs/spec/fields/log.yaml, Settled;
-/// docs/spec/mutations/revisions.yaml, Archive).
+/// docs/spec/fields/log.yaml, Settled; docs/spec/mutations/revisions.yaml, Archive
 pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     for settled in settled {
         let (field, shown, mutation, rejection) = match settled {
@@ -61,9 +53,7 @@ pub(crate) fn reject(holds: &mut storage::Holds, settled: &[Settled]) {
     }
 }
 
-/// A held field of a row the page answers name: the row's field, the held name, the digest of
-/// what a row without it reads as, and the digest of the value the field's head was seeded from
-/// while no started answer laid it (docs/spec/fields/log.yaml, Unlanded).
+/// docs/spec/fields/log.yaml, Unlanded
 struct Placed {
     field: String,
     name: String,
@@ -71,17 +61,14 @@ struct Placed {
     origin: Option<u128>,
 }
 
-/// The page answers' side of the held fields (docs/spec/fields/merge.yaml, Behind): each row a
-/// held field's chunks were asked of, by table and the id the read named, and the pair each answer
-/// named of a held field since the held state last took them up, the latest kept.
+/// docs/spec/fields/merge.yaml, Behind
 #[derive(Default)]
 pub(crate) struct Paged {
     rows: BTreeMap<String, BTreeMap<String, Vec<Placed>>>,
     pages: BTreeMap<String, Page>,
-    /// The value each answer named of a held field whose head was seeded from another, beside
-    /// its digest, which the held state re-seeds the field from.
+    /// docs/spec/sync/remote.yaml, Transited
     values: BTreeMap<String, (u128, ::value::Value)>,
-    /// The pairs taken from page answers, which the gates count.
+    /// docs/spec/sync/remote.yaml, Transited
     pub(crate) taken: u64,
 }
 
@@ -99,8 +86,7 @@ impl Paged {
         }
     }
 
-    /// Notes the pair each of `changes` names of a held field of its row: the row's version entry
-    /// for the field and its value's digest.
+    /// docs/spec/sync/remote.yaml, Transited
     pub(crate) fn take(&mut self, changes: &[pull::PullChange]) -> RemoteResult<()> {
         if self.rows.is_empty() {
             return Ok(());
@@ -144,16 +130,14 @@ impl Paged {
     }
 }
 
-/// The 16 B digest of a held value as its row holds it, as the deployment answers it beside a
-/// chunk answer's row version.
+/// docs/spec/sync/remote.yaml, Transited
 fn digest(value: &[u8]) -> u128 {
     let mut hasher = Hasher::new(Domain::PLAIN);
     hasher.fixed(value);
     u128::from_be_bytes(hasher.finish().first_chunk().copied().unwrap_or_default())
 }
 
-/// One read the held state holds open. A field's chunks are asked as a writer, so a rotation asks
-/// them again as the fresh one (docs/spec/sync/reclaim.yaml, Rotate).
+/// docs/spec/sync/reclaim.yaml, Rotate
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Want {
     Chunks(String, Option<(u64, u64)>, [u8; sequence::WRITER]),
@@ -161,10 +145,10 @@ enum Want {
     Markers([u8; sequence::WRITER]),
 }
 
-/// A held row: its table and hosted row id.
+/// docs/spec/sync/remote.yaml, Transited
 type Row = (String, String);
 
-/// The control version the device holds of each held field of a row it follows, by held name.
+/// docs/spec/sync/remote.yaml, Transited
 type Versions = BTreeMap<String, Option<Version>>;
 
 // docs/spec/sync/driver.yaml, Follow
@@ -177,48 +161,40 @@ enum Follow {
 
 struct Open {
     subscriber: SubscriberId,
-    /// The capability a chunks read carried (docs/spec/fields/feeds.yaml, Reasked).
+    /// docs/spec/fields/feeds.yaml, Reasked
     grant: Option<Grant>,
 }
 
-/// The reads open for the held fields, and each field's wire reference by its held name.
+/// docs/spec/sync/remote.yaml, Transited
 #[derive(Default)]
 pub(crate) struct Watch {
     open: BTreeMap<Want, Open>,
-    /// The reads each open query is, to find the ones a transition moved: two reads of one
-    /// field under its minted and hosted names ask the same query until the minted one closes
-    /// (docs/spec/storage/ids.md, Settled).
+    /// docs/spec/storage/ids.md, Settled
     queries: BTreeMap<QueryId, BTreeSet<Want>>,
-    /// What each held field last asked for and the writer it asked as, and how many fields read
-    /// each writer's status.
+    /// docs/spec/sync/remote.yaml, Transited
     asked: BTreeMap<String, (Writer, Wants)>,
     reading: BTreeMap<Writer, usize>,
-    /// The fields with a read that could not be named yet, for want of a place or a wire
-    /// reference.
+    /// docs/spec/sync/remote.yaml, Transited
     deferred: BTreeSet<String>,
-    /// Each held field's row, and each row's follow.
+    /// docs/spec/sync/remote.yaml, Transited
     rows: BTreeMap<String, Row>,
     follows: BTreeMap<Row, Follow>,
-    /// The newest result stamp taken up, and the queries opened with a result already held.
+    /// docs/spec/sync/remote.yaml, Transited
     seen: u64,
     unread: BTreeSet<QueryId>,
-    /// docs/spec/fields/merge.yaml, Holds: the chunk reads whose answer waits untaken while its
-    /// row waits at a bound below the answer's transition, and the held fields they read.
+    /// docs/spec/fields/merge.yaml, Holds
     back: BTreeSet<QueryId>,
     withheld: BTreeSet<String>,
     wired: BTreeMap<String, String>,
-    /// Each marker the deployment named, by the number the held state knows it by.
+    /// docs/spec/sync/remote.yaml, Transited
     marks: BTreeMap<String, u64>,
     named: BTreeMap<u64, String>,
-    /// Each open markers read's writer's admission as it last answered, none before its first
-    /// push admitted, which every chunk and status answer of that writer at a transition is
-    /// paired with (docs/spec/sync/reclaim.yaml, Wait); and its markers' bytes, taken up only as
-    /// they move.
+    /// docs/spec/sync/reclaim.yaml, Wait
     admitted: BTreeMap<[u8; sequence::WRITER], Option<Admitted>>,
     listed: BTreeMap<[u8; sequence::WRITER], Vec<u8>>,
-    /// The writers whose markers read names them sealed (docs/spec/sync/reclaim.yaml, Sealed).
+    /// docs/spec/sync/reclaim.yaml, Sealed
     sealed: BTreeSet<[u8; sequence::WRITER]>,
-    /// How many transitions the held state took up, which the gates count.
+    /// docs/spec/sync/remote.yaml, Transited
     pub(crate) transitions: u64,
 }
 
@@ -228,7 +204,7 @@ impl Watch {
         self.open.len()
     }
 
-    /// The deployment's ids of the markers the held state knows by `ids`.
+    /// docs/spec/sync/remote.yaml, Transited
     pub(crate) fn marked(&self, ids: &[u64]) -> Vec<String> {
         ids.iter()
             .filter_map(|id| self.named.get(id).cloned())
@@ -270,9 +246,7 @@ impl Watch {
             .ok_or_else(|| undecoded("follow"))
     }
 
-    /// docs/spec/storage/ids.md, Settled: each held field the store refiled, `(minted, hosted)`,
-    /// keeps its wire reference under the hosted name unless that name holds its own, so an
-    /// answer naming the reference finds the field where the held state holds it.
+    /// docs/spec/storage/ids.md, Settled
     pub(crate) fn renamed(&mut self, renamed: &[(String, String)]) {
         for (from, to) in renamed {
             if let Some(wire) = self.wired.remove(from) {
@@ -281,10 +255,7 @@ impl Watch {
         }
     }
 
-    /// The fields a push held bare, each answered unstarted, by the held name its wire reference
-    /// was asked under; a reference no read named is no field held here. A push answers no
-    /// started chunks: those land by the field's chunks read alone (docs/spec/fields/merge.yaml,
-    /// Holds).
+    /// docs/spec/fields/merge.yaml, Holds
     pub(crate) fn landed(
         &self,
         held: &Held,
@@ -306,11 +277,7 @@ impl Watch {
         Ok(out)
     }
 
-    /// Takes up every answer that moved since the last turn, and the pairs the page answers named,
-    /// as one transition, then holds open what the state now names. Answers on `tick` the records
-    /// that left pending, and the commits that showed the views the transition moved, before
-    /// anything after its commit can fail: a failure ends the driver, the tick carried
-    /// (docs/spec/storage/durability.md, Cached).
+    /// docs/spec/storage/durability.md, Cached
     pub(crate) fn turn(
         &mut self,
         session: &mut Session,
@@ -325,9 +292,7 @@ impl Watch {
         self.hold(session, held, paged)
     }
 
-    /// The markers answers of `answered`: each writer's admission cached, a status answer with a
-    /// record of a writer whose admission moved answered again, and the markers that changed
-    /// put into `transition`. Whether anything moved, and the own writer's admission if it moved.
+    /// docs/spec/sync/remote.yaml, Transited
     fn admit(
         &mut self,
         session: &mut Session,
@@ -381,13 +346,12 @@ impl Watch {
         Ok((moved, ahead))
     }
 
-    /// Whether a chunk answer waits untaken for its row to render.
+    /// docs/spec/sync/remote.yaml, Transited
     pub(crate) fn withholding(&self) -> bool {
         !self.back.is_empty()
     }
 
-    /// docs/spec/fields/merge.yaml, Holds: the chunk answers of `answered` whose row waits at a
-    /// bound below `ts` leave it, kept back to be taken in the turn the row renders.
+    /// docs/spec/fields/merge.yaml, Holds
     fn withhold(
         &mut self,
         session: &Session,
@@ -424,7 +388,7 @@ impl Watch {
         Ok(())
     }
 
-    /// The placing fields whose chunks answer this transition left unmoved, still current.
+    /// docs/spec/sync/remote.yaml, Transited
     fn current(
         &self,
         session: &mut Session,
@@ -447,8 +411,7 @@ impl Watch {
             .collect()
     }
 
-    /// Takes up every answer that moved since the last transition, and the pairs the page answers
-    /// named, as one transition landed in one store pass; none where nothing moved.
+    /// docs/spec/sync/remote.yaml, Transited
     fn take(
         &mut self,
         session: &mut Session,
@@ -463,9 +426,7 @@ impl Watch {
         Self::land(session, held, transition, ahead).map(Some)
     }
 
-    /// Every answer that moved since the last transition, and the pairs the page answers named, as
-    /// one transition at `ts`, beside the own writer's admission where it moved; none where
-    /// nothing moved.
+    /// docs/spec/sync/remote.yaml, Transited
     fn transition(
         &mut self,
         session: &mut Session,
@@ -564,8 +525,7 @@ impl Watch {
         Ok(moved.then_some((transition, ahead)))
     }
 
-    /// `transition` taken up in one store pass over the held fields it may move, `ahead` the own
-    /// writer's admission where it moved.
+    /// docs/spec/sync/remote.yaml, Transited
     fn land(
         session: &Session,
         held: &mut Held,
@@ -590,11 +550,7 @@ impl Watch {
         })
     }
 
-    /// docs/spec/sync/reclaim.yaml, Ahead: the greatest push the store's writer's markers read
-    /// names it admitted past the newest one the device holds an answer for, as it moved this
-    /// transition (`moved`) or a chunk answer of that writer landing in it carries it, which the
-    /// store moves past when it authored none there, and the greatest clock past the ids those
-    /// pushes minted.
+    /// docs/spec/sync/reclaim.yaml, Ahead
     fn ahead(
         heard: Option<(Writer, u64)>,
         transition: &Transition,
@@ -618,8 +574,7 @@ impl Watch {
             .reduce(|(ready, clock), (other, minted)| (ready.max(other), clock.max(minted)))
     }
 
-    /// Holds open what the fields whose wants moved ask for, and closes what they no longer ask
-    /// for; every field after the held state was replaced or rotated.
+    /// docs/spec/sync/remote.yaml, Transited
     #[expect(clippy::too_many_lines, reason = "docs/spec/fields/log.yaml, Follow")]
     fn hold(
         &mut self,
@@ -741,8 +696,7 @@ impl Watch {
         Ok(())
     }
 
-    /// docs/spec/fields/feeds.yaml, Reasked: whether `want`, a chunks read of `name` the
-    /// deployment refused, was asked under another capability than the one the store holds now.
+    /// docs/spec/fields/feeds.yaml, Reasked
     fn regranted(&self, session: &Session, name: &str, want: &Want) -> RemoteResult<bool> {
         let Some(open) = self.open.get(want) else {
             return Ok(false);
@@ -753,8 +707,7 @@ impl Watch {
         Ok(Self::placed(session, name)?.and_then(|placed| placed.2) != open.grant)
     }
 
-    /// A `status` read of `writer`'s record `record` of the held field `name`, once it has a
-    /// wire reference.
+    /// docs/spec/sync/remote.yaml, Transited
     fn status_args(
         &self,
         name: &str,
@@ -773,7 +726,7 @@ impl Watch {
         })
     }
 
-    /// The reads a field's wants name.
+    /// docs/spec/sync/remote.yaml, Transited
     fn reads(name: &str, wants: &Wants, writer: Writer) -> Vec<Want> {
         let chunks = wants.chunks.map(|version| {
             Want::Chunks(
@@ -829,8 +782,7 @@ impl Watch {
         Ok(query)
     }
 
-    /// The held field `name`'s place, hosted row, the capability the store holds for it, and
-    /// the digests a page answer's row is told by; none while it has no place.
+    /// docs/spec/sync/remote.yaml, Transited
     fn placed(session: &Session, name: &str) -> RemoteResult<Option<Placement>> {
         session.store.read(|store| {
             let (place, _) = store.fields().held(&[], |holds| {
@@ -853,10 +805,7 @@ impl Watch {
         })
     }
 
-    /// docs/spec/sync/driver.yaml, Follow: `row` asked again as `writer` from the versions its
-    /// fields hold, in one `follow` read every chunks read of the row shares, where they moved
-    /// or a read of it closed; none while no field of the row asks for its chunks. Each field is
-    /// placed for the page answers that carry its row.
+    /// docs/spec/sync/driver.yaml, Follow
     fn refollow(
         &mut self,
         session: &mut Session,
@@ -958,10 +907,10 @@ impl Watch {
     }
 }
 
-/// A capability a page handed a held field and the version it reaches.
+/// docs/spec/sync/remote.yaml, Transited
 type Grant = (String, i64);
 
-/// What [`Watch::placed`] reads of a held field.
+/// docs/spec/sync/remote.yaml, Transited
 type Placement = (
     storage::HeldPlace,
     String,
@@ -1081,8 +1030,7 @@ fn chunks(value: &[u8], writer: Writer, admitted: Option<Admitted>) -> RemoteRes
     }
 }
 
-/// docs/spec/fields/log.yaml, Follow: a followed answer's folds, in order, each fold's parts as
-/// one.
+/// docs/spec/fields/log.yaml, Follow
 fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
     let mut folds: Vec<Kept> = Vec::new();
     for fold in wire.array("folds")? {
@@ -1104,7 +1052,7 @@ fn folds(wire: &Spans<'_>) -> RemoteResult<Vec<Kept>> {
     Ok(folds)
 }
 
-/// The containers a started chunks answer carries, the root's first.
+/// docs/spec/sync/remote.yaml, Transited
 fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
     let router = wire.bytes("router")?;
     let mut containers = vec![Shape {
@@ -1137,7 +1085,7 @@ fn containers(wire: &Spans<'_>) -> RemoteResult<Vec<Shape>> {
     Ok(containers)
 }
 
-/// The status, push and index of each member writer a chunks answer names.
+/// docs/spec/sync/remote.yaml, Transited
 fn members(wire: &Spans<'_>) -> RemoteResult<Vec<Named>> {
     let mut named = Vec::new();
     if wire.present("members").is_some() {
@@ -1166,15 +1114,13 @@ fn shelves(value: &[u8]) -> RemoteResult<Vec<u8>> {
     }
 }
 
-/// A status answer: the writer's status of the field, and what it names of a member's placed
-/// record beside it.
+/// docs/spec/sync/remote.yaml, Transited
 fn status(value: &[u8]) -> RemoteResult<(Option<Status>, Admission)> {
     let wire = Spans::exact(value, "status answer", &["status", "index", "next"])?;
     member_status(&wire)
 }
 
-/// The status, push and index a status answer or a chunks answer's member names, and the writer
-/// that succeeded it (docs/spec/sync/peers.yaml, Moved).
+/// docs/spec/sync/peers.yaml, Moved
 fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> {
     let (ready, index) = admitted(wire)?;
     let next = match wire.present("next") {
@@ -1208,7 +1154,7 @@ fn member_status(wire: &Spans<'_>) -> RemoteResult<(Option<Status>, Admission)> 
     ))
 }
 
-/// The push a status answer's writer is decided through and its index, each where it names one.
+/// docs/spec/sync/remote.yaml, Transited
 fn admitted(wire: &Spans<'_>) -> RemoteResult<(Option<u64>, Option<u32>)> {
     let ready = if wire.present("ready").is_some() {
         Some(u64::try_from(wire.integer("ready")?).map_err(|_| unready())?)
@@ -1223,7 +1169,7 @@ fn admitted(wire: &Spans<'_>) -> RemoteResult<(Option<u64>, Option<u32>)> {
     Ok((ready, index))
 }
 
-/// A writer's first unfolded row of a field, none where it has none.
+/// docs/spec/sync/remote.yaml, Transited
 fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
     if status == [value::Tag::NULL] {
         return Ok(None);
@@ -1240,8 +1186,7 @@ fn counted(status: &[u8]) -> RemoteResult<Option<Status>> {
     }))
 }
 
-/// A markers answer's markers, as bytes to tell a moved list by, its writer's admission, and
-/// whether the deployment sealed it (docs/spec/sync/reclaim.yaml, Sealed).
+/// docs/spec/sync/reclaim.yaml, Sealed
 fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>, bool)> {
     let wire = Spans::exact(
         value,

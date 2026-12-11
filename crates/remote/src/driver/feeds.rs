@@ -19,16 +19,15 @@ use crate::{
 
 type Place = (String, String, String);
 
-/// docs/spec/fields/log.yaml, Seeded: where the field's `embedded:push open` stands.
+/// docs/spec/fields/log.yaml, Seeded
 #[derive(Clone, Copy)]
 // docs/spec/sync/driver.yaml, Seed
 enum Seed {
-    /// No open answers the bound the field holds.
+    /// docs/spec/sync/driver.yaml, Seed
     Unopened,
-    /// The open numbered `open` is on the wire, `current` while the field holds the bound it was
-    /// sent for: its answer ends the wait, and no second open goes while it is out.
+    /// docs/spec/sync/driver.yaml, Seed
     Wire { open: u32, current: bool },
-    /// An open answered the bound the field holds, or none is owed for it.
+    /// docs/spec/sync/driver.yaml, Seed
     Opened,
 }
 
@@ -37,7 +36,7 @@ impl Seed {
         matches!(self, Self::Opened | Self::Wire { current: true, .. })
     }
 
-    /// The field needs no open for the bound it holds.
+    /// docs/spec/sync/driver.yaml, Seed
     const fn settle(&mut self) {
         *self = match *self {
             Self::Unopened | Self::Opened => Self::Opened,
@@ -48,7 +47,7 @@ impl Seed {
         };
     }
 
-    /// The field's bound moved: what answered the old one no longer does.
+    /// docs/spec/sync/driver.yaml, Seed
     const fn stale(&mut self) {
         *self = match *self {
             Self::Unopened | Self::Opened => Self::Unopened,
@@ -72,8 +71,7 @@ struct Held {
 pub(crate) struct Feeds {
     held: BTreeMap<String, Held>,
     restored: bool,
-    /// Each `open` on the wire, by the number it went under, and the field it names: the index of
-    /// every [`Seed::Wire`], entered and left with it.
+    /// docs/spec/sync/driver.yaml, Seed
     opens: BTreeMap<u32, String>,
     next: u32,
     /// docs/spec/fields/sequencer.yaml, Lag
@@ -82,7 +80,6 @@ pub(crate) struct Feeds {
 }
 
 impl Feeds {
-    /// The fields a store followed before this driver stood up.
     /// docs/spec/sync/pages.yaml, `CatchUp`
     pub(crate) fn restore(&mut self, session: &Session) -> RemoteResult<()> {
         if self.restored {
@@ -194,7 +191,7 @@ impl Feeds {
         })
     }
 
-    /// docs/spec/fields/feeds.yaml, Walked: the held pages of each field the store let go.
+    /// docs/spec/fields/feeds.yaml, Walked
     fn left(&mut self, session: &Session) -> RemoteResult<(Vec<String>, Vec<Place>)> {
         let gone = session.store.read(|store| Ok(store.fields().ended()?))?;
         let left = gone
@@ -325,10 +322,7 @@ impl Feeds {
         Some(held.follow)
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail: whether `follow` changes what a page holding its row
-    /// names of it: it begins, its capability arrives, its bound is handed anew while a write of
-    /// it waits, the writes that waited land, or its row begins or ends waiting at a bound
-    /// (docs/spec/fields/log.yaml, Unrendered).
+    /// docs/spec/fields/feeds.yaml, Tail; docs/spec/fields/log.yaml, Unrendered
     fn moves(&self, follow: &Follow) -> bool {
         self.held.get(&follow.name).is_none_or(|held| {
             (held.follow.cap.is_none() && follow.cap.is_some())
@@ -392,7 +386,7 @@ impl Feeds {
         )
     }
 
-    /// How many answers the host still owes a followed field.
+    /// docs/spec/fields/feeds.yaml, Tail
     pub(crate) fn owing(&self) -> usize {
         self.opens.len()
     }
@@ -418,8 +412,7 @@ impl Feeds {
         Ok(())
     }
 
-    /// docs/spec/fields/log.yaml, Seeded: `embedded:push open` of `name`, naming the digest of the
-    /// value the device holds as its proof.
+    /// docs/spec/fields/log.yaml, Seeded
     fn open(&mut self, session: &mut Session, name: &str) -> RemoteResult<()> {
         let Some(epoch) = session.epoch()? else {
             if let Some(held) = self.held.get_mut(name) {

@@ -1,5 +1,4 @@
-//! The scope a host publishes: its entries by subscription key, and how many read each retained
-//! result.
+//! docs/spec/sync/remote.yaml, Scoped
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;
@@ -9,10 +8,7 @@ use std::sync::Arc;
 
 use super::RemoteSubscription;
 
-/// A scope entry's key: the digest of its query, held once and shared by the scope, the rows
-/// lane's sets of entries and each page opened for it. A thin pointer, so each set of entries
-/// pays a word for it; the store keeps it as its thirty-two bytes, and its text is the digest in
-/// lowercase hex.
+/// docs/spec/sync/remote.yaml, Scoped
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key(Arc<value::Digest>);
 
@@ -21,7 +17,7 @@ impl Key {
         Self(Arc::new(super::remote_subscription_key(subscription)))
     }
 
-    /// The key a held page's record names, as [`Self::hex`] spells it.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub(crate) fn decode(text: &str) -> Option<Self> {
         value::Hex::array::<32>(text).map(|digest| Self(Arc::new(digest)))
     }
@@ -37,11 +33,7 @@ impl fmt::Debug for Key {
     }
 }
 
-/// The published scope, keyed once by each entry's subscription key when it is written, so no
-/// lookup re-encodes an entry, and counted by result key, so whether any entry still reads a
-/// retained result is a lookup, never a walk of the scope. The keys no entry reads any more are
-/// kept until the rows lane takes them, so a result whose last page left while an entry still
-/// read it is swept once that entry leaves or reads another key.
+/// docs/spec/sync/remote.yaml, Scoped
 #[derive(Default)]
 pub(crate) struct Scope {
     entries: BTreeMap<Key, Arc<RemoteSubscription>>,
@@ -60,7 +52,7 @@ impl Scope {
         self.entries.is_empty()
     }
 
-    /// Whether an entry reads the retained result `key`.
+    /// docs/spec/sync/remote.yaml, Scoped
     #[must_use]
     pub(crate) fn reads(&self, key: &str) -> bool {
         self.readers.contains_key(key)
@@ -82,7 +74,7 @@ impl Scope {
         }
     }
 
-    /// The result keys no entry has read since the last call.
+    /// docs/spec/sync/remote.yaml, Scoped
     pub(crate) fn unread(&mut self) -> BTreeSet<String> {
         std::mem::take(&mut self.unread)
     }

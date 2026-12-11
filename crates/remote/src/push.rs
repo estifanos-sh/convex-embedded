@@ -1,6 +1,4 @@
-//! A device's batch push (docs/spec/sync/push.yaml, Batch): the records it sends in one
-//! `embedded:push` call, each beside the mutation that authored it, and the deployment's answer for
-//! each.
+//! docs/spec/sync/push.yaml, Batch
 
 use storage::push::Image;
 use storage::{Epoch, QueuedPush};
@@ -15,17 +13,16 @@ use crate::{
     sync::{Returned, SerializedArgs, Value},
 };
 
-/// The keys a sent record names its mutation's function and seed under
-/// (docs/spec/sync/push.yaml, Sent), which the answer's log lines are named by.
+/// docs/spec/sync/push.yaml, Sent
 pub(crate) const SENT_FUNCTION: &str = "n";
 pub(crate) const SENT_SEED: &str = "s";
 
-/// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
+/// docs/spec/sync/push.yaml, Envelope
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplicaId(String);
 
 impl ReplicaId {
-    /// The store's 16-byte identity; `None` for the zero identity no replica owns.
+    /// docs/spec/sync/push.yaml, Envelope
     #[must_use]
     pub fn decode(bytes: [u8; 16]) -> Option<Self> {
         bytes
@@ -47,14 +44,11 @@ pub struct RuntimeWireIdentity {
     pub contract_id: String,
 }
 
-/// One queued local mutation: what its record travels with, everything its claim names
-/// (docs/spec/mutations/admission.yaml, Claim),
-/// and what the deployment's run of it must match or answer.
+/// docs/spec/mutations/admission.yaml, Claim
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
     pub mutation_id: String,
-    /// The first eight bytes of the push's logical fingerprint, which its claim names
-    /// (docs/spec/sync/push.yaml, Sent).
+    /// docs/spec/sync/push.yaml, Sent
     pub logical_fingerprint: [u8; 8],
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
@@ -62,50 +56,39 @@ pub struct PushEnvelope {
     pub args: Value,
     pub id_paths: Vec<String>,
     pub mutation_time_hlc: f64,
-    /// The id the device minted for each row it inserted, by ordinal.
+    /// docs/spec/sync/push.yaml, Sent
     pub id_allocations: Vec<String>,
     pub local_schedule_ids: Vec<String>,
     pub inserts: Vec<InsertRef>,
-    /// docs/spec/fields/log.yaml, Dot: the record's counter, the clock its ids start at and how
-    /// many it minted.
+    /// docs/spec/fields/log.yaml, Dot
     pub counter: u64,
     pub clock: u64,
     pub minted: u64,
-    /// docs/spec/fields/log.yaml, Written: the row each field it wrote logs.
+    /// docs/spec/fields/log.yaml, Written
     pub fields: Vec<FieldRow>,
-    /// Each held field it wrote, by its record counter in the held store
-    /// (`arch/writers/wcutover-wire.md`, Push): its row is minted at send.
+    /// docs/spec/fields/log.yaml, Hold, Written
     pub held: Vec<HeldEntry>,
     pub uploads: usize,
-    /// Each file its run stored and kept, by ordinal, with the call that stored it: the id the
-    /// device minted, which binding to the hosted id its upload answered rewrites.
+    /// docs/spec/files/upload.yaml, Bind
     pub files: Vec<storage::push::File>,
-    /// Each row the mutation wrote, by table and row id: the call names it by its hosted id.
+    /// docs/spec/sync/push.yaml, Answered
     pub written: Vec<(String, String)>,
-    /// The table and local row id of each row it wrote as the queue holds it, which binding to
-    /// hosted ids rewrites in `written`; the settlement addresses the device's rows by them.
+    /// docs/spec/sync/push.yaml, Answered
     pub local_images: Vec<(String, String)>,
-    /// Each row it wrote as the device holds it, in its images' order (docs/spec/sync/push.yaml,
-    /// Answered), bound to hosted ids as the call sends it.
+    /// docs/spec/sync/push.yaml, Answered
     pub rows: Vec<Wrote>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
-    /// docs/spec/fields/log.yaml, Reads: the rows of tables holding held fields its run read, by
-    /// table, each by its hosted id once the store maps it, which binding rewrites.
+    /// docs/spec/fields/log.yaml, Reads
     pub reads: Vec<(String, String)>,
-    /// docs/spec/fields/log.yaml, Prepared: each held field of those rows, as (table, row, name),
-    /// that holds a record of this device no fold folded, its row by its hosted id once the store
-    /// maps it, which binding rewrites.
+    /// docs/spec/fields/log.yaml, Prepared
     pub unfolded: Vec<(String, String, String)>,
-    /// docs/spec/sync/peers.yaml, Ranked: the room frames its commit built, one a room it wrote
-    /// rows of, each its keyring root, signed header and signature.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub frames: Vec<storage::room::Pushed>,
-    /// docs/spec/sync/peers.yaml, Departed: the sealed fields its run sealed again to a moved row's
-    /// new audience, each row by its hosted id once the store maps it, which binding rewrites.
+    /// docs/spec/sync/peers.yaml, Departed
     pub swaps: Vec<storage::Swap>,
 }
 
-/// docs/spec/fields/log.yaml, Prepared: `unfolded` past the fields the record's own held writes
-/// name, which the deployment reads as `S` already.
+/// docs/spec/fields/log.yaml, Prepared
 fn unnamed(
     unfolded: Vec<(String, String, String)>,
     held: &[HeldEntry],
@@ -220,10 +203,7 @@ impl PushEnvelope {
         })
     }
 
-    /// The record's entry in a batch: the mutation its device ran, its dot and the row each field
-    /// it wrote logs, and what its claim names, each list it holds nothing in absent
-    /// (docs/spec/sync/push.yaml, Sent), and the digest of each row it wrote, which the answer
-    /// names a row it left as the device holds it by (docs/spec/sync/push.yaml, Answered).
+    /// docs/spec/sync/push.yaml, Sent, Answered
     pub(crate) fn pushed(&self) -> Json<'_> {
         let mut entry = vec![("a", Json::Value(&self.args))];
         paged(
@@ -298,8 +278,7 @@ impl PushEnvelope {
         Json::Object(entry)
     }
 
-    /// docs/spec/sync/peers.yaml, Departed: the envelopes its run sealed again (`j`), each the row,
-    /// the field, the digest of the envelope it replaces and the envelope.
+    /// docs/spec/sync/peers.yaml, Departed
     fn swapped<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
         listed(
             entry,
@@ -319,10 +298,7 @@ impl PushEnvelope {
         );
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked, Superseded, Departed: the room frames its commit built
-    /// (`y`), each its room's id, signed header and signature and the rows it arrives, and the
-    /// claims its record makes (`z`), each the claimed writer and counter, the claimed frame and
-    /// the cells it overwrote in plain.
+    /// docs/spec/sync/peers.yaml, Ranked, Superseded, Departed
     fn rooms<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>) {
         let framed =
             |room: &str, header: &[u8], signature: &[u8; 64], arrivals: &[(String, String)]| {
@@ -399,9 +375,7 @@ impl PushEnvelope {
         );
     }
 
-    /// The id it minted for each row it inserted, in order, joined by `,` (docs/spec/sync/push.yaml,
-    /// Sent): a minted id holds no `,`, and one string bounds no count of inserts by Convex's
-    /// 8,192 items an array.
+    /// docs/spec/sync/push.yaml, Sent
     fn inserted(&self) -> Option<Json<'_>> {
         let (first, rest) = self.inserts.split_first()?;
         let mut text = String::with_capacity(
@@ -418,10 +392,7 @@ impl PushEnvelope {
         Some(Json::Owned(Value::String(text)))
     }
 
-    /// docs/spec/fields/log.yaml, Reads: the rows its run read as one string, each table's run of
-    /// rows its name and then each row's id, joined by `,`, the runs joined by `;`
-    /// (docs/spec/sync/push.yaml, Sent). One string bounds no count of rows by Convex's 8,192
-    /// items an array; neither separator is in a table's name or an id.
+    /// docs/spec/fields/log.yaml, Reads; docs/spec/sync/push.yaml, Sent
     fn read(&self) -> Option<Json<'_>> {
         let mut table = self.reads.first()?.0.as_str();
         let mut text = String::with_capacity(
@@ -443,9 +414,7 @@ impl PushEnvelope {
         Some(Json::Owned(Value::String(text)))
     }
 
-    /// The clock, ids minted, mutation and prints an entry names between its inserts and its
-    /// checkpoints: the logical fingerprint's eight bytes, then, where `rows`, each row's print
-    /// (docs/spec/sync/push.yaml, Sent).
+    /// docs/spec/sync/push.yaml, Sent
     fn named<'a>(&'a self, entry: &mut Vec<(&'static str, Json<'a>)>, rows: bool) {
         entry.push(("k", Json::Owned(count(self.clock))));
         if self.minted > 0 {
@@ -460,8 +429,7 @@ impl PushEnvelope {
         entry.push(("p", Json::Owned(Value::Bytes(prints))));
     }
 
-    /// docs/spec/mutations/admission.yaml, Asked: the record by its counter and seed, whose
-    /// answer a carrier's push left on its receipt.
+    /// docs/spec/mutations/admission.yaml, Asked
     pub(crate) fn asked(&self) -> Json<'_> {
         Json::Object(vec![
             ("counter", Json::Owned(count(self.counter))),
@@ -469,8 +437,7 @@ impl PushEnvelope {
         ])
     }
 
-    /// The entry of a record no call can carry: a call carrying it alone measures `bytes`, past
-    /// Convex's argument bound. The deployment answers it `limitExceeded` in Convex's words.
+    /// docs/spec/sync/push.yaml, Stub
     pub(crate) fn oversize(&self, bytes: usize) -> Json<'_> {
         self.stub((
             "o",
@@ -483,9 +450,7 @@ impl PushEnvelope {
         self.stub(("x", failed))
     }
 
-    /// A stub of the record: its dot and the mutation, with no edits, arguments or effects, and
-    /// `why` it travels so, which the deployment refuses without running it, spending the counter,
-    /// so the device archives the record as it archives any refusal.
+    /// docs/spec/sync/push.yaml, Stub
     fn stub<'a>(&'a self, why: (&'static str, Json<'a>)) -> Json<'a> {
         let mut entry = vec![
             ("a", Json::Owned(Value::Object(value::Object::default()))),
@@ -501,22 +466,21 @@ impl PushEnvelope {
     }
 }
 
-/// `items` as the entry's `key`, absent when it holds none (docs/spec/sync/push.yaml, Sent).
+/// docs/spec/sync/push.yaml, Sent
 fn listed<'a>(entry: &mut Vec<(&'static str, Json<'a>)>, key: &'static str, items: Vec<Json<'a>>) {
     if !items.is_empty() {
         entry.push((key, Json::List(items)));
     }
 }
 
-/// `items` as the entry's `key` in pages of at most Convex's 8,192 items an array, absent when it
-/// holds none (docs/spec/sync/push.yaml, Sent).
+/// docs/spec/sync/push.yaml, Sent
 fn paged<'a>(entry: &mut Vec<(&'static str, Json<'a>)>, key: &'static str, items: Vec<Json<'a>>) {
     if !items.is_empty() {
         entry.push((key, pages(items)));
     }
 }
 
-/// `items` in pages of at most Convex's 8,192 items an array.
+/// docs/spec/sync/push.yaml, Sent
 fn pages(items: Vec<Json<'_>>) -> Json<'_> {
     let mut pages = Vec::with_capacity(items.len().div_ceil(value::Limits::ARRAY_ITEMS));
     let mut page = Vec::new();
@@ -532,17 +496,14 @@ fn pages(items: Vec<Json<'_>>) -> Json<'_> {
     Json::List(pages)
 }
 
-/// `count` as the entry's `key`, absent when it is none (docs/spec/sync/push.yaml, Sent).
+/// docs/spec/sync/push.yaml, Sent
 fn counted(entry: &mut Vec<(&'static str, Json<'_>)>, key: &'static str, count: usize) {
     if count > 0 {
         entry.push((key, Json::Owned(ordinal(count))));
     }
 }
 
-/// docs/spec/fields/log.yaml, Written: one field's row a record logs, by its table and hosted row,
-/// with the capability the device holds of it (docs/spec/fields/log.yaml, Refused), and the
-/// argument its write took as the field's whole value with what its lowered frontier renders of it
-/// (docs/spec/fields/log.yaml, Lowered).
+/// docs/spec/fields/log.yaml, Written, Refused, Lowered
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldRow {
     pub table: String,
@@ -582,10 +543,7 @@ impl FieldRow {
     }
 }
 
-/// One held field a record wrote (`arch/writers/wcutover-wire.md`, Push): its table, row and
-/// name, the field's name in the store's held fields, its record counter there, the declared
-/// argument the write took as its whole value, the capability the device holds of it, and,
-/// once the call that carries it mints it, its row and the pair the row keyed against.
+/// docs/spec/fields/log.yaml, Hold, Written
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldEntry {
     pub table: String,
@@ -595,12 +553,11 @@ pub struct HeldEntry {
     pub counter: i64,
     pub argument: Option<String>,
     pub minted: Option<(Vec<Addressed>, crate::held::Pair)>,
-    /// Whether the record wrote the kind's empty value, a removal among them, which its replay's
-    /// removal or write of that value applies as authored (docs/spec/fields/log.yaml, Removed).
+    /// docs/spec/fields/log.yaml, Removed
     pub emptied: bool,
 }
 
-/// One container's row of a minted record: the container's address and its row's bytes.
+/// docs/spec/sync/push.yaml, Sent
 pub type Addressed = (Vec<String>, Vec<u8>);
 
 impl HeldEntry {
@@ -641,8 +598,7 @@ impl HeldEntry {
             entry.push(("emptied", Json::Owned(Value::Boolean(true))));
         }
         entry.push(("rowId", Json::Text(&self.row_id)));
-        // docs/spec/sync/push.yaml, Sent: one row a container the record wrote, which a field of
-        // more than 8,192 containers passes.
+        // docs/spec/sync/push.yaml, Sent
         entry.push((
             "rows",
             pages(
@@ -664,8 +620,7 @@ impl HeldEntry {
     }
 }
 
-/// A version as the deployment writes it: its counter, and its nonce as the 16 hex digits of
-/// the deployment's 8 random bytes (`component/chunked/store.ts`).
+/// docs/spec/fields/log.yaml, Hold
 pub(crate) fn version(version: crate::held::Version) -> Value {
     Object::default()
         .number(
@@ -676,11 +631,7 @@ pub(crate) fn version(version: crate::held::Version) -> Value {
         .finish()
 }
 
-/// The call's held member (`arch/writers/wcutover-wire.md`, Push): its writer, the markers its
-/// fence made durable, the writers of the placed records the device holds unfolded, whose status
-/// its chunks answer (docs/spec/sync/peers.yaml, Indexed, Released), whether its check reads every
-/// chunk, and the commit timestamp of the writer's last answered call, which the deployment
-/// trusts a stale view at or past (docs/spec/fields/log.yaml, Behind).
+/// docs/spec/sync/peers.yaml, Indexed, Released; docs/spec/fields/log.yaml, Behind
 pub(crate) struct HeldCall {
     pub writer: String,
     pub forget: Vec<String>,
@@ -725,7 +676,7 @@ impl HeldCall {
     }
 }
 
-/// Why the deployment refused a capability (`CAPABILITY_CODES`), each `EMBEDDED_INVALID_ARGUMENT`.
+/// docs/spec/fields/log.yaml, Refused
 pub(crate) const CAPABILITY_REFUSALS: [&str; 2] = ["capabilityMissing", "capabilityForeign"];
 
 /// docs/spec/sync/push.yaml, Forward
@@ -754,8 +705,7 @@ impl Forward<'_> {
     }
 }
 
-/// The epoch of the deployment's state a store replicated, as every push that writes names it:
-/// `null` before any reset (docs/spec/sync/reset.md, Pushed).
+/// docs/spec/sync/reset.md, Pushed
 pub(crate) fn epoch(epoch: &Epoch) -> Value {
     match epoch {
         Epoch::Before => Value::Null,
@@ -763,14 +713,7 @@ pub(crate) fn epoch(epoch: &Epoch) -> Value {
     }
 }
 
-/// A batch call's arguments (docs/spec/sync/push.yaml, Envelope): `embedded:push`'s
-/// `{ request }`, the replica and, where it is another, the root it was first minted as, which the
-/// id prefixes it inserts under belong to, the replica's records in counter order, `acked`, the
-/// newest counter whose answer the device holds, through which the deployment retires its
-/// receipts, `epoch`, the epoch of the deployment's state the store replicated
-/// (docs/spec/sync/reset.md, Pushed), and `partition`, the one the store stands in until an
-/// answer of the replica is held (docs/spec/mutations/admission.yaml, Partitioned). A `carried`
-/// batch pushes another replica's records (docs/spec/mutations/admission.yaml, Carried).
+/// docs/spec/sync/push.yaml, Envelope; docs/spec/sync/reset.md, Pushed; docs/spec/mutations/admission.yaml, Partitioned, Carried
 pub(crate) struct Batch<'a> {
     pub carried: bool,
     pub epoch: &'a Epoch,
@@ -779,16 +722,13 @@ pub(crate) struct Batch<'a> {
     pub root: &'a ReplicaId,
     pub runtime: &'a RuntimeWireIdentity,
     pub acked: Option<u64>,
-    /// docs/spec/sync/reclaim.yaml, Sealed: the writers the replica retired none of whose records
-    /// it holds queued, which the deployment admits nothing more of.
+    /// docs/spec/sync/reclaim.yaml, Sealed
     pub retired: &'a [[u8; 16]],
     pub held: Option<&'a HeldCall>,
-    /// docs/spec/mutations/admission.yaml, Asked: the counters it asks the answers of, if any;
-    /// an empty list measures what a call that asks will carry.
+    /// docs/spec/mutations/admission.yaml, Asked
     pub asked: Option<Vec<Json<'a>>>,
     pub records: Vec<Json<'a>>,
-    /// docs/spec/fields/log.yaml, Hold: the counter of the record its call goes first and the
-    /// backlog its last `held` answer named, which its resend's backlog must fall below.
+    /// docs/spec/fields/log.yaml, Hold
     pub waited: Option<(u64, u64)>,
 }
 
@@ -847,14 +787,13 @@ impl<'a> Batch<'a> {
         Json::Object(vec![("request", Json::Object(request))])
     }
 
-    /// The call's arguments as Convex measures them against its bound: the arguments array and
-    /// the request in it. Each record adds its entry's [`Json::measure`] to it.
+    /// docs/spec/sync/push.yaml, Sent
     pub(crate) fn measure(self) -> usize {
         2 + self.request().measure()
     }
 
     pub(crate) fn args(self) -> SerializedArgs {
-        // The wire carries a function's arguments `{ request }` as a one-element array.
+        // docs/spec/sync/link.yaml, Written
         let json = self.request();
         let mut out = String::with_capacity(json.size() + 2);
         out.push('[');
@@ -864,20 +803,17 @@ impl<'a> Batch<'a> {
     }
 }
 
-/// An ordinal as the double JavaScript reads it.
+/// docs/spec/sync/link.yaml, Written
 fn ordinal(ordinal: usize) -> Value {
     Value::Float64(Number::encode(i64::try_from(ordinal).unwrap_or(i64::MAX)))
 }
 
-/// A counter, clock or seq as the double JavaScript reads it: every one is a safe integer
-/// (`sequence::id`), so the double holds it exactly.
+/// docs/spec/sync/link.yaml, Written
 pub(crate) fn count(count: u64) -> Value {
     Value::Float64(Number::encode(i64::try_from(count).unwrap_or(i64::MAX)))
 }
 
-/// docs/spec/sync/push.yaml, Answered: one row a record wrote as its device holds it, `None` for
-/// a deletion, with the id the deployment names it by, the store's plain hash of it and its
-/// digest, the row's fingerprint by that id and hash.
+/// docs/spec/sync/push.yaml, Answered
 #[derive(Debug, Clone, PartialEq)]
 pub struct Wrote {
     pub table: String,
@@ -913,9 +849,7 @@ impl Wrote {
         }
     }
 
-    /// Names the row by `key`, the id the call names it by, once its values are bound, its print
-    /// under `sip`, its record's key, by `place`, its place among the record's inserts where the
-    /// record inserted it.
+    /// docs/spec/sync/push.yaml, Answered
     pub fn bind(&mut self, key: String, place: Option<usize>, sip: &value::Sip) {
         let row = match &self.value {
             Some(Value::Object(row)) => Some(row),
@@ -930,8 +864,7 @@ impl Wrote {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertRef {
     pub table: String,
-    /// The id the device minted for the row: its lineage id, which an id inside a collaborative
-    /// value names it by until and after the deployment inserts it.
+    /// docs/spec/sync/push.yaml, Answered
     pub local_id: String,
 }
 
@@ -940,15 +873,13 @@ pub struct RevisionCheckpoint {
     pub ordinal: usize,
     /// docs/spec/mutations/nested.yaml, Framed
     pub frame: Vec<storage::push::Call>,
-    /// `create`, `retain` or `restore`: the deployment judges it, and the push only tells a
-    /// restore by the revision it carries.
+    /// docs/spec/mutations/revisions.yaml, Archive, Restore
     pub operation: String,
     pub table: String,
     pub row_id: String,
-    /// The content address this device named its revision by for a `create` or `retain`, which
-    /// the settlement's revisions confirm or drop; the deployment derives its own.
+    /// docs/spec/mutations/revisions.yaml, Archive, Restore
     pub rev_id: Option<String>,
-    /// The revision a restore of a refused write carries: the deployment never held one it denied.
+    /// docs/spec/mutations/revisions.yaml, Archive, Restore
     pub revision: Option<Value>,
     /// docs/spec/mutations/revisions.yaml, Inserted
     pub insert: Option<usize>,
@@ -971,7 +902,7 @@ impl RevisionCheckpoint {
         Json::Object(fields)
     }
 
-    /// The `ordinal`th checkpoint the store queued, its revision as Convex JSON.
+    /// docs/spec/mutations/revisions.yaml, Archive, Restore
     fn decode((ordinal, checkpoint): (usize, storage::push::Checkpoint)) -> Self {
         Self {
             ordinal,
@@ -986,7 +917,7 @@ impl RevisionCheckpoint {
     }
 }
 
-/// docs/spec/mutations/nested.yaml, Framed: each call of the path, outermost first.
+/// docs/spec/mutations/nested.yaml, Framed
 fn framed(frame: &[storage::push::Call]) -> Json<'_> {
     Json::List(
         frame
@@ -1001,17 +932,12 @@ fn framed(frame: &[storage::push::Call]) -> Json<'_> {
     )
 }
 
-/// The only public codes a refused record may carry.
-///
-/// Server-provided reasons are deliberately neither accepted nor retained: they are arbitrary
-/// application text and must not cross the durable remote boundary.
+/// docs/spec/sync/push.yaml, Refused; docs/spec/sync/link.yaml, Failed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectionCode {
     Rejected,
     Inadmissible(storage::Refusal),
-    /// The deployment holds another claim under the record's counter, or settled and retired it
-    /// before the device held its answer: its outcome is not known here, and the rows the next
-    /// pull carries are the deployment's.
+    /// docs/spec/sync/reclaim.yaml, Refused
     Reclaimed,
 }
 
@@ -1025,8 +951,7 @@ impl RejectionCode {
         }
     }
 
-    /// The code's text (`packages/embedded/src/contract/codes.ts`), a refusal's cause where the
-    /// deployment's answer carries no reason of its own, as a bare `reclaimed` answer does.
+    /// docs/spec/sync/push.yaml, Refused; docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
@@ -1036,7 +961,7 @@ impl RejectionCode {
         }
     }
 
-    /// The closed rejection storage keeps on the settled mutation.
+    /// docs/spec/sync/push.yaml, Refused; docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub const fn rejection(self) -> storage::Rejection {
         match self {
@@ -1066,28 +991,26 @@ pub struct SettledUpload {
     pub url: String,
 }
 
-/// docs/spec/sync/push.yaml, Answered: one row a record's run wrote, as its answer names it.
+/// docs/spec/sync/push.yaml, Answered
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuthoritativeChange {
-    /// The row as the deployment holds it, `None` for a deletion.
+    /// docs/spec/sync/push.yaml, Answered
     Whole {
         table: String,
         row_id: String,
         fields: Option<value::Shared>,
     },
-    /// The record's row `at` as its device holds it, with the values the row holds of its
-    /// collaborative fields.
+    /// docs/spec/sync/push.yaml, Answered
     Same {
         at: usize,
         fields: Option<value::Shared>,
     },
 }
 
-/// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
+/// docs/spec/sync/link.yaml, Failed
 pub(crate) const PUSH_REASON_MAX: usize = storage::WIRE_REASON_CHARS;
 
-/// A batch call's answer, decoded: its records' answers, its room, and the chunks of each held
-/// field it folded in its write, by wire reference, undecoded until the held driver names them.
+/// docs/spec/sync/push.yaml, Answered, Carried
 pub(crate) struct Batched {
     pub(crate) answers: Vec<RecordAnswer>,
     pub(crate) room: usize,
@@ -1095,11 +1018,10 @@ pub(crate) struct Batched {
     pub(crate) trace: Hosted,
 }
 
-/// docs/spec/sync/status.yaml, Hosted: what a push call's transaction spent, as the deployment
-/// measured it.
+/// docs/spec/sync/status.yaml, Hosted
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Hosted {
-    /// Each segment of the call and the milliseconds it took on the deployment's timer.
+    /// docs/spec/sync/status.yaml, Hosted
     pub segments: Vec<(String, f64)>,
     pub read: u64,
     pub written: u64,
@@ -1130,39 +1052,35 @@ impl Hosted {
     }
 }
 
-/// One record's answer, decoded.
+/// docs/spec/sync/push.yaml, Answered
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordAnswer {
     pub outcome: Answer,
     pub ready_through: i64,
     pub clock: Option<u64>,
-    /// The deployment's bounded explanation of a refusal. Diagnostic only: it is reported on the
-    /// tick and never persisted, and the durable disposition stays the closed code.
+    /// docs/spec/sync/link.yaml, Failed
     pub reason: Option<String>,
-    /// A rejection's `ConvexError` data, kept on the mutation's receipt as its error's `data`.
+    /// docs/spec/errors/redaction.yaml, Settlement
     pub data: Option<std::sync::Arc<Value>>,
     pub inserts: Vec<SettledInsert>,
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
     pub revisions: std::sync::Arc<[storage::RemoteRevisionMap]>,
-    /// The rows the deployment's run of the record wrote, as it left them, but those `same` names.
+    /// docs/spec/sync/push.yaml, Answered
     pub authoritative: Vec<AuthoritativeChange>,
-    /// docs/spec/sync/push.yaml, Answered: the places of the rows the run left as their digests
-    /// name them, holding no collaborative value, as ascending ranges of the record's rows.
+    /// docs/spec/sync/push.yaml, Answered
     pub same: Vec<std::ops::Range<usize>>,
     /// docs/spec/fields/log.yaml, Stamped
     pub stamp: Option<u64>,
-    /// docs/spec/fields/log.yaml, Answered: the fields whose rows the record's push refused.
+    /// docs/spec/fields/log.yaml, Answered
     pub refused: Vec<String>,
-    /// The verdict of each held field the record wrote, in the record's order
-    /// (`arch/writers/wcutover-wire.md`, Push, the answer).
+    /// docs/spec/fields/log.yaml, Hold
     pub held: Vec<crate::held::Verdict>,
-    /// docs/spec/fields/log.yaml, Hold: a `held` record's row and bound.
+    /// docs/spec/fields/log.yaml, Hold
     pub wait: Option<Wait>,
 }
 
-/// docs/spec/fields/log.yaml, Hold, Owed: the row a `held` record waits on, the key `(ts, seq)`
-/// of its log's last row on the call's snapshot, and the backlog the call counted.
+/// docs/spec/fields/log.yaml, Hold, Owed
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wait {
     pub table: String,
@@ -1190,10 +1108,7 @@ impl Wait {
 }
 
 impl RecordAnswer {
-    /// A batch call's answers, one per record of `sent` it ran, in order, the room its transaction
-    /// held past them (docs/spec/sync/push.yaml, Carried), and the chunks of each held field it
-    /// folded in its write, by the field's wire reference (docs/spec/fields/log.yaml, Hold).
-    /// Each is read off the answer's encoding, and what a record keeps of it names its part.
+    /// docs/spec/sync/push.yaml, Carried; docs/spec/fields/log.yaml, Hold
     pub(crate) fn decode_batch<'a>(
         answer: &Returned,
         sent: impl ExactSizeIterator<Item = &'a PushEnvelope>,
@@ -1232,9 +1147,7 @@ impl RecordAnswer {
         })
     }
 
-    /// `record`'s answer (docs/spec/sync/push.yaml, Answered), `bytes` a part of `shared`: a
-    /// `readyThrough` it leaves absent is the record's own counter, and each insert it names, by
-    /// its place, the table of `record`'s insert there.
+    /// docs/spec/sync/push.yaml, Answered
     fn decode(shared: &value::Shared, bytes: &[u8], record: &PushEnvelope) -> RemoteResult<Self> {
         let wire = Spans::exact(
             bytes,
@@ -1337,15 +1250,14 @@ impl RecordAnswer {
         Ok(answer)
     }
 
-    /// docs/spec/fields/merge.yaml, Answered: an answer names a field only to refuse its row.
+    /// docs/spec/fields/merge.yaml, Answered
     fn refused_fields(items: Vec<&[u8]>) -> RemoteResult<Vec<String>> {
         each(items, |answered| {
             Spans::exact(answered, "answered field", &["field"])?.string("field")
         })
     }
 
-    /// A refused record's code: a handler's rejection keeps the `ConvexError` data it threw,
-    /// unless the receipt could not hold it, and a run past a Convex limit is inadmissible.
+    /// docs/spec/errors/redaction.yaml, Settlement; docs/spec/errors/codes.yaml, Inadmissible
     fn refused(
         &mut self,
         outcome: &str,
@@ -1356,8 +1268,7 @@ impl RecordAnswer {
         Ok(match (outcome, code, refusal) {
             ("rejected", "EMBEDDED_REJECTED", None) => {
                 if let Some(refused) = data.as_ref().and_then(storage::Rejection::refused) {
-                    // A receipt holds what the deployment's ledger holds; data past that bound is
-                    // refused as the deployment refuses it, keeping no data.
+                    // docs/spec/errors/redaction.yaml, Settlement
                     self.reason = Some(refused);
                     Answer::Refused(RejectionCode::Inadmissible(storage::Refusal::LimitExceeded))
                 } else {
@@ -1376,9 +1287,7 @@ impl RecordAnswer {
         })
     }
 
-    /// docs/spec/sync/push.yaml, Answered: each list the run made nothing in is absent, and the
-    /// inserts name the hosted id each of `record`'s inserts took by its place, `null` for one the
-    /// run made no row for.
+    /// docs/spec/sync/push.yaml, Answered
     fn effects(&mut self, effects: &[u8], record: &PushEnvelope) -> RemoteResult<()> {
         let effects = Spans::exact(
             effects,
@@ -1442,16 +1351,14 @@ impl RecordAnswer {
 }
 
 impl RecordAnswer {
-    /// The rows the answer names: those it carries and those its `same` ranges name.
+    /// docs/spec/sync/push.yaml, Sent
     #[must_use]
     pub fn rows(&self) -> usize {
         self.authoritative.len() + self.same.iter().map(ExactSizeIterator::len).sum::<usize>()
     }
 }
 
-/// docs/spec/sync/push.yaml, Answered: `runs`, how many of the record's `rows` places to pass and
-/// then how many to take, alternately, as the ascending ranges they take, each taking one or more
-/// and none past the record's rows.
+/// docs/spec/sync/push.yaml, Answered
 fn same(runs: &[&[u8]], rows: usize) -> RemoteResult<Vec<std::ops::Range<usize>>> {
     if runs.len() % 2 != 0 {
         return Err(RemoteError::protocol(
@@ -1487,8 +1394,7 @@ fn same(runs: &[&[u8]], rows: usize) -> RemoteResult<Vec<std::ops::Range<usize>>
     Ok(ranges)
 }
 
-/// docs/spec/sync/push.yaml, Answered: a place names one row of an answer, so no entry names one
-/// another entry or a `same` range names too.
+/// docs/spec/sync/push.yaml, Answered
 fn once(
     authoritative: &[AuthoritativeChange],
     same: &[std::ops::Range<usize>],
@@ -1531,14 +1437,14 @@ impl AuthoritativeChange {
     }
 }
 
-/// The part `bytes` of the answer `shared` holds, sharing its buffer.
+/// docs/spec/sync/link.yaml, Decoded
 fn part(shared: &value::Shared, bytes: &[u8]) -> RemoteResult<value::Shared> {
     shared
         .part(bytes)
         .ok_or_else(|| RemoteError::protocol("an answer's part lies outside it"))
 }
 
-/// Every item of a wire array, each decoded by `decode`.
+/// docs/spec/sync/link.yaml, Decoded
 fn each<'a, T>(
     items: impl IntoIterator<Item = &'a [u8]>,
     decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,
@@ -1546,9 +1452,7 @@ fn each<'a, T>(
     items.into_iter().map(decode).collect()
 }
 
-/// One held field's verdict, at its field's place in the record's held fields:
-/// `{ verdict, correction?, code? }`; `replaced` with no correction is a record retracted
-/// (docs/spec/fields/log.yaml, Prepared).
+/// docs/spec/fields/log.yaml, Prepared
 fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
     let entry = Spans::exact(bytes, "held verdict", &["verdict", "correction", "code"])?;
     Ok(match entry.word("verdict")? {
@@ -1556,8 +1460,7 @@ fn held_verdict(bytes: &[u8]) -> RemoteResult<crate::held::Verdict> {
         "replaced" if entry.present("correction").is_none() => crate::held::Verdict::Retracted,
         "replaced" => {
             let bytes = entry.bytes("correction")?;
-            // Checked, not kept: the chunks the answer carries hold the correction, and the tie a
-            // row derives for its own places reads no byte of it.
+            // docs/spec/fields/log.yaml, Hold
             sequence::chunk::op::Addressed::decode(&bytes, 0).map_err(|_| {
                 RemoteError::protocol("embedded:push held correction is unaddressed")
             })?;

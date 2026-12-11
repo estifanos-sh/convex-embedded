@@ -6,7 +6,7 @@ use storage::{WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH, WIRE_RECORD_TAG};
 use super::{LogLinesMessage, QueryId, SerializedArgs, SessionRequestSeqNumber, UdfPath};
 use crate::push::{SENT_FUNCTION, SENT_SEED};
 
-/// The kind of function whose answer carried the lines: Convex's `Q`, `M` and `A`.
+/// docs/spec/sync/hosted.yaml, Logs
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
     Query,
@@ -14,8 +14,7 @@ pub enum Function {
     Action,
 }
 
-/// The console output of one answer under the function it is printed for
-/// (docs/spec/sync/hosted.yaml, Logs).
+/// docs/spec/sync/hosted.yaml, Logs
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Logged {
     pub function: Function,
@@ -29,20 +28,19 @@ pub enum Asked {
     Query(QueryId),
 }
 
-/// The console output of one answer, before it is named by what the call carried.
+/// docs/spec/sync/hosted.yaml, Logs
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heard {
     pub function: Function,
     pub asked: Asked,
-    /// Whether the query's subscription had answered before this answer.
+    /// docs/spec/sync/hosted.yaml, Logs
     pub again: bool,
     path: UdfPath,
     args: SerializedArgs,
     lines: Vec<String>,
 }
 
-/// Lines named for the client that prints them: a replayed record's by its mutation, a held
-/// page's by the retained result its watches answer into.
+/// docs/spec/sync/hosted.yaml, Logs
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
     pub logged: Logged,
@@ -77,7 +75,7 @@ impl Heard {
         &self.lines
     }
 
-    /// The lines of a held page that runs `function` into the retained result `key`.
+    /// docs/spec/sync/hosted.yaml, Logs
     #[must_use]
     pub fn held(self, (function, key): (String, String)) -> Named {
         Named {
@@ -91,12 +89,7 @@ impl Heard {
         }
     }
 
-    /// Names the lines: a call's own path, or for a protocol call the application functions its
-    /// request carries. A batch's lines go to the record that wrote each, a line no record's tag
-    /// names (Convex's own: its log overflow notice, a limit's warning) to the record whose line
-    /// it follows, or the batch's first, as Convex's client prints every line of its call
-    /// (docs/spec/sync/hosted.yaml, Logs); `page` names the function and retained result of a
-    /// held page.
+    /// docs/spec/sync/hosted.yaml, Logs
     #[must_use]
     pub fn named(self, page: &dyn Fn(&str) -> Option<(String, String)>) -> Vec<Named> {
         let path = self.path.get();
@@ -183,8 +176,7 @@ impl Heard {
         grouped
     }
 
-    /// The run a line names and the line as Convex prints it: the tag leads the message, or
-    /// the label of a timer warning (`Timer '...' already exists`).
+    /// docs/spec/sync/hosted.yaml, Logs
     fn untagged(line: &str) -> Option<(&str, String)> {
         let (level, message) = line.split_once("] ")?;
         ["", "Timer '"].into_iter().find_map(|lead| {

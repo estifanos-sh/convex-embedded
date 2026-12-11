@@ -1,22 +1,20 @@
-//! Convex JSON written straight from the values a request already holds, borrowed where they are
-//! large, so a push's arguments are written once, never first copied into a value tree.
+//! docs/spec/sync/link.yaml, Written
 
 use crate::sync::Value;
 
-/// One JSON value of a request: a value it borrows or owns, text, a list, or an object
-/// whose fields the caller lists in key order, as a [`Value::Object`]'s are written.
+/// docs/spec/sync/link.yaml, Written
 pub(crate) enum Json<'a> {
     Value(&'a Value),
     Owned(Value),
     Text(&'a str),
-    /// JSON already written, as a pre-rendered entry.
+    /// docs/spec/sync/link.yaml, Written
     Raw(&'a str),
     List(Vec<Json<'a>>),
     Object(Vec<(&'static str, Json<'a>)>),
 }
 
 impl Json<'_> {
-    /// The length [`Json::write`] writes.
+    /// docs/spec/sync/link.yaml, Written
     pub(crate) fn size(&self) -> usize {
         match self {
             Self::Value(value) => storage::json::size(value),
@@ -36,8 +34,7 @@ impl Json<'_> {
         }
     }
 
-    /// The size Convex measures the value at ([`value::Value::size`]), which bounds a function's
-    /// arguments.
+    /// docs/spec/sync/link.yaml, Written
     pub(crate) fn measure(&self) -> usize {
         match self {
             Self::Value(value) => value.size(),

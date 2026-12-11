@@ -1,4 +1,4 @@
-//! What a link says: hello, headers, proofs, verdicts and the decisions they reach.
+//! docs/spec/sync/peers.yaml, Link, Forked, Released
 
 use storage::room::{Keep, Order, Room};
 
@@ -6,7 +6,7 @@ use super::types::{Message, Principal, statement};
 use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream, unpacked};
 
 impl Stream {
-    /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
+    /// docs/spec/sync/peers.yaml, Forked
     pub fn received(&mut self, link: u32, message: Message) -> Moved {
         if !self.links.contains_key(&link) {
             return Moved::default();
@@ -96,19 +96,7 @@ impl Stream {
         }
     }
 
-    /// A link's `hello`: the frames its vector shows it lacks, streamed, and the vector kept for its
-    /// `Undecided` (docs/spec/sync/peers.yaml, Link, Released).
-    ///
-    /// docs/spec/sync/peers.yaml, Forked: where this end holds an author's turn the far end named,
-    /// its chain there is compared with the far end's, and a difference answered with the headers
-    /// this end holds of that chain up to the turn; a proof this end holds of an author the vector
-    /// names is sent, once on the link.
-    ///
-    /// docs/spec/sync/peers.yaml, Room: the frames anchored past the log the far end holds are held
-    /// back until its tips show that log reaching them, so the entries they stand on cross first
-    /// and no honest frame waits there; none anchored on a root before the first it holds a log of
-    /// crosses. A link to an account a delete or `Remove` this end holds removed is answered
-    /// nothing: no frame, verdict, chain or proof.
+    /// docs/spec/sync/peers.yaml, Link, Released, Forked, Room
     pub(super) fn hello(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -166,9 +154,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: a link's chain exchange, each header verified under its
-    /// author's key and checked against the frames this end holds; one that does not verify is
-    /// forged and faults the link.
+    /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn compare(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -187,9 +173,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: the proof this end holds against `author`, sent on `link`
-    /// unless a proof of that cut or a lower one went on it already, or its far end's account is
-    /// one this end withholds from.
+    /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn prove(&mut self, order: &Order<'_, '_>, link: u32, author: Author) {
         if self.members.key(author).is_none() || !self.reaches(order.room, link) {
             return;
@@ -215,10 +199,7 @@ impl Stream {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: each proof the room order took since this last ran, kept
-    /// for the store and sent once on every link; the links of a device it convicts, other than
-    /// this end's own, then refused, the proof against it sent first, so it is no member here,
-    /// Fingers routes around it, and it holds the proof against itself.
+    /// docs/spec/sync/peers.yaml, Forked
     pub(super) fn proving(&mut self, order: &mut Order<'_, '_>) {
         let proved = order.room.proved();
         for author in proved {
@@ -243,8 +224,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a link's `Undecided`, the records its far end shows,
-    /// answered with the verdict this end holds of each, one page at most.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn undecided(
         &mut self,
         order: &Order<'_, '_>,
@@ -264,9 +244,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: each verdict this end holds of a frame `link`'s far end
-    /// holds that its device has not acknowledged, sent, so a member away while it went round holds
-    /// it at its next link and the verdict can retire once it says so.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn verdicts(&mut self, order: &Order<'_, '_>, link: u32) {
         let Some(far) = self.links.get(&link) else {
             return;
@@ -285,8 +263,7 @@ impl Stream {
         }
     }
 
-    /// The verdict of `author`'s frame at `turn` sent on `link`; its far end's device counts told
-    /// only once it says it holds it ([`Message::Holds`]), for a send may never arrive.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn verdict(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
         if !self.told.contains_key(&(author, turn)) || !self.reaches(order.room, link) {
             return;
@@ -304,7 +281,7 @@ impl Stream {
         });
     }
 
-    /// `link`'s far end holds `author`'s frame at `turn`: it sent it, asked of it, or was sent it.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn held_by(&mut self, link: u32, author: Author, turn: u32) {
         if let Some(far) = self.links.get_mut(&link) {
             let held = far.vector.entry(author).or_default();
@@ -312,17 +289,14 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a frame taken of which this end holds a verdict,
-    /// pruned since or taken again, is decided by it again.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn verdicted(&self, order: &mut Order<'_, '_>, author: Author, turn: u32) {
         if self.told.contains_key(&(author, turn)) && order.room.header(author, turn).is_some() {
             order.room.reject(author, turn);
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a foreign frame placed here asked of every other link
-    /// whose far end holds it, so a verdict that went round before this end held the frame comes
-    /// now.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn ask(&mut self, room: &Room, from: Option<u32>, author: Author, turn: u32) {
         if author == room.me() {
             return;
@@ -347,8 +321,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Released: a verdict whose frame this end let go retires once
-    /// every device the logs seat, its frame's author and this end aside, was told it.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn retire(&mut self, order: &Order<'_, '_>, key: (Author, u32)) {
         let Some(told) = self.told.get(&key) else {
             return;
@@ -365,21 +338,13 @@ impl Stream {
         self.kept.insert(key);
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the verdicts this end holds, of frames it holds and of
-    /// frames pruned while a seated device may not hold them.
+    /// docs/spec/sync/peers.yaml, Released
     #[must_use]
     pub fn rejections(&self) -> usize {
         self.told.len()
     }
 
-    /// docs/spec/sync/peers.yaml, Released, Signed: a `rejected` a link brought, taken only as its
-    /// author's account's: signed, of the frame this end holds, by a device key the room's logs
-    /// seat under the author's account, the author's own or, for a restored device's
-    /// predecessor, its successor's (docs/spec/sync/keys.yaml, Slot); one of a frame this end
-    /// does not hold is dropped, and one of this device's own records is not taken, for its own
-    /// deployment's answer alone decides it. A signature that does not verify is forged and
-    /// faults the link. A verdict this end then holds, or of a frame it let go and takes no more,
-    /// is acknowledged on the link that brought it.
+    /// docs/spec/sync/peers.yaml, Released, Signed; docs/spec/sync/keys.yaml, Slot
     pub(super) fn heard(
         &mut self,
         order: &mut Order<'_, '_>,
@@ -415,8 +380,7 @@ impl Stream {
         self.acknowledge(link, author, turn);
     }
 
-    /// docs/spec/sync/peers.yaml, Released: the verdict of `author`'s frame at `turn` that `link`
-    /// brought is held here, said back to its far end.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn acknowledge(&mut self, link: u32, author: Author, turn: u32) {
         self.out.push(Out::Send {
             link,
@@ -424,12 +388,7 @@ impl Stream {
         });
     }
 
-    /// docs/spec/sync/peers.yaml, Released: `author`'s `rejected` of its frame at `turn`, which this
-    /// end holds (with its body, its header alone, or waiting on its anchor), signed by its device
-    /// key: its writes leave every cell, so a decided frame never places again, offline or online;
-    /// the verdict is kept beside the frame in the store, and goes round once, to every link but
-    /// `from` this end does not withhold from, each far device counted told when it says it holds
-    /// it. Whether it was new here.
+    /// docs/spec/sync/peers.yaml, Released
     pub fn decide(
         &mut self,
         from: Option<u32>,
@@ -487,8 +446,7 @@ impl Stream {
         true
     }
 
-    /// `link`'s far end sent the verdict of `author`'s frame at `turn`, or said it holds it: its
-    /// device holds it.
+    /// docs/spec/sync/peers.yaml, Released
     pub(super) fn told_by(&mut self, order: &Order<'_, '_>, link: u32, author: Author, turn: u32) {
         let Some(told) = self.told.get_mut(&(author, turn)) else {
             return;
@@ -499,10 +457,7 @@ impl Stream {
         self.retire(order, (author, turn));
     }
 
-    /// docs/spec/sync/peers.yaml, Released: this device's deployment answered its own record
-    /// `principal` rejected. The frame of it this end holds, which this device or its predecessor
-    /// wrote under its account (docs/spec/sync/keys.yaml, Slot), is decided, the device key
-    /// signing the verdict that goes round.
+    /// docs/spec/sync/peers.yaml, Released; docs/spec/sync/keys.yaml, Slot
     pub fn rejected(
         &mut self,
         principal: Principal,
@@ -521,7 +476,7 @@ impl Stream {
         .1
     }
 
-    /// A frame a link sent by its writes' names: keyed by this end's cells and taken.
+    /// docs/spec/sync/link.yaml, Framed
     pub(super) fn named(
         &mut self,
         order: &mut Order<'_, '_>,

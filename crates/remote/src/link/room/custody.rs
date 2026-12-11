@@ -1,7 +1,4 @@
-//! docs/spec/sync/peers.yaml, Carried: the account scope's custody. With its lane down an end
-//! hands each own record its host would push to one linked device of its account that takes
-//! them, the one it already hands to or else the least author; an end takes them only while its
-//! own lane is up, and a record handed over a link that ends comes back.
+//! docs/spec/sync/peers.yaml, Carried
 
 use storage::push::Push;
 
@@ -10,9 +7,7 @@ use super::{Out, Stream};
 use crate::link::wire::Replica;
 
 impl Stream {
-    /// This end's lane to the deployment rose or fell, told to every link when it moved. Down, it
-    /// takes no record and drops those handed it its host has not taken; up, it hands no more and
-    /// its host pushes the rest itself.
+    /// docs/spec/sync/peers.yaml, Carried
     pub fn lane(&mut self, up: bool) {
         if self.lane == up {
             return;
@@ -41,7 +36,7 @@ impl Stream {
         }
     }
 
-    /// A link to `author` opened: an older one to it, which may be half open, takes no more.
+    /// docs/spec/sync/peers.yaml, Carried
     pub(super) fn superseded(&mut self, author: super::Author) {
         let older: Vec<u32> = self
             .links
@@ -74,8 +69,7 @@ impl Stream {
         }
     }
 
-    /// Hands the own record `push` to the link that takes this end's records, once; answers
-    /// whether a link takes them.
+    /// docs/spec/sync/peers.yaml, Carried
     pub fn hand(&mut self, replica: Replica, push: &Push) -> bool {
         if self.lane {
             return false;
@@ -107,12 +101,12 @@ impl Stream {
         true
     }
 
-    /// Whether a record handed over a link came back since this was last asked.
+    /// docs/spec/sync/peers.yaml, Carried
     pub fn returned(&mut self) -> bool {
         std::mem::take(&mut self.unhanded)
     }
 
-    /// The records links handed this end since its host last took them.
+    /// docs/spec/sync/peers.yaml, Carried
     pub fn carrying(&mut self) -> Vec<(Replica, Push)> {
         std::mem::take(&mut self.carrying)
     }

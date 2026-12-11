@@ -1,12 +1,4 @@
-//! docs/spec/sync/peers.yaml, Tree: the minimum spanning forest of the session's open links under
-//! `fnv(min(a, b), max(a, b))`, ties broken by the keys, so every end holding one link set holds
-//! one tree. A note moves at most one link of the set, so the forest is kept as each link joins or
-//! leaves it, never recomputed whole: a joining link replaces the heaviest tree link on the cycle
-//! it closes when it is lighter, a leaving tree link is replaced by the lightest link across the
-//! cut it opens, and with no ties that is the forest Kruskal's gives the set
-//! (`lean/Embedded/Peer.lean`, `kept_kruskal`). The forest is held as link-cut trees, so a joining
-//! link finds the heaviest link on its cycle in an amortized logarithm of its part; a leaving tree
-//! link walks the smaller of the two sides it leaves, the sides walked in turn.
+//! docs/spec/sync/peers.yaml, Tree
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,8 +8,7 @@ pub(super) type Key = [u8; 32];
 
 type Weight = (u64, Key, Key);
 
-/// A link's weight: `fnv(min, max)` in a principal's session, and in a room the first 8 bytes of
-/// `digest(room, min, max)` under `sync/room-weight` (docs/spec/sync/peers.yaml, Tree).
+/// docs/spec/sync/peers.yaml, Tree
 fn weight(room: Option<&Key>, a: &Key, b: &Key) -> Weight {
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
     let hash = if let Some(room) = room {
@@ -38,32 +29,30 @@ fn weight(room: Option<&Key>, a: &Key, b: &Key) -> Weight {
     (hash, *low, *high)
 }
 
-/// No node: the link-cut forest's node 0, never a member's or a link's.
+/// docs/spec/sync/link.yaml, Forest
 const NIL: u32 = 0;
 
 #[derive(Default)]
 struct Node {
     child: [u32; 2],
-    /// The splay parent, or for a splay tree's root the path parent.
+    /// docs/spec/sync/link.yaml, Forest
     parent: u32,
-    /// The splay subtree's order is reversed, not yet pushed to its children.
+    /// docs/spec/sync/link.yaml, Forest
     flip: bool,
-    /// The link this node stands for, none for a member.
+    /// docs/spec/sync/link.yaml, Forest
     weight: Option<Weight>,
-    /// The node of the heaviest link in the splay subtree, `NIL` for none.
+    /// docs/spec/sync/link.yaml, Forest
     heaviest: u32,
 }
 
-/// Sleator and Tarjan's link-cut trees over the tree's members and links, each link a node of its
-/// own between its ends, so the heaviest link on a path is one splay subtree's maximum and each
-/// operation costs an amortized logarithm of the part it touches.
+/// docs/spec/sync/link.yaml, Forest
 #[derive(Default)]
 struct Paths {
     nodes: Vec<Node>,
     free: Vec<u32>,
-    /// Scratch for [`Self::splay`]'s push from the splay root down.
+    /// docs/spec/sync/link.yaml, Forest
     stack: Vec<u32>,
-    /// The rotations, path switches and descents taken, for the gates.
+    /// docs/spec/sync/link.yaml, Counted
     steps: u64,
 }
 
@@ -103,7 +92,7 @@ impl Paths {
         if at == NIL { None } else { self.get(at).weight }
     }
 
-    /// Whether `at` is its splay tree's root.
+    /// docs/spec/sync/link.yaml, Forest
     fn top(&self, at: u32) -> bool {
         let up = self.get(at).parent;
         up == NIL || !self.get(up).child.contains(&at)
@@ -187,7 +176,7 @@ impl Paths {
         }
     }
 
-    /// Makes the path from `at`'s root to `at` one splay tree, `at` its root.
+    /// docs/spec/sync/link.yaml, Forest
     fn access(&mut self, at: u32) {
         let mut below = NIL;
         let mut walk = at;
@@ -202,7 +191,7 @@ impl Paths {
         self.splay(at);
     }
 
-    /// Makes `at` its tree's root.
+    /// docs/spec/sync/link.yaml, Forest
     fn evert(&mut self, at: u32) {
         self.access(at);
         self.at(at).flip ^= true;
@@ -229,7 +218,7 @@ impl Paths {
         self.at(a).parent = b;
     }
 
-    /// Cuts the tree edge `a`-`b`, which must be one.
+    /// docs/spec/sync/link.yaml, Forest
     fn cut(&mut self, a: u32, b: u32) {
         self.evert(a);
         self.access(b);
@@ -238,7 +227,7 @@ impl Paths {
         self.pull(b);
     }
 
-    /// The heaviest link on the path `a`-`b`, which must be in one tree.
+    /// docs/spec/sync/link.yaml, Forest
     fn heaviest(&mut self, a: u32, b: u32) -> Option<Weight> {
         self.evert(a);
         self.access(b);
@@ -247,8 +236,7 @@ impl Paths {
     }
 }
 
-/// A walk of one side of a cut tree link, a step at a time, so the two sides walk in turn and the
-/// smaller one ends the walk (docs/spec/sync/peers.yaml, Tree).
+/// docs/spec/sync/peers.yaml, Tree
 struct Side {
     seen: BTreeSet<Key>,
     next: Vec<Key>,
@@ -262,7 +250,7 @@ impl Side {
         }
     }
 
-    /// Visits one member, answering whether the side is walked whole.
+    /// docs/spec/sync/link.yaml, Forest
     fn step(&mut self, tree: &BTreeMap<Key, BTreeSet<Key>>, visits: &mut u64) -> bool {
         let Some(at) = self.next.pop() else {
             return true;
@@ -277,23 +265,21 @@ impl Side {
     }
 }
 
-/// The link set and its spanning forest, each as every member's neighbours, and the forest as
-/// link-cut trees, so a link that closes a cycle finds the heaviest link on it in a logarithm of
-/// the part.
+/// docs/spec/sync/link.yaml, Forest
 #[derive(Default)]
 pub(super) struct Forest {
-    /// The room whose finger links the set holds, none in a principal's session.
+    /// docs/spec/sync/link.yaml, Forest
     room: Option<Key>,
     set: BTreeMap<Key, BTreeSet<Key>>,
     tree: BTreeMap<Key, BTreeSet<Key>>,
-    /// Each member of the set's node in `paths`.
+    /// docs/spec/sync/link.yaml, Forest
     members: BTreeMap<Key, u32>,
-    /// Each tree link's node in `paths`, by its low and high key.
+    /// docs/spec/sync/link.yaml, Forest
     spans: BTreeMap<(Key, Key), u32>,
     paths: Paths,
-    /// The members and links the side and hop walks visited.
+    /// docs/spec/sync/link.yaml, Counted
     walks: u64,
-    /// Moves each time the tree does.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) version: u64,
 }
 
@@ -319,7 +305,7 @@ fn ends(a: &Key, b: &Key) -> (Key, Key) {
 }
 
 impl Forest {
-    /// The forest of room `room`'s finger links.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn room(room: Key) -> Self {
         Self {
             room: Some(room),
@@ -327,18 +313,17 @@ impl Forest {
         }
     }
 
-    /// The members and links the forest's walks visited, and the link-cut trees' steps, for the
-    /// gates (docs/spec/principles.yaml, Cost).
+    /// docs/spec/sync/link.yaml, Counted
     pub(super) const fn visits(&self) -> u64 {
         self.walks + self.paths.steps
     }
 
-    /// Whether the tree holds the link `a`-`b`.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn spans(&self, a: &Key, b: &Key) -> bool {
         self.tree.get(a).is_some_and(|near| near.contains(b))
     }
 
-    /// The links of `key` in the set.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn near(&self, key: &Key) -> Vec<Key> {
         self.set
             .get(key)
@@ -354,7 +339,7 @@ impl Forest {
         at
     }
 
-    /// A member that left the set leaves the link-cut forest, where it stands alone.
+    /// docs/spec/sync/link.yaml, Forest
     fn forget(&mut self, key: &Key) {
         if !self.set.contains_key(key)
             && let Some(at) = self.members.remove(key)
@@ -385,8 +370,7 @@ impl Forest {
         true
     }
 
-    /// The link `a`-`b` joins the set: it joins the tree when its ends are in two parts, and
-    /// otherwise replaces the heaviest link on the cycle it closes when it is lighter.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn insert(&mut self, a: &Key, b: &Key) {
         if a == b || !join(&mut self.set, a, b) {
             return;
@@ -409,8 +393,7 @@ impl Forest {
         }
     }
 
-    /// The link `a`-`b` leaves the set: a tree link is replaced by the lightest link across the
-    /// cut it opens, found among the links of the smaller side, the two sides walked in turn.
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn remove(&mut self, a: &Key, b: &Key) {
         if !part(&mut self.set, a, b) {
             return;
@@ -439,7 +422,7 @@ impl Forest {
         self.forget(b);
     }
 
-    /// The members of the smaller of the tree's parts holding `a` and `b`.
+    /// docs/spec/sync/link.yaml, Forest
     fn smaller(&mut self, a: &Key, b: &Key) -> BTreeSet<Key> {
         let mut ours = Side::new(a);
         let mut theirs = Side::new(b);
@@ -453,8 +436,7 @@ impl Forest {
         }
     }
 
-    /// One walk from `from`: each member its tree part reaches, with the neighbour of `from` the
-    /// tree's path to it leaves by (`lean/Embedded/Peer.lean`, `hops_toward`).
+    /// docs/spec/sync/link.yaml, Forest
     pub(super) fn hops(&mut self, from: &Key) -> BTreeMap<Key, Key> {
         let mut first: BTreeMap<Key, Key> = BTreeMap::new();
         let mut next = vec![*from];

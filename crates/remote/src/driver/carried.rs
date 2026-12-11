@@ -1,9 +1,4 @@
-//! docs/spec/mutations/admission.yaml, Carried: the records of another replica of this device's
-//! principal that the account scope released to push (docs/spec/sync/peers.yaml, Return), sent
-//! as carried batches under this device's partition. One call is on the wire at a time; the
-//! records released while it is take the next, each author's in counter order, so a carried run
-//! goes in the plain path's batches. Each wait ends on the call's answer, which the base client
-//! sends again over a reconnect as it does any mutation.
+//! docs/spec/mutations/admission.yaml, Carried; docs/spec/sync/peers.yaml, Return
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -21,9 +16,7 @@ use crate::push::{Batch, Hosted, PushEnvelope, ReplicaId};
 use crate::sync::{FunctionResult, SerializedArgs};
 use crate::{RemoteResult, RemoteTick, protocol};
 
-/// docs/spec/sync/peers.yaml, Carried: another device's record `push` as `replica`, the room frames
-/// its author signed as the account scope holds them, and `after`, this device's greatest queued
-/// commit sequence as it took the record.
+/// docs/spec/sync/peers.yaml, Carried
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carry {
     pub replica: Replica,
@@ -32,12 +25,7 @@ pub struct Carry {
     pub after: i64,
 }
 
-/// How the deployment answered one carried record, its replica's `counter`: `through` the
-/// counter its replica is admitted through when it answered one, the record `rejected` when its
-/// verdict spent the counter without its writes. One its author already pushed is answered from
-/// its receipt (docs/spec/mutations/admission.yaml, Resend), or `acked` or `reclaimed` once that
-/// receipt is retired or the claim is another's, and is admitted, writing nothing. A record
-/// admitted through nothing at or past its counter is returned, its author pushing it.
+/// docs/spec/mutations/admission.yaml, Resend
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CarriedAnswer {
     pub replica: [u8; 16],
@@ -46,8 +34,7 @@ pub struct CarriedAnswer {
     pub rejected: bool,
 }
 
-/// A carried batch's answer, decoded: each record's outcome and `readyThrough`, the room its
-/// transaction held past them, and its trace.
+/// docs/spec/sync/remote.yaml, Relayed
 struct Decoded {
     verdicts: Vec<(String, i64)>,
     room: usize,
@@ -59,8 +46,7 @@ struct Call {
     sent: Vec<Carry>,
 }
 
-/// What one turn took off an author's queue: the records sent, the call's arguments
-/// and those returned unpushed.
+/// docs/spec/sync/remote.yaml, Relayed
 #[derive(Default)]
 struct Taken {
     sent: Vec<Carry>,
@@ -72,13 +58,13 @@ struct Taken {
 pub(crate) struct Carries {
     queued: BTreeMap<[u8; 16], VecDeque<Carry>>,
     call: Option<Call>,
-    /// The records the last answer's transaction had room for past it.
+    /// docs/spec/sync/remote.yaml, Relayed
     room: Option<usize>,
     answers: Vec<CarriedAnswer>,
 }
 
 impl Carries {
-    /// Takes the records the session released since the last turn; answers whether any came.
+    /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn carry(&mut self, records: Vec<Carry>) -> bool {
         let moved = !records.is_empty();
         for record in records {
@@ -90,13 +76,12 @@ impl Carries {
         moved
     }
 
-    /// Every answer since the core last took them.
+    /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn answers(&mut self) -> Vec<CarriedAnswer> {
         std::mem::take(&mut self.answers)
     }
 
-    /// Sends the next author's queued records as one carried batch, once no call is on the wire
-    /// and the session knows the epoch its store replicated.
+    /// docs/spec/sync/remote.yaml, Relayed
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.call.is_some() || !session.open() {
             return Ok(());
@@ -147,9 +132,7 @@ impl Carries {
         Ok(())
     }
 
-    /// The front of one author's queue as a carried batch of at most `most` records within the
-    /// argument limit, in counter order: the first record the store cannot bind, or that names
-    /// another contract, goes back with every one behind it, which would answer out of order.
+    /// docs/spec/sync/remote.yaml, Relayed
     fn take(
         session: &Session,
         (epoch, low): (&storage::Epoch, Option<i64>),
@@ -237,10 +220,7 @@ impl Carries {
         Ok(taken)
     }
 
-    /// The deployment answered the call on the wire: each record it answered is admitted through
-    /// its `readyThrough` or returned, and those its transaction had no room for go first in the
-    /// next call, its trace told to `tick` (docs/spec/sync/status.yaml, Hosted). A call it failed
-    /// returns every record.
+    /// docs/spec/sync/status.yaml, Hosted
     pub(crate) fn answered(&mut self, result: &FunctionResult, tick: &mut RemoteTick) {
         let Some(Call { author, mut sent }) = self.call.take() else {
             return;
@@ -279,7 +259,7 @@ impl Carries {
         }
     }
 
-    /// Each record of `records` returned to its author unpushed.
+    /// docs/spec/sync/remote.yaml, Relayed
     fn returned(&mut self, records: &[Carry]) {
         self.answers
             .extend(records.iter().map(|record| CarriedAnswer {
@@ -290,9 +270,7 @@ impl Carries {
             }));
     }
 
-    /// A carried batch's answer: each record of `sent`'s outcome and `readyThrough`, absent where
-    /// it is the record's own counter (docs/spec/sync/push.yaml, Answered), the room its
-    /// transaction held past them, and its trace.
+    /// docs/spec/sync/push.yaml, Answered
     fn decode(value: &[u8], sent: &[Carry]) -> RemoteResult<Decoded> {
         let batch = Spans::exact(value, "carried answer", &["answers", "room", "trace"])?;
         let room = batch.index("room")?;

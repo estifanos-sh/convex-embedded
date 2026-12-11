@@ -1,19 +1,12 @@
-//! A keyring's sender records reconciled between two ends (docs/spec/sync/peers.yaml, Keyrings):
-//! range-based set reconciliation over the records' digests, so an exchange sends what the two
-//! ends' sets differ by and the ranges that find it, never the sets. A record is named by the
-//! leading 16 bytes of its own bytes' digest, which sign its generation and sender key's id: a
-//! sender key id reused under two generations names two records.
+//! docs/spec/sync/peers.yaml, Keyrings
 
 use storage::KeyringSender;
 use value::{Domain, Reader, Refusal, Writer};
 
-/// Nibbles in a record's id: a range this deep names one id.
+/// docs/spec/sync/link.yaml, Reconciled
 const DEPTH: u8 = 32;
 
-/// The sender records an end holds under one prefix of their ids: the prefix as its first `depth`
-/// nibbles (the rest zero), how many, and the XOR of their ids, which two ends holding one set
-/// agree on. A range of none asks the far end for every record it holds under the prefix; a range
-/// of one names its record's id.
+/// docs/spec/sync/link.yaml, Reconciled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Range {
     pub depth: u8,
@@ -27,7 +20,7 @@ fn nibble(id: &[u8; 16], at: u8) -> u8 {
     if at % 2 == 0 { byte >> 4 } else { byte & 0x0f }
 }
 
-/// The least and greatest ids under the first `depth` nibbles of `prefix`.
+/// docs/spec/sync/link.yaml, Reconciled
 fn bounds(depth: u8, prefix: &[u8; 16]) -> ([u8; 16], [u8; 16]) {
     let mut lo = *prefix;
     let mut hi = *prefix;
@@ -60,7 +53,7 @@ impl Range {
         }
     }
 
-    /// A range of none at `id`'s whole depth: an ask for the one record it names.
+    /// docs/spec/sync/link.yaml, Reconciled
     const fn asked(id: [u8; 16]) -> Self {
         Self {
             depth: DEPTH,
@@ -83,8 +76,7 @@ impl Range {
         }
     }
 
-    /// # Errors
-    /// A depth past an id's, or bytes that end early.
+    /// docs/spec/sync/link.yaml, Reconciled
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         let depth = u8::try_from(input.tag(u64::from(DEPTH) + 1)?).unwrap_or(DEPTH);
         let mut prefix = [0_u8; 16];
@@ -107,13 +99,13 @@ impl Range {
     }
 }
 
-/// One end's sender records of one keyring, by id.
+/// docs/spec/sync/link.yaml, Reconciled
 pub struct Senders<'h> {
     held: Vec<([u8; 16], &'h KeyringSender)>,
 }
 
 impl<'h> Senders<'h> {
-    /// The records of `held` under the keyring `root`, each by its id.
+    /// docs/spec/sync/link.yaml, Reconciled
     #[must_use]
     pub fn new(held: &'h [KeyringSender], root: &[u8; 32]) -> Self {
         let mut held: Vec<([u8; 16], &KeyringSender)> = held
@@ -128,7 +120,7 @@ impl<'h> Senders<'h> {
         Self { held }
     }
 
-    /// Every record this end holds, as one range: a tip's.
+    /// docs/spec/sync/link.yaml, Reconciled
     #[must_use]
     pub fn whole(&self) -> Range {
         Range::summed(0, [0; 16], &self.held)
@@ -141,9 +133,7 @@ impl<'h> Senders<'h> {
         self.held.get(start..end).unwrap_or_default()
     }
 
-    /// What the far end's ranges show (docs/spec/sync/peers.yaml, Keyrings): the records it lacks
-    /// of this end's, and the ranges this end answers with where it lacks the far end's or cannot
-    /// yet tell.
+    /// docs/spec/sync/peers.yaml, Keyrings
     #[must_use]
     pub fn answer(&self, far: &[Range]) -> (Vec<KeyringSender>, Vec<Range>) {
         let mut senders = Vec::new();
@@ -178,7 +168,7 @@ impl<'h> Senders<'h> {
         (senders, ranges)
     }
 
-    /// The sixteen ranges a nibble below `range` of the records `mine` holds under it.
+    /// docs/spec/sync/link.yaml, Reconciled
     fn split(range: &Range, mine: &[([u8; 16], &KeyringSender)]) -> Vec<Range> {
         let depth = range.depth + 1;
         let mut start = 0;

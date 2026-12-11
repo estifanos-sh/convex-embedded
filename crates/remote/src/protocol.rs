@@ -15,9 +15,7 @@ pub(crate) fn push_function() -> RemoteResult<RemoteFunction> {
     RemoteFunction::parse(WIRE_ENDPOINT_PUSH)
 }
 
-/// `answered`, the store's writer and the newest counter whose answer it holds, absent while it
-/// holds none (docs/spec/sync/drift.yaml, Diverged), and the writers it retired whose records a
-/// field holds yet (docs/spec/sync/reset.md, Denied), written straight to its JSON.
+/// docs/spec/sync/drift.yaml, Diverged; docs/spec/sync/reset.md, Denied
 pub(crate) fn identity_args(
     contract_ids: &[&str],
     answered: Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>,
@@ -50,8 +48,7 @@ pub(crate) fn identity_args(
     written(&Json::Object(vec![("request", Json::Object(request))]))
 }
 
-/// docs/spec/sync/contracts.yaml, Said: the standing read naming `contract_id`, written straight
-/// to its JSON, as it is subscribed once a session.
+/// docs/spec/sync/contracts.yaml, Said
 pub(crate) fn contract_args(contract_id: &str) -> SerializedArgs {
     written(&Json::Object(vec![(
         "request",
@@ -62,7 +59,7 @@ pub(crate) fn contract_args(contract_id: &str) -> SerializedArgs {
     )]))
 }
 
-/// A function's arguments as the wire carries them, a one-element array.
+/// docs/spec/sync/link.yaml, Written
 fn written(json: &Json<'_>) -> SerializedArgs {
     let mut out = String::with_capacity(json.size() + 2);
     out.push('[');
@@ -92,7 +89,7 @@ pub(crate) fn owed_args(rows: &[storage::Unshown]) -> RemoteResult<ConvexArgs> {
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
-/// docs/spec/fields/log.yaml, Owed, Hold: a `held` record's row key alone.
+/// docs/spec/fields/log.yaml, Owed, Hold
 pub(crate) fn owed_row_args(wait: &crate::push::Wait) -> ConvexArgs {
     let row = crate::codec::Object::default()
         .text("table", &wait.table)
@@ -129,9 +126,7 @@ pub(crate) fn unlogged_args(rows: &[storage::Asked]) -> RemoteResult<ConvexArgs>
     Ok(::value::Object::from([("request".to_owned(), request)]))
 }
 
-/// Whether a refusal is the deployment's state being reset to the contract this build speaks
-/// (docs/spec/sync/reset.md, Refused): `EMBEDDED_PROTOCOL_MISMATCH` expecting this contract, which
-/// a query answers until the reset's last slice re-runs it.
+/// docs/spec/sync/reset.md, Refused
 pub(crate) fn reset_refusal(error: &ConvexError) -> bool {
     let Value::Object(data) = &error.data else {
         return false;

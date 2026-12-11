@@ -1,13 +1,4 @@
-//! The deployment's own queries and mutations the application calls, on the session's socket as
-//! Convex's client runs them (convex-js `browser/sync/client.ts`, `request_manager.ts`): a query
-//! joins the session's query set and every transition that moves its result hands it on, the
-//! results one transition moved together; a mutation goes in request order, is sent again on each
-//! new connection while unanswered, and is answered only once the device reads the timestamp it
-//! committed at (docs/spec/sync/hosted.yaml, Resolved), so the queries it changed answer first.
-//! The session is the core's one, so a mutation a driver ended before its answer goes again on the
-//! next under the same request id, and the deployment runs it once (convex-backend
-//! `crates/model/src/session_requests`). A forward is the one mutation a close naming a limit is
-//! laid on rather than sent again (docs/spec/sync/push.yaml, Forward).
+//! docs/spec/sync/hosted.yaml, Resolved; docs/spec/sync/push.yaml, Forward
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -22,26 +13,23 @@ use super::ops::Waiter;
 use super::session::Session;
 use super::{ActionEnd, Answered, Effect};
 
-/// The host's queries and its mutations waiting for the transition that reads them back.
+/// docs/spec/sync/remote.yaml, Called
 #[derive(Default)]
 pub(crate) struct Hosted {
-    /// Each query the host subscribed, by the id it named it with, and the stamp of the result
-    /// last handed on for it.
+    /// docs/spec/sync/remote.yaml, Called
     queries: BTreeMap<u64, (SubscriberId, Option<u64>)>,
-    /// The host's queries by the query on the wire they share.
+    /// docs/spec/sync/remote.yaml, Called
     wired: BTreeMap<QueryId, BTreeSet<u64>>,
-    /// The newest result stamp handed on.
+    /// docs/spec/sync/remote.yaml, Called
     stamp: u64,
-    /// Mutations the deployment committed, with their answers, until the device reads their
-    /// timestamps: Convex's `Completed` requests.
+    /// docs/spec/sync/remote.yaml, Called
     landing: Vec<(u64, Timestamp, FunctionResult)>,
-    /// The calls sent as forwards, until answered (docs/spec/sync/push.yaml, Forward).
+    /// docs/spec/sync/push.yaml, Forward
     forwards: BTreeSet<u64>,
 }
 
 impl Hosted {
-    /// Adds the host's query `query` to the query set; a result the set already holds for it is
-    /// handed on at once.
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn subscribe(
         &mut self,
         session: &mut Session,
@@ -87,16 +75,14 @@ impl Hosted {
         session.base.unsubscribe(subscriber);
     }
 
-    /// The host's queries sharing the wire query `query`.
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn sharing(&self, query: QueryId) -> Vec<u64> {
         self.wired
             .get(&query)
             .map_or_else(Vec::new, |queries| queries.iter().copied().collect())
     }
 
-    /// Sends the host's mutation `call` in request order: under `request` when an earlier driver
-    /// of the core's session numbered it, else numbered now, `receipt` kept as the first socket
-    /// takes it (docs/spec/runtime/tabs.yaml, Hosted).
+    /// docs/spec/runtime/tabs.yaml, Hosted
     pub(crate) fn mutation(
         session: &mut Session,
         call: u64,
@@ -121,15 +107,12 @@ impl Hosted {
         session.need()
     }
 
-    /// The host's mutation `call` goes as a forward.
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn forwarded(&mut self, call: u64) {
         self.forwards.insert(call);
     }
 
-    /// docs/spec/sync/push.yaml, Forward: a close naming one of Convex's limits laid on a forward,
-    /// the first mutation the socket was handed still unanswered with no action unanswered beside
-    /// it, refuses the forward `limitExceeded` rather than send it again: the run crosses the limit
-    /// again on every socket. A close laid on any other call is left to its lane.
+    /// docs/spec/sync/push.yaml, Forward
     pub(crate) fn lost(&mut self, session: &mut Session) {
         let Some((_, request)) = session.lost else {
             return;
@@ -151,8 +134,7 @@ impl Hosted {
         });
     }
 
-    /// The deployment answered the mutation `call`: a failure at once, a commit once the device
-    /// reads its timestamp (`land`).
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn answered(
         &mut self,
         session: &mut Session,
@@ -172,13 +154,12 @@ impl Hosted {
         }
     }
 
-    /// Whether a mutation the deployment committed waits for the device to read its commit.
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) const fn landing(&self) -> bool {
         !self.landing.is_empty()
     }
 
-    /// Answers each mutation whose commit the device reads at `through`
-    /// (docs/spec/sync/hosted.yaml, Resolved).
+    /// docs/spec/sync/hosted.yaml, Resolved
     pub(crate) fn land(&mut self, session: &mut Session, through: Timestamp) {
         let landing = std::mem::take(&mut self.landing);
         for (call, ts, result) in landing {
@@ -193,8 +174,7 @@ impl Hosted {
         }
     }
 
-    /// A transition applied: every query of the host's whose result it moved is handed on, all
-    /// together.
+    /// docs/spec/sync/remote.yaml, Called
     pub(crate) fn transitioned(&mut self, session: &mut Session) {
         let results = session.base.latest_results();
         let mut moved = Vec::new();
@@ -222,8 +202,7 @@ impl Hosted {
         }
     }
 
-    /// The driver ends: a mutation committed is answered with its result, and one unanswered
-    /// with its number, for the host to send again under it.
+    /// docs/spec/sync/remote.yaml, Ended
     pub(crate) fn ended(&mut self, session: &mut Session) {
         self.forwards.clear();
         for (call, _, result) in std::mem::take(&mut self.landing) {
@@ -242,8 +221,7 @@ impl Hosted {
     }
 }
 
-/// The refusal of a forward whose socket closed naming `limit`, as the deployment refuses a run that
-/// crosses one: `EMBEDDED_INADMISSIBLE` `limitExceeded` (docs/spec/errors/codes.yaml).
+/// docs/spec/sync/remote.yaml, Called
 #[cold]
 #[optimize(size)]
 #[inline(never)]

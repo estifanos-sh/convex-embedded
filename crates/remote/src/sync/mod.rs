@@ -1,6 +1,4 @@
-//! The Convex sync protocol without IO: the messages the driver sends and receives, their JSON
-//! codec, and the client state machine that orders a session's query set, identity and
-//! mutations.
+//! docs/spec/sync/link.yaml, Driven, Chains
 
 mod client;
 mod inbound;

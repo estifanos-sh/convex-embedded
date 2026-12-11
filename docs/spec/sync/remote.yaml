@@ -1,0 +1,411 @@
+# Remote: the replication driver's session, rows and ops (`crates/remote/src/driver`), the
+# state machine a host advances (sync/driver.yaml, Inputs) over the core's one Convex session.
+
+Turn:
+  rule: >-
+    Every input is one turn of bounded work that returns: it settles what the socket delivered,
+    takes up the feeds' and held fields' answers, lets the push lane send its next batch, brings
+    the pages in line with the scope, lands the page writes the lanes staged, and releases what
+    settled, each release a run of store jobs of at most 256 settled rows. The driver touches no
+    socket and holds no timer, task or channel: it appends the effects the turn asks for, in
+    order, and answers the turn's pull calls with what remains pending. What a turn did reaches
+    the host as one tick, observed whenever it moved anything, its pending count alone included,
+    and handed over before the credit for the next frame, so the host never takes a frame ahead of
+    what the one before it did.
+  from:
+    [sync/driver.Inputs, sync/driver.Ends, sync/frames.Credit, principles.Events, principles.Cost]
+
+Ended:
+  rule: >-
+    The driver lives until its host closes it or a failure no turn outlives ends it, closed or
+    ended by the error every later call answers; a panic its host caught ends it the same way.
+    A closed driver answers its close calls once no POST it issued is unanswered, each answer
+    that comes settling as its upload's receipt, and a second close answers as the first. Ending
+    lets go of the uploads it holds claimed, answers every call still waiting (a committed
+    mutation with its result, an unanswered one with its request number and whether a socket took
+    it, for the next driver to send again), hands the host what the turn settled before it failed,
+    and never connects again; the client started in its place waits for the backoff.
+  from: [sync/driver.Post, sync/auth/switch.Ends, sync/hosted.Session, principles.NoLoss]
+
+Called:
+  rule: >-
+    The host's calls run as Convex's client runs them. An action goes once on the session's
+    socket, now or on the connection being opened, and is never sent again: refused
+    `EMBEDDED_OFFLINE` while the session cannot reach the deployment, ended by the link's failure
+    when no socket took it, and lost when the socket that took it goes ("Connection lost while
+    action was in flight"). A mutation goes in request order, is sent again on each new
+    connection while unanswered, and is answered once the session's queries read the timestamp it
+    committed at, so the queries it moved answer first. A query joins the query set, a result the
+    set already holds handed on at once, and the results one transition moved reach the host
+    together as Convex's consistent view; a query subscribed again replaces it. In-flight counts
+    are Convex's: the application's mutations and its actions, never the protocol's own requests
+    or the push batches, with the wall instant the oldest was requested at.
+  from: [principles.Convex, sync/hosted.Resolved, sync/hosted.Action, sync/driver.Ends]
+
+Numbered:
+  rule: >-
+    Every connection resumes the core's one session, so the deployment knows a mutation sent
+    again, on a new connection or by a later driver, by the session and its request id. Every
+    request id handed to a socket is recorded numbered in the store first, so no later driver
+    numbers one again; a request an earlier driver numbered goes again under its number, and a
+    mutation a client may replay has its receipt kept before it is sent.
+  from: [sync/hosted.Session, principles.NoLoss]
+
+Clocked:
+  rule: >-
+    The driver keeps exactly the three clocks Principle 3 leaves, each Convex's own: the reconnect
+    backoff, the silence close of the socket it waits on, and the store's next deadline, whose job
+    is the core's to run. It does their arithmetic over the time each call hands it and names the
+    earliest instant it must be woken at, firing what came due, each clock a turn of its own. The
+    backoff's first wait follows how the last connection ended (a key of Convex's
+    `serverDisconnectErrors`, the client's own close, or Convex's default), doubles for each
+    failure in a row up to `Clocks::LONGEST_MS`, is jittered by up to half either way from the top
+    53 bits of the core's entropy, and counts failures until the session syncs past them; while
+    the network is down a wait on it has no instant, and the network coming up ends it at once.
+    Silence is measured from a connect, an open and each frame taken, only while the core waits on
+    that socket, held while a frame waits in the host's queue. A frame that could not be sent
+    closes the socket as Convex's `closeAndReconnect("FailedToSendMessage")` does.
+  from:
+    [
+      sync/driver.Clocks,
+      sync/driver.Backoff,
+      sync/driver.Silence,
+      mutations/online.Offline,
+      principles.Events,
+    ]
+
+Retried:
+  rule: >-
+    Each lane that waits after a failure (the identity reads, the upload and download walks)
+    stands clear, waiting for the reconnect clock, or retrying after it fired until what failed
+    succeeds; the clock fires or the network comes up to end every such wait at once, and the
+    failures start over once everything that failed has succeeded and the session has synced past
+    its last reconnect (`hasSyncedPastLastReconnect`). The clock outlives the replication client
+    that armed it, so a client started after one that failed waits its turn.
+  from: [Clocked, sync/driver.Backoff, principles.Explicit]
+
+Linked:
+  rule: >-
+    A session that never connected connects at the first need, and one down after a failure
+    waits for its clock or the network (sync/driver.yaml, Link, Down). A socket that opens proves
+    the network up, and the session's identity, its query set and every unanswered mutation go
+    first on it, since the deployment holds none of it there; messages queued with no socket open
+    wait, the next connection sending the session's state whole. A frame of a socket the session
+    no longer holds is stale, one the protocol refuses restarts the socket, and the network going
+    down lets the socket go. The session counts its failed attempts in a row, none while a socket
+    the deployment answered stands, and reports whether its socket is open and why its last
+    connection ended, as Convex's `isWebSocketConnected` and `lastCloseReason`.
+  from: [sync/driver.Link, sync/driver.Down, sync/driver.Ends, principles.Convex]
+
+Tokens:
+  rule: >-
+    A connection asks the provider for a token only when the session holds none, forced fresh
+    after the deployment refused one; a plain reconnect sends the token it holds, so no host keeps
+    a token of its own. An `AuthError` forces the next token, and one identical to the token just
+    refused ends the provider (Convex's `isNewAuth`); past two fresh tokens refused before one is
+    confirmed (`MAX_TOKEN_CONFIRMATION_ATTEMPTS`) the session gives its provider up and runs
+    signed out. An `AuthError` the token update did not cause while a token awaits confirmation,
+    or of an identity version the session moved past, is not the current token's. A provider that
+    fails leaves the session down until the clock, so no authenticated work replays on an
+    unauthenticated socket. Authenticating in place lets go of the token and identity read the
+    replaced provider still waits on and opens a socket still opening again under the new
+    provider's token.
+  from:
+    [
+      sync/auth/switch.InPlace,
+      sync/auth/switch.Refused,
+      sync/auth/switch.Confirmation,
+      sync/auth/switch.Stale,
+      principles.Convex,
+    ]
+
+Identified:
+  rule: >-
+    `embedded:pull identity` answers the wire contract it accepts, the partition key it names (the
+    unauthenticated one when it names none), the user identity and its Convex Auth user, and the
+    deployment's metadata (`name`, a `region` of text or null, `class`), which the store adopts.
+    Until a read accepts the session's identity the push, seed and upload answers wait held, and
+    after an answer that does not accept no push goes. An untyped refusal of the read's shape is
+    the deployment's `embedded:pull` of another release (sync/replication.yaml, Mismatch), any
+    other untyped failure is tried again, and the session names this build's contract once, in the
+    query set its first pull read joins (sync/contracts.yaml, Said). The read names the store's
+    writer from its first read, the newest counter it holds an answer of and each retired writer a
+    field still holds a record of, and is subscribed again once those move, a move while no read
+    stands owed to the next.
+  from:
+    [
+      sync/replication.Mismatch,
+      sync/replication.Unaccepted,
+      sync/contracts.Said,
+      sync/auth/switch.Paused,
+      sync/auth/partitions.Principal,
+    ]
+
+Resets:
+  rule: >-
+    The identity read answering `reset` sends a `reset` on its first such answer, a stalled one,
+    or any while a refused `reset` is owed; answering otherwise sends the owed one at once. A
+    refusal of a `reset` while no identity read is outstanding reads the identity again, since the
+    stamp may have moved. The round trips the deployment refused while its state is reset are
+    held and sent again in request order, each under a new request number, once a read answers
+    that no reset runs. A read that says no reset runs and names another epoch than the store
+    replicated ends the instance, the writes it denied kept `rejected` first; only an answer of a
+    contract this build speaks names an epoch, and a store that never read one takes it.
+  from:
+    [sync/driver.Reset, sync/reset.Begin, sync/reset.Epoch, sync/reset.Denied, sync/reset.Adopted]
+
+Routed:
+  rule: >-
+    The console output a frame carries is named and released to the clients that print it before
+    the answer the frame carries is routed: the host's call that asked for it, the host's queries
+    it answers, the author of a record a batch ran, or the watches answering into the retained
+    result a held page files under.
+  from: [sync/hosted.Logs, sync/hosted.Printed]
+
+Tabled:
+  rule: >-
+    The core's one operation table, lent to each driver and returned when it retires, names every
+    effect a completion answers and every round trip a frame answers by the id the answer carries
+    and what that answer continues, once. Each lane holds at most one round trip on the wire;
+    identity reads, resets, actions and mutations, directory, keyring and carried calls each have
+    a kind of their own. A POST outlives the driver that issued it and only its answer ends it; a
+    transfer the host asked for holds what the host moves bytes of until it lets go; a token the
+    core reads to admit an identity outside any session is the core's, which a driver ending leaves.
+  from: [sync/driver.Operations, sync/driver.Post, sync/pages.Cost, principles.Explicit]
+
+Scoped:
+  rule: >-
+    A host publishes its hosted subscriptions as changes to one scope, a new driver holding none.
+    A subscription is the query the deployment re-runs to authorize, scope and pull its state:
+    its function, its arguments with validator-derived local ids translated to hosted ids, its
+    retained result's key, and its cursor and end pin, each boxed since almost no entry has one.
+    Its key is the 32-byte digest of its function, arguments and cursor, whose binary encoding
+    orders an object's fields by name, shared by the scope, the lane's sets and each page opened
+    for it and spelled in lowercase hex; the end pin is no part of it, so a pin that moves re-opens
+    the entry's pages in place. Held pages serve an unpaginated query or a page of a whole number
+    of at least one rows, and refuse any other entry for as long as it stays in the scope. The
+    scope counts its entries by retained result, so whether any entry still reads a result is a
+    lookup, and keeps the keys no entry reads any more until the rows lane sweeps them.
+  from: [sync/pages.Held, queries/pagination.Pin, queries/pagination.Repin, principles.Cost]
+
+Positioned:
+  rule: >-
+    An entry's pages are one ordered range by position: segments of four hex digits, empty for the
+    page the entry opened, a split's pieces extending the position of the page they split from and
+    sorting before the entry's next page. The entry's result is every page's part in position
+    order. A later page continues a held one at its continue cursor while it is not done, or after
+    the row its last item is, each found by one lookup; the cursor, not the items, says where a
+    page ends (sync/pages.yaml, Stand).
+  from: [sync/pages.Stand, sync/pages.Order, queries/pagination.Provisional, principles.Cost]
+
+Opened:
+  rule: >-
+    The rows lane's pass opens a page for every entry that holds none, a later page once the page
+    it continues is held, so holding a page wakes only its dependents; a later page whose cursor
+    continues no held page and no pending page of its query is orphaned, refused on its own query
+    once, and the rows its retained result alone named are released. The entries an application
+    waits on open beside the pass in the turn they arrive (sync/pages.yaml, Order), each waiting
+    once, their queue let go of whole once empty; the pages to re-run wait once each, in order,
+    whether one waits a lookup. A reconcile asked for while one is under way, or while the lane's
+    request is on the wire, runs once it ends, and every page a pass opened or re-ran is watched
+    before the pass settles. An entry whose pin moved opens again pinned where the device now pins
+    it, the pages already ending there kept.
+  from: [Positioned, sync/pages.Order, sync/pages.Watch, queries/pagination.Repin, principles.Cost]
+
+Refusals:
+  rule: >-
+    An entry stands invalid, refused by its handler, refused by the store even after a whole
+    re-read, orphaned, or withheld by its open's typed refusal (sync/pages.yaml, Withheld). Each
+    refusal is reported once, by the retained result its query answers, with its text and the
+    code, refusal and `ConvexError` data the deployment typed it with; a store-refused page is
+    read whole again only on its next changed answer or a reconnect, and a withheld entry only on
+    a reconnect, never on a clock. Each entry whose first page landed is reported, so a host
+    holding it anew learns its retained result is the deployment's copy again.
+  from:
+    [
+      sync/pages.Withheld,
+      sync/pages.Owed,
+      queries/watches.StoreRefused,
+      principles.Events,
+      principles.Typed,
+    ]
+
+Watched:
+  rule: >-
+    Each held page is kept current by one `rows` watch naming the rows and part it holds, shared
+    by the pages naming one span and held state; a subscribe changes only the pages that came and
+    went. A watch's answers are taken up only once every page write the lane staged has landed, a
+    watch naming other rows than its page holds is replaced first, and an answer fenced by the
+    newest push the deployment answered waits until the results reach that push. Each page's
+    currency (unread since it opened, read at a deployment time and behind, or current) is
+    counted, so the deployment time every held page has answered at or after is a lookup.
+  from:
+    [
+      sync/pages.Watch,
+      sync/pages.Applied,
+      sync/pages.Quiet,
+      queries/watches.Settled,
+      principles.Cost,
+    ]
+
+Restored:
+  rule: >-
+    The pages the store holds are taken up once, as the driver opens, and the rows of a store
+    subscription that is no page it knows (a write that landed without its record) are deleted. A
+    page restored whose query no scope of this session names stays held, its retained result kept
+    current from its own record, until the application holds and drops its query again; only an
+    entry a scope written this session named closes its pages on leaving. A superseded page's
+    record is forgotten before any page write staged after it, and its rows kept until every scope
+    entry holds a page again. A retained result no page files and no entry reads is deleted ahead
+    of the writes a turn stages.
+  from: [sync/pages.Held, sync/pages.CatchUp, sync/pages.Closed, principles.NoLoss]
+
+Staged:
+  rule: >-
+    The page writes a turn owes the store are queued per subscription, in staging order, a write
+    restaged behind its own skipping its earlier generation; each commit applies the next queued
+    write and every held write behind it that names no row the deployment must name first. Each
+    write carries a receipt no other write of its page carried, so a write that may not have
+    committed resolves as applied only when its page holds that receipt. A write the store refused
+    is rolled back and reported as a diagnostic, the pages, settlements and push lane keeping their
+    turn. A page write lost to a crash fences replay until the scope is written and every held
+    query's page has landed again. A page's rows are authoritative as of the snapshot it was read
+    at, so a settlement committed later wins in the store.
+  from: [sync/pages.Untaken, sync/pages.Echo, storage/durability.Savepoint, principles.NoLoss]
+
+Released:
+  rule: >-
+    The rows applied settlements wrote that no held query lists leave the device in one release,
+    once every held page has landed an answer read at or after the deployment time the latest
+    results were read at, with nothing to land, open or take up; the records answered retracted
+    beside them leave their fields' views in that turn. The host's mutations whose commits the
+    device reads are answered after the tick that landed their rows and once no held field trails
+    the row a page showed; with no scope written, or the pages stopped by a mismatch, the
+    transition decides.
+  from: [sync/pages.Applied, sync/pages.Quiet, sync/hosted.Resolved, fields/log.Prepared]
+
+Batched:
+  rule: >-
+    The push lane keeps one `embedded:push` call on the wire, carrying the queued mutations
+    oldest first, each with the rows it logged, under one writer, each bound to the hosted ids the
+    store knows (storage/ids.md, Behind). A record naming a file whose upload this store still
+    holds, at any position and whatever its validator, ends the batch before it until the upload
+    maps it. A call holds as many records as one Convex array and as its arguments hold within
+    Convex's bound; the records go in calls of at most a size halved by a failure and doubled by an
+    answer after a close or a stub's refusal, and a call answered for fewer records than it carried
+    is a split at a record boundary. No call goes before the identity read names the epoch its
+    store replicated, and its answers settle in counter order.
+  from:
+    [
+      sync/push.Serial,
+      sync/push.Batch,
+      sync/push.Stub,
+      sync/push.Untyped,
+      sync/reset.Pushed,
+      sync/reclaim.Owners,
+      files/upload.Order,
+    ]
+
+Settled:
+  rule: >-
+    A record's answer is checked against the queued mutation it answers, bound to the device's
+    rows, and written with the record's own answer and its held records' verdicts in one store
+    transaction. The deployment's run wins on inserts: the answer names each insert it made by the
+    device's ordinal in ascending order, each bound to its hosted id, and an insert it leaves out
+    names a row the run did not make, which the device drops; it names each function the run
+    scheduled once, in ordinal order, and one settled entry per declaration. A refusal's code and
+    words come from its `ConvexError` data, which the deployment's redaction of its reason leaves
+    out. A settlement the store could not write ends the driver, its push still queued for the
+    next.
+  from:
+    [
+      sync/push.Answered,
+      sync/push.Settles,
+      sync/push.Lost,
+      mutations/settlement.Outcomes,
+      errors/redaction.Redacted,
+    ]
+
+Stepped:
+  rule: >-
+    A record's outcome, from send to applied, refused and kept, or replayed, and a page's answer,
+    from the deployment's read to taken up, held or read again, are each one state union and one
+    total step, the device's ports of `lean/Embedded/Outcome.lean` and `lean/Embedded/Pages.lean`.
+    A caller performs the effects a step returns, a fixed-length array checked as it compiles so
+    none is dropped, and decides nothing the step decided; an event a state does not take changes
+    nothing.
+  from: [principles.Explicit, mutations/admission.Verdict, sync/pages.Watch]
+
+Transited:
+  rule: >-
+    The held fields' `chunks`, `status` and `markers` reads are held open on `embedded:pull` as
+    the held state names them: a read it stops naming closes, and one whose arguments change goes
+    as a fresh subscription. Every answer that moved since the last turn, with the pairs the page
+    answers named of held fields' rows, is one transition landed in one store pass, none where
+    nothing moved; each writer's admission a markers read answered is cached, and a status answer
+    of a writer whose admission moved is answered again.
+  from: [fields/merge.Holds, fields/merge.Behind, sync/reclaim.Ahead, principles.Cost]
+
+Uploaded:
+  rule: >-
+    The upload lane walks the upload queue from its front to its end once, one file at a time, so
+    a replica holds at most one unbound reservation: a reservation that answers an upload URL hands
+    the host its POST, which runs beside the driver, and the POST's answer keeps the file it stored
+    as the upload's receipt and binds it, so a file's bytes are posted once. Each claim passes the
+    one before, so an upload the deployment refused never stands in front of those behind it; one
+    the walk could not move stays claimed until the walk ends, and the next walk waits for the
+    reconnect clock. A POST's answer settles in the partition its claim was taken in, whichever
+    driver takes it, and the deployment refuses an upload only as `EMBEDDED_INVALID_ARGUMENT` and a
+    bound file only as `EMBEDDED_REJECTED`.
+  from: [files/upload.Reserve, files/upload.Bind, files/upload.Orphan, sync/driver.Post, Retried]
+
+Downloaded:
+  rule: >-
+    The download lane walks the waiting downloads from the front of the queue to its end once,
+    one host transfer at a time beside the driver, each checked against what the deployment
+    answered for its file before the store installs it, and a file whose bytes the store holds
+    installs by reference. A transfer that answers anything but the file's bytes leaves the file
+    pending; a walk that failed one makes the next wait for the reconnect clock, while one a page
+    owes starts at once. A transfer is cancelled when its socket goes, the partition moves or the
+    driver closes, and still answers.
+  from: [files/hosted.Downloads, files/hosted.Install, files/hosted.Absent, Retried]
+
+Keyrings:
+  rule: >-
+    The keyring reads the core wants held are subscribed by key at the next turn: one it no longer
+    names is dropped, and one whose arguments moved subscribed afresh. Each answer and each signed
+    append's answer is kept until the core takes them, and a refusal carries the code its
+    `ConvexError` data names, so the keys answer it typed.
+  from: [sync/keys.Held, principles.Typed]
+
+Listed:
+  rule: >-
+    The directory's rows are read only while the core hands a listing, and the device's row is
+    written only when an answer lacks the listing's key at its relay; a refused row is not written
+    again until the listing changes, and a write ends on the watch answering with the row. Each
+    held room's ask of its co-members' home relays is one subscription, replaced when its keys move.
+  from: [sync/peers.Members, sync/peers.Homes, principles.Events]
+
+Relayed:
+  rule: >-
+    Other replicas' records the session released go as carried batches under this device's
+    partition, one call on the wire, each author's in counter order, once the session knows the
+    epoch its store replicated; each record answered is admitted through its `readyThrough` or
+    returned to its author unpushed, and those the transaction had no room for go first next.
+  from: [mutations/admission.Carried, sync/peers.Return, sync/reset.Pushed]
+
+Metered:
+  rule: >-
+    A watch over the deployment's log names at most the rows Convex's index ranges a query reads
+    allow, less one, over what a row costs its `embedded:pull` read (two for `unlogged`, four for
+    `owed`), and answers which of them are spent or owed; an owed count moves pending only while a
+    barrier holds.
+  from: [fields/log.Owed, fields/log.Hold, runtime/limits/transactions.Room]
+
+Counted:
+  rule: >-
+    The driver reports to the bench and the scale gates what its lanes did (records its mints
+    read, chunk answers held back, open reads, transitions, page pairs, resolves, lookups,
+    outstanding and stale operations), and frees its parts one at a time for the bench to count
+    what each holds; no product path reads them.
+  from: [principles.Cost, principles.Typed]

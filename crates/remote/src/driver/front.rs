@@ -1,5 +1,4 @@
-//! The rows lane's interactive class (docs/spec/sync/pages.yaml, Order): the scope entries whose
-//! page an application waits on, read beside the lane's own requests in the turn they arrive.
+//! docs/spec/sync/pages.yaml, Order
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -7,16 +6,15 @@ use super::scope::Key;
 
 #[derive(Default)]
 pub(crate) struct Front {
-    /// The entries waiting, in arrival order, each with its arrival number. An entry taken out
-    /// leaves its place stale.
+    /// docs/spec/sync/remote.yaml, Opened
     queue: VecDeque<(Key, u64)>,
-    /// Each entry waiting, by key, with its arrival number.
+    /// docs/spec/sync/remote.yaml, Opened
     waiting: BTreeMap<Key, u64>,
     arrivals: u64,
 }
 
 impl Front {
-    /// `key`'s page waits to open; an entry already waiting keeps its place.
+    /// docs/spec/sync/remote.yaml, Opened
     pub(crate) fn push(&mut self, key: &Key) {
         if self.waiting.contains_key(key) {
             return;
@@ -34,8 +32,7 @@ impl Front {
         self.waiting.contains_key(key)
     }
 
-    /// Whether an entry waits; a queue none waits in is let go of whole, so a burst of opens
-    /// leaves no capacity resident.
+    /// docs/spec/sync/remote.yaml, Opened
     pub(crate) fn waits(&mut self) -> bool {
         if self.waiting.is_empty() {
             self.queue = VecDeque::new();
@@ -44,7 +41,7 @@ impl Front {
         true
     }
 
-    /// The next entry to open: the first waiting.
+    /// docs/spec/sync/remote.yaml, Opened
     pub(crate) fn next(&mut self) -> Option<Key> {
         while let Some((key, arrival)) = self.queue.pop_front() {
             if self.waiting.get(&key) == Some(&arrival) {

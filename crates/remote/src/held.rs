@@ -1,16 +1,4 @@
-//! The replication driver's side of hybrid H (arch/writers build5.md, lane 8): one writer's held
-//! collaborative fields (`storage::held`), the call it has on the wire, and the subscriptions its
-//! state holds open. One call is on the wire at a time and the next goes on its answer
-//! (docs/spec/sync/push.yaml, Serial); nothing in sending waits on a fold or a feed. A call is
-//! the longest prefix of the writer's records whose runs fit Convex's 1 s at the user Line, whose
-//! runs fit its contexts and its predicted time the system Line, and whose field rows fit a
-//! document; a closed call goes again in halves, and a record answered not run goes first, its
-//! row unchanged (C9, §1). A pending record leaves pending only by its field's status and the
-//! writer's markers, at a transition at or past its push's commit `ts` (§3), and its overlay drops
-//! once the device's chunks are at that transition. A field is keyed only against a chunk answer
-//! (§2.3), and the chunk subscription is open while the page's pair is not the answer's (§2.4):
-//! the driver carries it on the wire (`driver/held.rs`), each page's pair read from the page
-//! answers the rows lane already lands.
+//! docs/spec/sync/link.yaml, Called, Folded; docs/spec/sync/push.yaml, Serial
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -42,65 +30,53 @@ fn broken(what: &str) -> RemoteError {
     RemoteError::Protocol(format!("held: {what}"))
 }
 
-/// A field as the page answers it: the row's version entry and its value's digest.
+/// docs/spec/fields/log.yaml, Unlanded
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Page {
     pub row: Option<Version>,
     pub digest: u128,
 }
 
-/// A chunk answer: "no control", or the adopted documents that differ from the device's
-/// version, the maps of the incarnations re-keyed since it, and the writer's index in the field's
-/// dictionary once a fold gave it one. Each container comes as its address, router and shelves
-/// (a list's or tree's id index, a keyed one's directory), the root's first; a document by its
-/// number, which only the container that names it reads.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug)]
 pub enum Chunks {
     Unstarted {
         page: Page,
-        /// On a push's answer of a field it held bare (docs/spec/fields/log.yaml, Born), the index
-        /// the deployment's judge gave the pusher, which the `_id`s of the items it inserted name.
+        /// docs/spec/fields/log.yaml, Born
         own: Option<u32>,
     },
     Started {
         control: Version,
-        /// The 16 B digest of the value the field's first state was born from
-        /// (docs/spec/fields/log.yaml, Unlanded).
+        /// docs/spec/fields/log.yaml, Unlanded
         seed: u128,
         page: Page,
-        /// The writer the subscription asked as, and its index once a fold gave it one.
+        /// docs/spec/sync/link.yaml, Folded
         writer: Writer,
         own: Option<u32>,
-        /// What each member writer the asker named answers on the chunks' own snapshot.
+        /// docs/spec/sync/link.yaml, Folded
         members: Vec<Named>,
-        /// The asking writer's status on the chunks' own snapshot: none where every row of its
-        /// is folded into them.
+        /// docs/spec/sync/link.yaml, Folded
         status: Option<Status>,
-        /// The asking writer's admission as its markers read names it at the answer's transition;
-        /// none where the deployment admitted none of its pushes, and on a push's own answer, whose
-        /// push it is.
+        /// docs/spec/sync/link.yaml, Folded
         admitted: Option<Box<Admitted>>,
         landing: Delivery,
     },
 }
 
-/// What a started answer lands: the documents past the device's version, or the folds that
-/// wrote them (docs/spec/fields/log.yaml, Follow).
+/// docs/spec/fields/log.yaml, Follow
 #[derive(Clone, Debug)]
 pub enum Delivery {
     Chunks {
         containers: Vec<Shape>,
         docs: Vec<(u32, Vec<u8>)>,
         maps: Vec<Map>,
-        /// The row's value in place of the chunks while the deployment holds the field raw
-        /// (docs/spec/fields/log.yaml, Raw).
+        /// docs/spec/fields/log.yaml, Raw
         raw: Option<Box<Value>>,
     },
     Folds(Vec<Kept>),
 }
 
-/// A fold the deployment kept: its version's counter, the incarnation counter it numbered new
-/// chunks from, and the records it applied in order.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug)]
 pub struct Kept {
     pub counter: u32,
@@ -108,9 +84,7 @@ pub struct Kept {
     pub followed: Followed,
 }
 
-/// What a member writer a push named answers on the chunks' own snapshot, as a status read of it
-/// does (docs/spec/sync/peers.yaml, Indexed, Released): the writer as the push spelled it, its
-/// status and its admission.
+/// docs/spec/sync/peers.yaml, Indexed, Released
 #[derive(Clone, Debug)]
 pub struct Named {
     pub writer: String,
@@ -118,17 +92,14 @@ pub struct Named {
     pub admission: Admission,
 }
 
-/// A writer's admission as its markers read names it: the push through which it is decided, by
-/// which a device holding no answer through it tells a copy's rows may stand in the chunks
-/// (docs/spec/sync/reclaim.yaml, Wait), and the least clock its next record may mint from
-/// (docs/spec/sync/reclaim.yaml, Ahead).
+/// docs/spec/sync/reclaim.yaml, Wait, Ahead
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Admitted {
     pub ready: u64,
     pub clock: u64,
 }
 
-/// A container of a chunk answer: its address, router and shelves.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug)]
 pub struct Shape {
     pub address: Vec<String>,
@@ -136,15 +107,14 @@ pub struct Shape {
     pub shelves: Option<Vec<u8>>,
 }
 
-/// A (writer, field)'s first own unfolded row: its first counter, and the last record of it a
-/// narrowed fold folded.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
     pub counter: i64,
     pub through: Option<i64>,
 }
 
-/// A fold's refusal of records it could not apply (build3.md §1).
+/// docs/spec/fields/log.yaml, Flipped
 #[derive(Clone, Debug)]
 pub struct Marker {
     pub id: u64,
@@ -153,7 +123,7 @@ pub struct Marker {
     pub flipped: Vec<(i64, Code)>,
 }
 
-/// The lexicon codes a held record is refused with.
+/// docs/spec/fields/log.yaml, Settled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
     Invariant,
@@ -162,7 +132,7 @@ pub enum Code {
 }
 
 impl Code {
-    /// The code a store's refusal of a held record names.
+    /// docs/spec/fields/log.yaml, Settled
     #[must_use]
     pub const fn refusing(refusal: &storage::StorageError) -> Self {
         match refusal {
@@ -174,7 +144,7 @@ impl Code {
         }
     }
 
-    /// The code a held record the store kept as a `rejected` revision under `rejection` names.
+    /// docs/spec/fields/log.yaml, Settled
     #[must_use]
     pub const fn rejecting(rejection: storage::Rejection) -> Self {
         match rejection {
@@ -185,7 +155,7 @@ impl Code {
         }
     }
 
-    /// The rejection a record refused with this code is kept as a `rejected` revision under.
+    /// docs/spec/fields/log.yaml, Settled
     #[must_use]
     pub const fn rejection(self) -> storage::Rejection {
         match self {
@@ -196,7 +166,7 @@ impl Code {
         }
     }
 
-    /// The code a refusal names on the wire, if it is one a held record is refused with.
+    /// docs/spec/fields/log.yaml, Settled
     #[must_use]
     pub fn decode(code: &str) -> Option<Self> {
         match code {
@@ -207,7 +177,7 @@ impl Code {
         }
     }
 
-    /// The refusal as a push error carries it, `code: message`.
+    /// docs/spec/fields/log.yaml, Settled
     #[must_use]
     pub const fn stated(self) -> &'static str {
         match self {
@@ -218,12 +188,7 @@ impl Code {
     }
 }
 
-/// What a status read for a member's placed record answers beside the status: the record its
-/// writer's pushes are decided through, none before its first (docs/spec/sync/peers.yaml,
-/// Released), the writer's index in the field's dictionary (docs/spec/sync/peers.yaml,
-/// Indexed), the writer that succeeded it (docs/spec/sync/peers.yaml, Moved), and whether the
-/// deployment sealed the writer, admitting nothing more of it (docs/spec/sync/reclaim.yaml,
-/// Sealed).
+/// docs/spec/sync/peers.yaml, Released, Indexed, Moved; docs/spec/sync/reclaim.yaml, Sealed
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Admission {
     pub ready: Option<u64>,
@@ -232,9 +197,7 @@ pub struct Admission {
     pub sealed: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Moved: the writer whose push 0 took over the asked writer's push
-/// `from`, its rotation moving every later record of it there, and what that writer's status of
-/// the field answers on the same snapshot.
+/// docs/spec/sync/peers.yaml, Moved
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Next {
     pub writer: Writer,
@@ -244,31 +207,24 @@ pub struct Next {
     pub index: Option<u32>,
 }
 
-/// The results of one transition of the session, every one valid at its version (Convex's
-/// `Transition`): the page's pairs, the open chunk subscriptions' answers, the status queries'
-/// and the markers'.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug, Default)]
 pub struct Transition {
     pub ts: u64,
     pub pages: Vec<(String, Page)>,
-    /// The value a page answer named of a held field, beside its digest, where the field's read
-    /// named a seed of another value (docs/spec/fields/log.yaml, Unlanded).
+    /// docs/spec/fields/log.yaml, Unlanded
     pub rows: Vec<(String, u128, Value)>,
     pub chunks: Vec<(String, Chunks)>,
-    /// Each status read's answer: the writer's status of the field, and what a read for a
-    /// member's placed record names beside it.
+    /// docs/spec/sync/link.yaml, Folded
     pub status: Vec<(Writer, String, Option<Status>, Admission)>,
     pub markers: Vec<Marker>,
-    /// The fields whose chunk read is open and answered, its answer still valid at this
-    /// transition though it moved none.
+    /// docs/spec/sync/link.yaml, Folded
     pub current: Vec<String>,
-    /// The fields whose chunk read the deployment refused.
+    /// docs/spec/sync/link.yaml, Folded
     pub refused: Vec<String>,
 }
 
-/// A call: its records in order, each with its field and rows (one a container it changed), the
-/// pair each field row keyed against, its runs, the markers it forgets, and whether it fences
-/// before the wire.
+/// docs/spec/sync/link.yaml, Called
 #[derive(Clone, Debug)]
 pub struct Call {
     pub writer: Writer,
@@ -277,52 +233,43 @@ pub struct Call {
     pub runs: Vec<usize>,
     pub forget: Vec<u64>,
     pub fence: bool,
-    /// The check reads every chunk: the call's last attempt was answered `unread`.
+    /// docs/spec/sync/link.yaml, Called
     pub whole: bool,
 }
 
-/// How the deployment answered a record of a call that ran.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug, PartialEq)]
 pub enum Verdict {
     Applied,
-    /// Logged as its ops and then a correction under the deployment author (C10), which the
-    /// field's chunks read answers.
+    /// docs/spec/sync/link.yaml, Folded
     Replaced,
-    /// Its handler kept what it read: logged with its ops retracted, a no-op as Convex lands a
-    /// handler that writes nothing, so the record leaves the view once the rows it wrote are
-    /// released (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/fields/log.yaml, Prepared
     Retracted,
     Refused(Code),
-    /// Room ended the call before it, or a resend's receipts ended before it: it goes first in
-    /// the next call as minted (§1).
+    /// docs/spec/sync/link.yaml, Called
     NotRun,
 }
 
 #[derive(Clone, Debug)]
 pub enum Answer {
-    /// The call ran: each record's verdict in the call's order, at the push's commit `ts`, and
-    /// each held field it held bare, answered unstarted at that commit; a field's started chunks
-    /// land by its chunks read alone (docs/spec/fields/merge.yaml, Holds).
+    /// docs/spec/fields/merge.yaml, Holds
     Ran {
         ts: u64,
         verdicts: Vec<Verdict>,
         chunks: Vec<(String, Chunks)>,
     },
-    /// Nothing was logged and the writer is retired (sync/reclaim.yaml).
+    /// docs/spec/sync/reclaim.yaml, Refused
     Reclaimed,
-    /// A correction needed chunks the check did not read: nothing ran, and the call goes again
-    /// with the check reading every chunk.
+    /// docs/spec/sync/link.yaml, Called
     Unread,
-    /// The push lane sends the call's records again as it sizes them: nothing was logged, and
-    /// every record stays minted, byte for byte (docs/spec/sync/push.yaml, Untyped).
+    /// docs/spec/sync/push.yaml, Untyped
     Kept,
 }
 
-/// A record that left pending.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug, PartialEq)]
 pub enum Settled {
-    /// Refused: the field's view once it held the record, and the mutation that carried it, which
-    /// keep it as a `rejected` revision (docs/spec/fields/log.yaml, Settled).
+    /// docs/spec/fields/log.yaml, Settled
     Refused {
         field: String,
         counter: i64,
@@ -334,9 +281,7 @@ pub enum Settled {
         field: String,
         counter: i64,
     },
-    /// Answered `replaced` with a correction: applied as Head, the field's view once it held the
-    /// record kept as a revision of the mutation that carried it, naming no code
-    /// (docs/spec/mutations/revisions.yaml, Archive).
+    /// docs/spec/mutations/revisions.yaml, Archive
     Replaced {
         field: String,
         counter: i64,
@@ -345,18 +290,17 @@ pub enum Settled {
     },
 }
 
-/// What a call holds at most (build4.md §10): runs at the user Line of Convex's 1 s, the call at
-/// the system Line of its 15 s, and contexts within the push's 64.
+/// docs/spec/sync/link.yaml, Called
 #[derive(Clone, Copy, Debug)]
 pub struct Lines {
-    /// Predicted user time a run holds, in microseconds.
+    /// docs/spec/sync/link.yaml, Called
     pub run: u64,
-    /// Predicted user time a call holds, in microseconds.
+    /// docs/spec/sync/link.yaml, Called
     pub call: u64,
     pub contexts: u32,
-    /// Contexts a run opens: its rows read, its transport, its log.
+    /// docs/spec/sync/link.yaml, Called
     pub per_run: u32,
-    /// Contexts a call holds back: its check, and a refusal's two.
+    /// docs/spec/sync/link.yaml, Called
     pub held_back: u32,
 }
 
@@ -375,16 +319,16 @@ impl Default for Lines {
 #[derive(Clone, Copy, Debug)]
 struct Tracked {
     writer: Writer,
-    /// The commit its push answered at.
+    /// docs/spec/sync/link.yaml, Folded
     ts: u64,
-    /// The transition whose status showed it folded.
+    /// docs/spec/sync/link.yaml, Folded
     folded: Option<u64>,
-    /// Answered retracted, it leaves the view at [`Held::retract`], never at a fold.
+    /// docs/spec/sync/link.yaml, Folded
     retracted: bool,
 }
 
 impl Tracked {
-    /// An own record pushed under `writer`, its push answered at `ts`.
+    /// docs/spec/sync/link.yaml, Folded
     const fn own(writer: Writer, ts: u64, folded: Option<u64>) -> Self {
         Self {
             writer,
@@ -394,20 +338,20 @@ impl Tracked {
         }
     }
 
-    /// Whether a read at `ts` judges it: at or after its push's commit.
+    /// docs/spec/sync/link.yaml, Folded
     const fn judged(&self, ts: u64) -> bool {
         self.ts <= ts
     }
 }
 
-/// The held fields a driver mints from and lands into, by reference: the store's.
+/// docs/spec/sync/link.yaml, Folded
 pub type Fields = BTreeMap<String, Field>;
 
 fn field<'f>(fields: &'f mut Fields, name: &str) -> Out<&'f mut Field> {
     fields.get_mut(name).ok_or_else(|| broken("a held field"))
 }
 
-/// How many of `chosen` go: up to the first record of a field past what its row holds.
+/// docs/spec/sync/link.yaml, Called
 fn fit(
     fields: &mut Fields,
     counts: &BTreeMap<String, usize>,
@@ -432,8 +376,7 @@ fn fit(
     Ok(cut)
 }
 
-/// `name`'s record `counter` refused with `code`: it leaves the view, which shows it until then;
-/// none when the field holds it no more.
+/// docs/spec/fields/log.yaml, Settled
 fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let settled = refusal(fields, name, counter, code)?;
     if settled.is_some() {
@@ -442,9 +385,7 @@ fn refused(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Opt
     Ok(settled)
 }
 
-/// What [`refused`] settles, the record still in the view: its image is the view as it showed once
-/// the record was written, which refusing the records before it keeps, so a call's refusals read
-/// their images first and leave in one batch per field.
+/// docs/spec/fields/log.yaml, Settled
 fn refusal(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Option<Settled>> {
     let held = field(fields, name)?;
     let Some(mutation) = held.record(counter).map(|record| record.mutation.clone()) else {
@@ -460,8 +401,7 @@ fn refusal(fields: &mut Fields, name: &str, counter: i64, code: Code) -> Out<Opt
     }))
 }
 
-/// `name`'s record `counter` answered `replaced`: the view it showed, which it keeps showing until
-/// the correction lands; none when the field holds it no more.
+/// docs/spec/fields/log.yaml, Settled
 fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled>> {
     let held = field(fields, name)?;
     let Some(mutation) = held.record(counter).map(|record| record.mutation.clone()) else {
@@ -475,80 +415,57 @@ fn replaced(fields: &mut Fields, name: &str, counter: i64) -> Out<Option<Settled
     }))
 }
 
-/// The index the view held a bare push's items under, and the one its answer named them under
-/// (docs/spec/fields/log.yaml, Born).
+/// docs/spec/fields/log.yaml, Born
 type Respelled = (u32, u32);
 
-/// What this writer holds of a field beside the field itself.
+/// docs/spec/sync/link.yaml, Folded
 struct Hold {
-    /// The control version the head stands at, which the field's records key against and its
-    /// chunk read asks past, beside the page the last applied chunk answer read; none before the
-    /// first. A raw answer lands no chunks, so it keeps the version before it, none where the head
-    /// holds at most its seed (docs/spec/fields/log.yaml, Raw).
+    /// docs/spec/fields/log.yaml, Raw
     answered: Option<(Option<Version>, Page)>,
     page: Option<Page>,
-    /// The transition a page answer last moved `page` at.
+    /// docs/spec/sync/link.yaml, Folded
     paged: u64,
-    /// The deployment refused the field's chunk read since an answer last landed, which ends a
-    /// record's wait on it (docs/spec/fields/log.yaml, Unlanded).
+    /// docs/spec/fields/log.yaml, Unlanded
     refused: bool,
-    /// The last transition a chunk answer landed at: a pending record drops only once one has
-    /// landed at or past the transition its status showed it folded, for a page pair an outside
-    /// write restored can read as current while the chunks are not (build5.md §2.5).
+    /// docs/spec/sync/link.yaml, Folded
     chunked: u64,
-    /// The last chunk answer's writer, `ts` and that writer's status on its snapshot: a record
-    /// committed by then is in those chunks exactly when that status shows it folded, whichever
-    /// of the record's answer and the chunks lands first.
+    /// docs/spec/sync/link.yaml, Folded
     landed: Option<(Writer, u64, Option<Status>)>,
     pending: BTreeMap<Dot, Tracked>,
-    /// A refusal asked for the chunks again (§2.5).
+    /// docs/spec/sync/link.yaml, Folded
     ask: bool,
-    /// docs/spec/fields/log.yaml, Unlanded: the row's value a page answer last named, beside its
-    /// digest, while it is not the value the field's head was seeded from, and the index a bare
-    /// push's answer named its pusher's items under in it, beside the index the view held them
-    /// under.
+    /// docs/spec/fields/log.yaml, Unlanded
     row: Option<(u128, Value, Option<Respelled>)>,
-    /// docs/spec/sync/reclaim.yaml, Wait: the last chunk answer, read at its `ts`, held back
-    /// while it may hold a copy's rows at a record of the field still unanswered.
+    /// docs/spec/sync/reclaim.yaml, Wait
     deferred: Option<(Chunks, u64)>,
-    /// docs/spec/sync/peers.yaml, Released: the status reads of the field a transition answered
-    /// while its chunks wait, each placed record they decide leaving pending in the transition
-    /// that lands those chunks, never before.
+    /// docs/spec/sync/peers.yaml, Released
     statused: Vec<(Writer, Option<Status>, Admission)>,
-    /// docs/spec/fields/log.yaml, Flipped: each own record a marker refused before its push's
-    /// answer landed, by counter, with the code and the marker, which its answer refuses.
+    /// docs/spec/fields/log.yaml, Flipped
     flips: BTreeMap<i64, (Code, u64)>,
-    /// docs/spec/sync/reclaim.yaml, Owners: the retired writers a record of the field waits on
-    /// to be named, whose status is read for its index until a dictionary names them or a status
-    /// shows none will.
+    /// docs/spec/sync/reclaim.yaml, Owners
     naming: BTreeSet<Writer>,
     rooms: Roomed,
-    /// The greatest `ts` a chunk answer landed at, or the field's open chunk read was current at:
-    /// the commit the field's chunks hold every decided record through.
+    /// docs/spec/sync/link.yaml, Folded
     fresh: u64,
     /// docs/spec/mutations/revisions.yaml, Patch
     framed: i64,
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Indexed: the room records a field holds, kept so an answer
-/// costs the records leaving, never every record held.
+/// docs/spec/sync/peers.yaml, Ranked, Indexed
 #[derive(Clone, Debug, Default)]
 struct Roomed {
-    /// Each record by its dot, its writer and, once a landing's marks decided it or a switch held
-    /// it out, the commit `ts` of the transition that told it, which it leaves at once chunks read
-    /// at or past it land. No status, marker or push counter decides one.
+    /// docs/spec/sync/link.yaml, Folded
     records: BTreeMap<Dot, (Writer, Option<u64>)>,
-    /// The told records by `ts`.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     told: BTreeSet<(u64, Dot)>,
-    /// How many records each writer holds.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     writers: BTreeMap<Writer, usize>,
-    /// The writers of held records whose status is read for the index the field's dictionary
-    /// gives them, until one names it.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     unnamed: BTreeSet<Writer>,
 }
 
 impl Roomed {
-    /// The record `dot` of `writer` placed, untold; a writer it held no record of is unnamed.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn place(&mut self, dot: Dot, writer: Writer) {
         let known = self.writers.contains_key(&writer);
         let was = self.records.insert(dot, (writer, None));
@@ -568,7 +485,7 @@ impl Roomed {
         }
     }
 
-    /// One record of `writer` gone: a writer left holding none waits on no name.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn release(&mut self, writer: Writer) {
         if let Some(count) = self.writers.get_mut(&writer) {
             *count = count.saturating_sub(1);
@@ -579,7 +496,7 @@ impl Roomed {
         }
     }
 
-    /// The record `dot` told decided at `ts`, where it is held and was not told before.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn tell(&mut self, dot: Dot, ts: u64) {
         if let Some((_, told @ None)) = self.records.get_mut(&dot) {
             *told = Some(ts);
@@ -587,7 +504,7 @@ impl Roomed {
         }
     }
 
-    /// The record `dot` let go, where it is held.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn take(&mut self, dot: Dot) {
         if let Some((writer, told)) = self.records.remove(&dot) {
             if let Some(ts) = told {
@@ -597,12 +514,12 @@ impl Roomed {
         }
     }
 
-    /// Whether a record told waits on chunks.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn telling(&self) -> bool {
         !self.told.is_empty()
     }
 
-    /// The told records chunks read at `fresh` hold, or every told record where `refused`, let go.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     fn leaving(&mut self, fresh: u64, refused: bool) -> Vec<Dot> {
         let kept = match fresh.checked_add(1).filter(|_| !refused) {
             Some(after) => self.told.split_off(&(after, Dot::own(i64::MIN))),
@@ -622,26 +539,19 @@ impl Roomed {
     }
 }
 
-/// docs/spec/sync/reclaim.yaml, Wait: how a chunk answer of the current writer lands, by its
-/// admission against the answers the device holds.
+/// docs/spec/sync/reclaim.yaml, Wait
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Admits {
-    /// The device holds an answer through its admission, or the answer is no current writer's:
-    /// it lands, taking the writer's index where it names it.
+    /// docs/spec/sync/reclaim.yaml, Wait
     Own,
-    /// Admitted past the answers the device holds while the field holds no unanswered record:
-    /// the rows past them may be a copy's, so it lands as any writer's, its index untaken.
+    /// docs/spec/sync/reclaim.yaml, Wait
     Any,
-    /// Admitted past the answers the device holds while the field holds a record still
-    /// unanswered, which a copy's row may stand at: it waits for that answer or the rotation.
+    /// docs/spec/sync/reclaim.yaml, Wait
     Wait,
 }
 
 impl Hold {
-    /// docs/spec/fields/log.yaml, Unlanded: what a record of `held` keys against: the control
-    /// version its head stands at, the row version the last applied chunk answer read and, while
-    /// the head stands at no control, the digest of the value it was seeded from, which the push
-    /// judges the field's first state by.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn pair(&self, held: &Field) -> Pair {
         let (control, row) = self
             .answered
@@ -654,29 +564,28 @@ impl Hold {
     }
 }
 
-/// A minted record of a store that reopened, as its row keeps it.
+/// docs/spec/sync/push.yaml, Lost
 #[derive(Clone, Debug)]
 pub struct Resumed {
     pub name: String,
     pub counter: i64,
     pub writer: Option<Writer>,
-    /// Whether its push was answered before the store closed.
+    /// docs/spec/sync/push.yaml, Lost
     pub answered: bool,
-    /// Whether that answer retracted it (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/fields/log.yaml, Prepared
     pub retracted: bool,
 }
 
-/// What one held field asks the deployment for.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wants {
-    /// Its chunks, with the device's control version.
+    /// docs/spec/sync/link.yaml, Folded
     pub chunks: Option<Option<Version>>,
-    /// The writers whose status of the field it reads, each with the push of its own whose
-    /// decision the read asks after: the least of a placed record's pending.
+    /// docs/spec/sync/link.yaml, Folded
     pub status: BTreeMap<Writer, Option<u64>>,
 }
 
-/// Notes that the wants of `name` may have moved.
+/// docs/spec/sync/link.yaml, Folded
 fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
     if let Some(dirty) = dirty
         && !dirty.contains(name)
@@ -685,16 +594,16 @@ fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
     }
 }
 
-/// The subscriptions the driver's state holds open.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
-    /// Each field whose chunks it asks, with the device's control version.
+    /// docs/spec/sync/link.yaml, Folded
     pub chunks: Vec<(String, Option<Version>)>,
     pub status: Vec<(Writer, String, Option<u64>)>,
     pub markers: Vec<Writer>,
 }
 
-/// Counted work the gates read.
+/// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
     pub calls: u64,
@@ -702,22 +611,19 @@ pub struct Counts {
     pub kept: u64,
     pub runs: u64,
     pub records: u64,
-    /// Held records a mint read to size its call.
+    /// docs/spec/sync/link.yaml, Counted
     pub walked: u64,
-    /// Chunk answers held back for a copy's rows (docs/spec/sync/reclaim.yaml, Wait).
+    /// docs/spec/sync/link.yaml, Counted
     pub deferred: u64,
 }
 
-/// The records of the call on the wire, in its order, and how many leading it the commits
-/// settling their pushes answered ([`Held::verdicts`]), which its answer ([`Held::answer`]) does
-/// not answer again.
+/// docs/spec/sync/link.yaml, Called
 struct Flight {
     records: Vec<(u64, String, i64)>,
     verdicted: usize,
 }
 
-/// Verdicts a commit answered over the store's held fields ([`Held::verdicts`]): what they
-/// settled, and the fields whose view a refusal moved, which that commit shows.
+/// docs/spec/sync/link.yaml, Folded
 #[derive(Default)]
 pub struct Verdicted {
     pub settled: Vec<Settled>,
@@ -737,45 +643,34 @@ pub struct Held {
     pub writer: Writer,
     retired: Vec<Writer>,
     fields: BTreeMap<String, Hold>,
-    /// Every record not yet answered, in authoring order.
+    /// docs/spec/sync/link.yaml, Called
     order: BTreeMap<u64, (String, i64)>,
     next: u64,
     cost: BTreeMap<(String, i64), u64>,
     flight: Option<Flight>,
-    /// The writer the call on the wire carries the records of: one writer's a call
-    /// (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/link.yaml, Called
     flown: Writer,
-    /// The parts of a closed call and the kept tails to send before anything new, each a count
-    /// of the minted records leading `order` (C9, §1).
+    /// docs/spec/sync/link.yaml, Called
     parts: VecDeque<usize>,
     whole: bool,
-    /// Markers whose revisions are kept, and those a returned fence made durable.
+    /// docs/spec/sync/link.yaml, Folded
     revised: BTreeSet<u64>,
     durable: BTreeSet<u64>,
     seen: u64,
-    /// The fields whose wants may have moved since [`Held::changed`] last answered; none when
-    /// every field's may have.
+    /// docs/spec/sync/link.yaml, Folded
     dirty: Option<BTreeSet<String>>,
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose wants [`Held::changed`] took since
-    /// [`Held::lag_moved`] last answered, none when any may have moved; and the fields it counts
-    /// lagging, each holding an own answered record no fold reached in a row the store holds.
+    /// docs/spec/fields/sequencer.yaml, Lag
     moved: Option<BTreeSet<String>>,
     lagged: BTreeSet<String>,
-    /// Whether a record waited on its field's chunk answer since [`Held::waited`] last answered.
+    /// docs/spec/sync/link.yaml, Folded
     waiting: bool,
-    /// The last queued push, by its commit and id, whose held fields a stopped dispatch held.
+    /// docs/spec/sync/link.yaml, Folded
     behind: Option<(i64, String)>,
-    /// docs/spec/sync/reclaim.yaml, Wait: the writer of the store's queue's front and how many
-    /// of its pushes the device holds answers for, which the driver states before each
-    /// transition and answer; none where it states nothing, every answer landing as it names.
+    /// docs/spec/sync/reclaim.yaml, Wait
     pub heard: Option<(Writer, u64)>,
-    /// docs/spec/sync/reclaim.yaml, Owners: the push through which a status read admitted each
-    /// retired writer of the store's.
+    /// docs/spec/sync/reclaim.yaml, Owners
     admitted: BTreeMap<Writer, u64>,
-    /// Each own record answered retracted, by its field, counter and its push's commit: it stays
-    /// in its field's view until every held page has answered at or after that commit, when the
-    /// rows its record wrote are released, so a row it wrote moves from its device's write to the
-    /// deployment's answer whole (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     retracting: Vec<(String, i64, u64)>,
     pub lines: Lines,
     pub counts: Counts,
@@ -811,13 +706,7 @@ impl Held {
         }
     }
 
-    /// The held state of a store that reopened under `writer`: of `minted`, the records a call
-    /// minted (each goes again with the pair its row keeps, docs/spec/sync/push.yaml, Lost), each
-    /// one whose push was answered before the store closed and which no fold has yet settled
-    /// pending again under the writer it was minted under, a writer a rotation retired being
-    /// retired again. Its push's commit precedes every transition of the reopened session, so each
-    /// judges it, and one answered retracted leaves at the session's first release
-    /// (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/sync/push.yaml, Lost; docs/spec/fields/log.yaml, Prepared
     #[must_use]
     pub fn resume(writer: Writer, minted: &[Resumed]) -> Self {
         let mut held = Self::new(writer);
@@ -848,7 +737,7 @@ impl Held {
         held
     }
 
-    /// A field the device holds: its seed before any chunk answer, which keys nothing.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn hold(&mut self, name: &str) {
         if self.fields.contains_key(name) {
             return;
@@ -877,13 +766,13 @@ impl Held {
         );
     }
 
-    /// Whether the driver holds the field.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn holds(&self, name: &str) -> bool {
         self.fields.contains_key(name)
     }
 
-    /// Whether the field's chunks are the page's.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn current(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(Self::agrees)
@@ -897,23 +786,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: whether a record of the field is keyed against a
-    /// state the deployment holds, so it may go: once a chunk answer landed on the state its
-    /// records are keyed against (build5.md §2.3). A seed the device made of the row stands on
-    /// an answer that the field is unstarted while the page agrees with it or the answer landed
-    /// after the page last moved, the deployment's first state being the seed of that value
-    /// (merge.yaml, Born); a started field's answer keys its records again as it lands ([`land`]),
-    /// and one that landed before the seed is asked for again from no version. The field is held,
-    /// so its chunks are asked for while the record waits, and that answer's landing, or the
-    /// read's refusal, ends the wait: a refused read sends the record as it stands, for the
-    /// deployment to judge. So does a record of `push` at or below the admission of the answer
-    /// the field holds back (docs/spec/sync/reclaim.yaml, Wait): the deployment answers that push
-    /// from its receipt or refuses it `reclaimed`, never running its rows, and while an answer
-    /// waits the queue's first push is at or below it, so the queue never waits on its landing.
-    /// A record of a row its call inserts before it (`born`) waits for no answer while the field
-    /// holds none: no transaction reads that row before the call commits, so the field's first
-    /// state is the seed of the value the insert stored (`lean/Embedded/Burst.lean`,
-    /// `born_applied`).
+    /// docs/spec/fields/log.yaml, Unlanded; docs/spec/sync/reclaim.yaml, Wait
     pub fn keys(
         &mut self,
         fields: &mut Fields,
@@ -958,20 +831,18 @@ impl Held {
         Ok(keyed)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the last queued push whose held fields are held.
+    /// docs/spec/fields/log.yaml, Unlanded
     #[must_use]
     pub const fn behind(&self) -> Option<&(i64, String)> {
         self.behind.as_ref()
     }
 
-    /// The queued pushes through `push` had their held fields held.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn walked(&mut self, push: (i64, String)) {
         self.behind = Some(push);
     }
 
-    /// docs/spec/storage/ids.md, Settled: each held field the store refiled under its row's
-    /// hosted id, `(minted, hosted)`, held under the hosted name with its records, every read of
-    /// the minted name asked again under it.
+    /// docs/spec/storage/ids.md, Settled
     pub fn renamed(&mut self, renamed: Vec<(String, String)>) {
         for (from, to) in renamed {
             mark(&mut self.dirty, &from);
@@ -1018,19 +889,19 @@ impl Held {
         }
     }
 
-    /// Whether a record waited on its field's chunk answer since this last answered.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn waited(&mut self) -> bool {
         std::mem::take(&mut self.waiting)
     }
 
-    /// A local commit of `name`'s record `counter`, predicted to cost `micros` of user time.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn author(&mut self, name: &str, counter: i64, micros: u64) {
         self.next += 1;
         self.order.insert(self.next, (name.to_owned(), counter));
         self.cost.insert((name.to_owned(), counter), micros);
     }
 
-    /// The fields the call on the wire carries records of.
+    /// docs/spec/sync/link.yaml, Called
     #[must_use]
     pub fn flying(&self) -> Vec<String> {
         let names: BTreeSet<&String> = self
@@ -1042,7 +913,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// The fields holding a chunk answer back (docs/spec/sync/reclaim.yaml, Wait).
+    /// docs/spec/sync/reclaim.yaml, Wait
     #[must_use]
     pub fn deferring(&self) -> Vec<String> {
         self.fields
@@ -1052,18 +923,13 @@ impl Held {
             .collect()
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: a push carrying no held record was answered, or the
-    /// store rotated, as `heard` states; each answer held back whose wait that ended lands.
+    /// docs/spec/sync/reclaim.yaml, Wait
     pub fn hear(&mut self, fields: &mut Fields, heard: Option<(Writer, u64)>) -> Out<Vec<Settled>> {
         self.heard = heard;
         self.release(fields)
     }
 
-    /// docs/spec/sync/reset.md, Denied: the store's answered records a reset cleared untold, each
-    /// by its field's name, counter and the writer it was pushed under, the current one or one a
-    /// fresh writer at an open retired (a record holding another writer's is not it), refused with its code before the store empties, so the
-    /// keep carries each as a `rejected` revision; a field or record held here no more names
-    /// nothing.
+    /// docs/spec/sync/reset.md, Denied
     pub fn denied(
         &mut self,
         fields: &mut Fields,
@@ -1086,8 +952,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// The held fields of the store a transition may move here: those it answers, and every field
-    /// holding a chunk answer back, which its release may land.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn moving(&self, transition: &Transition) -> Vec<String> {
         let mut names = Self::touched(transition);
@@ -1097,7 +962,7 @@ impl Held {
         names
     }
 
-    /// The fields a transition may move: those it answers.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn touched(transition: &Transition) -> Vec<String> {
         let mut names: BTreeSet<&String> = BTreeSet::new();
@@ -1110,8 +975,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// Whether the field holds a record another member's frame placed, which a transition whose
-    /// chunk answer is still valid may release.
+    /// docs/spec/sync/peers.yaml, Ranked, Released
     #[must_use]
     pub fn placing(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
@@ -1124,8 +988,7 @@ impl Held {
         })
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room records placement filed, each held until its
-    /// room decides it.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn placed(&mut self, held: Vec<storage::PlacedHeld>) {
         for placed in held {
             self.hold(&placed.field);
@@ -1136,9 +999,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room records their rooms decided since, told at the
-    /// commit `ts`: one a landing's marks decided, or a switch held out, leaves once the field's
-    /// chunks read at or past `ts` land; one taken back left its field already.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn left(&mut self, left: Vec<storage::LeftHeld>, ts: u64) {
         for left in left {
             let Some(holding) = self.fields.get_mut(&left.field) else {
@@ -1153,13 +1014,13 @@ impl Held {
         }
     }
 
-    /// Every field this writer holds.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn names(&self) -> Vec<String> {
         self.fields.keys().cloned().collect()
     }
 
-    /// The markers whose revisions are kept: at most what a call's `forget` names.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn revised(&self) -> Vec<u64> {
         self.revised.iter().copied().collect()
@@ -1170,8 +1031,7 @@ impl Held {
         self.flight.is_some()
     }
 
-    /// The fields holding a record answered retracted whose commit the release through `through`
-    /// releases the rows of.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn retracted(&self, through: u64) -> Vec<String> {
         let names: BTreeSet<&String> = self
@@ -1183,11 +1043,7 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// Takes each record answered retracted whose commit the release through `through` releases
-    /// the rows of out of its field's view, in that release's turn; a field the store holds no
-    /// more has no view to leave. A bare field it leaves holding no record takes the row's value
-    /// as its head in that turn ([`rebirth`]), for no transition need touch the field again
-    /// (docs/spec/fields/log.yaml, Unlanded).
+    /// docs/spec/fields/log.yaml, Unlanded
     pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
         let (due, kept) = std::mem::take(&mut self.retracting)
             .into_iter()
@@ -1214,7 +1070,7 @@ impl Held {
         Ok(())
     }
 
-    /// Records not yet answered, and records answered but not yet folded or retracted.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn unsettled(&self) -> usize {
         self.order.len()
@@ -1225,7 +1081,7 @@ impl Held {
                 .sum::<usize>()
     }
 
-    /// The call to send now, if any: none while one is on the wire (Serial).
+    /// docs/spec/sync/link.yaml, Called
     pub fn send(&mut self, fields: &mut Fields) -> Out<Option<Call>> {
         if self.flight.is_some() {
             return Ok(None);
@@ -1316,14 +1172,7 @@ impl Held {
         self.carry(fields, chosen, fence).map(Some)
     }
 
-    /// The row of `name`'s record `counter`, minted now with every unsent record of the field
-    /// before it under this writer, the pair it keyed against, and whether this mint fences the
-    /// call. The product's push lane sizes its calls by Convex's argument bound and its records
-    /// bound and halves on a failure (docs/spec/sync/push.yaml, Untyped), so it mints a record's
-    /// held rows as it chooses the record, and [`Self::fly`] puts them on the wire. `cursor` is
-    /// the field's last mint of the call being sized, its counter and how many unsent records it
-    /// minted through: a call takes the unsent records in counter order, so the next is the one
-    /// after.
+    /// docs/spec/sync/link.yaml, Called
     pub fn minted(
         &mut self,
         fields: &mut Fields,
@@ -1360,8 +1209,7 @@ impl Held {
         Ok((rows, pair, !minted.is_empty()))
     }
 
-    /// The push lane's call goes on the wire carrying `entries`, the held records its records
-    /// name, in the call's order, minted by [`Self::minted`].
+    /// docs/spec/sync/link.yaml, Called
     pub fn fly(
         &mut self,
         fields: &mut Fields,
@@ -1378,23 +1226,19 @@ impl Held {
         self.carry(fields, chosen, fence)
     }
 
-    /// The writer `name`'s own record `counter` was written under, whose call carries it.
+    /// docs/spec/sync/link.yaml, Called
     fn writer_of(&self, fields: &mut Fields, name: &str, counter: i64) -> Out<Writer> {
         Ok(field(fields, name)?
             .writer_of(counter)
             .unwrap_or(self.writer))
     }
 
-    /// Whether a record of `writer` in `name` may go, in its own call: once the field holds no
-    /// items of a writer it succeeded under an index no dictionary gave, for a writer waits on
-    /// nothing else of its own index as any first write does (docs/spec/sync/reclaim.yaml,
-    /// Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn goes(&self, fields: &mut Fields, name: &str, writer: Writer) -> Out<bool> {
         Ok(!field(fields, name)?.unnamed(writer))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: whether the record `counter` of `name` may go
-    /// ([`Self::goes`]); one that may not waits on the retired writers no dictionary named.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn named(&mut self, fields: &mut Fields, name: &str, counter: i64) -> Out<bool> {
         let writer = self.writer_of(fields, name, counter)?;
         if self.goes(fields, name, writer)? {
@@ -1405,8 +1249,7 @@ impl Held {
         Ok(false)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: whether a record of `name` waits on a retired
-    /// writer's status read for its index.
+    /// docs/spec/sync/reclaim.yaml, Owners
     #[must_use]
     pub fn naming(&self, name: &str) -> bool {
         self.fields
@@ -1414,8 +1257,7 @@ impl Held {
             .is_some_and(|holding| !holding.naming.is_empty())
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: a record of `name` waits on the retired writers no
-    /// dictionary named, whose status is read for their index.
+    /// docs/spec/sync/reclaim.yaml, Owners
     fn name(&mut self, fields: &mut Fields, name: &str) -> Out<()> {
         let unnamed: BTreeSet<Writer> = field(fields, name)?.owners().unnamed_writers().collect();
         let Some(holding) = self.fields.get_mut(name) else {
@@ -1428,9 +1270,7 @@ impl Held {
         Ok(())
     }
 
-    /// A status read admitted `writer` through `admission.ready`: kept where it is a retired
-    /// writer of the store's, whose admitted records a chunk answer may hold rows of while the
-    /// field holds them unanswered (docs/spec/sync/reclaim.yaml, Owners).
+    /// docs/spec/sync/reclaim.yaml, Owners
     fn admit(&mut self, fields: &Fields, name: &str, writer: Writer, admission: Admission) {
         let (Some(ready), Some(held)) = (admission.ready, fields.get(name)) else {
             return;
@@ -1446,8 +1286,7 @@ impl Held {
         }
     }
 
-    /// The statuses `chunks` carries of the field's members, each admission kept as
-    /// [`Self::admit`] keeps it.
+    /// docs/spec/sync/link.yaml, Folded
     fn admit_members(&mut self, fields: &Fields, name: &str, chunks: &Chunks) {
         let (Chunks::Started { members, .. }, Some(held)) = (chunks, fields.get(name)) else {
             return;
@@ -1465,7 +1304,7 @@ impl Held {
         }
     }
 
-    /// Runs of a call's records at the user Line.
+    /// docs/spec/sync/link.yaml, Called
     fn runs(&self, call: &Call) -> Vec<usize> {
         let line = self.lines.run;
         let mut runs = Vec::new();
@@ -1490,7 +1329,7 @@ impl Held {
         runs
     }
 
-    /// Puts `chosen` on the wire: their rows as minted, in order.
+    /// docs/spec/sync/link.yaml, Called
     fn carry(
         &mut self,
         fields: &mut Fields,
@@ -1554,8 +1393,7 @@ impl Held {
         Ok(call)
     }
 
-    /// The held fields the verdicts of the next `records` records of the call on the wire move:
-    /// those the commit settling their push answers ([`Self::verdicts`]).
+    /// docs/spec/sync/link.yaml, Called
     #[must_use]
     pub fn answering(&self, records: usize) -> Vec<String> {
         let names: BTreeSet<&String> = self
@@ -1566,17 +1404,14 @@ impl Held {
         names.into_iter().cloned().collect()
     }
 
-    /// The records of the call on the wire no verdict answered yet, in its order.
+    /// docs/spec/sync/link.yaml, Called
     fn unverdicted(&self) -> impl Iterator<Item = &(u64, String, i64)> {
         self.flight
             .iter()
             .flat_map(|flight| flight.records.iter().skip(flight.verdicted))
     }
 
-    /// The verdicts of the next records of the call on the wire, in its order, answered at its
-    /// commit `ts` over the store's held `fields` in the commit that settles their push, so a
-    /// store that reopens holds each verdict's answer exactly when it no longer queues the push
-    /// (docs/spec/fields/log.yaml, Prepared).
+    /// docs/spec/sync/link.yaml, Called, Folded; docs/spec/fields/log.yaml, Prepared
     pub fn verdicts(
         &mut self,
         fields: &mut Fields,
@@ -1602,7 +1437,7 @@ impl Held {
         Ok(verdicted)
     }
 
-    /// The verdict of the flown record `(seq, name, counter)`, answered at `ts`.
+    /// docs/spec/sync/link.yaml, Called, Folded; docs/spec/fields/log.yaml, Prepared
     fn verdict(
         &mut self,
         fields: &mut Fields,
@@ -1659,8 +1494,7 @@ impl Held {
         Ok(())
     }
 
-    /// The record `(name, counter)` of a call's verdicts refused with `code`: settled now, and it
-    /// leaves its field with the call's other refusals of it.
+    /// docs/spec/fields/log.yaml, Settled
     fn refuse(
         fields: &mut Fields,
         verdicted: &mut Verdicted,
@@ -1676,9 +1510,7 @@ impl Held {
         Ok(())
     }
 
-    /// The deployment answered the call on the wire: of its records, those whose verdicts the
-    /// commits settling their pushes took ([`Self::verdicts`]) are answered already. A pending
-    /// record a verdict found folded leaves with the answer, whatever it is.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn answer(&mut self, fields: &mut Fields, answer: Answer) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
         let answer = match answer {
@@ -1751,12 +1583,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: how `chunks`, an answer of the field `name` the device
-    /// holds as `held`, lands. An answer of the current writer admitted past the newest push the
-    /// device holds an answer for can hold a copy's rows under that writer, whose ids its own
-    /// records' would take: it waits while the field holds a record not yet answered, whose answer
-    /// tells them apart, and lands as any writer's otherwise. Once the store rotated past the
-    /// writer, none of its records is unanswered, and the answer lands as the device's own.
+    /// docs/spec/sync/reclaim.yaml, Wait
     fn admits(&self, name: &str, chunks: &Chunks, held: &Field) -> Admits {
         if let Chunks::Started { .. } = chunks {
             if self.retired_waits(name, held) {
@@ -1791,9 +1618,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/sync/reclaim.yaml, Owners: whether the field holds a record of a writer its store
-    /// retired that a status read showed admitted while its answer has not landed: a chunk answer
-    /// holds its row, beside the record, until that answer lands.
+    /// docs/spec/sync/reclaim.yaml, Owners
     fn retired_waits(&self, name: &str, held: &Field) -> bool {
         let answered = self.fields.get(name).map(|holding| &holding.pending);
         held.recorded().any(|record| {
@@ -1807,8 +1632,7 @@ impl Held {
         })
     }
 
-    /// Lands `chunks`, the answer of `name` read at `ts`, at the transition `at`, or holds it back
-    /// while it waits (docs/spec/sync/reclaim.yaml, Wait).
+    /// docs/spec/sync/reclaim.yaml, Wait
     fn arrive(
         &mut self,
         fields: &mut Fields,
@@ -1832,9 +1656,7 @@ impl Held {
         Ok(self.unkeyed(name, unkeyed))
     }
 
-    /// docs/spec/sync/reclaim.yaml, Wait: each answer held back lands once its wait ended, its
-    /// field's records answered, the device holding an answer through its admission, or its
-    /// writer retired; one still waiting is held again.
+    /// docs/spec/sync/reclaim.yaml, Wait
     fn release(&mut self, fields: &mut Fields) -> Out<Vec<Settled>> {
         let deferred: Vec<String> = self
             .fields
@@ -1869,8 +1691,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// Lands the unstarted answers a push gave at its commit `ts` for the fields it held bare, as
-    /// one transition, naming in `done` each field whose pending records it may have folded.
+    /// docs/spec/sync/link.yaml, Folded
     fn answered(
         &mut self,
         fields: &mut Fields,
@@ -1919,8 +1740,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// docs/spec/fields/log.yaml, Unlanded: the records of `name` its re-key refused leave the
-    /// order unsent, each refused with its code.
+    /// docs/spec/fields/log.yaml, Unlanded
     fn unkeyed(&mut self, name: &str, unkeyed: Vec<Unkeyed>) -> Vec<Settled> {
         if unkeyed.is_empty() {
             return Vec::new();
@@ -1939,7 +1759,7 @@ impl Held {
             .collect()
     }
 
-    /// The records `counters` of `name` leave the order unsent.
+    /// docs/spec/sync/link.yaml, Folded
     fn unsent(&mut self, name: &str, counters: &BTreeSet<i64>) {
         for counter in counters {
             self.flip(name, *counter);
@@ -1950,9 +1770,7 @@ impl Held {
             .retain(|(field, counter), _| field != name || !counters.contains(counter));
     }
 
-    /// docs/spec/fields/merge.yaml, Assigned: the unsent records a settlement's respelling
-    /// refused, each by its field's reference and counter, which that settlement kept as a
-    /// `rejected` revision, leave the order unsent.
+    /// docs/spec/fields/merge.yaml, Assigned
     pub fn respelled(&mut self, refused: Vec<(String, i64)>) {
         let mut by: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
         for (name, counter) in refused {
@@ -1964,8 +1782,7 @@ impl Held {
         }
     }
 
-    /// The markers of this writer's records refuse each record they name, pending or, before its
-    /// push's answer landed, once that answer does (docs/spec/fields/log.yaml, Flipped).
+    /// docs/spec/fields/log.yaml, Flipped
     fn marked(&mut self, fields: &mut Fields, markers: &[Marker], ts: u64) -> Out<Vec<Settled>> {
         let mut settled = Vec::new();
         for marker in markers {
@@ -2009,9 +1826,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// docs/spec/fields/log.yaml, Flipped: the refusal a marker held for `name`'s record
-    /// `counter` until its answer, now answered or gone unanswered (its re-key refused it, a
-    /// rotation released it); the marker is revised once no record it names waits on an answer.
+    /// docs/spec/fields/log.yaml, Flipped
     fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
         let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
         if !self.flipping(id) {
@@ -2020,7 +1835,7 @@ impl Held {
         Some(code)
     }
 
-    /// Whether a record the marker `id` refused still waits on its push's answer.
+    /// docs/spec/sync/link.yaml, Folded
     fn flipping(&self, id: u64) -> bool {
         self.fields
             .values()
@@ -2032,10 +1847,7 @@ impl Held {
         self.fields.get_mut(name).ok_or_else(|| broken("field"))
     }
 
-    /// A transition of the session: every result valid at one version. Markers refuse first,
-    /// the status queries show what is folded, then the chunk answers land (a folded record's
-    /// chars the answer lacks leave with the head's), the page's pairs are read, and a folded
-    /// record's overlay drops once the chunks are at its transition.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn transition(&mut self, fields: &mut Fields, transition: Transition) -> Out<Vec<Settled>> {
         self.seen += 1;
         let at = self.seen;
@@ -2133,13 +1945,7 @@ impl Held {
         Ok(settled)
     }
 
-    /// The subscriptions this state holds open: a field's chunks until its first answer, then
-    /// while its page's pair is not its answer's, a record of its writer is pending (the answer
-    /// carries that writer's status), a folded record waits on an answer past its fold, or a
-    /// refusal asked; a retired writer's status, by field, while it has pending records of that
-    /// writer; the markers of its
-    /// writer once it holds a field, for only a held record of that writer is ever marked, and
-    /// of each writer it has pending records of.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn wanted(&self) -> Wanted {
         let mut wanted = Wanted::default();
@@ -2169,8 +1975,7 @@ impl Held {
             .and_then(|holding| holding.answered.map(|(control, _)| control))
     }
 
-    /// What the field `name` asks for, by the same rule as [`Self::wanted`]; nothing for a field
-    /// this writer does not hold.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn wants(&self, name: &str) -> Wants {
         let Some(holding) = self.fields.get(name) else {
@@ -2198,10 +2003,7 @@ impl Held {
         Wants { chunks, status }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: whether the field holds an own record the deployment
-    /// answered and no settle has folded into its row, short of a field whose chunk read the
-    /// deployment refused, which no answer of a fold reaches, and of a record answered retracted,
-    /// which waits on its rows' release, never on a fold.
+    /// docs/spec/fields/sequencer.yaml, Lag
     #[must_use]
     pub fn lags(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
@@ -2213,16 +2015,7 @@ impl Held {
         })
     }
 
-    /// docs/spec/sync/status.yaml, Idle: whether a page answer moved the field's row past the
-    /// chunk answer it holds, in a transition after that answer landed, so its chunks are owed
-    /// and its head trails the row it shows until they land (docs/spec/fields/base.yaml,
-    /// Trailed), short of a field whose chunk read the deployment refused, which no answer
-    /// reaches. An answer newer than the page owes the page, not the chunks. `paged` and `chunked`
-    /// count arrivals, the transition or answer each landed in, not the deployment's versions: a
-    /// push's answer can land its commit's chunks before a transition read ahead of that commit
-    /// moves the page, which then reads past them though they are the newer, and trails until the
-    /// next transition, whose chunk read still current, or whose newer chunks, move `chunked` past
-    /// it.
+    /// docs/spec/sync/status.yaml, Idle; docs/spec/fields/base.yaml, Trailed
     #[must_use]
     pub fn trails(&self, name: &str) -> bool {
         self.fields.get(name).is_some_and(|holding| {
@@ -2233,9 +2026,7 @@ impl Held {
         })
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields whose held state moved since this last
-    /// answered, each to be counted again by [`Self::lag`]; every field, the count emptied, when
-    /// any may have. A tick so counts only what moved, never every lagging field.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn lag_moved(&mut self) -> Vec<String> {
         if let (Some(mut moved), Some(dirty)) = (self.moved.replace(BTreeSet::new()), &self.dirty) {
             moved.extend(dirty.iter().cloned());
@@ -2245,8 +2036,7 @@ impl Held {
         self.fields.keys().cloned().collect()
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: the fields `names` whose row a commit deleted, each
-    /// counted lagging counted again.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn fell(&mut self, names: Vec<String>) {
         let Some(moved) = self.moved.as_mut() else {
             return;
@@ -2258,7 +2048,7 @@ impl Held {
         }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: whether the field `name` counts lagging.
+    /// docs/spec/fields/sequencer.yaml, Lag
     pub fn lag(&mut self, name: &str, lagging: bool) {
         if lagging {
             if !self.lagged.contains(name) {
@@ -2269,26 +2059,25 @@ impl Held {
         }
     }
 
-    /// docs/spec/fields/sequencer.yaml, Lag: how many fields count lagging.
+    /// docs/spec/fields/sequencer.yaml, Lag
     #[must_use]
     pub fn lagging(&self) -> usize {
         self.lagged.len()
     }
 
-    /// docs/spec/sync/hosted.yaml, Resolved: whether a field counted lagging trails the row its
-    /// page showed, its chunks owed (docs/spec/fields/base.yaml, Trailed).
+    /// docs/spec/sync/hosted.yaml, Resolved; docs/spec/fields/base.yaml, Trailed
     #[must_use]
     pub fn trailing(&self) -> bool {
         self.lagged.iter().any(|name| self.trails(name))
     }
 
-    /// Whether this writer holds any field, whose markers it then reads.
+    /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn occupied(&self) -> bool {
         !self.fields.is_empty()
     }
 
-    /// The fields whose wants may have moved since this last answered, none when any may have.
+    /// docs/spec/sync/link.yaml, Folded
     pub fn changed(&mut self) -> Option<Vec<String>> {
         let dirty = self.dirty.replace(BTreeSet::new());
         match (&mut self.moved, &dirty) {
@@ -2298,12 +2087,7 @@ impl Held {
         dirty.map(|dirty| dirty.into_iter().collect())
     }
 
-    /// Rotation (C8, sync/reclaim.yaml, Rotate): the store moved every held field its queued
-    /// records write to the fresh writer in the rotation's own transaction, each minted row the
-    /// deployment never logged going back to its anchors (C6), `released`; the state takes the
-    /// writer over with it, so no call goes under the fresh writer while a field holds its record
-    /// under the retired one. The records already answered stay the retired writer's in each field
-    /// (docs/spec/sync/reclaim.yaml, Owners), so the rotation waits on nothing.
+    /// docs/spec/sync/reclaim.yaml, Owners
     pub fn rotate(&mut self, fresh: Writer, released: Vec<(String, i64)>) {
         for (name, counter) in released {
             self.flip(&name, counter);
@@ -2315,7 +2099,7 @@ impl Held {
     }
 }
 
-/// The records `counters` of `field` go on the wire: their rows as minted.
+/// docs/spec/sync/link.yaml, Called
 fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edited>)> {
     let mut out = Vec::new();
     for counter in counters {
@@ -2331,18 +2115,7 @@ fn send_some(field: &mut Field, counters: &BTreeSet<i64>) -> Vec<(i64, Vec<Edite
     out
 }
 
-/// A chunk answer lands on the field: an unstarted field stands at its seed; a started one whose
-/// head is still this device's own seed keys its unsent records again on the answer, through one
-/// map from the seed to the log, its items paired by exact identity where the answer names another
-/// value than the seed's as the one the field was born from (docs/spec/fields/log.yaml,
-/// Unlanded); a started one
-/// takes the writer's index when the answer names it first, re-keys what the maps moved, then
-/// moves each answered chunk to the answer's: a head cell whose key the answer no longer holds
-/// leaves the head, and a key the answer holds that the view's head lacks is placed. One the
-/// deployment holds raw keeps its head and shows the row's value the answer carries in place of
-/// its chunks, until an answer of its kind lands (docs/spec/fields/log.yaml, Raw), keeping the
-/// control version its head stood at, for the answer lands none of its chunks. An answer
-/// landing as any writer's (`current` none) takes no index (docs/spec/sync/reclaim.yaml, Ahead).
+/// docs/spec/fields/log.yaml, Unlanded, Raw; docs/spec/sync/reclaim.yaml, Ahead
 fn land(
     holding: &mut Hold,
     field: &mut Field,
@@ -2432,14 +2205,7 @@ fn land(
     Ok(unkeyed)
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: the last chunk answer says the field is unstarted and
-/// names the digest of another value than the one its head was seeded from, a plain write having
-/// moved the row since, a page answer named that value, and the field holds no record: the head
-/// becomes that value's seed, the deployment's first state (fields/merge.yaml, Born), so a later
-/// write is keyed on it. A record keyed on the old seed goes on it, carrying its digest, and the
-/// push runs it at head with its ops dropped, never applied to a value they were not keyed on: a
-/// seed's keys and ids are its value's positions, so two seeds of different values name different
-/// chars and items alike.
+/// docs/spec/fields/log.yaml, Unlanded
 fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
     let (Some((None, answered)), Some(origin)) = (holding.answered, field.origin()) else {
         return Ok(());
@@ -2470,18 +2236,7 @@ fn rebirth(holding: &mut Hold, field: &mut Field, name: &str) -> Out<()> {
     Ok(())
 }
 
-/// docs/spec/fields/log.yaml, Unlanded: a push's answer that a field it held stands unstarted, the
-/// field bare (docs/spec/fields/log.yaml, Born): the row holds what the call's records left and the
-/// field keeps no document, so no status will show them folded. Each own record that push judged
-/// folds into the head here, save one answered retracted, which leaves at [`Held::retract`]
-/// (docs/spec/fields/log.yaml, Prepared). Where the answer names the digest of the view as the last of them
-/// left it, the head's render now with this writer's items under the index `own` the answer names
-/// (the one the deployment's judge gave it, which the row's `_id`s name), the head becomes that
-/// value's seed, the deployment's first state: at once over the records written since, each keyed
-/// again onto it by item id, so their push applies on the row rather than running at head; through
-/// [`rebirth`] once none is left; another digest, a record replaced, as its own render so named.
-/// Where it is the digest the head was seeded from, the records leave the head unfolded, so
-/// the head is that seed, the deployment's first state. Answers the records the re-key refused.
+/// docs/spec/fields/log.yaml, Unlanded, Born, Prepared
 fn bare(
     holding: &mut Hold,
     field: &mut Field,
@@ -2571,8 +2326,7 @@ fn bare(
     Ok((settled, unkeyed))
 }
 
-/// docs/spec/fields/log.yaml, Follow: a kept fold lands as the chunks it wrote, the device's own
-/// fold of its records over the head writing them.
+/// docs/spec/fields/log.yaml, Follow
 fn follow(
     field: &mut Field,
     own: Option<u32>,
@@ -2613,9 +2367,7 @@ fn follow(
     Ok(unkeyed)
 }
 
-/// Lands a chunk answer read at `ts` in the transition or answer `at`: the device's records its
-/// status shows folded leave pending with it. An answer read before one already landed lands
-/// nothing, for a push's answer can land its commit's chunks ahead of a transition read before it.
+/// docs/spec/sync/link.yaml, Folded
 fn landing(
     holding: &mut Hold,
     field: &mut Field,
@@ -2668,8 +2420,7 @@ fn landing(
     Ok(unkeyed)
 }
 
-/// docs/spec/sync/peers.yaml, Released: the status reads held while the field's chunks waited,
-/// taken up as those chunks land.
+/// docs/spec/sync/peers.yaml, Released
 fn statused(holding: &mut Hold, held: &mut Field, (at, ts): (u64, u64)) -> Out<()> {
     for (writer, status, admission) in std::mem::take(&mut holding.statused) {
         placed_status(
@@ -2682,8 +2433,7 @@ fn statused(holding: &mut Hold, held: &mut Field, (at, ts): (u64, u64)) -> Out<(
     Ok(())
 }
 
-/// A status of `writer` answered `admission`: a retired writer of this device's takes its index,
-/// and the records it shows folded are marked folded at `at`.
+/// docs/spec/sync/reclaim.yaml, Owners
 fn placed_status(
     holding: &mut Hold,
     held: &mut Field,
@@ -2727,15 +2477,14 @@ fn placed_status(
     Ok(())
 }
 
-/// Whether a status shows `counter` folded: none left unfolded, or the counter before the
-/// first unfolded one or within what a narrowed fold folded.
+/// docs/spec/sync/link.yaml, Folded
 fn folds(status: Option<&Status>, counter: i64) -> bool {
     status.is_none_or(|status| {
         counter < status.counter || status.through.is_some_and(|through| counter <= through)
     })
 }
 
-/// Forgets every pending record of the field folded into chunks that have landed.
+/// docs/spec/sync/link.yaml, Folded
 fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Settled>> {
     let done: Vec<Dot> = holding
         .pending
@@ -2768,9 +2517,7 @@ fn forget_folded(name: &str, holding: &mut Hold, held: &mut Field) -> Out<Vec<Se
     Ok(settled)
 }
 
-/// docs/spec/sync/peers.yaml, Ranked, Released: each room record its room decided leaves once the
-/// field's chunks read at or past the decision landed, or at once where the deployment refused
-/// them, so the view never shows neither the record nor chunks holding it.
+/// docs/spec/sync/peers.yaml, Ranked, Released
 fn forget_left(holding: &mut Hold, held: &mut Field) -> Out<()> {
     for dot in holding.rooms.leaving(holding.fresh, holding.refused) {
         held.forget(dot)?;
@@ -2778,8 +2525,7 @@ fn forget_left(holding: &mut Hold, held: &mut Field) -> Out<()> {
     Ok(())
 }
 
-/// A text's answer: one container, its chunks; one `foreign`, born from another value than the
-/// seed's, lands on the seed's alignment to it ([`Chars::realign`]).
+/// docs/spec/fields/log.yaml, Unlanded, Born
 fn land_text(
     field: &mut Chars,
     own: Option<u32>,
@@ -2799,11 +2545,7 @@ fn land_text(
     lay_text(field, own, root.router, &chunks, maps)
 }
 
-/// docs/spec/fields/log.yaml, Born: a text's head becomes the seed of `text`, the row's value of
-/// digest `digest`, the deployment's first state. Its head holds keys no incarnation of that
-/// seed's router ranks (its own folded records' and its old seed's), which [`lay_text`] walks
-/// past, so it aligns them onto the seed first ([`Chars::realign`]): each char the alignment
-/// keeps takes the seed's key, and a folded record's char is never shown beside its seed's.
+/// docs/spec/fields/log.yaml, Born
 fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> Out<()> {
     let (router, chunks, maps) = Chars::first(text, &storage::held::BOUND)?;
     field.realign(&router, &chunks)?;
@@ -2812,8 +2554,7 @@ fn seed_text(field: &mut Chars, own: Option<u32>, text: &str, digest: u128) -> O
     Ok(())
 }
 
-/// A text's head moved to `chunks` under `router`, the maps `maps` joined: each answered chunk
-/// becomes the answer's ([`land_text`]).
+/// docs/spec/fields/log.yaml, Unlanded, Born
 fn lay_text(
     field: &mut Chars,
     own: Option<u32>,
@@ -2846,10 +2587,7 @@ fn lay_text(
                     for (k, c) in seg.text.chars().enumerate() {
                         let off = seg.off + i64::try_from(k).map_err(|_| broken("offset"))?;
                         let key = (Run::clone(&seg.run), off);
-                        // A gap's key is one a landing deleted that the chunks' fold predates:
-                        // placing it as head would keep its hide and its removals. A head cell
-                        // showing another char holds a seed key the deployment's start seeded
-                        // from another value: it takes the answer's char.
+                        // docs/spec/fields/log.yaml, Unlanded, Born
                         let stands = match field.view.held(&seg.run, off)? {
                             Some(keyed) if keyed.state == State::Head => {
                                 shows.get(&key) == Some(&c)
@@ -2883,7 +2621,7 @@ fn lay_text(
     Ok(())
 }
 
-/// The spans a landing deletes `cells` by: the cells that follow one another in a run as one.
+/// docs/spec/sync/link.yaml, Folded
 #[must_use]
 pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
@@ -2901,12 +2639,7 @@ pub fn cut(cells: impl IntoIterator<Item = (Run, i64)>) -> Vec<Span> {
     spans
 }
 
-/// Any other kind's answer lands as a clean jump: each container's router and shelves the
-/// answer's, each document it carries placed in the container that names it, each map in the
-/// container whose head held its incarnation; on a seed no answer confirmed, or one of another
-/// value than the log was born from (`seed`, a bare push's handler having moved the row since an
-/// answer confirmed it), its records keyed again through one map from the seed to the log, by
-/// exact identity where the answer is `foreign` ([`Containers::reseed`]).
+/// docs/spec/fields/log.yaml, Unlanded, Repointed
 fn land_containers(
     field: &mut Containers,
     own: Option<u32>,
@@ -2994,9 +2727,7 @@ fn land_containers(
     Ok(Vec::new())
 }
 
-/// docs/spec/fields/log.yaml, Repointed: each of the answer's maps joins the head of the
-/// container the incarnation it retired stands in ([`owner`]); one no chain brings to a router
-/// refuses the answer.
+/// docs/spec/fields/log.yaml, Repointed
 fn place(
     field: &Containers,
     heads: &mut [(Vec<String>, Content, Head)],
@@ -3039,9 +2770,7 @@ fn place(
     Ok(())
 }
 
-/// docs/spec/fields/log.yaml, Repointed: the container incarnation `inc` stands in, by the
-/// routers the device's head and the answer hold, else through the incarnations the map that
-/// retired it made, for a chunk made and retired since the device's version stands in no router.
+/// docs/spec/fields/log.yaml, Repointed
 fn owner(owners: &mut HashMap<Inc, usize>, made: &HashMap<Inc, &Map>, inc: Inc) -> Option<usize> {
     if let Some(at) = owners.get(&inc) {
         return Some(*at);
@@ -3056,8 +2785,7 @@ fn owner(owners: &mut HashMap<Inc, usize>, made: &HashMap<Inc, &Map>, inc: Inc) 
     Some(at)
 }
 
-/// Records whose fold the chunks are at: a char of theirs the head never held was deleted by
-/// that fold, and leaves with it before the records' overlays drop.
+/// docs/spec/sync/link.yaml, Folded
 fn unhead_unfolded(field: &mut Chars, done: &[i64]) -> Out<()> {
     let mut spans = Vec::new();
     for counter in done {

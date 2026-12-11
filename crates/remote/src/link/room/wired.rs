@@ -1,4 +1,4 @@
-//! A message's bytes: the tags, `Wired`'s encoding and decoding, the stored landing, and the room rows an answer carried.
+//! docs/spec/sync/link.yaml, Framed
 
 use super::types::{Deletion, Message, Named};
 use super::{
@@ -7,11 +7,10 @@ use super::{
 };
 use storage::room::UnitLanded;
 
-/// The statement tag of a room verdict, apart from the session's `rejected` (1) and `noted` (2).
+/// docs/spec/sync/peers.yaml, Released
 pub(super) const ROOM_REJECTED: u8 = 3;
 
-/// docs/spec/sync/peers.yaml, Keyrings: tips a link told: the link, its tips of the room's
-/// audience keyring, and whether they answer this end's.
+/// docs/spec/sync/peers.yaml, Keyrings
 pub type Told = (u32, Vec<Tip>, bool);
 
 pub(super) const HELLO: u64 = 0;
@@ -22,7 +21,7 @@ pub(super) const ACKED: u64 = 4;
 pub(super) const TAKE: u64 = 5;
 pub(super) const PROOF: u64 = 7;
 pub(super) const TIPS: u64 = 8;
-/// The tag a `Keys` message's body opens with.
+/// docs/spec/sync/peers.yaml, Keyrings
 pub const KEYS: u64 = 9;
 pub(super) const UNDECIDED: u64 = 10;
 pub(super) const REJECTED: u64 = 11;
@@ -31,7 +30,7 @@ pub(super) const HOLDS: u64 = 14;
 pub(super) const LANE: u64 = 15;
 pub(super) const CARRIED: u64 = 16;
 
-/// A message as the wire carries it, its frames' writes named.
+/// docs/spec/sync/link.yaml, Framed
 pub(super) enum Wired {
     Message(Message),
     Frame {
@@ -69,8 +68,7 @@ pub(super) fn header_bytes(header: &Header) -> Vec<u8> {
 /// docs/spec/sync/peers.yaml, Room
 pub use storage::room::digest;
 
-/// docs/spec/sync/peers.yaml, Projected: a frame's body digest, `sync/room-body` over the room's id
-/// and its writes by name, which its header carries.
+/// docs/spec/sync/peers.yaml, Projected
 #[must_use]
 pub fn body(room: &str, writes: &[Named]) -> Digest {
     let mut hasher = Hasher::new(Domain::ROOM_BODY);
@@ -296,16 +294,10 @@ impl Wired {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: one fold unit an answer carried, by name: its plain fields
-/// (empty) or one collaborative field, its marks, each cell's name and source, and, for the plain
-/// unit, the row's epoch at the deployment (Departed).
+/// docs/spec/sync/peers.yaml, Ranked
 pub use storage::room::Unit;
 
-/// The room rows an answer carried (`Answer.rooms` of `packages/embedded/src/server/answer.ts`):
-/// each row's table, hosted id and fold units.
-///
-/// # Errors
-/// Bytes that are not that encoding.
+/// docs/spec/sync/link.yaml, Framed
 pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> {
     let mut input = Reader::new(bytes);
     let count = input.count()?;
@@ -327,8 +319,7 @@ pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> 
             let cells = (0..cells)
                 .map(|_| {
                     let name = input.str()?;
-                    // An index into the sources, not a count of what follows: the last cell's
-                    // may pass the bytes left.
+                    // docs/spec/sync/peers.yaml, Ranked
                     let at = usize::try_from(input.u32()?).unwrap_or(usize::MAX);
                     Ok((name, references.get(at).copied()))
                 })
@@ -349,10 +340,7 @@ pub fn units(bytes: &[u8]) -> Result<Vec<(String, String, Vec<Unit>)>, Refusal> 
     Ok(rows)
 }
 
-/// docs/spec/sync/peers.yaml, Ranked: [`units`] as the page commit lands them, read at `ts`.
-///
-/// # Errors
-/// Bytes that are not that encoding.
+/// docs/spec/sync/peers.yaml, Ranked
 pub fn landed(bytes: &[u8], ts: Option<i64>) -> Result<storage::room::LandedUnits, Refusal> {
     Ok(units(bytes)?
         .into_iter()

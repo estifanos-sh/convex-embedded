@@ -8,32 +8,29 @@ pub enum RemoteError {
     Closed,
     #[error("remote command failed: {0}")]
     Command(String),
-    /// The deployment speaks another wire contract than this build: the message, and the data the
-    /// refusal carries, `expected` naming the deployment's contracts and `received` the device's.
+    /// docs/spec/errors/codes.yaml, Mismatch; docs/spec/sync/link.yaml, Failed
     #[error("remote deployment mismatch: {message}")]
     DeploymentMismatch {
         message: String,
         data: Option<Box<value::Value>>,
     },
-    /// The store's records are another contract's, deployment's or replica's: no deploy changes it.
+    /// docs/spec/sync/link.yaml, Failed
     #[error("remote deployment mismatch: {0}")]
     Foreign(String),
-    /// The resident driver ended with this error or panic while the caller's command was queued.
+    /// docs/spec/sync/link.yaml, Failed
     #[error("remote driver exited: {}", .0.message)]
     Exited(crate::RemoteExit),
     #[error("invalid remote config: {0}")]
     InvalidConfig(String),
-    /// Work that needs the deployment while the session cannot reach it.
+    /// docs/spec/sync/link.yaml, Failed
     #[error("{0}")]
     Offline(String),
     #[error("Convex protocol error: {0}")]
     Protocol(String),
-    /// A fault of the driver's own: what it built broke its own rules, or the deployment refused
-    /// a push the device authored as no retry changes (docs/spec/sync/replication.yaml, Terminal).
+    /// docs/spec/sync/link.yaml, Failed; docs/spec/sync/replication.yaml, Terminal
     #[error("remote driver fault: {0}")]
     Fault(String),
-    /// The deployment's state is of another epoch than the store replicated: a reset ran under it
-    /// (docs/spec/sync/reset.md, Epoch). The core empties the store and opens it afresh.
+    /// docs/spec/sync/reset.md, Epoch
     #[error("the deployment's embedded state was reset under this store")]
     Epoch,
     #[error("storage error: {0}")]
@@ -42,8 +39,7 @@ pub enum RemoteError {
     Transport(String),
 }
 
-/// A driver failure raised inside a store job keeps its own kind: a store failure passes through
-/// whole, so its code and transience survive, and any other is an invariant of the driver.
+/// docs/spec/sync/link.yaml, Failed
 impl From<RemoteError> for storage::StorageError {
     #[cold]
     #[optimize(size)]
@@ -58,8 +54,7 @@ impl From<RemoteError> for storage::StorageError {
 }
 
 impl RemoteError {
-    /// Every refusal the driver authors is built here, out of line, so a call site passes a
-    /// pointer and a length rather than inlining the allocation and copy.
+    /// docs/spec/sync/link.yaml, Failed
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -67,7 +62,7 @@ impl RemoteError {
         Self::Protocol(message.to_owned())
     }
 
-    /// The deployment answered another wire contract, with no data of its refusal to carry.
+    /// docs/spec/sync/link.yaml, Failed
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -92,7 +87,7 @@ impl RemoteError {
         Self::Fault(message)
     }
 
-    /// The data a refusal carried, for the failure the application reads it from.
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub fn data(&self) -> Option<&value::Value> {
         match self {
@@ -101,12 +96,7 @@ impl RemoteError {
         }
     }
 
-    /// Stable cross-binding category for the lane this failure is reported on.
-    ///
-    /// A narrower registered code always wins where the failure carries one, so a storage failure
-    /// reports the store's own code and only a failure with no narrower category settles under the
-    /// `EMBEDDED_REPLICATION` residual. The two named arms are the inverse of
-    /// `function_result_error`, which builds exactly those variants from exactly those codes.
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
@@ -120,20 +110,13 @@ impl RemoteError {
         }
     }
 
-    /// The failure as a bounded cause: its registered code, and the message of the inner
-    /// [`storage::StorageError`] for the `Storage` arm, whose own `Display` prefixes
-    /// `storage error: `.
-    ///
-    /// The message is bounded like a mutation cause. A pull failure is not always driver-authored:
-    /// `function_result_error(WIRE_ENDPOINT_PULL, …)` interpolates a hosted `ConvexError`'s message
-    /// and data into [`Self::Protocol`], so untrusted application text of any length can reach
-    /// this lane exactly as it can reach [`crate::TickEvent::PushError`].
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub fn cause(&self) -> crate::RemoteMutationCause {
         crate::RemoteMutationCause::new(Some(self.code()), &self.message())
     }
 
-    /// The failure's words: the inner error's for the `Storage` arm.
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub fn message(&self) -> String {
         match self {
@@ -143,8 +126,7 @@ impl RemoteError {
     }
 }
 
-/// How a driver ended: the registered code and the message of the error it returned or the panic
-/// it raised, which every call after the end answers.
+/// docs/spec/sync/link.yaml, Failed
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteExit {
     pub code: &'static str,
@@ -189,7 +171,7 @@ impl Halt {
 }
 
 impl RemoteExit {
-    /// A panic that ended the driver, with where it was raised when the hook saw it.
+    /// docs/spec/sync/link.yaml, Failed
     #[must_use]
     pub fn panic(payload: &(dyn std::any::Any + Send), location: Option<String>) -> Self {
         let reason = storage::panic_message(payload).unwrap_or("non-string panic payload");

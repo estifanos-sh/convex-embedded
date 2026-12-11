@@ -1,5 +1,4 @@
-//! The pull lane: the scope a host publishes, and the page writes the rows lane stages for it,
-//! applied one at a time.
+//! docs/spec/sync/remote.yaml, Scoped, Staged
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -33,12 +32,10 @@ pub(crate) enum RemoteWrite {
         writes: Vec<storage::RemoteHeldWrite>,
         pages: Vec<Settle>,
     },
-    /// A retained result written with no page behind it: rows it no longer names leave the store
-    /// unless a page or another retained result still names them.
+    /// docs/spec/sync/remote.yaml, Staged
     Result(Box<storage::RemotePageWrite>),
     SubscriptionDelete,
-    /// The record of a page another takes the place of (`HeldPage::supersede`), staged under a
-    /// key of its own so it neither replaces nor is replaced by the page's other writes.
+    /// docs/spec/sync/remote.yaml, Staged
     Supersede {
         subscription: String,
     },
@@ -77,16 +74,15 @@ impl RemoteWrite {
 pub(crate) struct Settle {
     pub page_id: Arc<str>,
     pub pull_changes: usize,
-    /// The deployment time the page was read at.
+    /// docs/spec/sync/remote.yaml, Staged
     pub read_at: Option<Timestamp>,
-    /// The write keeps what its page holds (`storage::RemotePageWrite::kept`).
+    /// docs/spec/sync/remote.yaml, Staged
     pub kept: bool,
 }
 
-/// A staged write the store applied.
+/// docs/spec/sync/remote.yaml, Staged
 pub(crate) enum Written {
-    /// docs/spec/sync/pages.yaml, Untaken: the held writes one commit took up, each answered what
-    /// it came to.
+    /// docs/spec/sync/pages.yaml, Untaken
     Held {
         units: Units,
         result: Result<(), storage::StorageError>,
@@ -94,14 +90,13 @@ pub(crate) enum Written {
     Other(Result<storage::RemotePageWriteResult, storage::StorageError>),
 }
 
-/// The held writes one commit takes up: the first queued, and those folded in behind it, so a turn
-/// of one entry builds no list of them.
+/// docs/spec/sync/remote.yaml, Staged
 pub(crate) struct Units {
     first: Unit,
     rest: Vec<Unit>,
 }
 
-/// One entry's held write: the generation it was staged as, its pages, and the store's unit.
+/// docs/spec/sync/remote.yaml, Staged
 pub(crate) struct Unit {
     pub generation: u64,
     pub pages: Vec<Settle>,
@@ -143,20 +138,17 @@ impl Unit {
     }
 }
 
-/// The page writes a turn owes the store, queued per subscription and applied one at a time.
+/// docs/spec/sync/remote.yaml, Staged
 #[derive(Default)]
 pub(crate) struct WriteQueue {
-    /// Each staging's subscription and generation; one whose generation `pending` no longer holds
-    /// was restaged behind it and is skipped.
+    /// docs/spec/sync/remote.yaml, Staged
     order: VecDeque<(String, u64)>,
     pub pending: BTreeMap<String, (u64, PendingRemoteWrite)>,
     generation: u64,
 }
 
 impl WriteQueue {
-    /// A receipt no other write of the page has carried: a page write that may not have committed
-    /// resolves as applied only when the page holds this receipt. Nothing reads what a receipt
-    /// spells, so it names the write and hashes none of its content.
+    /// docs/spec/sync/remote.yaml, Staged
     #[must_use]
     pub(crate) fn receipt(entropy: &mut value::Entropy) -> storage::RemotePageReceipt {
         storage::RemotePageReceipt {
@@ -164,8 +156,7 @@ impl WriteQueue {
         }
     }
 
-    /// Stages `pending` behind every write already queued, so writes staged in turn are applied
-    /// in that order; answers the write under its key it replaces, with its generation.
+    /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn stage_last(
         &mut self,
         pending: PendingRemoteWrite,
@@ -182,8 +173,7 @@ impl WriteQueue {
         self.generation + 1
     }
 
-    /// Whether a write under a key starting with `prefix` is queued: one ordered lookup, however
-    /// many writes are queued.
+    /// docs/spec/sync/remote.yaml, Staged
     #[must_use]
     pub(crate) fn holds(&self, prefix: &str) -> bool {
         self.pending
@@ -230,7 +220,7 @@ struct Resolve {
     answered: Option<(u64, BTreeMap<String, String>)>,
     refused: Option<u64>,
     queued: Option<BTreeSet<(String, String)>>,
-    /// The resolves the lane sent and the rows they named, for the gates.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     sent: (u64, u64),
 }
@@ -241,18 +231,18 @@ pub(crate) struct PullLane {
     pub writes: WriteQueue,
     pub feeds: Feeds,
     resolve: Resolve,
-    /// The held fields' pairs the pages carry (`super::held`).
+    /// docs/spec/sync/remote.yaml, Transited
     pub paged: super::held::Paged,
 }
 
 impl PullLane {
-    /// The resolves the lane sent and the rows they named.
+    /// docs/spec/sync/remote.yaml, Counted
     #[cfg(feature = "counters")]
     pub(crate) const fn resolves(&self) -> (u64, u64) {
         self.resolve.sent
     }
 
-    /// The store write a pulled page becomes under `subscription` and how many rows it changes.
+    /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn prepare_page(
         session: &Session,
         page: pull::PullPage,
@@ -288,12 +278,9 @@ impl PullLane {
             storage::Membership::Whole(whole)
         };
         let pulled_at = session.clock.now_ms();
-        // Every row in this result is authoritative as of the snapshot it was read at; a
-        // settlement that committed later carries a later clock and wins in the store.
+        // docs/spec/sync/remote.yaml, Staged
         let authoritative_at = page.read_at;
-        // Every delivered row is carried to the write: the page's transaction skips a row the store
-        // holds then. Judged here, a row a write staged ahead of this one releases would be
-        // dropped from the page that discloses it.
+        // docs/spec/sync/remote.yaml, Staged
         let mut holdings = Vec::with_capacity(page.changes.len());
         let mut projections = Vec::with_capacity(page.changes.len());
         for change in page.changes {
@@ -342,9 +329,7 @@ impl PullLane {
         Ok((write, pull_changes))
     }
 
-    /// One page's part of the retained result `descriptor` names, at `position` among its
-    /// query's pages: its skeleton, the rows it splices in, and the page whose membership holds
-    /// its rows (`page`, its subscription). The result is moved into the part.
+    /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn result_part(
         descriptor: &RemoteSubscription,
         position: String,
@@ -454,7 +439,7 @@ impl PullLane {
         Ok(false)
     }
 
-    /// Asks the deployment the hosted id of each of `minted`.
+    /// docs/spec/sync/pages.yaml, Echo
     fn ask(&mut self, session: &mut Session, minted: Vec<(String, String)>) -> RemoteResult<()> {
         if minted.is_empty() {
             return Ok(());
@@ -521,9 +506,7 @@ impl PullLane {
         Ok(())
     }
 
-    /// Applies the next staged page write (docs/spec/sync/pages.yaml, Echo), and every held write
-    /// queued behind it that names no row the deployment must name first, in one commit
-    /// (docs/spec/sync/pages.yaml, Untaken).
+    /// docs/spec/sync/pages.yaml, Echo, Untaken
     pub(crate) fn write_next(
         &mut self,
         session: &mut Session,
@@ -590,8 +573,7 @@ impl PullLane {
         Ok(Some(written))
     }
 
-    /// The tick of a write, no held page's, that failed: one the store refused rolled back and is
-    /// a diagnostic, so the pages, the settlements and the push lane keep their turn.
+    /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn refused(error: storage::StorageError) -> RemoteResult<RemoteTick> {
         if !error.refuses() {
             return Err(error.into());

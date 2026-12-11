@@ -1,12 +1,4 @@
-//! The replication driver: Convex's sync protocol over the local store.
-//!
-//! The driver is a state machine its host advances with inputs (frames, completions, the clocks'
-//! events, the host's calls) and that answers with effects for the host to perform: it never touches
-//! a socket, never waits on anything but the store, and keeps no timer (`Input`, `Effect`). The
-//! durable local engine remains [`storage`]; this crate depends on it, and storage stays
-//! network-free.
-//!
-//! Architecture: `docs/content/architecture/crates/remote.md`.
+//! docs/spec/sync/link.yaml, Driven
 
 mod chunk;
 mod claims;
@@ -44,19 +36,15 @@ pub use tick::{
     RemoteMutationSettlement, RemoteTick, RemoteWork, TickEvent, Wedged,
 };
 
-/// For the bench alone: the next answer of a call carrying held records ends the driver once its
-/// records settled, before the call's own end, as a process killed there ends
-/// (docs/spec/storage/durability.md, Atomicity): what that turn committed is all a reopen finds.
+/// docs/spec/sync/link.yaml, Counted; docs/spec/storage/durability.md, Atomicity
 #[cfg(feature = "counters")]
 pub static CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// For the bench alone: the room records the held state visited as their rooms' decisions let
-/// them go (docs/spec/sync/peers.yaml, Ranked).
+/// docs/spec/sync/link.yaml, Counted; docs/spec/sync/peers.yaml, Ranked
 #[cfg(feature = "counters")]
 pub static ROOMED_VISITED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// For the bench alone: the inserts a queued push's revision checkpoints were looked up among as
-/// it was bound (docs/spec/storage/ids.md, Behind).
+/// docs/spec/sync/link.yaml, Counted; docs/spec/storage/ids.md, Behind
 #[cfg(feature = "counters")]
 pub static PLACES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

@@ -1,22 +1,4 @@
-//! One room's stream at this end (docs/spec/sync/peers.yaml, Room, Projected, Fingers, Observed):
-//! the room order (`storage::room`) its frames place in, the links to the room's members, which a
-//! member's key alone opens, and what crosses each of them. A frame this end wrote or took crosses
-//! a link only to a member account no membership delete this end holds removed (Room), the delete
-//! streamed before the first frame carrying it, and crosses whole, for the room is the boundary of
-//! what crosses between its members (Projected). Each link takes an author's frames from the one link it
-//! chose as the author's upstream and hears the author's heads from every other, so a withholder
-//! is passed on evidence (Fingers), and the witness steps through the room's accounts on this end's
-//! own session events. The machine keeps no timer: every move is an input's (Principle 3).
-//!
-//! On the wire (`Stream::encode`, `Stream::bytes`) a message is its length, then its body; a
-//! frame's header travels as the bytes its author signed, its writes by their cells' names, so
-//! each end numbers its cells its own way, by the `Names` ordinals its store mints. The room
-//! order is the store's: every input that takes, lands or renders runs as one event in a store
-//! transaction, the order lent to it ([`storage::room::Order`]). A frame is checked at the wire before anything takes
-//! it: its digest is `sync/room-frame` over the room's id, the audience row's, and the header's
-//! bytes, its signature the device key's the room's logs give its author, and its body's digest
-//! `sync/room-body` over the room's id and its named writes (docs/spec/sync/peers.yaml, Room,
-//! Signed); a frame that fails either is forged and refuses its link.
+//! docs/spec/sync/peers.yaml, Room, Projected, Fingers, Observed, Signed; docs/spec/sync/link.yaml, Framed
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -65,80 +47,74 @@ pub type Rendered = (String, String, Vec<(String, storage::room::Shown)>);
 /// docs/spec/sync/peers.yaml, Projected
 pub type Rule = std::rc::Rc<dyn Fn(&str, &str, Option<&Value>) -> bool>;
 
-/// docs/spec/sync/peers.yaml, Room: what holding a membership delete did.
+/// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
 enum Deleted {
-    /// It failed a check: never held.
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
     Refused,
-    /// Its account's delete was held already.
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
     Held,
-    /// Held now, under its statement's digest.
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/sync/keys.yaml, Added
     New([u8; 32]),
 }
 
-/// What the stream asks of its host.
+/// docs/spec/sync/link.yaml, Driven
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Send {
         link: u32,
         message: Box<Message>,
     },
-    /// docs/spec/storage/durability.md, Marker: the store syncs its room frames before the bytes
-    /// queued after this leave.
+    /// docs/spec/storage/durability.md, Marker
     Fence,
-    /// Dial this member device: a finger, or the witness's step.
+    /// docs/spec/sync/peers.yaml, Fingers, Dialed
     Dial {
         key: Key,
     },
-    /// The link's key is no member's: closed `identity`.
+    /// docs/spec/sync/peers.yaml, Gated
     Refuse {
         link: u32,
     },
-    /// docs/spec/sync/peers.yaml, Signed, Bounded: the link sent a frame or proof no key of the
-    /// room signs, bytes that do not decode, or a message past the bound: closed.
+    /// docs/spec/sync/peers.yaml, Signed, Bounded
     Fault {
         link: u32,
     },
 }
 
-/// docs/spec/sync/peers.yaml, Carried: a carried record's frame as its push sends it: the signed
-/// header's bytes, its signature, and the rows it arrives by table and id.
+/// docs/spec/sync/peers.yaml, Carried
 pub type Carried = (Vec<u8>, [u8; 64], Vec<(String, String)>);
 
-/// What the stream counted.
+/// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// docs/spec/sync/peers.yaml, Ranked: the landings its events read from the store.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub landings: u64,
     pub bodies: u64,
     pub headers: u64,
-    /// Frames this end would have sent to an account a delete or `Remove` it holds removed.
+    /// docs/spec/sync/link.yaml, Counted; docs/spec/sync/peers.yaml, Room
     pub withheld: u64,
-    /// docs/spec/sync/peers.yaml, Room: frames held back from a link whose far end's log their
-    /// anchor is past.
+    /// docs/spec/sync/peers.yaml, Room
     pub ahead: u64,
     pub heads: u64,
     pub taken: u64,
-    /// Frames the room refused or convicted.
+    /// docs/spec/sync/link.yaml, Counted
     pub refused: u64,
-    /// Frames and proofs whose signature or body did not verify.
+    /// docs/spec/sync/link.yaml, Counted
     pub forged: u64,
-    /// Proofs that convicted an author.
+    /// docs/spec/sync/link.yaml, Counted
     pub proofs: u64,
-    /// Bytes the wire carried in and out, and those moved inside a link's unread bytes.
+    /// docs/spec/sync/link.yaml, Counted
     pub bytes_in: u64,
     pub bytes_out: u64,
     pub copied: u64,
-    /// docs/spec/sync/peers.yaml, Keyrings: the tips messages and key records sent, and the
-    /// records' bytes.
+    /// docs/spec/sync/peers.yaml, Keyrings
     pub tips: u64,
     pub keys: u64,
     pub key_bytes: u64,
-    /// docs/spec/sync/peers.yaml, Released: `rejected` verdicts taken, those dropped for a frame
-    /// this end does not hold, and those sent answering a link's `Undecided`.
+    /// docs/spec/sync/peers.yaml, Released
     pub verdicts: u64,
     pub dropped: u64,
     pub answered: u64,
-    /// The placed writes collaborative cells' renders took in or let go.
+    /// docs/spec/sync/link.yaml, Counted
     pub rendered: u64,
     /// docs/spec/sync/peers.yaml, Released
     pub rows: u64,
@@ -158,40 +134,35 @@ struct Far {
     author: Author,
     greeted: Greeted,
     takes: BTreeSet<Author>,
-    /// The turn past the greatest the far end's `hello` showed it holds of each author.
+    /// docs/spec/sync/peers.yaml, Link
     vector: BTreeMap<Author, u32>,
-    /// docs/spec/sync/peers.yaml, Forked: the cut of each proof sent on this link.
+    /// docs/spec/sync/peers.yaml, Forked
     proved: BTreeMap<Author, u32>,
     /// docs/spec/sync/peers.yaml, Room
     ahead: BTreeSet<(u32, u32, Author, u32)>,
     inbound: Inbound,
-    /// docs/spec/sync/peers.yaml, Carried: the far end takes its account's records to push.
+    /// docs/spec/sync/peers.yaml, Carried
     lane: bool,
 }
 
-/// docs/spec/sync/peers.yaml, Room: one room's stream.
+/// docs/spec/sync/peers.yaml, Room
 pub struct Stream {
-    /// The store whose residents hold the room's order, seated or dropped (`storage::room::Seat`),
-    /// and the handle it is held under.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     store: Arc<EmbeddedStore>,
     order: u64,
-    /// docs/spec/storage/durability.md, Savepoint: the first failure of an event since the turn
-    /// last reported one ([`Self::fault`]); the event dropped the order, which the room's next event
-    /// seats again from its records before it runs.
+    /// docs/spec/storage/durability.md, Savepoint
     unreported: Option<StorageError>,
-    /// The room's id, its scope's ([`named`]), which a successor root keeps.
+    /// docs/spec/sync/peers.yaml, Scope
     name: Arc<str>,
-    /// The root of the audience keyring the room is seated from: the one keyring its links tell
-    /// tips and carry records of (docs/spec/sync/peers.yaml, Room, Keyrings).
+    /// docs/spec/sync/peers.yaml, Room, Keyrings
     ring: Key,
-    /// This end's tip of that keyring, as its host last told it; the tips each link told that its
-    /// host has not answered, and the key records links brought that it has not taken.
+    /// docs/spec/sync/peers.yaml, Room
     tips: Vec<Tip>,
     asked: Vec<Told>,
     brought: Vec<(u32, Records)>,
     key: Key,
     secret: Key,
-    /// docs/spec/sync/peers.yaml, Checked: what the device's schema lets this room's frames write.
+    /// docs/spec/sync/peers.yaml, Checked
     tables: Tables,
     /// docs/spec/sync/peers.yaml, Projected
     rule: Rule,
@@ -204,17 +175,15 @@ pub struct Stream {
     routes: Routes,
     heads: Heads,
     out: Vec<Out>,
-    /// docs/spec/sync/peers.yaml, Forked: how many of `out`'s messages events of committed
-    /// transactions queued; a frame past them is one the transaction under way queued.
+    /// docs/spec/sync/peers.yaml, Forked
     queued: usize,
     pub counts: Counts,
     /// docs/spec/sync/peers.yaml, Released
     told: BTreeMap<(Author, u32), BTreeSet<Author>>,
-    /// docs/spec/sync/peers.yaml, Carried: this end takes records to push, its lane up; and the
-    /// records links handed it since its host last took them.
+    /// docs/spec/sync/peers.yaml, Carried
     lane: bool,
     carrying: Vec<(wire::Replica, Push)>,
-    /// The own records handed by custody, each by its counter, to the link that took it.
+    /// docs/spec/sync/peers.yaml, Carried
     handed: BTreeMap<u64, u32>,
     unhanded: bool,
 }
@@ -261,12 +230,10 @@ fn unpacked(author: u64) -> Author {
     }
 }
 
-/// docs/spec/sync/peers.yaml, Scope: the longest scope id a stream's first bytes name, an account
-/// root's in hex.
+/// docs/spec/sync/peers.yaml, Scope
 pub const NAMED: usize = 64;
 
-/// docs/spec/sync/peers.yaml, Scope: the id the room of `scope` is named by on its streams, in its
-/// frames' digests and in the store: its audience row's id, or its account root's in hex.
+/// docs/spec/sync/peers.yaml, Scope
 #[must_use]
 pub fn named(scope: &Scope) -> String {
     match scope {
@@ -276,10 +243,7 @@ pub fn named(scope: &Scope) -> String {
 }
 
 impl Stream {
-    /// The stream of the room of `scope`, whose order `store` holds, whose ring the keyring root
-    /// `ring` places, at the device `key`, whose author the verified logs make `me`, among
-    /// `members`; `secret` keys the witness's order; `tables` what the device's schema lets its
-    /// frames write.
+    /// docs/spec/sync/peers.yaml, Room
     #[must_use]
     pub fn new(
         (store, scope): (Arc<EmbeddedStore>, Scope),
@@ -325,11 +289,7 @@ impl Stream {
         stream
     }
 
-    /// The verified logs name `members` now, and this device `me` among them: the ring, the
-    /// fingers and the witness's order follow them, a link to a device they no longer name refused,
-    /// and the room order kept. A device the logs seat as a new author, as a re-add makes it, writes
-    /// from turn 0 under it, its first frame naming its last as `prev` (docs/spec/sync/peers.yaml,
-    /// Ranked).
+    /// docs/spec/sync/peers.yaml, Ranked
     pub fn seat(&mut self, me: Author, members: &[Member]) -> Moved {
         let mut moved = Moved::default();
         if self.me() != Some(me) {
@@ -390,15 +350,12 @@ impl Stream {
         }));
     }
 
-    /// `read` on the room's order as it stands between events, what the reports and the rows ask
-    /// of it; none while a failed event left it dropped and no event seated it again.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     pub fn room<T>(&self, read: impl FnOnce(&Room) -> T) -> Option<T> {
         self.store.rooms().view(self.order, read)
     }
 
-    /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint: `work` as one
-    /// event of the room in a store transaction of its own, which commits what it wrote
-    /// ([`Self::lend_in`]); none where it failed, its failure held for the turn to report.
+    /// docs/spec/sync/peers.yaml, Room; docs/spec/storage/durability.md, Savepoint
     fn lend<T>(
         &mut self,
         work: impl FnOnce(&mut Self, &mut Order<'_, '_>) -> T,
@@ -414,11 +371,7 @@ impl Stream {
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Room, Forked, Released; docs/spec/storage/durability.md, Marker,
-    /// Savepoint
-    ///
-    /// # Errors
-    /// The event's: its savepoint rolled back and dropped the order with what it moved.
+    /// docs/spec/sync/peers.yaml, Room, Forked, Released; docs/spec/storage/durability.md, Marker, Savepoint
     pub fn lend_in<T>(
         &mut self,
         event: &Event<'_, '_>,
@@ -468,7 +421,7 @@ impl Stream {
         }
     }
 
-    /// The store whose residents hold the room's order.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     #[must_use]
     pub fn store(&self) -> Arc<EmbeddedStore> {
         Arc::clone(&self.store)
@@ -480,24 +433,18 @@ impl Stream {
         std::rc::Rc::clone(&self.rule)
     }
 
-    /// This device's room author, as the room's order holds it, seated or dropped by a failed
-    /// event.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     #[must_use]
     pub fn me(&self) -> Option<Author> {
         self.store.rooms().me(self.order)
     }
 
-    /// docs/spec/storage/durability.md, Savepoint: the first failure of an event since the last
-    /// report, answered once; the room's next event seats its order again.
-    ///
-    /// # Errors
-    /// That failure.
+    /// docs/spec/storage/durability.md, Savepoint
     pub fn fault(&mut self) -> Result<(), StorageError> {
         self.unreported.take().map_or(Ok(()), Err)
     }
 
-    /// `read` as one event that only reads the room's order and the store beside it; none where it
-    /// failed, or an earlier event dropped the order and no event seated it again yet.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     fn peek<T>(&self, read: impl FnOnce(&Self, &Order<'_, '_>) -> T) -> Option<T> {
         self.store
             .rooms()
@@ -505,14 +452,13 @@ impl Stream {
             .ok()
     }
 
-    /// One event that fails, its order dropped as a store's refusal drops it, for the bench.
+    /// docs/spec/sync/link.yaml, Counted
     #[cfg(feature = "counters")]
     pub fn fail(&mut self) {
         drop(self.lend(|_, order| order.facts.fail(injected())));
     }
 
-    /// `work` on the room's order as one event, with the store's landings it reads; none once an
-    /// event failed.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     pub fn order<T>(
         &mut self,
         work: impl FnOnce(&mut Room, &mut dyn storage::room::Snapshots) -> T,
@@ -520,8 +466,7 @@ impl Stream {
         self.lend(|_, order| work(order.room, &mut &order.facts))
     }
 
-    /// docs/spec/sync/peers.yaml, Forked: whether a proof this end holds convicts it, so it writes
-    /// no room frame.
+    /// docs/spec/sync/peers.yaml, Forked
     #[must_use]
     pub fn silenced(&self) -> bool {
         self.room(Room::silenced).unwrap_or(true)
@@ -608,9 +553,6 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    ///
-    /// # Errors
-    /// The event's.
     pub fn again_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -632,9 +574,6 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Released
-    ///
-    /// # Errors
-    /// The event's.
     pub fn holds_in(
         &mut self,
         event: &Event<'_, '_>,
@@ -647,9 +586,6 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room, Released
-    ///
-    /// # Errors
-    /// The event's.
     pub fn unseat_in(&mut self, event: &Event<'_, '_>) -> Result<Moved, StorageError> {
         let (met, mut moved) = self.lend_in(event, |_, order| order.met())?;
         moved.join(self.lend_as(event, (true, &met), |_, _| ())?.1);
@@ -839,9 +775,6 @@ impl Stream {
     }
 
     /// docs/spec/storage/durability.md, Savepoint
-    ///
-    /// # Errors
-    /// The store's, or a record that does not decode.
     pub fn restore(&mut self) -> Result<(u64, Moved), StorageError> {
         let store = Arc::clone(&self.store);
         store.rooms().event(|event| self.seated(event))
@@ -921,7 +854,7 @@ impl Stream {
 }
 
 impl Drop for Stream {
-    /// The room's order leaves the store's residents with its stream.
+    /// docs/spec/sync/peers.yaml, Seat; docs/spec/storage/durability.md, Savepoint
     fn drop(&mut self) {
         self.store.rooms().close(self.order);
     }

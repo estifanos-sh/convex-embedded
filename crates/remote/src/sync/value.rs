@@ -1,6 +1,6 @@
 pub use ::value::Value;
 
-/// A function's application error: a message and the data the function threw.
+/// docs/spec/errors/redaction.yaml, Data
 #[derive(Clone, PartialEq)]
 pub struct ConvexError {
     pub message: String,

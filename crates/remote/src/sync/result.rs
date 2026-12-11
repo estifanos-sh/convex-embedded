@@ -7,14 +7,12 @@ use super::{
 };
 use crate::{RemoteError, RemoteResult};
 
-/// A function's value, held as its encoding: read straight from its frame's text
-/// ([`storage::json::encode`]), so a watch is answered with it as it is held and a protocol
-/// answer is built from it once, never first a tree the next reader transcodes.
+/// docs/spec/sync/link.yaml, Decoded
 #[derive(Clone, PartialEq, Eq)]
 pub struct Returned(::value::Shared);
 
 impl Returned {
-    /// The value its Convex JSON `text` spells.
+    /// docs/spec/sync/link.yaml, Decoded
     pub fn read(text: &str) -> RemoteResult<Self> {
         let shared = storage::json::shared(text)
             .map_err(|error| RemoteError::protocol(&error.to_string()))?;
@@ -33,13 +31,13 @@ impl Returned {
         self.0.bytes()
     }
 
-    /// The encoding as the one buffer its parts share: a page's rows are read off it uncopied.
+    /// docs/spec/sync/link.yaml, Decoded
     #[must_use]
     pub const fn shared(&self) -> &::value::Shared {
         &self.0
     }
 
-    /// The value, built as a tree.
+    /// docs/spec/sync/link.yaml, Decoded
     pub fn value(&self) -> RemoteResult<Value> {
         let value = Value::decode(self.bytes())
             .map_err(|refusal| RemoteError::protocol(&refusal.to_string()))?;
@@ -58,13 +56,13 @@ impl std::fmt::Debug for Returned {
     }
 }
 
-/// What one run of a query or mutation returned.
+/// docs/spec/sync/link.yaml, Decoded
 #[derive(Clone, PartialEq)]
 pub enum FunctionResult {
     Value(Returned),
-    /// A failure the deployment reports only as text, redacted in production.
+    /// docs/spec/errors/redaction.yaml, Redacted
     ErrorMessage(String),
-    /// An application error the function threw, with its data.
+    /// docs/spec/errors/redaction.yaml, Data
     ConvexError(ConvexError),
 }
 
@@ -78,14 +76,12 @@ impl std::fmt::Debug for FunctionResult {
     }
 }
 
-/// One subscriber to a query: several subscribers to the same function and arguments share one
-/// query on the wire.
+/// docs/spec/sync/link.yaml, Results
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubscriberId(pub(crate) QueryId, pub(crate) u32);
 
 impl SubscriberId {
-    /// The query on the wire this subscriber shares with every other subscriber to the same
-    /// function and arguments.
+    /// docs/spec/sync/link.yaml, Results
     #[must_use]
     pub const fn query(self) -> QueryId {
         self.0
@@ -93,7 +89,7 @@ impl SubscriberId {
 }
 
 impl FunctionResult {
-    /// The value's encoding, as a watch or a call is answered with it; `None` for a failure.
+    /// docs/spec/sync/link.yaml, Decoded
     #[must_use]
     pub fn encoded(&self) -> Option<Vec<u8>> {
         let Self::Value(value) = self else {
@@ -104,7 +100,7 @@ impl FunctionResult {
         Some(value.bytes().to_vec())
     }
 
-    /// A digest of the result: two results with one digest are one result.
+    /// docs/spec/sync/link.yaml, Results
     fn digest(&self) -> [u8; 32] {
         let mut hash = value::Hasher::new(value::Domain::FUNCTION_RESULT);
         match self {
@@ -119,8 +115,7 @@ impl FunctionResult {
     }
 }
 
-/// A query's latest result with its digest, taken once as it arrives, or, once its one reader
-/// has taken it up, only the digest, which still tells an unchanged answer from a new one.
+/// docs/spec/sync/link.yaml, Results
 #[derive(Debug)]
 enum Held {
     Whole(Arc<FunctionResult>, [u8; 32]),
@@ -135,14 +130,13 @@ impl Held {
     }
 }
 
-/// The latest result of each subscribed query, read by subscriber, each stamped when it changed.
+/// docs/spec/sync/link.yaml, Results
 #[derive(Debug, Default)]
 pub struct QueryResults {
     results: BTreeMap<QueryId, (u64, Held)>,
     pub(crate) subscribers: BTreeSet<SubscriberId>,
     stamps: u64,
-    /// Each held result's query by its stamp, so a reader finds what changed since a stamp it
-    /// kept without visiting every query.
+    /// docs/spec/sync/link.yaml, Results
     stamped: BTreeMap<u64, QueryId>,
 }
 
@@ -155,8 +149,7 @@ impl QueryResults {
         }
     }
 
-    /// The subscriber's latest result, shared with every other reader of it: one copy is held
-    /// however many hand it on.
+    /// docs/spec/sync/link.yaml, Results
     #[must_use]
     pub fn shared(&self, subscriber: &SubscriberId) -> Option<Arc<FunctionResult>> {
         match self.held(*subscriber)? {
@@ -165,8 +158,7 @@ impl QueryResults {
         }
     }
 
-    /// The stamp of the subscriber's latest result: a reader that kept the stamp it took up knows
-    /// a new result by it, never by comparing results.
+    /// docs/spec/sync/link.yaml, Results
     #[must_use]
     pub fn stamp(&self, subscriber: &SubscriberId) -> Option<u64> {
         self.held(*subscriber).map(|(stamp, _)| *stamp)
@@ -183,13 +175,13 @@ impl QueryResults {
         self.results.get(&subscriber.0)
     }
 
-    /// The newest stamp any result was given.
+    /// docs/spec/sync/link.yaml, Results
     #[must_use]
     pub const fn latest(&self) -> u64 {
         self.stamps
     }
 
-    /// Each query whose held result is newer than `stamp`, in stamp order.
+    /// docs/spec/sync/link.yaml, Results
     pub fn since(&self, stamp: u64) -> impl Iterator<Item = QueryId> + '_ {
         self.stamped
             .range(stamp.saturating_add(1)..)
@@ -202,9 +194,7 @@ impl QueryResults {
             .map(|(stamp, query)| (*stamp, *query))
     }
 
-    /// Holds `result` as the query's latest. A result equal to the one held keeps its stamp: a
-    /// new connection's query set is answered again from scratch, and an unchanged answer is no
-    /// new result.
+    /// docs/spec/sync/link.yaml, Results
     pub(crate) fn write(&mut self, query: QueryId, result: FunctionResult) {
         let digest = result.digest();
         if self
@@ -224,15 +214,14 @@ impl QueryResults {
         }
     }
 
-    /// Keeps only the digest of the query's result, which its reader took up: the stamp stays,
-    /// and the result is no longer read.
+    /// docs/spec/sync/link.yaml, Results
     pub(crate) fn settle(&mut self, query: QueryId) {
         if let Some((_, held)) = self.results.get_mut(&query) {
             *held = Held::Taken(*held.digest());
         }
     }
 
-    /// Hands over the query's result while it is whole, keeping only its digest.
+    /// docs/spec/sync/link.yaml, Results
     pub(crate) fn lift(&mut self, query: QueryId) -> Option<FunctionResult> {
         let (_, held) = self.results.get_mut(&query)?;
         let digest = *held.digest();
@@ -242,7 +231,7 @@ impl QueryResults {
         }
     }
 
-    /// Drops the query's result, handing it over while it is whole.
+    /// docs/spec/sync/link.yaml, Results
     pub(crate) fn remove(&mut self, query: QueryId) -> Option<FunctionResult> {
         let (stamp, held) = self.results.remove(&query)?;
         self.stamped.remove(&stamp);

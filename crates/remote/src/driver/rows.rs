@@ -1,6 +1,4 @@
-//! The row-sync pull lane: the pages a replica holds for the scope's replicated queries, the
-//! spans that keep them current, and the re-runs that tile or read them whole again. Every page
-//! write goes through the pull lane's write queue, one batch at a time.
+//! docs/spec/sync/remote.yaml, Opened, Watched, Staged
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU64;
@@ -25,26 +23,23 @@ use crate::{
     sync::{FunctionResult, QueryId, SubscriberId, SyncClient, Timestamp, Value},
 };
 
-/// The page answers held pages' `rows` subscriptions gave, and the subscription and stamp of the
-/// result each came from, by page; a replaced read's answer has no stamp.
+/// docs/spec/sync/remote.yaml, Watched
 type Answers = (
     Vec<(PageAnswer, HeldPage)>,
     Vec<(Arc<str>, SubscriberId, Option<u64>)>,
 );
 const PAGE_KEY: &str = "page:";
-/// The write queue's key for forgetting a superseded page's record, apart from its page's own.
+/// docs/spec/sync/remote.yaml, Restored
 const SUPERSEDE_KEY: &str = "supersede:";
-/// The replay fence a page write lost to a crash holds, keyed apart from every page.
+/// docs/spec/sync/remote.yaml, Staged
 pub(crate) const FENCE: &str = PAGE_KEY;
-/// The write that clears an orphaned entry's retained result, keyed apart from every page.
+/// docs/spec/sync/remote.yaml, Refusals
 const ORPHAN_KEY: &str = "orphan:";
-/// One segment of a page's position among its entry's pages.
+/// docs/spec/sync/remote.yaml, Positioned
 const SEGMENT: usize = 4;
 const FIRST: &str = "0000";
 
-/// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
-/// typed the refusal with, or the `ConvexError` data the application threw, when it did, and the
-/// deployment time it was taken up at (docs/spec/queries/watches.yaml, Refused).
+/// docs/spec/queries/watches.yaml, Refused
 #[derive(Clone)]
 struct Refused {
     message: String,
@@ -55,8 +50,7 @@ struct Refused {
 }
 
 impl Refused {
-    /// A page's refusal as the deployment answered it: typed, an application's `ConvexError`, or
-    /// else a protocol failure naming its text.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn answered(
         refused: &str,
         (code, refusal, data): (Option<String>, Option<String>, Option<Value>),
@@ -100,13 +94,12 @@ impl From<RemoteMutationCause> for Refused {
 struct PageWatch {
     subscriber_id: SubscriberId,
     open: bool,
-    /// The digest of the span and held state its read names ([`Self::span`]): the page holds
-    /// them, so the watch keeps no copy of its own.
+    /// docs/spec/sync/remote.yaml, Watched
     span: value::Digest,
     prints: Arc<[storage::RemotePrint]>,
-    /// The stamp of the answer last taken up; a result's stamp is never 0.
+    /// docs/spec/sync/remote.yaml, Watched
     taken: Option<NonZeroU64>,
-    /// The console output its answers last printed.
+    /// docs/spec/sync/hosted.yaml, Printed
     printed: Option<Box<[String]>>,
     first: First,
 }
@@ -120,7 +113,7 @@ enum First {
 }
 
 impl PageWatch {
-    /// Whether it names what `held` holds, so its answers name their rows against it.
+    /// docs/spec/sync/remote.yaml, Opened
     fn names(&self, held: &HeldPage) -> bool {
         self.spans(held)
             && (Arc::ptr_eq(&self.prints, &held.prints)
@@ -135,7 +128,7 @@ impl PageWatch {
         self.span == Self::span(held, held.again.as_ref().map(|again| again.since))
     }
 
-    /// The page's seam, whether it is owed, its part and the time its re-read reads since.
+    /// docs/spec/sync/remote.yaml, Opened
     fn span(held: &HeldPage, since: Option<i64>) -> value::Digest {
         let mut hash = value::Hasher::new(value::Domain::VALUE);
         match &held.seam {
@@ -157,49 +150,38 @@ impl PageWatch {
 
 const PAGINATION: &str = "paginationOpts";
 
-/// The query a held page runs, as the replica opened it, and what the lane keeps of its own
-/// retained result: whether it has one and where a later page continues it. The result itself
-/// is the page's record in the store, and is held here only while a write carrying a newer one
-/// has yet to land.
+/// docs/spec/sync/remote.yaml, Restored
 #[derive(Debug, Clone)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent facts of one page: owed, its tail read rows, its part live"
 )]
 pub(crate) struct HeldPage {
-    /// The subscription the page runs the function of and files its result under, shared with
-    /// the scope's entry; a page restored from the store holds one built from its record.
+    /// docs/spec/sync/remote.yaml, Restored
     query: Arc<RemoteSubscription>,
-    /// The page's arguments where they are not its subscription's: a page opened after another
-    /// carries that page's cursor.
+    /// docs/spec/sync/remote.yaml, Positioned
     own_args: Option<Box<Value>>,
-    /// The scope entry it was opened for.
+    /// docs/spec/sync/remote.yaml, Opened
     pub scope: Key,
-    /// Where it sits among the entry's pages, in byte order: segments of four hex digits, empty
-    /// for the page the entry opened. A split's pieces extend the position of the page they split
-    /// from, so they sort after it and before whatever followed it.
+    /// docs/spec/sync/remote.yaml, Positioned
     pub position: Box<str>,
     end: Option<Box<End>>,
-    /// docs/spec/sync/pages.yaml, Fingerprint: each row the store holds of the page, or will once
-    /// the writes staged for it land, by fingerprint; and the digest of its part.
+    /// docs/spec/sync/pages.yaml, Fingerprint
     prints: Arc<[storage::RemotePrint]>,
     part: Option<Box<str>>,
     /// docs/spec/sync/pages.yaml, Owed
     owed: bool,
     again: Option<Box<Again>>,
     stage: Staged,
-    /// docs/spec/fields/feeds.yaml, Tail: its answer's tail read rows.
+    /// docs/spec/fields/feeds.yaml, Tail
     retail: bool,
-    /// docs/spec/queries/pagination.yaml, Complete: its part was confirmed live, by its result
-    /// key and position. Kept by the page the lane holds, whatever page `hold` is handed.
+    /// docs/spec/queries/pagination.yaml, Complete
     lived: bool,
-    /// docs/spec/fields/feeds.yaml, Tail: its watch has named the fields it follows, none or
-    /// some. Kept by the page the lane holds, whatever page `hold` is handed.
+    /// docs/spec/fields/feeds.yaml, Tail
     followed: bool,
-    /// Its rows are in the store: restored, or written since. Kept by the page the lane holds,
-    /// whatever page `hold` is handed.
+    /// docs/spec/sync/remote.yaml, Restored
     landed: bool,
-    /// Kept by the page the lane holds, whatever page `hold` is handed.
+    /// docs/spec/sync/remote.yaml, Opened
     currency: Currency,
     seam: Option<Value>,
 }
@@ -219,8 +201,7 @@ impl Again {
     }
 }
 
-/// Where a later page can continue a held one: its continue cursor while it is not done, and the
-/// row the page ends at.
+/// docs/spec/sync/remote.yaml, Positioned
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct End {
     cursor: String,
@@ -245,10 +226,7 @@ impl End {
         Some(Self { cursor, last })
     }
 
-    /// The row the deployment's cursor stands at (docs/spec/sync/pages.yaml, Stand): the last
-    /// field of the index key `key` spells, which is the row's `_id`. The cursor, not the items,
-    /// says where the page ends: an item that wraps its row, or names several, holds it under a
-    /// path of its own, and the device pins the row its own cursor names alike.
+    /// docs/spec/sync/pages.yaml, Stand
     fn row(key: &str) -> Option<String> {
         let key = storage::json::array(key).ok()?;
         let field = storage::json::array(key.last()?.get()).ok()?;
@@ -259,8 +237,7 @@ impl End {
     }
 }
 
-/// Whether a page holds a result of its own; the entry's result is every page's, in position
-/// order.
+/// docs/spec/sync/remote.yaml, Positioned
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Answer {
     #[default]
@@ -268,16 +245,14 @@ enum Answer {
     Answered,
 }
 
-/// docs/spec/sync/pages.yaml, Applied: whether a held page's watch's latest answer is the one the
-/// store holds, and the deployment time its landed answer was read at.
+/// docs/spec/sync/pages.yaml, Applied
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Currency {
-    /// Not read at a deployment time since it was opened or restored, nor current.
+    /// docs/spec/sync/remote.yaml, Watched
     Unread,
-    /// Read at a deployment time, and its watch has answered since without the store holding it.
+    /// docs/spec/sync/remote.yaml, Watched
     Behind(Timestamp),
-    /// Its watch's latest answer is the one the store holds: read at a deployment time, once one
-    /// answered.
+    /// docs/spec/sync/remote.yaml, Watched
     Current(Option<Timestamp>),
 }
 
@@ -294,7 +269,7 @@ impl Currency {
         matches!(self, Self::Current(_))
     }
 
-    /// Its landed answer was read at `at`.
+    /// docs/spec/sync/remote.yaml, Staged
     const fn read_at(self, at: Timestamp) -> Self {
         match self {
             Self::Unread | Self::Behind(_) => Self::Behind(at),
@@ -302,7 +277,7 @@ impl Currency {
         }
     }
 
-    /// Its watch answered what the store holds.
+    /// docs/spec/sync/remote.yaml, Watched
     const fn applied(self) -> Self {
         match self {
             Self::Unread => Self::Current(None),
@@ -311,7 +286,7 @@ impl Currency {
         }
     }
 
-    /// Its watch is let go of, or its answer is no longer the store's.
+    /// docs/spec/sync/remote.yaml, Watched
     const fn unapplied(self) -> Self {
         match self {
             Self::Unread | Self::Current(None) => Self::Unread,
@@ -368,7 +343,7 @@ impl Staged {
         }
     }
 
-    /// The page holds a result of its own, whatever is staged for it.
+    /// docs/spec/sync/remote.yaml, Staged
     fn hold(&mut self) {
         *self = match std::mem::take(self) {
             Self::Asked | Self::Settled => Self::Settled,
@@ -386,7 +361,7 @@ impl Staged {
         };
     }
 
-    /// The page's answer staged afresh, as `answer` leaves it.
+    /// docs/spec/sync/remote.yaml, Staged
     fn stage(&mut self, answer: Answer) {
         *self = Self::Answered {
             answer,
@@ -428,7 +403,7 @@ impl Staged {
     }
 }
 
-/// What an answer leaves of its page's part; a part of `None` holds no page.
+/// docs/spec/sync/remote.yaml, Opened
 enum Answered {
     Stands,
     Part(Option<pull::PullResult>),
@@ -443,7 +418,7 @@ struct Stash {
 }
 
 impl HeldPage {
-    /// The page the store's record `page` holds.
+    /// docs/spec/sync/remote.yaml, Opened
     fn stored(page: storage::RemoteHeldPage, scope: Key) -> Self {
         Self {
             query: Arc::new(RemoteSubscription {
@@ -480,7 +455,7 @@ impl HeldPage {
         }
     }
 
-    /// Whether the scope entry opened it, rather than a split of the page it opened.
+    /// docs/spec/sync/remote.yaml, Positioned
     #[must_use]
     pub(crate) fn primary(&self) -> bool {
         self.position.is_empty()
@@ -494,12 +469,12 @@ impl HeldPage {
         self.own_args.as_deref().unwrap_or(&self.query.pull_args)
     }
 
-    /// The retained result the page's query answers into.
+    /// docs/spec/sync/remote.yaml, Restored
     fn result_key(&self) -> &str {
         &self.query.result_cache_key
     }
 
-    /// The page run as `query` asks, its own arguments kept.
+    /// docs/spec/sync/remote.yaml, Opened
     fn rekey(&mut self, query: &Arc<RemoteSubscription>) {
         if Arc::ptr_eq(&self.query, query) {
             return;
@@ -510,7 +485,7 @@ impl HeldPage {
         self.query = Arc::clone(query);
     }
 
-    /// The page as its query asks it, without the answer it holds: what a new answer replaces.
+    /// docs/spec/sync/remote.yaml, Opened
     fn asked(&self) -> Self {
         Self {
             query: Arc::clone(&self.query),
@@ -532,8 +507,7 @@ impl HeldPage {
         }
     }
 
-    /// The page as a `rows` answer that leaves its part standing finds it: its part, and what
-    /// it says, as they are.
+    /// docs/spec/sync/remote.yaml, Opened
     fn standing(&self) -> Self {
         Self {
             stage: Staged::settled(self.stage.answer()),
@@ -555,8 +529,7 @@ impl HeldPage {
             .map(Box::from);
     }
 
-    /// The page as the rows of `page` leave it, its part taken out of `page`: each row's
-    /// fingerprint the answer carried, or the one the page held it at.
+    /// docs/spec/sync/remote.yaml, Opened
     fn take(&mut self, page: &mut pull::PullPage) -> Answered {
         if let Some(seam) = page.seam.take() {
             self.seam = Some(seam);
@@ -631,7 +604,7 @@ impl HeldPage {
         }
     }
 
-    /// docs/spec/sync/pages.yaml, Fingerprint: the rows the store holds of the page, sorted.
+    /// docs/spec/sync/pages.yaml, Fingerprint
     fn printed(&self) -> Vec<u8> {
         self.prints
             .iter()
@@ -640,9 +613,7 @@ impl HeldPage {
             .collect()
     }
 
-    /// Whether `answer` carries nothing and names the rows the page holds, its part standing. An
-    /// answer carrying room units carries something: a mark moves where the rows do not
-    /// (docs/spec/sync/peers.yaml, Ranked).
+    /// docs/spec/sync/peers.yaml, Ranked
     fn holds(&self, answer: &PageAnswer) -> bool {
         matches!(answer, PageAnswer::Rows { page, .. }
         if answer.stands()
@@ -659,7 +630,7 @@ impl HeldPage {
             }))
     }
 
-    /// docs/spec/sync/pages.yaml, Order: what a later page opened after this one names of it.
+    /// docs/spec/sync/pages.yaml, Order
     fn after(&self) -> Option<Value> {
         let Some(Value::Object(seam)) = &self.seam else {
             return None;
@@ -671,15 +642,14 @@ impl HeldPage {
         (!after.is_empty()).then_some(Value::Object(after))
     }
 
-    /// Where a later page can continue this one: its continue cursor while it is not done, and
-    /// the row its last item is.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn end(&self) -> Option<(&str, Option<&str>)> {
         self.end
             .as_ref()
             .map(|end| (end.cursor.as_str(), end.last.as_deref()))
     }
 
-    /// Whether `args` asks this page's query, whatever page of it.
+    /// docs/spec/sync/remote.yaml, Opened
     fn asks(&self, function: &str, args: &Value) -> bool {
         self.function() == function
             && match (self.args(), args) {
@@ -694,10 +664,7 @@ impl HeldPage {
     }
 }
 
-/// Where a scope entry's first page opens: at its query's start, after the held page its cursor
-/// continues (with the hosted cursor in its arguments), alone from its hosted cursor or its local
-/// cursor's boundary row when no held page ends there, or never, when its cursor names neither.
-/// A lone start names the endpoint whose holding would let it open after a page instead.
+/// docs/spec/sync/remote.yaml, Positioned
 enum Start {
     First,
     After {
@@ -717,30 +684,30 @@ struct Ask {
     subscriber: Option<SubscriberId>,
 }
 
-/// What a page request's answer continues.
+/// docs/spec/sync/remote.yaml, Positioned
 enum Then {
     Open {
         open: Box<HeldPage>,
         own: bool,
     },
-    /// A re-run of `page_id`, read by `embedded:pull`.
+    /// docs/spec/sync/remote.yaml, Opened
     Rerun {
         page_id: Arc<str>,
     },
 }
 
-/// Where the lane's pass stands; each stage holds what it has yet to do.
+/// docs/spec/sync/remote.yaml, Staged
 #[derive(Default)]
 enum Pass {
     #[default]
     Idle,
     Reconcile(Stage),
-    /// A take outside a reconcile, and the work it has yet to put on the wire.
+    /// docs/spec/sync/remote.yaml, Opened
     Advance(Option<Work>),
 }
 
 impl Pass {
-    /// The re-run the pass holds and has yet to put on the wire.
+    /// docs/spec/sync/remote.yaml, Opened
     fn owed(&self) -> usize {
         match self {
             Self::Reconcile(Stage::Take(work)) | Self::Advance(Some(work)) => {
@@ -751,27 +718,24 @@ impl Pass {
     }
 }
 
-/// A reconcile's stages, in order: the pass taken up, entries without a page opened, and the
-/// watches taken up, until nothing reopened.
+/// docs/spec/sync/remote.yaml, Opened
 enum Stage {
     Begin,
     Open(Opener),
     Take(Work),
 }
 
-/// An open pass: the entries ready to open, those waiting on a page no held page offers yet, and,
-/// once none is ready, the later pages it opens alone or leaves orphaned.
+/// docs/spec/sync/remote.yaml, Opened
 struct Opener {
     ready: VecDeque<Key>,
     waiting: Vec<Key>,
     late: Option<VecDeque<Key>>,
 }
 
-/// A page an open reads: the page it holds once answered, the open as the request names it, and
-/// the pin its entry is opened at.
+/// docs/spec/sync/remote.yaml, Opened
 type Opened = (HeldPage, ::value::Object, Pin);
 
-/// Where an entry pins its page end: the digest of its `end`, `None` for no end.
+/// docs/spec/sync/remote.yaml, Opened
 type Pin = Option<Box<value::Digest>>;
 
 /// docs/spec/sync/pages.yaml, Subscribed
@@ -781,42 +745,41 @@ struct Lapse {
     held: HeldPage,
 }
 
-/// What a take puts on the wire: the page it re-runs.
+/// docs/spec/sync/remote.yaml, Opened
 struct Work {
     rerun: Option<Arc<str>>,
 }
 
-/// Where a later page continues a held one, as `ends` and `lasts` file it.
+/// docs/spec/sync/remote.yaml, Positioned
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Endpoint {
     End(String),
     Last(String),
 }
 
-/// Where a scope entry stands, for the counts a tick reports.
+/// docs/spec/sync/remote.yaml, Opened
 #[derive(Debug, Clone, Copy, Default)]
 struct Stance {
-    /// Its first page's rows are in the store.
+    /// docs/spec/sync/remote.yaml, Opened
     landed: bool,
-    /// Its pages the deployment has not answered yet.
+    /// docs/spec/sync/remote.yaml, Opened
     pending: u32,
-    /// Why it is held back, when it is.
+    /// docs/spec/sync/remote.yaml, Opened
     back: Option<Mark>,
 }
 
 impl Stance {
-    /// Whether it has yet to land: its first page, and every page after it, answered and in the
-    /// store.
+    /// docs/spec/sync/remote.yaml, Opened
     fn waiting(self) -> bool {
         self.back.is_none() && !(self.landed && self.pending == 0)
     }
 
-    /// Whether its query is refused on its own watch.
+    /// docs/spec/sync/remote.yaml, Watched
     fn refuses(self) -> bool {
         self.back.is_some()
     }
 
-    /// Whether it may open a page.
+    /// docs/spec/sync/remote.yaml, Opened
     fn opens(self) -> bool {
         !matches!(
             self.back,
@@ -828,21 +791,17 @@ impl Stance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Landed,
-    /// It asks a page no query can: a page size that is not a whole number of at least 1.
-    /// Permanent while the entry stays in the scope.
+    /// docs/spec/sync/remote.yaml, Refusals
     Invalid,
-    /// The handler refused its first page.
+    /// docs/spec/sync/remote.yaml, Refusals
     Refused,
-    /// The store refused its page's answer even after a whole re-read: reported once, and read
-    /// whole again only on the page's next changed answer or a reconnect.
+    /// docs/spec/sync/remote.yaml, Refusals
     Failed,
-    /// A later page whose cursor continues no held page.
+    /// docs/spec/sync/remote.yaml, Positioned
     Orphaned,
-    /// docs/spec/sync/pages.yaml, Withheld: its open's read refused it typed, reported once, and
-    /// opened again only on a reconnect.
+    /// docs/spec/sync/pages.yaml, Withheld
     Withheld,
-    /// Withheld, and asked for again by a reconnect: its refusal stands until a page is held, and
-    /// a read refused again is reported once more, as a new session's first.
+    /// docs/spec/sync/remote.yaml, Refusals
     Reasked,
 }
 
@@ -852,87 +811,68 @@ enum Mark {
     reason = "independent lifecycle facts: restored, scoped, and what a turn owes"
 )]
 pub(crate) struct RowsLane {
-    /// Boxed: a page is several times the size of its key, and a map node holds eleven slots
-    /// whether or not they are filled.
+    /// docs/spec/principles.yaml, Cost
     pub pages: BTreeMap<Arc<str>, Box<HeldPage>>,
-    /// docs/spec/sync/peers.yaml, Ranked: the room units each answer carried since they were last
-    /// taken, in the order the answers landed.
+    /// docs/spec/sync/peers.yaml, Ranked
     roomed: Vec<Vec<u8>>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: super::tails::Tails,
-    /// docs/spec/fields/feeds.yaml, Tail: held pages whose follows moved while their watch was on
-    /// the wire unanswered, watched again once that watch's answer is taken up or it is let go of.
+    /// docs/spec/fields/feeds.yaml, Tail
     refollow: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/status.yaml, Scope: held pages holding other rows than their watch names,
-    /// that watch on the wire unanswered, until its answer is taken up.
+    /// docs/spec/sync/status.yaml, Scope
     stale: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Closed: each lingering page's fields still unanswered or owed,
-    /// by reference.
+    /// docs/spec/sync/pages.yaml, Closed
     lingering: BTreeMap<Arc<str>, BTreeSet<String>>,
-    /// docs/spec/sync/pages.yaml, Closed: the lingering pages to read whole: new, or naming other
-    /// fields.
+    /// docs/spec/sync/pages.yaml, Closed
     unsettled: BTreeSet<Arc<str>>,
     tailing: BTreeMap<String, Vec<storage::PageTail>>,
-    /// Each entry's pages by `scope \0 position`, so an entry's pages are one ordered range.
+    /// docs/spec/sync/remote.yaml, Positioned
     entries: BTreeMap<(Key, Box<str>), Arc<str>>,
     restored: bool,
-    /// How many held pages are `landed`, moved by `tally` alone.
+    /// docs/spec/sync/remote.yaml, Staged
     landed: usize,
-    /// Where each scope entry stands, by key: exactly the scope's keys.
+    /// docs/spec/sync/remote.yaml, Opened
     standings: BTreeMap<Key, Stance>,
-    /// The entries of `standings` waiting on their first page, and those held back.
+    /// docs/spec/sync/remote.yaml, Opened
     waiting: usize,
     refused: usize,
-    /// Scope entries that hold no page and are to open one: none failed, orphaned or invalid.
+    /// docs/spec/sync/remote.yaml, Opened
     opening: BTreeSet<Key>,
-    /// Later pages whose cursor continues no held page, and those waiting on a pending page of
-    /// their query: opened again once a page a later page can open after is held.
+    /// docs/spec/sync/remote.yaml, Positioned
     orphans: BTreeSet<Key>,
-    /// Held pages still pending their first answer, by `function` and page id: a later page of
-    /// the same query waits on one rather than being orphaned.
+    /// docs/spec/sync/remote.yaml, Opened
     pendings: BTreeSet<(String, Arc<str>)>,
-    /// Whether the scope was ever written.
+    /// docs/spec/sync/remote.yaml, Opened
     scoped: bool,
-    /// While the lane opens the scope, the entries waiting on an endpoint no held page offers
-    /// yet, by that endpoint, and those a page held since offers it to: holding a page wakes its
-    /// dependents alone, so opening a chain never rescans every waiting entry.
+    /// docs/spec/sync/remote.yaml, Opened
     blocked: BTreeMap<Endpoint, Vec<Key>>,
     unblocked: Vec<Key>,
-    /// The entries a scope written this session named. Only such an entry's leaving closes its
-    /// pages: a page restored at open stays held, its rows kept, until the app subscribes to its
-    /// query and drops it again.
+    /// docs/spec/sync/remote.yaml, Restored
     subscribed: BTreeSet<Key>,
     /// docs/spec/sync/pages.yaml, `CatchUp`
     dormant: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, Held: the lingering pages of dropped queries, let go rather than
-    /// put to sleep once answered.
+    /// docs/spec/sync/pages.yaml, Held
     dropping: BTreeSet<Arc<str>>,
-    /// docs/spec/sync/pages.yaml, `CatchUp`: restored dormant pages whose prints only the store
-    /// holds.
+    /// docs/spec/sync/pages.yaml, `CatchUp`
     unprinted: BTreeSet<Arc<str>>,
-    /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
+    /// docs/spec/sync/remote.yaml, Refusals
     refusals: BTreeMap<Key, Option<Refused>>,
-    /// docs/spec/sync/pages.yaml, Owed: the reason each entry last reported of its handler.
+    /// docs/spec/sync/pages.yaml, Owed
     said: BTreeMap<Key, Refused>,
     /// docs/spec/sync/pages.yaml, Subscribed
     failing: BTreeMap<Key, Lapse>,
-    /// Entries whose first page landed since the turn last reported them: a host holding an entry
-    /// anew learns its retained result is the deployment's copy again, changed or not.
+    /// docs/spec/sync/remote.yaml, Refusals
     stood: BTreeSet<Key>,
-    /// Each held page a later page can open after, by `function \0 continue cursor`.
+    /// docs/spec/sync/remote.yaml, Positioned
     ends: BTreeSet<(String, Arc<str>)>,
-    /// The same pages by `function \0 row id` of their last item, for a later page named by the
-    /// row its local cursor stands after.
+    /// docs/spec/sync/remote.yaml, Positioned
     lasts: BTreeSet<(String, Arc<str>)>,
-    /// Each page the store refused, by entry and position, read whole again since and not yet
-    /// landed.
+    /// docs/spec/sync/remote.yaml, Refusals
     rereading: BTreeSet<(Key, String)>,
-    /// How many held pages file their result under each key, and the keys a page or a scope
-    /// entry left or went from since a sweep: a retained result nothing reads is deleted (`sweep`).
+    /// docs/spec/sync/remote.yaml, Restored
     filed: BTreeMap<ResultKey, u32>,
     unread: BTreeSet<String>,
-    /// The lane's own page request on the wire, and the pass it belongs to; a
-    /// reconcile asked for while one is under way runs once it ends.
+    /// docs/spec/sync/remote.yaml, Opened
     asking: Option<Ask>,
     ahead: BTreeMap<u64, Ask>,
     fronts: u64,
@@ -941,30 +881,22 @@ pub(crate) struct RowsLane {
     standing: Vec<Arc<str>>,
     pass: Pass,
     owed: bool,
-    /// Each held page whose answer the store refused even after a whole re-read, with the
-    /// fingerprints and part digest it refused (docs/spec/queries/watches.yaml, `StoreRefused`).
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
     refusing: BTreeMap<Arc<str>, (Vec<u8>, Option<String>)>,
-    /// docs/spec/queries/watches.yaml, `StoreRefused`: `rows` answers naming a row the device
-    /// does not hold.
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
     desynced: Vec<(Arc<str>, RemoteError)>,
-    /// How many held pages' `currency` was read at a deployment time, and the `Behind` pages
-    /// ordered by it, both moved by `recount` alone: the earliest is the time every held page has
-    /// answered at or after. A `Current` page stands at every transition since, however long ago
-    /// it last changed, since Convex sends a query's result only when it changes.
+    /// docs/spec/sync/remote.yaml, Watched
     answered: usize,
     answered_order: BTreeSet<(Timestamp, Arc<str>)>,
-    /// Whether history that went stale dropped pages the turn must open again.
+    /// docs/spec/sync/remote.yaml, Opened
     reopening: bool,
-    /// The commit of the newest push the deployment answered, which an open's or re-run's read
-    /// waits on (docs/spec/queries/watches.yaml, Settled) and a held watch answer's page is
-    /// fenced by (docs/spec/sync/pages.yaml, Watch).
+    /// docs/spec/queries/watches.yaml, Settled; docs/spec/sync/pages.yaml, Watch
     pushed: Option<Timestamp>,
-    /// Pages whose span split, or that are pending, that no re-run has taken up yet.
+    /// docs/spec/sync/remote.yaml, Positioned
     backlog: Backlog,
     /// docs/spec/queries/watches.yaml, Behind
     behind: bool,
-    /// Each held page's `rows` subscription while the replica watches its pages, by page, and the
-    /// pages each one's query answers for: pages naming one span and held state share it.
+    /// docs/spec/sync/remote.yaml, Watched
     watches: BTreeMap<Arc<str>, Box<PageWatch>>,
     watching: BTreeSet<(QueryId, Arc<str>)>,
     /// docs/spec/sync/pages.yaml, Watch
@@ -975,39 +907,29 @@ pub(crate) struct RowsLane {
     reprinted: BTreeMap<Arc<str>, Vec<String>>,
     /// docs/spec/sync/hosted.yaml, Printed
     printed: BTreeSet<Arc<str>>,
-    /// Held pages not yet watched, and watched pages no longer held: what the next subscribe
-    /// changes, so it costs the pages that came and went, never every page held.
+    /// docs/spec/sync/remote.yaml, Watched
     unwatched: BTreeSet<Arc<str>>,
     unheld: BTreeSet<Arc<str>>,
     /// docs/spec/sync/status.yaml, Scope
     owed_reset: BTreeSet<Arc<str>>,
-    /// Watched pages whose latest answer may not be taken up yet: those whose result is newer
-    /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
-    /// turn has yet to record as taken.
+    /// docs/spec/sync/remote.yaml, Watched
     untaken: BTreeSet<Arc<str>>,
-    /// The watched pages in `untaken`'s place whose answer is fenced by the newest push answered
-    /// when it was held, woken once the results reach it. A turn never looks at them again before.
+    /// docs/spec/sync/remote.yaml, Watched
     fenced: BTreeSet<(Timestamp, Arc<str>)>,
     seen: u64,
-    /// The store subscriptions of pages held by a replica the store left, dropped for history
-    /// that went stale, or closed. Their rows stay until every scope entry holds a page
-    /// again, whose writes are staged ahead of the release, so neither a restart nor a query
-    /// swapped for another in one scope write takes a row out from under the page that
-    /// discloses it next.
+    /// docs/spec/sync/remote.yaml, Restored
     superseded: Vec<String>,
-    /// Superseded pages whose records still stand: each is forgotten (`RemoteWrite::Supersede`)
-    /// before any page write staged after it, so a restart restores only the live pages.
+    /// docs/spec/sync/remote.yaml, Restored
     superseding: Vec<String>,
-    /// Whether a reconcile has begun, which the entries an application waits on open behind.
+    /// docs/spec/sync/remote.yaml, Opened
     begun: bool,
-    /// The pin each entry's pages were opened at, by entry, as `pin` renders it. An entry restored
-    /// from the store is absent until its pages are checked against its pin.
+    /// docs/spec/sync/remote.yaml, Restored
     pins: BTreeMap<Key, Pin>,
-    /// Entries whose pin moved, or whose restored pages are not yet checked against it.
+    /// docs/spec/sync/remote.yaml, Restored
     repinning: BTreeSet<Key>,
-    /// The entries whose page an application waits on, opened ahead of the lane's own reads.
+    /// docs/spec/sync/remote.yaml, Opened
     front: Front,
-    /// docs/spec/queries/pagination.yaml, Complete: how many held pages are `lived`.
+    /// docs/spec/queries/pagination.yaml, Complete
     lived: usize,
     stalled: BTreeSet<Arc<str>>,
     entering: BTreeSet<Arc<str>>,
@@ -1017,14 +939,13 @@ pub(crate) struct RowsLane {
 }
 
 impl RowsLane {
-    /// The page the sync query `query` watches, its application function and retained result.
+    /// docs/spec/sync/remote.yaml, Watched
     pub(crate) fn watched_page(&self, query: QueryId) -> Option<(Arc<str>, (String, String))> {
         let page_id = Self::queried(&self.watching, query).next()?;
         Some((Arc::clone(page_id), self.page_of(page_id)?))
     }
 
-    /// Whether the latest answer of `page_id`'s watch prints `lines`
-    /// (docs/spec/sync/hosted.yaml, Printed).
+    /// docs/spec/sync/hosted.yaml, Printed
     pub(crate) fn prints(&mut self, page_id: &str, base: &SyncClient, lines: &[String]) -> bool {
         #[cfg(feature = "counters")]
         let _prints = storage::Phase::enter("rows: prints");
@@ -1066,7 +987,7 @@ impl RowsLane {
         self.opened.get(&query).cloned()
     }
 
-    /// The read `query` was answered and let go of.
+    /// docs/spec/sync/remote.yaml, Watched
     pub(crate) fn released(&mut self, query: QueryId) {
         self.opened.remove(&query);
         self.rereads.remove(&query);
@@ -1079,34 +1000,33 @@ impl RowsLane {
         }
     }
 
-    /// The application function and retained result of the held page `page_id`.
+    /// docs/spec/sync/remote.yaml, Restored
     pub(crate) fn page_of(&self, page_id: &str) -> Option<(String, String)> {
         self.pages
             .get(page_id)
             .map(|page| (page.function().to_owned(), page.result_key().to_owned()))
     }
 
-    /// The store subscription a page's rows are held under.
+    /// docs/spec/sync/remote.yaml, Opened
     #[must_use]
     pub(crate) fn key(page_id: &str) -> String {
         format!("{PAGE_KEY}{page_id}")
     }
 
-    /// The page a store subscription holds, when it holds one.
+    /// docs/spec/sync/remote.yaml, Opened
     #[must_use]
     pub(crate) fn page_id(key: &str) -> Option<&str> {
         key.strip_prefix(PAGE_KEY)
     }
 
-    /// The lane's own id of the held page `page_id`, which every set of pages shares; a page not
-    /// held yet takes a new one.
+    /// docs/spec/sync/remote.yaml, Opened
     fn page_key(&self, page_id: &str) -> Arc<str> {
         self.pages
             .get_key_value(page_id)
             .map_or_else(|| Arc::from(page_id), |(page_id, _)| Arc::clone(page_id))
     }
 
-    /// Holds `page` as `page_id`; one whose write is yet to be staged keeps the page it replaces.
+    /// docs/spec/sync/remote.yaml, Staged
     fn hold(&mut self, page_id: Arc<str>, mut page: HeldPage) {
         self.owed_reset.remove(&page_id);
         page.lived = false;
@@ -1207,8 +1127,7 @@ impl RowsLane {
         self.pages.insert(page_id, held);
     }
 
-    /// A page no longer files its result under `key`; once no page does, nor any scope entry
-    /// reads it, the next sweep deletes it.
+    /// docs/spec/sync/remote.yaml, Restored
     fn unfile(&mut self, key: &str) {
         if let Some(count) = self.filed.get_mut(key) {
             *count -= 1;
@@ -1219,9 +1138,7 @@ impl RowsLane {
         }
     }
 
-    /// Deletes each retained result a page or entry left that no page files and no entry reads.
-    /// It runs ahead of the writes a turn stages, so a crash between leaves a page recorded under
-    /// a key nothing reads, which the next scope write re-runs, and never a result nothing reads.
+    /// docs/spec/sync/remote.yaml, Restored
     fn sweep(&mut self, session: &Session, pulls: &PullLane) -> RemoteResult<()> {
         for key in std::mem::take(&mut self.unread) {
             if !key.is_empty() && !self.filed.contains_key(key.as_str()) && !pulls.scope.reads(&key)
@@ -1234,20 +1151,19 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Readies the entries waiting on `endpoint`.
+    /// docs/spec/sync/remote.yaml, Opened
     fn wake(&mut self, endpoint: &Endpoint) {
         if let Some(keys) = self.blocked.remove(endpoint) {
             self.unblocked.extend(keys);
         }
     }
 
-    /// docs/spec/sync/peers.yaml, Ranked: the room units the answers landed since this was last
-    /// asked carried, in order.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub(crate) fn rooms(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.roomed)
     }
 
-    /// Drops a held page; an entry in the scope left with no page opens one again.
+    /// docs/spec/sync/remote.yaml, Opened
     fn forget(&mut self, page_id: &str) -> Option<HeldPage> {
         self.dormant.remove(page_id);
         self.stale.remove(page_id);
@@ -1310,7 +1226,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Marks the page held as `page_id` landed, or not.
+    /// docs/spec/sync/remote.yaml, Staged
     fn land(&mut self, page_id: &str, on: bool) {
         if let Some(page) = self.pages.get_mut(page_id) {
             let before = std::mem::replace(&mut page.landed, on);
@@ -1318,7 +1234,7 @@ impl RowsLane {
         }
     }
 
-    /// A held page's `landed` moved from `before` to `after`.
+    /// docs/spec/sync/remote.yaml, Staged
     const fn tally(&mut self, before: bool, after: bool) {
         match (before, after) {
             (false, true) => self.landed += 1,
@@ -1348,15 +1264,13 @@ impl RowsLane {
         })
     }
 
-    /// docs/spec/queries/pagination.yaml, Sent: whether the entry `subscription` holds opened its
-    /// pages at the end it carries and their open was answered, so its copy ends there.
+    /// docs/spec/queries/pagination.yaml, Sent
     pub(crate) fn sent(&self, subscription: &RemoteSubscription) -> bool {
         let key = Key::of(subscription);
         !self.asked.contains(&key) && self.pins.get(&key) == Some(&Self::pin(subscription))
     }
 
-    /// The scope's own key for the entry `key`, which every set of entries shares.
-    /// Sets one of an entry's marks, keeping the counts; whether it changed.
+    /// docs/spec/sync/remote.yaml, Opened
     fn mark(&mut self, key: &Key, mark: Mark, on: bool) -> bool {
         let Some(standing) = self.standings.get_mut(key) else {
             return false;
@@ -1385,7 +1299,7 @@ impl RowsLane {
         changed
     }
 
-    /// Counts one more, or one fewer, of an entry's pages pending.
+    /// docs/spec/sync/remote.yaml, Opened
     fn pend(&mut self, key: &Key, on: bool) {
         let Some(standing) = self.standings.get_mut(key) else {
             return;
@@ -1416,11 +1330,7 @@ impl RowsLane {
         }
     }
 
-    /// Takes up a scope write: entries it released let go of their pages, whose store keys it
-    /// answers for their records to be marked closing (docs/spec/sync/pages.yaml, Held), and
-    /// entries it held open theirs or reopen them at a moved pin. An entry no scope of this session
-    /// named, restored at open, is not one that left. Costs the entries the write names, never the
-    /// scope held.
+    /// docs/spec/sync/pages.yaml, Held
     pub(crate) fn rescope(
         &mut self,
         (released, left): (&BTreeSet<Key>, &BTreeSet<Key>),
@@ -1448,7 +1358,7 @@ impl RowsLane {
         }
         for key in released {
             self.pins.remove(key);
-            // The key stays named: pages of it that restore finds later are let go of there.
+            // docs/spec/sync/remote.yaml, Restored
             let lingering = self
                 .entry_pages(key)
                 .any(|(_, page_id)| self.lingering.contains_key(page_id));
@@ -1526,8 +1436,7 @@ impl RowsLane {
         Ok((dropped, reheld))
     }
 
-    /// docs/spec/sync/pages.yaml, Held: a query the app holds again no longer has its pages
-    /// lingering, and the records of those it dropped are no longer closing.
+    /// docs/spec/sync/pages.yaml, Held
     fn rehold(&mut self, key: &Key, reheld: &mut Vec<String>) {
         let pages = self
             .entry_pages(key)
@@ -1615,7 +1524,7 @@ impl RowsLane {
         }
     }
 
-    /// The held pages `index` names under `key`.
+    /// docs/spec/sync/remote.yaml, Opened
     fn marked<'a>(
         index: &'a BTreeSet<(String, Arc<str>)>,
         key: &'a str,
@@ -1626,7 +1535,7 @@ impl RowsLane {
             .map(|(_, page_id)| page_id)
     }
 
-    /// Where `subscription`'s first page opens.
+    /// docs/spec/sync/remote.yaml, Opened
     fn start(&self, subscription: &RemoteSubscription) -> Start {
         let function = &subscription.pull_fn;
         let asked = |page_id: &Arc<str>| {
@@ -1676,8 +1585,7 @@ impl RowsLane {
         }
     }
 
-    /// Whether a held page of `subscription`'s query is still pending, so a page it continues may
-    /// yet be held.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn awaits(&self, subscription: &RemoteSubscription) -> bool {
         Self::marked(&self.pendings, &subscription.pull_fn).any(|page_id| {
             self.pages
@@ -1686,15 +1594,14 @@ impl RowsLane {
         })
     }
 
-    /// Whether the entry is marked failed, which only a refusing page of it sets: an entry not
-    /// marked has no refusing page to look for among its pages.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn failed(&self, entry: &Key) -> bool {
         self.standings
             .get(entry)
             .is_some_and(|standing| standing.back == Some(Mark::Failed))
     }
 
-    /// The pages of `scope`, in position order.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn entry_pages(&self, scope: &Key) -> impl Iterator<Item = (&str, &Arc<str>)> + use<'_> {
         let scope = scope.clone();
         self.entries
@@ -1706,10 +1613,7 @@ impl RowsLane {
             .map(|((_, position), page_id)| (&**position, page_id))
     }
 
-    /// The position a split's `index`th piece of the page at `position` takes: after it, and
-    /// before the next page of its entry, which may be a piece of an earlier split of it. The
-    /// entry's last page places its pieces beside it, so a chain of pending pages, each the last
-    /// piece of the one before, keeps positions of one length.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn piece(&self, scope: &Key, position: &str, index: usize) -> String {
         let after = (scope.clone(), Box::<str>::from(position));
         let following = self
@@ -1739,8 +1643,7 @@ impl RowsLane {
         format!("{position}{}{index:04x}", FIRST.repeat(zeros))
     }
 
-    /// Takes up the pages the store holds, once, and deletes the rows of any subscription that
-    /// is no page it knows: a write that landed without its record.
+    /// docs/spec/sync/remote.yaml, Restored
     pub(crate) fn restore(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
         if self.restored {
             return Ok(());
@@ -1766,8 +1669,6 @@ impl RowsLane {
                 continue;
             };
             // docs/spec/sync/pages.yaml, Held
-            // A record names its entry by the key the lane wrote it with; one naming no key the
-            // lane can spell belongs to no entry.
             let Some(scope) = Key::decode(&page.scope) else {
                 self.superseded.push(page.subscription);
                 continue;
@@ -1812,8 +1713,7 @@ impl RowsLane {
             }
             match Self::page_id(&key) {
                 Some(page_id) if self.pages.contains_key(page_id) => {}
-                // A page whose record was superseded keeps its rows until every scope entry holds
-                // a page again, as it would have had the store not closed.
+                // docs/spec/sync/remote.yaml, Restored
                 Some(_) => orphaned.push(key),
                 None => drop(pulls.writes.stage_last(Self::delete(key))),
             }
@@ -1827,8 +1727,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Reads again whole a page whose rows the store may not hold as its answers say
-    /// (docs/spec/queries/watches.yaml, `StoreRefused`).
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
     pub(crate) fn discard(
         &mut self,
         session: &mut Session,
@@ -1847,7 +1746,7 @@ impl RowsLane {
         if self.entry_pages(&scope).nth(1).is_none() {
             self.forget(page_id);
             self.release(pulls, Self::key(page_id));
-            // A take opens nothing: only a reconcile opens the entry.
+            // docs/spec/sync/remote.yaml, Opened
             self.reopen(scope);
             return None;
         }
@@ -1864,8 +1763,7 @@ impl RowsLane {
         })
     }
 
-    /// docs/spec/queries/watches.yaml, `StoreRefused`: `at` is the refused page's place in the
-    /// write staged as `generation`.
+    /// docs/spec/queries/watches.yaml, `StoreRefused`
     pub(crate) fn refuse(
         &mut self,
         session: &mut Session,
@@ -1888,7 +1786,7 @@ impl RowsLane {
         self.stage(session, pulls, &mut unit.into_iter(), None)
     }
 
-    /// Whether `page_id`'s queued answer opened it or gave it another span.
+    /// docs/spec/sync/remote.yaml, Opened
     fn respanned(&self, page_id: &str) -> bool {
         self.pages.get(page_id).is_some_and(|page| {
             page.stage
@@ -1933,16 +1831,14 @@ impl RowsLane {
         })
     }
 
-    /// Holds `scope`'s entry back on a refused open (docs/spec/sync/pages.yaml, Withheld): its
-    /// refusal reported once, and nothing asked for it again until the session connects again,
-    /// never on a clock.
+    /// docs/spec/sync/pages.yaml, Withheld
     fn withhold(&mut self, scope: Key, why: Refused) {
         if self.mark(&scope, Mark::Withheld, true) {
             self.refusals.insert(scope, Some(why));
         }
     }
 
-    /// Lets go of the entry's first refusals: a page opened again at their positions is another.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn unreread(&mut self, entry: &Key) {
         let reread = self
             .rereading
@@ -1955,7 +1851,7 @@ impl RowsLane {
         }
     }
 
-    /// Opens an entry that may open and holds no page again on the turn's pass.
+    /// docs/spec/sync/remote.yaml, Opened
     fn reopen(&mut self, scope: Key) {
         if self
             .standings
@@ -1968,7 +1864,7 @@ impl RowsLane {
         }
     }
 
-    /// The write staged as `generation` landed `page_id`; `stood` when a tail it filed waits.
+    /// docs/spec/sync/remote.yaml, Staged
     pub(crate) fn landed(
         &mut self,
         page_id: &Arc<str>,
@@ -1995,8 +1891,7 @@ impl RowsLane {
         }
     }
 
-    /// `page_id` holds what its watch answered at `read_at`: the page has landed, and has
-    /// answered at that deployment time.
+    /// docs/spec/sync/remote.yaml, Watched
     fn stood(&mut self, page_id: &str, read_at: Option<Timestamp>) {
         let Some(page) = self.pages.get(page_id) else {
             return;
@@ -2007,7 +1902,7 @@ impl RowsLane {
         if let Some(at) = read_at.filter(|_| !self.dormant.contains(page_id)) {
             self.answered_at(page_id, at);
         }
-        // A refused page's cleared part landing is not its rows landing.
+        // docs/spec/sync/remote.yaml, Refusals
         if !self.refusing.contains_key(page_id) {
             if answered && let Some(page) = self.pages.get(page_id) {
                 self.rereading
@@ -2027,12 +1922,12 @@ impl RowsLane {
         }
     }
 
-    /// `page_id` answered at the deployment time `at`.
+    /// docs/spec/sync/remote.yaml, Watched
     fn answered_at(&mut self, page_id: &str, at: Timestamp) {
         self.move_currency(page_id, &|currency| currency.read_at(at));
     }
 
-    /// Moves `page_id`'s currency by `step`.
+    /// docs/spec/sync/remote.yaml, Watched
     fn move_currency(&mut self, page_id: &str, step: &dyn Fn(Currency) -> Currency) {
         let Some(page) = self.pages.get_mut(page_id) else {
             return;
@@ -2044,7 +1939,7 @@ impl RowsLane {
         self.recount(&id, before, after);
     }
 
-    /// A held page's currency moved from `before` to `after`.
+    /// docs/spec/sync/remote.yaml, Watched
     fn recount(&mut self, page_id: &Arc<str>, before: Currency, after: Currency) {
         if before == after {
             return;
@@ -2091,17 +1986,13 @@ impl RowsLane {
         }
     }
 
-    /// Scope entries still waiting on their first page, and those held back.
+    /// docs/spec/sync/remote.yaml, Opened
     #[must_use]
     pub(crate) fn pending(&self) -> (usize, usize) {
         (self.waiting, self.refused)
     }
 
-    /// The lane's work the deployment has yet to see through: a page request on the wire, each
-    /// page to re-run, queued or held by the pass, each page its unanswered watch names stale,
-    /// and, until the results reach the newest push's commit, the transition after it, as Convex's
-    /// client counts a mutation in flight until a transition reaches its commit. A scope entry
-    /// with no page, or with a page the deployment has not answered, counts in `pending`.
+    /// docs/spec/sync/remote.yaml, Watched
     #[must_use]
     pub(crate) fn owing(&self, session: &Session) -> usize {
         usize::from(self.asking.is_some())
@@ -2113,8 +2004,7 @@ impl RowsLane {
             + usize::from(self.pushed > Some(session.base.version().ts))
     }
 
-    /// Whether a watch or a refused open holds a result, or a page waits on a re-run, that this
-    /// lane has not taken up.
+    /// docs/spec/sync/remote.yaml, Watched
     #[must_use]
     pub(crate) fn unobserved(&self, session: &Session) -> bool {
         let results = session.base.latest_results();
@@ -2193,7 +2083,7 @@ impl RowsLane {
         self.pushed = None;
     }
 
-    /// Whether the request on the wire re-runs `page_id`, which a socket opened again answers.
+    /// docs/spec/sync/remote.yaml, Opened
     fn asks(&self, page_id: &str) -> bool {
         matches!(
             &self.asking,
@@ -2201,8 +2091,7 @@ impl RowsLane {
         )
     }
 
-    /// The session connected again, which runs every query again as Convex's client does: each
-    /// page the store refused is read whole once more.
+    /// docs/spec/sync/remote.yaml, Refusals
     pub(crate) fn reconnected(&mut self, scope: &Scope) {
         self.said.clear();
         for page_id in std::mem::take(&mut self.refusing).into_keys() {
@@ -2229,7 +2118,7 @@ impl RowsLane {
         for (_, _, page_id) in rekeying {
             self.backlog.push_back(page_id);
         }
-        // Both marks refuse and wait on nothing, so the counts stand.
+        // docs/spec/sync/remote.yaml, Refusals
         for (key, standing) in &mut self.standings {
             if standing.back == Some(Mark::Withheld) && !self.failing.contains_key(key) {
                 standing.back = Some(Mark::Reasked);
@@ -2240,10 +2129,7 @@ impl RowsLane {
         }
     }
 
-    /// The deployment time every held page has answered at or after, or `None` while one has not
-    /// answered since it was opened or restored: `latest` when
-    /// no page is held, or when every held page's watch has its latest answer taken up
-    /// (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     #[must_use]
     pub(crate) fn answered_through(&self, latest: Timestamp) -> Option<Timestamp> {
         if self.pages.is_empty() {
@@ -2259,13 +2145,12 @@ impl RowsLane {
         )
     }
 
-    /// Whether the scope was ever written.
+    /// docs/spec/sync/remote.yaml, Opened
     pub(crate) const fn scoped(&self) -> bool {
         self.scoped
     }
 
-    /// Whether every page the scope holds has landed the latest answer the deployment gave it,
-    /// with nothing opening, pending or to be read again (docs/spec/sync/pages.yaml, Quiet).
+    /// docs/spec/sync/pages.yaml, Quiet
     #[must_use]
     pub(crate) fn quiet(&self, session: &Session) -> bool {
         self.idle()
@@ -2282,16 +2167,14 @@ impl RowsLane {
             && !self.unobserved(session)
     }
 
-    /// docs/spec/sync/pages.yaml, Swap: an entry whose first page is read ahead of the pass is not
-    /// among those opening.
+    /// docs/spec/sync/pages.yaml, Swap
     fn settle(&mut self, pulls: &mut PullLane) {
         self.supersede(pulls);
         if self.superseded.is_empty() || !self.opening.is_empty() || !self.ahead.is_empty() {
             return;
         }
         for key in std::mem::take(&mut self.superseded) {
-            // A page the deployment answered again under the id it held before is held anew: its
-            // store subscription is the new page's.
+            // docs/spec/sync/remote.yaml, Opened
             if Self::page_id(&key).is_some_and(|page_id| self.pages.contains_key(page_id)) {
                 continue;
             }
@@ -2299,14 +2182,13 @@ impl RowsLane {
         }
     }
 
-    /// Whether the lane holds nothing on the wire and no pass under way.
+    /// docs/spec/sync/remote.yaml, Opened
     #[must_use]
     fn idle(&self) -> bool {
         self.asking.is_none() && matches!(self.pass, Pass::Idle)
     }
 
-    /// Asks for a reconcile: the held pages brought in line with the scope. One under way, or a
-    /// request on the wire, defers it to the pass's end.
+    /// docs/spec/sync/remote.yaml, Opened
     pub(crate) fn sync(
         &mut self,
         session: &mut Session,
@@ -2317,9 +2199,7 @@ impl RowsLane {
         self.drive(session, pulls, paused)
     }
 
-    /// Takes up the next batch the watches answered, one at a time: a page is re-run only once
-    /// every page write the lane staged has landed, so no answer is ever written over one still
-    /// queued.
+    /// docs/spec/sync/remote.yaml, Watched
     pub(crate) fn advance(
         &mut self,
         session: &mut Session,
@@ -2332,9 +2212,7 @@ impl RowsLane {
         self.drive(session, pulls, paused)
     }
 
-    /// Runs the lane's pass until a page request goes on the wire or the pass ends, the entries
-    /// whose page an application waits on opened beside it
-    /// (docs/spec/sync/auth/switch.yaml, Paused).
+    /// docs/spec/sync/auth/switch.yaml, Paused
     fn drive(
         &mut self,
         session: &mut Session,
@@ -2346,7 +2224,7 @@ impl RowsLane {
             self.recover(session, pulls, &mut tick)?;
         }
         loop {
-            // A pass owed begins first: it takes up the store the opens go under.
+            // docs/spec/sync/remote.yaml, Opened
             if !(matches!(self.pass, Pass::Idle) && self.owed) {
                 self.front(session, pulls)?;
             }
@@ -2393,9 +2271,7 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// A take outside a reconcile ended: history that went stale opens the scope's pages again, and
-    /// every page its re-runs held is watched, as a reconcile's are
-    /// (docs/spec/sync/pages.yaml, Watch).
+    /// docs/spec/sync/pages.yaml, Watch
     fn advanced(&mut self, session: &mut Session) -> RemoteResult<()> {
         if self.reopening {
             self.owed = true;
@@ -2405,8 +2281,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// One step of a reconcile: entries without a page open one, and the watches are taken up,
-    /// until nothing reopened. Whether the pass goes on.
+    /// docs/spec/sync/remote.yaml, Opened
     fn reconcile(
         &mut self,
         session: &mut Session,
@@ -2443,12 +2318,10 @@ impl RowsLane {
         Ok(true)
     }
 
-    /// A reconcile's take ended: one that reopened opens again, and one that did not ends with the
-    /// scope's pages watched and the superseded ones released.
+    /// docs/spec/sync/remote.yaml, Opened
     fn looped(&mut self, session: &mut Session, pulls: &mut PullLane) -> RemoteResult<()> {
         if !std::mem::take(&mut self.reopening) {
-            // Nothing on the deployment reaches a page but its watch, so every page this pass
-            // opened or re-ran is watched before the pass settles.
+            // docs/spec/sync/remote.yaml, Watched
             self.watched(session)?;
             self.settle(pulls);
             return Ok(());
@@ -2456,7 +2329,7 @@ impl RowsLane {
         self.opens_all(session)
     }
 
-    /// Watches the pages held so far and opens every entry that holds none.
+    /// docs/spec/sync/remote.yaml, Opened
     fn opens_all(&mut self, session: &mut Session) -> RemoteResult<()> {
         self.watched(session)?;
         let ready = std::mem::take(&mut self.opening).into_iter().collect();
@@ -2468,12 +2341,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// One step of an open pass: each entry that holds no page opens one, a later page once the
-    /// page it continues is held, so an entry waiting on a page is opened when holding that page
-    /// wakes it. Once none is ready, a later page whose cursor still continues no held page opens
-    /// alone from its cursor, unless a pending page of its query may yet hold the page it
-    /// continues; one whose cursor names nothing it could start from stays orphaned, refused on
-    /// its own query once. Whether the pass is done; it is not while an open is on the wire.
+    /// docs/spec/sync/remote.yaml, Opened
     fn open_step(
         &mut self,
         session: &mut Session,
@@ -2512,8 +2380,7 @@ impl RowsLane {
             waiting.extend(std::mem::take(&mut self.blocked).into_values().flatten());
             opening.late = Some(waiting.into());
         }
-        // re-anchors in place (docs/spec/queries/pagination.yaml, Provisional): holding it back
-        // would cost a round trip for each page of a chain.
+        // docs/spec/queries/pagination.yaml, Provisional
         let late = opening.late.get_or_insert_with(VecDeque::new);
         let mut sent = false;
         while let Some(key) = late.pop_front() {
@@ -2574,8 +2441,7 @@ impl RowsLane {
         )
     }
 
-    /// `key`'s first page, opened where `start` puts it: after the page it continues or past its
-    /// boundary.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn begin(key: &Key, subscription: &Arc<RemoteSubscription>, start: Start) -> Opened {
         let pin = Self::pin(subscription);
         let (after, own_args, boundary) = match start {
@@ -2612,8 +2478,7 @@ impl RowsLane {
         (held, open, pin)
     }
 
-    /// What the watches answered since the lane last looked: their answers are taken up at once,
-    /// and the next page to re-run comes back as the work it needs.
+    /// docs/spec/sync/remote.yaml, Watched
     fn take(
         &mut self,
         session: &mut Session,
@@ -2660,7 +2525,7 @@ impl RowsLane {
         Ok(Some(Work { rerun }))
     }
 
-    /// Puts a take's re-run on the wire. The work left, or nothing once it is done.
+    /// docs/spec/sync/remote.yaml, Opened
     fn work(&mut self, session: &mut Session, mut work: Work) -> RemoteResult<Option<Work>> {
         let Some(page_id) = work.rerun.take() else {
             return Ok(None);
@@ -2682,7 +2547,7 @@ impl RowsLane {
         Ok(Some(work))
     }
 
-    /// Puts `request` on the wire as the lane's own request, its answer continuing `then`.
+    /// docs/spec/sync/remote.yaml, Opened
     fn request(
         &mut self,
         session: &mut Session,
@@ -2745,7 +2610,7 @@ impl RowsLane {
         }
     }
 
-    /// Whether a page request on the wire opens `key`.
+    /// docs/spec/sync/remote.yaml, Opened
     fn opens(&self, key: &Key) -> bool {
         self.asked.contains(key)
     }
@@ -2784,7 +2649,7 @@ impl RowsLane {
         tick
     }
 
-    /// An interactive open is watched and settled by the pass it owes.
+    /// docs/spec/sync/remote.yaml, Watched
     fn unask(&mut self, then: &Then) {
         let mut interactive = false;
         if let Then::Open { open, own } = then {
@@ -2973,9 +2838,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Takes up what an open or a re-run read, as of the newest transition, which nothing has
-    /// moved since: each page it answered lands under an id the device mints, a re-run's first
-    /// under the page's own (docs/spec/sync/pages.yaml, Stateless).
+    /// docs/spec/sync/pages.yaml, Stateless
     fn read(
         &mut self,
         session: &mut Session,
@@ -3064,8 +2927,7 @@ impl RowsLane {
         owned
     }
 
-    /// Takes up a re-run's answers: the page re-run, and each piece its split left, positioned
-    /// after it.
+    /// docs/spec/sync/remote.yaml, Positioned
     fn rerun(
         &mut self,
         session: &mut Session,
@@ -3112,7 +2974,7 @@ impl RowsLane {
         self.apply(session, pulls, owned, Some(page_id))
     }
 
-    /// The retained results of the entries whose first page landed since last reported.
+    /// docs/spec/sync/remote.yaml, Refusals
     pub(crate) fn landings(&mut self, scope: &Scope) -> Vec<String> {
         std::mem::take(&mut self.stood)
             .into_iter()
@@ -3125,7 +2987,7 @@ impl RowsLane {
             .collect()
     }
 
-    /// The refusals begun or ended since last reported, by the retained result their query answers.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn reported(&mut self, pulls: &PullLane) -> Vec<QueryRefusal> {
         std::mem::take(&mut self.refusals)
             .into_iter()
@@ -3164,12 +3026,7 @@ impl RowsLane {
             .collect()
     }
 
-    /// Opens again, pinned where the device now pins them, the pages of every entry whose pin
-    /// moved from the one they were opened with and that do not already end there. Pages that
-    /// end at the pin keep it in place: the deployment holds each page's end as the open tiled it,
-    /// a done page's at the end of the range and any other's past its last row, which is where a
-    /// first complete answer pins it. The pages it leaves stay in the store until the new ones
-    /// are staged, so no row or field the reopened pages still hold leaves the device.
+    /// docs/spec/sync/remote.yaml, Opened
     fn repin(&mut self, pulls: &PullLane) {
         let mut opening = Vec::new();
         for key in std::mem::take(&mut self.repinning) {
@@ -3210,7 +3067,7 @@ impl RowsLane {
         self.repinning.extend(opening);
     }
 
-    /// The pin `subscription` carries.
+    /// docs/spec/sync/remote.yaml, Opened
     fn pin(subscription: &RemoteSubscription) -> Pin {
         subscription.end.as_ref().map(|end| {
             let mut hash = value::Hasher::new(value::Domain::VALUE);
@@ -3219,9 +3076,7 @@ impl RowsLane {
         })
     }
 
-    /// Whether the entry's pages run to the end of the range, which a first page that pins
-    /// nothing yet keeps: one a previous run left not done ended where that run's journal
-    /// pinned it, so it opens again unpinned (docs/spec/queries/pagination.yaml, Reloaded).
+    /// docs/spec/queries/pagination.yaml, Reloaded
     fn done(&self, key: &Key) -> bool {
         self.entry_pages(key)
             .filter_map(|(_, page_id)| self.pages.get(&**page_id))
@@ -3229,8 +3084,7 @@ impl RowsLane {
             .is_none_or(|last| last.end().is_none())
     }
 
-    /// Whether the entry's pages end where `pin` puts its end: past the pin's row while not done,
-    /// or at the end of the range once done. Any end holds for no pin.
+    /// docs/spec/sync/remote.yaml, Opened
     fn ends_at(&self, key: &Key, pin: Option<&Value>) -> bool {
         let Some(pin) = pin else {
             return true;
@@ -3257,8 +3111,7 @@ impl RowsLane {
         }
     }
 
-    /// Watches each page held since and stops watching each page no longer held; whether any
-    /// changed. It costs the pages that came and went, never every page held.
+    /// docs/spec/sync/remote.yaml, Watched
     fn watched(&mut self, session: &mut Session) -> RemoteResult<bool> {
         let mut changed = false;
         let mut replaced = BTreeMap::new();
@@ -3377,8 +3230,7 @@ impl RowsLane {
             .join("; ")
     }
 
-    /// docs/spec/sync/pages.yaml, Held: each page of a dropped entry is let go, or lingers while a
-    /// record of a field it names is unanswered.
+    /// docs/spec/sync/pages.yaml, Held
     fn drop_entry(
         &mut self,
         session: &Session,
@@ -3402,8 +3254,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closed: whether the page keeps its subscription, a device record
-    /// of a field of its rows unanswered or the deployment owing the device one.
+    /// docs/spec/sync/pages.yaml, Closed
     fn answering(&self, session: &Session, page_id: &str) -> RemoteResult<bool> {
         match self.pages.get(page_id) {
             Some(page) => Ok(!Self::pending_fields(session, &page.prints)?.is_empty()),
@@ -3459,8 +3310,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Closed: reads each unsettled page whole, the pages left with
-    /// nothing unanswered or owed ready to be let go.
+    /// docs/spec/sync/pages.yaml, Closed
     fn unkept(&mut self, session: &Session, ready: &mut BTreeSet<Arc<str>>) -> RemoteResult<()> {
         for page_id in std::mem::take(&mut self.unsettled) {
             let Some(page) = self.pages.get(&page_id) else {
@@ -3611,7 +3461,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Lets go of `page_id`'s watch, the page no longer current until another answers it.
+    /// docs/spec/sync/remote.yaml, Watched
     fn unwatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> Option<Box<PageWatch>> {
         self.refollow.remove(page_id);
         self.stale.remove(page_id);
@@ -3637,8 +3487,7 @@ impl RowsLane {
         !watch.open && held.again.is_none() && watch.spans(held) && !watch.names(held)
     }
 
-    /// docs/spec/fields/feeds.yaml, Tail: whether the watch on the wire names what `page_id`
-    /// holds, so only its follows moved.
+    /// docs/spec/fields/feeds.yaml, Tail
     fn refollows(&self, page_id: &Arc<str>) -> bool {
         let (Some(watch), Some(held)) = (self.watches.get(page_id), self.pages.get(&**page_id))
         else {
@@ -3647,8 +3496,7 @@ impl RowsLane {
         !watch.open && held.again.is_none() && watch.names(held)
     }
 
-    /// Subscribes `page_id`'s `rows` read, naming the rows and part it holds, in place of a watch
-    /// that last printed `printed` when it `replaced` one (docs/spec/sync/hosted.yaml, Printed).
+    /// docs/spec/sync/hosted.yaml, Printed
     fn watch(
         &mut self,
         session: &mut Session,
@@ -3701,7 +3549,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// The pages the sync query `query` watches: those whose span and held state name one read.
+    /// docs/spec/sync/remote.yaml, Watched
     fn queried(
         watching: &BTreeSet<(QueryId, Arc<str>)>,
         query: QueryId,
@@ -3712,11 +3560,7 @@ impl RowsLane {
             .map(|(_, page_id)| page_id)
     }
 
-    /// The answers held pages' watches gave since this lane last took them up: a page to re-run
-    /// when its span split. A page's answer is returned with the subscription and stamp of the
-    /// result it came from, whose value is moved into it and which counts as taken up once `took`
-    /// records it. It looks through the results newer than the last it looked through, and the
-    /// answers not yet taken up, never every watch.
+    /// docs/spec/sync/remote.yaml, Watched
     fn watch_answers(&mut self, session: &mut Session) -> (Answers, Option<RemoteError>) {
         let results = session.base.latest_results();
         for query in results.since(self.seen) {
@@ -3752,21 +3596,17 @@ impl RowsLane {
         (answers, fault)
     }
 
-    /// The deployment answered a push it committed at `at`.
+    /// docs/spec/sync/remote.yaml, Watched
     pub(crate) fn pushed(&mut self, at: Option<Timestamp>) {
         self.pushed = self.pushed.max(at);
     }
 
-    /// Whether the results reach the newest push the deployment answered
-    /// (docs/spec/queries/watches.yaml, Settled).
+    /// docs/spec/queries/watches.yaml, Settled
     pub(crate) fn reaches(&self, session: &Session) -> bool {
         self.pushed.is_none_or(|at| session.base.version().ts >= at)
     }
 
-    /// Takes up the latest answer of `page_id`'s watch into `answers`
-    /// (docs/spec/sync/pages.yaml, Watch), `fence` the push it waits on. A watch naming other rows
-    /// than the page holds is replaced first; one changing nothing the page holds is taken here,
-    /// and joins `settled`.
+    /// docs/spec/sync/pages.yaml, Watch
     fn watch_answer(
         &mut self,
         session: &mut Session,
@@ -3823,8 +3663,7 @@ impl RowsLane {
         )
     }
 
-    /// Takes up the answer `latest` of `page_id`'s watch `subscriber_id`, fetched through a watch
-    /// that names the page's rows or not (docs/spec/sync/pages.yaml, Watch).
+    /// docs/spec/sync/pages.yaml, Watch
     fn take_up(
         &mut self,
         session: &mut Session,
@@ -3912,8 +3751,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// What a fetched `rows` answer of `page_id` names against the page
-    /// (docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Watch).
+    /// docs/spec/queries/watches.yaml, `StoreRefused`; docs/spec/sync/pages.yaml, Watch
     fn rows_named(&self, page_id: &str, answer: &PageAnswer) -> Event {
         let part = if answer.stands() {
             pages::Part::Stands
@@ -3938,8 +3776,7 @@ impl RowsLane {
         Event::Take(pages::Answer::Rows(part), names)
     }
 
-    /// What a fetched refusal of `page_id` names against the page (docs/spec/sync/pages.yaml,
-    /// Owed): a refusal it holds owed, or another.
+    /// docs/spec/sync/pages.yaml, Owed
     fn refusal_named(&self, page_id: &str, answer: &PageAnswer) -> Event {
         let again = self
             .pages
@@ -3957,7 +3794,7 @@ impl RowsLane {
         self.unwatched.insert(Arc::clone(page_id));
     }
 
-    /// Subscribes `page_id`'s watch again naming what the page holds, unless a turn already will.
+    /// docs/spec/sync/remote.yaml, Watched
     fn rewatch(&mut self, session: &mut Session, page_id: &Arc<str>) -> RemoteResult<()> {
         if self.unheld.contains(page_id) || self.unwatched.contains(page_id) {
             return Ok(());
@@ -4164,7 +4001,7 @@ impl RowsLane {
         Ok(Some(Span::fetched(value.shared(), page_id, &held.prints)))
     }
 
-    /// The watch of `page_id` answered `latest` naming what the page holds.
+    /// docs/spec/sync/remote.yaml, Watched
     fn held(&mut self, session: &Session, page_id: &Arc<str>, latest: u64) {
         let staged = self
             .pages
@@ -4235,7 +4072,7 @@ impl RowsLane {
         }
     }
 
-    /// Whether a `rows` answer names the rows and part the store refused for `page_id`.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn refused(&self, page_id: &str, answer: &PageAnswer) -> bool {
         let (Some((refused, part)), PageAnswer::Rows { page, .. }) =
             (self.refusing.get(page_id), answer)
@@ -4276,13 +4113,13 @@ impl RowsLane {
         }
     }
 
-    /// `page_id`'s watch answered what the store holds (docs/spec/sync/pages.yaml, Applied).
+    /// docs/spec/sync/pages.yaml, Applied
     fn stands(&mut self, page_id: &Arc<str>, read_at: Option<Timestamp>) {
         self.applied(page_id);
         self.stood(page_id, read_at);
     }
 
-    /// `page_id`'s watch answered what the writes staged for it hold.
+    /// docs/spec/sync/remote.yaml, Watched
     fn applied(&mut self, page_id: &Arc<str>) {
         if !self.stalled.remove(page_id) && !self.lives(page_id) {
             self.entering.insert(Arc::clone(page_id));
@@ -4290,10 +4127,7 @@ impl RowsLane {
         self.move_currency(page_id, &Currency::applied);
     }
 
-    /// The watch of `page_id` took up its answer `latest`: a page whose follows moved while it was
-    /// unanswered is watched again, or, when the answer's tail read rows, once the next write of
-    /// the page lands. An answer that has the page read again drops it first, the read's landing
-    /// watching the page as any page whose rows or span moved.
+    /// docs/spec/sync/remote.yaml, Watched
     fn took_alone(&mut self, page_id: &str, latest: u64) {
         let Some(watch) = self.watches.get_mut(page_id) else {
             return;
@@ -4387,7 +4221,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Records each answer taken up, by its page and subscription.
+    /// docs/spec/sync/remote.yaml, Watched
     fn took(&mut self, results: Vec<(Arc<str>, SubscriberId, Option<u64>)>) {
         for (page_id, subscriber_id, latest) in results {
             self.untaken.remove(&page_id);
@@ -4406,9 +4240,7 @@ impl RowsLane {
         }
     }
 
-    /// The scope entry `key` names, when it holds no page, no open on the wire names it, and it
-    /// may open one. An entry an open pass listed can be withheld before the pass reaches it, by
-    /// an interactive open's answer.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn openable(&self, pulls: &PullLane, key: &Key) -> Option<Arc<RemoteSubscription>> {
         let subscription = pulls.scope.get(key)?;
         (self.entry_pages(key).next().is_none()
@@ -4420,8 +4252,7 @@ impl RowsLane {
         .then(|| Arc::clone(subscription))
     }
 
-    /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
-    /// its own query the first time, and releases the rows its retained result alone named.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn abandoned(
         &mut self,
         session: &Session,
@@ -4445,8 +4276,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
-    /// alone named leave the store: no held page returns them.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn orphan(session: &Session, pulls: &mut PullLane, scope: &Key) -> RemoteResult<()> {
         let Some(descriptor) = pulls.scope.get(scope) else {
             return Ok(());
@@ -4463,8 +4293,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// docs/spec/sync/pages.yaml, Untaken: a split's later pieces are written before the page it
-    /// split from, since a piece names the rows it took over without their documents.
+    /// docs/spec/sync/pages.yaml, Untaken
     fn apply(
         &mut self,
         session: &mut Session,
@@ -4510,10 +4339,7 @@ impl RowsLane {
                         (code, refusal, data),
                         session.results_ts,
                     );
-                    // The page stays held, its part holding no page, so its query loads while the
-                    // rows, files and fields it held stay in the store. Nothing asks for it again:
-                    // its watch answers anew when Convex runs it again, once what the run read
-                    // changes or the deployment's functions do, as Convex reruns a query.
+                    // docs/spec/sync/remote.yaml, Watched
                     let nothing = Self::nothing();
                     held.prints = Arc::from([]);
                     held.answer(Some(&nothing));
@@ -4563,7 +4389,7 @@ impl RowsLane {
         Ok(tick)
     }
 
-    /// A result that holds no page: a refused page's part.
+    /// docs/spec/sync/remote.yaml, Refusals
     fn nothing() -> pull::PullResult {
         pull::PullResult {
             skeleton: Value::Null,
@@ -4588,7 +4414,7 @@ impl RowsLane {
         }
     }
 
-    /// `held`'s part of its query's result, `listed` the page whose membership holds its rows.
+    /// docs/spec/sync/remote.yaml, Opened
     fn part(
         &self,
         pulls: &PullLane,
@@ -4596,8 +4422,7 @@ impl RowsLane {
         result: Option<pull::PullResult>,
         listed: Option<String>,
     ) -> Option<storage::ResultEntry> {
-        // A page restored at open whose query no scope of this session names keeps its retained
-        // result current from what the page itself records.
+        // docs/spec/sync/remote.yaml, Restored
         let restored;
         let descriptor = match pulls.scope.get(&held.scope) {
             Some(descriptor) => descriptor.as_ref(),
@@ -4618,8 +4443,7 @@ impl RowsLane {
                 &restored
             }
         };
-        // A pending page's part holds no page, so its query's result does not join until the
-        // deployment answers it.
+        // docs/spec/sync/remote.yaml, Opened
         Some(PullLane::result_part(
             descriptor,
             String::from(&*held.position),
@@ -4715,7 +4539,7 @@ impl RowsLane {
         Ok(())
     }
 
-    /// The store's record of the held page `page_id`, as the writes staged for it leave it.
+    /// docs/spec/sync/remote.yaml, Staged
     fn record(page_id: &str, held: &HeldPage) -> storage::RemoteHeldPage {
         storage::RemoteHeldPage {
             subscription: Self::key(page_id),
@@ -4735,8 +4559,7 @@ impl RowsLane {
         }
     }
 
-    /// Stages the forgetting of each superseded page's record, behind the writes already staged
-    /// and so ahead of every write of the pages that replace it.
+    /// docs/spec/sync/remote.yaml, Restored
     fn supersede(&mut self, pulls: &mut PullLane) {
         for key in std::mem::take(&mut self.superseding) {
             pulls.writes.stage_last(PendingRemoteWrite {

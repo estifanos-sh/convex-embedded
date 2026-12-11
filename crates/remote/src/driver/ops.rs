@@ -1,8 +1,4 @@
-//! The core's operation state, lent to its driver: every effect a completion answers and every
-//! round trip a frame answers, each by the id its answer carries and naming what that answer
-//! continues. A completion whose context is gone, or that answers nothing issued, is dropped and
-//! counted (`stale`): one table decides it for every kind
-//! (docs/spec/sync/driver.yaml, Operations).
+//! docs/spec/sync/driver.yaml, Operations
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,50 +13,46 @@ use crate::sync::{
 use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
-/// An id for a socket or host operation in the core's lifetime table.
+/// docs/spec/sync/remote.yaml, Tabled
 pub(crate) type OpId = u32;
 
-/// What a round trip's answer continues: the one round trip a lane holds on the wire.
+/// docs/spec/sync/remote.yaml, Tabled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waiter {
-    /// The `embedded:pull identity` read of the host's call `call`.
+    /// docs/spec/sync/remote.yaml, Identified
     Identity { call: u64 },
-    /// The rows lane's page request.
+    /// docs/spec/sync/remote.yaml, Tabled
     Page,
-    /// One of the rows lane's interactive reads, beside its page request, by the
-    /// number it went under.
+    /// docs/spec/sync/remote.yaml, Tabled
     Open { open: u64 },
-    /// docs/spec/fields/log.yaml, Seeded: the feed lane's `open`, by the number it went under.
+    /// docs/spec/fields/log.yaml, Seeded
     Seed { open: u32 },
-    /// The upload lane's reservation or binding.
+    /// docs/spec/sync/remote.yaml, Tabled
     Upload,
-    /// The push lane's batch.
+    /// docs/spec/sync/remote.yaml, Tabled
     Push,
-    /// The action the host's call `call` runs on the deployment.
+    /// docs/spec/sync/remote.yaml, Tabled
     Action { call: u64 },
-    /// The mutation the host's call `call` runs on the deployment.
+    /// docs/spec/sync/remote.yaml, Tabled
     Mutation { call: u64 },
-    /// The reset an identity read answered `reset` begins, whose answer moves nothing: the
-    /// identity read answering again is what ends the wait.
+    /// docs/spec/sync/remote.yaml, Resets
     Reset,
-    /// The `embedded:pull identity` read a refusal of a reset makes when no identity read is
-    /// outstanding: the stamp may have moved since the last answer, which said no reset runs. The
-    /// standing read subscribed again as what it names moved goes as one too.
+    /// docs/spec/sync/remote.yaml, Resets
     Stamp,
     /// docs/spec/sync/reset.md, Adopted
     Epoch,
     /// docs/spec/sync/pages.yaml, Echo
     Resolve,
-    /// docs/spec/sync/peers.yaml, Members: the device's directory row.
+    /// docs/spec/sync/peers.yaml, Members
     Directory,
-    /// docs/spec/sync/keys.yaml, Held: the keyring append the core signed, by its number.
+    /// docs/spec/sync/keys.yaml, Held
     Keyring { id: u64 },
-    /// docs/spec/mutations/admission.yaml, Carried: the carried lane's batch.
+    /// docs/spec/mutations/admission.yaml, Carried
     Carry,
 }
 
 impl Waiter {
-    /// The number of the rows lane's interactive read this answers, if one.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) const fn front(self) -> Option<u64> {
         match self {
             Self::Open { open } => Some(open),
@@ -69,40 +61,38 @@ impl Waiter {
     }
 }
 
-/// What a host operation's completion continues.
+/// docs/spec/sync/remote.yaml, Tabled
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     Socket,
-    /// The token the next connection authenticates with.
+    /// docs/spec/sync/remote.yaml, Tokens
     Link,
-    /// The token the host's identity call `call` authenticates with.
+    /// docs/spec/sync/remote.yaml, Tokens
     Identity {
         call: u64,
     },
-    /// The token the core reads from `provider` to admit the identity it names, outside any
-    /// session. It belongs to the core, so a driver ending leaves it.
+    /// docs/spec/sync/remote.yaml, Tabled
     Admission {
         provider: u32,
     },
-    /// The upload lane's POST, holding all its answer may settle. It outlives the driver that
-    /// issued it: only its answer ends it.
+    /// docs/spec/sync/remote.yaml, Tabled
     Post(Posted),
-    /// The download lane's read, appending to `stage`.
+    /// docs/spec/sync/remote.yaml, Tabled
     Fetch {
         stage: u64,
     },
-    /// A transfer the host asked for: it holds what the host moves bytes of until it lets go.
+    /// docs/spec/sync/remote.yaml, Tabled
     Lent(Lent),
 }
 
-/// What a transfer the host asked for names in the store.
+/// docs/spec/sync/remote.yaml, Tabled
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lent {
-    /// A stage the host appends to.
+    /// docs/spec/sync/remote.yaml, Tabled
     Stage(u64),
-    /// A content the host reads.
+    /// docs/spec/sync/remote.yaml, Tabled
     Body(u64),
-    /// A file of the device pack the core places from a development server.
+    /// docs/spec/sync/remote.yaml, Tabled
     Place,
 }
 
@@ -113,8 +103,7 @@ pub(crate) enum Completion {
     Download,
 }
 
-/// Where a lane stands with the host's reconnect clock: clear, waiting for it after a failure, or
-/// trying again after it fired, until what failed succeeds.
+/// docs/spec/sync/remote.yaml, Retried
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Retry {
     #[default]
@@ -124,17 +113,17 @@ pub(crate) enum Retry {
 }
 
 impl Retry {
-    /// Whether the lane waits for the clock.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn waiting(self) -> bool {
         self == Self::Backoff
     }
 
-    /// Whether what failed has not succeeded since.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn failing(self) -> bool {
         self != Self::Clear
     }
 
-    /// The clock fired, or the network came up.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn fired(&mut self) {
         if *self == Self::Backoff {
             *self = Self::Retried;
@@ -142,33 +131,32 @@ impl Retry {
     }
 }
 
-/// Identity and waits move together when the core replaces its replication client.
+/// docs/spec/sync/remote.yaml, Tabled
 #[derive(Default)]
 pub struct Operations {
     minted: OpId,
     host: BTreeMap<OpId, Host>,
-    /// Each lane holds at most one round trip, so this is as long as the lanes are many.
+    /// docs/spec/sync/remote.yaml, Tabled
     queries: Vec<(SubscriberId, Waiter)>,
-    /// docs/spec/sync/pages.yaml, Cost: found by the stamps of what answered.
+    /// docs/spec/sync/pages.yaml, Cost
     opens: BTreeMap<QueryId, (SubscriberId, Waiter)>,
     answered: u64,
     parked: Vec<(SubscriberId, Waiter, u64)>,
-    /// The round trips the deployment refused while its state is reset to this build's contract,
-    /// in request order, each sent again once an identity read answers that no reset runs.
+    /// docs/spec/sync/remote.yaml, Resets
     held: Vec<(Waiter, UdfPath, SerializedArgs)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
-    /// The claims of the POSTs unanswered, kept whole so a walk's step shares them.
+    /// docs/spec/sync/remote.yaml, Tabled
     posts: Arc<[UploadClaim]>,
-    /// Completions dropped because their context was gone or they answered nothing issued.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) stale: usize,
-    /// The reconnect clock, which outlives the client that armed it.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) reconnect: Reconnect,
     /// docs/spec/sync/replication.yaml, Mismatch
     pub(crate) mismatched: bool,
 }
 
 impl Operations {
-    /// The host's network went up or down while no client runs; up ends a wait for it at once.
+    /// docs/spec/sync/remote.yaml, Retried
     pub fn network(&mut self, online: bool) {
         self.reconnect.network(online);
         if online {
@@ -176,32 +164,29 @@ impl Operations {
         }
     }
 
-    /// Whether the host last reported its network up.
+    /// docs/spec/sync/remote.yaml, Retried
     #[must_use]
     pub const fn online(&self) -> bool {
         self.reconnect.online()
     }
 
-    /// The reconnect failures in a row the session has not yet synced past: Convex's
-    /// `connectionRetries`.
+    /// docs/spec/sync/remote.yaml, Retried
     #[must_use]
     pub const fn retries(&self) -> u32 {
         self.reconnect.failures()
     }
 
-    /// Whether a client may start now: the network is up and no reconnect backoff a failure armed
-    /// is still running, so a client started again after a failure waits its turn as a reconnect
-    /// does. The backoff whose instant came fires.
+    /// docs/spec/sync/remote.yaml, Retried
     pub fn startable(&mut self, now: value::Time) -> bool {
         self.reconnect.online() && (!self.reconnect.armed() || self.reconnect.due(now))
     }
 
-    /// A client's start failed: the next waits for the reconnect backoff.
+    /// docs/spec/sync/remote.yaml, Retried
     pub fn refused(&mut self, now: value::Time, entropy: &mut value::Entropy) {
         self.reconnect.arm(now, Close::Unknown, entropy);
     }
 
-    /// The monotonic instant a start held for the reconnect backoff may go at.
+    /// docs/spec/sync/remote.yaml, Retried
     #[must_use]
     pub const fn resumes(&self) -> Option<f64> {
         self.reconnect.at()
@@ -211,8 +196,7 @@ impl Operations {
         self.stale = self.stale.saturating_add(1);
     }
 
-    /// Lets go of every wait of the driver that ended but its POSTs, whose answers settle their
-    /// uploads whichever driver, if any, takes them.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn retire(&mut self) {
         self.host.retain(|_, host| {
             matches!(host, Host::Post(_) | Host::Lent(_) | Host::Admission { .. })
@@ -225,14 +209,13 @@ impl Operations {
         self.mutations.clear();
     }
 
-    /// Whether a POST is unanswered.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub fn posting(&self) -> bool {
         !self.posts.is_empty()
     }
 
-    /// The content the unanswered POST `op` sends, or the body the host asked to read, which the
-    /// host reads it from.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub fn content(&self, op: OpId) -> Option<u64> {
         match self.host.get(&op) {
@@ -242,7 +225,7 @@ impl Operations {
         }
     }
 
-    /// The stage the unanswered read `op` appends to, or the stage the host asked for.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[must_use]
     pub fn stage(&self, op: OpId) -> Option<u64> {
         match self.host.get(&op) {
@@ -251,12 +234,12 @@ impl Operations {
         }
     }
 
-    /// Issues the transfer the host asked for, which only [`Operations::release`] ends.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn lend(&mut self, lent: Lent) -> RemoteResult<OpId> {
         self.issue(Host::Lent(lent))
     }
 
-    /// Ends every stage lent to the host, answering them for the store to drop.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn release_stages(&mut self) -> Vec<u64> {
         let mut stages = Vec::new();
         self.host.retain(|_, host| match host {
@@ -269,7 +252,7 @@ impl Operations {
         stages
     }
 
-    /// Ends the transfer `op` the host was lent; one the host no longer holds answers `None`.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn release(&mut self, op: OpId) -> Option<Lent> {
         match self.host.get(&op) {
             Some(Host::Lent(lent)) => {
@@ -281,7 +264,7 @@ impl Operations {
         }
     }
 
-    /// The claims of the POSTs unanswered, which no walk claims again until their answers come.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn posts(&self) -> Arc<[UploadClaim]> {
         Arc::clone(&self.posts)
     }
@@ -297,12 +280,12 @@ impl Operations {
             .collect();
     }
 
-    /// Issues the read of the token `provider` gives, which no session asks for.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn admission(&mut self, provider: u32) -> RemoteResult<OpId> {
         self.issue(Host::Admission { provider })
     }
 
-    /// The provider whose token read `op` was, once; `None` when `op` is no read of the core's.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn admitted(&mut self, op: OpId) -> Option<u32> {
         let Some(Host::Admission { provider }) = self.host.get(&op) else {
             return None;
@@ -312,9 +295,7 @@ impl Operations {
         Some(provider)
     }
 
-    /// The answer to a POST no driver holds a lane for: its receipt kept on its upload in the
-    /// partition the upload was claimed in, and the claim let go for that partition's next walk.
-    /// An answer to nothing outstanding is stale.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub fn uploaded(
         &mut self,
         store: &EmbeddedStore,
@@ -335,13 +316,13 @@ impl Operations {
         Ok(settled?)
     }
 
-    /// A fresh id, for a socket or a host operation.
+    /// docs/spec/sync/remote.yaml, Tabled
     fn mint(&mut self) -> RemoteResult<OpId> {
         self.minted = self.minted.checked_add(1).ok_or_else(exhausted)?;
         Ok(self.minted)
     }
 
-    /// Issues a host operation whose completion continues `host`.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn issue(&mut self, host: Host) -> RemoteResult<OpId> {
         let op = self.mint()?;
         let post = matches!(host, Host::Post(_));
@@ -363,7 +344,7 @@ impl Operations {
         }
     }
 
-    /// What `op`'s completion continues, once: `None` counts it stale.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn complete(
         &mut self,
         op: OpId,
@@ -390,7 +371,7 @@ impl Operations {
         Ok(host)
     }
 
-    /// Lets go of `op`: its completion, when it comes, is stale.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn abandon(&mut self, op: OpId) {
         self.host.remove(&op);
     }
@@ -407,7 +388,7 @@ impl Operations {
         self.mutations.insert(request, waiter);
     }
 
-    /// The lanes' mutations unanswered: pushes, field opens, and uploads' reservations and bindings.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn lanes(&self) -> impl Iterator<Item = SessionRequestSeqNumber> + '_ {
         self.mutations
             .iter()
@@ -417,7 +398,7 @@ impl Operations {
             .map(|(request, _)| *request)
     }
 
-    /// The host's mutations unanswered, taken off the table, by request: the driver is ending.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn hosted_mutations(&mut self) -> Vec<(SessionRequestSeqNumber, u64)> {
         let mut hosted = Vec::new();
         self.mutations.retain(|request, waiter| match waiter {
@@ -430,7 +411,7 @@ impl Operations {
         hosted
     }
 
-    /// What the answer to mutation `request` continues, once: `None` counts it stale.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn answered(&mut self, request: SessionRequestSeqNumber) -> Option<Waiter> {
         let waiter = self.mutations.remove(&request);
         if waiter.is_none() {
@@ -439,26 +420,22 @@ impl Operations {
         waiter
     }
 
-    /// What the answer to mutation `request` continues, left in place.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn waiting(&self, request: SessionRequestSeqNumber) -> Option<Waiter> {
         self.mutations.get(&request).copied()
     }
 
-    /// Holds `waiter` on its query until `subscriber`'s result is newer than `stamp`.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn park(&mut self, subscriber: SubscriberId, waiter: Waiter, stamp: u64) {
         self.parked.push((subscriber, waiter, stamp));
     }
 
-    /// Holds a round trip the deployment refused while its state is reset, to send again once an
-    /// identity read answers that no reset runs.
+    /// docs/spec/sync/remote.yaml, Resets
     pub(crate) fn hold(&mut self, waiter: Waiter, path: UdfPath, args: SerializedArgs) {
         self.held.push((waiter, path, args));
     }
 
-    /// Whether an identity read is outstanding: its token asked for, its query unanswered, or
-    /// parked until a reset ends. The standing read (`Waiter::Epoch`) is not: it answered that no
-    /// reset runs, and answers again only once its answer moves (docs/spec/sync/reset.md,
-    /// Restamped).
+    /// docs/spec/sync/reset.md, Restamped
     pub(crate) fn reading(&self) -> bool {
         self.parked
             .iter()
@@ -473,14 +450,14 @@ impl Operations {
                 .any(|(_, waiter)| matches!(waiter, Waiter::Identity { .. } | Waiter::Stamp))
     }
 
-    /// Whether the token an identity read authenticates with is asked and unanswered.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn asking(&self) -> bool {
         self.host
             .values()
             .any(|host| matches!(host, Host::Identity { .. }))
     }
 
-    /// Whether an identity read that answers the host is outstanding.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn identifying(&self) -> bool {
         self.host
             .values()
@@ -507,13 +484,12 @@ impl Operations {
         Some(self.parked.swap_remove(at).0)
     }
 
-    /// The held round trips, taken off the table in request order: an identity read answered that
-    /// no reset runs.
+    /// docs/spec/sync/remote.yaml, Resets
     pub(crate) fn held(&mut self) -> Vec<(Waiter, UdfPath, SerializedArgs)> {
         std::mem::take(&mut self.held)
     }
 
-    /// A parked round trip whose query answered anew, taken off the table.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn unparked(&mut self, results: &QueryResults) -> Option<(SubscriberId, Waiter)> {
         let at = self.parked.iter().position(|(subscriber, _, stamp)| {
             results
@@ -524,8 +500,7 @@ impl Operations {
         Some((subscriber, waiter))
     }
 
-    /// A query round trip whose result has arrived, taken off the table. A page read waits while
-    /// `pages` is false.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn ready(
         &mut self,
         results: &QueryResults,
@@ -552,8 +527,7 @@ impl Operations {
         None
     }
 
-    /// The host's calls still waiting on an operation, taken off the table, with the query each
-    /// waits on, if one: the driver is ending, or the session they need is down.
+    /// docs/spec/sync/remote.yaml, Tabled
     pub(crate) fn calls(&mut self) -> Vec<(u64, Option<SubscriberId>)> {
         let mut calls = Vec::new();
         self.host.retain(|_, host| match host {
@@ -580,7 +554,7 @@ impl Operations {
         calls
     }
 
-    /// Entries outstanding, of every kind.
+    /// docs/spec/sync/remote.yaml, Tabled
     #[cfg(feature = "counters")]
     pub(crate) fn len(&self) -> usize {
         self.host.len()

@@ -6,27 +6,25 @@ use crate::push::RuntimeWireIdentity;
 
 use crate::{RemoteError, RemoteResult, sync::UdfPath};
 
-/// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
+/// docs/spec/sync/link.yaml, Origin
 pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
 
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
     sync: String,
-    /// `http(s)://authority`: the deployment a push names.
+    /// docs/spec/sync/link.yaml, Origin
     origin: String,
 }
 
 impl DeploymentUrl {
-    /// Deliberately not `url::Url::parse`: `url` reaches idna's ICU tables, which cost ~70 KB in
-    /// the browser wasm artifact for hosts that are always ASCII `*.convex.cloud`-shaped. This
-    /// accepts exactly `http(s)://authority` with an optional trailing slash.
+    /// docs/spec/sync/link.yaml, Origin
     pub fn parse(input: &str) -> RemoteResult<Self> {
         let Some((scheme, rest)) = input.split_once("://") else {
             return Err(RemoteError::InvalidConfig(
                 "deployment url must include a host".to_owned(),
             ));
         };
-        // URL schemes are case-insensitive, so normalize before dispatch.
+        // docs/spec/sync/link.yaml, Origin
         let http = scheme.to_ascii_lowercase();
         let scheme = match http.as_str() {
             "https" => "wss",
@@ -74,9 +72,7 @@ impl DeploymentUrl {
     }
 }
 
-/// `authority` as a URL's origin spells it (the WHATWG URL standard's host and port): lowercase,
-/// its port in decimal and none where it is the scheme's default, so every spelling of one
-/// deployment names one origin.
+/// docs/spec/sync/link.yaml, Origin
 fn canonical(http: &str, authority: &str) -> RemoteResult<String> {
     let authority = authority.to_ascii_lowercase();
     let Some((host, port)) = authority
@@ -146,8 +142,7 @@ impl Default for ConvexClientHeader {
 pub struct RemoteConfig {
     pub deployment_url: DeploymentUrl,
     pub convex_client_header: ConvexClientHeader,
-    /// The token provider the session authenticates with, which the host answers
-    /// (`Effect::Auth`); none runs it unauthenticated.
+    /// docs/spec/sync/auth/claims.yaml, Holder
     pub provider: Option<u32>,
     pub runtime: RuntimeWireIdentity,
 }

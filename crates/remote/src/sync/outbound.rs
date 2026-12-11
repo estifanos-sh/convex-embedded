@@ -18,7 +18,7 @@ pub enum QuerySetModification {
     Remove { query_id: QueryId },
 }
 
-/// The messages this client sends: only those the driver needs, never an event.
+/// docs/spec/sync/link.yaml, Written
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientMessage {
     Connect {
@@ -50,7 +50,7 @@ pub enum ClientMessage {
 }
 
 impl ClientMessage {
-    /// The JSON text frame the deployment's sync endpoint reads.
+    /// docs/spec/sync/link.yaml, Written
     #[must_use]
     pub fn encode(&self) -> String {
         let mut out = String::with_capacity(self.reserve());
@@ -145,8 +145,7 @@ impl ClientMessage {
         out
     }
 
-    /// About the frame's length: its fixed text, and the arguments and paths it carries whole, so
-    /// a frame carrying a large argument is written into one allocation.
+    /// docs/spec/sync/link.yaml, Written
     fn reserve(&self) -> usize {
         const FIXED: usize = 128;
         FIXED
@@ -173,7 +172,7 @@ impl ClientMessage {
             }
     }
 
-    /// A request the deployment answers by its id: a mutation or an action.
+    /// docs/spec/sync/link.yaml, Written
     fn request(
         out: &mut String,
         kind: &str,
@@ -191,7 +190,7 @@ impl ClientMessage {
         args.write(out);
     }
 
-    /// A JSON string literal.
+    /// docs/spec/sync/link.yaml, Written
     fn string(out: &mut String, text: &str) {
         out.push('"');
         for c in text.chars() {
@@ -211,7 +210,7 @@ impl ClientMessage {
         out.push('"');
     }
 
-    /// A decimal number, written without the formatting machinery.
+    /// docs/spec/sync/link.yaml, Written
     fn number(out: &mut String, mut value: u64) {
         let mut digits = [0_u8; 20];
         let mut start = digits.len();

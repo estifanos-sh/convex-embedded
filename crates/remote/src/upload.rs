@@ -8,7 +8,7 @@ use crate::{
     sync::Returned,
 };
 
-/// A file to POST: the host reads its bytes a chunk at a time by the operation that posts it.
+/// docs/spec/files/upload.yaml, Reserve, Bind
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteUploadRequest {
     pub size: i64,
@@ -16,14 +16,14 @@ pub struct RemoteUploadRequest {
     pub upload_url: String,
 }
 
-/// What the upload URL answered: its HTTP status and body text, which the lane reads.
+/// docs/spec/files/upload.yaml, Reserve, Answer
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteUploadReply {
     pub status: u32,
     pub body: String,
 }
 
-/// The file Convex's upload URL stored: `{ storageId }`.
+/// docs/spec/files/upload.yaml, Bind, Receipt
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RemoteUploadReceipt {
     pub(crate) storage_id: String,
@@ -72,9 +72,7 @@ impl RemoteUploadReceipt {
     }
 }
 
-/// The push requests that move one pending blob to the deployment: `upload` reserves it under
-/// this replica by its local id, digest and size, and `uploaded` binds the file its upload URL
-/// stored to that reservation.
+/// docs/spec/files/upload.yaml, Reserve, Bind
 pub(crate) struct Upload<'a> {
     pub(crate) replica: &'a ReplicaId,
     pub(crate) pending: &'a PendingUpload,
@@ -113,8 +111,7 @@ impl Upload<'_> {
     }
 }
 
-/// The deployment's answer to a reservation: an upload URL for the bytes, or the file an earlier
-/// attempt already bound to it.
+/// docs/spec/files/upload.yaml, Reserve, Answer
 pub(crate) enum Reservation {
     Url(String),
     Bound(String),
@@ -139,7 +136,7 @@ impl Reservation {
         }
     }
 
-    /// The file a binding answers: `{ storageId }`.
+    /// docs/spec/files/upload.yaml, Bind, Receipt
     pub(crate) fn bound(value: &Returned) -> RemoteResult<String> {
         Spans::exact(value.bytes(), "upload binding", &["storageId"])?.string("storageId")
     }

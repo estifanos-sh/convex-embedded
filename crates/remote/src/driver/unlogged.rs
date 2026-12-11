@@ -9,11 +9,10 @@ use crate::{RemoteResult, fields::Spans};
 
 use super::session::Session;
 
-/// The rows one watch names: Convex's index ranges a query reads, less one, over the two a row
-/// costs `embedded:pull` `unlogged` (its log row by dot, its writer's replica).
+/// docs/spec/sync/remote.yaml, Metered
 const NAMED: usize = (Limits::INDEX_RANGES - 1) / 2;
 
-/// The watch on the deployment's log for the rows of rejected records a member holds pending.
+/// docs/spec/sync/remote.yaml, Metered
 #[derive(Default)]
 pub(crate) struct Unlogged {
     watch: Option<Watch>,
@@ -26,7 +25,7 @@ struct Watch {
 }
 
 impl Unlogged {
-    /// The turn's tick.
+    /// docs/spec/sync/remote.yaml, Metered
     pub(crate) fn turn(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         if let Some(watch) = &mut self.watch {
@@ -83,7 +82,7 @@ impl Unlogged {
         Ok(tick)
     }
 
-    /// The indices of the named rows the answer holds spent, or none when it is no answer.
+    /// docs/spec/sync/remote.yaml, Metered
     fn answer(session: &Session, watch: SubscriberId) -> Option<Vec<f64>> {
         let Some(FunctionResult::Value(answer)) = session.base.latest_results().get(&watch) else {
             return None;

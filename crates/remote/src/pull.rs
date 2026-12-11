@@ -8,9 +8,7 @@ use crate::{
     sync::{Timestamp, Value},
 };
 
-/// The row a pulled change carries: its table, its hosted id, and its fields as the answer
-/// encodes them, a part of the answer's own buffer (docs/spec/sync/pages.yaml, Lean); `None`
-/// for a withheld row.
+/// docs/spec/sync/pages.yaml, Lean
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pulled {
     pub table: String,
@@ -18,25 +16,24 @@ pub struct Pulled {
     pub row: Option<Shared>,
 }
 
-/// One authoritative app-row change returned by the retained pull query.
+/// docs/spec/sync/pages.yaml, Lean, Applied
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
     pub row: Pulled,
     pub plain_hash: String,
     /// docs/spec/sync/pages.yaml, Fingerprint
     pub fingerprint: storage::Fingerprint,
-    /// The hosted files the row names.
+    /// docs/spec/files/hosted.yaml, Rows
     pub files: Vec<String>,
-    /// docs/spec/fields/log.yaml, Feed: each field the page hands a capability of.
+    /// docs/spec/fields/log.yaml, Feed
     pub caps: Vec<(String, String, i64)>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
-    /// The row's version entries, by field (docs/spec/fields/merge.yaml, Versioned).
+    /// docs/spec/fields/merge.yaml, Versioned
     pub entries: Option<Value>,
 }
 
-/// One item of a page's `changes`: a row the answer carries, or a withheld row as its `table|id`
-/// text, which a table name never holds a `|` of (docs/spec/sync/pages.yaml, Unreturned).
+/// docs/spec/sync/pages.yaml, Unreturned
 enum Change<'a> {
     Row(Spans<'a>),
     Withheld { table: String, id: String },
@@ -58,8 +55,7 @@ impl<'a> Change<'a> {
 }
 
 impl PullChange {
-    /// docs/spec/sync/pages.yaml, Lean: the row is the part of `answer` its fields' bytes are,
-    /// as the store takes it, nothing built or copied.
+    /// docs/spec/sync/pages.yaml, Lean
     fn decode(
         change: Change<'_>,
         answer: &Shared,
@@ -113,8 +109,7 @@ impl PullChange {
     }
 }
 
-/// The field names of the rows a page carries, as the last row named each place, so a page of
-/// rows of one shape holds each name once.
+/// docs/spec/sync/pages.yaml, Lean
 #[derive(Default)]
 struct Names {
     held: Vec<Arc<str>>,
@@ -137,7 +132,7 @@ impl Names {
     }
 }
 
-/// One `{field, cap, upTo}` a page or an `open` answer hands.
+/// docs/spec/fields/log.yaml, Feed
 pub(crate) fn decode_grant(value: &[u8]) -> RemoteResult<(String, String, i64)> {
     let grant = Spans::exact(value, "field capability", &["field", "cap", "upTo"])?;
     Ok((
@@ -154,7 +149,7 @@ fn strings(items: Option<Items<'_>>, what: &'static str) -> RemoteResult<Vec<Str
     )
 }
 
-/// The string `item` encodes.
+/// docs/spec/sync/link.yaml, Decoded
 fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
     match Value::decode(item) {
         Ok(Value::String(text)) => Ok(text),
@@ -162,8 +157,7 @@ fn text(item: &[u8], what: &'static str) -> RemoteResult<String> {
     }
 }
 
-/// The fingerprint of each change the array `changes` encodes, beside the files the array
-/// `files` encodes (docs/spec/sync/pages.yaml, Fingerprint).
+/// docs/spec/sync/pages.yaml, Fingerprint
 pub fn fingerprints(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<storage::Fingerprint>> {
     Ok(hashed(changes, files)?
         .into_iter()
@@ -171,7 +165,7 @@ pub fn fingerprints(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<storage::F
         .collect())
 }
 
-/// [`fingerprints`], each beside its change's plain hash.
+/// docs/spec/sync/pages.yaml, Lean
 pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage::Fingerprint)>> {
     let changes = Items::decode(changes)
         .ok_or_else(|| RemoteError::protocol("a page's changes must be an array"))?
@@ -181,8 +175,7 @@ pub fn hashed(changes: &[u8], files: &[u8]) -> RemoteResult<Vec<(String, storage
     hashes(&changes, &files)
 }
 
-/// docs/spec/sync/pages.yaml, Lean: each change's plain hash and its fingerprint
-/// (docs/spec/sync/pages.yaml, Fingerprint), hashed off the bytes the answer holds.
+/// docs/spec/sync/pages.yaml, Lean, Fingerprint
 fn hashes(
     changes: &[Change<'_>],
     files: &[&[u8]],
@@ -234,14 +227,12 @@ fn hashes(
         .collect()
 }
 
-/// Whether `value` encodes a string: text, or an id a device minted.
+/// docs/spec/sync/link.yaml, Decoded
 fn spells_text(value: &[u8]) -> bool {
     matches!(value.first(), Some(&(Tag::STRING | Tag::ID)))
 }
 
-/// The plain hash of a row's `fields`, its creation time left out and its version entries
-/// (`embedded`) in, streamed from their bytes in the encoding the object they make has: its tag,
-/// its count, then each name and value in ascending order of names.
+/// docs/spec/sync/pages.yaml, Fingerprint
 fn plain(fields: &[u8], embedded: Option<&[u8]>) -> RemoteResult<String> {
     let body = Spans::open(fields, "a page change's fields")
         .map_err(|_| RemoteError::protocol("a page change holds no fields"))?;
@@ -287,8 +278,7 @@ fn paired(table: &str, hosted: &str, lineage: &str) -> bool {
         && value::Hosted::decode(hosted).is_some()
 }
 
-/// The lineage pairs a feed answer names (docs/spec/storage/ids.md, Named): each a hosted id and
-/// the id another replica minted for its row.
+/// docs/spec/storage/ids.md, Named
 fn named(values: Items<'_>) -> RemoteResult<Vec<storage::RemoteIdMap>> {
     each(values, |pair| {
         let pair = Spans::exact(pair, "named row", &["table", "id", "lineage"])?;
@@ -317,7 +307,7 @@ pub struct PullMember {
 }
 
 impl PullMember {
-    /// Every member the pages of a page's `members` name (docs/spec/sync/pages.yaml, Lean).
+    /// docs/spec/sync/pages.yaml, Lean
     pub(crate) fn decode_all(items: Vec<&[u8]>) -> RemoteResult<Vec<Self>> {
         items
             .into_iter()
@@ -332,31 +322,26 @@ impl PullMember {
     }
 }
 
-/// The retained authored-result cache payload of a page: the normalized `result` skeleton
-/// with each matched complete-document subtree encoded as `null` in place, plus the `resultRows`
-/// addresses that splice those subtrees back at reconstruction.
+/// docs/spec/sync/pages.yaml, Projected, Lean
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullResult {
     pub skeleton: Value,
     pub rows: Vec<PullResultRow>,
-    /// The deployment's digest of the part (`resultHash`); none for a part the device stands in
-    /// for a page the deployment has not answered.
+    /// docs/spec/sync/pages.yaml, Lean
     pub hash: Option<String>,
     /// docs/spec/sync/pages.yaml, Unreturned
     pub withheld: bool,
 }
 
-/// A page's part of its query's result as an answer carries it.
+/// docs/spec/sync/pages.yaml, Projected, Lean
 #[derive(Debug, Clone, PartialEq)]
 pub enum PullPart {
     Whole(PullResult),
-    /// A `rows` answer that left the part the device holds as it is.
+    /// docs/spec/sync/pages.yaml, Projected, Lean
     Stands,
 }
 
-/// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
-/// names, whole or projected onto `keys` (docs/spec/sync/pages.yaml, Projected). `row_id` stays
-/// the hosted id verbatim; reconstruction resolves hosted to local.
+/// docs/spec/sync/pages.yaml, Projected
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResultRow {
     pub path: String,
@@ -366,8 +351,7 @@ pub struct PullResultRow {
 }
 
 impl PullResultRow {
-    /// docs/spec/sync/pages.yaml, Lean: the items of a `page`, or of `skeleton` where it is an
-    /// array.
+    /// docs/spec/sync/pages.yaml, Lean
     fn paged(skeleton: &Value, members: &[PullMember], keys: &[String]) -> Vec<Self> {
         let items = if matches!(skeleton, Value::Array(_)) {
             ""
@@ -386,7 +370,7 @@ impl PullResultRow {
             .collect()
     }
 
-    /// Every address a wire array names.
+    /// docs/spec/sync/link.yaml, Decoded
     pub(crate) fn decode_all(value: &[u8]) -> RemoteResult<Vec<Self>> {
         let Some(items) = Items::decode(value) else {
             return Err(RemoteError::protocol("result rows must be an array"));
@@ -403,7 +387,7 @@ impl PullResultRow {
     }
 }
 
-/// The keys a projected row holds, none for a row spliced whole.
+/// docs/spec/sync/link.yaml, Decoded
 fn keys(value: Option<&[u8]>) -> RemoteResult<Vec<String>> {
     let Some(value) = value else {
         return Ok(Vec::new());
@@ -416,43 +400,36 @@ fn keys(value: Option<&[u8]>) -> RemoteResult<Vec<String>> {
     })
 }
 
-/// Where an answer names its page's rows: an open's or a re-run's `members`, or its changes in
-/// order where it names none, or a `rows` answer's fingerprints, each a change's or one of the
-/// rows the device holds (docs/spec/sync/pages.yaml, Fingerprint).
+/// docs/spec/sync/pages.yaml, Fingerprint
 pub(crate) enum Listed<'a> {
     Members(Option<Vec<PullMember>>),
-    /// The answer's fingerprints, and the rows the device holds, by fingerprint.
+    /// docs/spec/sync/pages.yaml, Lean
     Prints(Vec<u8>, &'a std::sync::Arc<[storage::RemotePrint]>),
 }
 
-/// One complete authorized result from the app-defined retained pull query.
+/// docs/spec/sync/pages.yaml, Lean, Applied
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
-    /// Every row the page holds, in its order.
+    /// docs/spec/sync/pages.yaml, Lean, Applied
     pub members: Vec<PullMember>,
-    /// A `rows` answer's rows the device held that the page holds no longer, and the page's
-    /// prints it named its rows against; None for an open's or a re-run's page, which names its
-    /// rows whole.
+    /// docs/spec/sync/pages.yaml, Lean
     pub removed: Option<(Vec<PullMember>, std::sync::Arc<[storage::RemotePrint]>)>,
-    /// A `rows` answer's fingerprints, one a member in its order.
+    /// docs/spec/sync/pages.yaml, Lean
     pub prints: Option<Vec<u8>>,
     pub changes: Vec<PullChange>,
-    /// The files the rows `changes` carries name, as the deployment answered them where it ran
-    /// the page.
+    /// docs/spec/files/hosted.yaml, Rows
     pub files: Vec<storage::RemoteFile>,
     pub result: Option<PullPart>,
-    /// The deployment's snapshot these rows were read at: the transition or mutation response that
-    /// carried them, never one the turn reached afterwards.
+    /// docs/spec/sync/pages.yaml, Lean, Applied
     pub read_at: Option<Timestamp>,
     pub seam: Option<Value>,
     /// docs/spec/fields/feeds.yaml, Tail
     pub tails: Vec<PullTail>,
-    /// docs/spec/sync/peers.yaml, Ranked: each room row's fold units, marks and cells' sources,
-    /// which this device lands in its rooms; none where the answer returned no room row.
+    /// docs/spec/sync/peers.yaml, Ranked
     pub roomed: Option<Vec<u8>>,
 }
 
-/// docs/spec/fields/feeds.yaml, Tail: one tail a `rows` answer carries, by its `fieldRef`.
+/// docs/spec/fields/feeds.yaml, Tail
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullTail {
     pub field: String,
@@ -510,8 +487,7 @@ impl PullTail {
 }
 
 impl PullPage {
-    /// The rows a `rows` answer's `prints` name in order, each a change it carries or one of
-    /// `held` (sorted by fingerprint), and the rows of `held` it names no longer.
+    /// docs/spec/sync/pages.yaml, Lean
     fn listed(
         changes: &[PullChange],
         prints: &[u8],
@@ -563,8 +539,7 @@ impl PullPage {
         Ok((members, removed))
     }
 
-    /// The page the result fields `fields` hold beside the rows `listed` names. Only a `rows`
-    /// answer may leave its part standing (docs/spec/sync/pages.yaml, Lean).
+    /// docs/spec/sync/pages.yaml, Lean
     pub(crate) fn against(
         &mut self,
         held: &std::sync::Arc<[storage::RemotePrint]>,
@@ -611,8 +586,7 @@ impl PullPage {
         Ok(())
     }
 
-    /// The page `fields` holds beside the rows `listed` names; the caller has refused a field
-    /// the answer may not name.
+    /// docs/spec/sync/pages.yaml, Lean
     pub(crate) fn fields(
         fields: &Spans<'_>,
         answer: &Shared,
@@ -701,7 +675,7 @@ impl PullPage {
             roomed: Self::roomed(fields)?,
         })
     }
-    /// What the answer carried for its room rows: their units.
+    /// docs/spec/sync/pages.yaml, Lean
     fn roomed(fields: &Spans<'_>) -> RemoteResult<Option<Vec<u8>>> {
         fields
             .present("rooms")
@@ -711,8 +685,7 @@ impl PullPage {
     }
 }
 
-/// A file a row a page's answer carries names: its hosted id, which the wire refuses unless it is
-/// one, and what the deployment holds of it, `null` once it holds no such file.
+/// docs/spec/files/hosted.yaml, Rows
 struct PullFile;
 
 impl PullFile {
@@ -760,7 +733,7 @@ fn unheld(print: [u8; 8]) -> RemoteError {
     })
 }
 
-/// Every item of a wire array, each decoded by `decode`.
+/// docs/spec/sync/link.yaml, Decoded
 fn each<'a, T>(
     items: Items<'a>,
     decode: impl FnMut(&'a [u8]) -> RemoteResult<T>,

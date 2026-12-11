@@ -1,5 +1,4 @@
-//! The Convex sync session: its link to the deployment, its token, the frames it reads, and its
-//! round trips.
+//! docs/spec/sync/remote.yaml, Linked, Tokens, Identified
 
 use std::collections::BTreeMap;
 
@@ -27,14 +26,10 @@ use crate::{
     },
 };
 
-/// Fresh tokens the deployment may refuse before a session runs unauthenticated: Convex's
-/// `MAX_TOKEN_CONFIRMATION_ATTEMPTS` (convex-js `browser/sync/authentication_manager.ts`).
+/// docs/spec/sync/remote.yaml, Tokens
 const AUTH_CONFIRMATION_ATTEMPTS: u32 = 2;
 
-/// What `embedded:pull identity` answered: the wire contract it accepted, the partition key it names
-/// (the unauthenticated one when it names none), the user identity it holds, if any, and the user
-/// that identity's Convex Auth session belongs to, when it is one
-/// (docs/spec/sync/auth/partitions.yaml, Principal).
+/// docs/spec/sync/auth/partitions.yaml, Principal
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcceptedIdentity {
     pub identity: Option<Value>,
@@ -43,12 +38,10 @@ pub struct AcceptedIdentity {
     pub contract_id: String,
 }
 
-/// What an identity read names: the store's writer, the newest counter it holds an answer of, and
-/// each writer it retired while a field holds a record of it (docs/spec/sync/reset.md, Denied).
+/// docs/spec/sync/reset.md, Denied
 type Named = Option<(sequence::Writer, Option<u64>, Vec<sequence::Writer>)>;
 
-/// What the identity read last subscribed named, and whether the store's writers moved while no
-/// identity read stood, which the one that stands next follows ([`Session::stood`]).
+/// docs/spec/sync/remote.yaml, Identified
 #[derive(Default)]
 struct Trail {
     named: Named,
@@ -111,9 +104,7 @@ pub(crate) fn parse_identity_response(
     })
 }
 
-/// What `embedded:pull identity` answered `ctx.meta.getDeploymentMetadata()` with: a `name`, a
-/// `region` that is text or null, and a `class`, as convex-backend's `deployment_metadata` writes
-/// them.
+/// docs/spec/sync/remote.yaml, Identified
 fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
     let deployment = answer
         .get("deployment")
@@ -131,12 +122,11 @@ fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
 /// docs/spec/sync/driver.yaml, Down
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Down {
-    /// Nothing has asked for the deployment yet: the first need connects.
+    /// docs/spec/sync/remote.yaml, Linked
     Idle,
-    /// A connect, a socket or a token failed: the reconnect clock (`clock::Reconnect`) or the
-    /// network coming up ends it.
+    /// docs/spec/sync/remote.yaml, Linked
     Failed,
-    /// The host reports the network down: its coming up ends it.
+    /// docs/spec/sync/remote.yaml, Linked
     Unreachable,
 }
 
@@ -148,14 +138,10 @@ enum End {
     Offline,
 }
 
-/// convex-backend `errors/src/lib.rs` `close_frame`: the code a socket closes with for an
-/// operational internal server error, the class `run_udf` upgrades a nested call's deterministic
-/// error to, its short code kept as the close's reason.
+/// docs/spec/sync/push.yaml, Closed
 const SYSTEM_CLOSE: u32 = 1011;
 
-/// The short codes of Convex's transaction and execution limits (convex-backend
-/// `database/src/reads.rs`, `database/src/writes.rs`, `model/src/scheduled_jobs/mod.rs`,
-/// `isolate/src/timeout.rs`), each raised as an error Convex holds deterministic.
+/// docs/spec/sync/push.yaml, Closed
 const LIMITS: [&str; 10] = [
     "TooManyReads",
     "TooManyDocumentsRead",
@@ -169,9 +155,7 @@ const LIMITS: [&str; 10] = [
     "SystemTimeoutError",
 ];
 
-/// docs/spec/sync/push.yaml, Closed: the limit a close names when the deployment closed with a
-/// system error carrying a limit's code, which a nested call crossing that limit as it starts
-/// raises; none for any other close.
+/// docs/spec/sync/push.yaml, Closed
 fn lost(reason: &str, code: Option<u32>) -> Option<String> {
     (code == Some(SYSTEM_CLOSE) && LIMITS.contains(&reason)).then(|| reason.to_owned())
 }
@@ -186,65 +170,54 @@ impl End {
     }
 }
 
-/// The session's link to the deployment, each wait naming the input that ends it.
 /// docs/spec/sync/driver.yaml, Link
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     Down(Down),
-    /// The token the next connection authenticates with is asked for (`Input::Token`).
+    /// docs/spec/sync/remote.yaml, Tokens
     Token {
         op: OpId,
     },
-    /// A socket is asked for (`Input::Connected` or `Input::Closed`).
+    /// docs/spec/sync/remote.yaml, Linked
     Dialed {
         socket: OpId,
     },
-    /// `answered`: the failed attempts in a row before the deployment first answered on `socket`,
-    /// none until it does.
+    /// docs/spec/sync/remote.yaml, Linked
     Open {
         socket: OpId,
         answered: Option<u32>,
     },
-    /// The driver closed or ended: it never connects again.
+    /// docs/spec/sync/remote.yaml, Linked
     Ended,
 }
 
-/// docs/spec/sync/auth/switch.yaml: what the session authenticates with. Only `Held` has a token
-/// to send, so a refused session sends none, whatever answer comes after its refusal.
+/// docs/spec/sync/remote.yaml, Tokens
 #[derive(Debug)]
 // docs/spec/sync/auth/switch.yaml, Auth
 enum Auth {
-    /// No token yet: the next connection asks the provider for one.
+    /// docs/spec/sync/remote.yaml, Tokens
     Unset,
-    /// The token the next connection authenticates with, and the `AuthError`s since the
-    /// deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`] fresh tokens the
-    /// session gives its provider up and runs unauthenticated, as Convex's
-    /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
-    /// token the deployment refuses for as long as the session lives.
+    /// docs/spec/sync/remote.yaml, Tokens
     Held {
         token: AuthenticationToken,
         rejections: u32,
         confirmation: Confirmation,
     },
-    /// An `AuthError` arrived since the provider last answered: the next token is forced, and one
-    /// identical to `token`, the one just refused, ends the provider as Convex's `isNewAuth` does.
+    /// docs/spec/sync/remote.yaml, Tokens
     Stale {
         token: Option<AuthenticationToken>,
         rejections: u32,
         confirmation: Confirmation,
     },
-    /// docs/spec/sync/auth/switch.yaml, Refused: the provider is given up until the application
-    /// authenticates again.
+    /// docs/spec/sync/auth/switch.yaml, Refused
     Refused,
 }
 
-/// Whether the deployment confirmed the user token the session sent.
+/// docs/spec/sync/remote.yaml, Tokens
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // docs/spec/sync/auth/switch.yaml, Confirmation
 enum Confirmation {
-    /// No transition has confirmed it yet: Convex's
-    /// `waitingForServerConfirmationOf{Fresh,Cached}Token`, while which an `AuthError` the token
-    /// update did not cause is not the token's.
+    /// docs/spec/sync/remote.yaml, Tokens
     Unconfirmed,
     Confirmed,
 }
@@ -266,7 +239,7 @@ impl Auth {
 }
 
 impl Confirmation {
-    /// A user token sent awaits confirmation; none, or no user's, has none to await.
+    /// docs/spec/sync/remote.yaml, Tokens
     const fn sent(token: Option<&AuthenticationToken>) -> Self {
         match token {
             Some(AuthenticationToken::User(_)) => Self::Unconfirmed,
@@ -275,20 +248,19 @@ impl Confirmation {
     }
 }
 
-/// What a frame carried for the driver.
+/// docs/spec/sync/remote.yaml, Linked
 pub(crate) enum Received {
-    /// Nothing the driver acts on beyond the frame itself.
+    /// docs/spec/sync/remote.yaml, Linked
     Nothing,
-    /// A mutation's answer.
+    /// docs/spec/sync/remote.yaml, Linked
     Answered(Answered),
-    /// A transition: query results may hold a round trip's answer.
+    /// docs/spec/sync/remote.yaml, Linked
     Transition,
     /// docs/spec/sync/auth/switch.yaml, Refreshed
     Refused,
 }
 
-/// The hosted session: the sync client, the link it speaks over, and the local store its traffic
-/// settles into.
+/// docs/spec/sync/remote.yaml, Linked
 pub(crate) struct Session {
     pub base: SyncClient,
     pub store: Store,
@@ -297,40 +269,31 @@ pub(crate) struct Session {
     pub config: RemoteConfig,
     pub link: Link,
     pub ops: Operations,
-    /// What the session asks of its host, in order.
+    /// docs/spec/sync/remote.yaml, Linked
     pub effects: Vec<Effect>,
     decoder: TransitionChunkDecoder,
     auth: Auth,
     connection_count: u32,
-    /// The session every connection resumes, the core's one for its life
-    /// (`storage::EmbeddedStore::remote().session()`): the deployment knows a mutation sent again,
-    /// on a new connection or by a later driver of the core, by it and its request id.
+    /// docs/spec/sync/remote.yaml, Numbered
     id: SessionId,
-    /// The request id the store records as numbered: every request handed to a socket is below
-    /// it first, so no later driver numbers one again.
+    /// docs/spec/sync/remote.yaml, Numbered
     numbered: SessionRequestSeqNumber,
-    /// The receipts of the mutations no socket took yet, as `(mutation, owner)`.
+    /// docs/spec/sync/remote.yaml, Numbered
     pub(crate) untaken: BTreeMap<SessionRequestSeqNumber, (String, String)>,
-    /// How the last connection ended, which the reconnect backoff's first wait follows.
+    /// docs/spec/sync/remote.yaml, Clocked
     pub close: Close,
     pub silence: Silence,
     pub last_close_reason: String,
-    /// docs/spec/sync/push.yaml, Closed: the transaction-limit code the deployment closed the
-    /// session's last open socket with, which only a deterministic failure of a call on it names,
-    /// and the one request on that socket the close can be laid on.
+    /// docs/spec/sync/push.yaml, Closed
     pub(crate) lost: Option<(String, SessionRequestSeqNumber)>,
-    /// The session's failed attempts in a row, none while a socket the deployment answered stands,
-    /// nor a transfer's wait on the shared clock (docs/spec/mutations/online.yaml, Offline).
+    /// docs/spec/mutations/online.yaml, Offline
     drops: u32,
     following: Trail,
-    /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
-    /// from those results is authoritative as of this instant, which is what orders its rows
-    /// against the settlements' rows in the store.
+    /// docs/spec/sync/remote.yaml, Staged
     pub results_ts: Option<Timestamp>,
     /// docs/spec/queries/pagination.yaml, Complete
     pub epoch: [u8; 16],
-    /// docs/spec/sync/contracts.yaml, Said: the standing read naming this build's contract, from
-    /// the session's first pull read past its identity.
+    /// docs/spec/sync/contracts.yaml, Said
     contract: Option<SubscriberId>,
 }
 
@@ -373,8 +336,7 @@ impl Session {
         })
     }
 
-    /// The newest deployment timestamp a transition or mutation response carried, in
-    /// nanoseconds: every row the session has received was committed at or before it.
+    /// docs/spec/sync/remote.yaml, Released
     pub(crate) fn observed(&self) -> Option<i64> {
         self.base.max_observed_timestamp().map(i64::from)
     }
@@ -384,7 +346,7 @@ impl Session {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
-    /// The root the replica was first minted as, which a reclaim's fresh replica keeps.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn root(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.root()?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica root"))
@@ -394,12 +356,12 @@ impl Session {
         tick.store_jobs += self.store.jobs().saturating_sub(before);
     }
 
-    /// Whether a socket is open for the session's messages.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) const fn open(&self) -> bool {
         matches!(self.link, Link::Open { .. })
     }
 
-    /// Whether a socket is open or being opened.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) const fn linked(&self) -> bool {
         matches!(self.link, Link::Open { .. } | Link::Dialed { .. })
     }
@@ -408,13 +370,12 @@ impl Session {
         self.drops
     }
 
-    /// Whether the link waits on the reconnect clock.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) const fn retrying(&self) -> bool {
         matches!(self.link, Link::Down(Down::Failed))
     }
 
-    /// Something asks for the deployment: a session that never connected connects now. One down
-    /// after a failure waits for its clock.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn need(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Idle) {
             self.begin()?;
@@ -423,7 +384,6 @@ impl Session {
     }
 
     /// docs/spec/sync/auth/switch.yaml, Refused
-    /// Whether the session runs signed out after the deployment refused its tokens.
     pub(crate) const fn refused(&self) -> bool {
         matches!(self.auth, Auth::Refused)
     }
@@ -435,7 +395,7 @@ impl Session {
         self.base.withhold(lanes);
     }
 
-    /// The provider whose token the session asks for: none once the deployment refused it.
+    /// docs/spec/sync/remote.yaml, Tokens
     const fn provider(&self) -> Option<u32> {
         if self.refused() {
             None
@@ -444,9 +404,7 @@ impl Session {
         }
     }
 
-    /// Starts a connection: the provider's token first when the session authenticates and holds
-    /// none, forced fresh after the deployment refused one; a plain reconnect resends the token it
-    /// holds without asking the host, as Convex's client does, so no host keeps a token of its own.
+    /// docs/spec/sync/remote.yaml, Tokens
     fn begin(&mut self) -> RemoteResult<()> {
         let force_refresh = match self.auth {
             Auth::Unset => false,
@@ -483,8 +441,7 @@ impl Session {
         Ok(())
     }
 
-    /// The token for the next connection arrived. A provider that failed leaves the session down
-    /// until the clock: no session replays authenticated work on an unauthenticated socket.
+    /// docs/spec/sync/remote.yaml, Tokens
     pub(crate) fn token(
         &mut self,
         op: OpId,
@@ -525,10 +482,7 @@ impl Session {
         Ok(())
     }
 
-    /// The host answered the connect of `socket`: open, the session's identity, its query set and
-    /// every unanswered mutation go first on the new socket, since the deployment holds none of it
-    /// there. Whether it opened, or nothing for a socket the session no longer holds. A socket that
-    /// opens proves the network up, whatever the host last reported.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
         if self.link != (Link::Dialed { socket }) {
             self.ops.stale = self.ops.stale.saturating_add(1);
@@ -580,7 +534,7 @@ impl Session {
         Some(true)
     }
 
-    /// The host closed `socket`, or it failed: whether it was the session's.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn closed(&mut self, socket: OpId, reason: String, code: Option<u32>) -> bool {
         match self.link {
             Link::Open { socket: held, .. } | Link::Dialed { socket: held } if held == socket => {
@@ -604,7 +558,7 @@ impl Session {
         }
     }
 
-    /// The session's socket is gone, as `close` says: it waits for the clock, or for the network.
+    /// docs/spec/sync/remote.yaml, Linked
     fn down(&mut self, reason: String, close: Close, end: End) {
         let answered = match self.link {
             Link::Open { socket, answered } => {
@@ -638,8 +592,7 @@ impl Session {
         });
     }
 
-    /// Ends the socket for `reason` and waits to connect again, as Convex's client's
-    /// `closeAndReconnect` does on a protocol failure or a silent server.
+    /// docs/spec/sync/remote.yaml, Linked
     fn restart(&mut self, reason: String, close: Close, end: End) {
         if let Link::Open { socket, .. } | Link::Dialed { socket } = self.link {
             self.effects.push(Effect::Close { socket });
@@ -647,15 +600,14 @@ impl Session {
         self.down(reason, close, end);
     }
 
-    /// The socket has been silent for `Clocks::SILENCE_MS` while the session waited on it for a
-    /// frame: it is closed, as Convex's client closes it (`InactiveServer`). Whether it was open.
+    /// docs/spec/sync/remote.yaml, Clocked
     pub(crate) fn silent(&mut self) -> bool {
         let open = self.open();
         self.restart("InactiveServer".to_owned(), Close::Client, End::Failed);
         open
     }
 
-    /// The reconnect clock fired: a session waiting for it connects again.
+    /// docs/spec/sync/remote.yaml, Retried
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Failed) {
             self.begin()?;
@@ -663,9 +615,7 @@ impl Session {
         Ok(())
     }
 
-    /// The host's network went up or down. Up ends a wait for it, or for the clock, at once, as
-    /// Convex's client's `tryReconnectImmediately` does on `online`; down lets go of the socket,
-    /// and the session waits for the network to come up.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.ops.reconnect.network(up);
         match (up, self.link) {
@@ -679,7 +629,7 @@ impl Session {
         Ok(())
     }
 
-    /// Closes the session for good: the socket goes, and nothing connects again.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn end(&mut self) {
         match self.link {
             Link::Open { socket, .. } | Link::Dialed { socket } => {
@@ -693,8 +643,7 @@ impl Session {
         self.link = Link::Ended;
     }
 
-    /// Records in the store every request id the sync client numbered, so no later driver of the
-    /// session numbers one again.
+    /// docs/spec/sync/remote.yaml, Numbered
     pub(crate) fn number(&mut self) -> RemoteResult<()> {
         let next = self.base.next_request();
         if next > self.numbered {
@@ -707,8 +656,7 @@ impl Session {
         Ok(())
     }
 
-    /// Sends what the sync client queued, on the open socket. With none open the messages wait:
-    /// the next connection's restart sends the session's state whole.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn flush(&mut self) -> RemoteResult<usize> {
         let Link::Open { socket, .. } = self.link else {
             return Ok(0);
@@ -731,8 +679,7 @@ impl Session {
         Ok(sent)
     }
 
-    /// One frame the host's socket received. A frame of a socket the session no longer holds is
-    /// stale; one the protocol refuses restarts the socket.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn frame(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
         let Link::Open {
             socket: held,
@@ -795,10 +742,7 @@ impl Session {
                     }
                 }
             }
-            // As convex-js `AuthenticationManager.onAuthError`: an error the token update did not
-            // cause while a token waits for confirmation, or one of an identity version the session
-            // has moved past (`isCurrentOrNewerAuthVersion(baseVersion + 1)`), is not the current
-            // token's, and neither refuses it nor restarts the socket.
+            // docs/spec/sync/remote.yaml, Tokens
             ServerMessage::AuthError {
                 base_version,
                 auth_update_attempted,
@@ -832,7 +776,7 @@ impl Session {
         }
     }
 
-    /// Subscribes a one-shot query whose result `waiter` takes up.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn query(
         &mut self,
         waiter: Waiter,
@@ -866,8 +810,7 @@ impl Session {
         Ok(subscriber)
     }
 
-    /// docs/spec/sync/contracts.yaml, Said: names this build's contract once a session, in the
-    /// query set its first pull read past the identity joins.
+    /// docs/spec/sync/contracts.yaml, Said
     pub(crate) fn said(&mut self) -> RemoteResult<()> {
         if self.contract.is_none() {
             self.contract = Some(self.base.subscribe_serialized(
@@ -878,7 +821,7 @@ impl Session {
         Ok(())
     }
 
-    /// Subscribes the standing pull read `args`, the contract said first ([`Self::said`]).
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn pull(&mut self, args: ConvexArgs) -> RemoteResult<SubscriberId> {
         self.said()?;
         Ok(self
@@ -886,7 +829,7 @@ impl Session {
             .subscribe(protocol::pull_function()?.into_udf_path(), args))
     }
 
-    /// Queues a mutation whose answer `waiter` takes up.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn mutation(
         &mut self,
         waiter: Waiter,
@@ -896,7 +839,7 @@ impl Session {
         self.mutation_args(waiter, path, SyncClient::serialize(args))
     }
 
-    /// [`Self::mutation`] with its arguments already serialized.
+    /// docs/spec/sync/remote.yaml, Linked
     pub(crate) fn mutation_args(
         &mut self,
         waiter: Waiter,
@@ -911,8 +854,7 @@ impl Session {
         Ok(request)
     }
 
-    /// Sends again, each under a new request number, the round trips the deployment refused while
-    /// its state was reset (`Operations::hold`).
+    /// docs/spec/sync/remote.yaml, Resets
     pub(crate) fn resend(&mut self) -> RemoteResult<()> {
         let refused = self.ops.held();
         if refused.is_empty() {
@@ -929,8 +871,7 @@ impl Session {
         self.need()
     }
 
-    /// Asks for the token the host's identity call `call` authenticates with, or reads the
-    /// identity at once when the session has no provider to ask.
+    /// docs/spec/sync/remote.yaml, Tokens
     pub(crate) fn identity(&mut self, call: u64) -> RemoteResult<()> {
         if let Some(provider) = self.provider() {
             let op = self.ops.issue(Host::Identity { call })?;
@@ -948,13 +889,7 @@ impl Session {
         self.identity_read(call)
     }
 
-    /// Authenticates the session under `provider` from now on, on the link it holds, and reads
-    /// the identity the deployment accepts for its token for the host's call `call`. A token or
-    /// read the replaced provider still waits on is let go, so no answer of its reaches the new
-    /// provider; the other calls it held are returned, for their caller to answer. The replaced
-    /// provider's token is forgotten, and a socket still opening is opened again under the new
-    /// provider's, as convex-js holds its socket paused until the new token is in: no connection
-    /// authenticates with the token of a provider the application replaced.
+    /// docs/spec/sync/remote.yaml, Tokens
     pub(crate) fn authenticate(
         &mut self,
         call: u64,
@@ -991,9 +926,7 @@ impl Session {
         Ok(replaced)
     }
 
-    /// The token the identity call asked for: the session authenticates with it, then reads. A
-    /// session the deployment refused since the call asked sends no token: it reads signed out
-    /// (docs/spec/sync/auth/switch.yaml, Refused), as [`Self::identity`] does once refused.
+    /// docs/spec/sync/auth/switch.yaml, Refused
     pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
         let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
         let rejections = self.rejections();
@@ -1022,9 +955,7 @@ impl Session {
         self.identity_read(call)
     }
 
-    /// The deployment refused the session's token: the next is forced, and past
-    /// [`AUTH_CONFIRMATION_ATTEMPTS`] the provider is given up. A session refused already stays
-    /// so, reporting nothing again.
+    /// docs/spec/sync/remote.yaml, Tokens
     fn rejected(&mut self) {
         let rejections = self.rejections().saturating_add(1);
         let token = match std::mem::replace(&mut self.auth, Auth::Unset) {
@@ -1046,7 +977,7 @@ impl Session {
         }
     }
 
-    /// The `AuthError`s since the deployment last confirmed a token.
+    /// docs/spec/sync/remote.yaml, Tokens
     const fn rejections(&self) -> u32 {
         match self.auth {
             Auth::Held { rejections, .. } | Auth::Stale { rejections, .. } => rejections,
@@ -1058,7 +989,7 @@ impl Session {
         self.read(Waiter::Identity { call })
     }
 
-    /// Reads the identity again for the stamp alone (`Waiter::Stamp`).
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn stamp(&mut self) -> RemoteResult<()> {
         self.read(Waiter::Stamp)
     }
@@ -1084,12 +1015,7 @@ impl Session {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Denied: the writer is named from the store's first read, for
-    /// the deployment answers this subscription again across a reset without its arguments
-    /// moving, and a store that authored nothing yet holds the replica's writer all the same.
-    /// Each writer a rotation or a fresh writer at an open retired is named beside it while a
-    /// field holds a record of it, so its answered records a reset cleared reach the store under
-    /// the writer they were pushed under.
+    /// docs/spec/sync/reset.md, Denied
     fn named(&self) -> RemoteResult<Named> {
         let replica = ReplicaId::decode(self.store.replica()?);
         self.store.read(|store| {
@@ -1105,13 +1031,7 @@ impl Session {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: the standing identity read subscribed again once the
-    /// writers it names are no longer the store's, as a rotation leaves them
-    /// (docs/spec/sync/reclaim.yaml, Taken), so the records answered under the fresh writer are
-    /// the ones a reset's denials name; with `through`, once the newest counter the store holds an
-    /// answer of moved too (docs/spec/sync/drift.yaml, Diverged), as a connect asks, whose query
-    /// set goes whole on its socket, so naming the read anew there runs nothing more. A move while
-    /// no read stands is owed to the one that stands next ([`Self::stood`]).
+    /// docs/spec/sync/reset.md, Denied; docs/spec/sync/reclaim.yaml, Taken; docs/spec/sync/drift.yaml, Diverged
     pub(crate) fn follow(&mut self, through: bool) -> RemoteResult<()> {
         if !self.ops.watching() {
             self.following.owed = true;
@@ -1130,7 +1050,7 @@ impl Session {
         Ok(())
     }
 
-    /// The identity read stands again: a move of the store's writers it was owed is followed.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn stood(&mut self) -> RemoteResult<()> {
         if std::mem::take(&mut self.following.owed) {
             return self.follow(false);
@@ -1138,25 +1058,17 @@ impl Session {
         Ok(())
     }
 
-    /// Whether `embedded:pull identity` answered that the deployment's state is another wire
-    /// contract's, or being reset to this one, its reset running or stalled
-    /// (docs/spec/sync/reset.md, Identity).
+    /// docs/spec/sync/reset.md, Identity
     pub(crate) fn reset_named(result: Option<&FunctionResult>) -> bool {
         matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("reset").is_some_and(|reset| *reset != Value::Null)))
     }
 
-    /// Whether `embedded:pull identity` answered that the reset's slice ended without scheduling
-    /// the next (docs/spec/sync/reset.md, Begin).
+    /// docs/spec/sync/reset.md, Begin
     pub(crate) fn stalled(result: Option<&FunctionResult>) -> bool {
         matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("reset").and_then(Value::as_str) == Some("stalled")))
     }
 
-    /// Whether an identity read that says no reset runs names another epoch than the store
-    /// replicated: a reset ran under it (docs/spec/sync/reset.md, Epoch), or the store replicated
-    /// another deployment. Only an answer of a contract this build speaks names an
-    /// epoch of its state: one of another contract leaves the store whole for its mismatch to be
-    /// reported. A store that never read one takes the one named, and one that read the one
-    /// before the first stamp takes the first stamp's.
+    /// docs/spec/sync/reset.md, Epoch
     pub(crate) fn epoch_moved(&self, result: Option<&FunctionResult>) -> RemoteResult<bool> {
         let Some(FunctionResult::Value(value)) = result else {
             return Ok(false);
@@ -1201,8 +1113,7 @@ impl Session {
         })
     }
 
-    /// docs/spec/sync/reset.md, Denied: the asking writers' answered records an identity answer
-    /// names as cleared untold, each by its field's wire reference, counter, code and writer.
+    /// docs/spec/sync/reset.md, Denied
     pub(crate) fn denied(
         result: Option<&FunctionResult>,
     ) -> RemoteResult<Vec<(String, i64, Code, sequence::Writer)>> {
@@ -1252,20 +1163,18 @@ impl Session {
         Ok(out)
     }
 
-    /// The epoch of the deployment's state the store replicated, which each push names; none
-    /// before the store read one (docs/spec/sync/reset.md, Pushed).
+    /// docs/spec/sync/reset.md, Pushed
     pub(crate) fn epoch(&self) -> RemoteResult<Option<Epoch>> {
         self.store.read(|store| Ok(store.deployment().epoch()?))
     }
 
-    /// The epoch a lane read before it began the round trip that names it again.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn read_epoch(&self) -> RemoteResult<Epoch> {
         self.epoch()?
             .ok_or_else(|| RemoteError::protocol("the store has read no epoch"))
     }
 
-    /// Begins the reset an identity read answered `reset`: a deployment whose reset runs, or
-    /// whose state is current, does nothing.
+    /// docs/spec/sync/remote.yaml, Resets
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {
         let args = Object::default()
             .text("kind", "reset")
@@ -1275,8 +1184,7 @@ impl Session {
         Ok(())
     }
 
-    /// docs/spec/sync/contracts.yaml, Said: the deployment refused the contract the session names,
-    /// or the read's shape.
+    /// docs/spec/sync/contracts.yaml, Said
     pub(crate) fn contract_refused(&self) -> Option<RemoteError> {
         let result = self.base.latest_results().get(&self.contract?)?;
         if matches!(result, FunctionResult::Value(_)) {
@@ -1305,7 +1213,7 @@ impl Session {
         }
     }
 
-    /// What `embedded:pull identity` answered: the identity it accepts and the deployment it names.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn identity_answer(
         result: &FunctionResult,
     ) -> RemoteResult<(AcceptedIdentity, Value)> {
@@ -1318,7 +1226,7 @@ impl Session {
         Ok((accepted, parse_deployment(value)?))
     }
 
-    /// The store takes the partition and deployment `embedded:pull identity` answered.
+    /// docs/spec/sync/remote.yaml, Identified
     pub(crate) fn identity_adopt(
         &mut self,
         accepted: &AcceptedIdentity,
@@ -1342,10 +1250,7 @@ impl Session {
     }
 }
 
-/// The mismatch an identity read's untyped refusal is, when Convex refuses it for the call's shape:
-/// a deployment whose `embedded:pull` has other arguments, or none, is one release apart from this
-/// build (docs/spec/sync/replication.yaml, Mismatch). Any other untyped failure is the deployment's
-/// own and is tried again.
+/// docs/spec/sync/replication.yaml, Mismatch
 #[cold]
 #[optimize(size)]
 #[inline(never)]
@@ -1449,7 +1354,7 @@ pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult
     }
 }
 
-/// The capability refusal (`CAPABILITY_CODES`) a result is, with the deployment's words.
+/// docs/spec/sync/remote.yaml, Identified
 pub(crate) fn capability_refused(result: &FunctionResult) -> Option<(&'static str, &str)> {
     let FunctionResult::ConvexError(error) = result else {
         return None;

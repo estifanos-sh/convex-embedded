@@ -1,24 +1,20 @@
-//! A link's bytes not yet read as whole messages (docs/spec/sync/peers.yaml, Bounded).
+//! docs/spec/sync/peers.yaml, Bounded
 
 use value::{Fault, Reader};
 
-/// The next message a link's unread bytes hold.
+/// docs/spec/sync/link.yaml, Framed
 pub(crate) enum Next<'a> {
-    /// A whole message's bytes.
+    /// docs/spec/sync/link.yaml, Framed
     Whole(&'a [u8]),
-    /// Its length, or its bytes, have not all arrived.
+    /// docs/spec/sync/link.yaml, Framed
     Partial,
-    /// Its length is past the bound, or past 64 bits.
+    /// docs/spec/sync/peers.yaml, Bounded
     Past,
-    /// Its length is no canonical varint.
+    /// docs/spec/sync/link.yaml, Framed
     Garbled,
 }
 
-/// A link's bytes not yet read as whole messages: those from `read` on. A message's length is
-/// held against the bound as soon as the length itself has arrived, before any of its bytes are
-/// waited for, so what a peer declares never grows the buffer past a message and its length. The
-/// read prefix goes once it is at least half the buffer, so each byte moves at most once more than
-/// it arrived (docs/spec/principles.yaml, Cost).
+/// docs/spec/principles.yaml, Cost
 #[derive(Default)]
 pub(crate) struct Inbound {
     buffer: Vec<u8>,
@@ -30,7 +26,7 @@ impl Inbound {
         self.buffer.extend_from_slice(bytes);
     }
 
-    /// The next message within `bound` bytes, read past once whole.
+    /// docs/spec/sync/link.yaml, Framed
     pub(crate) fn next(&mut self, bound: usize) -> Next<'_> {
         let rest = self.buffer.get(self.read..).unwrap_or_default();
         if rest.is_empty() {
@@ -57,8 +53,7 @@ impl Inbound {
         Next::Whole(body)
     }
 
-    /// The read prefix dropped once it is at least half the buffer, the bytes moved added to
-    /// `copied`.
+    /// docs/spec/sync/link.yaml, Framed
     pub(crate) fn settle(&mut self, copied: &mut u64) {
         if self.read == self.buffer.len() {
             self.buffer.clear();
