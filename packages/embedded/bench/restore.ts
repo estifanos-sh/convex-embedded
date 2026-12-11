@@ -80,7 +80,7 @@ export class RestoreCheck {
     const measured: Measured[] = [];
     let fields = 0;
     const resetting = async (what: string): Promise<void> => {
-      await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+      await ResetCheck.stamp({ wire: FOREIGN, reset: false });
       let revived = 0;
       const ended = ResetCheck.current(live, async () => {
         revived += 1;

@@ -357,7 +357,7 @@ export class ResetCheck {
 
     phase = "detect";
     const since = await marks.fence(hosted);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const standingStale = await hosted.query(standing, {});
     const settled = async (read: Promise<unknown>): Promise<unknown> =>
       await read.catch((error: unknown) => ResetCheck.code(error));
@@ -376,7 +376,7 @@ export class ResetCheck {
       (error) => seen.push(ResetCheck.code(error)),
     );
     const current = ResetCheck.current(live);
-    const resetting = ResetCheck.resetting(live);
+    const begun = ResetCheck.begun(live);
     const sent = new Sent();
     const reader = device("reader", { taps: { sent: sent.tap }, late: true });
     const firsts: Kinds[][] = [];
@@ -384,7 +384,7 @@ export class ResetCheck {
     reader.watch(whole, { run }, () => undefined);
     const stopFirst = reader.watch<Kinds[]>(rows, { run }, (answer) => firsts.push(answer));
     phase = "midway";
-    await resetting;
+    await begun;
     const runningSince = await marks.fence(hosted);
     const runningReads = Promise.all([
       settled(hosted.query(whole, { run })),
@@ -546,7 +546,7 @@ export class ResetCheck {
     phase = "rotation";
     const rotationSince = await marks.fence(hosted);
     const rotated = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const rotator = device("rotator");
     await rotator.open(true);
     await rotated;
@@ -580,7 +580,7 @@ export class ResetCheck {
     await survivor.mutation(touch, { run: survived, item });
     unhold();
     const replayed = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const beginner = device("beginner");
     await beginner.open(true);
     await replayed;
@@ -629,7 +629,7 @@ export class ResetCheck {
     await holder.destroy();
     const heldSince = await marks.fence(hosted);
     const writeRevived = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
+    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, reset: true });
     const standingHeld = await hosted.query(standing, {});
     const heldRead = await settled(hosted.query(rows, { run: held }));
     const heldWrite = await settled(hosted.mutation(edit, { run: held, suffix: "?" }));
@@ -642,7 +642,7 @@ export class ResetCheck {
     });
     phase = "held stalled again";
     const revivedSince = await marks.fence(hosted);
-    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
+    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, reset: true });
     const heldSent = new Sent();
     const reviver = device("reviver", { taps: { sent: heldSent.tap }, late: true });
     await reviver.open(true);
@@ -675,7 +675,7 @@ export class ResetCheck {
     await standingDevice.open(true);
     await standingDevice.idle();
     const restamped = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, resetting: true });
+    await ResetCheck.stamp({ wire: CURRENT_WIRE_CONTRACT_ID, reset: true });
     const standingRun = `${run}:standing`;
     await standingDevice.mutation(seed, { run: standingRun, n: 0, text: WORD });
     diagnose = () =>
@@ -698,7 +698,7 @@ export class ResetCheck {
     await deployed.reach((state) => state.protocol === "mismatched");
     await deployed.speaks(null);
     const redeployed = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     diagnose = () =>
       `: the deployed device sent ${deployedSent.identities} identity reads and ${deployedSent.resets} resets, and is ${JSON.stringify(deployed.state())}`;
     phase = "deployed reset";
@@ -718,7 +718,7 @@ export class ResetCheck {
     await seeder.destroy();
     const unreachedSince = await marks.fence(hosted);
     const unreachedEnded = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const unreachedStale = await hosted.query(standing, {});
     const unreachedRead = await settled(hosted.query(whole, { run: unreached }));
     await hosted.query(plainRows, { run: unreached });
@@ -1030,17 +1030,14 @@ export class ResetCheck {
   }
 
   /** Replaces the component's stamp, as an operator's `convex import` of its table does. */
-  static async stamp(
-    this: void,
-    { wire, resetting }: { wire: string; resetting: boolean },
-  ): Promise<void> {
+  static async stamp(this: void, { wire, reset }: { wire: string; reset: boolean }): Promise<void> {
     const { EMBEDDED_BENCH_PROJECT: project, EMBEDDED_BENCH_CONVEX: convex } = process.env;
     if (project === undefined || convex === undefined)
       throw new Error("the reset check needs EMBEDDED_BENCH_PROJECT and EMBEDDED_BENCH_CONVEX");
     const file = join(project, "contracts.jsonl");
     writeFileSync(
       file,
-      `${JSON.stringify({ wire, status: { kind: resetting ? "reset" : "unbegun" } })}\n`,
+      `${JSON.stringify({ wire, status: { kind: reset ? "reset" : "unbegun" } })}\n`,
     );
     const args = ["import", "--component", "embedded", "--table", "contracts", "--replace", "-y"];
     await promisify(execFile)(convex, [...args, file], { cwd: project, env: process.env });
@@ -1055,7 +1052,7 @@ export class ResetCheck {
     } = process.env;
     if (project === undefined || convex === undefined || empty === undefined)
       throw new Error(
-        "a resetting check needs EMBEDDED_BENCH_PROJECT, EMBEDDED_BENCH_CONVEX and EMBEDDED_BENCH_EMPTY",
+        "a reset check needs EMBEDDED_BENCH_PROJECT, EMBEDDED_BENCH_CONVEX and EMBEDDED_BENCH_EMPTY",
       );
     await promisify(execFile)(convex, ["import", empty, "--replace-all", "-y"], {
       cwd: project,
@@ -1088,7 +1085,7 @@ export class ResetCheck {
   }
 
   /** Answers once the component's standing reads that a reset runs. */
-  static resetting(this: void, live: ConvexClient): Promise<void> {
+  static begun(this: void, live: ConvexClient): Promise<void> {
     return new Promise((resolve) => {
       const stop = live.onUpdate(standing, {}, (answer) => {
         if (answer !== "reset" && answer !== "stalled") return;

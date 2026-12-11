@@ -219,7 +219,7 @@ export class SpreadCheck {
     await second.destroy();
 
     stage = "reset";
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const third = new Replica(join(stores, `spread-${run}`, "third.db"), url);
     await third.open(true);
     await bounded(

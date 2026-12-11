@@ -871,8 +871,8 @@ class Socket {
 
   /** The component's `contracts` table replaced by `row` alone, as `convex import --replace` of
    * it does: the core's session handed the transition to that commit. */
-  async stamp({ wire, resetting }: { wire: string; resetting: boolean }): Promise<string[]> {
-    const status = resetting ? { kind: "reset" as const } : { kind: "unbegun" as const };
+  async stamp({ wire, reset }: { wire: string; reset: boolean }): Promise<string[]> {
+    const status = reset ? { kind: "reset" as const } : { kind: "unbegun" as const };
     await this.#store.write(async (ctx) => {
       for (const held of await ctx.db.query("contracts").collect())
         await ctx.db.delete("contracts", held._id);
@@ -1147,7 +1147,7 @@ for await (const line of createInterface({ input: process.stdin })) {
               : stamp !== undefined
                 ? await socket.stamp({
                     wire: String(Reflect.get(Object(stamp), "wire")),
-                    resetting: Reflect.get(Object(stamp), "resetting") === true,
+                    reset: Reflect.get(Object(stamp), "reset") === true,
                   })
                 : Reflect.get(Object(asked), "hold") === true
                   ? socket.hold()

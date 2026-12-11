@@ -1253,7 +1253,7 @@ export class System {
     const resolved = this.#model.ids(intent);
     const owner: Hosted = {};
     const row =
-      typeof logged === "string" && logged !== "unchanged" && logged !== "resetting"
+      typeof logged === "string" && logged !== "unchanged" && logged !== "reset"
         ? logged
         : undefined;
     if (row !== undefined) this.#hostings.set(row, owner);

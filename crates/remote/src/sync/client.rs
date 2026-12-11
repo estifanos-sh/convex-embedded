@@ -102,8 +102,8 @@ pub struct SyncClient {
     /// until their owner takes them ([`Self::refused`]) to send again once the reset ends.
     refused: BTreeMap<SessionRequestSeqNumber, (UdfPath, SerializedArgs)>,
     /// A query or mutation was refused while the deployment's state is reset to this build's
-    /// contract since [`Self::resetting`] last took it.
-    resetting: bool,
+    /// contract since [`Self::reset_refused`] last took it.
+    reset_refused: bool,
     heard: Vec<Heard>,
     /// docs/spec/sync/pages.yaml, Watch
     parting: BTreeMap<QueryId, u32>,
@@ -148,7 +148,7 @@ impl SyncClient {
             withheld: BTreeMap::new(),
             paused: None,
             refused: BTreeMap::new(),
-            resetting: false,
+            reset_refused: false,
             parting: BTreeMap::new(),
             parted: Vec::new(),
             heard: Vec::new(),
@@ -393,8 +393,8 @@ impl SyncClient {
     }
 
     /// Whether a refusal of a reset to this build's contract arrived since the last call.
-    pub fn resetting(&mut self) -> bool {
-        std::mem::take(&mut self.resetting)
+    pub fn reset_refused(&mut self) -> bool {
+        std::mem::take(&mut self.reset_refused)
     }
 
     /// Numbers the session's requests from `next`, past every request an earlier client of the
@@ -809,9 +809,9 @@ impl SyncClient {
                     FunctionResult::ConvexError(error),
                     ClientMessage::Mutation { udf_path, args, .. },
                 ) = (&result, message)
-                    && crate::protocol::resetting(error)
+                    && crate::protocol::reset_refusal(error)
                 {
-                    self.resetting = true;
+                    self.reset_refused = true;
                     self.refused.insert(request_id, (udf_path, args));
                 }
                 self.handed.remove(&request_id);
@@ -905,9 +905,9 @@ impl SyncClient {
             }
         };
         self.older_queries.remove(&query_id);
-        if matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::resetting(error))
+        if matches!(&result, FunctionResult::ConvexError(error) if crate::protocol::reset_refusal(error))
         {
-            self.resetting = true;
+            self.reset_refused = true;
             return;
         }
         if self.queries.contains_key(&query_id) {

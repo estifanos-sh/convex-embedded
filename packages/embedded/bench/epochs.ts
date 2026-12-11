@@ -204,7 +204,7 @@ export class EpochsCheck {
     const b = device("b");
     await a.online(false);
     let reset = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     await b.open(true);
     await reset;
     const carriedRun = `${run}:carried`;
@@ -245,7 +245,7 @@ export class EpochsCheck {
     await c.online(false);
     const named = await c.tamper("unnamed");
     reset = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     await reset;
     await c.online(true);
     await c.idle();
@@ -272,7 +272,7 @@ export class EpochsCheck {
     await d.idle();
     await d.online(false);
     reset = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     await hosted.mutation(seed, { run: `${run}:closed-begin`, n: 0, text: "begin" });
     stage = "closed reset";
     await reset;
@@ -312,7 +312,7 @@ export class EpochsCheck {
     await f.idle();
     await f.online(false);
     reset = ResetCheck.current(live);
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     await hosted.mutation(seed, { run: `${run}:failed-begin`, n: 0, text: "begin" });
     await reset;
     // A directory the store cannot remove its files from fails the reopen's emptying.

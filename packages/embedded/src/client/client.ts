@@ -530,7 +530,7 @@ export class EmbeddedClient implements QuerySource {
     return launched;
   }
 
-  private get resetting(): Promise<void> | undefined {
+  private get restarted(): Promise<void> | undefined {
     return this.restart.kind === "idle" ? undefined : this.restart.done.catch(() => undefined);
   }
 
@@ -819,7 +819,7 @@ export class EmbeddedClient implements QuerySource {
     return (
       started !== undefined
         ? // A reset in flight replaces `started`; the store to close is the one it leaves open.
-          (this.resetting ?? Promise.resolve())
+          (this.restarted ?? Promise.resolve())
             .then(() => this.started)
             .then(
               async ({ close }) => {
@@ -925,7 +925,7 @@ export class EmbeddedClient implements QuerySource {
 
   private async erase(): Promise<void> {
     if (this.ended) throw new EmbeddedClosedError();
-    await this.resetting;
+    await this.restarted;
     const watches = Array.from(this.watches);
     const { runner } = this.settings;
     const wasOpen = this.opened;
@@ -999,7 +999,7 @@ export class EmbeddedClient implements QuerySource {
   /** The client's state once any reset in flight has finished. */
   private async current(): Promise<ClientState> {
     if (this.settings.runner?.held === true) this.revive();
-    await this.resetting;
+    await this.restarted;
     return await this.started;
   }
 

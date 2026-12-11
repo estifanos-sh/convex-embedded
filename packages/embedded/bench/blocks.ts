@@ -188,7 +188,7 @@ export class BlocksCheck {
     stage = "reset";
     await a.tamper("answer");
     a.network.cut();
-    await ResetCheck.stamp({ wire: FOREIGN, resetting: false });
+    await ResetCheck.stamp({ wire: FOREIGN, reset: false });
     const fifth = String(await a.mutation(insert, { paper, after: null, text: "" }));
     const typed = await typing(fifth, "", "after the reset");
     const sixth = String(await a.mutation(split, { id: fifth, at: typed.length, base: typed }));

@@ -1129,7 +1129,7 @@ impl RemoteDriver {
                 // sent apart from and after that answer, as Convex sends a failed mutation's
                 // answer (`crates/sync/src/worker.rs`, its `select_biased!`). The read tells them
                 // apart, and its answer holds or sends the round trips held meanwhile.
-                if self.session.base.resetting() && self.live() && !self.session.ops.reading() {
+                if self.session.base.reset_refused() && self.live() && !self.session.ops.reading() {
                     self.session.stamp()?;
                 }
             }
@@ -1683,7 +1683,7 @@ impl RemoteDriver {
                 self.identified(subscriber);
             }
             let results = self.session.base.latest_results();
-            if identity && Session::resetting(results.get(&subscriber)) {
+            if identity && Session::reset_named(results.get(&subscriber)) {
                 let stamp = results.stamp(&subscriber).unwrap_or_default();
                 let stalled = Session::stalled(results.get(&subscriber));
                 let waiter = if matches!(waiter, Waiter::Epoch) {
@@ -1692,7 +1692,7 @@ impl RemoteDriver {
                     waiter
                 };
                 self.session.ops.park(subscriber, waiter, stamp);
-                self.resetting(parked, stalled)?;
+                self.reset_read(parked, stalled)?;
                 continue;
             }
             if identity {
@@ -1875,7 +1875,7 @@ impl RemoteDriver {
 
     /// docs/spec/sync/reset.md, Begin: the identity read answered `reset`. Its first such
     /// answer, a `stalled` one, or any while a refused `reset` is owed sends one.
-    fn resetting(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
+    fn reset_read(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
         let send = match self.reset {
             Reset::Clear | Reset::Refused | Reset::Contested => true,
             Reset::Answered => !parked,

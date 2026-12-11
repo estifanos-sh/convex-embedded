@@ -497,10 +497,10 @@ impl Socket {
     pub(super) fn stamp(
         &mut self,
         wire: &str,
-        resetting: bool,
+        reset: bool,
     ) -> Result<Vec<CoreInput<'static>>, String> {
         let socket = self.current;
-        let line = serde_json::json!({ "stamp": { "wire": wire, "resetting": resetting } });
+        let line = serde_json::json!({ "stamp": { "wire": wire, "reset": reset } });
         Ok(self
             .exchange(&line.to_string())?
             .into_iter()

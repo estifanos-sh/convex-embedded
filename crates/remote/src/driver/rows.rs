@@ -980,7 +980,7 @@ pub(crate) struct RowsLane {
     unwatched: BTreeSet<Arc<str>>,
     unheld: BTreeSet<Arc<str>>,
     /// docs/spec/sync/status.yaml, Scope
-    resetting: BTreeSet<Arc<str>>,
+    owed_reset: BTreeSet<Arc<str>>,
     /// Watched pages whose latest answer may not be taken up yet: those whose result is newer
     /// than `seen`, the newest result stamp the lane has looked through, and those whose answer a
     /// turn has yet to record as taken.
@@ -1108,7 +1108,7 @@ impl RowsLane {
 
     /// Holds `page` as `page_id`; one whose write is yet to be staged keeps the page it replaces.
     fn hold(&mut self, page_id: Arc<str>, mut page: HeldPage) {
-        self.resetting.remove(&page_id);
+        self.owed_reset.remove(&page_id);
         page.lived = false;
         if let Some(held) = self.pages.get(&page_id) {
             if held.result_key() != page.result_key() || held.position != page.position {
@@ -1255,7 +1255,7 @@ impl RowsLane {
         self.lingering.remove(page_id);
         self.unsettled.remove(page_id);
         self.unprinted.remove(page_id);
-        self.resetting.remove(page_id);
+        self.owed_reset.remove(page_id);
         self.lapse(page_id);
         self.printed.remove(page_id);
         let (page_id, mut held) = self.pages.remove_entry(page_id)?;
@@ -2108,7 +2108,7 @@ impl RowsLane {
             + self.ahead.len()
             + self.backlog.len()
             + self.pass.owed()
-            + self.resetting.len()
+            + self.owed_reset.len()
             + self.stale.len()
             + usize::from(self.pushed > Some(session.base.version().ts))
     }
@@ -4255,9 +4255,9 @@ impl RowsLane {
     }
 
     /// docs/spec/sync/reset.md, Unanswered
-    fn resetting(&mut self, page_id: &str, mut held: HeldPage) {
+    fn hold_reset(&mut self, page_id: &str, mut held: HeldPage) {
         let key = self.page_key(page_id);
-        let owing = self.resetting.contains(&key)
+        let owing = self.owed_reset.contains(&key)
             || self
                 .pages
                 .get(&key)
@@ -4272,7 +4272,7 @@ impl RowsLane {
         };
         self.hold(Arc::clone(&key), held);
         if owing {
-            self.resetting.insert(key);
+            self.owed_reset.insert(key);
         }
     }
 
@@ -4501,7 +4501,7 @@ impl RowsLane {
                         held.seam = Some(seam);
                     }
                     if code.as_deref() == Some("EMBEDDED_PROTOCOL_MISMATCH") {
-                        self.resetting(&page_id, held);
+                        self.hold_reset(&page_id, held);
                         continue;
                     }
                     self.refuses(
