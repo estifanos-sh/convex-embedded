@@ -17,7 +17,7 @@ export interface Stance {
   readonly unsent: number | null;
   /** The account's devices this one is linked to directly. */
   readonly links: number;
-  /** What sync stopped by (`client.failure()`), its message shown on a press. */
+  /** What sync stopped by (`client.failure()`), its code shown on a press. */
   readonly failure: EmbeddedConnectionError | null;
 }
 
@@ -132,7 +132,11 @@ export function spoken(state: Stance): string {
   }
 }
 
-/** Why sync stopped, in the deployment's own words. */
+/** That sync stopped, and the typed code it stopped by, as the web app's settings show it. */
 export function explain(state: Stance): void {
-  if (state.failure !== null) Alert.alert("Why sync stopped", state.failure.message);
+  if (state.failure !== null)
+    Alert.alert(
+      "Syncing stopped",
+      `It starts again when you reopen the app.\n\nCode: ${state.failure.code}`,
+    );
 }

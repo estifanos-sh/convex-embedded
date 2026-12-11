@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import { account, client, menus, navigator } from "./client";
-import { said } from "./failure";
+import { decodeFailure, detail } from "./failure";
 import { explain, spoken, type Stance } from "./stance";
 
 import type { Space } from "../../lib/workspace";
@@ -58,7 +58,12 @@ function askName(kind: "shared" | "private"): void {
             sealed: shown,
           });
       })().catch((error: unknown) =>
-        menus.confirm("The space wasn’t created", said(error), "OK", () => undefined),
+        menus.confirm(
+          "The space wasn’t created",
+          detail(decodeFailure(error)),
+          "OK",
+          () => undefined,
+        ),
       );
     },
   });

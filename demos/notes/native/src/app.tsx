@@ -15,7 +15,7 @@ import { QueryBoundary } from "./boundary";
 import { account, client, navigator } from "./client";
 import { CommentsSheet } from "./comments";
 import { createPage, createSpace } from "./commands";
-import { decodeStorage, said } from "./failure";
+import { decodeFailure, decodeStorage } from "./failure";
 import { HistorySheet } from "./history";
 import { JoinScreen, ScanJoinScreen } from "./join";
 import {
@@ -237,9 +237,9 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   return (
     <View style={[styles.ground, styles.failed]}>
       {decodeStorage(error) === undefined ? (
-        <Banner action="Try again" message={said(error)} onPress={onRetry} />
+        <Banner action="Try again" failure={decodeFailure(error)} onPress={onRetry} />
       ) : (
-        <Banner message={said(error)} />
+        <Banner failure={decodeFailure(error)} />
       )}
     </View>
   );

@@ -4,7 +4,7 @@ import { useMutation, usePaginatedQuery } from "convex/react";
 import { useEffect, useState } from "react";
 
 import { menus } from "./client";
-import { said } from "./failure";
+import { decodeFailure, type Failure } from "./failure";
 import { Pushed } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import { named } from "./commands";
@@ -20,7 +20,7 @@ import { type Space } from "../../lib/workspace";
 export function TrashScreen({ screen }: { screen: string }) {
   const spaces = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
   const [held, setHeld] = useState<ReadonlyMap<Id<"spaces">, number>>(new Map());
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const counted = (space: Id<"spaces">, count: number) =>
     setHeld((was) => (was.get(space) === count ? was : new Map(was).set(space, count)));
   const answered =
@@ -30,7 +30,7 @@ export function TrashScreen({ screen }: { screen: string }) {
   return (
     <Pushed screen={screen} title="Trash">
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       {spaces.status === "LoadingFirstPage" ? <Loading /> : null}
       {empty ? (
@@ -41,7 +41,11 @@ export function TrashScreen({ screen }: { screen: string }) {
       ) : null}
       {spaces.results.map((space) => (
         <SpaceBoundary key={space.space._id} sealed={null}>
-          <Trashed onCount={counted} onFailed={(error) => setFailure(said(error))} space={space} />
+          <Trashed
+            onCount={counted}
+            onFailed={(error) => setFailure(decodeFailure(error))}
+            space={space}
+          />
         </SpaceBoundary>
       ))}
     </Pushed>

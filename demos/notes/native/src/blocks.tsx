@@ -591,7 +591,11 @@ const UploadRow = memo(function UploadRow({ entry }: { entry: UploadEntry }) {
               onPress={() => void upload.store()}
               style={[styles.badge, styles.failed]}
             >
-              <Text style={styles.badgeText}>Not saved: {state.error} Tap to retry.</Text>
+              <Text style={styles.badgeText}>
+                {state.failure.kind === "said"
+                  ? `Not saved: ${state.failure.message} Tap to retry.`
+                  : "Not saved. Tap to retry."}
+              </Text>
             </Pressable>
           )}
         </View>

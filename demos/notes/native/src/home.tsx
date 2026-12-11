@@ -295,7 +295,7 @@ export function useCompose(wide: boolean): (() => void) | null {
   return () =>
     menus.show("New page in", [
       ...editable.map((each) => ({
-        label: spaceName(each) ?? "Your private space",
+        label: spaceName(each) ?? "Your sealed space",
         run: () => void createPage(each, null, wide),
       })),
       { label: "A new space", run: createSpace },

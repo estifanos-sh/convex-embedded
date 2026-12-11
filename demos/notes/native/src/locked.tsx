@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { Shelf } from "./bodies";
 import { drill, menus } from "./client";
-import { saidOfCode } from "./failure";
+import { unlocking, type Failure } from "./failure";
 import { unlock } from "./keys";
 import { DeviceMark } from "./mark";
 import { Code } from "./qr";
@@ -16,7 +16,7 @@ import { Banner, Button } from "./ui";
 /** What this device is called in a sentence: "iPhone", "iPad", "phone". */
 export const thisDevice = Platform.OS === "ios" ? (Platform.isPad ? "iPad" : "iPhone") : "phone";
 
-type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string };
+type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
 
 /**
  * A signed-in device whose account already has devices, before one of them adds it (§8.2 Locked
@@ -48,13 +48,13 @@ export function LockedScreen({
     setStep({ kind: "busy" });
     run({ value }).then(
       () => setStep({ kind: "idle" }),
-      (error: unknown) => setStep({ kind: "failed", message: saidOfCode(error) }),
+      (error: unknown) => setStep({ kind: "failed", failure: unlocking(error) }),
     );
   };
   const recover = () =>
     menus.ask({
       title: "Use a recovery code",
-      message: "The code you wrote down when you made your first private space.",
+      message: "The code you wrote down when you made your first sealed space.",
       placeholder: "XXXXXXX-XXXXXXX-XXXXXX-XXXXXX",
       action: "Add",
       answer: tried,
@@ -93,7 +93,7 @@ export function LockedScreen({
         )}
         {step.kind === "failed" ? (
           <View style={styles.failed}>
-            <Banner message={step.message} />
+            <Banner failure={step.failure} />
           </View>
         ) : null}
         <View style={styles.spacer} />

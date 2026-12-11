@@ -28,7 +28,7 @@ import type { Body } from "./body";
 import { QueryBoundary } from "./boundary";
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
-import { decodeForged, decodeUnheld, said } from "./failure";
+import { decodeFailure, decodeForged, decodeUnheld, detail, saying } from "./failure";
 import { Icon, type Sense } from "./icon";
 import { useSpaceName } from "./space-name";
 import {
@@ -188,7 +188,7 @@ function More({ held, favorite }: { held: Held; favorite: boolean }) {
   const { page, meta } = read;
   const editor = space.member.role !== "viewer";
   const fail = (error: unknown) =>
-    menus.confirm("That didn’t work", said(error), "OK", () => undefined);
+    menus.confirm("That didn’t work", detail(decodeFailure(error)), "OK", () => undefined);
   const open = () =>
     menus.show(named(page), [
       {
@@ -371,7 +371,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
   const { read, space } = held;
   const failure = useSyncExternalStore(body.save.subscribe, () => {
     const save = body.save.get();
-    return save.kind === "failed" ? save.message : null;
+    return save.kind === "failed" ? save.failure : null;
   });
   const last = useQuery(api.pages.edited, { id: body.page });
   if (read === null) return null;
@@ -412,7 +412,7 @@ function Head({ body, held }: { body: Body; held: Held }) {
       <Together me={space.member.user} space={space.space._id} />
       {failure === null ? null : (
         <View style={styles.failure}>
-          <Banner action="Try again" message={failure} onPress={() => body.retry()} />
+          <Banner action="Try again" failure={failure} onPress={() => body.retry()} />
         </View>
       )}
     </View>
@@ -460,7 +460,11 @@ function LeadField({ body, editable }: { body: Body; editable: boolean }) {
         {shown === null ? null : <Text style={[text.prose, styles.ink]}>{shown}</Text>}
       </TextInput>
       {failed ? (
-        <Banner action="Try again" message="The title wasn’t saved." onPress={() => lead.retry()} />
+        <Banner
+          action="Try again"
+          failure={saying("The title wasn’t saved.")}
+          onPress={() => lead.retry()}
+        />
       ) : null}
     </>
   );
@@ -470,7 +474,7 @@ function Failed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
   const styles = sheets[useScheme()];
   return (
     <View style={styles.column}>
-      <Banner action="Try again" message={said(error)} onPress={onRetry} />
+      <Banner action="Try again" failure={decodeFailure(error)} onPress={onRetry} />
     </View>
   );
 }

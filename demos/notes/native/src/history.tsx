@@ -8,14 +8,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { named } from "./commands";
 import { navigator } from "./client";
-import { said } from "./failure";
+import { decodeFailure, type Failure } from "./failure";
 import { what, why, type Revision } from "./refusal";
 import { Sheet } from "./screens";
 import { corner, ios, palettes, space, text, useScheme, type Palette } from "./theme";
 import { Banner, Button, Empty, Loading } from "./ui";
 import { ago, dayOf, opening } from "./when";
 
-type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string };
+type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
 
 /** The title a revision kept, when its value names one in words. */
 function titled(revision: Revision): string | undefined {
@@ -60,7 +60,7 @@ export function HistorySheet({
         setStep({ kind: "idle" });
         after?.();
       },
-      (error: unknown) => setStep({ kind: "failed", message: said(error) }),
+      (error: unknown) => setStep({ kind: "failed", failure: decodeFailure(error) }),
     );
   };
   const current = read === undefined || read === null ? "" : named(read.page);
@@ -81,7 +81,7 @@ export function HistorySheet({
     );
   return (
     <Sheet detents={[1]} done footer={footer} full screen={screen} title="History">
-      {step.kind === "failed" ? <Banner message={step.message} /> : null}
+      {step.kind === "failed" ? <Banner failure={step.failure} /> : null}
       {revisions.status === "LoadingFirstPage" ? (
         <Loading />
       ) : shown === undefined ? (

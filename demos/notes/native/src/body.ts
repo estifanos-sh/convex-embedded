@@ -3,19 +3,20 @@ import type { Id } from "$convex/_generated/dataModel";
 import { image as storeImage } from "$local/attachments";
 import { cut, joined, stripped } from "$convex/lib/blocks";
 import type { FunctionReturnType, PaginationOptions, PaginationResult } from "convex/server";
-import { ConvexError, type Value } from "convex/values";
+import type { Value } from "convex/values";
 import type { ComponentRef } from "react";
 import type { TextInput } from "react-native";
 
 import { client } from "./client";
 import { device, type Picked } from "./device";
+import { decodeFailure, saying, type Failure } from "./failure";
 import { Lead } from "./lead";
 
 /** Where a page's writes stand: all answered, `running` still owed, or one refused. */
 type Save =
   | { readonly kind: "saved" }
   | { readonly kind: "queued"; readonly running: number }
-  | { readonly kind: "failed"; readonly message: string; readonly running: number };
+  | { readonly kind: "failed"; readonly failure: Failure; readonly running: number };
 
 const saved: Save = { kind: "saved" };
 
@@ -156,17 +157,12 @@ function sameStanding(left: Row, right: Row): boolean {
   return left.type === right.type && left.props.start === right.props.start;
 }
 
-function message(error: unknown): string {
-  if (error instanceof ConvexError) {
-    const data: unknown = error.data;
-    if (typeof data === "object" && data !== null && "code" in data) {
-      if (data.code === "NOT_FOUND") return "Another writer deleted that block.";
-      if (data.code === "MOVED") return "Another writer changed that block first.";
-      if (data.code === "CYCLE") return "A block cannot move under itself.";
-      if (typeof data.code === "string") return data.code;
-    }
-  }
-  return error instanceof Error ? error.message : String(error);
+/** A refused write as the editor says it: a block deleted first is the block's, not the page's. */
+function refusal(error: unknown): Failure {
+  const failure = decodeFailure(error);
+  return failure.code === "NOT_FOUND"
+    ? { kind: "said", code: failure.code, message: "Someone deleted that block first." }
+    : failure;
 }
 
 /** A private space, whose blocks the editor writes whole ({@link Written}). */
@@ -286,7 +282,7 @@ function written(at: Private, block: Block, sealed: Sealed): Promise<null> {
 }
 
 export class Upload {
-  readonly state = new Signal<{ phase: "unstored" } | { phase: "failed"; error: string }>({
+  readonly state = new Signal<{ phase: "unstored" } | { phase: "failed"; failure: Failure }>({
     phase: "unstored",
   });
 
@@ -316,7 +312,7 @@ export class Upload {
         height: picked.height,
       });
     } catch (error) {
-      this.state.write({ phase: "failed", error: message(error) });
+      this.state.write({ phase: "failed", failure: refusal(error) });
       return;
     }
     this.body.stored(this, id);
@@ -826,16 +822,16 @@ export class Body {
         return value;
       },
       (error: unknown) => {
-        this.#answered(message(error));
+        this.#answered(refusal(error));
         return undefined;
       },
     );
   }
 
-  #answered(refused: string | undefined): void {
+  #answered(refused: Failure | undefined): void {
     const now = this.save.get();
     const running = now.kind === "saved" ? 0 : now.running - 1;
-    if (refused !== undefined) this.save.write({ kind: "failed", message: refused, running });
+    if (refused !== undefined) this.save.write({ kind: "failed", failure: refused, running });
     else if (now.kind === "failed") this.save.write({ ...now, running });
     else this.save.write(running === 0 ? saved : { kind: "queued", running });
   }
@@ -1398,7 +1394,7 @@ export class Body {
       const now = this.save.get();
       this.save.write({
         kind: "failed",
-        message: "Images in private spaces upload from the web app for now.",
+        failure: saying("Images in sealed spaces upload from the web app for now."),
         running: now.kind === "saved" ? 0 : now.running,
       });
       return;

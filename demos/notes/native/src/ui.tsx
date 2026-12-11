@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import { Children, Fragment, type ReactNode } from "react";
+import { Children, Fragment, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -10,6 +10,7 @@ import {
   type TextInputProps,
 } from "react-native";
 
+import { said, type Failure } from "./failure";
 import { Icon, type Sense } from "./icon";
 import {
   caret,
@@ -17,6 +18,7 @@ import {
   icon,
   ios,
   layout,
+  mono,
   palettes,
   space,
   text,
@@ -90,10 +92,13 @@ export function Button({
 export function Empty({
   title,
   body,
+  failure,
   children,
 }: {
   title: string;
   body: string;
+  /** The failure `body` says, whose typed code an unsaid one shows under Details. */
+  failure?: Failure;
   children?: ReactNode;
 }) {
   const styles = sheets[useScheme()];
@@ -101,6 +106,7 @@ export function Empty({
     <View style={styles.empty}>
       <Text style={[text.body, styles.emptyTitle]}>{title}</Text>
       <Text style={[text.subhead, styles.muted]}>{body}</Text>
+      {failure?.kind === "unsaid" ? <Details code={failure.code} /> : null}
       {children === undefined ? null : <View style={styles.emptyAction}>{children}</View>}
     </View>
   );
@@ -122,11 +128,11 @@ export function Loading() {
 
 /** What went wrong and how to fix it, in words, with the one action that answers it. */
 export function Banner({
-  message,
+  failure,
   action,
   onPress,
 }: {
-  message: string;
+  failure: Failure;
   action?: string;
   onPress?: () => void;
 }) {
@@ -134,13 +140,42 @@ export function Banner({
   const styles = sheets[useScheme()];
   return (
     <View accessibilityRole="alert" style={styles.banner}>
-      <Text selectable style={[text.subhead, styles.flex, { color: colors.content.error }]}>
-        {message}
-      </Text>
+      <View style={styles.flex}>
+        <Text style={[text.subhead, { color: colors.content.error }]}>{said(failure)}</Text>
+        {failure.kind === "unsaid" ? <Details code={failure.code} /> : null}
+      </View>
       {action !== undefined && onPress !== undefined ? (
         <Pressable accessibilityRole="button" hitSlop={10} onPress={onPress}>
           <Text style={[text.subhead, styles.strong]}>{action}</Text>
         </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+/** An unsaid failure's typed code, behind a disclosure. */
+export function Details({ code }: { code: string | undefined }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const [open, setOpen] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={8}
+        onPress={() => setOpen(!open)}
+        style={styles.details}
+      >
+        <Text style={[text.footnote, styles.muted]}>Details</Text>
+        <View style={open ? styles.turned : null}>
+          <Icon color={colors.content.secondary} medium name="disclosure" size={11} />
+        </View>
+      </Pressable>
+      {open ? (
+        <Text selectable style={[text.footnote, styles.muted, styles.code]}>
+          {code ?? "No code"}
+        </Text>
       ) : null}
     </View>
   );
@@ -351,6 +386,9 @@ function sheet(colors: Palette) {
     center: { textAlign: "center" },
     muted: { color: colors.content.secondary },
     strong: { fontWeight: "600", color: colors.content.primary },
+    details: { flexDirection: "row", alignItems: "center", gap: space.xs, marginTop: space.xs },
+    turned: { transform: [{ rotate: "90deg" }] },
+    code: { fontFamily: mono },
     title: { color: colors.content.primary },
     button: {
       minHeight: ios ? 50 : 48,

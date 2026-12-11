@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { joinUrl, menus, navigator } from "./client";
-import { said, saidOfCode } from "./failure";
+import { decodeFailure, saying, unlocking, type Failure } from "./failure";
 import { Icon } from "./icon";
 import { invite as mint, state as keysState, unlock } from "./keys";
 import { Person } from "./mark";
@@ -77,8 +77,8 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
   const keys = useQuery(keysState, {});
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
-  const [failure, setFailure] = useState<string | null>(null);
-  const fail = (error: unknown) => setFailure(said(error));
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const fail = (error: unknown) => setFailure(decodeFailure(error));
   const sealed = held?.space.kind === "private";
   const owner = held?.member.role === "owner";
   const unverified = new Set(keys?.kind === "unlocked" ? keys.unverified : []);
@@ -92,7 +92,7 @@ export function ShareSheet({ screen, space }: { screen: string; space: Id<"space
       title={entry === undefined ? "Share" : <Title space={entry} />}
     >
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       <Section title="Members" />
       {members.status === "LoadingFirstPage" ? (
@@ -205,15 +205,17 @@ function Ending({ space: entry, onFailed }: { space: Space; onFailed: (error: un
 }
 
 /** A refusal of an invite link as the person reads it. */
-function refusal(error: unknown): string {
-  if (!(error instanceof EmbeddedError)) return said(error);
+function refusal(error: unknown): Failure {
+  if (!(error instanceof EmbeddedError)) return decodeFailure(error);
   switch (error.code) {
     case "EMBEDDED_UNHELD":
-      return "You’re offline. Share a link once you’re back online.";
+      return saying("You’re offline. Share a link once you’re back online.");
     case "EMBEDDED_INVALID_ARGUMENT":
-      return "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.";
+      return saying(
+        "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.",
+      );
     default:
-      return said(error);
+      return decodeFailure(error);
   }
 }
 
@@ -224,7 +226,7 @@ function refusal(error: unknown): string {
  * app's row of a link is keyed by the token the mint answers, which the joiner's `keys.unlock` of
  * the link answers too (docs/spec/sync/keys.yaml, Invited).
  */
-function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: string) => void }) {
+function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (failure: Failure) => void }) {
   const styles = sheets[useScheme()];
   const open = usePaginatedQuery(api.invites.list, { space }, { initialNumItems: 16 });
   const share = useMutation(mint);
@@ -299,7 +301,9 @@ function Links({ space, onFailed }: { space: Id<"spaces">; onFailed: (message: s
                     accessibilityRole="button"
                     hitSlop={8}
                     onPress={() =>
-                      void remove({ id: each._id }).catch((error: unknown) => onFailed(said(error)))
+                      void remove({ id: each._id }).catch((error: unknown) =>
+                        onFailed(decodeFailure(error)),
+                      )
                     }
                   >
                     <Text style={[ios ? text.body : text.button, styles.ink]}>Turn off</Text>
@@ -334,7 +338,7 @@ function Verify({
   onFailed,
 }: {
   fingerprint: string | null;
-  onFailed: (message: string) => void;
+  onFailed: (failure: Failure) => void;
 }) {
   const styles = sheets[useScheme()];
   const run = useMutation(unlock);
@@ -347,14 +351,14 @@ function Verify({
     const wrong = refused(read);
     if (wrong !== null) {
       setCheck({ kind: "idle" });
-      return onFailed(wrong);
+      return onFailed(saying(wrong));
     }
     setCheck({ kind: "checked" });
     run({ value: read }).then(
       () => setCheck({ kind: "verified" }),
       (error: unknown) => {
         setCheck({ kind: "idle" });
-        onFailed(saidOfCode(error));
+        onFailed(unlocking(error));
       },
     );
   };

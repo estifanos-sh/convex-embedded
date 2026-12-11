@@ -1,15 +1,13 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
-import { EmbeddedError } from "@estifanos-sh/convex-embedded/native";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { ConvexError } from "convex/values";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ScreenStackItem } from "react-native-screens";
 
 import { joins, navigator } from "./client";
-import { said } from "./failure";
+import { decodeFailure, said, saying, type Failure } from "./failure";
 import { decodeInvite } from "./links";
 import { Scanner } from "./scanner";
 import { Person } from "./mark";
@@ -19,20 +17,20 @@ import { Banner, Button, Empty, Loading } from "./ui";
 
 const GONE = "Someone else joined with this link, or it was turned off. Ask for a new one.";
 
-type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: string };
+type JoinState = { kind: "idle" } | { kind: "asked" } | { kind: "failed"; failure: Failure };
 
 /** A refusal of `spaces.join` as the person reads it. */
-function refusal(error: unknown): string {
-  if (error instanceof EmbeddedError)
-    return error.code === "EMBEDDED_UNHELD"
-      ? "You’re offline. Join once you’re back online."
-      : error.code === "EMBEDDED_INVALID_ARGUMENT"
-        ? GONE
-        : said(error);
-  const data: unknown = error instanceof ConvexError ? error.data : undefined;
-  return typeof data === "object" && data !== null && "code" in data && data.code === "NOT_FOUND"
-    ? GONE
-    : said(error);
+function refusal(error: unknown): Failure {
+  const failure = decodeFailure(error);
+  switch (failure.code) {
+    case "EMBEDDED_UNHELD":
+      return saying("You’re offline. Join once you’re back online.");
+    case "EMBEDDED_INVALID_ARGUMENT":
+    case "NOT_FOUND":
+      return saying(GONE);
+    default:
+      return failure;
+  }
 }
 
 /**
@@ -54,7 +52,11 @@ export function JoinScreen({ screen, text: invite }: { screen: string; text: str
       ) : mine && joining.kind === "opened" ? (
         <Invited onClose={close} token={joining.token} />
       ) : mine && joining.kind === "failed" ? (
-        <Empty body={joining.failure} title="This invite didn’t open">
+        <Empty
+          body={said(joining.failure)}
+          failure={joining.failure}
+          title="This invite didn’t open"
+        >
           <Button label="Try again" onPress={() => joins.open(invite)} />
           <Button kind="plain" label="Not now" onPress={close} />
         </Empty>
@@ -145,7 +147,7 @@ function Invitation(props: {
       setJoining({ kind: "failed", failure: refusal(error) }),
     );
   };
-  const named = props.title === null || props.title === "" ? "A private space" : props.title;
+  const named = props.title === null || props.title === "" ? "A sealed space" : props.title;
   const verb = props.role === "editor" ? "edit" : "read";
   const people = members.results.map((one) => one.name);
   const whole = members.status === "Exhausted";
@@ -173,7 +175,7 @@ function Invitation(props: {
       </Text>
       {joining.kind === "failed" ? (
         <View style={styles.failure}>
-          <Banner message={joining.failure} />
+          <Banner failure={joining.failure} />
         </View>
       ) : null}
       <View style={styles.actions}>

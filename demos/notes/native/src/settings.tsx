@@ -5,7 +5,7 @@ import { StyleSheet, Text, View } from "react-native";
 
 import { account, menus, navigator } from "./client";
 import { device } from "./device";
-import { saidOfCode } from "./failure";
+import { saying, unlocking, type Failure } from "./failure";
 import { devices as deviceList, remove as removeDevice, state as keysState, unlock } from "./keys";
 import { thisDevice } from "./locked";
 import { DeviceMark, Person } from "./mark";
@@ -95,7 +95,7 @@ export function SettingsScreen({ screen }: { screen: string }) {
   );
 }
 
-type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; message: string };
+type Step = { kind: "idle" } | { kind: "busy" } | { kind: "failed"; failure: Failure };
 
 /**
  * Devices (§8.2): the account's devices, each under its mark, this one first with what it still
@@ -107,7 +107,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
   const drop = useMutation(removeDevice);
   const state = useStanding();
   const lock = decodeLock(keys);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   const waiting = state.unsent === null || state.unsent === 0 ? null : state.unsent;
   return (
     <Pushed
@@ -120,7 +120,7 @@ export function DevicesScreen({ screen }: { screen: string }) {
       title="Devices"
     >
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       {listed === undefined ? (
         <Loading />
@@ -148,11 +148,11 @@ export function DevicesScreen({ screen }: { screen: string }) {
                           run: () =>
                             menus.confirm(
                               `Remove ${each.name}?`,
-                              "It can no longer open your private spaces, and nothing written after reaches it.",
+                              "It can no longer open your sealed spaces, and nothing written after reaches it.",
                               "Remove",
                               () =>
                                 void drop({ device: each.device }).catch((error: unknown) =>
-                                  setFailure(saidOfCode(error)),
+                                  setFailure(unlocking(error)),
                                 ),
                             ),
                         },
@@ -193,7 +193,7 @@ export function AddScreen({ screen }: { screen: string }) {
   const keys = useQuery(keysState, {});
   const [scanning, setScanning] = useState(false);
   const [showing, setShowing] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed screen={screen} title="Add a device">
       <View style={styles.pad}>
@@ -204,7 +204,7 @@ export function AddScreen({ screen }: { screen: string }) {
         </Text>
       </View>
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       <View style={styles.actions}>
         <Button glyph="scanCode" label="Scan its code" onPress={() => setScanning(true)} />
@@ -239,7 +239,9 @@ export function AddScreen({ screen }: { screen: string }) {
           onScanned={(read) => {
             setScanning(false);
             if (decodeScanned(read)?.kind === "fingerprint")
-              setFailure("That code is a person’s, from Share. Scan the code on the new device.");
+              setFailure(
+                saying("That code is a person’s, from Share. Scan the code on the new device."),
+              );
             else navigator.push({ kind: "approve", request: read });
           }}
           title="Scan the new device"
@@ -268,7 +270,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
   const add = () => {
     setStep({ kind: "busy" });
     run({ value: request }).then(close, (error: unknown) =>
-      setStep({ kind: "failed", message: saidOfCode(error) }),
+      setStep({ kind: "failed", failure: unlocking(error) }),
     );
   };
   return (
@@ -292,7 +294,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
                 {spaces.results.map((each, at) => (
                   <Fragment key={each.space._id}>
                     {at === 0 ? "" : at === count - 1 ? " and " : ", "}
-                    <SpaceBoundary sealed="a private space">
+                    <SpaceBoundary sealed="a sealed space">
                       <Named space={each} />
                     </SpaceBoundary>
                   </Fragment>
@@ -306,7 +308,7 @@ export function ApproveSheet({ screen, request }: { screen: string; request: str
           ) : null}
         </Group>
       )}
-      {step.kind === "failed" ? <Banner message={step.message} /> : null}
+      {step.kind === "failed" ? <Banner failure={step.failure} /> : null}
       <View style={styles.approveActions}>
         <Button busy={step.kind === "busy"} label="Add" onPress={add} />
         <Button
@@ -338,7 +340,7 @@ export function RecoveryScreen({ screen }: { screen: string }) {
     setStep({ kind: "busy" });
     run({ value: typed }).then(
       () => navigator.dismissed(screen),
-      (error: unknown) => setStep({ kind: "failed", message: saidOfCode(error) }),
+      (error: unknown) => setStep({ kind: "failed", failure: unlocking(error) }),
     );
   };
   return (
@@ -362,7 +364,7 @@ export function RecoveryScreen({ screen }: { screen: string }) {
               {code}
             </Text>
           </View>
-          {step.kind === "failed" ? <Banner message={step.message} /> : null}
+          {step.kind === "failed" ? <Banner failure={step.failure} /> : null}
           <View style={styles.actions}>
             <Button
               busy={step.kind === "busy"}

@@ -7,7 +7,7 @@ import { Pressable, StyleSheet } from "react-native";
 
 import { client, menus, navigator } from "./client";
 import { createPage, named } from "./commands";
-import { said } from "./failure";
+import { decodeFailure, type Failure } from "./failure";
 import { Icon } from "./icon";
 import { Pushed } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
@@ -46,7 +46,7 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
   const wide = useWide();
   const name = useSpaceName(space);
   const editor = space.member.role !== "viewer";
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
   return (
     <Pushed
       actions={
@@ -62,7 +62,7 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
               label="New page"
               onPress={() =>
                 void createPage(space, null, wide).catch((error: unknown) =>
-                  setFailure(said(error)),
+                  setFailure(decodeFailure(error)),
                 )
               }
             />
@@ -76,14 +76,14 @@ function Opened({ screen, space }: { screen: string; space: Space }) {
       title={name ?? ""}
     >
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       <Pages onFailed={setFailure} space={space} />
     </Pushed>
   );
 }
 
-function Pages({ space, onFailed }: { space: Space; onFailed: (message: string) => void }) {
+function Pages({ space, onFailed }: { space: Space; onFailed: (failure: Failure) => void }) {
   const wide = useWide();
   const pages = usePaginatedQuery(
     api.pages.list,
@@ -100,7 +100,7 @@ function Pages({ space, onFailed }: { space: Space; onFailed: (message: string) 
       new Tree(space.space.pages, new Map(pages.results.map((page) => [page._id, page])), folded),
     [folded, pages.results, space.space.pages],
   );
-  const fail = (error: unknown) => onFailed(said(error));
+  const fail = (error: unknown) => onFailed(decodeFailure(error));
   const editor = space.member.role !== "viewer";
   const fold = (page: Id<"pages">) => {
     const next = new Set(folded);

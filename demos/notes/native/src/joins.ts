@@ -1,6 +1,6 @@
 import { EmbeddedError, type ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/native";
 
-import { said } from "./failure";
+import { decodeFailure, saying, type Failure } from "./failure";
 import { unlock } from "./keys";
 
 import { Signal } from "../../lib/signal";
@@ -14,7 +14,7 @@ export type JoinState =
   | { readonly kind: "idle" }
   | { readonly kind: "asked"; readonly text: string }
   | { readonly kind: "opened"; readonly text: string; readonly token: string }
-  | { readonly kind: "failed"; readonly text: string; readonly failure: string };
+  | { readonly kind: "failed"; readonly text: string; readonly failure: Failure };
 
 /**
  * Opening an invite link (docs/spec/sync/keys.yaml, Invited): the link's arrival is the event that
@@ -38,7 +38,7 @@ export class Joins {
             ? {
                 kind: "failed",
                 text,
-                failure: "This isn’t an invite link. Open the whole link you were sent.",
+                failure: saying("This isn’t an invite link. Open the whole link you were sent."),
               }
             : { kind: "opened", text, token: answer.token },
         ),
@@ -53,14 +53,14 @@ export class Joins {
 }
 
 /** A refusal of an invite's unlock as the person reads it. */
-function refusal(error: unknown): string {
-  if (!(error instanceof EmbeddedError)) return said(error);
+function refusal(error: unknown): Failure {
+  if (!(error instanceof EmbeddedError)) return decodeFailure(error);
   switch (error.code) {
     case "EMBEDDED_UNHELD":
-      return "You’re offline. Open the link again once you’re back online.";
+      return saying("You’re offline. Open the link again once you’re back online.");
     case "EMBEDDED_INVALID_ARGUMENT":
-      return "Someone else joined with this link, or it was turned off. Ask for a new one.";
+      return saying("Someone else joined with this link, or it was turned off. Ask for a new one.");
     default:
-      return said(error);
+      return decodeFailure(error);
   }
 }

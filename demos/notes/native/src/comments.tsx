@@ -5,7 +5,7 @@ import { useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { account, menus } from "./client";
-import { said } from "./failure";
+import { decodeFailure, type Failure } from "./failure";
 import { Sheet } from "./screens";
 import { Person } from "./mark";
 import { palettes, space, text, useScheme, type Palette } from "./theme";
@@ -33,8 +33,8 @@ export function CommentsSheet({
   const remove = useMutation(api.comments.remove);
   const me = useSyncExternalStore(account.state.subscribe, account.state.get).name ?? "";
   const [draft, setDraft] = useState("");
-  const [failure, setFailure] = useState<string | null>(null);
-  const fail = (error: unknown) => setFailure(said(error));
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const fail = (error: unknown) => setFailure(decodeFailure(error));
   const sealed = held?.space.kind === "private";
   const send = () => {
     const body = draft.trim();
@@ -46,7 +46,7 @@ export function CommentsSheet({
   return (
     <Sheet done screen={screen} title="Comments">
       {failure === null ? null : (
-        <Banner action="Dismiss" message={failure} onPress={() => setFailure(null)} />
+        <Banner action="Dismiss" failure={failure} onPress={() => setFailure(null)} />
       )}
       {comments.status === "LoadingFirstPage" ? (
         <Loading />
@@ -106,7 +106,7 @@ export function CommentsSheet({
         <Button disabled={draft.trim() === ""} label="Send" onPress={send} />
       </View>
       {sealed ? (
-        <Footnote>Comments in a private space are sealed to its members’ devices.</Footnote>
+        <Footnote>Comments here are sealed: only members’ devices can read them.</Footnote>
       ) : null}
     </Sheet>
   );
