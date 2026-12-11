@@ -141,17 +141,19 @@ impl Feeds {
         let (owed, disclosing) = session.store.read(|store| {
             let fields = store.fields();
             let mut pages = Vec::new();
-            for follow in changed.iter().filter(|follow| self.moves(follow)) {
-                pages.extend(fields.disclosers(&follow.table, &follow.row)?);
-            }
             let mut owed = Vec::with_capacity(changed.len());
             for follow in &changed {
-                let pending = fields.owed(&place(follow))?.is_some()
-                    && fields
-                        .disclosers(&follow.table, &follow.row)?
-                        .iter()
-                        .any(|page| awake(page));
-                owed.push(pending);
+                let moving = self.moves(follow);
+                let owing = fields.owed(&place(follow))?.is_some();
+                let disclosers = if moving || owing {
+                    fields.disclosers(&follow.table, &follow.row)?
+                } else {
+                    Vec::new()
+                };
+                owed.push(owing && disclosers.iter().any(|page| awake(page)));
+                if moving {
+                    pages.extend(disclosers);
+                }
             }
             Ok((owed, pages))
         })?;
