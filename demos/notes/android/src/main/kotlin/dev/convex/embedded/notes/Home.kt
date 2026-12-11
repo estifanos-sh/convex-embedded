@@ -145,7 +145,23 @@ private fun LazyListScope.spaces(workspace: Workspace, create: () -> Unit) {
         }
         spaces.status == Pages.Status.LoadingFirstPage -> item(key = "spaces-loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
         spaces.results.isEmpty() -> item(key = "spaces-empty") {
-            Empty("Make your first space", "A space holds your pages. Seal it to your own devices, or share it with people you invite.", action = "New space" to create)
+            val context = LocalContext.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
+                Text("Make your first space", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "A space holds your pages. Seal it to your own devices, or share it with people you invite.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Primary("New space", create, compact = true)
+                    TextButton(onClick = { scan(context, { text -> scanned(workspace, text) }) { workspace.notice = Notice(it) } }) {
+                        Text("Scan to join", color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
         }
         else -> items(spaces.results, key = { "space:" + it.space.id }) { entry -> SpaceItem(workspace, entry) }
     }

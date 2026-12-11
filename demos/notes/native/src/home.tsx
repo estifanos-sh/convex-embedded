@@ -3,7 +3,7 @@ import type { Id } from "$convex/_generated/dataModel";
 import { pinned } from "$local/pins";
 import { list as recentList } from "$local/recent";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -142,7 +142,12 @@ function SpaceRow({ space }: { space: Space }) {
   const styles = sheets[useScheme()];
   const name = useSpaceName(space);
   const sealed = space.space.kind === "private";
-  const detail = [sealed ? "Sealed" : "Shared", space.member.role === "viewer" ? "View only" : null]
+  const count = usePageCount(space);
+  const detail = [
+    sealed ? "Sealed" : "Shared",
+    space.member.role === "viewer" ? "View only" : null,
+    count === undefined || count === 0 ? null : count === 1 ? "1 page" : `${count} pages`,
+  ]
     .filter((part) => part !== null)
     .join(" · ");
   return (
@@ -163,6 +168,24 @@ function SpaceRow({ space }: { space: Space }) {
       title={name ?? ""}
     />
   );
+}
+
+/**
+ * How many pages `space` holds outside Trash, its home page aside, once every page has arrived;
+ * `undefined` until then, as Swift's and Android's Home count.
+ */
+function usePageCount(space: Space): number | undefined {
+  const pages = usePaginatedQuery(
+    api.pages.list,
+    { space: space.space._id },
+    { initialNumItems: 64 },
+  );
+  const { status, loadMore } = pages;
+  useEffect(() => {
+    if (status === "CanLoadMore") loadMore(64);
+  }, [status, loadMore]);
+  if (status !== "Exhausted") return undefined;
+  return pages.results.filter((page) => page._id !== space.space.home).length;
 }
 
 /** A private space this device cannot open yet: its name is sealed with its pages. */
