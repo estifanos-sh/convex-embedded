@@ -64,5 +64,7 @@ pub use log::Journal;
 pub use maintenance::{Load, Maintenance, Next, Phase, Pressure, Wake};
 pub use memory::MemoryIo;
 pub use pool::PoolIo;
+#[cfg(feature = "counters")]
+pub const FOOTER: usize = segment::FOOTER;
 pub use staged::{Savepoint, keep};
 pub use version::Scratch;

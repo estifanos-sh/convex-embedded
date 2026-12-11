@@ -85,9 +85,14 @@ after its run, the filter a unit of its own right after it (as RocksDB partition
 filters, wiki "Partitioned Index/Filters", `metadata_block_size`). A segment keeps resident only
 its table: each partition's first key, its place and its filter's size, its range deletions and
 its counts, some 24 bytes and a key a partition: 7 KB at 100,000 rows of 100 bytes, where the
-whole index and filter took 0.9 MiB. A point read finds the partition by the table, probes its
+whole index and filter took 0.9 MiB. An open reads each segment's footer and table and nothing
+else, as every read routes by them and every commit paces by their work. A point read finds the partition by the table, probes its
 filter, and only where the filter may hold the key reads the partition and then its block; a scan
 reads the partition and its blocks and never a filter, which is some 60% of a partition's bytes.
+A scan reads a segment only once its keys are reached: its merge orders each segment at the nearer
+of the scan's near bound and the segment's own near key, which the table holds, and a scan from
+past a segment's keys reads nothing of it, so a short scan reads the segments its keys reach, not
+every one at rest.
 Each is read through the block cache; a scan's read of blocks ahead stays within one partition.
 A builder holds the open block, the open partition's index and its keys' hashes, and the
 partitions' first keys and places: a fold or merge never holds a whole segment's index or filter.

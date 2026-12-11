@@ -38,11 +38,28 @@ pub(crate) struct Merge<'a> {
 }
 
 /// One source of a merge: its entries, its range deletions, which hide what later sources hold,
-/// and its next entry once read (`None` before the first read and past the last).
+/// and its head.
 pub(crate) struct Member<'a> {
     source: Source<'a>,
     shadow: &'a dyn Shadow,
-    head: Option<Item<'a>>,
+    head: Head<'a>,
+}
+
+/// docs/spec/storage/segments.md, Partitions
+enum Head<'a> {
+    Out,
+    Floor(&'a [u8]),
+    Entry(Item<'a>),
+}
+
+impl Head<'_> {
+    fn key(&self) -> &[u8] {
+        match self {
+            Self::Out => &[],
+            Self::Floor(key) => key,
+            Self::Entry(item) => item.key(),
+        }
+    }
 }
 
 impl<'a> Member<'a> {
@@ -50,7 +67,7 @@ impl<'a> Member<'a> {
         Self {
             source,
             shadow,
-            head: None,
+            head: Head::Out,
         }
     }
 
@@ -93,7 +110,7 @@ impl<'a> Merge<'a> {
     /// Whether source `a`'s head comes before source `b`'s: the nearer key in the merge's
     /// direction, and for one key the earlier source.
     fn before(&self, a: usize, b: usize) -> bool {
-        let key = |index: usize| self.members[index].head.as_ref().map_or(&[][..], Item::key);
+        let key = |index: usize| self.members[index].head.key();
         match key(a).cmp(key(b)) {
             Ordering::Equal => a < b,
             Ordering::Less => !self.descending,
@@ -104,12 +121,19 @@ impl<'a> Merge<'a> {
     /// Reads the next entry of source `index` and puts it in the heap when there is one.
     fn advance(&mut self, index: usize) -> Result<(), Error> {
         let member = &mut self.members[index];
-        member.head = member.source.next().transpose()?;
-        if member.head.is_some() {
-            self.heap.push(index);
-            self.up(self.heap.len() - 1);
+        member.head = match member.source.next().transpose()? {
+            Some(item) => Head::Entry(item),
+            None => Head::Out,
+        };
+        if let Head::Entry(_) = member.head {
+            self.enter(index);
         }
         Ok(())
+    }
+
+    fn enter(&mut self, index: usize) {
+        self.heap.push(index);
+        self.up(self.heap.len() - 1);
     }
 
     fn up(&mut self, mut at: usize) {
@@ -213,7 +237,14 @@ impl<'a> Merge<'a> {
         if let Heads::Unread = self.heads {
             self.heads = Heads::Read { taken: None };
             for index in 0..self.members.len() {
-                self.advance(index)?;
+                let member = &mut self.members[index];
+                match member.source.floor() {
+                    Some(floor) => {
+                        member.head = Head::Floor(floor);
+                        self.enter(index);
+                    }
+                    None => self.advance(index)?,
+                }
             }
         }
         loop {
@@ -224,18 +255,20 @@ impl<'a> Merge<'a> {
             let Some(winner) = self.pop() else {
                 return Ok(None);
             };
-            let Some(item) = self.members[winner].head.take() else {
-                return Ok(None);
+            let item = match std::mem::replace(&mut self.members[winner].head, Head::Out) {
+                Head::Entry(item) => item,
+                Head::Floor(_) => {
+                    self.advance(winner)?;
+                    continue;
+                }
+                Head::Out => return Ok(None),
             };
             self.heads = Heads::Read {
                 taken: Some(winner),
             };
             // Later sources holding the same key lose it: each reads on past it.
             while let Some(&next) = self.heap.first() {
-                let same = self.members[next]
-                    .head
-                    .as_ref()
-                    .is_some_and(|other| other.key() == item.key());
+                let same = self.members[next].head.key() == item.key();
                 if !same {
                     break;
                 }

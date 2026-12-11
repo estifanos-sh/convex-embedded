@@ -46,7 +46,7 @@ const READAHEAD_MAX: usize = 512 * 1024;
 /// Blocks a scan caches like a point read's before it caches the rest cold: a short scan repeats
 /// like a point read, and a long one must not evict the working set.
 const CACHED: usize = 2;
-const FOOTER: usize = 16 + NONCE + TAG;
+pub(crate) const FOOTER: usize = 16 + NONCE + TAG;
 /// Blocks of one input a merge's hot check looks at for one block it writes: an output block
 /// holds about one input block's entries, and a few more cover the edges of its range.
 const HOT: usize = 8;
@@ -1105,6 +1105,23 @@ impl Drop for Entries<'_> {
 }
 
 impl<'a> Entries<'a> {
+    /// docs/spec/storage/segments.md, Partitions
+    pub(crate) fn floor(&self) -> &'a [u8] {
+        let segment: &'a Segment = self.blocks.segment;
+        let table = &segment.table;
+        if self.blocks.descending {
+            match self.upper {
+                Bound::Included(key) | Bound::Excluded(key) => key.min(table.last()),
+                Bound::Unbounded => table.last(),
+            }
+        } else {
+            match self.lower {
+                Bound::Included(key) | Bound::Excluded(key) => key.max(table.first()),
+                Bound::Unbounded => table.first(),
+            }
+        }
+    }
+
     /// Narrows the bounds to `key`, passing the blocks before it by the block index alone.
     pub(crate) fn seek(&mut self, key: &'a [u8]) {
         if self.end.reached() || self.within(key) {

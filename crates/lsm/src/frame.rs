@@ -101,6 +101,14 @@ impl<'a> Source<'a> {
             entries.seek(key);
         }
     }
+
+    /// docs/spec/storage/segments.md, Partitions
+    pub(crate) fn floor(&self) -> Option<&'a [u8]> {
+        match self {
+            Self::Segment(entries) => Some(entries.floor()),
+            Self::Empty | Self::Overlay(_) | Self::Mem(_) => None,
+        }
+    }
 }
 
 impl<'a> Iterator for Source<'a> {

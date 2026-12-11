@@ -424,6 +424,8 @@ struct Read {
     parsed: u64,
     allocations: u64,
     allocated: u64,
+    /// A cold open's alone: its segments' footers and the tables it keeps resident.
+    held: u64,
 }
 
 /// A cold open, then cold and warm point reads and scans of sixteen, over a store of `n` rows at
@@ -452,6 +454,7 @@ fn reads(n: u32) -> Result<[Read; 5], Error> {
     let (bytes, open) = (fetched(), 0);
     let (usage, opened) = HEAP.measure(|| Engine::spooled(Arc::clone(&io), "reads", options));
     let engine = Arc::new(opened?);
+    let [_, _, tables, segments, ..] = engine.resident()?;
     let mut out = [Read::default(); 5];
     out[open] = Read {
         misses: engine.counters().misses,
@@ -459,6 +462,7 @@ fn reads(n: u32) -> Result<[Read; 5], Error> {
         parsed: 0,
         allocations: usage.blocks,
         allocated: usage.allocated,
+        held: segments * lsm::FOOTER as u64 + tables,
     };
     let mut scratch = lsm::Scratch::default();
     for (slot, cold, limit) in [(1, true, 0), (2, false, 0), (3, true, 16), (4, false, 16)] {
@@ -502,13 +506,17 @@ fn reads(n: u32) -> Result<[Read; 5], Error> {
             parsed: total.parsed / 100,
             allocations: total.allocations / 100,
             allocated: total.allocated / 100,
+            held: 0,
         };
     }
     Ok(out)
 }
 
 /// The read gates at `n` and `10n`: what a cold open, a point read and a scan of sixteen cost,
-/// cold and warm, each flat.
+/// cold and warm, each flat, but for the bytes a cold open fetches. Those are each segment's
+/// footer and its table, which the open keeps resident (docs/spec/storage/segments.md,
+/// Partitions): they grow with the depth at rest and the partitions, as every read routes by
+/// them, so the open is held to fetching nothing past them.
 fn read(n: u32) -> Result<bool, Error> {
     const NAMES: [&str; 5] = [
         "cold open",
@@ -520,9 +528,36 @@ fn read(n: u32) -> Result<bool, Error> {
     let (small, large) = (reads(n)?, reads(10 * n)?);
     let mut pass = true;
     for ((name, small), large) in NAMES.iter().zip(small).zip(large) {
+        if *name == "cold open" {
+            let held = small.fetched <= small.held && large.fetched <= large.held;
+            println!(
+                "{}",
+                super::gate(
+                    "read",
+                    name,
+                    "fetched bytes",
+                    (u64::from(n), 10 * u64::from(n)),
+                    (small.fetched, large.fetched),
+                    &format!(
+                        "<= footers and resident tables ({}, {})",
+                        small.held, large.held
+                    ),
+                    held,
+                )
+            );
+            pass &= held;
+        } else {
+            pass &= super::flat(
+                "read",
+                name,
+                "fetched bytes",
+                u64::from(n),
+                small.fetched,
+                large.fetched,
+            );
+        }
         for (unit, small, large) in [
             ("decoded", small.misses, large.misses),
-            ("fetched bytes", small.fetched, large.fetched),
             ("parsed", small.parsed, large.parsed),
             ("allocations", small.allocations, large.allocations),
             ("allocated bytes", small.allocated, large.allocated),

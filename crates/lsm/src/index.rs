@@ -544,6 +544,8 @@ pub(crate) struct Table {
     numbers: usize,
     /// Its blocks.
     pub(crate) blocks: usize,
+    /// docs/spec/storage/segments.md, Partitions
+    first: Box<[u8]>,
     last: Range<usize>,
     pub(crate) ranges: Ranges,
     pub(crate) work: u64,
@@ -634,6 +636,13 @@ impl Table {
         if cursor.at != bytes.len() {
             return Err(malformed("bytes past its id"));
         }
+        let first = if count == 0 {
+            Box::default()
+        } else {
+            [firsts.prefix(&bytes), firsts.suffix(&bytes, 0)]
+                .concat()
+                .into()
+        };
         Ok(Self {
             bytes: bytes.into_boxed_slice(),
             firsts,
@@ -642,6 +651,7 @@ impl Table {
             filters: filters.start,
             numbers,
             blocks,
+            first,
             last,
             ranges,
             work,
@@ -720,6 +730,14 @@ impl Table {
             && key <= &self.bytes[self.last]
     }
 
+    pub(crate) fn first(&self) -> &[u8] {
+        &self.first
+    }
+
+    pub(crate) fn last(&self) -> &[u8] {
+        &self.bytes[self.last]
+    }
+
     /// The partitions that may hold a key within the bounds, `first..=last`, or `None` when none
     /// can.
     pub(crate) fn overlapping(
@@ -728,6 +746,8 @@ impl Table {
         upper: Bound<&[u8]>,
     ) -> Option<(usize, usize)> {
         let first = match lower {
+            Bound::Included(key) if key > self.last() => return None,
+            Bound::Excluded(key) if key >= self.last() => return None,
             Bound::Included(key) | Bound::Excluded(key) => self.containing(key).unwrap_or(0),
             Bound::Unbounded => 0,
         };
