@@ -60,7 +60,10 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             sealer's rooms (bench-core scale rooms);
                             then on each side the growth sweep, the quadratic gate: each size
                             axis grown tenfold alone, red where an operation's counted work a
-                            unit grows more than twofold (bench/oracle/growth.ts),
+                            unit grows more than twofold (bench/oracle/growth.ts), and on
+                            the device the tail gate: red where an operation's most expensive
+                            round of counted work exceeds four times its p50 (bench-store twin
+                            tails),
                             or the product checks: the replication workloads against a private
                             local backend or a Convex cloud preview, in Node or Bun processes or
                             on browser devices

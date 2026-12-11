@@ -267,7 +267,7 @@ the current file names and what the left one holds: its byte counts, its renames
 where each live batch lies stand alone, and each live call, base and framing is read from the current
 file when something asks for them. An
 open's reading stays for the carry after it, a carry holds what it reads until its end (Reconcile)
-and a compaction reads what it lays, so unsynced rows hold nothing resident and only an open, a
+and a compaction reads what it lays, holding the rows while it runs, so unsynced rows hold nothing resident and only an open, a
 carry or a compaction costs what the file holds.
 
 ## Renames
@@ -382,10 +382,23 @@ must write again (Renames) and a reserve's worth, the next append, or a restore 
 lands, first writes the store record and its live batches in sequence, then the live calls, each
 coded (Coded), after the bases it stands on (Base) and before its framing, renames applied, the
 other live bases, and the kept index, as the other file's region under the next
-epoch, past every epoch a header read names, a piece at a time, header last, then its own frames after them: at most about twice the live
-calls and the reserve, each byte copied a constant number of times. Without the rows (Index) a
-settled call counts as its share of the live bytes, each call a mean's worth, and the first step of
-a compaction reads the file for the exact bytes; one that finds none due waits until the file grew
+epoch, past every epoch a header read names, a piece at a time, header last (its two copies in one write), then its own frames after them: at most about twice the live
+calls and the reserve, each byte copied a constant number of times. A compaction runs in
+shares, one before each append once it is due, never whole inside one: its work (the read below,
+when the rows are not held, and the live bytes it copies) is spread over the live bytes appended
+while it runs, as a sort's over the memtable's room (storage/segments.md, Sorted), each share at
+least one frame, and the frames appended to the current file after it began are copied after the
+reserves, so the region's header, written last, names every frame the current file held when it
+was written and the bytes laid are those a whole compaction lays; a share is the append's work, so
+no append pays for the others' dead bytes, and the file grows by at most the live bytes again
+while one runs. A change of the kept index while one runs (a keep, a restore's shelving, a move of
+a left partition) drops what it laid, which no header names, and the next due append begins it
+again. A close drops one under way, which no header names either; the open's replay, which has
+read every frame and retired the batches below the store's floor, runs a due compaction whole,
+since its cost lies within the bytes the open read, so a device reopened more often than a
+compaction's shares take still compacts, and the appends after it pay none. Without the rows (Index) a
+settled call counts as its share of the live bytes, each call a mean's worth, and the first shares
+of a compaction read the file for the exact bytes; one that finds none due waits until the file grew
 by what it found live, so a count that reads wrong costs no more than the bytes written since. A compaction that fails leaves
 the other file empty, synced, since a write that failed may have landed whole. No compaction runs while a file of calls is left (Left). Once dead bytes of the
 kept file match its live ones and a reserve's worth, a restore or a compaction copies its runs, while no file of calls is left, each

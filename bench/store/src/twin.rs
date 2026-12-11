@@ -2911,6 +2911,7 @@ pub fn run(args: &[String]) -> ExitCode {
     println!("twin: {}", aligned.line());
     println!("twin: {}", phased.line(&aligned));
     let grown = growth::sweep(&mut model, None, None);
+    let tailed = growth::tails(&mut model, None, 101);
     let named = declared::declared();
     let refiled = settled::settled();
     let renamed = followed::followed();
@@ -2930,6 +2931,7 @@ pub fn run(args: &[String]) -> ExitCode {
         && kept == 0
         && stale == 0
         && grown
+        && tailed
         && named
         && refiled
         && renamed

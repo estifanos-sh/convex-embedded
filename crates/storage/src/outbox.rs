@@ -18,6 +18,7 @@
 //! Version).
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use lsm::{Cipher, Data, Kind, NONCE, TAG};
@@ -1406,6 +1407,14 @@ impl Header {
         file.write(COPY as u64, &self.bytes)
     }
 
+    /// docs/spec/storage/outbox.md, Compact
+    fn whole(&self, file: &dyn lsm::File) -> Result<(), lsm::Error> {
+        let mut bytes = vec![0; COPY + self.bytes.len()];
+        bytes[..self.bytes.len()].copy_from_slice(&self.bytes);
+        bytes[COPY..].copy_from_slice(&self.bytes);
+        file.write(0, &bytes)
+    }
+
     /// docs/spec/storage/outbox.md, Current and Left: a copy whose read fails holds nothing, and a
     /// file neither of whose copies holds, one for a read that failed, is unread.
     fn read(file: &dyn lsm::File, cipher: &Cipher) -> Result<Headed, StorageError> {
@@ -2199,34 +2208,50 @@ impl Index {
         }
     }
 
+    /// docs/spec/storage/outbox.md, Compact
+    fn sized(calls: usize, stood: usize) -> Self {
+        let mut at = FxHashMap::default();
+        at.reserve(calls);
+        Self {
+            rows: Looked::Transient(Rows {
+                calls: Vec::with_capacity(calls),
+                at,
+                stood: Vec::with_capacity(stood),
+                ..Rows::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     /// Takes each record of `frame` into the index, `each` seeing each first; the bytes of the
     /// frame no record weighs are dead.
     fn frame(
         &mut self,
-        frame: &Laid<'_>,
+        (at, length): (u64, u64),
+        payload: &[u8],
         each: &mut dyn FnMut(&Record<'_>),
     ) -> Result<(), StorageError> {
-        let records = records(frame.payload())?;
+        let records = records(payload)?;
         let whole = records.len() == 1;
         let mut weights = 0;
         for (record, from, size) in records {
             each(&record);
             let weight = if whole {
-                frame.length()
+                length
             } else {
                 (RECORD + size) as u64
             };
             weights += weight;
             let spot = Spot {
-                at: frame.at,
-                length: frame.length(),
+                at,
+                length,
                 from,
                 size,
                 weight,
             };
             self.record(record, spot)?;
         }
-        self.dead += frame.length().saturating_sub(weights);
+        self.dead += length.saturating_sub(weights);
         Ok(())
     }
 
@@ -2753,7 +2778,7 @@ fn scan(
             }
         }
         if refused.is_none() {
-            let taken = index.frame(&frame, &mut |record| {
+            let taken = index.frame((at, length), frame.payload(), &mut |record| {
                 if knowing {
                     know(&mut known, record);
                 }
@@ -2817,6 +2842,8 @@ pub(crate) struct Outbox {
     named: usize,
     /// docs/spec/storage/outbox.md, Compact
     retire: [Shelf; 2],
+    /// docs/spec/storage/outbox.md, Compact
+    compaction: Compaction,
     /// Whether frames were written since the last sync, and whether the current file has been
     /// synced since it became current: until then the other file is what a power cut falls back
     /// to, so no compaction may overwrite it.
@@ -2946,6 +2973,93 @@ impl Other {
     const fn earlier(&self) -> bool {
         matches!(self, Self::Earlier)
     }
+}
+
+/// docs/spec/storage/outbox.md, Compact
+#[derive(Default)]
+enum Compaction {
+    #[default]
+    Idle,
+    Rows(Box<Reread>),
+    Region(Box<Region>),
+}
+
+impl Compaction {
+    /// docs/spec/storage/outbox.md, Compact
+    fn credit(&mut self, bytes: u64) {
+        match self {
+            Self::Idle => {}
+            Self::Rows(reread) => reread.pace.credit += bytes,
+            Self::Region(region) => region.pace.credit += bytes,
+        }
+    }
+}
+
+/// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
+struct Reread {
+    index: Index,
+    reader: Reader,
+    pace: Pace,
+}
+
+/// docs/spec/storage/outbox.md, Compact: a compaction's whole work, the bytes appended may grow
+/// the file by before it ends, and the bytes appended since its last share.
+#[derive(Clone, Copy)]
+struct Pace {
+    work: u64,
+    room: u64,
+    credit: u64,
+}
+
+impl Pace {
+    fn new(work: u64, live: u64) -> Self {
+        Self {
+            work,
+            room: live.max(RESERVE as u64),
+            credit: 0,
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn budget(&mut self) -> u64 {
+        let credit = std::mem::take(&mut self.credit);
+        let share = u128::from(credit) * u128::from(self.work) / u128::from(self.room);
+        credit.saturating_add(u64::try_from(share).unwrap_or(u64::MAX))
+    }
+}
+
+/// docs/spec/storage/outbox.md, Compact
+struct Region {
+    kept: Kept,
+    unbound: Vec<String>,
+    moved: Option<usize>,
+    leaves: bool,
+    rekept: bool,
+    held: bool,
+    store: Option<[u8; 16]>,
+    index: Index,
+    at: u64,
+    buffer: Vec<u8>,
+    sum: Option<lsm::Accumulator>,
+    laid: Vec<bool>,
+    calls: usize,
+    stood: usize,
+    from: u64,
+    zeroed: u64,
+    next: Next,
+    pace: Pace,
+}
+
+/// docs/spec/storage/outbox.md, Compact
+enum Next {
+    Store,
+    Batches(u64),
+    Calls(usize),
+    Bases(usize),
+    Renames(usize),
+    Kept,
+    Zeros,
+    Tail(Box<Reader>),
 }
 
 /// A left file of calls a reopen read whole: its form, what it holds, and the calls the current
@@ -3126,6 +3240,7 @@ impl Outbox {
             naming: None,
             named: 0,
             retire: [Shelf::Live; 2],
+            compaction: Compaction::Idle,
             written: false,
             durable: false,
             pinned: [true; 2],
@@ -3598,7 +3713,7 @@ impl Outbox {
             .front()
             .filter(|_| self.index.store == Some(*store))
         else {
-            return Ok(());
+            return self.settled();
         };
         let (file, form) = self.here();
         let mut reader = Reader::new(file, form, first.spot.at, self.end);
@@ -3618,7 +3733,7 @@ impl Outbox {
                 }
             }
         }
-        Ok(())
+        self.settled()
     }
 
     /// docs/spec/storage/outbox.md, Recycled
@@ -3726,6 +3841,7 @@ impl Outbox {
             self.index.taken(taken, laid.spot((from, size)))?;
         }
         self.index.dead += rest;
+        self.compaction.credit(end - self.end);
         self.end = end;
         self.held = self.held.max(self.end);
         if naming.is_some() {
@@ -3773,11 +3889,86 @@ impl Outbox {
         if self.version != VERSION {
             return Err(unupgraded());
         }
-        if self.end == 0 || self.other.left() || !self.index.due(self.end) {
+        if self.end == 0 || self.other.left() {
             return Ok(());
         }
+        match std::mem::take(&mut self.compaction) {
+            Compaction::Idle if self.naming.is_some() || !self.index.due(self.end) => Ok(()),
+            Compaction::Idle => {
+                let reread = self.again();
+                self.reread_share(reread, 0)
+            }
+            Compaction::Rows(mut reread) => {
+                let budget = reread.pace.budget();
+                self.reread_share(reread, budget)
+            }
+            Compaction::Region(mut region) => {
+                let budget = region.pace.budget();
+                self.region_share(region, budget)
+            }
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn settled(&mut self) -> Result<(), StorageError> {
+        if self.renew != Renew::Nothing
+            || self.version != VERSION
+            || self.shelved != VERSION
+            || self.other.left()
+            || self.naming.is_some()
+            || self.end == 0
+            || !self.index.due(self.end)
+        {
+            return Ok(());
+        }
+        let synced = if self.index.live > 0 && !self.durable {
+            self.sync()
+        } else {
+            Ok(())
+        };
+        match synced.and_then(|()| self.compact(true)) {
+            Err(error @ StorageError::CommitIndeterminate(_)) => Err(error),
+            Ok(()) | Err(_) => Ok(()),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn again(&self) -> Box<Reread> {
+        let mut index = Index::sized(usize::try_from(self.index.calls).unwrap_or(0), 0);
+        index.floor = self.index.floor;
+        Box::new(Reread {
+            index,
+            reader: Reader::new(
+                Arc::clone(&self.files[self.current]),
+                self.form(Place::Calls(self.epoch)),
+                self.begin(),
+                self.end,
+            ),
+            pace: Pace::new(
+                self.index
+                    .rows
+                    .rows()
+                    .map_or_else(|| self.end - self.begin(), |_| 0)
+                    + self.index.live,
+                self.index.live,
+            ),
+        })
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
+    fn reread_share(&mut self, mut reread: Box<Reread>, budget: u64) -> Result<(), StorageError> {
+        let pace = reread.pace;
         if self.index.rows.rows().is_none() {
-            self.look()?;
+            self.scan_share(&mut reread, budget)?;
+            if reread.reader.at() < self.end {
+                self.compaction = Compaction::Rows(reread);
+                return Ok(());
+            }
+            let mut index = reread.index;
+            if let Some((store, floor)) = self.index.floor {
+                index.retire(store, floor);
+            }
+            self.looked(index);
             if !self.index.due(self.end) {
                 self.index.waits = self.end + self.index.live;
                 self.index.rows.shed();
@@ -3787,7 +3978,37 @@ impl Outbox {
         if self.index.live > 0 && !self.durable {
             self.sync()?;
         }
-        self.compact(true)
+        self.region_begin(true, pace)
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Index
+    fn scan_share(&self, reread: &mut Reread, budget: u64) -> Result<(), StorageError> {
+        let Reread { index, reader, .. } = reread;
+        reader.seek(reader.at(), self.end);
+        let from = reader.at();
+        while reader.at() < self.end && (reader.at() == from || reader.at() - from < budget) {
+            let at = reader.at();
+            let Some(frame) = reader.frame()? else {
+                if !self.index.passed.contains(&at) || !reader.pass()? {
+                    return Err(unreadable("a frame does not read back"));
+                }
+                index.take_rot(at, reader.at() - at);
+                continue;
+            };
+            index.frame((frame.at, frame.length()), frame.payload(), &mut |_| {})?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Index
+    fn looked(&mut self, index: Index) {
+        self.index.rows = index.rows;
+        self.index.live = index.live;
+        self.index.dead = index.dead;
+        self.index.calls = index.calls;
+        self.index.store = index.store;
+        self.index.batches = index.batches;
+        self.index.rot = index.rot;
     }
 
     /// Cuts what a failed write meant to lay from the current file's end to `to`
@@ -3865,31 +4086,13 @@ impl Outbox {
     }
 
     fn look(&mut self) -> Result<(), StorageError> {
-        let mut index = Index::scanning();
-        index.floor = self.index.floor;
-        if self.end > 0 {
-            let file = Arc::clone(&self.files[self.current]);
-            let form = self.form(Place::Calls(self.epoch));
-            let mut reader = Reader::new(file, form, self.begin(), self.end);
-            while reader.at() < self.end {
-                let Some(frame) = reader.frame()? else {
-                    let at = reader.at();
-                    if !self.index.passed.contains(&at) || !reader.pass()? {
-                        return Err(unreadable("a frame does not read back"));
-                    }
-                    index.take_rot(at, reader.at() - at);
-                    continue;
-                };
-                index.frame(&frame, &mut |_| {})?;
-            }
+        if self.end == 0 {
+            self.looked(Index::scanning());
+            return Ok(());
         }
-        self.index.rows = index.rows;
-        self.index.live = index.live;
-        self.index.dead = index.dead;
-        self.index.calls = index.calls;
-        self.index.store = index.store;
-        self.index.batches = index.batches;
-        self.index.rot = index.rot;
+        let mut reread = self.again();
+        self.scan_share(&mut reread, u64::MAX)?;
+        self.looked(reread.index);
         Ok(())
     }
 
@@ -3952,12 +4155,20 @@ impl Outbox {
         Ok(RESERVE as u64)
     }
 
-    /// Writes the live calls, each after the bases it stands on and every binding applied, and
-    /// the kept index, as the region of the other file under the next epoch, a piece at a time,
-    /// which then is the current one; a partition left of format 6 or 7 is first read again when
-    /// `retry`. The file left keeps everything it held, for a power cut before the next sync to
-    /// fall back to.
+    /// docs/spec/storage/outbox.md, Compact
     fn compact(&mut self, retry: bool) -> Result<(), StorageError> {
+        if let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
+            self.forget(&region);
+        }
+        self.region_begin(retry, Pace::new(0, 0))?;
+        while let Compaction::Region(region) = std::mem::take(&mut self.compaction) {
+            self.region_share(region, u64::MAX)?;
+        }
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn region_begin(&mut self, retry: bool, pace: Pace) -> Result<(), StorageError> {
         if self.shelved != VERSION {
             return Err(unupgraded());
         }
@@ -3965,19 +4176,19 @@ impl Outbox {
             .naming
             .clone()
             .unwrap_or_else(|| self.index.kept.clone());
-        let leaving = !kept.left.is_empty();
-        let rebound = if retry && leaving {
+        let leaves = !kept.left.is_empty();
+        let rebound = if retry && leaves {
             self.unleave(kept, None).map(|(kept, _)| kept)
         } else {
             Ok(kept)
         }
         .and_then(|kept| {
             Ok(match self.rebind(&kept)? {
-                Some(rebound) => rebound,
-                None => (kept, Vec::new()),
+                Some((kept, unbound)) => (kept, unbound, true),
+                None => (kept, Vec::new(), leaves),
             })
         });
-        let (kept, unbound) = match rebound {
+        let (kept, unbound, rekept) = match rebound {
             Ok(rebound) => rebound,
             Err(error) => {
                 self.index.rows.shed();
@@ -3985,154 +4196,385 @@ impl Outbox {
             }
         };
         let (kept, moved) = self.reclaim(kept);
-        let other = 1 - self.current;
-        let file = Arc::clone(&self.files[other]);
-        let laid = self.lay(file.as_ref(), &kept, &unbound);
-        let (index, region, sum) = match laid {
-            Ok(laid) => laid,
-            Err(error) => {
-                self.index.rows.shed();
-                if let Some(from) = moved {
-                    self.retire[1 - from] = Shelf::Retired;
-                }
-                return Err(match file.truncate(0).and_then(|()| file.sync()) {
-                    Ok(()) => error,
-                    Err(_) => indeterminate(),
-                });
+        let rekept = rekept || moved.is_some();
+        let held = matches!(self.index.rows, Looked::Held(_));
+        let (calls, stood) = self
+            .index
+            .rows
+            .rows()
+            .map_or_default(|rows| (rows.calls.len(), rows.stood.len()));
+        let mut index = Index::sized(calls, stood);
+        index.floor = self.index.floor;
+        let slots = (calls + stood + unbound.len()) as u64 * RECORD as u64;
+        let pace = Pace {
+            work: slots + self.index.live,
+            ..pace
+        };
+        let region = Box::new(Region {
+            kept,
+            unbound,
+            moved,
+            leaves,
+            rekept,
+            held,
+            store: self.index.store,
+            index,
+            at: FRAMES as u64,
+            buffer: Vec::new(),
+            sum: Some(lsm::Accumulator::new()),
+            laid: vec![false; stood],
+            calls,
+            stood,
+            from: self.end,
+            zeroed: 0,
+            next: Next::Store,
+            pace,
+        });
+        self.index.rows.hold();
+        let file = Arc::clone(&self.files[1 - self.current]);
+        if let Err(error) = file.truncate(0) {
+            return Err(self.unlaid(&region, io(error)));
+        }
+        self.region_share(region, 0)
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn region_share(&mut self, mut region: Box<Region>, budget: u64) -> Result<(), StorageError> {
+        match self.region_step(&mut region, budget) {
+            Ok(None) => {
+                self.compaction = Compaction::Region(region);
+                Ok(())
+            }
+            Ok(Some(laid)) => {
+                self.switch(*region, laid);
+                Ok(())
+            }
+            Err(error) => Err(self.unlaid(&region, error)),
+        }
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Base
+    fn region_step(
+        &self,
+        region: &mut Region,
+        budget: u64,
+    ) -> Result<Option<(u64, u32)>, StorageError> {
+        let file = Arc::clone(&self.files[1 - self.current]);
+        let epoch = self.next();
+        let mut writer = Writer::new(file.as_ref(), region.at, self.sealing(Place::Calls(epoch)));
+        writer.pieces.buffer = std::mem::take(&mut region.buffer);
+        writer.sum = region.sum.take();
+        let mut spent = 0;
+        let ended = loop {
+            if spent > 0 && (spent >= budget || matches!(region.next, Next::Zeros)) {
+                break false;
+            }
+            match self.region_piece(region, &mut writer)? {
+                ControlFlow::Continue(bytes) => spent += bytes,
+                ControlFlow::Break(ended) => break ended,
             }
         };
-        let held = matches!(self.index.rows, Looked::Held(_));
+        if !ended {
+            region.at = writer.pieces.at;
+            region.buffer = std::mem::take(&mut writer.pieces.buffer);
+            region.sum = writer.sum.take();
+            return Ok(None);
+        }
+        writer.flush()?;
+        let length = writer.end() - FRAMES as u64;
+        let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
+        let header = Header::new(
+            &self.cipher,
+            self.id,
+            epoch,
+            (length, sum),
+            self.other.left(),
+        );
+        header.whole(file.as_ref()).map_err(io)?;
+        Ok(Some((length, sum)))
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn region_piece(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+    ) -> Result<ControlFlow<bool, u64>, StorageError> {
+        let held = self
+            .index
+            .rows
+            .rows()
+            .ok_or_else(|| unreadable("a compaction without its rows"))?;
+        let here = self.here();
+        let mut spent = 0;
+        match std::mem::replace(&mut region.next, Next::Kept) {
+            Next::Store => {
+                if let (Some(store), false) = (region.store, self.index.batches.is_empty()) {
+                    let spot = writer.record(STORE, &store)?;
+                    region.index.store = Some(store);
+                    region.index.dead += spot.weight;
+                    spent += spot.weight;
+                }
+                region.next = Next::Batches(0);
+            }
+            Next::Batches(sequence) => {
+                let at = self
+                    .index
+                    .batches
+                    .partition_point(|batch| batch.sequence < sequence);
+                region.next = match self
+                    .index
+                    .batches
+                    .get(at)
+                    .filter(|batch| batch.spot.at < region.from)
+                {
+                    Some(batch) => {
+                        let body = Self::read_at(&here, batch.spot)?;
+                        let spot = writer.record(BATCH, &body)?;
+                        region.index.take_batch(batch.sequence, spot);
+                        spent += spot.weight;
+                        Next::Batches(batch.sequence + 1)
+                    }
+                    None => Next::Calls(0),
+                };
+            }
+            Next::Calls(at) => {
+                region.next = match held.calls.get(at).filter(|_| at < region.calls) {
+                    Some(entry) => {
+                        spent += RECORD as u64;
+                        if let Some(call) = entry {
+                            spent += self.region_call(region, writer, held, &here, call)?;
+                        }
+                        Next::Calls(at + 1)
+                    }
+                    None => Next::Bases(0),
+                };
+            }
+            Next::Bases(base) => {
+                region.next = match held.stood.get(base).filter(|_| base < region.stood) {
+                    Some(stood) => {
+                        spent += RECORD as u64;
+                        if stood.counted && !region.laid[base] {
+                            spent += self.region_base(region, writer, held, &here, base)?;
+                        }
+                        Next::Bases(base + 1)
+                    }
+                    None => Next::Renames(0),
+                };
+            }
+            Next::Renames(at) => {
+                region.next = if at < region.unbound.len() {
+                    spent += RECORD as u64 + self.region_renames(region, writer, at)?;
+                    Next::Renames(at + 1)
+                } else {
+                    Next::Kept
+                };
+            }
+            Next::Kept => {
+                if region.kept.any() {
+                    let frame = Plain::Kept(Cow::Borrowed(&region.kept));
+                    let spot = writer.written(&frame)?;
+                    region.index.take(Written::Plain(frame), spot)?;
+                    spent += spot.weight;
+                } else {
+                    region.index.kept.file = region.kept.file;
+                }
+                region.next = Next::Zeros;
+            }
+            Next::Zeros => {
+                self.region_zeros(region, writer, &here)?;
+                return Ok(ControlFlow::Break(false));
+            }
+            Next::Tail(mut reader) => {
+                let copied = self.region_tail(&mut region.index, writer, &mut reader);
+                region.next = Next::Tail(reader);
+                return copied;
+            }
+        }
+        Ok(ControlFlow::Continue(spent))
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn region_tail(
+        &self,
+        index: &mut Index,
+        writer: &mut Writer<'_>,
+        reader: &mut Reader,
+    ) -> Result<ControlFlow<bool, u64>, StorageError> {
+        if reader.at() >= self.end {
+            return Ok(ControlFlow::Break(true));
+        }
+        reader.seek(reader.at(), self.end);
+        let Some(frame) = reader.frame()? else {
+            return Err(unreadable("a frame does not read back"));
+        };
+        let laid = writer.laid(frame.payload(), &[])?;
+        index.frame(laid, frame.payload(), &mut |_| {})?;
+        Ok(ControlFlow::Continue(laid.1))
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Base
+    fn region_call(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        held: &Rows,
+        here: &(Arc<dyn lsm::File>, Form),
+        call: &Call,
+    ) -> Result<u64, StorageError> {
+        let mut spent = 0;
+        for &base in call.stands.iter().flatten() {
+            if !region.laid.get(base).copied().unwrap_or(true) {
+                spent += self.region_base(region, writer, held, here, base)?;
+            }
+        }
+        let body = Self::call_body(here, held, &self.index.bound, call)?;
+        let spot = writer.record(CODED, &body)?;
+        region
+            .index
+            .take_coded(&call.id, &call.identity, &body, spot)?;
+        Ok(spent + spot.weight)
+    }
+
+    /// docs/spec/storage/outbox.md, Base
+    fn region_base(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        held: &Rows,
+        here: &(Arc<dyn lsm::File>, Form),
+        base: usize,
+    ) -> Result<u64, StorageError> {
+        region.laid[base] = true;
+        let (row, body) = Self::based_body(here, held, base, &self.index.bound)?;
+        let spot = writer.record(BASED, &body)?;
+        region.index.take_based(row, spot);
+        Ok(spot.weight)
+    }
+
+    /// docs/spec/storage/outbox.md, Renames
+    fn region_renames(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        at: usize,
+    ) -> Result<u64, StorageError> {
+        let identity = &region.unbound[at];
+        let bound = &self.index.bound;
+        let pairs: Vec<(String, String)> = self
+            .index
+            .renamed
+            .get(identity)
+            .into_iter()
+            .flatten()
+            .filter_map(|from| bound.get(from).map(|to| (from.clone(), to.clone())))
+            .collect();
+        if pairs.is_empty() {
+            return Ok(0);
+        }
+        let frame = Plain::Bound {
+            identity: Cow::Borrowed(identity),
+            pairs: Cow::Owned(pairs),
+        };
+        let spot = writer.written(&frame)?;
+        region.index.take(Written::Plain(frame), spot)?;
+        Ok(spot.weight)
+    }
+
+    /// docs/spec/storage/outbox.md, Compact; docs/spec/storage/outbox.md, Reserve
+    fn region_zeros(
+        &self,
+        region: &mut Region,
+        writer: &mut Writer<'_>,
+        (file, form): &(Arc<dyn lsm::File>, Form),
+    ) -> Result<(), StorageError> {
+        let end = writer.end();
+        let other = self.files[1 - self.current].as_ref();
+        zero(other, end + RESERVE as u64, RESERVE as u64).map_err(io)?;
+        zero(other, end, RESERVE as u64).map_err(io)?;
+        region.zeroed = end + 2 * RESERVE as u64;
+        if let (Some(store), None) = (region.store, region.index.store) {
+            let spot = writer.record(STORE, &store)?;
+            region.index.store = Some(store);
+            region.index.dead += spot.weight;
+        }
+        region.next = Next::Tail(Box::new(Reader::new(
+            Arc::clone(file),
+            form.clone(),
+            region.from,
+            self.end,
+        )));
+        Ok(())
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn switch(&mut self, region: Region, (length, sum): (u64, u32)) {
+        let Region {
+            mut index,
+            kept,
+            moved,
+            leaves,
+            held,
+            zeroed,
+            ..
+        } = region;
+        if let Some((store, floor)) = self.index.floor {
+            index.retire(store, floor);
+        }
         self.index = index;
         if held {
             self.index.rows.hold();
         } else {
             self.index.rows.shed();
         }
-        self.current = other;
+        self.current = 1 - self.current;
         if self.other.earlier() {
             self.other = Other::Plain;
         }
         self.epoch = self.next();
-        self.region = (region, sum);
+        self.region = (length, sum);
         self.version = VERSION;
-        self.end = FRAMES as u64 + region;
-        self.held = self.end + 2 * RESERVE as u64;
+        self.end = FRAMES as u64 + length;
+        self.held = self.end.max(zeroed);
         if let Some(from) = moved {
             self.retire[from] = self.retire[from].unnamed();
         }
-        if leaving && kept.left.is_empty() {
+        if leaves && kept.left.is_empty() {
             self.retire[1 - kept.file] = self.retire[1 - kept.file].unnamed();
         }
         self.named();
         self.written = true;
         self.durable = false;
-        Ok(())
     }
 
-    /// Lays the region into `file`: the live calls and their bases, the renames of each partition
-    /// `unbound` names, whose kept rows no rewrite read (docs/spec/storage/outbox.md, Renames),
-    /// then the kept index.
-    fn lay(
-        &self,
-        file: &dyn lsm::File,
-        kept: &Kept,
-        unbound: &[String],
-    ) -> Result<(Index, u64, u32), StorageError> {
-        let held = self
-            .index
-            .rows
-            .rows()
-            .ok_or_else(|| unreadable("a compaction without its rows"))?;
-        file.truncate(0).map_err(io)?;
-        let epoch = self.next();
-        let mut writer = Writer::new(file, FRAMES as u64, self.sealing(Place::Calls(epoch)));
-        writer.sum = Some(lsm::Accumulator::new());
-        let mut index = Index::scanning();
-        index.floor = self.index.floor;
-        let here = self.here();
-        if let (Some(store), false) = (self.index.store, self.index.batches.is_empty()) {
-            let spot = writer.record(STORE, &store)?;
-            index.store = Some(store);
-            index.dead += spot.weight;
-            for batch in &self.index.batches {
-                let body = Self::read_at(&here, batch.spot)?;
-                let spot = writer.record(BATCH, &body)?;
-                index.take_batch(batch.sequence, spot);
-            }
+    /// docs/spec/storage/outbox.md, Compact
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    fn unlaid(&mut self, region: &Region, error: StorageError) -> StorageError {
+        self.forget(region);
+        let file = self.files[1 - self.current].as_ref();
+        match file.truncate(0).and_then(|()| file.sync()) {
+            Ok(()) => error,
+            Err(_) => indeterminate(),
         }
-        // docs/spec/storage/outbox.md, Compact: each coded base goes before the first call
-        // standing on it, and one no live call stands on, live as its row's newest, after them all,
-        // so each base a call stands on is its row's newest where the call lies.
-        let mut laid = vec![false; held.stood.len()];
-        for call in held.calls.iter().flatten() {
-            for &base in call.stands.iter().flatten() {
-                if laid.get(base).copied().unwrap_or(true) {
-                    continue;
-                }
-                laid[base] = true;
-                let (row, body) = Self::based_body(&here, held, base, &self.index.bound)?;
-                let spot = writer.record(BASED, &body)?;
-                index.take_based(row, spot);
-            }
-            let body = Self::call_body(&here, held, &self.index.bound, call)?;
-            let spot = writer.record(CODED, &body)?;
-            index.take_coded(&call.id, &call.identity, &body, spot)?;
+    }
+
+    /// docs/spec/storage/outbox.md, Compact
+    fn abandon(&mut self) {
+        match std::mem::take(&mut self.compaction) {
+            Compaction::Region(region) if region.rekept => self.forget(&region),
+            other => self.compaction = other,
         }
-        for (base, stood) in held.stood.iter().enumerate() {
-            if stood.counted && !laid[base] {
-                let (row, body) = Self::based_body(&here, held, base, &self.index.bound)?;
-                let spot = writer.record(BASED, &body)?;
-                index.take_based(row, spot);
-            }
+    }
+
+    fn forget(&mut self, region: &Region) {
+        if !region.held {
+            self.index.rows = Looked::Unread;
         }
-        for identity in unbound {
-            let pairs: Vec<(String, String)> = self
-                .index
-                .renamed
-                .get(identity)
-                .into_iter()
-                .flatten()
-                .filter_map(|from| {
-                    self.index
-                        .bound
-                        .get(from)
-                        .map(|to| (from.clone(), to.clone()))
-                })
-                .collect();
-            if pairs.is_empty() {
-                continue;
-            }
-            let frame = Plain::Bound {
-                identity: Cow::Borrowed(identity),
-                pairs: Cow::Owned(pairs),
-            };
-            let spot = writer.written(&frame)?;
-            index.take(Written::Plain(frame), spot)?;
+        if let Some(from) = region.moved {
+            self.retire[1 - from] = Shelf::Retired;
         }
-        if kept.any() {
-            let frame = Plain::Kept(Cow::Borrowed(kept));
-            let spot = writer.written(&frame)?;
-            index.take(Written::Plain(frame), spot)?;
-        } else {
-            index.kept.file = kept.file;
-        }
-        let end = writer.end();
-        // Two reserves, as a header's, land before the region's last piece, the farther first, so
-        // the file grows once to its size and the region's first append calls for no third.
-        zero(file, end + RESERVE as u64, RESERVE as u64).map_err(io)?;
-        zero(file, end, RESERVE as u64).map_err(io)?;
-        writer.flush()?;
-        let region = end - FRAMES as u64;
-        let sum = writer.sum.as_ref().map_or_default(lsm::Accumulator::finish);
-        let header = Header::new(
-            &self.cipher,
-            self.id,
-            epoch,
-            (region, sum),
-            self.other.left(),
-        );
-        header.write(file).map_err(io)?;
-        Ok((index, region, sum))
     }
 
     /// The current file of calls and the form of its frames.
@@ -4415,6 +4857,7 @@ impl Outbox {
             return Err(unupgraded());
         }
         self.stash = Stash::Idle;
+        self.abandon();
         if self.naming.is_some() {
             self.append(&[])?;
         }
@@ -4549,6 +4992,7 @@ impl Outbox {
         };
         let file = self.index.kept.file;
         self.shelves[file].order().map_err(io)?;
+        self.abandon();
         let before = self.index.kept.clone();
         let mut kept = before.clone();
         kept.runs.append(&mut runs);
@@ -4578,6 +5022,7 @@ impl Outbox {
     pub(crate) fn unkeep(&mut self) -> bool {
         match std::mem::replace(&mut self.stash, Stash::Idle) {
             Stash::Ended { before } => {
+                self.abandon();
                 self.naming = Some(before);
                 true
             }
@@ -4588,6 +5033,7 @@ impl Outbox {
     /// docs/spec/storage/outbox.md, Restored and Compact: the extents `restored` leave the kept
     /// index of `identity`'s partition, which waits to be written.
     pub(crate) fn shelve(&mut self, identity: &str, restored: &[(u64, u64)]) {
+        self.abandon();
         let kept = self.kept_now().clone();
         let mut restored = restored.to_vec();
         restored.sort_unstable();
@@ -4782,6 +5228,8 @@ impl Outbox {
         if !kept.left.iter().any(|run| run.identity == identity) {
             return Ok(());
         }
+        self.abandon();
+        let kept = self.kept_now();
         let (from, kept) = (1 - kept.file, kept.clone());
         let (moved, unread) = self.unleave(kept, Some(identity))?;
         if let Some(error) = unread {
@@ -4821,7 +5269,7 @@ impl Outbox {
                 self.filled[file] = 0;
             }
         }
-        if !self.other.earlier() {
+        if !self.other.earlier() || matches!(self.compaction, Compaction::Region(_)) {
             return;
         }
         let file = 1 - self.current;
@@ -5640,8 +6088,8 @@ pub fn grown(n: usize) -> Result<Grown, StorageError> {
     })
 }
 
-/// What the rewrite probe counted over its round trips: the bytes the kept files hold at its
-/// end, and the bytes written to the files of calls (frames and the zeros they write ahead,
+/// What the rewrite probe counted over its round trips: the most bytes the kept files held after
+/// a round, and the bytes written to the files of calls (frames and the zeros they write ahead,
 /// compactions' regions and reserves) and to the kept files (each compaction's rewrite of the
 /// rows renames reached), with the compactions run and the zeros its reserves wrote.
 #[cfg(feature = "counters")]
@@ -5683,8 +6131,9 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
     let class = lsm::counted::Class::Outbox as usize;
     let (from_calls, from_kept, from_epoch) =
         (calls.read()[class], kept.read()[class], outbox.epoch);
-    let mut reserved = 0;
+    let (mut reserved, mut held) = (0, 0);
     for at in 0..n {
+        held = held.max(outbox.filled[0] + outbox.filled[1]);
         let id = format!("call{at:08}");
         outbox.probe(&[Frame::call(
             id.clone(),
@@ -5707,7 +6156,7 @@ pub fn rebound(n: usize) -> Result<Rebound, StorageError> {
         outbox.sync()?;
     }
     Ok(Rebound {
-        held: outbox.filled[0] + outbox.filled[1],
+        held: held.max(outbox.filled[0] + outbox.filled[1]),
         calls: calls.read()[class].since(from_calls).bytes,
         kept: kept.read()[class].since(from_kept).bytes,
         compactions: outbox.epoch - from_epoch,
@@ -6222,7 +6671,11 @@ pub fn unlaid(n: usize) -> Result<Unlaid, StorageError> {
         1 << (1 - outbox.current),
         std::sync::atomic::Ordering::Release,
     );
-    let failed = outbox.probe(&[Frame::Settled("none".to_owned())]).is_err();
+    let epoch = outbox.epoch;
+    let mut failed = false;
+    while !failed && outbox.epoch == epoch {
+        failed = outbox.probe(&[Frame::Settled("none".to_owned())]).is_err();
+    }
     arming.store(0, std::sync::atomic::Ordering::Release);
     let moved = u64::from(outbox.shelves[1 - from].size().map_err(io)? > 0);
     if !failed {
@@ -7431,4 +7884,50 @@ pub fn mixed() -> Result<(u64, u64), StorageError> {
         lost += u64::from(!outbox.holds(id)?);
     }
     Ok((revived, lost))
+}
+
+/// What the tail probe hands each append and step to: its name, the counts of the outbox's files,
+/// and the operation.
+#[cfg(feature = "counters")]
+pub type Measure<'a> = dyn FnMut(
+        &'static str,
+        &'static lsm::counted::Counts,
+        &mut dyn FnMut() -> Result<(), StorageError>,
+    ) -> Result<(), StorageError>
+    + 'a;
+
+/// The tail probe: `held` calls appended and left unsent, then `rounds` round trips of a
+/// replicated write, each a call and then its `settled`, with a host's step after each append;
+/// `measure` runs each append and each step, named, beside the counts of the outbox's files.
+#[cfg(feature = "counters")]
+pub fn tails(held: usize, rounds: usize, measure: &mut Measure<'_>) -> Result<(), StorageError> {
+    let memory = lsm::MemoryIo::new();
+    let counts: &'static lsm::counted::Counts = Box::leak(Box::default());
+    let mut outbox = Outbox::open(counted(&memory, "tails", counts)?, keyed())?;
+    let call = |name: &str| {
+        Frame::call(
+            name.to_owned(),
+            "probe".to_owned(),
+            "notes:editTitle",
+            &probe_args(&[("id", name), ("title", "a title being typed")]),
+            &[],
+            &[],
+            None,
+        )
+    };
+    for at in 0..held {
+        outbox.probe(&[call(&format!("held{at:08}"))])?;
+        outbox.reserve()?;
+    }
+    outbox.synced()?;
+    for at in 0..rounds {
+        let id = format!("call{at:08}");
+        for frame in [call(&id), Frame::Settled(id.clone())] {
+            measure("append", counts, &mut || {
+                outbox.probe(std::slice::from_ref(&frame)).map(drop)
+            })?;
+            measure("step", counts, &mut || outbox.reserve().map(drop))?;
+        }
+    }
+    Ok(())
 }

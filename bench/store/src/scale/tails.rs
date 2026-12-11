@@ -167,8 +167,33 @@ fn shape(label: &str, commits: usize, make: fn(&mut Ids, usize) -> Rows) -> Resu
     Ok(())
 }
 
+/// The outbox's appends and the host's steps after them, `rounds` round trips over `held` unsent
+/// calls, `held` at 1,000 and 10,000: an append's tail beside the calls it never touches.
+fn outbox(held: usize, rounds: usize) -> Result<(), Error> {
+    bench_trace::phased();
+    let (mut append, mut step) = (Series::default(), Series::default());
+    storage::tails(held, rounds, &mut |name, counts, run| {
+        let series = if name == "append" {
+            &mut append
+        } else {
+            &mut step
+        };
+        series.measure(counts, run)
+    })
+    .map_err(|error| Error::Io {
+        file: "outbox".to_owned(),
+        detail: error.to_string(),
+    })?;
+    append.print(&format!("outbox {held} held append"));
+    step.print(&format!("outbox {held} held step"));
+    Ok(())
+}
+
 pub fn run() -> ExitCode {
-    let measured = shape("held", 60_000, held).and_then(|()| shape("inserts", 2_000, inserts));
+    let measured = shape("held", 60_000, held)
+        .and_then(|()| shape("inserts", 2_000, inserts))
+        .and_then(|()| outbox(1_000, 20_000))
+        .and_then(|()| outbox(10_000, 20_000));
     match measured {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
