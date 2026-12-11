@@ -13,6 +13,7 @@ use storage::{EmbeddedStore, Value};
 use value::Object;
 
 use super::driver::Served;
+use super::driver::TRACE;
 use super::fold::rich;
 
 pub mod copied;
@@ -627,7 +628,7 @@ impl Played {
             Some("open") => self.seeded(request)?,
             Some("batch") if self.calls.is_some() => self.batch(request)?,
             Some("batch") if self.pushes == Pushes::Merged => self.merge(request)?,
-            Some("batch") => r#"{"answers":[],"room":8192}"#.to_owned(),
+            Some("batch") => r#"{"answers":[],"room":8192,"trace":{"segments":[],"read":0,"written":0,"contexts":0}}"#.to_owned(),
             _ => "{}".to_owned(),
         };
         let ts = if deleting {
@@ -868,7 +869,7 @@ impl Played {
         }
         self.calls = Some(calls);
         Ok(format!(
-            r#"{{"answers":[{}],"room":8192}}"#,
+            r#"{{"answers":[{}],"room":8192,{TRACE}}}"#,
             answers.join(",")
         ))
     }
@@ -1175,7 +1176,7 @@ impl Played {
             ));
         }
         Ok(format!(
-            r#"{{"answers":[{}],"room":{}}}"#,
+            r#"{{"answers":[{}],"room":{},{TRACE}}}"#,
             answers.join(","),
             self.room
         ))

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use remote::{Command, Input};
 
+use super::driver::TRACE;
 use super::driver::{entered, prepare, queue, report, store, timestamp};
 use crate::fixture::device::schema;
 
@@ -52,7 +53,7 @@ fn calls(dir: &Path, k: usize) -> Result<Vec<usize>, String> {
                 answered += 1;
                 let answers = vec![NONE; carried].join(",");
                 deployment.feed(&format!(
-                    r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+                    r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                     timestamp(at)
                 ));
             }

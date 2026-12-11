@@ -10,6 +10,7 @@ use remote::sync::Function;
 use remote::{Command, Input, Route};
 use storage::WIRE_RECORD_TAG;
 
+use super::driver::TRACE;
 use super::driver::{entered, prepare, queue, store, timestamp};
 use crate::fixture::device::schema;
 
@@ -91,7 +92,7 @@ fn printed(dir: &Path) -> Result<(usize, usize), String> {
     let printed_before = deployment.printed;
     for call in std::mem::take(&mut deployment.pushes) {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{call},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}","logLines":{carried}}}"#,
+            r#"{{"type":"MutationResponse","requestId":{call},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}},"ts":"{}","logLines":{carried}}}"#,
             timestamp(deployment.version.1 + 1)
         ));
     }

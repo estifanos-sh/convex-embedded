@@ -13,6 +13,7 @@ use storage::{
 };
 use value::Object;
 
+use super::driver::TRACE;
 use super::driver::{open, prepare, store};
 use crate::fixture::device::schema;
 
@@ -234,7 +235,10 @@ impl Played {
         }
         Self::mutation(
             id,
-            &format!(r#"{{"answers":[{}],"room":8192}}"#, answers.join(",")),
+            &format!(
+                r#"{{"answers":[{}],"room":8192,{TRACE}}}"#,
+                answers.join(",")
+            ),
         )
     }
 
@@ -272,11 +276,13 @@ impl Played {
             row.receipts.retain(|held, _| *held > acked);
         }
         let seed = record["s"].as_str().unwrap_or_default().to_owned();
-        if let Some(reason) = record.get("x").and_then(Json::as_str) {
-            self.reasons.push(reason.to_owned());
+        // docs/spec/sync/push.yaml, Refused: a stub carries its refusal's error, which its
+        // answer files as the record's receipt.
+        if let Some(error) = record.get("x").map(|failed| &failed["error"]) {
+            self.reasons
+                .push(error["reason"].as_str().unwrap_or_default().to_owned());
             let answer = format!(
-                r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{{"code":"EMBEDDED_REJECTED","reason":{}}}}}"#,
-                Json::from(reason)
+                r#"{{"outcome":"rejected","readyThrough":{counter},"rows":[],"error":{error}}}"#
             );
             if let Some(row) = self.replicas.get_mut(name) {
                 row.receipts.insert(counter, answer.clone());

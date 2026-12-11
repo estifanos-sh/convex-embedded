@@ -19,6 +19,7 @@ use std::path::Path;
 use remote::{Command, Input};
 
 use super::behind::{FIRST, answered, typed, written};
+use super::driver::TRACE;
 use super::driver::{Deployment, report, timestamp, watching};
 use super::lagged::reopened;
 
@@ -126,7 +127,7 @@ fn held(deployment: &mut Deployment, at: &mut u64) -> Result<i64, String> {
     *at += 1;
     for id in ids {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{{"outcome":"held","readyThrough":{},"rows":[],"wait":{{"table":"notes","rowId":"r0","ts":{BOUND},"seq":0,"backlog":{BACKLOG}}}}}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{{"outcome":"held","readyThrough":{},"rows":[],"wait":{{"table":"notes","rowId":"r0","ts":{BOUND},"seq":0,"backlog":{BACKLOG}}}}}],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
             first - 1,
             timestamp(*at)
         ));
@@ -166,7 +167,7 @@ fn resent(deployment: &mut Deployment, at: &mut u64, case: Case) -> Result<(), S
     *at += 1;
     for id in ids {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
             timestamp(*at)
         ));
     }

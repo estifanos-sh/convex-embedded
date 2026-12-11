@@ -11,6 +11,7 @@ use std::path::Path;
 use remote::{Command, Input};
 use serde_json::Value as Json;
 
+use super::driver::TRACE;
 use super::driver::{Deployment, entered, prepare, queue, report, store, timestamp};
 use crate::fixture::device::schema;
 
@@ -174,7 +175,7 @@ impl Played {
             .join(",");
         let room = fit.saturating_sub(records.len());
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":{room}}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":{room},{TRACE}}},"ts":"{}"}}"#,
             timestamp(deployment.version.1 + 1)
         ));
         true

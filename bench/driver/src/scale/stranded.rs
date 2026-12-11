@@ -16,7 +16,8 @@ use sequence::chunk::router::Router;
 use storage::held::{Field, Phase};
 use value::Writer as Bytes;
 
-use super::behind::{chunk_reads, router, typed, written};
+use super::behind::{chunk_reads, followed, router, typed, written};
+use super::driver::TRACE;
 use super::driver::{base64, timestamp, watching};
 
 const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
@@ -25,16 +26,17 @@ const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
 /// minted.
 const CLOCK: u64 = 1 << 20;
 
-/// A started chunk answer naming the device's own router and no chunk, the copy's rows folded.
+/// The row's follow answered with a started chunk answer naming the device's own router and no
+/// chunk, the copy's rows folded (docs/spec/sync/driver.yaml, Follow).
 fn started(router: &Router, seed: u128, copied: u64) -> String {
     let mut bytes = Bytes::new();
     router.write(&mut bytes);
     let own = if copied > 0 { r#","own":1"# } else { "" };
-    format!(
+    followed(&format!(
         r#"{{"kind":"started","control":{{"counter":1,"nonce":"{:016x}"}},"seed":"{seed:032x}","row":{{"digest":"{seed:032x}"}},"router":{{"$bytes":"{}"}},"nested":[],"chunks":[],"maps":[],"status":null{own}}}"#,
         1,
         base64(&bytes.finish())
-    )
+    ))
 }
 
 /// The writer's markers answer beside it: `copied` pushes admitted, none named where the copy
@@ -140,7 +142,7 @@ fn copied(dir: &Path, copied: u64) -> Result<Strand, String> {
         at += 1;
         for id in ids {
             deployment.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                 timestamp(at)
             ));
         }
@@ -409,7 +411,7 @@ fn answered(
         at += 1;
         for id in ids {
             deployment.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                 timestamp(at)
             ));
         }

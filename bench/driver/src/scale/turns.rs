@@ -179,7 +179,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
                 continue;
             }
             match change["args"][0]["request"]["kind"].as_str() {
-                Some("chunks") => chunks = change["queryId"].as_u64(),
+                Some("follow") => chunks = change["queryId"].as_u64(),
                 Some("markers") if markers.is_none() => markers = change["queryId"].as_u64(),
                 _ => {}
             }
@@ -190,7 +190,7 @@ fn answering(dir: &Path, n: usize) -> Result<u64, String> {
     // as it stands at the transition carrying it, and Convex answers every query the set added at
     // that one transition, so the markers read is answered beside it.
     let mut updates = vec![format!(
-        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"kind":"unstarted","row":{{"digest":"0"}}}},"logLines":[]}}"#
+        r#"{{"type":"QueryUpdated","queryId":{query},"value":{{"follow":[{{"kind":"unstarted","row":{{"digest":"0"}}}}]}},"logLines":[]}}"#
     )];
     updates.extend(markers.map(|query| {
         format!(

@@ -1,9 +1,9 @@
 //! A pushed held record its settle has not folded (docs/spec/fields/sequencer.yaml, Lag): `n`
 //! watched rows, each with its held body written, its chunk read answered so its record keys, and
 //! every record pushed in one call, the call answered
-//! applied with chunks whose status shows every record unfolded, as the deployment answers before
-//! the settle renders the rows; then each field's open chunk read answered with every record
-//! folded. Counted at `n` and `10n`: the settlements the driver reports owed once the push
+//! applied and each field's follow read then answered with a status showing every record
+//! unfolded, as the deployment answers before the settle renders the rows; then each field's
+//! follow read answered with every record folded. Counted at `n` and `10n`: the settlements the driver reports owed once the push
 //! answered, and once the folds landed; once the push answered, every row deleted on the
 //! device, the settlements left owed; and each delete's push then refused, putting every row
 //! back, the settlements owed until the folds land and once they did. More runs have the fold refuse every record with a marker
@@ -23,7 +23,8 @@ use remote::{Command, Input};
 use storage::{EmbeddedStore, RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
 use value::{Object, Value};
 
-use super::behind::{FIRST, answered, chunk_reads, router, started, typed, written};
+use super::behind::{FIRST, answered, chunk_reads, followed, router, started, typed, written};
+use super::driver::TRACE;
 use super::driver::{Deployment, SIGNED_OUT, entered, report, timestamp, watching};
 
 /// What happens between the push and its fold.
@@ -121,8 +122,9 @@ fn settlements(deployment: &Deployment) -> usize {
         .map_or(0, |pending| pending.settlements)
 }
 
-/// Answers the push on the wire: each record applied, the chunks of each field it carried the
-/// device's own with its writer's records from the call's first counter unfolded.
+/// Answers the push on the wire, each record applied, then each field it carried's follow read
+/// with the device's own chunks and its writer's records from the call's first counter unfolded:
+/// a push answers no started chunks (docs/spec/fields/merge.yaml, Holds).
 fn unfolded(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
     let ids = std::mem::take(&mut deployment.pushes);
     if ids.is_empty() {
@@ -146,27 +148,29 @@ fn unfolded(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
         })
         .collect::<Vec<_>>()
         .join(",");
-    let mut chunks = Vec::new();
-    for (_, field, _) in chunk_reads(deployment) {
+    *at += 1;
+    for id in ids {
+        deployment.feed(&format!(
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
+            timestamp(*at)
+        ));
+    }
+    deployment.drain()?;
+    let mut follows = Vec::new();
+    for (query, field, _) in chunk_reads(deployment) {
         if carried.contains(&field) {
             let router = router(deployment, &field)?;
-            chunks.push(format!(
-                r#"{{"field":"{field}","chunks":{}}}"#,
-                started(&router, 1, None, "x").replace(
+            follows.push((
+                query,
+                followed(&started(&router, 1, None, "x").replace(
                     r#""status":null"#,
-                    &format!(r#""status":{{"counter":{first}}}"#)
-                )
+                    &format!(r#""status":{{"counter":{first}}}"#),
+                )),
             ));
         }
     }
     *at += 1;
-    for id in ids {
-        deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[[{}]]}},"ts":"{}"}}"#,
-            chunks.join(","),
-            timestamp(*at)
-        ));
-    }
+    deployment.transition_to(deployment.version.0, &follows, *at);
     deployment.drain()
 }
 
@@ -180,7 +184,7 @@ fn unrun(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
     *at += 1;
     for id in ids {
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
             timestamp(*at)
         ));
     }
@@ -214,7 +218,7 @@ fn refused(deployment: &mut Deployment, at: &mut u64) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join(",");
         deployment.feed(&format!(
-            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
             timestamp(*at)
         ));
     }
@@ -328,8 +332,12 @@ fn deleted(deployment: &Deployment, n: usize) -> Result<(), String> {
 
 /// The markers the call carrying the next write names forgotten: a write of the first row, whose
 /// record the call mints, fencing it.
-fn forgotten(deployment: &mut Deployment) -> Result<usize, String> {
-    deployment.pushes.clear();
+fn forgotten(deployment: &mut Deployment, at: &mut u64) -> Result<usize, String> {
+    // docs/spec/sync/reclaim.yaml, Sealed: a store read from disk again seals its retired
+    // replica first, a call of no records, answered before the next write's call goes.
+    if !deployment.pushes.is_empty() {
+        unrun(deployment, at)?;
+    }
     written(deployment, 0, "xyz", "forget")?;
     pull(deployment)?;
     if deployment.pushes.is_empty() {
@@ -433,7 +441,7 @@ fn lagged(dir: &Path, n: usize, case: Case) -> Result<Lagged, String> {
     let forgotten = if case == Case::Folded {
         0
     } else {
-        forgotten(&mut deployment)?
+        forgotten(&mut deployment, &mut at)?
     };
     Ok(Lagged {
         owed,
@@ -489,7 +497,8 @@ fn gone(dir: &Path, n: usize) -> Result<bool, String> {
 }
 
 pub fn run(dir: &Path) -> Result<bool, String> {
-    let n = 10;
+    // docs/spec/sync/push.yaml, Carried: `10n` records go in one call.
+    let n = (1 + value::Limits::PUSH_CONTEXTS - value::Limits::SETTLE_CONTEXTS) / 10;
     let (small, large) = (
         lagged(dir, n, Case::Folded)?,
         lagged(dir, 10 * n, Case::Folded)?,

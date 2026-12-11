@@ -1,10 +1,11 @@
 //! A chunk answer older than its page (docs/spec/fields/merge.yaml, Behind): `n` watched rows,
 //! each with its held body written, its first chunk read answered so its record keys
-//! (docs/spec/fields/log.yaml, Unlanded), pushed and folded, so no chunk read stays open; then one page
-//! answer moves the first row's version entry and value. The driver asks that field's chunks
-//! again at the version its last answer named, lets the read go once the answer agrees with the
-//! page, and asks nothing of a later answer that keeps the pair. Counted at `n` and `10n`: the
-//! reads it opens, those left open, and the pairs it takes, one an answer of a held row; and the
+//! (docs/spec/fields/log.yaml, Unlanded), pushed and folded, each row's follow standing current
+//! (docs/spec/sync/driver.yaml, Follow); then one page answer moves the first row's version entry
+//! and value. The driver asks that row's follow again at the version its last answer named, keeps
+//! one follow a held row once the answer agrees with the page, and asks nothing of a later answer
+//! that keeps the pair. Counted at `n` and `10n`: the reads it opens, those left open, and the
+//! pairs it takes, one an answer of a held row; and the
 //! allocations and engine operations of the turn that takes the moving answer up, once the
 //! settled rows the pushes left are released.
 
@@ -16,6 +17,7 @@ use storage::held::Field;
 use storage::{RunEffects, RunFinish, RunPush, RunRoom, RunStart, RunWrite};
 use value::{Domain, Hasher, Object, Value, Writer as Bytes};
 
+use super::driver::TRACE;
 use super::driver::{Deployment, base64, report, timestamp, watching};
 
 pub(super) const FIRST: u64 = 1_762_000_000_000_000_000 / 1024 * 1024;
@@ -58,20 +60,33 @@ pub(super) fn router(deployment: &Deployment, field: &str) -> Result<Router, Str
     router.ok_or_else(|| format!("{field} is not held"))
 }
 
-/// The chunk reads open, each by its query and the field it reads.
+/// The chunk reads open, each by its row's `follow` query, the field it reads and the version it
+/// asks at (docs/spec/sync/driver.yaml, Follow).
 pub(super) fn chunk_reads(deployment: &Deployment) -> Vec<(u64, String, serde_json::Value)> {
     deployment
         .held
         .iter()
-        .filter(|(_, read)| read["kind"] == "chunks")
-        .map(|(query, read)| {
-            (
-                *query,
-                read["field"].as_str().unwrap_or_default().to_owned(),
-                read["version"].clone(),
-            )
+        .filter(|(_, read)| read["kind"] == "follow")
+        .flat_map(|(query, read)| {
+            read["fields"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |asked| {
+                    (
+                        *query,
+                        asked["field"].as_str().unwrap_or_default().to_owned(),
+                        asked["version"].clone(),
+                    )
+                })
         })
         .collect()
+}
+
+/// docs/spec/sync/driver.yaml, Follow: the answer of a `follow` read of a row holding one held
+/// field, `answer` that field's chunks answer.
+pub(super) fn followed(answer: &str) -> String {
+    format!(r#"{{"follow":[{answer}]}}"#)
 }
 
 /// Each open chunk read answered at control `control`, every record of the asking writer folded.
@@ -84,7 +99,7 @@ pub(super) fn answered(
         .map(|(query, field, _)| {
             Ok((
                 query,
-                started(&router(deployment, &field)?, control, None, "x"),
+                followed(&started(&router(deployment, &field)?, control, None, "x")),
             ))
         })
         .collect()
@@ -168,7 +183,7 @@ fn folded(deployment: &mut Deployment, at: &mut u64, n: usize) -> Result<(), Str
         *at += 1;
         for id in ids {
             deployment.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,"chunks":[]}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{id},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE},"chunks":[]}},"ts":"{}"}}"#,
                 timestamp(*at)
             ));
         }
@@ -228,10 +243,12 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
     deployment.transition_to(deployment.version.0, &firsts, at);
     deployment.drain()?;
     folded(&mut deployment, &mut at, n)?;
+    // docs/spec/sync/driver.yaml, Follow: a held row's follow stays current while the row is
+    // held, so each row keeps its one read once its fold landed.
     let open = chunk_reads(&deployment).len();
-    if open != 0 {
+    if open != n {
         return Err(format!(
-            "{n} held fields: {open} chunk reads stayed open after their folds landed"
+            "{n} held fields: {open} follow reads open after their folds landed, want one a row"
         ));
     }
     released(&mut deployment, &quiet, &mut at, n)?;
@@ -258,7 +275,7 @@ fn moved(dir: &Path, n: usize) -> Result<Moved, String> {
         at += 1;
         deployment.transition_to(
             deployment.version.0,
-            &[(*asked, started(&router, 2, Some(2), "xyz"))],
+            &[(*asked, followed(&started(&router, 2, Some(2), "xyz")))],
             at,
         );
         deployment.drain()?;
@@ -324,21 +341,21 @@ pub fn run(dir: &Path) -> Result<bool, String> {
     );
     held &= report(
         "held: a page past its field's chunk answer",
-        "chunk reads open once it agrees",
+        "follow reads open once it agrees",
         n,
         count(small.lingering),
         count(large.lingering),
-        "0",
-        small.lingering == 0 && large.lingering == 0,
+        "one a held row",
+        small.lingering == n && large.lingering == 10 * n,
     );
     held &= report(
         "held: a page that keeps its field's pair",
-        "chunk reads open",
+        "follow reads open",
         n,
         count(small.kept),
         count(large.kept),
-        "0",
-        small.kept == 0 && large.kept == 0,
+        "one a held row",
+        small.kept == n && large.kept == 10 * n,
     );
     held &= report(
         "held: a page answer of a held row",

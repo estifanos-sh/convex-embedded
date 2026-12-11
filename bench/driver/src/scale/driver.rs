@@ -876,7 +876,7 @@ fn wired(dir: &Path, n: usize, refers: Refer) -> Result<Wired, String> {
     let answered = |whole: bool| answers(&counters, refers, whole);
     let frame = |answers: String| {
         format!(
-            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}},"ts":"{}"}}"#,
+            r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
             timestamp(1)
         )
     };
@@ -1063,6 +1063,10 @@ pub fn wire() -> ExitCode {
 }
 
 /// A sync timestamp as the endpoint spells it: its eight little-endian bytes in base64.
+/// docs/spec/sync/status.yaml, Hosted: the `trace` a push call's answer carries, one that spent
+/// nothing.
+pub const TRACE: &str = r#""trace":{"segments":[],"read":0,"written":0,"contexts":0}"#;
+
 pub fn timestamp(ts: u64) -> String {
     base64(&ts.to_le_bytes())
 }
@@ -1877,7 +1881,7 @@ impl Deployment {
     pub fn commit_at(&mut self, record: &str, at: u64) {
         for request in std::mem::take(&mut self.pushes) {
             self.feed(&format!(
-                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}],"room":8192}},"ts":"{}"}}"#,
+                r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{record}],"room":8192,{TRACE}}},"ts":"{}"}}"#,
                 timestamp(at)
             ));
         }
@@ -2216,7 +2220,7 @@ impl Deployment {
                             self.held.insert(query, request.clone());
                             updates.push((query, r#"{"markers":[]}"#.to_owned()));
                         }
-                        Some("chunks" | "status" | "owed") => {
+                        Some("follow" | "status" | "owed") => {
                             self.held.insert(query, request.clone());
                         }
                         _ => updates.extend(Self::keyring(add, query)),
@@ -3116,7 +3120,7 @@ pub fn crowded(
 
 pub fn response(request: u64, answers: &str) -> String {
     format!(
-        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192}}}}"#
+        r#"{{"type":"MutationResponse","requestId":{request},"success":true,"result":{{"answers":[{answers}],"room":8192,{TRACE}}}}}"#
     )
 }
 
@@ -4649,7 +4653,7 @@ type Group = (&'static str, fn(&Path) -> Result<bool, String>);
 
 /// Every group runs whatever an earlier one answered, so no group's rows go missing behind
 /// another's red or early stop.
-const GROUPS: [Group; 37] = [
+const GROUPS: [Group; 39] = [
     ("closed", closed),
     ("panicked", panicked),
     ("unaccepted", super::late::unaccepted_gate),
@@ -4681,6 +4685,8 @@ const GROUPS: [Group; 37] = [
     ("batches", super::batches::run),
     ("alone", super::alone::run),
     ("turns", super::turns::run),
+    ("lagged", super::lagged::run),
+    ("waited", super::waited::run),
     ("printed", super::printed::gate),
     ("stranded", super::stranded::run),
     ("authenticated", |dir| authenticated(dir, 100)),
