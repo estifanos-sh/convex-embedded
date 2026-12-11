@@ -182,7 +182,7 @@ private struct SpaceLine: View {
     .contextMenu {
       Button("Share", systemImage: Icon.shared.symbol) { workspace.sheet = .share(space.id) }
       Divider()
-      Button(space.ending, systemImage: Icon.trash.symbol, role: .destructive) { ending = space }
+      Button(space.ending, systemImage: space.endingIcon.symbol, role: .destructive) { ending = space }
     }
   }
 
@@ -256,7 +256,7 @@ struct EndingSpace: ViewModifier {
       Text(
         owner
           ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
-          : "Its pages leave your devices. An owner can invite you back.")
+          : "Its pages leave your devices, and you stop getting its changes.")
     }
   }
 }
@@ -270,6 +270,8 @@ extension View {
 extension SpaceModel {
   /// What ending it is called for this account: Delete space for an owner, Leave space for anyone else.
   var ending: String { role == .owner ? "Delete space" : "Leave space" }
+  /// Its glyph: a bin for deleting, the door out for leaving.
+  var endingIcon: Icon { role == .owner ? .trash : .signOut }
 }
 
 /// Compose: a new page in a space this account edits, or a new space.
@@ -326,7 +328,7 @@ struct SpaceScreen: View {
       }
       ToolbarItem(placement: .topBarTrailing) {
         Menu("More", systemImage: Icon.more.symbol) {
-          Button(space.ending, systemImage: Icon.trash.symbol, role: .destructive) { ending = space }
+          Button(space.ending, systemImage: space.endingIcon.symbol, role: .destructive) { ending = space }
         }
       }
       ToolbarSpacer(.flexible, placement: .bottomBar)

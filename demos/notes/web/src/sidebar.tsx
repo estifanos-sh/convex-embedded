@@ -419,7 +419,7 @@ function SpaceMenu(props: { space: Space; onEnd: () => void }): ReactElement {
             <AlertDialog.Description className="sheetLede">
               {owner
                 ? "Its pages, comments and files are deleted for everyone in it, right away. This can't be undone."
-                : "Its pages leave your devices. An owner can invite you back."}
+                : "Its pages leave your devices, and you stop getting its changes."}
             </AlertDialog.Description>
             <div className="actions end">
               <AlertDialog.Close className="button">Cancel</AlertDialog.Close>
