@@ -48,6 +48,10 @@ export class Drill {
   readonly spaces = new Signal<readonly Space[]>([]);
   #last: Promise<void> = Promise.resolve();
   #launched = false;
+  /** The pages `open` found, by title. */
+  readonly #titles = new Map<string, { space: Id<"spaces">; page: Id<"pages"> }>();
+  /** The subscriptions the drill holds for the app's life, as its screens hold theirs. */
+  readonly #held: Array<() => void> = [];
 
   constructor(
     private readonly client: ConvexEmbeddedClient,
@@ -127,6 +131,8 @@ export class Drill {
     }
     if (verb === "made") {
       const [kind, title = ""] = id.split("|");
+      // A write before the store has loaded the account's held state is refused, as Swift's waits.
+      await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
       await this.client.mutation(api.spaces.create, {
         kind: kind === "private" ? "private" : "shared",
         title,
@@ -157,6 +163,7 @@ export class Drill {
     }
     if (verb === "open") {
       const found = await this.#titled(id);
+      this.#open(found.page);
       this.navigator.open(found.space, found.page, false);
       return;
     }
@@ -167,7 +174,9 @@ export class Drill {
     }
     if (verb === "dump") {
       const all = { numItems: 200, cursor: null };
-      for (const held of this.spaces.get()) {
+      // The list's own answer, not the sidebar's: a dump launched alone runs before any screen reads.
+      const spaces = await this.#answer(api.spaces.list, { paginationOpts: HELD }, (list) => list);
+      for (const held of spaces.page) {
         if (held.space.kind === "private") continue;
         const pages = await this.client.query(api.pages.list, {
           space: held.space._id,
@@ -239,31 +248,29 @@ export class Drill {
    * Appends `count` letters to the first block of the page titled `mine`, one every `gap` ms, each
    * logged `drill wrote <i>` once it landed here, while the first block of `theirs` is watched and
    * its count of letters logged `drill saw <n>` each time it grows; ends once that count is
-   * `count`.
+   * `count`, after which each change of it is logged `drill shows <n>`. Both pages' reads are the
+   * ones `open` held, so they answer from the store while the deployment is cut.
    */
   async #exchange(mine: string, theirs: string, count: number, gap: number): Promise<void> {
     const [own, other] = await Promise.all([this.#titled(mine), this.#titled(theirs)]);
     const block = await this.#first(own.page);
     await this.#first(other.page);
-    const seen = new Promise<void>((resolve, reject) => {
-      const shown = { letters: -1 };
-      const stop = this.client.onUpdate(
-        api.pages.blocks,
-        { id: other.page, paginationOpts: ALL },
-        (blocks) => {
-          const letters = (blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length;
-          if (letters <= shown.letters) return;
+    const seen = new Promise<void>((resolve) => {
+      const shown = { letters: -1, done: false };
+      this.#hold(api.pages.blocks, { id: other.page, paginationOpts: HELD }, (blocks) => {
+        const letters = (blocks.page[0]?.content.text.match(/[a-z]/g) ?? []).length;
+        if (shown.done) {
+          if (letters !== shown.letters) device.log(`drill shows ${letters}`);
           shown.letters = letters;
-          device.log(`drill saw ${letters}`);
-          if (letters < count) return;
-          stop();
-          resolve();
-        },
-        (error) => {
-          stop();
-          reject(error);
-        },
-      );
+          return;
+        }
+        if (letters <= shown.letters) return;
+        shown.letters = letters;
+        device.log(`drill saw ${letters}`);
+        if (letters < count) return;
+        shown.done = true;
+        resolve();
+      });
     });
     let text = block.content.text;
     for (let at = 0; at < count; at++) {
@@ -278,25 +285,54 @@ export class Drill {
 
   /** The page titled `name` in one of the shared spaces, once one of them holds it. */
   async #titled(name: string): Promise<{ space: Id<"spaces">; page: Id<"pages"> }> {
+    const known = this.#titles.get(name);
+    if (known !== undefined) return known;
     await until(this.spaces, (spaces) => spaces.some((held) => held.space.kind === "shared"));
     const shared = this.spaces.get().filter((held) => held.space.kind === "shared");
-    return await Promise.race(
-      shared.map((held) =>
-        this.#answer(api.pages.list, { space: held.space._id, paginationOpts: ALL }, (pages) => {
-          const page = pages.page.find((row) => title(row) === name);
-          return page === undefined ? undefined : { space: held.space._id, page: page._id };
-        }),
+    const found = await Promise.race(
+      shared.map(
+        (held) =>
+          new Promise<{ space: Id<"spaces">; page: Id<"pages"> }>((resolve) =>
+            this.#hold(api.pages.list, { space: held.space._id, paginationOpts: HELD }, (pages) => {
+              const page = pages.page.find((row) => title(row) === name);
+              if (page !== undefined) resolve({ space: held.space._id, page: page._id });
+            }),
+          ),
       ),
+    );
+    this.#titles.set(name, found);
+    return found;
+  }
+
+  /**
+   * Holds the reads the page's editor holds (`pages:get`, whose `meta` row a write to its blocks
+   * reads, its outline and its blocks), so they answer from the store once the deployment is cut
+   * (docs/spec/principles.yaml, Deterministic: a watch opened while cut loads until the deployment
+   * returns).
+   */
+  #open(page: Id<"pages">): void {
+    this.#hold(api.pages.get, { id: page }, () => undefined);
+    this.#hold(api.pages.outline, { id: page }, () => undefined);
+    this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, () => undefined);
+  }
+
+  /** The page's first block, once it holds one, as its held read answers it. */
+  #first(page: Id<"pages">) {
+    return new Promise<FunctionReturnType<typeof api.pages.blocks>["page"][number]>((resolve) =>
+      this.#hold(api.pages.blocks, { id: page, paginationOpts: HELD }, (blocks) => {
+        const block = blocks.page[0];
+        if (block !== undefined) resolve(block);
+      }),
     );
   }
 
-  /** The page's first block, once it holds one. */
-  #first(page: Id<"pages">) {
-    return this.#answer(
-      api.pages.blocks,
-      { id: page, paginationOpts: ALL },
-      (blocks) => blocks.page[0],
-    );
+  /** Subscribes `query` for the app's life, `heard` called with each result it lands. */
+  #hold<Query extends FunctionReference<"query">>(
+    query: Query,
+    args: FunctionArgs<Query>,
+    heard: (result: FunctionReturnType<Query>) => void,
+  ): void {
+    this.#held.push(this.client.onUpdate(query, args, heard, () => undefined));
   }
 
   /** What `accept` makes of the query's first result it does not answer `undefined` for. */
@@ -339,6 +375,8 @@ export class Drill {
 /** The letters `exchange` appends, the `i`th write the `i`th of them, wrapping. */
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const ALL = { numItems: 200, cursor: null };
+/** The page size the harness's drills hold each list at, so a later read is the held one. */
+const HELD = { numItems: 64, cursor: null };
 
 /** The page's last block of text. */
 function last(body: Body): Block | undefined {

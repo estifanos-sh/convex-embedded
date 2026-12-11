@@ -8,6 +8,12 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.TextRange
 import dev.convex.android.SessionState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.serialization.json.JsonElement
 import kotlin.coroutines.resume
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -48,7 +54,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * - `unlocked` waits for this device's keys unlocked, `idle` for the socket open and no write
  *   unsettled, `offline` for the socket lost, `linked` for a link to another device;
  * - `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the first block of `mine` while it
- *   watches `theirs`', as the Swift app's does.
+ *   watches `theirs`', as the Swift app's does, then logs `drill shows <n>` on each change of it;
+ *   `open` holds the page's reads, so both answer from the store while the deployment is cut.
  *
  * The activity is `singleTop`, so a drill sent to a running app arrives in `onNewIntent`.
  */
@@ -68,7 +75,11 @@ object Drill {
 
     private suspend fun step(app: AppModel, step: String) {
         val (verb, rest) = step.split(':', limit = 2).let { it[0] to it.getOrNull(1).orEmpty() }
-        if (verb == "signin") return app.signIn(rest)
+        if (verb == "signin") {
+            app.signIn(rest)
+            (app.auth as? AppModel.Auth.Failed)?.let { Log.i(TAG, "drill signin ${it.message}") }
+            return
+        }
         if (verb == "theme") {
             app.dark = when (rest) {
                 "dark" -> true
@@ -174,6 +185,9 @@ object Drill {
     /** Opens the first page titled [title] across the spaces, once one of them holds it. */
     private suspend fun open(workspace: Workspace, title: String) {
         val (space, id) = titled(workspace, title)
+        hold<JsonElement>(workspace, "pages:get", mapOf("id" to id))
+        hold<List<OrderRow>>(workspace, "pages:outline", mapOf("id" to id))
+        hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to id, "paginationOpts" to HELD))
         workspace.go(Route.Page(id, space), replace = true)
         val page = workspace.page(id, space)
         until { page.loaded || page.sealed || page.forged || page.unavailable != null }
@@ -190,15 +204,25 @@ object Drill {
         }.filterNotNull().first()
     }
 
-    /** The first block of the page [id], once it holds one. */
+    /** The first block of the page [id], once it holds one, as its held read answers it. */
     private suspend fun first(workspace: Workspace, id: String): BlockRow =
-        workspace.client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to id, "paginationOpts" to ALL))
-            .mapNotNull { it.getOrNull()?.page?.firstOrNull() }
+        hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to id, "paginationOpts" to HELD))
+            .mapNotNull { it.page.firstOrNull() }
             .first()
+
+    /**
+     * [name] with [args] subscribed for the app's life, as the page's editor holds its reads, so it
+     * answers from the store once the deployment is cut: a read first opened while cut loads until
+     * the deployment returns (`docs/spec/principles.yaml`, Deterministic).
+     */
+    private inline fun <reified T> hold(workspace: Workspace, name: String, args: Map<String, Any?>): Flow<T> =
+        held.getOrPut("$name $args") { workspace.client.subscribe<T>(name, args).stateIn(workspace.scope, SharingStarted.Eagerly, null) }
+            .mapNotNull { it?.getOrNull() as? T }
 
     /** A space of [kind] (`shared` or `private`) named [name]. */
     private suspend fun made(workspace: Workspace, spec: String) {
         val (kind, name) = spec.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return
+        until { workspace.spaces.status != Pages.Status.LoadingFirstPage }
         workspace.createSpace(private = kind == "private", title = name)
         until { workspace.spaces.results.any { workspace.name(it) == name } || workspace.spaces.failure != null }
     }
@@ -233,16 +257,20 @@ object Drill {
         val other = titled(workspace, parts[1]).second
         val block = first(workspace, own)
         first(workspace, other)
-        val seen = launch {
+        val seen = CompletableDeferred<Unit>()
+        workspace.scope.launch {
             var shown = -1
-            client.subscribe<PageResult<BlockRow>>("pages:blocks", mapOf("id" to other, "paginationOpts" to ALL))
-                .mapNotNull { result -> result.getOrNull()?.page?.firstOrNull()?.content?.text?.count { it in 'a'..'z' } }
-                .first { letters ->
-                    if (letters > shown) {
+            hold<PageResult<BlockRow>>(workspace, "pages:blocks", mapOf("id" to other, "paginationOpts" to HELD))
+                .mapNotNull { blocks -> blocks.page.firstOrNull()?.content?.text?.count { it in 'a'..'z' } }
+                .collect { letters ->
+                    if (seen.isCompleted) {
+                        if (letters != shown) Log.i(TAG, "drill shows $letters")
+                        shown = letters
+                    } else if (letters > shown) {
                         shown = letters
                         Log.i(TAG, "drill saw $letters")
+                        if (letters >= count) seen.complete(Unit)
                     }
-                    letters >= count
                 }
         }
         var text = block.content.text
@@ -253,7 +281,7 @@ object Drill {
             Log.i(TAG, "drill wrote ${at + 1}")
             if (at + 1 < count) delay(gap)
         }
-        seen.join()
+        seen.await()
     }
 
     /**
@@ -381,4 +409,10 @@ object Drill {
     private const val LETTERS = "abcdefghijklmnopqrstuvwxyz"
 
     private val ALL = mapOf("numItems" to 200.0, "cursor" to null)
+
+    /** The page size the harness's drills hold each list at, so a later read is the held one. */
+    private val HELD = mapOf("numItems" to 64.0, "cursor" to null)
+
+    /** The reads the drill holds for the app's life, by query and arguments. */
+    private val held = HashMap<String, StateFlow<Result<*>?>>()
 }
