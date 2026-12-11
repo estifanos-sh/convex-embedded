@@ -1,4 +1,3 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   useEffect,
@@ -14,15 +13,23 @@ import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
 import { decodeLock, decodeScanned, ordered, type Keys, type Lock } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
-import { ChevronRight, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ShieldCheck } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
 import { Group } from "./group";
-import { Icon } from "./icon";
 import { Scanner } from "./lib/scanner";
 import { DeviceMark } from "./mark";
 import { QrCode } from "./qr-code";
@@ -86,20 +93,21 @@ export function CodeEntry(props: {
   };
   const scanned = decodeScanned(draft);
   return (
-    <div className="codeEntry">
+    <div className="flex flex-col gap-3">
       {mode === "scan" ? (
         <Viewfinder busy={attempt.kind === "running"} onRead={(text) => void submit(text)} />
       ) : (
         <form
-          className="codeForm"
+          className="flex gap-2"
           onSubmit={(event: FormEvent) => {
             event.preventDefault();
             void submit(draft);
           }}
         >
-          <input
-            className="input code"
+          <Input
+            className="font-mono tabular-nums"
             aria-label="Code"
+            aria-invalid={attempt.kind === "failed"}
             autoComplete="off"
             autoFocus
             spellCheck={false}
@@ -107,25 +115,22 @@ export function CodeEntry(props: {
             value={draft}
             onChange={(event) => setDraft(event.currentTarget.value)}
           />
-          <button
-            className="button primary"
-            type="submit"
-            disabled={attempt.kind === "running" || draft.trim() === ""}
-          >
-            {attempt.kind === "running" ? <span className="spinner" /> : null}
+          <Button type="submit" disabled={attempt.kind === "running" || draft.trim() === ""}>
+            {attempt.kind === "running" ? <Spinner /> : null}
             {scanned?.kind === "fingerprint" ? "Verify" : "Use code"}
-          </button>
+          </Button>
         </form>
       )}
-      <p className="footnote">{props.hint}</p>
+      <p className="text-xs text-muted-foreground">{props.hint}</p>
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
-      <button
-        className="plainButton"
-        type="button"
+      <Button
+        variant="link"
+        size="sm"
+        className="self-center text-muted-foreground"
         onClick={() => setMode(mode === "scan" ? "type" : "scan")}
       >
         {mode === "scan" ? "Type the code instead" : "Use the camera instead"}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -207,29 +212,30 @@ function AddBrowser(props: { size: number }): ReactElement {
   const current = listed?.find((device) => device.current);
   if (entering !== null)
     return (
-      <div className="addingEntry">
+      <>
         <CodeEntry
           start={entering === "recovery" ? "type" : "scan"}
           hint={
             entering === "recovery"
-              ? "Type the recovery code you wrote down when you made your first private space."
+              ? "Type the recovery code you wrote down when you made your first sealed space."
               : "On a device that has your notes, open Settings, then Add a device, then Show a code."
           }
         />
-        <button className="plainButton" type="button" onClick={() => setEntering(null)}>
+        <Button variant="ghost" size="sm" className="self-start" onClick={() => setEntering(null)}>
+          <ChevronLeft />
           Back
-        </button>
-      </div>
+        </Button>
+      </>
     );
   return (
-    <div className="addBrowser">
-      <p className="lede">
+    <>
+      <DialogDescription>
         {request === null
           ? "Use a code from a device that already has your notes, or your recovery code."
           : "Scan this with a phone or computer that already has your notes."}
-      </p>
+      </DialogDescription>
       {request === null ? null : (
-        <>
+        <div className="flex flex-col items-center gap-2 text-center">
           <QrCode
             text={request}
             size={props.size}
@@ -237,21 +243,21 @@ function AddBrowser(props: { size: number }): ReactElement {
             {...(current === undefined ? {} : { mark: current.device })}
           />
           {current === undefined ? null : (
-            <p className="footnote">
+            <p className="text-xs text-muted-foreground">
               The other screen shows this same mark. If they match, it's this browser.
             </p>
           )}
-        </>
+        </div>
       )}
-      <div className="addingActions">
-        <button className="button" type="button" onClick={() => setEntering("code")}>
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Button variant="outline" className="flex-1" onClick={() => setEntering("code")}>
           Scan a code instead
-        </button>
-        <button className="button" type="button" onClick={() => setEntering("recovery")}>
+        </Button>
+        <Button variant="outline" className="flex-1" onClick={() => setEntering("recovery")}>
           Use a recovery code
-        </button>
+        </Button>
       </div>
-    </div>
+    </>
   );
 }
 
@@ -285,15 +291,14 @@ function NotAdded(): ReactElement {
 /** The way in for this browser, as a sheet over the screen that asked for it. */
 function AddSheet(props: { open: boolean; onClose: () => void }): ReactElement {
   return (
-    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="sheet">
-          <SheetHead title="Add this browser" onClose={props.onClose} />
-          <AddBrowser size={200} />
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Add this browser</DialogTitle>
+        </DialogHeader>
+        <AddBrowser size={200} />
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -413,67 +418,62 @@ function AddDevice(props: {
     props.onClose();
   };
   return (
-    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="sheet">
-          {step.kind === "confirm" ? (
-            <Approve request={step.request} onDone={close} onCancel={close} />
-          ) : step.kind === "show" && props.link !== null ? (
-            <>
-              <SheetHead title="Show a code" onClose={close} />
-              <p className="sheetLede">
+    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
+        {step.kind === "confirm" ? (
+          <Approve request={step.request} onDone={close} onCancel={close} />
+        ) : step.kind === "show" && props.link !== null ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>Show a code</DialogTitle>
+              <DialogDescription>
                 On the new device, sign in as {props.name} and choose Scan a code instead. Then scan
                 this code with it, or copy the code and type it there under Use a recovery code.
-              </p>
-              <div className="sheetCode">
-                <QrCode text={props.link} size={224} label="Your account's link code" />
-              </div>
-              <div className="sheetActions">
-                <button
-                  className="button"
-                  type="button"
-                  onClick={() => void navigator.clipboard.writeText(props.link ?? "")}
-                >
-                  Copy code
-                </button>
-                <button
-                  className="plainButton"
-                  type="button"
-                  onClick={() => setStep({ kind: "scan" })}
-                >
-                  Scan its code instead
-                </button>
-              </div>
-            </>
-          ) : (
-            <>
-              <SheetHead title="Add a device" onClose={close} />
-              <p className="sheetLede">
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex justify-center">
+              <QrCode text={props.link} size={200} label="Your account's link code" />
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" onClick={() => setStep({ kind: "scan" })}>
+                Scan its code instead
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => void navigator.clipboard.writeText(props.link ?? "")}
+              >
+                <Copy />
+                Copy code
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>Add a device</DialogTitle>
+              <DialogDescription>
                 On the new device, sign in as {props.name}. It shows a code: scan it here.
-                {props.link === null
-                  ? ""
-                  : " With no camera on this device, show a code for it to scan instead."}
-              </p>
-              <CodeEntry
-                hint="You'll see its mark next, to check it's the one in your hand."
-                onRequest={(request) => setStep({ kind: "confirm", request })}
-                onDone={close}
-              />
-              {props.link === null ? null : (
-                <button
-                  className="plainButton"
-                  type="button"
-                  onClick={() => setStep({ kind: "show" })}
-                >
-                  Show a code for it to scan instead
-                </button>
-              )}
-            </>
-          )}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+              </DialogDescription>
+            </DialogHeader>
+            <CodeEntry
+              hint="You'll see its mark next, to check it's the one in your hand."
+              onRequest={(request) => setStep({ kind: "confirm", request })}
+              onDone={close}
+            />
+            {props.link === null ? null : (
+              <Button
+                variant="link"
+                size="sm"
+                className="-mt-3 self-center text-muted-foreground"
+                onClick={() => setStep({ kind: "show" })}
+              >
+                No camera here? Show a code for it to scan
+              </Button>
+            )}
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -500,57 +500,52 @@ function Approve(props: {
   const count = spaces.status === "Exhausted" ? spaces.results.length : null;
   const sealed = spaces.results.filter((space) => space.space.kind === "private").length;
   return (
-    <div className="approve">
-      <DeviceMark device={props.request} size={56} label="The new device's mark" />
-      <Dialog.Title className="sheetTitle">Add the new device?</Dialog.Title>
-      <Dialog.Description className="sheetLede">
-        Check that this mark matches the one on its screen.
-      </Dialog.Description>
-      <div className="inset">
-        {count === null ? null : (
-          <div className="row two">
-            <span className="rowText">
-              <span className="rowName">
-                {count === 1 ? "Reads your 1 space" : `Reads all ${count} spaces`}
-              </span>
-              <span className="rowSub">The same spaces this browser reads</span>
-            </span>
-          </div>
-        )}
-        {sealed === 0 ? null : (
-          <div className="row two">
-            <span className="rowText">
-              <span className="rowName">Opens sealed spaces</span>
-              <span className="rowSub">Their keys stay on your devices</span>
-            </span>
-          </div>
-        )}
-      </div>
+    <>
+      <DialogHeader className="items-center text-center sm:items-center sm:text-center">
+        <DeviceMark device={props.request} size={56} label="The new device's mark" />
+        <DialogTitle>Add the new device?</DialogTitle>
+        <DialogDescription>Check that this mark matches the one on its screen.</DialogDescription>
+      </DialogHeader>
+      {count === null && sealed === 0 ? null : (
+        <Group
+          rows={[
+            ...(count === null
+              ? []
+              : [
+                  <Item key="reads" size="sm">
+                    <ItemContent>
+                      <ItemTitle>
+                        {count === 1 ? "Reads your 1 space" : `Reads all ${count} spaces`}
+                      </ItemTitle>
+                      <ItemDescription>The same spaces this browser reads</ItemDescription>
+                    </ItemContent>
+                  </Item>,
+                ]),
+            ...(sealed === 0
+              ? []
+              : [
+                  <Item key="sealed" size="sm">
+                    <ShieldCheck className="size-4 text-muted-foreground" />
+                    <ItemContent>
+                      <ItemTitle>Opens sealed spaces</ItemTitle>
+                      <ItemDescription>Their keys stay on your devices</ItemDescription>
+                    </ItemContent>
+                  </Item>,
+                ]),
+          ]}
+        />
+      )}
       {attempt.kind === "failed" ? <Banner failure={attempt.failure} /> : null}
-      <button
-        className="button primary block"
-        type="button"
-        disabled={attempt.kind === "running"}
-        onClick={() => void add()}
-      >
-        {attempt.kind === "running" ? <span className="spinner" /> : null}
-        Add this device
-      </button>
-      <button className="plainButton" type="button" onClick={props.onCancel}>
-        Not now
-      </button>
-    </div>
-  );
-}
-
-function SheetHead(props: { title: string; onClose: () => void }): ReactElement {
-  return (
-    <header className="sheetHead">
-      <Dialog.Title className="sheetTitle">{props.title}</Dialog.Title>
-      <button className="iconButton" type="button" aria-label="Close" onClick={props.onClose}>
-        <Icon name="close" size={20} />
-      </button>
-    </header>
+      <DialogFooter>
+        <Button variant="outline" onClick={props.onCancel}>
+          Not now
+        </Button>
+        <Button disabled={attempt.kind === "running"} onClick={() => void add()}>
+          {attempt.kind === "running" ? <Spinner /> : null}
+          Add this device
+        </Button>
+      </DialogFooter>
+    </>
   );
 }
 
@@ -562,30 +557,27 @@ function Recovery(props: { code: string; open: boolean; onClose: () => void }): 
     props.onClose();
   };
   return (
-    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="sheet">
-          <SheetHead title="Recovery code" onClose={close} />
-          <p className="sheetLede">
-            If you lose every device, this code opens your private spaces on a new one. Write it
-            down and keep it somewhere safe. It stays here until you type it back.
-          </p>
-          <p className="recoveryCode">{props.code}</p>
-          {confirming ? (
-            <CodeEntry start="type" hint="Type the code you wrote down." onDone={close} />
-          ) : (
-            <button
-              className="button primary block"
-              type="button"
-              onClick={() => setConfirming(true)}
-            >
-              I wrote it down
-            </button>
-          )}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : close())}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Recovery code</DialogTitle>
+          <DialogDescription>
+            If you lose every device, this code opens your sealed spaces on a new one. Write it down
+            and keep it somewhere safe. It stays here until you type it back.
+          </DialogDescription>
+        </DialogHeader>
+        <p className="rounded-lg bg-muted p-4 text-center font-mono text-base tracking-wide break-all select-all">
+          {props.code}
+        </p>
+        {confirming ? (
+          <CodeEntry start="type" hint="Type the code you wrote down." onDone={close} />
+        ) : (
+          <Button className="w-full" onClick={() => setConfirming(true)}>
+            I wrote it down
+          </Button>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -599,15 +591,15 @@ export function Verify(props: { name: string }): ReactElement {
   if (keys === undefined) return <Loading />;
   const digits = keys.fingerprint.replace(/\D/g, "");
   return side === "mine" ? (
-    <div className="verify">
+    <div className="flex flex-col items-center gap-3 text-center">
       <QrCode text={keys.fingerprint} size={200} label="Your fingerprint" />
-      <p className="digits">{grouped(digits, 5, " ")}</p>
-      <p className="footnote">
+      <p className="font-mono text-sm tracking-wider tabular-nums">{grouped(digits, 5, " ")}</p>
+      <p className="text-xs text-muted-foreground">
         Show this to {props.name}, then scan theirs. If the numbers match, their devices are theirs.
       </p>
-      <button className="button" type="button" onClick={() => setSide("theirs")}>
+      <Button variant="outline" onClick={() => setSide("theirs")}>
         Scan {props.name}'s code
-      </button>
+      </Button>
     </div>
   ) : (
     <CodeEntry

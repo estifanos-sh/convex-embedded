@@ -131,11 +131,6 @@
     outline-offset: var(--focus-offset);
   }
 
-  ::selection {
-    background: var(--selection-background);
-    color: var(--selection-content);
-  }
-
   ::placeholder {
     color: var(--content-tertiary);
   }
@@ -208,11 +203,6 @@
     white-space: nowrap;
   }
 
-  .mark {
-    display: block;
-    flex: none;
-  }
-
   .person {
     display: inline-flex;
     flex: none;
@@ -225,6 +215,25 @@
   }
 
   /* Type */
+
+  .mark {
+    display: block;
+    flex: none;
+  }
+
+  .input {
+    width: 100%;
+    height: 44px;
+    border-radius: var(--corner-field);
+    background: var(--background-secondary);
+    padding: 0 14px;
+    font-size: var(--scale-body-size);
+  }
+
+  .input:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--content-primary);
+  }
 
   .largeTitle {
     font-size: var(--scale-large-title-size);
@@ -313,24 +322,6 @@
     font-size: var(--scale-body-size);
   }
 
-  .plainButton {
-    display: inline-flex;
-    align-items: center;
-    justify-self: center;
-    border-radius: 8px;
-    padding: 6px 10px;
-    color: var(--content-primary);
-    font-weight: var(--weight-medium);
-  }
-
-  .plainButton:hover {
-    background: var(--background-hover);
-  }
-
-  .plainButton.strong {
-    font-weight: var(--weight-semibold);
-  }
-
   .iconButton {
     display: inline-grid;
     flex: none;
@@ -354,21 +345,7 @@
     color: var(--content-secondary);
   }
 
-  .input {
-    width: 100%;
-    height: 44px;
-    border-radius: var(--corner-field);
-    background: var(--background-secondary);
-    padding: 0 14px;
-    font-size: var(--scale-body-size);
-  }
-
   .input:focus,
-  .input:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 1.5px var(--content-primary);
-  }
-
   .spinner {
     display: inline-block;
     flex: none;
@@ -447,119 +424,15 @@
     color: var(--content-error);
   }
 
-  .menuText {
-    display: grid;
-  }
-
-  .menuText small {
-    color: var(--content-secondary);
-    font-size: var(--scale-footnote-size);
-    line-height: var(--scale-footnote-line);
-  }
-
-  .menuSeparator {
-    height: 1px;
-    margin: 6px 4px;
-    background: var(--line-standard);
-  }
-
   /* Sheets: a dialog sits on the sheet base, its groups on paper. */
 
-  .backdrop {
-    position: fixed;
-    z-index: 40;
-    inset: 0;
-    background: var(--background-scrim);
-    transition: opacity var(--motion-standard) var(--curve-standard);
-  }
-
   .backdrop[data-starting-style],
-  .backdrop[data-ending-style] {
-    opacity: 0;
-  }
-
-  .sheet {
-    position: fixed;
-    z-index: 41;
-    top: 10vh;
-    left: 50%;
-    display: flex;
-    flex-direction: column;
-    width: min(480px, calc(100vw - 32px));
-    max-height: 80vh;
-    overflow: auto;
-    border-radius: var(--corner-sheet);
-    background: var(--background-tertiary);
-    box-shadow: var(--sheet-shadow);
-    padding: 20px 20px 24px;
-    transform: translateX(-50%);
-    transition:
-      opacity var(--motion-emphasized) var(--curve-emphasized),
-      transform var(--motion-emphasized) var(--curve-emphasized);
-  }
-
   .sheet[data-starting-style],
-  .sheet[data-ending-style] {
-    opacity: 0;
-    transform: translateX(-50%) translateY(12px);
-  }
-
-  .sheetHead {
-    display: flex;
-    align-items: center;
-    gap: var(--space-md);
-    min-height: 36px;
-  }
-
-  .sheetTitle {
-    flex: 1;
-    min-width: 0;
-    font-size: var(--scale-title-size);
-    line-height: var(--scale-title-line);
-    font-weight: var(--scale-title-weight);
-    letter-spacing: -0.2px;
-  }
-
-  .sheetLede {
-    margin: 6px 0 18px;
-    color: var(--content-secondary);
-    line-height: 21px;
-  }
-
-  .sheet form {
-    display: grid;
-    gap: var(--space-lg);
-  }
-
-  .sheetHead + form {
-    margin-top: var(--space-lg);
-  }
-
   .sheet .inset {
     margin: 0;
   }
 
-  .sheet .groupHeader {
-    padding-top: 22px;
-  }
-
-  .sheetCode {
-    display: flex;
-    justify-content: center;
-    margin-bottom: 18px;
-  }
-
   /* A group clips its rows, so as a flex item it would shrink below them; the sheet scrolls. */
-  .sheet.share > * {
-    flex: none;
-  }
-
-  .sheetActions {
-    display: flex;
-    justify-content: center;
-    gap: var(--space-sm);
-  }
-
   .sheet.confirm {
     width: min(400px, calc(100vw - 32px));
   }
@@ -572,14 +445,6 @@
   }
 
   .sheet > .plainButton,
-  .sheet .codeEntry > .plainButton {
-    margin-top: var(--space-sm);
-  }
-
-  .linkActions {
-    margin-top: var(--space-md);
-  }
-
   .linkActions .button {
     gap: var(--space-sm);
   }
@@ -593,49 +458,13 @@
     line-height: var(--scale-subhead-line);
   }
 
-  .roleButton {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    border-radius: 8px;
-    padding: 4px 4px 4px 8px;
-    color: var(--content-secondary);
-  }
-
   .roleButton:hover,
-  .roleButton[data-popup-open] {
-    background: var(--background-hover);
-  }
-
-  .roleButton.field {
-    height: 44px;
-    border-radius: var(--corner-field);
-    background: var(--background-secondary);
-    padding: 0 8px 0 14px;
-    color: var(--content-primary);
-  }
-
   /* Grouped screens: inset groups of rows under the bar that names the screen. */
 
   .grouped {
     max-width: 680px;
     margin: 0 auto;
     padding: 8px 40px 96px;
-  }
-
-  .groupHeader {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-md);
-    padding: 32px 4px 10px;
-  }
-
-  .groupHeader h2 {
-    font-size: var(--scale-body-size);
-    line-height: 22px;
-    font-weight: var(--weight-semibold);
-    letter-spacing: -0.2px;
   }
 
   .inset {
@@ -651,10 +480,6 @@
 
   .inset + .inset {
     margin-top: var(--space-lg);
-  }
-
-  .groupFoot {
-    padding: 8px 16px 0;
   }
 
   .row {
@@ -691,46 +516,10 @@
     background: var(--background-hover);
   }
 
-  .rowText {
-    display: grid;
-    flex: 1;
-    min-width: 0;
-    text-align: left;
-  }
-
   .rowText.link:hover .rowName {
     text-decoration: underline;
     text-decoration-color: var(--line-emphasis);
     text-underline-offset: 3px;
-  }
-
-  .rowName {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    font-size: var(--scale-body-size);
-    line-height: 22px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .rowText .rowName {
-    white-space: normal;
-  }
-
-  .rowSub {
-    color: var(--content-secondary);
-    font-size: var(--scale-subhead-size);
-    line-height: var(--scale-subhead-line);
-  }
-
-  .rowSub.refused {
-    color: var(--content-error);
-  }
-
-  .rowValue {
-    flex: none;
-    color: var(--content-secondary);
   }
 
   .rowName.danger {
@@ -1853,17 +1642,8 @@
 
   /* Adding a device */
 
-  .addBrowser {
-    display: grid;
-    gap: var(--space-lg);
-  }
-
   .addBrowser .lede {
     margin: 0;
-  }
-
-  .sheetHead + .addBrowser {
-    margin-top: var(--space-sm);
   }
 
   .addBrowser .qr {
@@ -1877,20 +1657,8 @@
     text-align: center;
   }
 
-  .addingActions {
-    display: grid;
-    gap: var(--space-sm);
-    margin-top: var(--space-sm);
-  }
-
   .addingActions .button {
     height: 40px;
-  }
-
-  .addingEntry {
-    display: grid;
-    gap: var(--space-md);
-    margin-top: var(--space-xxl);
   }
 
   .qr {
@@ -1916,73 +1684,12 @@
     transform: translate(-50%, -50%);
   }
 
-  .codeEntry {
-    display: grid;
-    gap: var(--space-md);
-  }
-
-  .codeForm {
-    display: flex;
-    gap: var(--space-sm);
-  }
-
   .codeForm .button {
     height: 44px;
   }
 
-  .input.code {
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
-  }
-
-  .approve {
-    display: grid;
-    gap: 0;
-  }
-
-  .approve > .mark {
-    margin: 8px 0 18px;
-  }
-
-  .approve .sheetLede {
-    margin-bottom: 20px;
-  }
-
   .approve .button.block {
     margin-top: 22px;
-  }
-
-  .approve .plainButton {
-    margin-top: 10px;
-  }
-
-  .recoveryCode {
-    margin-bottom: var(--space-lg);
-    border-radius: var(--corner-group);
-    background: var(--background-secondary);
-    padding: 18px;
-    font-size: var(--scale-title-size);
-    line-height: var(--scale-title-line);
-    font-weight: var(--weight-semibold);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.06em;
-    text-align: center;
-    overflow-wrap: anywhere;
-  }
-
-  .verify {
-    display: grid;
-    justify-items: center;
-    gap: var(--space-md);
-    text-align: center;
-  }
-
-  .digits {
-    max-width: 24ch;
-    font-size: var(--scale-body-size);
-    line-height: 26px;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.08em;
   }
 
   /* Signing in */
@@ -2069,15 +1776,6 @@
 
     .notice > .button {
       margin-left: 30px;
-    }
-
-    .sheet {
-      top: auto;
-      bottom: 0;
-      width: 100vw;
-      max-height: 90vh;
-      border-radius: var(--corner-sheet) var(--corner-sheet) 0 0;
-      padding-bottom: max(var(--space-xxl), env(safe-area-inset-bottom));
     }
 
     .scrub {

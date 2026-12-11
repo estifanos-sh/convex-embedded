@@ -1,5 +1,4 @@
-import { Dialog } from "@base-ui/react/dialog";
-import { Menu } from "@base-ui/react/menu";
+import { ChevronDown, ChevronLeft, Link2 } from "lucide-react";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useState, type ReactElement } from "react";
 
@@ -8,8 +7,27 @@ import type { Doc, Id } from "~convex/_generated/dataModel";
 import { principal } from "~convex/lib/access";
 import { invite as mint, state } from "~convex/_embedded/keys";
 
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+
 import { title } from "../../lib/workspace";
-import { Icon } from "./icon";
+import { Group } from "./group";
 import { Verify } from "./keys";
 import { Person } from "./mark";
 import { QrCode } from "./qr-code";
@@ -59,7 +77,7 @@ function refusal(error: unknown): Failure {
 /**
  * Sharing a space: each member with their role, and an invite link. A link goes out through the
  * platform's share, its text in the fragment no server receives, and whoever opens it first
- * joins in the role it names (docs/spec/sync/keys.yaml, Invited). A private space's member is
+ * joins in the role it names (docs/spec/sync/keys.yaml, Invited). A sealed space's member is
  * also verified in person, which pins their account on this device so a key changed behind them
  * is caught (Trusted).
  */
@@ -69,25 +87,22 @@ export function ShareDialog(props: {
   onClose: () => void;
 }): ReactElement {
   return (
-    <Dialog.Root
+    <Dialog
       open={props.space !== null}
       onOpenChange={(open) => (open ? undefined : props.onClose())}
     >
-      <Dialog.Portal>
-        <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="sheet share">
-          {props.space === null ? null : (
-            <Region>
-              <Body space={props.space} me={props.me} onClose={props.onClose} />
-            </Region>
-          )}
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+        {props.space === null ? null : (
+          <Region>
+            <Body space={props.space} me={props.me} />
+          </Region>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
-function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): ReactElement {
+function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const space = useQuery(api.spaces.get, { id: props.space });
   const members = usePaginatedQuery(
     api.members.list,
@@ -106,36 +121,49 @@ function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): 
   if (verifying !== null)
     return (
       <>
-        <header className="sheetHead">
-          <button className="plainButton" type="button" onClick={() => setVerifying(null)}>
+        <DialogHeader>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 self-start"
+            onClick={() => setVerifying(null)}
+          >
+            <ChevronLeft />
             Back
-          </button>
-          <Dialog.Title className="sheetTitle">Verify {verifying}</Dialog.Title>
-        </header>
+          </Button>
+          <DialogTitle>Verify {verifying}</DialogTitle>
+        </DialogHeader>
         <Verify name={verifying} />
       </>
     );
   return (
     <>
-      <header className="sheetHead">
-        <Dialog.Title className="sheetTitle">
+      <DialogHeader>
+        <DialogTitle>
           {space.space.home === undefined ? (
             "Share this space"
           ) : (
             <HomeTitle id={space.space.home} />
           )}
-        </Dialog.Title>
-        <Dialog.Close className="plainButton strong">Done</Dialog.Close>
-      </header>
+        </DialogTitle>
+        <DialogDescription>
+          {sealed
+            ? "Sealed: its pages open only on members' own devices."
+            : "Shared: members read and write it on every device."}
+        </DialogDescription>
+      </DialogHeader>
       {failure === null ? null : <Banner failure={failure} />}
-      <header className="groupHeader">
-        <h2>Members</h2>
-      </header>
       {members.status === "LoadingFirstPage" ? (
         <Loading />
       ) : (
-        <ul className="inset">
-          {members.results.map((member) => (
+        <Group
+          label="Members"
+          foot={
+            sealed
+              ? "Editors write pages. Viewers read them. Verify a member in person to be sure their devices are theirs."
+              : "Editors write pages. Viewers read them."
+          }
+          rows={members.results.map((member) => (
             <Member
               key={member._id}
               member={member}
@@ -147,14 +175,8 @@ function Body(props: { space: Id<"spaces">; me: string; onClose: () => void }): 
               onFailure={report}
             />
           ))}
-        </ul>
+        />
       )}
-      <p className="footnote groupFoot">
-        Editors write pages. Viewers read them.
-        {sealed
-          ? " This space is private: its pages open only on members' own devices. Verify a member in person to be sure their devices are theirs."
-          : ""}
-      </p>
       {owner ? <Links space={props.space} /> : null}
     </>
   );
@@ -186,55 +208,48 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
   };
   return (
     <>
-      <header className="groupHeader">
-        <h2>Invite with a link</h2>
-      </header>
-      <div className="inset">
-        <div className="row">
-          <span className="rowName">Whoever opens the link joins as</span>
-          <RoleMenu roles={LINKED} role={role} onChange={setRole} />
-        </div>
-      </div>
+      <Group
+        label="Invite with a link"
+        foot="Each link adds one person. Share opens your system's share sheet, or copies the link where there is none."
+        rows={[
+          <Item key="role" size="sm">
+            <ItemContent>
+              <ItemTitle>Joins as</ItemTitle>
+            </ItemContent>
+            <ItemActions>
+              <RoleMenu roles={LINKED} role={role} onChange={setRole} />
+            </ItemActions>
+          </Item>,
+        ]}
+      />
       {minted.kind === "failed" ? <Banner failure={minted.failure} /> : null}
-      <div className="linkActions">
-        <button className="button primary block" type="button" onClick={invite}>
-          <Icon name="link" size={18} />
-          Share link
-        </button>
-      </div>
-      <p className="footnote groupFoot">
-        Share opens your system's share sheet, or copies the link where there is none. Each link
-        adds one person. Turn a link off to stop anyone joining with it.
-      </p>
+      <Button className="w-full" onClick={invite}>
+        <Link2 />
+        Share link
+      </Button>
       {minted.kind === "shown" ? (
-        <>
-          <header className="groupHeader">
-            <h2>Scan to join</h2>
-          </header>
-          <div className="sheetCode">
-            <QrCode text={minted.link} size={224} label="The link you just shared" />
-          </div>
-          <p className="footnote groupFoot">
-            Someone beside you can scan this with their camera to join as {label(minted.role)}. It's
-            the link you just shared, so it adds one person too.
+        <section className="flex flex-col items-center gap-2 rounded-lg border p-4 text-center">
+          <QrCode text={minted.link} size={200} label="The link you just shared" />
+          <p className="text-xs text-muted-foreground">
+            Someone beside you can scan this to join as {label(minted.role)}. It's the link you just
+            shared, so it adds one person too.
           </p>
-        </>
+        </section>
       ) : null}
       {open.results.length === 0 ? null : (
-        <>
-          <header className="groupHeader">
-            <h2>Open links</h2>
-          </header>
-          <ul className="inset">
-            {open.results.map((each) => (
-              <li key={each._id} className="row two">
-                <span className="rowText">
-                  <span className="rowName">Joins as {label(each.role)}</span>
-                  <span className="rowSub">Made {when(each._creationTime)}</span>
-                </span>
-                <button
-                  className="button quiet small"
-                  type="button"
+        <Group
+          label="Open links"
+          foot="Turn a link off to stop anyone joining with it."
+          rows={open.results.map((each) => (
+            <Item key={each._id} size="sm">
+              <ItemContent>
+                <ItemTitle>Joins as {label(each.role)}</ItemTitle>
+                <ItemDescription>Made {when(each._creationTime)}</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() =>
                     remove({ id: each._id }).catch((error: unknown) =>
                       setMinted({ kind: "failed", failure: decodeFailure(error) }),
@@ -242,11 +257,11 @@ function Links(props: { space: Id<"spaces"> }): ReactElement {
                   }
                 >
                   Turn off
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
+                </Button>
+              </ItemActions>
+            </Item>
+          ))}
+        />
       )}
     </>
   );
@@ -265,102 +280,77 @@ function Member(props: {
   const update = useMutation(api.members.update);
   const remove = useMutation(api.members.remove);
   return (
-    <li className="row">
+    <Item size="sm">
       <Person user={member.user} name={member.name} size={28} />
-      <span className="rowText">
-        <span className="rowName">{props.me ? "You" : member.name}</span>
+      <ItemContent>
+        <ItemTitle>{props.me ? "You" : member.name}</ItemTitle>
         {props.sealed && !props.me && props.unverified ? (
-          <span className="rowSub refused">
+          <ItemDescription className="text-destructive">
             Their key changed. Verify them again before sharing more.
-          </span>
+          </ItemDescription>
         ) : null}
-      </span>
-      {props.sealed && !props.me ? (
-        <button className="button quiet small" type="button" onClick={props.onVerify}>
-          Verify
-        </button>
-      ) : null}
-      {props.owner && !props.me ? (
-        <Menu.Root>
-          <Menu.Trigger className="roleButton">
-            {label(member.role)}
-            <Icon name="expand" size={18} />
-          </Menu.Trigger>
-          <Menu.Portal>
-            <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
-              <Menu.Popup className="popup menu">
-                {ROLES.map((each) => (
-                  <Menu.Item
-                    key={each.role}
-                    className="menuItem"
-                    onClick={() =>
-                      update({ id: member._id, role: each.role }).catch(props.onFailure)
-                    }
-                  >
-                    <Icon
-                      name="check"
-                      size={18}
-                      className={each.role === member.role ? undefined : "invisible"}
-                    />
-                    <span className="menuText">
-                      {each.label}
-                      <small>{each.body}</small>
-                    </span>
-                  </Menu.Item>
-                ))}
-                <Menu.Separator className="menuSeparator" />
-                <Menu.Item
-                  className="menuItem danger"
-                  onClick={() => remove({ id: member._id }).catch(props.onFailure)}
-                >
-                  Remove from space
-                </Menu.Item>
-              </Menu.Popup>
-            </Menu.Positioner>
-          </Menu.Portal>
-        </Menu.Root>
-      ) : (
-        <span className="rowValue">{label(member.role)}</span>
-      )}
-    </li>
+      </ItemContent>
+      <ItemActions>
+        {props.sealed && !props.me ? (
+          <Button variant="outline" size="sm" onClick={props.onVerify}>
+            Verify
+          </Button>
+        ) : null}
+        {props.owner && !props.me ? (
+          <RoleMenu
+            roles={ROLES}
+            role={member.role}
+            onChange={(role) => update({ id: member._id, role }).catch(props.onFailure)}
+            onRemove={() => remove({ id: member._id }).catch(props.onFailure)}
+          />
+        ) : (
+          <span className="text-sm text-muted-foreground">{label(member.role)}</span>
+        )}
+      </ItemActions>
+    </Item>
   );
 }
 
+/** A role picker: the role on its trigger, each role with what it may do, and Remove for a member. */
 function RoleMenu<R extends Role>(props: {
   roles: readonly { role: R; label: string; body: string }[];
   role: R;
   onChange: (role: R) => void;
+  onRemove?: () => void;
 }): ReactElement {
   return (
-    <Menu.Root>
-      <Menu.Trigger className="roleButton field" type="button">
+    <DropdownMenu>
+      <DropdownMenuTrigger render={<Button variant="ghost" size="sm" />}>
         {label(props.role)}
-        <Icon name="expand" size={18} />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
-          <Menu.Popup className="popup menu">
-            {props.roles.map((each) => (
-              <Menu.Item
-                key={each.role}
-                className="menuItem"
-                onClick={() => props.onChange(each.role)}
-              >
-                <Icon
-                  name="check"
-                  size={18}
-                  className={each.role === props.role ? undefined : "invisible"}
-                />
-                <span className="menuText">
-                  {each.label}
-                  <small>{each.body}</small>
-                </span>
-              </Menu.Item>
-            ))}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+        <ChevronDown />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuRadioGroup
+          value={props.role}
+          onValueChange={(value) => {
+            const picked = props.roles.find((each) => each.role === value);
+            if (picked !== undefined) props.onChange(picked.role);
+          }}
+        >
+          {props.roles.map((each) => (
+            <DropdownMenuRadioItem key={each.role} value={each.role}>
+              <span className="flex flex-col">
+                {each.label}
+                <span className="text-xs text-muted-foreground">{each.body}</span>
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        {props.onRemove === undefined ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem variant="destructive" onClick={props.onRemove}>
+              Remove from space
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
