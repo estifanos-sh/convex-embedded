@@ -37,7 +37,9 @@ export function standing(
   if (protocol === "mismatched") return shown("outdated");
   if (failure !== null) return shown("stopped", connection.inflightMutations);
   if (connection.isWebSocketConnected)
-    return shown(connection.inflightMutations === 0 ? "synced" : "unsettled");
+    return connection.inflightMutations === 0
+      ? shown("synced")
+      : shown("unsettled", connection.inflightMutations);
   if (connection.hasEverConnected || connection.connectionRetries > 0)
     return shown("offline", connection.inflightMutations);
   return shown("dialed");
@@ -93,6 +95,27 @@ export function sentence(state: Stance): string | null {
     default:
       return linkedTo;
   }
+}
+
+/**
+ * The standing as Home's badge says it, always: "Up to date", "Sending 2 edits", "Offline", and
+ * the devices this one is linked to, so a tester sees online, offline and linked at a glance.
+ */
+export function badge(state: Stance): string {
+  const phase =
+    state.kind === "unsettled" && state.unsent !== null
+      ? `Sending ${edits(state.unsent)}`
+      : {
+          synced: "Up to date",
+          unsettled: "Sending",
+          dialed: "Connecting",
+          offline: "Offline",
+          stopped: "Stopped",
+          outdated: "Needs an update",
+        }[state.kind];
+  if (state.links === 0) return phase;
+  const devices = state.links === 1 ? "1 device" : `${state.links} devices`;
+  return state.kind === "synced" ? `Linked to ${devices}` : `${phase} · linked to ${devices}`;
 }
 
 /** The standing for a screen reader, always said. */

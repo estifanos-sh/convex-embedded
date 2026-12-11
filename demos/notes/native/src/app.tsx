@@ -4,7 +4,12 @@ import { StatusBar } from "expo-status-bar";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { BackHandler, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
-import { ScreenStack, ScreenStackHeaderRightView, ScreenStackItem } from "react-native-screens";
+import {
+  ScreenStack,
+  ScreenStackHeaderLeftView,
+  ScreenStackHeaderRightView,
+  ScreenStackItem,
+} from "react-native-screens";
 
 import { QueryBoundary } from "./boundary";
 import { account, client, navigator } from "./client";
@@ -20,7 +25,8 @@ import {
   GlassBar,
   HomeHead,
   HomeList,
-  MoreButton,
+  AccountButton,
+  SyncBadge,
   Sidebar,
 } from "./home";
 import { MenuHost } from "./host";
@@ -109,19 +115,20 @@ function Shell() {
           contentStyle={styles.ground}
           headerConfig={{
             hidden: wide || !ios,
-            title: "Notes",
-            largeTitle: true,
-            largeTitleBackgroundColor: ground(colors),
-            largeTitleHideShadow: true,
-            largeTitleColor: colors.content.primary,
+            title: "",
             backgroundColor: ground(colors),
             color: colors.content.primary,
             titleColor: colors.content.primary,
             hideShadow: true,
             children: ios ? (
-              <ScreenStackHeaderRightView>
-                <MoreButton />
-              </ScreenStackHeaderRightView>
+              <>
+                <ScreenStackHeaderLeftView>
+                  <SyncBadge />
+                </ScreenStackHeaderLeftView>
+                <ScreenStackHeaderRightView>
+                  <AccountButton />
+                </ScreenStackHeaderRightView>
+              </>
             ) : undefined,
           }}
           screenId="workspace"

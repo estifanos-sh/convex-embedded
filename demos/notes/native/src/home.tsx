@@ -9,10 +9,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { account, menus, navigator } from "./client";
 import { Icon } from "./icon";
+import { Person } from "./mark";
 import { why } from "./refusal";
 import { createPage, createSpace, named, openMenu } from "./commands";
 import { SpaceBoundary, useSpaceName } from "./space-name";
-import { sentence, spoken, useStanding, explain } from "./stance";
+import { badge, sentence, spoken, useStanding, explain, type Stance } from "./stance";
 import {
   corner,
   icon,
@@ -42,8 +43,8 @@ function useName(): string {
 
 /**
  * Home: what needs you first, in plain words (a write the deployment refused), then the spaces
- * and the pages opened last. Everything else is quiet: the standing speaks only when it has
- * something to say.
+ * and the pages opened last. On iOS the badge over the list says how sync stands; Android's
+ * standing speaks only when it has something to say.
  */
 export function HomeList() {
   const styles = sheets[useScheme()];
@@ -53,7 +54,7 @@ export function HomeList() {
   const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
   return (
     <View style={styles.list}>
-      {line === null ? null : (
+      {ios || line === null ? null : (
         <Pressable
           accessibilityLiveRegion="polite"
           disabled={state.failure === null}
@@ -65,13 +66,12 @@ export function HomeList() {
       {(visits?.page ?? []).map(({ page }) => (
         <Refused key={page._id} page={page._id} space={page.space} title={named(page)} />
       ))}
-      <Section title="Spaces" />
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />
       ) : spaces.results.length === 0 ? (
         <Empty
-          body="A space holds pages: shared with the people you invite, or private and sealed to your devices."
-          title="No spaces yet"
+          body="A space holds your pages. Seal it to your own devices, or share it with people you invite."
+          title="Make your first space"
         >
           <Button label="New space" onPress={createSpace} />
           <Button
@@ -90,16 +90,7 @@ export function HomeList() {
         </Group>
       )}
       <Favorites />
-      {visits === undefined || visits.page.length === 0 ? null : (
-        <>
-          <Section title="Recent" />
-          <Group>
-            {visits.page.map(({ page }) => (
-              <PageRow key={page._id} page={page} />
-            ))}
-          </Group>
-        </>
-      )}
+      <Recent homes={new Set(spaces.results.map((each) => each.space.home))} />
     </View>
   );
 }
@@ -128,22 +119,67 @@ function PageRow({
   );
 }
 
+/** The pages this device opened last, leaving out a space's own home, which its row opens. */
+function Recent({ homes }: { homes: ReadonlySet<Id<"pages"> | undefined> }) {
+  const visits = useQuery(recentList, { paginationOpts: { numItems: RECENT, cursor: null } });
+  const shown = (visits?.page ?? []).filter(({ page }) => !homes.has(page._id));
+  if (shown.length === 0) return null;
+  return (
+    <>
+      <Section title="Recent" />
+      <Group>
+        {shown.map(({ page }) => (
+          <PageRow key={page._id} page={page} />
+        ))}
+      </Group>
+    </>
+  );
+}
+
+/** A space in Home's list: sealed or shared at a glance, its name, and whether you only read it. */
 function SpaceRow({ space }: { space: Space }) {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
   const name = useSpaceName(space);
+  const sealed = space.space.kind === "private";
+  const detail = [sealed ? "Sealed" : "Shared", space.member.role === "viewer" ? "View only" : null]
+    .filter((part) => part !== null)
+    .join(" · ");
   return (
     <Row
       chevron
-      detail={ios ? undefined : space.space.kind === "private" ? "Private" : undefined}
+      detail={detail}
+      leading={
+        <View style={styles.tile}>
+          <Icon
+            color={colors.content.primary}
+            medium
+            name={sealed ? "sealed" : "shared"}
+            size={icon.md}
+          />
+        </View>
+      }
       onPress={() => navigator.push({ kind: "space", space: space.space._id })}
       title={name ?? ""}
-      value={ios && space.space.kind === "private" ? "Private" : undefined}
     />
   );
 }
 
 /** A private space this device cannot open yet: its name is sealed with its pages. */
 function SealedSpace() {
-  return <Row detail="It opens once one of your devices adds this one." title="Private space" />;
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  return (
+    <Row
+      detail="It opens once one of your devices adds this one."
+      leading={
+        <View style={styles.tile}>
+          <Icon color={colors.content.primary} medium name="sealed" size={icon.md} />
+        </View>
+      }
+      title="Private space"
+    />
+  );
 }
 
 function Favorites() {
@@ -303,7 +339,67 @@ export function HomeHead() {
   );
 }
 
-/** iOS's trailing bar item: the account's menu. */
+/**
+ * iOS's leading bar item: how sync stands in a few words, always shown (Up to date, Offline,
+ * Linked to 1 device). It opens Settings, which says it whole, or why sync stopped.
+ */
+export function SyncBadge() {
+  const colors = usePalette();
+  const styles = sheets[useScheme()];
+  const state = useStanding();
+  const quiet = state.kind === "synced" && state.links === 0;
+  const color = quiet ? colors.content.secondary : colors.content.primary;
+  return (
+    <Pressable
+      accessibilityHint={sentence(state) ?? undefined}
+      accessibilityLabel={badge(state)}
+      accessibilityRole="button"
+      hitSlop={8}
+      onPress={() =>
+        state.failure === null ? navigator.push({ kind: "settings" }) : explain(state)
+      }
+      style={styles.badge}
+    >
+      <Icon color={color} medium name={glyph(state)} size={icon.sm} />
+      <Text numberOfLines={1} style={[text.subhead, styles.badgeText, { color }]}>
+        {badge(state)}
+      </Text>
+    </Pressable>
+  );
+}
+
+function glyph(state: Stance): "nearby" | "synced" | "unsettled" | "offline" | "refused" {
+  if (state.links > 0) return "nearby";
+  switch (state.kind) {
+    case "synced":
+      return "synced";
+    case "unsettled":
+    case "dialed":
+      return "unsettled";
+    case "stopped":
+      return "refused";
+    default:
+      return "offline";
+  }
+}
+
+/** iOS's trailing bar item: the account's mark, which opens its menu. */
+export function AccountButton() {
+  const name = useName();
+  const state = useStanding();
+  return (
+    <Pressable
+      accessibilityLabel={`${name}, ${spoken(state)}`}
+      accessibilityRole="button"
+      hitSlop={8}
+      onPress={() => openMenu(name, state)}
+    >
+      <Person name={name} size={32} />
+    </Pressable>
+  );
+}
+
+/** A wide window's sidebar head: the account's menu. */
 export function MoreButton() {
   const name = useName();
   const state = useStanding();
@@ -342,7 +438,7 @@ export const fabRoom = 56 + 2 * space.lg;
 
 function sheet(colors: Palette) {
   return StyleSheet.create({
-    list: { paddingBottom: space.xxl },
+    list: { paddingTop: ios ? space.sm : 0, paddingBottom: space.xxl },
     ink: { color: colors.content.primary },
     muted: { color: colors.content.secondary },
     standing: {
@@ -351,6 +447,22 @@ function sheet(colors: Palette) {
       color: colors.content.secondary,
     },
     needs: { paddingTop: space.sm },
+    tile: {
+      width: 36,
+      height: 36,
+      alignItems: "center",
+      justifyContent: "center",
+      borderRadius: 9,
+      borderCurve: "continuous",
+      backgroundColor: colors.background.inset,
+    },
+    badge: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: space.xs,
+      paddingHorizontal: space.xs,
+    },
+    badgeText: { fontWeight: "500" },
     dot: {
       width: 8,
       height: 8,
