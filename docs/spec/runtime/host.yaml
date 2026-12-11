@@ -46,6 +46,15 @@ Opened:
     `release` is called once, last, after the store has closed or failed to open.
   from: [Loop, Settled, sync/keys.Slot]
 
+Selected:
+  rule: >-
+    The selector a store caches its last accepted identity under is the file name of the one its
+    platform names, which a store moved to another directory keeps, as its slot's name does
+    (storage/cipher.md, Key): iOS moves an app's data container to a new path at an update, and a
+    selector that moved with it would find no identity, so a signed-in store would open signed out
+    and wait on the deployment to admit its own user (sync/auth/admit.yaml, First, Set).
+  from: [Opened, storage/cipher.Key, sync/auth/admit.First, principles.Deterministic]
+
 Numbered:
   rule: >-
     Inputs a platform gives are queued for the core's next turn: the completions of the effects it
