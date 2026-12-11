@@ -134,6 +134,7 @@ internal class Sockets(private val owner: Owner) {
   }
 
   fun connect(socket: Long, url: String, convexClientHeader: String) {
+    Platform.mark("dial")
     val was = state
     state = State.Down
     when (was) {
@@ -180,7 +181,10 @@ internal class Sockets(private val owner: Owner) {
     when (val now = held.link.get()) {
       is Link.Open, is Link.Framed -> {
         if (now.socket != socket) return
-        if (held.web.send(message)) return
+        if (held.web.send(message)) {
+          if (now is Link.Open) Platform.mark("sent")
+          return
+        }
         drop(held, null, null)
         owner.give(CoreInput.Closed(socket, reason))
       }

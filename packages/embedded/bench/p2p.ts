@@ -12,6 +12,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -22,7 +23,7 @@ import {
 } from "node:fs";
 import { createServer, connect, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -720,6 +721,11 @@ try {
           const file = join(logs, `${String(process.pid)}-${String(at)}-${host.name}.log`);
           writeFileSync(file, host.lines.all.map((l) => `${String(l.at)} ${l.message}`).join("\n"));
         }
+        // `tools/backend.ts` deletes its scratch directory, `backend.log` beside the database, on close.
+        copyFileSync(
+          join(dirname(backend.database), "backend.log"),
+          join(logs, `${String(process.pid)}-${String(at)}-backend.log`),
+        );
         result.logs = join(logs, `${String(process.pid)}-${String(at)}-*.log`);
       }
       await Promise.all([a.close(), b.close()]);

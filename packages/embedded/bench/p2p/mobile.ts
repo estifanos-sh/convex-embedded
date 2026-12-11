@@ -263,10 +263,16 @@ export class AndroidHost implements Host {
       ).trim();
       await adb("reverse", `tcp:${new URL(relay).port}`, `tcp:${new URL(relay).port}`);
       const skew = await AndroidHost.skew(serial);
+      // The Kotlin host's socket marks: dialed, connected, sent before the first frame, framed.
+      await adb("shell", "setprop", "log.tag.ConvexEmbedded", "D");
       await adb("logcat", "-c");
-      const stream = spawn(ADB, ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`], {
-        stdio: ["ignore", "pipe", "ignore"],
-      });
+      const stream = spawn(
+        ADB,
+        ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`, "ConvexEmbedded:D"],
+        {
+          stdio: ["ignore", "pipe", "ignore"],
+        },
+      );
       return new AndroidHost(name, serial, bundle, user, drill, child, stream, skew);
     } catch (error) {
       await adb("emu", "kill").catch(() => "");
