@@ -25,10 +25,12 @@ struct HomeScreen: View {
         Button {
           workspace.show(.settings)
         } label: {
-          PersonMark(user: workspace.user, name: workspace.name, size: 30)
+          PersonMark(user: workspace.user, name: workspace.name, size: 32)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Settings, signed in as \(workspace.name)")
       }
+      .sharedBackgroundVisibility(.hidden)
       DefaultToolbarItem(kind: .search, placement: .bottomBar)
       ToolbarSpacer(.fixed, placement: .bottomBar)
       ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace) }

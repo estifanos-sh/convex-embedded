@@ -296,7 +296,8 @@ struct DeviceMark: View {
   }
 }
 
-/// A person: their initial on a disc in their hue, keyed by their user id.
+/// A person: their initial on a disc in their hue, keyed by their user id. The disc alone sizes the
+/// mark, so neither the initial nor Dynamic Type nor a toolbar's proposal can stretch it.
 struct PersonMark: View {
   let user: String
   let name: String
@@ -304,11 +305,18 @@ struct PersonMark: View {
 
   var body: some View {
     let hue = MarkShape.decode(user, subject: .person).map { Theme.deviceHues[$0.hue] } ?? Theme.contentSecondary
-    Text(String(name.prefix(1)).uppercased())
-      .font(.system(size: size * 0.46, weight: .semibold))
-      .foregroundStyle(Theme.contentOnAccent)
+    Circle()
+      .fill(hue)
+      .overlay {
+        Text(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).uppercased())
+          .font(.system(size: size * 0.46, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.5)
+          .foregroundStyle(Theme.contentOnAccent)
+      }
       .frame(width: size, height: size)
-      .background(hue, in: Circle())
+      .clipShape(.circle)
+      .fixedSize()
       .accessibilityHidden(true)
   }
 }
