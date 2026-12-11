@@ -1,38 +1,29 @@
-//! The one container format of a device's pack: ICU's common data file (`udata.cpp`'s offset
-//! table), which is what Convex's runtime hands V8 as `icudtl.dat`. A file is one section, and its
-//! items are the pack's entries `<section>/<item>`. The host installs the file beside the engine
-//! and the pack reads from it the range of an item, at the item's first use and never before, so
-//! an engine that never touches `Intl` holds none of ICU's data.
+//! docs/spec/runtime/pack/dat.yaml, Container, Leased
 
 use std::sync::Arc;
 
 use crate::{Error, Held, Lease, Name, Pack};
 
-/// The size of the header `encode` writes: the `DataHeader` ICU's loader reads (its size, the
-/// magic, then a `UDataInfo`), padded to 16 bytes.
+/// docs/spec/runtime/pack/dat.yaml, Container
 const HEADER: u8 = 32;
 
-/// The installed file's bytes by range: mapped natively, read from the origin-private file system's
-/// synchronous access handle in the browser's worker, or held in memory.
+/// docs/spec/runtime/pack/dat.yaml, Leased
 pub trait Source {
-    /// The file's length.
+    /// docs/spec/runtime/pack/dat.yaml, Leased
     fn size(&self) -> Result<u64, Error>;
 
-    /// The `length` bytes at `at`, 16-byte aligned when `at` is a multiple of 16 unless the source
-    /// is [`Memory`], whose bytes are as aligned as the host's.
+    /// docs/spec/runtime/pack/dat.yaml, Leased
     fn lease(&self, at: u64, length: usize) -> Result<Lease, Error>;
 }
 
-/// The items of a common data file (`udata.cpp`'s offset-table format, little-endian): a header
-/// whose first `u16` is its size, then at that offset the item count, each item's name and data
-/// offsets (both from the table), the names, and the items, each running to the next one's offset.
+/// docs/spec/runtime/pack/dat.yaml, Container
 pub struct Dat<S> {
     source: S,
-    /// The name of the entries the file holds, `icu` for the ICU data.
+    /// docs/spec/runtime/pack/dat.yaml, Container
     section: String,
-    /// The file's own name for the package its items sit under (`icudt77l`).
+    /// docs/spec/runtime/pack/dat.yaml, Container
     package: Vec<u8>,
-    /// The file up to its first item: the header, the table and the names.
+    /// docs/spec/runtime/pack/dat.yaml, Container
     head: Vec<u8>,
     table: usize,
     count: usize,
@@ -40,7 +31,7 @@ pub struct Dat<S> {
 }
 
 impl<S: Source> Dat<S> {
-    /// The data file `source` holds as the pack's `section`, or why it is none.
+    /// docs/spec/runtime/pack/dat.yaml, Container, Checked
     pub fn open(section: &str, source: S) -> Result<Self, Error> {
         let malformed = || Error::Malformed(format!("the {section} data file"));
         let size = source.size()?;
@@ -83,8 +74,7 @@ impl<S: Source> Dat<S> {
         usize::try_from(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?)).ok()
     }
 
-    /// The `at`th item's name. Every offset the file holds is checked: a section may arrive from
-    /// elsewhere than this build, and an offset past the head answers no name rather than a fault.
+    /// docs/spec/runtime/pack/dat.yaml, Checked
     fn name(&self, at: usize) -> Option<&[u8]> {
         let entry = self.table + 4 + 8 * at;
         let start = self
@@ -94,7 +84,7 @@ impl<S: Source> Dat<S> {
         Some(rest.split(|&byte| byte == 0).next().unwrap_or_default())
     }
 
-    /// The `at`th item's data offset from the file's start.
+    /// docs/spec/runtime/pack/dat.yaml, Checked
     fn data(&self, at: usize) -> Option<u64> {
         if at == self.count {
             return Some(self.size);
@@ -106,7 +96,7 @@ impl<S: Source> Dat<S> {
         )
     }
 
-    /// The index of the item `wanted` names, by the table's order (`strcmp`'s).
+    /// docs/spec/runtime/pack/dat.yaml, Checked
     fn find(&self, wanted: &[u8]) -> Option<usize> {
         let (mut low, mut high) = (0, self.count);
         while low < high {
@@ -143,13 +133,11 @@ impl<S: Source> Pack for Dat<S> {
     }
 }
 
-/// A range of a file mapped read-only into memory: a lease is a range of the mapping, which stays
-/// mapped until the pack and every lease are dropped. The installed file is immutable: one that
-/// shrinks under the mapping is a packaging bug that faults the process.
+/// docs/spec/runtime/pack/dat.yaml, Mapped
 #[cfg(unix)]
 pub struct Mapped {
     map: Arc<Map>,
-    /// The range's first byte within the mapping, which starts on a page.
+    /// docs/spec/runtime/pack/dat.yaml, Mapped
     skew: usize,
     length: usize,
 }
@@ -160,18 +148,17 @@ struct Map {
     length: usize,
 }
 
-// SAFETY: the mapping is read-only and never remapped, so shared references to its bytes are sound
-// from any thread.
+// SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
 #[cfg(unix)]
 unsafe impl Send for Map {}
-// SAFETY: as for `Send`.
+// SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
 #[cfg(unix)]
 unsafe impl Sync for Map {}
 
 #[cfg(unix)]
 impl Drop for Map {
     fn drop(&mut self) {
-        // SAFETY: `base` and `length` are what `mmap` answered, unmapped once.
+        // SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
         unsafe { libc::munmap(self.base.cast_mut().cast(), self.length) };
     }
 }
@@ -186,15 +173,14 @@ struct Range {
 #[cfg(unix)]
 impl Held for Range {
     fn bytes(&self) -> &[u8] {
-        // SAFETY: `lease` checked the range lies inside the mapping, which this holds mapped.
+        // SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
         unsafe { std::slice::from_raw_parts(self.map.base.add(self.at), self.length) }
     }
 }
 
 #[cfg(unix)]
 impl Mapped {
-    /// The `length` bytes at `offset` of the file at `path`, mapped. An Android asset is such a
-    /// range of the application's package.
+    /// docs/spec/runtime/pack/dat.yaml, Mapped
     pub fn open(path: &str, offset: u64, length: u64) -> Result<Self, Error> {
         use std::os::fd::AsRawFd;
         let malformed = || Error::Malformed(path.to_owned());
@@ -203,7 +189,7 @@ impl Mapped {
         if length == 0 || file.metadata().map_err(|_| malformed())?.len() < end {
             return Err(malformed());
         }
-        // SAFETY: `sysconf` reads a constant.
+        // SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .ok()
             .filter(|page| *page > 0)
@@ -214,8 +200,7 @@ impl Mapped {
             usize::try_from(length).map_err(|_| malformed())?,
             usize::try_from(end - offset + skew).map_err(|_| malformed())?,
         );
-        // SAFETY: a read-only private mapping of a file this holds open, whose range the file
-        // holds; the answer is checked.
+        // SAFETY: docs/spec/runtime/pack/dat.yaml, Mapped
         let base = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -259,11 +244,10 @@ impl Source for Mapped {
     }
 }
 
-/// A file the host holds in memory, whole: a lease is a range of it, which stays alive until the
-/// source and every lease are dropped.
+/// docs/spec/runtime/pack/dat.yaml, Leased
 pub struct Memory(Arc<Image>);
 
-/// The host's bytes, which a lease shares without copying them.
+/// docs/spec/runtime/pack/dat.yaml, Leased
 struct Image(Vec<u8>);
 
 impl Memory {
@@ -309,14 +293,7 @@ impl Source for Memory {
     }
 }
 
-/// The data file of `items`, each a name and its bytes, as the pack's `section`: the file
-/// [`Dat::open`] reads and ICU's own tools list, its items sorted by name and packed one against
-/// the next, so an item's length is exact: bytecode is read to the byte (QuickJS checksums all it
-/// is given), and ICU's own aligned items are the only padded ones.
-///
-/// # Errors
-/// [`Error::Malformed`] for no items, a name that is no [`Name`] under the section, a name twice,
-/// or a file past what the format's 32-bit offsets reach.
+/// docs/spec/runtime/pack/dat.yaml, Encoded
 pub fn encode(section: &str, mut items: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, Error> {
     let malformed = || Error::Malformed(format!("the {section} data file"));
     items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -338,8 +315,7 @@ pub fn encode(section: &str, mut items: Vec<(String, Vec<u8>)>) -> Result<Vec<u8
     let offset = |at: usize| u32::try_from(at - header).map_err(|_| malformed());
     let mut out = Vec::new();
     out.extend_from_slice(&[HEADER, 0, 0xda, 0x27]);
-    // `UDataInfo`: its size, no big-endian, the ASCII charset family, two-byte `UChar`s, then the
-    // format `CmnD` at version 1 and a data version of 1.
+    // docs/spec/runtime/pack/dat.yaml, Container
     out.extend_from_slice(&[20, 0, 0, 0, 0, 0, 2, 0]);
     out.extend_from_slice(b"CmnD");
     out.extend_from_slice(&[1, 0, 0, 0, 1, 0, 0, 0]);

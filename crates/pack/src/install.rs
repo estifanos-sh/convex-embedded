@@ -1,10 +1,4 @@
-//! Placing a pack: copying the files a build put where nothing maps them (an Android package's
-//! assets, compressed or not, an application bundle, a development server's URLs) into a directory
-//! of the device's own, where [`crate::Folder`] maps them. Each file streams into a sibling `.part`, is
-//! verified as it streams against the digest its name spells ([`Verifier`]) and only then renamed
-//! to that name, so a file under a trusted name is always whole and its own
-//! (docs/spec/runtime/pack/place.yaml, Placed). The manifest is written last, so a directory holding
-//! it holds every section it names.
+//! docs/spec/runtime/pack/place.yaml, Placed, Copied
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write as _};
@@ -12,25 +6,24 @@ use std::path::{Path, PathBuf};
 
 use crate::{Digest, Error, Manifest, Verifier};
 
-/// The manifest's file name in a build's output and in a directory placed from one.
+/// docs/spec/runtime/pack/place.yaml, Origin
 const MANIFEST: &str = "manifest";
 
-/// The suffix of a manifest named by its digest, as every pack but the bundled one is placed.
+/// docs/spec/runtime/pack/manifest.yaml, Digest
 const MANIFESTS: &str = ".manifest";
 
-/// The suffix of a file being written, renamed away once whole and verified.
+/// docs/spec/runtime/pack/place.yaml, Copied
 const PART: &str = ".part";
 
-/// What a copy reads and writes at a time, so placing a section holds this much of it.
+/// docs/spec/runtime/pack/place.yaml, Copied
 const CHUNK: usize = 64 * 1024;
 
-/// Where a build put a pack's files, each read once by its name in the packer's output: the
-/// `manifest` and each section's `<digest>.sec`.
+/// docs/spec/runtime/pack/place.yaml, Origin
 pub trait Origin {
     fn open(&self, file: &str) -> Result<Box<dyn Read + '_>, Error>;
 }
 
-/// A directory of the build's files: the packer's output, or an application bundle's resources.
+/// docs/spec/runtime/pack/place.yaml, Origin
 pub struct Directory(PathBuf);
 
 impl Directory {
@@ -48,9 +41,7 @@ impl Origin for Directory {
     }
 }
 
-/// The directory a native build put a pack in, each file the caller renames read under its name
-/// there (Convex's ICU data, which a package ships as `icu.dat`; a manifest a JavaScript bundle's
-/// build named by its digest) and every other under its name in the packer's output.
+/// docs/spec/runtime/pack/place.yaml, Origin
 pub struct Renamed {
     pub files: Vec<(String, String)>,
     pub rest: Box<dyn Origin + Send>,
@@ -65,8 +56,7 @@ impl Origin for Renamed {
     }
 }
 
-/// A file being placed: its bytes are appended as they arrive, and its part path is removed when
-/// it drops, which after [`Install::seal`] renamed it away holds nothing.
+/// docs/spec/runtime/pack/place.yaml, Copied
 pub struct Part {
     file: String,
     path: PathBuf,
@@ -75,8 +65,7 @@ pub struct Part {
 }
 
 impl Part {
-    /// # Errors
-    /// [`Error::Unwritten`] when the directory refuses the write.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn write(&mut self, piece: &[u8]) -> Result<(), Error> {
         self.out
             .write_all(piece)
@@ -99,38 +88,32 @@ impl Drop for Part {
     }
 }
 
-/// The directory a pack is placed in, which holds the manifest, its sections and nothing else.
+/// docs/spec/runtime/pack/place.yaml, Copied
 pub struct Install {
     dir: PathBuf,
 }
 
 impl Install {
-    /// # Errors
-    /// [`Error::Unwritten`] when the directory cannot be made.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, Error> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir).map_err(|error| unwritten(&dir, &error))?;
         Ok(Self { dir })
     }
 
-    /// The manifest's path when it was placed from a build's output: the root a core installs.
+    /// docs/spec/runtime/pack/place.yaml, Origin
     #[must_use]
     pub fn root(&self) -> PathBuf {
         self.dir.join(MANIFEST)
     }
 
-    /// Whether `file` is placed already: a name that spells a digest was verified when it was
-    /// placed, so it is trusted as it stands.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     #[must_use]
     pub fn holds(&self, file: &str) -> bool {
         self.dir.join(file).is_file()
     }
 
-    /// Begins placing `file`, whose name spells the digest of its bytes.
-    ///
-    /// # Errors
-    /// [`Error::Malformed`] for a name that is no digest's, [`Error::Unwritten`] when the directory
-    /// refuses the file.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn part(&self, file: &str) -> Result<Part, Error> {
         self.begin(file, Some(Verifier::new(file)?))
     }
@@ -148,12 +131,7 @@ impl Install {
         })
     }
 
-    /// Puts `part` on disk, verifies it against the digest its name spells and renames it to that
-    /// name.
-    ///
-    /// # Errors
-    /// [`Error::Malformed`] for bytes that are not the file's, [`Error::Unwritten`] when the
-    /// directory refuses the write; the part is removed either way.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn seal(&self, mut part: Part) -> Result<(), Error> {
         part.out
             .sync_all()
@@ -165,15 +143,7 @@ impl Install {
         std::fs::rename(&part.path, &path).map_err(|error| unwritten(&path, &error))
     }
 
-    /// Places the pack `origin` holds, built for `engine`, and answers its manifest. A section
-    /// whose file is placed already is kept; a directory whose manifest is `origin`'s already is
-    /// left as it is. After the manifest is written, the directory keeps what [`Kept`] keeps of
-    /// the new pack, which is bundled and current, and of the one it replaced.
-    ///
-    /// # Errors
-    /// [`Error::Engine`] for a pack of another engine, [`Error::Incomplete`] for a file `origin`
-    /// lacks or cannot read whole, [`Error::Malformed`] for a manifest that is none or a section
-    /// that is not the one it names, [`Error::Unwritten`] when the directory refuses a write.
+    /// docs/spec/runtime/pack/place.yaml, Origin, Bundled
     pub fn place(&self, origin: &dyn Origin, engine: &Digest) -> Result<Manifest, Error> {
         let mut bytes = Vec::new();
         origin
@@ -204,9 +174,7 @@ impl Install {
         Ok(manifest)
     }
 
-    /// Deletes every file of the directory `kept` refuses: a section of an earlier build, or a
-    /// part a process ended before it was sealed. A file that will not go stays until the next
-    /// placing, since nothing reads a file no manifest names.
+    /// docs/spec/runtime/pack/place.yaml, Pruned
     pub fn prune(&self, kept: &dyn Fn(&str) -> bool) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -225,12 +193,7 @@ impl Install {
     }
 }
 
-/// The files a directory of packs keeps when it prunes: the pack the application bundled, which
-/// is the floor a device that never connects runs; the current one; and the one before it, so a
-/// deployment that names it again (a rollback) needs no download
-/// (docs/spec/runtime/pack/place.yaml, Kept).
-/// Each pack keeps its sections and its manifest, the bundled one under `manifest` and every
-/// other under `<digest>.manifest`.
+/// docs/spec/runtime/pack/place.yaml, Kept, Pruned
 pub struct Kept {
     files: Vec<String>,
 }
@@ -253,7 +216,7 @@ impl Kept {
         Self { files }
     }
 
-    /// Whether the file `file` of the directory is one a kept pack names.
+    /// docs/spec/runtime/pack/place.yaml, Pruned
     #[must_use]
     pub fn holds(&self, file: &str) -> bool {
         self.files

@@ -1,13 +1,11 @@
-//! An Android package's stored entries as a pack's files: the package is a zip archive, and an
-//! asset its build stored uncompressed is a range of it, mapped where it lies
-//! (docs/spec/runtime/pack/place.yaml, Placed).
+//! docs/spec/runtime/pack/dat.yaml, Archive
 
 use std::fs::File;
 use std::os::unix::fs::FileExt as _;
 
 use crate::Error;
 
-/// The end of central directory record's signature, fixed size and the comment it may end with.
+/// docs/spec/runtime/pack/dat.yaml, Archive
 const END: u32 = 0x0605_4b50;
 const END_SIZE: usize = 22;
 const COMMENT: usize = 0xffff;
@@ -17,11 +15,10 @@ const CENTRAL_SIZE: usize = 46;
 const LOCAL: u32 = 0x0403_4b50;
 const LOCAL_SIZE: usize = 30;
 
-/// The compression method of an entry stored as it is.
+/// docs/spec/runtime/pack/dat.yaml, Archive
 const STORED: u16 = 0;
 
-/// The entries of the archive at `path` under the directory `dir`, each by its name in that
-/// directory with the range of the archive its bytes occupy.
+/// docs/spec/runtime/pack/dat.yaml, Archive
 pub(crate) struct Archive {
     pub(crate) path: String,
     size: u64,
@@ -29,9 +26,7 @@ pub(crate) struct Archive {
 }
 
 impl Archive {
-    /// # Errors
-    /// [`Error::Incomplete`] for an archive that cannot be read, [`Error::Malformed`] for one that is
-    /// no zip archive, a zip64 one, or one whose entry under `dir` is compressed.
+    /// docs/spec/runtime/pack/dat.yaml, Archive
     pub(crate) fn open(path: &str, dir: &str) -> Result<Self, Error> {
         let file = File::open(path).map_err(|_| Error::Incomplete(path.to_owned()))?;
         let size = file
@@ -119,7 +114,7 @@ impl Archive {
         })
     }
 
-    /// Where the entry `file` lies in the archive and its length.
+    /// docs/spec/runtime/pack/dat.yaml, Archive
     pub(crate) fn find(&self, file: &str) -> Result<(u64, u64), Error> {
         self.entries
             .binary_search_by(|(name, _, _)| name.as_str().cmp(file))
@@ -129,7 +124,7 @@ impl Archive {
             .ok_or_else(|| Error::Incomplete(file.to_owned()))
     }
 
-    /// The whole of the entry `file`.
+    /// docs/spec/runtime/pack/dat.yaml, Archive
     pub(crate) fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         let (at, length) = self.find(file)?;
         let opened = File::open(&self.path).map_err(|_| Error::Incomplete(file.to_owned()))?;

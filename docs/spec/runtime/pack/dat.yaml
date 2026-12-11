@@ -1,0 +1,61 @@
+# Dat: the one container format of a pack's sections, ICU's common data file, and how a host lends
+# a section's bytes.
+
+Container:
+  rule: >-
+    Every section of a pack is one file in ICU's common data format (`udata.cpp`'s offset table,
+    little-endian), which is what Convex's runtime hands V8 as `icudtl.dat`: a header whose first
+    `u16` is its size (the `DataHeader` ICU's loader reads, its size, the magic and a `UDataInfo` of
+    no big-endian, the ASCII charset family, two-byte `UChar`s and the format `CmnD` at version 1,
+    padded to 32 bytes), then the item count, each item's name and data offsets from the table, the
+    names, and the items, each running to the next one's offset. A file is one section, named in it
+    as its package (`icudt77l`), and its items are the pack's entries `<section>/<item>`.
+  from: [runtime/pack/manifest.Ready]
+  source:
+    - name: ICU common data
+      what: the offset-table format of `udata.cpp` that ICU's own tools list and its loader reads
+      url: https://unicode-org.github.io/icu/userguide/icu_data/
+
+Encoded:
+  rule: >-
+    A build writes a section's items sorted by name, by the table's `strcmp` order, and packed one
+    against the next, so an item's length is exact: bytecode is read to the byte (QuickJS checksums
+    all it is given), and ICU's own aligned items are the only padded ones. A file with no items, a
+    name that is no entry name under the section, a name twice, or a file past what the format's
+    32-bit offsets reach is refused `Malformed`.
+  from: [Container]
+
+Checked:
+  rule: >-
+    Every offset a section's file holds is checked before it is read, since a section may arrive
+    from elsewhere than this build: an offset past the head answers no name, never a fault, and an
+    item is found by its name in the table's order.
+  from: [Container, principles.Typed]
+
+Leased:
+  rule: >-
+    A host lends a section's bytes by range, at an item's first use and never before, so an engine
+    that never touches `Intl` holds none of ICU's data: mapped read-only natively, read from the
+    origin-private file system's synchronous access handle in the browser's worker, or held in
+    memory whole. A range at a multiple of 16 is 16-byte aligned, as ICU requires, unless the host
+    holds the file in memory, whose bytes are as aligned as the host's; bytes held in memory are
+    shared by every lease, never copied.
+  from: [Container, principles.Cost]
+
+Mapped:
+  rule: >-
+    A mapped section is a read-only private mapping of the file's range, starting on a page, which
+    stays mapped until the pack and every lease of it are dropped, and is unmapped once. It is never
+    remapped, so its bytes are shared from any thread, and a lease is a range of it checked to lie
+    inside it. The installed file is immutable: one that shrinks under the mapping is a packaging
+    bug that faults the process. An Android asset is such a range of the application's package.
+  from: [Leased]
+
+Archive:
+  rule: >-
+    An Android package is a zip archive, and an asset its build stored uncompressed is a range of
+    it, mapped where it lies: the archive's end of central directory record names each entry under
+    the pack's directory with the range its bytes occupy. An archive that cannot be read is refused
+    `Incomplete`, and one that is no zip archive, a zip64 one, or one whose entry under the
+    directory is compressed `Malformed`.
+  from: [Mapped, runtime/pack/place.Placed]

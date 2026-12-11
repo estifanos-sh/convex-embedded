@@ -25,3 +25,79 @@ Absent:
     past every catch, never rerun; a module graph that failed to link fails every later evaluation
     alike.
   from: [Ready, errors/codes.Invariant]
+
+Pack:
+  rule: >-
+    A pack is the immutable bytes a build installed beside the engine (the application's bytecode,
+    the shim's, and Convex's ICU data), each under an entry name, every section one file named by
+    its digest beside the manifest. A primitive reads it synchronously at the first use of an entry
+    and holds the bytes it is lent for as long as it uses them: the read answers the bytes, or that
+    the section holds no such item, or fails because no section is the name's, a packaging bug.
+  from: [Ready, runtime/pack/dat.Container]
+
+Name:
+  rule: >-
+    An entry's name is `/`-separated segments of ASCII letters, digits, `_`, `-` and `.`, none of
+    them empty, `.` or `..` (`icu/coll/de.res`); a section's name is one such segment of at most 255
+    bytes.
+  from: [Pack]
+
+Digest:
+  rule: >-
+    A digest is SHA-256, spelled as 64 lowercase hexadecimal digits; any other text spells none, and
+    a build constant that spells none fails the build as it is evaluated. A file a pack places is
+    named by the digest of its bytes: a section's `<digest>.sec`, and every manifest but the
+    bundled one's `<digest>.manifest`, the digest of its bytes naming the pack.
+  from: [Pack, Verified]
+
+Lease:
+  rule: >-
+    Bytes a pack answered stay where they are until their lease drops, the event that releases
+    them: natively a range of the host's read-only mapping, whose drop costs nothing; in the browser
+    one 16-byte-aligned allocation of 16-byte words in the engine's linear memory, which its drop
+    frees.
+  from: [Pack, runtime/pack/dat.Leased]
+
+Layout:
+  rule: >-
+    A manifest's bytes, little-endian: the engine digest (the `runtime` contract the bytecode was
+    compiled under), the application's module graph hash and store schema hash, 32 bytes each; the
+    section count, one byte; for each section in ascending order of names, its name (a length byte,
+    then one segment of an entry name), the SHA-256 of its file and the file's length, 8 bytes; a
+    byte, 0 when nothing follows and 1 when the developer's Ed25519 public key and its signature of
+    every byte before it, the key's included, follow, 32 and 64 bytes. The engine digest comes first
+    and is the format's version: a manifest of any other engine is refused before it is read on, and
+    a change to this layout rotates the contract. A manifest with no section, more than 255, or a
+    name twice is refused `Malformed`.
+  from: [Engine, runtime/pack/signature.Signed]
+
+Opened:
+  rule: >-
+    Opening a pack reads its manifest from the place its root names and checks every section it
+    names is in place at its length, opening none: a section's file is opened at the first read of
+    any of its entries, and a second reader of the same pack opens the sections it reads on its own.
+    A pack of another engine is refused `Engine`, a file not in place `Incomplete`, and a manifest
+    that is none or a section of another length `Malformed`.
+  from: [Layout, Ready, runtime/pack/dat.Leased]
+
+Folder:
+  rule: >-
+    Natively a pack's place is a directory of the host's file system, or of an Android package, its
+    sections mapped where they lie, so the operating system pages in only what a read touches; a
+    root inside a package names the package's path, then `!/`, then the root's path within it
+    (`/data/app/…/base.apk!/assets/convex-embedded.pack/manifest`). A file the host holds outside the
+    directory (the package's ICU data, which every application on Node and Bun shares) is read from
+    its own path.
+  from: [Opened, runtime/pack/dat.Mapped, runtime/pack/dat.Archive]
+
+Errors:
+  rule: >-
+    A pack answers no bytes for one reason of six: `Incomplete`, no section is the entry's or a file
+    the manifest names is not in place, a bug in the build that made it (`EMBEDDED_INVARIANT`);
+    `Engine`, a manifest of another engine, whose bytecode this engine must not read; `Absent`, the
+    section is installed and holds no such item, as ICU probes for a locale Convex's data lacks;
+    `Malformed`, a name that is none or bytes that are not what their reader's index says;
+    `Unwritten`, the directory the host places the pack in refused a write, a storage failure; and
+    `Unsigned`, a manifest the trusted key did not sign, a definition the device refuses to run
+    (`EMBEDDED_DEFINITION`).
+  from: [Absent, errors/codes.Definition, errors/codes.Invariant, runtime/pack/signature.Refused]

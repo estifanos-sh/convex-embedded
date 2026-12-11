@@ -30,3 +30,34 @@ Embed:
     An embedding command (`react-native bundle`, `expo export:embed`) naming no `--bundle-output`,
     `--platform` or, for iOS, `--assets-dest` is refused at the build; a plain `expo export` is not.
   from: [principles.Typed]
+
+Copied:
+  rule: >-
+    Placing a pack copies the files a build put where nothing maps them (an Android package's
+    assets, compressed or not, an application bundle, a development server's URLs) into a directory
+    of the device's own, which holds the manifest, its sections and nothing else. Each file streams
+    in 64 KiB at a time into a sibling `<name>.part`, verified as it streams against the digest its
+    name spells, the one hash it gets, and only then renamed to that name; a part is removed when
+    it fails or is dropped. A file already under a digest's name was verified when it was placed and
+    is trusted as it stands. A name that spells no digest, or bytes that hash to another, is refused
+    `Malformed`; a directory that refuses a write `Unwritten`.
+  from: [Placed, runtime/pack/manifest.Digest]
+
+Origin:
+  rule: >-
+    A build's pack is read once by file name in the packer's output (the `manifest` and each
+    section's `<digest>.sec`), from a directory of the build's files, or from a native build's
+    directory whose files the caller renames (Convex's ICU data, which a package ships as `icu.dat`;
+    a manifest a JavaScript bundle's build named by its digest). Placing it keeps a section already
+    placed and leaves a directory whose manifest is the origin's as it is; a pack of another engine
+    is refused `Engine`, a file the origin lacks or cannot read whole `Incomplete`.
+  from: [Copied, Bundled]
+
+Pruned:
+  rule: >-
+    Once the manifest is written, the directory deletes every file no kept pack names, each kept
+    pack's sections and its manifest (the bundled one's under `manifest`, every other's under
+    `<digest>.manifest`): a section of an earlier build, or a part a process ended before it was
+    sealed. A file that will not go stays until the next placing, since nothing reads a file no
+    manifest names.
+  from: [Kept, Copied]

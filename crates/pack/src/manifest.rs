@@ -1,30 +1,4 @@
-//! The root of an installed pack: the manifest, the one small file a host names, and the sections
-//! it names, each a [`Dat`] file placed beside it under its digest (`<digest>.sec`).
-//!
-//! A manifest's bytes, little-endian:
-//!
-//! ```text
-//! engine   32 bytes   the `runtime` contract the bytecode was compiled under
-//! graph    32 bytes   the application's module graph hash
-//! schema   32 bytes   the application's store schema hash
-//! count     1 byte    the number of sections
-//! section             for each, in ascending order of names:
-//!   name    1 byte length, then the name (one segment of a `Name`)
-//!   digest  32 bytes  the SHA-256 of the section's file
-//!   size    8 bytes   the file's length
-//! signed    1 byte    0 when nothing follows, 1 when the key and signature do
-//! key      32 bytes   the Ed25519 public key of the developer who built the pack
-//! signature 64 bytes  the key's Ed25519 signature of every byte before it, the key's included
-//! ```
-//!
-//! The engine digest comes first and is the format's version: a reader refuses a manifest of any
-//! other engine before it reads on, since QuickJS reads bytecode unchecked and a change to this
-//! layout rotates the contract (docs/spec/runtime/pack/manifest.yaml, Engine). A section is verified
-//! whole once, when the host places it; reads never hash.
-//!
-//! The signature binds a pack to the application: a device built with a key installs a pack only
-//! when [`Manifest::verify`] accepts it under the public key its build wrote into the application's
-//! own code, never one read from a pack (docs/spec/runtime/pack/signature.yaml, Trusted).
+//! docs/spec/runtime/pack/manifest.yaml, Layout, Engine; docs/spec/runtime/pack/signature.yaml, Trusted
 
 use std::rc::Rc;
 
@@ -34,10 +8,10 @@ use sha2::{Digest as _, Sha256};
 
 use crate::{Digest, Error, Lease, Name, Pack, Source};
 
-/// The extension of a section's file, whose stem is its digest in hexadecimal.
+/// docs/spec/runtime/pack/manifest.yaml, Digest
 const SECTION: &str = ".sec";
 
-/// One section a manifest names: the pack's entries `<name>/<item>`.
+/// docs/spec/runtime/pack/manifest.yaml, Layout
 #[derive(Clone)]
 pub struct Section {
     name: String,
@@ -46,8 +20,7 @@ pub struct Section {
 }
 
 impl Section {
-    /// The section `name` (one segment of a [`Name`], at most 255 bytes) of the file whose digest
-    /// and length are given, or `None` for a name that is none.
+    /// docs/spec/runtime/pack/manifest.yaml, Name, Layout
     #[must_use]
     pub fn new(name: &str, digest: Digest, size: u64) -> Option<Self> {
         (u8::try_from(name.len()).is_ok() && !name.contains('/') && Name::decode(name).is_some())
@@ -63,7 +36,7 @@ impl Section {
         &self.name
     }
 
-    /// The name of the section's file beside the manifest.
+    /// docs/spec/runtime/pack/manifest.yaml, Digest
     #[must_use]
     pub fn file(&self) -> String {
         let mut file = self.digest.hex();
@@ -72,27 +45,25 @@ impl Section {
     }
 }
 
-/// An Ed25519 public key, the half of a developer's signing key a bundled manifest carries.
+/// docs/spec/runtime/pack/signature.yaml, Signed
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Key(pub [u8; 32]);
 
 impl Key {
-    /// The key 64 lowercase hexadecimal digits spell, as a build writes it into the application,
-    /// or `None` for any other text.
+    /// docs/spec/runtime/pack/signature.yaml, Trusted
     #[must_use]
     pub fn decode(hex: &str) -> Option<Self> {
         Digest::decode(hex).map(|digest| Self(digest.0))
     }
 }
 
-/// The key a manifest names and its signature of the bytes before it.
+/// docs/spec/runtime/pack/manifest.yaml, Layout
 struct Signed {
     key: Key,
     signature: [u8; 64],
 }
 
-/// What an installed pack holds: the engine and the application it was built for, each
-/// section's digest and length, and the developer's signature when the build was given a key.
+/// docs/spec/runtime/pack/manifest.yaml, Layout
 pub struct Manifest {
     pub engine: Digest,
     pub graph: Digest,
@@ -102,10 +73,7 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// The manifest of `sections`, in any order.
-    ///
-    /// # Errors
-    /// [`Error::Malformed`] for no section, more than 255, or a name twice.
+    /// docs/spec/runtime/pack/manifest.yaml, Layout
     pub fn new(
         engine: Digest,
         graph: Digest,
@@ -126,8 +94,7 @@ impl Manifest {
         })
     }
 
-    /// Signs the manifest with the Ed25519 signing key whose 32-byte seed is `secret`, naming its
-    /// public half beside the signature.
+    /// docs/spec/runtime/pack/signature.yaml, Signed
     pub fn sign(&mut self, secret: &[u8; 32]) {
         let signing = SigningKey::from_bytes(secret);
         let key = Key(signing.verifying_key().to_bytes());
@@ -141,18 +108,13 @@ impl Manifest {
         self.signed = Some(Signed { key, signature });
     }
 
-    /// The public key the manifest is signed with, `None` for a manifest built with no key.
+    /// docs/spec/runtime/pack/signature.yaml, Signed, Unsigned
     #[must_use]
     pub fn key(&self) -> Option<&Key> {
         self.signed.as_ref().map(|signed| &signed.key)
     }
 
-    /// Whether `key` signed the manifest: the check every pack of an application built with a key
-    /// passes before any of its bytes runs.
-    ///
-    /// # Errors
-    /// [`Error::Unsigned`] for a manifest with no signature, one signed with another key, or a
-    /// signature that is not the key's over these bytes.
+    /// docs/spec/runtime/pack/signature.yaml, Verify, Refused
     pub fn verify(&self, key: &Key) -> Result<(), Error> {
         let Some(signed) = self.signed.as_ref().filter(|signed| signed.key == *key) else {
             return Err(unsigned());
@@ -189,18 +151,13 @@ impl Manifest {
         out
     }
 
-    /// The digest of the manifest's bytes, which names the pack: its file beside the sections is
-    /// `<digest>.manifest`.
+    /// docs/spec/runtime/pack/manifest.yaml, Digest
     #[must_use]
     pub fn digest(&self) -> Digest {
         Digest::of(&self.encode())
     }
 
-    /// The manifest `bytes` hold for `engine`.
-    ///
-    /// # Errors
-    /// [`Error::Engine`] for a manifest of another engine, read no further; [`Error::Malformed`]
-    /// for bytes that are no manifest.
+    /// docs/spec/runtime/pack/manifest.yaml, Layout, Engine
     pub fn decode(bytes: &[u8], engine: &Digest) -> Result<Self, Error> {
         let mut reader = Reader(bytes);
         if Digest(reader.array().ok_or_else(malformed)?) != *engine {
@@ -249,7 +206,7 @@ impl Manifest {
         &self.sections
     }
 
-    /// The section named `name`, or `None` when the manifest names none.
+    /// docs/spec/runtime/pack/manifest.yaml, Layout
     #[must_use]
     pub fn section(&self, name: &str) -> Option<&Section> {
         self.at(name).and_then(|at| self.sections.get(at))
@@ -292,15 +249,15 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Where a host placed a pack's files: the directory its root names, read by file name.
+/// docs/spec/runtime/pack/manifest.yaml, Opened
 pub trait Place {
-    /// The whole of the small file `file` (the manifest).
+    /// docs/spec/runtime/pack/manifest.yaml, Opened
     fn read(&self, file: &str) -> Result<Vec<u8>, Error>;
 
-    /// The length of the file `file`.
+    /// docs/spec/runtime/pack/manifest.yaml, Opened
     fn size(&self, file: &str) -> Result<u64, Error>;
 
-    /// The file `file`, of `size` bytes, read by range.
+    /// docs/spec/runtime/pack/manifest.yaml, Opened
     fn open(&self, file: &str, size: u64) -> Result<Box<dyn Source>, Error>;
 }
 
@@ -314,10 +271,7 @@ impl Source for Box<dyn Source> {
     }
 }
 
-/// The verification of a file the host is placing, taken over its bytes as they arrive, so the
-/// placed file is never read back: the one hash a placed file gets, after which its name is
-/// trusted. The file's name's stem is the hexadecimal SHA-256 of its bytes (a section's
-/// `<digest>.sec`, a manifest's `<digest>.manifest`).
+/// docs/spec/runtime/pack/place.yaml, Placed, Copied
 pub struct Verifier {
     file: String,
     digest: Digest,
@@ -325,10 +279,7 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    /// The verification of the file `file`, before any of its bytes.
-    ///
-    /// # Errors
-    /// [`Error::Malformed`] for a name that is no digest's.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn new(file: &str) -> Result<Self, Error> {
         let stem = file.split('.').next().unwrap_or_default();
         let digest = Digest::decode(stem).ok_or_else(|| unverified(file))?;
@@ -339,15 +290,12 @@ impl Verifier {
         })
     }
 
-    /// The file's next bytes, in order.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn update(&mut self, bytes: &[u8]) {
         self.hash.update(bytes);
     }
 
-    /// Whether the bytes, all of them handed over, are the ones the name spells.
-    ///
-    /// # Errors
-    /// [`Error::Malformed`] for bytes that hash to another digest.
+    /// docs/spec/runtime/pack/place.yaml, Copied
     pub fn finish(self) -> Result<(), Error> {
         if Digest(self.hash.finalize().into()) == self.digest {
             Ok(())
@@ -364,9 +312,7 @@ fn unverified(file: &str) -> Error {
     Error::Malformed(format!("the placed file {file}"))
 }
 
-/// The pack a manifest roots: an entry `<section>/<item>` is read from the section's file, opened
-/// at the first read of any of its entries and never before, so an engine that never touches
-/// `Intl` opens none of ICU's data.
+/// docs/spec/runtime/pack/manifest.yaml, Opened
 pub struct Installed {
     manifest: Rc<Manifest>,
     place: Rc<dyn Place>,
@@ -374,12 +320,7 @@ pub struct Installed {
 }
 
 impl Installed {
-    /// The pack whose manifest is the file `root` of `place`, written for `engine`. Every section
-    /// it names must be in place at its length; none is opened yet.
-    ///
-    /// # Errors
-    /// [`Error::Engine`] for a pack built for another engine, [`Error::Incomplete`] for a file not in
-    /// place, [`Error::Malformed`] for a manifest that is none or a section of another length.
+    /// docs/spec/runtime/pack/manifest.yaml, Opened
     pub fn open(place: Rc<dyn Place>, root: &str, engine: &Digest) -> Result<Self, Error> {
         let manifest = Manifest::decode(&place.read(root)?, engine)?;
         for section in manifest.sections() {
@@ -400,7 +341,7 @@ impl Installed {
         &self.manifest
     }
 
-    /// A second reader of the same pack, which opens the sections it reads on its own.
+    /// docs/spec/runtime/pack/manifest.yaml, Opened
     #[must_use]
     pub fn fork(&self) -> Self {
         Self {
@@ -438,10 +379,7 @@ impl Pack for Installed {
     }
 }
 
-/// A directory of the host's file system, or of an Android package: a section is mapped
-/// read-only where it lies, so a lease is a range of the mapping and the operating system pages in
-/// only what a read touches. A file the host holds outside the directory (the package's ICU data,
-/// which every application on Node and Bun shares) is read from its own path.
+/// docs/spec/runtime/pack/manifest.yaml, Folder
 #[cfg(unix)]
 pub struct Folder {
     dir: Dir,
@@ -454,19 +392,13 @@ enum Dir {
     Package(crate::archive::Archive),
 }
 
-/// What separates a package's path from the path of a root inside it
-/// (`/data/app/…/base.apk!/assets/convex-embedded.pack/manifest`).
+/// docs/spec/runtime/pack/manifest.yaml, Folder
 #[cfg(unix)]
 pub const INSIDE: &str = "!/";
 
 #[cfg(unix)]
 impl Folder {
-    /// The directory a root's path names its files in, and the root's own file name. A root
-    /// inside a package names the package's path, [`INSIDE`], and the root's path within it.
-    ///
-    /// # Errors
-    /// The package's refusal: [`Error::Incomplete`] for one that cannot be read,
-    /// [`Error::Malformed`] for one that is not a zip archive or holds the pack compressed.
+    /// docs/spec/runtime/pack/manifest.yaml, Folder
     pub fn of(root: &str) -> Result<(Self, String), Error> {
         let (package, inner) = root
             .split_once(INSIDE)
@@ -488,7 +420,7 @@ impl Folder {
         Ok((Self { dir, outside: None }, file))
     }
 
-    /// The folder with the file `file` read from `path` rather than from the directory.
+    /// docs/spec/runtime/pack/manifest.yaml, Folder
     #[must_use]
     pub fn with(self, file: String, path: impl Into<std::path::PathBuf>) -> Self {
         Self {
@@ -497,8 +429,7 @@ impl Folder {
         }
     }
 
-    /// Where `file` lies: its path, the offset of its bytes there and, inside a package, their
-    /// length.
+    /// docs/spec/runtime/pack/manifest.yaml, Folder
     fn find(&self, file: &str) -> Result<(String, u64, Option<u64>), Error> {
         let text = |path: &std::path::Path| {
             path.to_str()
