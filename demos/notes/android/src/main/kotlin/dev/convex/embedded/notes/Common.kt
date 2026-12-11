@@ -160,9 +160,9 @@ fun standing(connection: Connection, session: SessionState): String? {
     val saved = if (connection.unsent > 0) "${counted(connection.unsent, "edit")} wait on this phone." else "Your edits are saved on this phone."
     val nearby = if (linked > 0) " ${if (linked == 1) "One of your devices is" else "$linked of your devices are"} connected directly." else ""
     return when (phase(connection)) {
-        Phase.Outdated -> "This version of Notes can no longer sync. Update the app to keep syncing."
-        Phase.Stopped -> "Sync stopped. $saved"
-        Phase.Offline -> "No internet here. $saved$nearby"
+        Phase.Outdated -> "Update Notes to keep syncing. $saved"
+        Phase.Stopped -> "Syncing stopped. $saved"
+        Phase.Offline -> "Offline. $saved$nearby"
         Phase.Synced, Phase.Unsettled, Phase.Dialed -> nearby.trim().ifEmpty { null }
     }
 }

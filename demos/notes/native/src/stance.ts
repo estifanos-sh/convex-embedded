@@ -80,18 +80,18 @@ export function sentence(state: Stance): string | null {
   const linkedTo =
     state.links === 0
       ? null
-      : `Linked directly to ${state.links === 1 ? "one of your devices" : `${state.links} of your devices`}.`;
+      : `Linked to ${state.links === 1 ? "1 of your devices" : `${state.links} of your devices`}.`;
   const waiting =
     state.unsent === null || state.unsent === 0
-      ? "Everything is saved on this device."
-      : `${edits(state.unsent)} waiting to send.`;
+      ? "Your edits are saved on this device."
+      : `${edits(state.unsent)} ${state.unsent === 1 ? "is" : "are"} waiting to send.`;
   switch (state.kind) {
     case "outdated":
-      return "This version of Notes can no longer sync. Update it to carry on.";
+      return `Update Notes to keep syncing. ${waiting}`;
     case "stopped":
-      return `Sync stopped. ${waiting}`;
+      return `Syncing stopped. ${waiting}`;
     case "offline":
-      return [`No internet. ${waiting}`, linkedTo].filter((part) => part !== null).join(" ");
+      return [`Offline. ${waiting}`, linkedTo].filter((part) => part !== null).join(" ");
     default:
       return linkedTo;
   }

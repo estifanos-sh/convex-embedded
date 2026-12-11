@@ -52,7 +52,7 @@ final class Together {
     let mine = room.members.contains { $0.user == me && $0.via != nil }
     guard !direct.isEmpty || mine else { return nil }
     let together = (mine ? ["your other device"] : []) + direct.map(name)
-    var text = "No internet. You and \(together.formatted(.list(type: .and))) are editing directly"
+    var text = "Offline. You and \(together.formatted(.list(type: .and))) are editing directly"
     if later.isEmpty {
       text += "."
     } else {

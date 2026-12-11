@@ -59,7 +59,7 @@ export function Together({ space: audience, me }: { space: Id<"spaces">; me: str
         </View>
       )}
       <Text style={[text.footnote, styles.words]}>
-        No internet. You and {listed(together)} are editing directly{after}
+        Offline. You and {listed(together)} are editing directly{after}
       </Text>
     </View>
   );

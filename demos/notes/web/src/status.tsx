@@ -53,8 +53,8 @@ function said(link: Link, unsent: number): string {
       return `Sending ${edits(unsent)}`;
     case "offline":
       return unsent > 0
-        ? `No connection. ${edits(unsent)} wait on this browser.`
-        : "No connection. Your notes are on this browser.";
+        ? `Offline. ${edits(unsent)} wait on this browser.`
+        : "Offline. Your notes are on this browser.";
     case "dialed":
       return "Connecting";
     case "outdated":

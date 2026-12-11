@@ -42,7 +42,7 @@ enum Phase: CaseIterable {
       case .synced: nil
       case .dialed: "Connecting."
       case .unsettled: unsent == 1 ? "Sending 1 edit." : "Sending \(unsent) edits."
-      case .offline: "No internet here. \(here)"
+      case .offline: "Offline. \(here)"
       case .outdated: "Update Notes to keep syncing. \(here)"
       case .stopped: "Syncing stopped. \(here) It starts again when Notes reopens."
       }

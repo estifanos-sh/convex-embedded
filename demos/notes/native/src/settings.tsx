@@ -15,7 +15,7 @@ import { Pushed, Sheet } from "./screens";
 import { SpaceBoundary, useSpaceName } from "./space-name";
 import { edits, explain, sentence, useStanding, type Stance } from "./stance";
 import { corner, ios, palettes, space, text, usePalette, useScheme, type Palette } from "./theme";
-import { Banner, Button, Footnote, Group, Loading, Prose, Row, Section } from "./ui";
+import { Banner, Button, Footnote, Group, Loading, Prose, Row } from "./ui";
 
 import { decodeLock, decodeScanned, ordered } from "../../lib/devices";
 import type { Space } from "../../lib/workspace";
@@ -37,18 +37,19 @@ function standingWord(state: Stance): string {
     case "dialed":
       return "Connecting";
     case "offline":
-      return "No internet";
+      return "Offline";
     case "stopped":
       return "Stopped";
     case "outdated":
-      return "Update needed";
+      return "Needs an update";
   }
 }
 
-/** Settings: who this device is signed in as, where its writes stand, its devices and Trash. */
+/** Settings: who this device is signed in as, its devices and Trash, where its writes stand. */
 export function SettingsScreen({ screen }: { screen: string }) {
   const name = useName();
   const state = useStanding();
+  const line = sentence(state);
   return (
     <Pushed screen={screen} title="Settings">
       <Group inset={44}>
@@ -58,19 +59,20 @@ export function SettingsScreen({ screen }: { screen: string }) {
           title={name}
         />
       </Group>
-      <Section title="Sync" />
+      <View style={{ height: space.xl }} />
       <Group>
-        <Row
-          detail={sentence(state) ?? undefined}
-          onPress={state.failure === null ? undefined : () => explain(state)}
-          title={standingWord(state)}
-        />
         <Row chevron onPress={() => navigator.push({ kind: "devices" })} title="Devices" />
-      </Group>
-      <Section title="Pages" />
-      <Group>
         <Row chevron onPress={() => navigator.push({ kind: "trash" })} title="Trash" />
       </Group>
+      <View style={{ height: space.xl }} />
+      <Group>
+        <Row
+          onPress={state.failure === null ? undefined : () => explain(state)}
+          title="Sync"
+          value={standingWord(state)}
+        />
+      </Group>
+      {line === null ? null : <Footnote>{line}</Footnote>}
       <View style={{ height: space.xxl }} />
       <Group>
         <Row

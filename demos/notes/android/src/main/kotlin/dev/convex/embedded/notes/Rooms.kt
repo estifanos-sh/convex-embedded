@@ -531,7 +531,7 @@ fun Together(workspace: Workspace, space: String) {
     if (direct.isEmpty() && !mine) return
     val name = { member: PeerMember -> names[member.user] ?: "Someone" }
     val together = (if (mine) listOf("your other device") else emptyList()) + direct.map(name)
-    val line = "No internet. You and ${listed(together)} are editing directly" +
+    val line = "Offline. You and ${listed(together)} are editing directly" +
         if (later.isEmpty()) "." else "; ${listed(later.map(name))} ${if (later.size == 1) "gets" else "get"} it when you’re back online."
     Row(
         Modifier.fillMaxWidth().padding(top = 12.dp)
