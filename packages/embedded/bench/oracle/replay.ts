@@ -5741,7 +5741,12 @@ export class Replay {
         new Map([...stubs, [records[k].counter, failed]]),
       );
       if (first.answered < k + 1 || k + 1 === records.length) return first;
-      const rest = await this.#push(records.slice(k + 1), replica, undefined, stubs);
+      const rest = await this.#push(
+        await this.#rekey(records.slice(k + 1), first.unstarted),
+        replica,
+        undefined,
+        stubs,
+      );
       return {
         answered: first.answered + rest.answered,
         unstarted: new Map([...first.unstarted, ...rest.unstarted]),
