@@ -221,7 +221,7 @@ fun DevicesScreen(workspace: Workspace) {
                 is Live.State.Failed -> item(key = "failed") {
                     Empty(
                         "Your devices didn’t load",
-                        if (state.code == dev.convex.android.EmbeddedErrorCode.UNHELD) "They show here once this phone is back online." else state.message,
+                        if (state.code == dev.convex.android.EmbeddedErrorCode.UNHELD) Failure.Said("They show here once this phone is back online.") else state.failure,
                     )
                 }
                 is Live.State.Ready -> items(state.value.sortedWith(compareBy<DeviceRow>({ !it.current }, { it.name.lowercase() })), key = { it.device }) { device ->
@@ -424,7 +424,7 @@ fun ApproveSheet(workspace: Workspace, request: String, close: () -> Unit) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && manager.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL) == BiometricManager.BIOMETRIC_SUCCESS
     }
     val spaces = workspace.spaces.results
-    val names = spaces.map { workspace.name(it).ifEmpty { if (it.space.private) "a private space" else "an untitled space" } }
+    val names = spaces.map { workspace.name(it).ifEmpty { if (it.space.private) "a sealed space" else "an untitled space" } }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
             Column(Modifier.padding(horizontal = 24.dp)) {

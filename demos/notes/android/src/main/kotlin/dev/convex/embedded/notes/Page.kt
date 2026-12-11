@@ -145,7 +145,7 @@ fun PageScreen(workspace: Workspace, page: PageModel) {
             when {
                 page.forged -> Centered { SealedRow(locked = false, forged = true) }
                 page.sealed -> Centered { SealedRow(locked = workspace.locked) }
-                page.unavailable != null -> Empty("This page didn’t open", page.unavailable.orEmpty(), action = "Try again" to page::reopen)
+                page.unavailable != null -> page.unavailable?.let { Empty("This page didn’t open", it, action = "Try again" to page::reopen) }
                 page.loaded -> Editor(page, insets = !writing) { Together(workspace, page.space) }
                 else -> Waiting()
             }
@@ -508,7 +508,7 @@ fun HistoryScreen(workspace: Workspace, page: PageModel) {
         }
         when (val state = page.revisions.state) {
             Live.State.Unloaded -> Waiting(Modifier.weight(1f))
-            is Live.State.Failed -> Empty("History didn’t load", state.message, Modifier.weight(1f), action = "Try again" to page::reopen)
+            is Live.State.Failed -> Empty("History didn’t load", state.failure, Modifier.weight(1f), action = "Try again" to page::reopen)
             is Live.State.Ready -> {
                 val versions = state.value.page.filter { it.status == "retained" }.sortedBy { it.createdAt }
                 if (versions.isEmpty()) {

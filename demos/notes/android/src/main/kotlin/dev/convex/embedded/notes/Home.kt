@@ -100,8 +100,8 @@ fun HomeScreen(workspace: Workspace, menu: () -> Unit) {
             if (workspace.locked) {
                 item(key = "locked") {
                     Card(
-                        "Add this phone to open your private spaces",
-                        "Shared spaces work already. Private ones open once a phone you use adds this one.",
+                        "Add this phone to open your sealed spaces",
+                        "Shared spaces work already. Sealed ones open once a phone you use adds this one.",
                         "Add this phone" to { workspace.go(Route.Locked) },
                     )
                 }
@@ -188,7 +188,7 @@ private fun SpaceItem(workspace: Workspace, entry: SpaceEntry) {
     val count = if (arrived) space.pages.results.count { it.trashedAt == null && it.id != entry.space.home } else null
     val sealedAway = entry.space.private && workspace.locked
     ListItem(
-        content = { Text(name.ifEmpty { if (entry.space.private) "Private space" else "Untitled space" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        content = { Text(name.ifEmpty { if (entry.space.private) "Sealed space" else "Untitled space" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
             Text(
                 when {
@@ -274,7 +274,7 @@ private fun NewPageSheet(workspace: Workspace, close: () -> Unit, space: () -> U
         Text("New page in", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 8.dp))
         for (entry in workspace.spaces.results.filter { it.member.role != "viewer" && !(it.space.private && workspace.locked) }) {
             ListItem(
-                content = { Text(workspace.name(entry).ifEmpty { if (entry.space.private) "Private space" else "Untitled space" }) },
+                content = { Text(workspace.name(entry).ifEmpty { if (entry.space.private) "Sealed space" else "Untitled space" }) },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 modifier = Modifier.clickable {
                     close()
@@ -349,7 +349,7 @@ fun SpaceScreen(workspace: Workspace, id: String) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = 120.dp)) {
             item(key = "title") {
                 LargeTitle(
-                    entry?.let(workspace::name)?.ifEmpty { null } ?: if (entry?.space?.private == true) "Private space" else "Untitled space",
+                    entry?.let(workspace::name)?.ifEmpty { null } ?: if (entry?.space?.private == true) "Sealed space" else "Untitled space",
                     if (entry?.space?.private == true) "Sealed. Only members’ own devices can read it." else null,
                 )
             }
@@ -358,7 +358,7 @@ fun SpaceScreen(workspace: Workspace, id: String) {
             when {
                 entry == null || space.pages.status == Pages.Status.LoadingFirstPage -> item(key = "loading") { Box(Modifier.fillMaxWidth().height(96.dp)) { Waiting() } }
                 space.pages.failure != null && rows.isEmpty() -> item(key = "failed") {
-                    Empty("This space didn’t load", space.pages.failure.orEmpty(), action = "Try again" to space::reopen)
+                    space.pages.failure?.let { Empty("This space didn’t load", it, action = "Try again" to space::reopen) }
                 }
                 rows.isEmpty() -> item(key = "empty") {
                     Empty(

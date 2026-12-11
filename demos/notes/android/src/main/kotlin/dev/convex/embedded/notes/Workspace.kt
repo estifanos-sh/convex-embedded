@@ -91,7 +91,7 @@ class Workspace(val app: AppModel, val name: String) {
     init {
         keys.changed = {
             val locked = keys.value?.locked
-            if (wasLocked == true && locked == false) notice = Notice("Added. Your private spaces are arriving.")
+            if (wasLocked == true && locked == false) notice = Notice("Added. Your sealed spaces are arriving.")
             if (locked != null) wasLocked = locked
         }
     }
@@ -243,7 +243,7 @@ class Workspace(val app: AppModel, val name: String) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            notice = Notice(explain(error))
+            notice = Notice(explain(error).told)
             false
         }
 
@@ -254,7 +254,7 @@ class Workspace(val app: AppModel, val name: String) {
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            notice = Notice(explain(error))
+            notice = Notice(explain(error).told)
             null
         }
 
@@ -268,22 +268,27 @@ class Workspace(val app: AppModel, val name: String) {
     }
 }
 
-/** What a failed call says to a person: an application refusal by its meaning, else its message and code. */
-fun explain(error: Throwable): String =
+/** What a failed call says to a person: a refusal by its meaning, else its code under Details. */
+fun explain(error: Throwable): Failure =
     when (appCode(error)) {
-        "LOCKED" -> "This page is locked. Unlock it from its menu to edit it."
-        "FORBIDDEN" -> "You can only read this space. Ask an owner to make you an editor."
-        "NOT_FOUND" -> "This was deleted on another device."
-        "ALREADY_MEMBER" -> "They’re already a member of this space."
-        "LAST_OWNER" -> "A space needs an owner. Make someone else an owner first."
-        "HOME" -> "A space’s own page stays with the space, so it can’t go to Trash."
-        "INVALID_TAG" -> "A tag is 1 to 32 characters. Shorten it and try again."
-        "UNAUTHENTICATED" -> "You’re signed out. Sign in again to continue."
+        "LOCKED" -> Failure.Said("This page is locked. Unlock it from its menu to edit it.")
+        "FORBIDDEN" -> Failure.Said("You can only read this space. Ask an owner to make you an editor.")
+        "NOT_FOUND" -> Failure.Said("This was deleted on another device.")
+        "ALREADY_MEMBER" -> Failure.Said("They’re already a member of this space.")
+        "LAST_OWNER" -> Failure.Said("A space needs an owner. Make someone else an owner first.")
+        "HOME" -> Failure.Said("A space’s own page stays with the space, so it can’t go to Trash.")
+        "INVALID_TAG" -> Failure.Said("A tag is 1 to 32 characters. Shorten it and try again.")
+        "INVALID_NAME" -> Failure.Said("Type a name.")
+        "INVALID_CODE" -> Failure.Said("That link couldn’t be made. Try again.")
+        "UNAUTHENTICATED" -> Failure.Said("You’re signed out. Sign in again to continue.")
         else -> when (codeOf(error)) {
-            EmbeddedErrorCode.UNHELD -> "This needs the internet. It works once you’re back online."
-            EmbeddedErrorCode.OFFLINE -> "You’re offline. Try again once you’re back online."
-            EmbeddedErrorCode.INVALID_ARGUMENT -> "That code can’t be used here. Check it and try again."
-            else -> if (appCode(error) != null) "That didn’t work. Try again, and if it keeps happening, reopen the page." else describe(error)
+            EmbeddedErrorCode.UNHELD -> Failure.Said("This needs the internet. It works once you’re back online.")
+            EmbeddedErrorCode.OFFLINE -> Failure.Said("You’re offline. Try again once you’re back online.")
+            EmbeddedErrorCode.INVALID_ARGUMENT -> Failure.Said("That code isn’t for this account. Check it and try again.")
+            EmbeddedErrorCode.REJECTED -> Failure.Said("The server checked it again when it arrived and turned it down.")
+            EmbeddedErrorCode.INADMISSIBLE -> Failure.Said("It was larger than one save can hold.")
+            EmbeddedErrorCode.REPLAY_RECLAIMED -> Failure.Said("It waited offline longer than the server keeps its place.")
+            else -> Failure.Unsaid(appCode(error) ?: codeOf(error)?.code)
         }
     }
 

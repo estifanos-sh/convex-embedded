@@ -58,9 +58,32 @@ val JsonElement.shown: String
     }
 
 /**
- * What a failure says to a person: the message, and the typed code when it carries one. A query's
- * subscription that cannot start fails its flow with the client's own exception, read as the error
- * a call would throw for it.
+ * A failure as a screen shows it: the demo's own sentence for a code it has copy for ([explain]),
+ * else "That didn’t work" with the code under Details. The library's message is the drill's and
+ * the log's ([describe]), never a screen's.
+ */
+sealed interface Failure {
+    val message: String
+
+    data class Said(override val message: String) : Failure
+
+    data class Unsaid(val code: String?) : Failure {
+        override val message: String
+            get() = "That didn’t work"
+    }
+
+    /** The line a snackbar shows, which has no room for Details: the sentence, else the code after it. */
+    val told: String
+        get() = when (this) {
+            is Said -> message
+            is Unsaid -> "That didn’t work. Code: ${code ?: "none"}"
+        }
+}
+
+/**
+ * A failure as the drill's log and the developer read it, the library's message included; a
+ * screen shows [Failure] instead. A query's subscription that cannot start fails its flow with the
+ * client's own exception, read as the error a call would throw for it.
  */
 fun describe(error: Throwable): String =
     when (error) {
@@ -111,7 +134,7 @@ class Live<Value>(
 
         data class Ready<Value>(val value: Value) : State<Value>
 
-        data class Failed(val message: String, val code: EmbeddedErrorCode? = null) : State<Nothing>
+        data class Failed(val failure: Failure, val code: EmbeddedErrorCode? = null) : State<Nothing>
     }
 
     var state: State<Value> by mutableStateOf<State<Value>>(State.Unloaded)
@@ -127,8 +150,8 @@ class Live<Value>(
     val value: Value?
         get() = (state as? State.Ready)?.value
 
-    val failure: String?
-        get() = (state as? State.Failed)?.message
+    val failure: Failure?
+        get() = (state as? State.Failed)?.failure
 
     /** The typed code the query failed with, when it carries one. */
     val code: EmbeddedErrorCode?
@@ -224,8 +247,8 @@ class Pages<Item>(
     /** The failure of the page the results stop at, its message and code together. */
     val failed: Live.State.Failed?
         get() = (state as? State.Failed)?.failed
-    val failure: String?
-        get() = failed?.message
+    val failure: Failure?
+        get() = failed?.failure
     val code: EmbeddedErrorCode?
         get() = failed?.code
 

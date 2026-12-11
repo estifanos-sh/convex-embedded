@@ -179,7 +179,7 @@ class AppModel(private val context: Context) {
                     },
                 )
             },
-            { if (asked == Auth.Restore) Auth.SignedOut else Auth.Failed(explain(it)) },
+            { if (asked == Auth.Restore) Auth.SignedOut else Auth.Failed(explain(it).message) },
         )
     }
 

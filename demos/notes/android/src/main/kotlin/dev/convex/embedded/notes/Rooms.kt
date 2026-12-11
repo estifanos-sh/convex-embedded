@@ -76,19 +76,19 @@ private fun title(role: String): String = role.replaceFirstChar { it.uppercase()
 private val LINK = BuildConfig.LINK_ORIGIN.substringAfter("://")
 
 /** A refusal of an invite link as the person reads it (`demos/notes/web/src/share.tsx`). */
-private fun shareRefusal(error: Throwable): String =
+private fun shareRefusal(error: Throwable): Failure =
     when (codeOf(error)) {
-        EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE -> "You’re offline. Share a link once you’re back online."
-        EmbeddedErrorCode.INVALID_ARGUMENT -> "This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can."
+        EmbeddedErrorCode.UNHELD, EmbeddedErrorCode.OFFLINE -> Failure.Said("You’re offline. Share a link once you’re back online.")
+        EmbeddedErrorCode.INVALID_ARGUMENT -> Failure.Said("This space has no keys of its own yet, so it can’t take an invite link. Spaces you make with New space can.")
         else -> explain(error)
     }
 
 /** A refusal of a join as the person reads it (`demos/notes/web/src/join.tsx`). */
-private fun joinRefusal(error: Throwable): String =
+private fun joinRefusal(error: Throwable): Failure =
     when {
-        codeOf(error) == EmbeddedErrorCode.UNHELD || codeOf(error) == EmbeddedErrorCode.OFFLINE -> "You’re offline. Join once you’re back online."
+        codeOf(error) == EmbeddedErrorCode.UNHELD || codeOf(error) == EmbeddedErrorCode.OFFLINE -> Failure.Said("You’re offline. Join once you’re back online.")
         codeOf(error) == EmbeddedErrorCode.INVALID_ARGUMENT || appCode(error) == "NOT_FOUND" ->
-            "Someone else joined with this link, or it was turned off. Ask for a new one."
+            Failure.Said("Someone else joined with this link, or it was turned off. Ask for a new one.")
         else -> explain(error)
     }
 
@@ -100,7 +100,7 @@ private sealed interface Minted {
 
     data class Shown(val link: String, val role: String) : Minted
 
-    data class Failed(val message: String) : Minted
+    data class Failed(val failure: Failure) : Minted
 }
 
 /**
@@ -180,7 +180,7 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
                     item(key = "foot") {
                         Text(
                             "Editors write pages. Viewers read them." +
-                                if (private) " This space is private: its pages open only on members’ own devices." else "",
+                                if (private) " This space is sealed: its pages open only on members’ own devices." else "",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -198,7 +198,7 @@ fun ShareDialog(workspace: Workspace, space: String, close: () -> Unit) {
                             )
                             Column(Modifier.padding(horizontal = 16.dp).padding(top = 8.dp)) {
                                 Primary("Share link", share, Modifier.fillMaxWidth(), enabled = minted != Minted.Asked && LINK.isNotEmpty())
-                                (minted as? Minted.Failed)?.let { ErrorText(it.message, Modifier.padding(top = 12.dp)) }
+                                (minted as? Minted.Failed)?.let { ErrorText(it.failure, Modifier.padding(top = 12.dp)) }
                                 Text(
                                     if (LINK.isEmpty()) {
                                         "This build has no web address to put in a link. Build it with the deployment it syncs with."
@@ -303,7 +303,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
 
         data class Opened(val token: String, val invite: Live<Invited?>, val inside: Pages<Inside>, val join: Join) : State
 
-        data class Failed(val message: String, val again: Boolean) : State
+        data class Failed(val failure: Failure, val again: Boolean) : State
 
         data object Closed : State
     }
@@ -314,15 +314,15 @@ class JoinModel(private val workspace: Workspace, val text: String) {
 
         class Asked : Join
 
-        data class Refused(val message: String) : Join
+        data class Refused(val failure: Failure) : Join
     }
 
-    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed("This link is missing its last part. Open the whole link you were sent.", again = false) else State.Asked())
+    var state: State by mutableStateOf(if (text.isEmpty()) State.Failed(Failure.Said("This link is missing its last part. Open the whole link you were sent."), again = false) else State.Asked())
         private set
     val joining: Boolean
         get() = (state as? State.Opened)?.join is Join.Asked
-    val failure: String?
-        get() = ((state as? State.Opened)?.join as? Join.Refused)?.message
+    val failure: Failure?
+        get() = ((state as? State.Opened)?.join as? Join.Refused)?.failure
 
     init {
         (state as? State.Asked)?.let(::unlock)
@@ -342,7 +342,7 @@ class JoinModel(private val workspace: Workspace, val text: String) {
                 val opened = workspace.client.mutation<Opened?>("_embedded/keys:unlock", mapOf("value" to text))
                 if (state !== asked) return@launch
                 if (opened == null) {
-                    State.Failed("This isn’t an invite link. Open the whole link you were sent.", again = false)
+                    State.Failed(Failure.Said("This isn’t an invite link. Open the whole link you were sent."), again = false)
                 } else {
                     State.Opened(
                         opened.token,
@@ -420,7 +420,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
         is JoinModel.State.Failed -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
             Empty(
                 "This invite didn’t open",
-                state.message,
+                state.failure,
                 action = if (state.again) "Try again" to join::open else "Go to Home" to workspace::back,
             )
         }
@@ -429,7 +429,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
             when {
                 invited is Live.State.Unloaded -> Waiting(Modifier.windowInsetsPadding(WindowInsets.safeDrawing))
                 invited is Live.State.Failed -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
-                    Empty("This invite didn’t open", invited.message, action = "Try again" to join::reopen)
+                    Empty("This invite didn’t open", invited.failure, action = "Try again" to join::reopen)
                 }
                 invited is Live.State.Ready && invited.value == null -> Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), verticalArrangement = Arrangement.Center) {
                     Empty(
@@ -446,7 +446,7 @@ fun JoinScreen(workspace: Workspace, text: String) {
 
 @Composable
 private fun Invitation(workspace: Workspace, join: JoinModel, invited: Invited, inside: Pages<Inside>) {
-    val named = invited.title?.ifEmpty { null } ?: "A private space"
+    val named = invited.title?.ifEmpty { null } ?: "A sealed space"
     val verb = if (invited.invite.role == "editor") "edit" else "read"
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),

@@ -40,7 +40,7 @@ class Title(
          * A write failed: the draft typed over [base], from write [since] on, is still unwritten,
          * whatever the [writes] still to resolve answer, until the next write carries it.
          */
-        data class Failed(val base: String?, val since: Long, val message: String, val writes: Int) : Write
+        data class Failed(val base: String?, val since: Long, val failure: Failure, val writes: Int) : Write
     }
 
     var draft by mutableStateOf("")
@@ -52,8 +52,8 @@ class Title(
             is Write.Sent -> true
             is Write.Failed -> now.writes > 0
         }
-    val failure: String?
-        get() = (write as? Write.Failed)?.message
+    val failure: Failure?
+        get() = (write as? Write.Failed)?.failure
     var committed: ((Long) -> Unit)? = null
 
     /** Told once every keystroke typed so far is committed or has failed. */
@@ -128,7 +128,7 @@ class Title(
      */
     private fun answered(now: Write, serial: Long, since: Long, from: String?, error: Exception?): Write = when (now) {
         Write.Settled -> now
-        is Write.Failed -> if (error == null) now.copy(writes = now.writes - 1) else now.copy(message = explain(error), writes = now.writes - 1)
+        is Write.Failed -> if (error == null) now.copy(writes = now.writes - 1) else now.copy(failure = explain(error), writes = now.writes - 1)
         is Write.Sent -> when {
             error != null && (now.newest == serial || now.since > since) -> Write.Failed(from, since, explain(error), now.writes - 1)
             now.writes == 1 -> Write.Settled

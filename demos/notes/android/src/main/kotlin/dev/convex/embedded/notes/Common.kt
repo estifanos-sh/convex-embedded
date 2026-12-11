@@ -31,7 +31,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -42,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.common.moduleinstall.InstallStatusListener
@@ -172,22 +176,21 @@ fun standing(connection: Connection, session: SessionState): String? {
     }
 }
 
-/** Why sync stopped, in Material's alert dialog: what the device said, and what it keeps meanwhile. */
+/** Why sync stopped, in Material's alert dialog: what it keeps meanwhile, and the device's code under Details. */
 @Composable
 fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("Sync stopped") },
+        title = { Text("Syncing stopped") },
         text = {
             Column {
-                Text(failure.msg, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                Spacer(Modifier.height(12.dp))
                 Text(
                     (if (unsent > 0) "${counted(unsent, "edit")} ${if (unsent == 1) "is" else "are"} saved on this phone. " else "") +
                         "You can keep writing. Sync starts again when the network returns or you reopen the app.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Details(failure.code.code)
             }
         },
         confirmButton = { TextButton(onClick = close) { Text("OK") } },
@@ -196,17 +199,23 @@ fun Stopped(failure: ClientException.EmbeddedException, unsent: Int, close: () -
 
 /** A region with nothing in it yet: what it holds, and the one action that fills it. */
 @Composable
-fun Empty(title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) {
+fun Empty(title: String, line: String, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null, failure: Failure? = null) {
     Column(modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
         Spacer(Modifier.height(4.dp))
         Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (failure is Failure.Unsaid) Details(failure.code)
         action?.let { (label, run) ->
             Spacer(Modifier.height(20.dp))
             Primary(label, run, compact = true)
         }
     }
 }
+
+/** A region that failed to fill: what failed, and the code under Details when the demo has no words for it. */
+@Composable
+fun Empty(title: String, failure: Failure, modifier: Modifier = Modifier, action: Pair<String, () -> Unit>? = null) =
+    Empty(title, failure.message, modifier, action, failure)
 
 /** A region waiting on its query: one small native indicator, never a skeleton. */
 @Composable
@@ -244,8 +253,21 @@ fun Secondary(label: String, run: () -> Unit, modifier: Modifier = Modifier) {
 
 /** A failure under what it is about: what happened and how to fix it, in the error colour. */
 @Composable
-fun ErrorText(message: String, modifier: Modifier = Modifier) {
-    Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, modifier = modifier)
+fun ErrorText(failure: Failure, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(failure.message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+        if (failure is Failure.Unsaid) Details(failure.code)
+    }
+}
+
+/** The code of a failure the demo has no words for, folded away until asked for. */
+@Composable
+fun Details(code: String?) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) { Text(if (open) "Hide details" else "Details") }
+    if (open) {
+        Text(code ?: "No code", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** Sealed content this device cannot open: why, in words, never a stand-in text. */

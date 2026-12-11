@@ -78,14 +78,14 @@ class Body(
     val whole: Boolean
         get() = read == Loaded.Whole
     private var running by mutableIntStateOf(0)
-    private var refused by mutableStateOf<String?>(null)
+    private var refused by mutableStateOf<Failure?>(null)
 
     /** Whether a keystroke or an intent is still being written. */
     val saving: Boolean
         get() = running > 0 || blocks.values.any { it.title.saving } || line?.writer?.saving == true
 
     /** Why the last write failed: an intent's, else a keystroke's. */
-    val failure: String?
+    val failure: Failure?
         get() = refused ?: blocks.values.firstNotNullOfOrNull { it.title.failure } ?: line?.writer?.failure
     var focus by mutableStateOf<Focus?>(null)
     var focused by mutableStateOf<String?>(null)
@@ -153,8 +153,8 @@ class Body(
     private val readFailed: Live.State.Failed?
         get() = outline.state as? Live.State.Failed ?: pages.failed
 
-    val readFailure: String?
-        get() = readFailed?.message
+    val readFailure: Failure?
+        get() = readFailed?.failure
 
     /** The typed code the read failed with: `EMBEDDED_UNHELD` while a sealed block's key is not here. */
     val readCode: dev.convex.android.EmbeddedErrorCode?
@@ -915,7 +915,7 @@ class Body(
         private val bytes: ByteArray,
     ) {
         val token: String = UUID.randomUUID().toString()
-        var failure by mutableStateOf<String?>(null)
+        var failure by mutableStateOf<Failure?>(null)
             private set
 
         /**

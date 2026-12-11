@@ -666,7 +666,7 @@ fun UploadItem(upload: Body.Upload, depth: Int) {
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_sync_problem), contentDescription = null, tint = colors.error)
                 Spacer(Modifier.width(8.dp))
-                Text(failure, style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.weight(1f))
+                Text(if (failure is Failure.Said) "Not saved: ${failure.message}" else "Not saved", style = MaterialTheme.typography.bodySmall, color = colors.error, modifier = Modifier.weight(1f))
                 TextButton(onClick = upload::store) { Text("Retry") }
             }
         }

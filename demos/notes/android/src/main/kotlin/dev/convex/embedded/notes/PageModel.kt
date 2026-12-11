@@ -73,17 +73,17 @@ class PageModel(private val workspace: Workspace, val id: String, val space: Str
     val forged: Boolean
         get() = entry.code == EmbeddedErrorCode.SEALED || body.readCode == EmbeddedErrorCode.SEALED
 
-    val unavailable: String?
+    val unavailable: Failure?
         get() = when {
             sealed || forged -> null
-            entry.state is Live.State.Ready && entry.value == null -> "This page is no longer available."
+            entry.state is Live.State.Ready && entry.value == null -> Failure.Said("This page is no longer available.")
             else -> entry.failure ?: body.readFailure
         }
 
     val saving: Boolean
         get() = title.saving || body.saving
 
-    val failure: String?
+    val failure: Failure?
         get() = title.failure ?: body.failure
 
     /** Tells each refused write of this page as it lands: the first answer is what was already there. */
