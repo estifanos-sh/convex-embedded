@@ -1,7 +1,7 @@
 {
   "prose": {
     "crates/binding": 0,
-    "crates/endpoint": 339,
+    "crates/endpoint": 0,
     "crates/host": 0,
     "crates/icu": 0,
     "crates/kernel": 0,
@@ -12,7 +12,7 @@
     "crates/remote": 0,
     "crates/runtime": 0,
     "crates/seal": 0,
-    "crates/sequence": 121,
+    "crates/sequence": 0,
     "crates/storage": 8159,
     "crates/value": 0,
     "packages/embedded/src": 0,
@@ -31,7 +31,7 @@
     "packages/embedded/src/peer": 0,
     "packages/embedded/src/runtime": 0,
     "packages/embedded/src/schema": 0,
-    "packages/embedded/src/sequence": 173,
+    "packages/embedded/src/sequence": 0,
     "packages/embedded/src/server": 2653,
     "packages/embedded/src/storage": 0,
     "packages/embedded/src/worker": 0,

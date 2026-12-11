@@ -1,10 +1,3 @@
-//! iroh's TLS, vendored from iroh 1.7.0 `src/tls.rs` and `src/tls/{resolver,verifier,name}.rs`
-//! (MIT OR Apache-2.0): TLS 1.3 with raw public keys (RFC 7250), mutual, Ed25519 only, SNI off,
-//! no time or issuer check. The expected key travels as the synthetic server name
-//! `<base32 dnssec of the key>.iroh.invalid`, never on the wire. Signing and verifying are ring's,
-//! the provider QUIC already links, the key exchange [`GROUPS`] alone. Also, over a stream the
-//! endpoint dials (`stream`), the relay's TLS: `WebPKI` roots, for its WebSocket and QUIC.
-
 use std::sync::Arc;
 
 use noq_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig, X25519MLKEM768};
@@ -26,22 +19,17 @@ use super::Key;
 /// docs/spec/sync/contracts.yaml, Linked; docs/spec/sync/peers.yaml, Gated
 pub static GROUPS: [&dyn SupportedKxGroup; 1] = [X25519MLKEM768];
 
-/// iroh 1.7.0 `tls.rs`, `DEFAULT_MAX_TLS_TICKETS`.
 const TICKETS: usize = 256;
 
-/// The QUIC address discovery protocol iroh's relays answer on their QUIC port
-/// (iroh-relay 1.7.0 `quic.rs`, `ALPN_QUIC_ADDR_DISC`).
 #[cfg(feature = "stream")]
 pub(crate) const QAD: &[u8] = b"/iroh-qad/0";
 
-/// The synthetic server name a dial to `key` verifies against (iroh 1.7.0 `tls/name.rs`).
 pub(crate) fn name(key: &Key) -> String {
     let mut name = key.label();
     name.push_str(".iroh.invalid");
     name
 }
 
-/// The key `name` spells, `None` for any other name.
 fn named(name: &str) -> Option<Key> {
     Key::decode(name.strip_suffix(".iroh.invalid")?)
 }
@@ -50,15 +38,12 @@ fn spki(key: &Key) -> SubjectPublicKeyInfoDer<'static> {
     rustls::sign::public_key_to_spki(&alg_id::ED25519, key.0)
 }
 
-/// The key a raw public key certificate carries, `None` for anything else.
 pub(crate) fn certified(cert: &[u8]) -> Option<Key> {
     let tail = cert.get(cert.len().checked_sub(32)?..)?;
     let key = Key(tail.try_into().ok()?);
     (spki(&key).as_ref() == cert).then_some(key)
 }
 
-/// The endpoint's secret key, signing the handshake's `CertificateVerify` and the relay's
-/// challenge.
 pub(crate) struct Signer(Ed25519KeyPair);
 
 impl Signer {
@@ -141,7 +126,6 @@ impl rustls::server::ResolvesServerCert for Resolve {
     }
 }
 
-/// `CertificateVerify` over a raw Ed25519 key, the one scheme iroh signs with.
 fn verified(
     message: &[u8],
     cert: &CertificateDer<'_>,
@@ -263,9 +247,6 @@ impl ClientCertVerifier for ClientCheck {
     }
 }
 
-/// The endpoint's TLS configurations, built once. rustls resumes a session only when the verifier
-/// and resolver are the same `Arc`s it was issued under (iroh 1.7.0 `tls.rs`), so every dial
-/// shares one client configuration.
 pub(crate) struct Tls {
     pub(crate) signer: Arc<Signer>,
     pub(crate) client: Arc<QuicClientConfig>,
@@ -331,7 +312,6 @@ impl Tls {
     }
 }
 
-/// The `WebPKI` roots a relay's certificate is checked against when no others are given.
 #[cfg(feature = "stream")]
 pub(crate) fn roots() -> RootCertStore {
     RootCertStore {

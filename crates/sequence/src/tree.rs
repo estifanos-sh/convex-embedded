@@ -1,15 +1,3 @@
-//! A counted B+tree of runs: the old fold's positions (`fold::positions`) and the device's held
-//! view (`storage::held`) are this tree, each over its own run (`Unit`). Every item is in
-//! document order, as runs of items in leaves; nodes keep each child's summary, so each position
-//! asked for is one descent, and runs are indexed by their first key, so an item named by its key
-//! is one ordered lookup, a scan of one leaf and a walk up the parents.
-//!
-//! A run is items `key..` placed together, each continuing the one before, sharing one state. A
-//! node also keeps a tag pending over each child, so a range write tags the O(log n) nodes covering it and pushes a
-//! tag down only along the paths it walks. Leaves and nodes are slots linked by handle, a leaf to
-//! its parent and its neighbours; each records whether it changed since its owner last wrote it
-//! out.
-
 #[cfg(feature = "counters")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,7 +6,6 @@ use crate::shared::{Layout, Map, Slab};
 const NODE_CHILDREN: usize = 32;
 const NIL: u32 = u32::MAX;
 
-/// A run of items the tree holds.
 #[expect(
     clippy::len_without_is_empty,
     reason = "a run's items: a tree never holds an empty run"
@@ -27,45 +14,31 @@ pub trait Unit: Clone {
     type Key: Ord + Copy;
     type Sum: Total;
     type Tag: Tag<Self>;
-    /// Where the tree keeps its slots and index: shared by its clones or not.
     type Layout: Layout;
-    /// Runs a leaf holds before it splits.
     const CAP: usize;
-    /// Whether its tags can be pending at all.
     const TAGGED: bool = true;
-    /// Whether the tree keeps an index of its runs by key.
     const INDEXED: bool = true;
     fn key(&self) -> Self::Key;
-    /// The key of its last item.
     fn last(&self) -> Self::Key;
     fn len(&self) -> u32;
-    /// The offset of the item `key` names, when the run holds it.
     fn offset(&self, key: &Self::Key) -> Option<u32>;
-    /// The items from `at` on, as a run of their own; this run keeps those before.
     #[must_use]
     fn split(&mut self, at: u32) -> Self;
-    /// Whether `next`, right after this run, continues it as one run.
     fn continues(&self, next: &Self) -> bool;
-    /// `next`, which continues this run, joined onto it.
     fn absorb(&mut self, next: &Self);
     fn sum(&self) -> Self::Sum;
 }
 
-/// What a node knows of a subtree: sums every part of it adds to.
 pub trait Total: Copy {
     const ZERO: Self;
     fn add(&mut self, other: &Self);
-    /// The items it counts.
     fn items(&self) -> u64;
 }
 
-/// A tag pending over a subtree.
 pub trait Tag<U: Unit>: Copy + Default {
     fn empty(&self) -> bool;
-    /// `outer` applied over this one: the two as one pending tag.
     fn absorb(&mut self, outer: &Self);
     fn apply(&self, unit: &mut U);
-    /// The sum of a subtree once this tag covers it.
     fn under(&self, sum: U::Sum) -> U::Sum;
 }
 
@@ -95,7 +68,6 @@ struct Leaf<U> {
 #[derive(Clone)]
 struct Node<U: Unit> {
     children: Vec<u32>,
-    /// Each child's sum, its own tag applied.
     sums: Vec<U::Sum>,
     tags: Vec<U::Tag>,
     parent: u32,
@@ -103,8 +75,6 @@ struct Node<U: Unit> {
     dirty: bool,
 }
 
-/// Item `item` of run `span` of leaf `leaf`, or, as an insertion point, the place before it;
-/// `span == units.len()` is the leaf's end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct At {
     pub leaf: u32,
@@ -112,7 +82,6 @@ pub struct At {
     pub item: u32,
 }
 
-/// What [`Tree::search`] looks for within its range.
 struct Find<'a, U: Unit> {
     range: (u64, u64),
     test: &'a dyn Fn(&U::Sum) -> bool,
@@ -120,15 +89,12 @@ struct Find<'a, U: Unit> {
     starts: bool,
 }
 
-/// A slot of the tree: a leaf or a node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Slot {
     Leaf(u32),
     Node(u32),
 }
 
-/// A position a descent found: the item, the sum of everything before its run with every tag
-/// over it applied, and the tags over its leaf.
 #[derive(Clone, Copy, Debug)]
 pub struct Found<S, T> {
     pub at: At,
@@ -136,11 +102,8 @@ pub struct Found<S, T> {
     pub tag: T,
 }
 
-/// A visit of the runs a range holds: each run, the tags over it, and the offset and count of
-/// its items in the range.
 pub(crate) type Visit<'a, U> = dyn FnMut(&U, &<U as Unit>::Tag, u32, u32) + 'a;
 
-/// A node as its owner reads it: its children (leaves when `leaves`), their sums and their tags.
 pub struct Branch<'a, U: Unit> {
     pub children: &'a [u32],
     pub sums: &'a [U::Sum],
@@ -148,11 +111,8 @@ pub struct Branch<'a, U: Unit> {
     pub leaves: bool,
 }
 
-/// What a range write does to every run it covers.
 pub enum Write<'f, U: Unit> {
-    /// Leave a tag over the range: on the covering nodes, materialized only at its ends.
     Tag(U::Tag),
-    /// Change every run of the range, its ends split off.
     Change(&'f mut dyn FnMut(&mut U)),
     Remove,
 }
@@ -165,24 +125,18 @@ pub struct Tree<U: Unit> {
     nodes: Slots<U, Node<U>>,
     root: u32,
     first: u32,
-    /// Levels from the root to the leaves, the leaves one.
     levels: u8,
-    /// The tag pending over the whole tree.
     tag: U::Tag,
     index: <U::Layout as Layout>::Map<U::Key, u32>,
     free_leaves: Vec<u32>,
     free_nodes: Vec<u32>,
-    /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
     left: Left,
     #[cfg(feature = "counters")]
     steps: Steps,
-    /// The runs the leaves hold.
     units: usize,
 }
 
-/// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
-/// `Sync` and a field's containers can be shared by the clones its tables hand out.
 #[cfg(feature = "counters")]
 #[derive(Debug, Default)]
 struct Steps(AtomicU64);
@@ -194,22 +148,14 @@ impl Clone for Steps {
     }
 }
 
-/// The leaves a range write left emptied, past their cap, and under a quarter of it, and the
-/// nodes it left a child short.
 #[derive(Clone, Default)]
 struct Left {
     emptied: Vec<u32>,
     grown: Vec<u32>,
     thin: Vec<u32>,
-    /// Nodes that lost a child.
     nodes: Vec<u32>,
 }
 
-/// Room for one more run in a leaf: grown as one vector does while a doubling stays below half of
-/// [`Unit::CAP`], then straight to the one run more than it that splits the leaf, so a doubling
-/// never leaves a leaf holding room no leaf reaches, a leaf is never copied to reach its cap and
-/// once more to pass it, and a run placed in a leaf with room allocates nothing (a page's `own`
-/// alike).
 fn room<U: Unit>(units: &mut Vec<U>) {
     if units.len() < units.capacity() {
         return;
@@ -273,7 +219,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The node a slot hangs from.
     #[must_use]
     pub fn parent(&self, slot: Slot) -> u32 {
         match slot {
@@ -282,14 +227,11 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The runs the leaves hold.
     #[must_use]
     pub const fn units(&self) -> usize {
         self.units
     }
 
-    /// The heap the tree holds beside its own size and what its runs own: its slots, the runs'
-    /// vectors, the nodes' child lists, its index and its free lists.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn heap(&self) -> usize {
@@ -305,7 +247,6 @@ impl<U: Unit> Tree<U> {
             + self.freed.capacity() * size_of::<Slot>()
     }
 
-    /// Nodes and leaves descents and walks have stepped onto so far.
     #[cfg(feature = "counters")]
     #[must_use]
     pub fn steps(&self) -> u64 {
@@ -334,19 +275,16 @@ impl<U: Unit> Tree<U> {
         sum
     }
 
-    /// The whole tree's sum.
     #[must_use]
     pub fn total(&self) -> U::Sum {
         self.tag.under(self.sum_of(self.root))
     }
 
-    /// The tree's height in levels, its leaves one.
     #[must_use]
     pub const fn height(&self) -> u8 {
         self.levels
     }
 
-    /// Recompute `leaf`'s entry in its parent, and every sum above it.
     fn refresh(&mut self, leaf: u32) {
         let sum = self.leaf_sum(leaf);
         self.leaves[wide(leaf)].dirty = true;
@@ -373,7 +311,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Add `delta`, what `leaf` gained, to every sum above it.
     fn bump(&mut self, leaf: u32, delta: U::Sum) {
         self.leaves[wide(leaf)].dirty = true;
         let mut child = leaf;
@@ -404,7 +341,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The tree's first leaf, by descent.
     #[must_use]
     pub fn leftmost(&self) -> Option<u32> {
         let mut node = self.root;
@@ -420,7 +356,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The item at `at`, moving past a leaf's end; `None` past the last.
     #[must_use]
     pub fn item(&self, mut at: At) -> Option<At> {
         loop {
@@ -439,7 +374,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The place just after item `at`.
     #[must_use]
     pub fn after(&self, at: At) -> At {
         if at.item + 1 < self.span(at).len() {
@@ -456,7 +390,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The place just after span `at` ends.
     #[must_use]
     pub const fn past(&self, at: At) -> At {
         At {
@@ -466,8 +399,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The `index`th item `measure` counts, with every tag over it applied: the sum before its
-    /// run and the tags over its leaf.
     pub fn seek(
         &self,
         measure: &dyn Fn(&U::Sum) -> u64,
@@ -504,7 +435,6 @@ impl<U: Unit> Tree<U> {
             for (span, unit) in self.leaves[wide(child)].units.iter().enumerate() {
                 let seen = tag.under(unit.sum());
                 let here = measure(&seen);
-                // A run's items share one state, so it counts all of them or none.
                 if index < here {
                     return Some(Found {
                         at: At {
@@ -523,8 +453,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The sum of everything before run `at.span` of its leaf, every tag over it applied, and
-    /// the tags over its leaf: one walk up the parents.
     #[must_use]
     pub fn prefix(&self, at: At) -> (U::Sum, U::Tag) {
         #[cfg(feature = "counters")]
@@ -554,7 +482,6 @@ impl<U: Unit> Tree<U> {
         (self.tag.under(sum), tag)
     }
 
-    /// The item `key`, when the tree holds it.
     #[must_use]
     pub fn find(&self, key: U::Key) -> Option<At> {
         let (_, leaf) = self.index.below(&key)?;
@@ -570,7 +497,6 @@ impl<U: Unit> Tree<U> {
         })
     }
 
-    /// File every key of the run `key..=last` under `leaf`.
     fn refile(&mut self, key: U::Key, last: U::Key, leaf: u32) {
         if U::INDEXED {
             self.index.assign(&key, &last, leaf);
@@ -578,16 +504,11 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Split the run at `at` before item `at.item`, without splitting the leaf; answers the
-    /// place of that item.
     fn cut_in(&mut self, at: At) -> At {
         if at.item == 0 {
             return at;
         }
         let leaf = &mut self.leaves[wide(at.leaf)];
-        // The tail needs no entry of its own: the run before it, in the same leaf, holds the
-        // nearest entry below its keys until a split moves it (`refile`) or a removal takes the
-        // head (`change`).
         let tail = leaf.units[wide(at.span)].split(at.item);
         room(&mut leaf.units);
         leaf.units.insert(wide(at.span) + 1, tail);
@@ -600,7 +521,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Split the run at `at` before item `at.item`; answers the place of that item.
     fn cut(&mut self, at: At) -> At {
         let at = self.cut_in(at);
         if self.leaves[wide(at.leaf)].units.len() > U::CAP {
@@ -609,8 +529,6 @@ impl<U: Unit> Tree<U> {
         at
     }
 
-    /// Push every tag pending over `leaf` down into it, top first, so its runs are as they read
-    /// and no entry on its path tags it.
     fn unfold(&mut self, leaf: u32) {
         if self.bare(leaf) {
             return;
@@ -644,7 +562,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Whether no tag is pending over `leaf`.
     fn bare(&self, leaf: u32) -> bool {
         if !U::TAGGED {
             return true;
@@ -665,7 +582,6 @@ impl<U: Unit> Tree<U> {
         true
     }
 
-    /// Push `tag` one level down into a slot's children or runs.
     fn push(&mut self, slot: Slot, tag: &U::Tag) {
         if tag.empty() {
             return;
@@ -677,8 +593,6 @@ impl<U: Unit> Tree<U> {
                     tag.apply(unit);
                 }
                 held.dirty = true;
-                // A leaf never holds two neighbours that continue each other; a tag can make
-                // them so.
                 let mut index = 0;
                 while index + 1 < held.units.len() {
                     if held.units[index].continues(&held.units[index + 1]) {
@@ -701,20 +615,16 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Change the run at `at` in place with `change`, its sums read again.
     pub fn reshape(&mut self, at: At, change: &mut dyn FnMut(&mut U)) {
         self.unfold(at.leaf);
         change(&mut self.leaves[wide(at.leaf)].units[wide(at.span)]);
         self.refresh(at.leaf);
     }
 
-    /// Place `unit` just before `at`, joined onto the run before it when it continues that run
-    /// and with the run after it when that continues it; answers where its first item landed.
     pub fn insert(&mut self, at: At, unit: U) -> At {
         let at = if self.bare(at.leaf) {
             at
         } else {
-            // Pushing tags down may join runs of the leaf: the place is kept by its item.
             let item = self.leaves[wide(at.leaf)].units[..wide(at.span)]
                 .iter()
                 .map(|unit| u64::from(unit.len()))
@@ -879,7 +789,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Every run in document order, as its leaf holds it (tags pending over it not applied).
     pub fn spans(&self) -> impl Iterator<Item = &U> + Clone {
         let mut leaf = self.first;
         let mut units: std::slice::Iter<'_, U> = [].iter();
@@ -897,8 +806,6 @@ impl<U: Unit> Tree<U> {
         })
     }
 
-    /// Every run in reverse document order, as its leaf holds it (tags pending over it not
-    /// applied): the last leaf found by one descent, then each leaf before it.
     pub fn spans_rev(&self) -> impl Iterator<Item = &U> + Clone {
         let mut node = self.root;
         let mut leaf = loop {
@@ -924,7 +831,6 @@ impl<U: Unit> Tree<U> {
         })
     }
 
-    /// Every run in document order, every tag over it applied.
     #[must_use]
     pub fn runs(&self) -> Vec<U> {
         let mut out = Vec::new();
@@ -957,9 +863,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The first position in `from..to` whose run `hit` accepts (every tag over it applied),
-    /// descending only into subtrees whose sum `test` accepts. With `starts`, a run the range
-    /// enters in its middle is passed over.
     pub fn search(
         &self,
         range: (u64, u64),
@@ -1035,8 +938,6 @@ impl<U: Unit> Tree<U> {
         None
     }
 
-    /// Visit the runs holding the items `measure` counts in `from..to`: each run (its tags not
-    /// applied), the tags over it, and the offset and count of its items in the range.
     pub fn each(
         &self,
         measure: &dyn Fn(&U::Sum) -> u64,
@@ -1110,7 +1011,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Apply `write` to the items at positions `from..to`.
     pub fn write(&mut self, from: u64, to: u64, write: &mut Write<'_, U>) {
         let total = self.sum_of(self.root).items();
         if let Write::Tag(tag) = write
@@ -1158,9 +1058,6 @@ impl<U: Unit> Tree<U> {
         self.shrink();
     }
 
-    /// Join `leaf`, left with under a quarter of its cap, to a sibling of its parent's when the
-    /// two hold at most half of it: its next sibling first, else its previous. A leaf the pass
-    /// already joined to another is skipped. Answers the parent that lost a child.
     fn mend(&mut self, leaf: u32) -> Option<u32> {
         let held = &self.leaves[wide(leaf)];
         if held.parent == NIL || held.units.len() >= U::CAP / 4 {
@@ -1183,9 +1080,6 @@ impl<U: Unit> Tree<U> {
         Some(node)
     }
 
-    /// [`Self::mend`] for `node` and each node above it a join leaves under a quarter of its
-    /// children: joined to a sibling node when the two name at most half of them. A node a join
-    /// or a drop emptied, and the root, are left.
     fn mend_node(&mut self, mut node: u32) {
         loop {
             let held = &self.nodes[wide(node)];
@@ -1214,8 +1108,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Move the children of `node`'s child node `at + 1` onto its child node `at`, with the tags
-    /// pending over each pushed into it, and free the emptied node.
     fn adjoin(&mut self, node: u32, at: usize) {
         let (left, right) = {
             let held = &self.nodes[wide(node)];
@@ -1259,8 +1151,6 @@ impl<U: Unit> Tree<U> {
         self.lift(node);
     }
 
-    /// Move the runs of `node`'s child `at + 1` onto its child `at`, both leaves, with the tags
-    /// pending over each pushed into it, and free the emptied leaf.
     fn join(&mut self, node: u32, at: usize) {
         let (left, right) = {
             let held = &self.nodes[wide(node)];
@@ -1383,7 +1273,6 @@ impl<U: Unit> Tree<U> {
             }
         }
         self.units -= removed;
-        // Only runs the write touched, and their neighbours, can newly continue each other.
         let mut index = start.saturating_sub(1);
         let mut stop = if removed == 0 { end } else { start };
         while index + 1 < held.units.len() && index <= stop {
@@ -1411,7 +1300,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The insertion point before item `item` of `leaf`, counted from the leaf's start.
     fn place_of(&self, leaf: u32, item: u64) -> At {
         let mut start = 0u64;
         for (span, unit) in self.leaves[wide(leaf)].units.iter().enumerate() {
@@ -1432,8 +1320,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Whether the leaf under `node` is the tree's only one: every node from it up holds one
-    /// child.
     fn alone(&self, mut node: u32) -> bool {
         while node != NIL {
             let held = &self.nodes[wide(node)];
@@ -1445,8 +1331,6 @@ impl<U: Unit> Tree<U> {
         true
     }
 
-    /// Take an emptied leaf out of the tree, and every node it empties. Answers the node that
-    /// lost a child and still holds others.
     fn drop_leaf(&mut self, leaf: u32) -> Option<u32> {
         let (prev, next, parent) = {
             let held = &self.leaves[wide(leaf)];
@@ -1487,7 +1371,6 @@ impl<U: Unit> Tree<U> {
         None
     }
 
-    /// Collapse a root over one node into that node.
     fn shrink(&mut self) {
         loop {
             let held = &self.nodes[wide(self.root)];
@@ -1507,19 +1390,16 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The root node.
     #[must_use]
     pub const fn root(&self) -> u32 {
         self.root
     }
 
-    /// The tag pending over the whole tree.
     #[must_use]
     pub const fn tag(&self) -> U::Tag {
         self.tag
     }
 
-    /// A node's children, their sums and their tags.
     #[must_use]
     pub fn node(&self, node: u32) -> Branch<'_, U> {
         let held = &self.nodes[wide(node)];
@@ -1536,7 +1416,6 @@ impl<U: Unit> Tree<U> {
         &self.leaves[wide(leaf)].units
     }
 
-    /// Whether a slot changed since its owner last wrote it out, and that it now has.
     #[must_use]
     pub fn dirty(&self, slot: Slot) -> bool {
         match slot {
@@ -1552,7 +1431,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// The slots emptied since the last call.
     pub fn freed(&mut self) -> Vec<Slot> {
         std::mem::take(&mut self.freed)
     }

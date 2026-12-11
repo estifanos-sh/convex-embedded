@@ -1,13 +1,4 @@
-//! iroh-relay's client protocol, sans-IO (iroh-relay 1.7.0 `protos/{common,relay,handshake}.rs`,
-//! `http.rs`; MIT OR Apache-2.0), byte-compatible with a stock `iroh-relay` server: an HTTP/1.1
-//! upgrade to a WebSocket at `relay` under the relay URL's path naming `iroh-relay-v3`, the
-//! challenge handshake bound to that URL, then one binary WebSocket message a relay frame, a QUIC
-//! varint frame type and its body. Over `https` the bytes pass through rustls first. A host that
-//! opens the WebSocket itself (a browser worker's) hands over and takes whole messages, and the
-//! upgrade and TLS are its.
-//!
-//! No clock: the relay pings and this answers. A dead relay is its socket's close or error
-//! (`docs/spec/principles.yaml`, Events), never a ping of ours left unanswered.
+//! docs/spec/principles.yaml, Events
 
 use std::collections::VecDeque;
 #[cfg(feature = "stream")]
@@ -32,16 +23,10 @@ const FROM_RELAY_BATCH: u8 = 7;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
-/// iroh-relay 1.7.0 `protos/handshake.rs`, `DOMAIN_SEP_CHALLENGE_V3`: the domain the challenge and
-/// the dialed relay's URL are signed under.
 const SIGNED: &str = "iroh-relay handshake v3 challenge signature";
 
-/// The largest WebSocket message a stock client takes from a relay: a frame type and at most
-/// `MAX_PACKET_SIZE` bytes after it (iroh-relay 1.7.0 `protos/relay.rs`, 64 KiB).
 const LARGEST: usize = 1 + 64 * 1024;
 
-/// That message on the wire: a relay's frames are unmasked, so its header is at most two bytes
-/// and an eight-byte length.
 pub const MESSAGE: usize = 10 + LARGEST;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -54,7 +39,6 @@ enum State {
     },
 }
 
-/// What the relay's bytes carried.
 pub(crate) enum Received {
     Datagram {
         from: Key,
@@ -65,47 +49,33 @@ pub(crate) enum Received {
     Ready,
 }
 
-/// What the relay's socket owes: `bytes`, and over a WebSocket the host opened the end of each
-/// binary message in it, counted from the first byte owed, one message a relay frame; both
-/// drained by the socket's writer.
 pub struct Outbound<'a> {
     pub bytes: &'a mut Owed,
     pub ends: &'a mut Vec<usize>,
 }
 
-/// How the relay's frames reach its socket.
 enum Carried {
-    /// The endpoint's own WebSocket over the host's byte stream, sealed by TLS over `https`.
     #[cfg(feature = "stream")]
     Stream {
         addr: std::net::SocketAddr,
         tls: Option<Box<rustls::ClientConnection>>,
-        /// The WebSocket's bytes before TLS seals them; empty over plain HTTP, where `out` is
-        /// written directly.
         plain: Vec<u8>,
-        /// What TLS opened, waiting for whole messages.
         opened: BytesMut,
     },
-    /// The host's WebSocket.
     Socket,
 }
 
 pub(crate) struct Relay {
     state: State,
     signer: Arc<Signer>,
-    /// The relay's URL as its handshake signs it ([`Url::canonical`]).
     bound: String,
     carried: Carried,
-    /// Bytes for the relay's socket, written by its owner and drained by it.
     out: Owed,
-    /// Over the host's WebSocket, where each message queued in `out` ends.
     ends: Vec<usize>,
     pub(crate) copied: u64,
 }
 
 impl Relay {
-    /// The relay over a byte stream the host dialed: the WebSocket's upgrade request is queued at
-    /// once.
     #[cfg(feature = "stream")]
     pub(crate) fn stream(
         url: &Url,
@@ -155,8 +125,6 @@ impl Relay {
         Ok(relay)
     }
 
-    /// The relay at `url` over the host's WebSocket, already upgraded under `iroh-relay-v3`: the
-    /// relay's challenge is its first frame.
     pub(crate) fn socket(signer: Arc<Signer>, url: &Url) -> Self {
         Self {
             state: State::Challenged,
@@ -197,8 +165,6 @@ impl Relay {
         }
     }
 
-    /// Seals what the WebSocket queued into `out`, as few records as rustls cuts it into. What
-    /// rustls does not take before its handshake stays queued for the next seal.
     #[cfg(feature = "stream")]
     fn seal(&mut self) -> Result<(), Down> {
         let Carried::Stream {
@@ -238,7 +204,6 @@ impl Relay {
         Ok(())
     }
 
-    /// What the relay's socket owes, everything queued since sealed.
     pub(crate) fn sealed(&mut self) -> Result<Outbound<'_>, Down> {
         self.seal()?;
         Ok(Outbound {
@@ -247,10 +212,6 @@ impl Relay {
         })
     }
 
-    /// One relay frame, `head` then `body`: over a stream a binary WebSocket message masked with
-    /// the zero key (RFC 6455 requires a client to mask, and the zero key makes masking the
-    /// identity, so the payload is written once and never masked byte by byte); over the host's
-    /// WebSocket the message itself, its end noted.
     fn message(&mut self, opcode: u8, head: &[u8], body: &[u8]) {
         if matches!(self.carried, Carried::Socket) {
             self.out.extend(head);
@@ -284,7 +245,6 @@ impl Relay {
         self.copied += body.len() as u64;
     }
 
-    /// A QUIC packet for `to` through the relay, sealed with the rest of its turn's.
     pub(crate) fn send(&mut self, to: &Key, contents: &[u8]) {
         let mut head = [0u8; 34];
         head[0] = TO_RELAY;
@@ -292,7 +252,6 @@ impl Relay {
         self.message(0x2, &head, contents);
     }
 
-    /// One binary message of the host's WebSocket: a relay frame, whole.
     pub(crate) fn take(
         &mut self,
         message: BytesMut,
@@ -304,8 +263,6 @@ impl Relay {
         self.frame(message, received)
     }
 
-    /// Takes what the relay's stream gave: whole WebSocket messages are split off where they lie,
-    /// a partial one stays for the next read.
     #[cfg(feature = "stream")]
     pub(crate) fn feed(
         &mut self,
@@ -364,7 +321,6 @@ impl Relay {
                     };
                 };
                 let head = std::str::from_utf8(&inbound[..end]).map_err(|_| Down::Upgrade)?;
-                // iroh-relay 1.7.0 answers 426 to a client offering none of its versions.
                 if head.starts_with("HTTP/1.1 426") {
                     return Err(Down::Version);
                 }
@@ -486,7 +442,6 @@ impl Relay {
     }
 }
 
-/// RFC 4648 base64 with padding, for the 16 bytes of `Sec-WebSocket-Key`.
 #[cfg(feature = "stream")]
 fn base64(bytes: &[u8; 16]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

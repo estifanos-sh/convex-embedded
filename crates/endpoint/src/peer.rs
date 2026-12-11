@@ -1,8 +1,4 @@
-//! A peer link's handshake, from its dial or accept until it opens or ends: one state union and
-//! one total step, the port of `lean/Embedded/Peer.lean`, whose theorems prove it. The endpoint
-//! holds a link's state through its handshake (docs/spec/sync/peers.yaml, Gated, Dialed) and gives
-//! its open and its end; the scopes take an opened link (Room). An event a state does not take
-//! changes nothing and does nothing.
+//! docs/spec/sync/peers.yaml, Gated, Dialed
 
 use crate::{Ended, Key, Refusal};
 
@@ -12,13 +8,10 @@ pub enum Side {
     Accepted,
 }
 
-/// What the handshake proved as it completed, in the order the endpoint decides
-/// (docs/spec/sync/peers.yaml, Gated, Dialed).
+/// docs/spec/sync/peers.yaml, Gated, Dialed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Connected {
-    /// No key, or another than the one dialed.
     Unproven,
-    /// The short offer: another schema.
     Short,
     Proven(Key),
 }
@@ -26,54 +19,31 @@ pub enum Connected {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Connected(Connected),
-    /// The dialer's handshake is confirmed.
     Confirmed,
-    /// The link ended, and the endpoint gave its end.
     Ended(Ended),
 }
 
 // docs/spec/sync/peers.yaml, Connection
 #[derive(Debug, PartialEq, Eq)]
 pub enum State<L> {
-    Handshake {
-        dialed: Option<Key>,
-        kept: L,
-    },
-    /// A dialer on the short offer, refused once its handshake is confirmed.
-    Withheld {
-        dialed: Key,
-        kept: L,
-    },
-    /// The endpoint opened it.
-    Opened {
-        side: Side,
-        peer: Key,
-        kept: L,
-    },
-    /// Its end given.
+    Handshake { dialed: Option<Key>, kept: L },
+    Withheld { dialed: Key, kept: L },
+    Opened { side: Side, peer: Key, kept: L },
     Ended,
-    /// An acceptor's link refused before it opened, which gives no end.
     Dropped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// The link closes under the refusal's code.
     Refuse(Refusal),
-    /// The endpoint gives the link's open, with the key its handshake proved.
     Open(Key),
-    /// The endpoint gives the link's end.
     Ended(Ended),
-    /// The refusal's reason, reported until a link opens.
     Report(Refusal),
-    /// The dial of the link's key is over: its key may be dialed again.
     Undial,
 }
 
-/// The most effects a step gives.
 const CAP: usize = 4;
 
-/// A step's effects, in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects([Option<Effect>; CAP]);
 
@@ -83,7 +53,6 @@ impl Effects {
         Self::filled(&effects, None, &[])
     }
 
-    /// A link's end, its refusal reported, then `rest`.
     fn ended<const N: usize>(ended: Ended, rest: [Effect; N]) -> Self {
         const { assert!(N + 2 <= CAP, "a step's effects fit its array") };
         let report = match ended {
@@ -143,8 +112,7 @@ impl<L> State<L> {
     }
 }
 
-/// What a link's end gives: a dialer's end always, and with it the end of its dial, an acceptor's
-/// none before it opened (docs/spec/sync/peers.yaml, Gated, Dialed).
+/// docs/spec/sync/peers.yaml, Gated, Dialed
 fn gone<L>(dialed: bool, ended: Ended) -> (State<L>, Effects) {
     if dialed {
         (State::Ended, Effects::ended(ended, [Effect::Undial]))
