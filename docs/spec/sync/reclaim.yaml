@@ -319,7 +319,12 @@ Copies:
   rule: >-
     Two live copies of one store each rotate on their first reclaimed or taken answer. A copy of a
     store closed clean holds no marker (storage/durability.md, Marker), so its open takes no fresh
-    writer and its records meet the other copy's as Taken states. A copy of a store, a restore
+    writer and its records meet the other copy's as Taken states, unless its keys find their
+    predecessor (sync/keys.yaml, Slot): the copy is then a restore or a copy whose writer the other
+    copy may have spent past what it holds, and the commit that keeps the predecessor takes a fresh
+    writer as Fresh does, before the turn that found it runs any call, so a write made after it
+    lands as Convex lands it and only a record the copy held before the restore can meet a counter
+    the other copy spent (principles.Convex). A copy of a store, a restore
     among them, holds no device key on Apple and Android unless the platform kept it beside a store
     its marker shows current (sync/keys.yaml, Slot): it opens as a new device, pushes its queued
     records with the signed room headers its store holds, and once it unlocks and they are answered
@@ -330,7 +335,7 @@ Copies:
     its account scope included, are a fork that convicts the device at every end holding both
     (sync/peers.yaml, Checked, Scope), after which it
     unlocks as a new device.
-  from: [Refused]
+  from: [Refused, sync/keys.Slot, principles.Convex]
 
 Cost:
   rule: >-

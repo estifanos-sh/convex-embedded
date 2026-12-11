@@ -593,6 +593,17 @@ impl Keys<'_> {
         self.write(key, record.into_bytes());
     }
 
+    /// docs/spec/sync/keys.yaml, Slot
+    pub(crate) fn keyrings_predecessor_held(
+        &self,
+        principal: &str,
+        device: &[u8; 32],
+    ) -> Result<bool, StorageError> {
+        Ok(self
+            .read(self.keyrings(PREDECESSOR, principal).fixed(device))?
+            .is_some())
+    }
+
     pub(crate) fn keyrings_unpredecessor(&mut self, principal: &str, device: &[u8; 32]) {
         let key = self
             .keyrings(PREDECESSOR, principal)

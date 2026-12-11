@@ -108,6 +108,32 @@ impl Txn<'_> {
         Ok(replica)
     }
 
+    /// docs/spec/sync/keys.yaml, Slot
+    pub(super) fn replica_found(
+        &self,
+        principal: &str,
+        predecessors: &[crate::keyspace::keyrings::KeyringPredecessor],
+    ) -> Result<bool, StorageError> {
+        for predecessor in predecessors {
+            if !self
+                .driver
+                .keys(&mut |keys| keys.keyrings_predecessor_held(principal, &predecessor.device))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// docs/spec/sync/reclaim.yaml, Copies
+    pub(super) fn replica_restored(&self) -> Result<Option<[u8; 16]>, StorageError> {
+        let identity = self.identity_key.read();
+        let Some(replica) = self.read_replica_for_identity(&identity)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.replica_fresh(&identity, replica)?.id))
+    }
+
     /// docs/spec/storage/durability.md, Marker: the first send of a stretch sets the marker, in a
     /// commit its caller fences before the send; whether it set it.
     pub(super) fn replica_arm(&self) -> Result<bool, StorageError> {

@@ -88,8 +88,8 @@
 //!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
 //! - `left`: Carol joins a vault by link and leaves it; later links, to it and to a vault she
 //!   never joined, open for her (docs/spec/sync/keys.yaml, Added, Invited).
-//! - `returns`: Bob, restored, creates a vault at a counter his earlier copy spent: it is kept
-//!   `rejected` on his device, and his next create lands (docs/spec/sync/reclaim.yaml, Settled).
+//! - `returns`: Bob, restored, creates a vault: it lands under the fresh writer his store took on
+//!   finding its predecessor, as does his next (docs/spec/sync/reclaim.yaml, Fresh).
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -2854,13 +2854,11 @@ fn listed() -> Option<Vec<(String, String, String)>> {
         .collect()
 }
 
-/// `returns`: Bob, restored from a backup that predates writes his earlier copy pushed, comes back
-/// online and creates a vault, a record at a counter the deployment admitted from the copy and
-/// whose receipt it retired: it is answered `acked`, which settles it refused
-/// `EMBEDDED_REPLAY_RECLAIMED` and keeps it on his device as a `rejected` revision, never vanished,
-/// and his next create, under the fresh writer the reclaim rotated to, lands
-/// (docs/spec/sync/reclaim.yaml, Settled, Reclaimed, Rotate; docs/spec/mutations/admission.yaml,
-/// Retired; docs/spec/mutations/revisions.yaml, Origin; principles.NoLoss).
+/// `returns`: Bob's store, restored from a backup that predates writes his earlier copy pushed,
+/// found its predecessor as it opened, so it writes under a fresh writer from then on: his create,
+/// online, lands as plain Convex lands it, never at a counter the copy spent, and his next one too
+/// (docs/spec/sync/reclaim.yaml, Fresh, Copies; docs/spec/sync/keys.yaml, Slot;
+/// `principles.Convex`, `NoLoss`).
 fn returns(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     let create = |world: &mut World, run: &str| {
         world.call(
@@ -2912,7 +2910,7 @@ fn returns(world: &mut World, judged: &mut Judged) -> Result<(), String> {
     };
     judged.check(
         "returns",
-        created.is_ok() && (landed || kept) && again.is_ok() && after,
+        created.is_ok() && landed && !kept && again.is_ok() && after,
         format!(
             "bob, restored, created a vault online: {}; the deployment holds it {landed}, his store's revisions of it {revised:?}; his next create: {}, the deployment holds it {after}",
             said(&created),

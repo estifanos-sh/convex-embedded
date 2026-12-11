@@ -743,7 +743,8 @@ Slot:
     room frame under the predecessor's room authors. A device before that is still in use is so
     removed, and unlocks as a new device in its turn, its queued records pushing as these did. The
     store names the new device the one its keys are held under at the open that found the
-    predecessor, and keeps every predecessor whose `Remove` is not yet ordered beside it, so a
+    predecessor, in the commit that keeps the predecessor, which takes a fresh writer
+    (sync/reclaim.yaml, Fresh, Copies), and keeps every predecessor whose `Remove` is not yet ordered beside it, so a
     second restore of that store before the first's `Remove` lands finds and removes every device
     before it, one `Remove` an append, the first restore's device among them.
     A slot is emptied by the host's

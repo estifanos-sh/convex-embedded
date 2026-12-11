@@ -28,7 +28,8 @@ impl Keyrings<'_> {
     /// anchors begun and ended, and the device the keys are held under.
     pub fn keep(&self, principal: &str, kept: &KeyringsHeld) -> Result<(), StorageError> {
         self.store.read(|txn| {
-            txn.atomic(|| {
+            let fresh = txn.atomic(|| {
+                let found = txn.replica_found(principal, &kept.predecessors)?;
                 txn.driver.keys(&mut |keys| {
                     for (root, entries) in &kept.logs {
                         let from = keys.keyrings_length(principal, root)?;
@@ -113,8 +114,17 @@ impl Keyrings<'_> {
                         keys.keyrings_unpredecessor(principal, device);
                     }
                     Ok(())
-                })
-            })
+                })?;
+                if found {
+                    txn.replica_restored()
+                } else {
+                    Ok(None)
+                }
+            })?;
+            if let Some(id) = fresh {
+                *txn.store().replica_id.lock() = Some(id);
+            }
+            Ok(())
         })
     }
 }
