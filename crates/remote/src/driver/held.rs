@@ -151,8 +151,58 @@ type Row = (String, String);
 /// docs/spec/sync/remote.yaml, Transited
 type Versions = BTreeMap<String, Option<Version>>;
 
+/// docs/spec/sync/driver.yaml, Follow: a held row's follow, and the held fields it reads.
+#[derive(Default)]
+struct RowFollow {
+    names: BTreeSet<String>,
+    follow: Follow,
+}
+
+/// docs/spec/sync/remote.yaml, Transited: each held field's wire reference, and the field each
+/// wire reference names, so an answer naming a reference finds its field by key.
+#[derive(Default)]
+struct Wired {
+    wires: BTreeMap<String, String>,
+    names: BTreeMap<String, String>,
+}
+
+impl Wired {
+    fn get(&self, name: &str) -> Option<&String> {
+        self.wires.get(name)
+    }
+
+    fn name(&self, wire: &str) -> Option<&String> {
+        crate::visit(1);
+        self.names.get(wire)
+    }
+
+    fn insert(&mut self, name: &str, wire: String) {
+        if let Some(was) = self.wires.insert(name.to_owned(), wire.clone())
+            && was != wire
+        {
+            self.names.remove(&was);
+        }
+        self.names.insert(wire, name.to_owned());
+    }
+
+    /// docs/spec/storage/ids.md, Settled
+    fn rename(&mut self, from: &str, to: &str) {
+        let Some(wire) = self.wires.remove(from) else {
+            return;
+        };
+        if self.wires.contains_key(to) {
+            self.names.remove(&wire);
+        } else {
+            self.names.insert(wire.clone(), to.to_owned());
+            self.wires.insert(to.to_owned(), wire);
+        }
+    }
+}
+
 // docs/spec/sync/driver.yaml, Follow
+#[derive(Default)]
 enum Follow {
+    #[default]
     Unasked,
     Asked {
         query: QueryId,
@@ -196,7 +246,7 @@ pub(crate) struct Watch {
     deferred: BTreeSet<String>,
     /// docs/spec/sync/remote.yaml, Transited
     rows: BTreeMap<String, Row>,
-    follows: BTreeMap<Row, Follow>,
+    follows: BTreeMap<Row, RowFollow>,
     /// docs/spec/fields/feeds.yaml, Reasked
     waiting: BTreeSet<Row>,
     /// docs/spec/fields/feeds.yaml, Reasked
@@ -210,7 +260,7 @@ pub(crate) struct Watch {
     /// docs/spec/fields/merge.yaml, Holds
     back: BTreeSet<QueryId>,
     withheld: BTreeSet<String>,
-    wired: BTreeMap<String, String>,
+    wired: Wired,
     /// docs/spec/sync/remote.yaml, Transited
     marks: BTreeMap<String, u64>,
     named: BTreeMap<u64, String>,
@@ -240,7 +290,40 @@ impl Watch {
         self.rows
             .get(name)
             .and_then(|row| self.follows.get(row))
-            .unwrap_or(&Follow::Unasked)
+            .map_or(&Follow::Unasked, |followed| &followed.follow)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: `name` read by `row`'s follow.
+    fn file(&mut self, name: &str, row: &Row) {
+        if let Some(was) = self.rows.insert(name.to_owned(), row.clone())
+            && was != *row
+            && let Some(followed) = self.follows.get_mut(&was)
+        {
+            followed.names.remove(name);
+        }
+        self.follows
+            .entry(row.clone())
+            .or_default()
+            .names
+            .insert(name.to_owned());
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: the held fields `row`'s follow reads.
+    fn names(&self, row: &Row) -> impl Iterator<Item = &String> {
+        self.follows
+            .get(row)
+            .map(|followed| &followed.names)
+            .into_iter()
+            .flatten()
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: `name` read by no row's follow.
+    fn unfile(&mut self, name: &str) {
+        if let Some(row) = self.rows.remove(name)
+            && let Some(followed) = self.follows.get_mut(&row)
+        {
+            followed.names.remove(name);
+        }
     }
 
     fn refused(&self, name: &str) -> bool {
@@ -253,6 +336,7 @@ impl Watch {
             .rows
             .get(name)
             .and_then(|row| self.follows.get_mut(row))
+            .map(|followed| &mut followed.follow)
             .ok_or_else(|| RemoteError::protocol("a follow answer of a row not asked"))?;
         let (query, versions) = match std::mem::replace(follow, Follow::Unasked) {
             Follow::Asked { query, versions }
@@ -275,9 +359,7 @@ impl Watch {
     /// docs/spec/storage/ids.md, Settled
     pub(crate) fn renamed(&mut self, renamed: &[(String, String)]) {
         for (from, to) in renamed {
-            if let Some(wire) = self.wired.remove(from) {
-                self.wired.entry(to.clone()).or_insert(wire);
-            }
+            self.wired.rename(from, to);
         }
     }
 
@@ -289,12 +371,7 @@ impl Watch {
     ) -> RemoteResult<Vec<(String, Chunks)>> {
         let mut out = Vec::with_capacity(landed.len());
         for (field, value) in landed {
-            let Some((name, _)) = self
-                .wired
-                .iter()
-                .inspect(|_| crate::visit(1))
-                .find(|(_, wired)| **wired == field)
-            else {
+            let Some(name) = self.wired.name(&field) else {
                 continue;
             };
             let chunks = chunks(value.bytes(), held.writer, None)?;
@@ -537,6 +614,7 @@ impl Watch {
                         .rows
                         .get(name)
                         .and_then(|row| self.follows.get_mut(row))
+                        .map(|followed| &mut followed.follow)
                     {
                         *follow = match std::mem::replace(follow, Follow::Unasked) {
                             Follow::Asked { query, versions }
@@ -589,7 +667,7 @@ impl Watch {
     pub(crate) fn handed(&mut self, granted: Vec<(String, String, String)>) {
         for (table, local, hosted) in granted {
             for row in [(table.clone(), local), (table, hosted)] {
-                let unheld = matches!(self.follows.get(&row), Some(Follow::Unheld { .. }));
+                let unheld = matches!(self.follows.get(&row), Some(RowFollow { follow: Follow::Unheld { .. }, .. }));
                 if self.waiting.remove(&row) || unheld {
                     self.reasked.insert(row);
                 }
@@ -603,7 +681,7 @@ impl Watch {
             return false;
         }
         for row in std::mem::take(&mut self.waiting) {
-            if let Some(follow) = self.follows.get_mut(&row)
+            if let Some(RowFollow { follow, .. }) = self.follows.get_mut(&row)
                 && let Follow::Ungranted { row, versions } = follow
             {
                 transition
@@ -746,7 +824,7 @@ impl Watch {
                         match Self::placed(session, &name)? {
                             Some((place, row, ..)) => {
                                 let row = (place.table, row);
-                                self.rows.insert(name.clone(), row.clone());
+                                self.file(&name, &row);
                                 refollow.insert(row);
                             }
                             None => {
@@ -768,7 +846,7 @@ impl Watch {
                 }
             }
             if next == Wants::default() {
-                self.rows.remove(&name);
+                self.unfile(&name);
             } else {
                 self.asked.insert(name, (held.writer, next));
             }
@@ -905,14 +983,14 @@ impl Watch {
 
     /// docs/spec/fields/feeds.yaml, Reasked
     fn ungranted(&mut self, row: Row, versions: Versions) {
-        if let Some(Follow::Unheld { row: unheld }) = self.follows.get(&row)
+        let followed = self.follows.entry(row.clone()).or_default();
+        if let Follow::Unheld { row: unheld } = &followed.follow
             && *unheld == row
         {
             return;
         }
         self.waiting.insert(row.clone());
-        self.follows
-            .insert(row.clone(), Follow::Ungranted { row, versions });
+        followed.follow = Follow::Ungranted { row, versions };
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -924,11 +1002,9 @@ impl Watch {
         row: Row,
     ) -> RemoteResult<()> {
         let versions: Versions = self
-            .rows
-            .iter()
+            .names(&row)
             .inspect(|_| crate::visit(1))
-            .filter(|(_, held)| **held == row)
-            .filter_map(|(name, _)| {
+            .filter_map(|name| {
                 let (_, wants) = self.asked.get(name)?;
                 Some((name.clone(), wants.chunks?))
             })
@@ -943,7 +1019,7 @@ impl Watch {
                 )
             })
             .collect();
-        let asked = match self.follows.get(&row) {
+        let asked = match self.follows.get(&row).map(|followed| &followed.follow) {
             Some(
                 Follow::Asked { versions: held, .. }
                 | Follow::Current { versions: held, .. }
@@ -957,18 +1033,19 @@ impl Watch {
             return Ok(());
         }
         let stale: Vec<Want> = self
-            .open
-            .keys()
-            .filter(
-                |want| matches!(want, Want::Chunks(name, ..) if self.rows.get(name) == Some(&row)),
-            )
-            .cloned()
+            .names(&row)
+            .flat_map(|name| self.chunks_of(name).map(|(want, _)| want.clone()))
             .collect();
         for want in &stale {
             self.close(session, want);
         }
         if versions.is_empty() {
-            self.follows.remove(&row);
+            if let Some(followed) = self.follows.get_mut(&row) {
+                followed.follow = Follow::Unasked;
+                if followed.names.is_empty() {
+                    self.follows.remove(&row);
+                }
+            }
             self.waiting.remove(&row);
             return Ok(());
         }
@@ -991,7 +1068,7 @@ impl Watch {
                 },
             );
             let field = storage::reference(&place.table, &hosted, &place.name);
-            self.wired.insert(name.clone(), field.clone());
+            self.wired.insert(name, field.clone());
             let mut asked = Object::default()
                 .text("name", &place.name)
                 .text("field", &field);
@@ -1020,7 +1097,7 @@ impl Watch {
             query = Some(self.subscribe(session, want, args.clone(), grant)?);
         }
         if let Some(query) = query {
-            self.follows.insert(row, Follow::Asked { query, versions });
+            self.follows.entry(row).or_default().follow = Follow::Asked { query, versions };
         }
         Ok(())
     }
@@ -1334,7 +1411,7 @@ fn listed(value: &[u8]) -> RemoteResult<(&[u8], Option<Admitted>, bool)> {
 fn markers(
     value: &[u8],
     writer: Writer,
-    wired: &BTreeMap<String, String>,
+    wired: &Wired,
     (marks, named): (&mut BTreeMap<String, u64>, &mut BTreeMap<u64, String>),
 ) -> RemoteResult<Vec<Marker>> {
     let wire = Spans::exact(
@@ -1350,11 +1427,7 @@ fn markers(
         let id = *marks.entry(wire.clone()).or_insert(next);
         named.entry(id).or_insert(wire);
         let field = marker.string("field")?;
-        let Some(name) = wired
-            .iter()
-            .inspect(|_| crate::visit(1))
-            .find_map(|(name, wire)| (*wire == field).then(|| name.clone()))
-        else {
+        let Some(name) = wired.name(&field).cloned() else {
             continue;
         };
         let mut flipped = Vec::new();
