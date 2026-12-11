@@ -241,7 +241,10 @@ impl Core {
 
     pub(super) fn stand_keys(&mut self) {
         let seed = self.slot.seed(&self.store);
-        let loaded = self.outbox.sealer.stand(&self.store, seed);
+        let loaded = self
+            .outbox
+            .sealer
+            .stand(&self.store, seed, self.calls.changes());
         if loaded || self.reach_keys() {
             self.outbox.unsealed();
             self.calls.landed();

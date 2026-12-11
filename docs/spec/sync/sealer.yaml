@@ -21,13 +21,22 @@ Stood:
     line from the turn that checks it (docs/engineering/size.yaml, Compiles). A load that fails
     is kept as what `keys.state` answers until a load succeeds or the store moves, its own code
     for a store's failure and `EMBEDDED_INVARIANT` for a seed that is no device key, which the
-    slot's own check holds (errors/codes.yaml, Invariant). Whether the deployment is reachable,
+    slot's own check holds (errors/codes.yaml, Invariant). A load that finds the partition
+    names no principal yet loads again only once the store's identity is written again
+    (runtime/kernel.yaml, Gated), never at every turn between. Whether the deployment is reachable,
     the slot is still to answer and the session's identity read answered the partition the store
     stands in are the keys' inputs, each moved by its own event, and decide whether unloaded keys
     load or refuse (sync/keys.yaml, Unlocked); unloaded keys hold no read, so no answer of the
     deployment loads them. A partition's host label, refused `limitExceeded` past what a
     `Labeled` entry holds, is the one its last `start` named (sync/keys.yaml, Labeled).
-  from: [sync/keys.Unlocked, sync/keys.Held, sync/keys.Slot, errors/codes.Invariant]
+  from:
+    [
+      sync/keys.Unlocked,
+      sync/keys.Held,
+      sync/keys.Slot,
+      errors/codes.Invariant,
+      runtime/kernel.Gated,
+    ]
 
 Restated:
   rule: >-

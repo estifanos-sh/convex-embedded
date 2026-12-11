@@ -102,6 +102,10 @@ pub(crate) enum Withheld {
 enum Held {
     #[default]
     Unloaded,
+    /// docs/spec/sync/sealer.yaml, Stood; docs/spec/runtime/kernel.yaml, Gated
+    Unnamed {
+        changes: u32,
+    },
     Failed {
         code: &'static str,
         failure: Failure,
@@ -113,21 +117,21 @@ impl Held {
     fn keys(&self) -> Option<&Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Failed { .. } => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } => None,
         }
     }
 
     fn keys_mut(&mut self) -> Option<&mut Keys> {
         match self {
             Self::Loaded(keys) => Some(keys),
-            Self::Unloaded | Self::Failed { .. } => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Failed { .. } => None,
         }
     }
 
     const fn failure(&self) -> Option<(&'static str, &Failure)> {
         match self {
             Self::Failed { code, failure } => Some((*code, failure)),
-            Self::Unloaded | Self::Loaded(_) => None,
+            Self::Unloaded | Self::Unnamed { .. } | Self::Loaded(_) => None,
         }
     }
 
@@ -359,7 +363,12 @@ impl Sealer {
     }
 
     /// docs/spec/sync/sealer.yaml, Stood
-    pub(crate) fn stand(&mut self, store: &Arc<EmbeddedStore>, seed: Option<&seal::Seed>) -> bool {
+    pub(crate) fn stand(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        seed: Option<&seal::Seed>,
+        changes: u32,
+    ) -> bool {
         if !self.sealing() {
             return false;
         }
@@ -381,6 +390,7 @@ impl Sealer {
             .held
             .keys()
             .is_some_and(|keys| keys.partition() == partition)
+            || matches!(self.held, Held::Unnamed { changes: unnamed } if unnamed == changes)
         {
             return false;
         }
@@ -388,7 +398,7 @@ impl Sealer {
         let Some(seed) = seed else {
             return false;
         };
-        self.load(store, partition, seed)
+        self.load(store, (partition, changes), seed)
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -428,14 +438,19 @@ impl Sealer {
 
     /// docs/engineering/size.yaml, Compiles; docs/spec/sync/sealer.yaml, Stood
     #[inline(never)]
-    fn load(&mut self, store: &Arc<EmbeddedStore>, partition: String, seed: &seal::Seed) -> bool {
+    fn load(
+        &mut self,
+        store: &Arc<EmbeddedStore>,
+        (partition, changes): (String, u32),
+        seed: &seal::Seed,
+    ) -> bool {
         let user = match principal(store) {
             Ok(Some(user)) => user,
             Ok(None) => {
                 if self.held.failure().is_some() {
-                    self.held = Held::Unloaded;
                     self.restated = true;
                 }
+                self.held = Held::Unnamed { changes };
                 return false;
             }
             Err(error) => return self.fail(error.code(), error.into()),
