@@ -18,7 +18,6 @@ export function Settings(props: { name: string }): ReactElement {
   const said = sentences(sync);
   return (
     <div className="grouped settings">
-      <h1 className="largeTitle">Settings</h1>
       <section>
         <div className="group">
           <div className="row profile">

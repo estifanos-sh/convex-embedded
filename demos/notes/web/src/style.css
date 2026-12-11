@@ -12,7 +12,6 @@
 :root {
   --sheet-shadow: 0 24px 64px rgb(23 25 26 / 18%), 0 0 0 1px var(--line-whisper);
   --shadow-popup: 0 8px 28px rgb(23 25 26 / 14%), 0 0 0 1px var(--line-whisper);
-  --glass: color-mix(in srgb, var(--background-secondary) 84%, transparent);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -642,16 +641,12 @@
     visibility: visible;
   }
 
-  /* Grouped screens: a large title over inset groups of rows. */
+  /* Grouped screens: inset groups of rows under the bar that names the screen. */
 
   .grouped {
     max-width: 680px;
     margin: 0 auto;
-    padding: 56px 40px 96px;
-  }
-
-  .grouped > .largeTitle + * {
-    margin-top: var(--space-xxl);
+    padding: 8px 40px 96px;
   }
 
   .groupHeader {
@@ -793,24 +788,6 @@
 
   .chevron {
     color: var(--content-tertiary);
-  }
-
-  .needs .rowName {
-    font-weight: var(--weight-medium);
-  }
-
-  .dot {
-    flex: none;
-    align-self: flex-start;
-    width: 8px;
-    height: 8px;
-    margin-top: 8px;
-    border-radius: 50%;
-    background: var(--content-primary);
-  }
-
-  .needs + section > .groupHeader {
-    padding-top: 28px;
   }
 
   .empty {
@@ -975,14 +952,26 @@
   }
 
   .sidebarHead {
-    padding: 6px 8px 14px;
-  }
-
-  .sidebarTitleRow {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-right: -4px;
+    gap: var(--space-xs);
+    padding: 2px 0 8px;
+  }
+
+  .sidebarTools {
+    display: flex;
+    flex: none;
+    gap: 2px;
+  }
+
+  .sidebarFoot {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-xs);
+    padding-top: 8px;
   }
 
   /* Sync as the mobile apps' badge: its icon and a word or two, which opens Settings. */
@@ -1023,24 +1012,6 @@
     margin-right: 8px;
   }
 
-  .sidebarSearch {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: var(--space-sm);
-    height: 34px;
-    margin: 0 2px;
-    border-radius: var(--corner-field);
-    background: var(--background-secondary);
-    padding: 0 8px 0 10px;
-    color: var(--content-secondary);
-  }
-
-  .sidebarSearchLabel {
-    flex: 1;
-    text-align: left;
-  }
-
   .sidebarScroll {
     flex: 1;
     min-height: 0;
@@ -1070,16 +1041,40 @@
     gap: 2px;
   }
 
+  .sidebar {
+    font-size: var(--scale-subhead-size);
+  }
+
   .sidebarRow {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 8px;
     width: 100%;
     min-height: 30px;
     border-radius: 8px;
     padding: 0 6px 0 8px;
     text-align: left;
+  }
+
+  .rowGlyph {
+    flex: none;
+    color: var(--content-secondary);
+  }
+
+  .rowCount {
+    flex: none;
+    color: var(--content-tertiary);
+    font-size: var(--scale-footnote-size);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .sidebarRow:hover .rowCount {
+    display: none;
+  }
+
+  .sidebarSection.places {
+    margin-top: 4px;
   }
 
   .sidebarRow:hover {
@@ -1190,11 +1185,13 @@
 
   .account {
     display: flex;
-    flex: none;
+    min-width: 0;
     align-items: center;
-    gap: 10px;
-    border-radius: 10px;
-    padding: 8px;
+    gap: 8px;
+    height: 30px;
+    border-radius: 8px;
+    padding: 0 6px;
+    font-size: var(--scale-subhead-size);
     text-align: left;
   }
 
@@ -1203,22 +1200,11 @@
     background: var(--background-hover);
   }
 
-  .accountText {
-    display: grid;
-    min-width: 0;
-  }
-
   .accountName {
     overflow: hidden;
-    font-weight: var(--weight-medium);
+    font-weight: var(--weight-semibold);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .accountSub {
-    color: var(--content-secondary);
-    font-size: var(--scale-footnote-size);
-    line-height: var(--scale-footnote-line);
   }
 
   /* The canvas */
@@ -1252,6 +1238,7 @@
     flex: 1;
     align-items: center;
     min-width: 0;
+    overflow: hidden;
     color: var(--content-secondary);
   }
 
@@ -1294,6 +1281,189 @@
     flex: 1;
     min-width: 0;
     height: 100%;
+  }
+
+  .topTitle {
+    flex: none;
+    padding: 0 6px;
+    font-size: var(--scale-subhead-size);
+    font-weight: var(--weight-semibold);
+  }
+
+  /* Dense lines, as Linear's lists: a title, one secondary line, the time on the right. */
+
+  .lines {
+    display: grid;
+    gap: 1px;
+  }
+
+  .lines:empty {
+    display: none;
+  }
+
+  .line {
+    display: grid;
+    grid-template-areas:
+      "title time"
+      "sub time";
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+    width: 100%;
+    border-radius: 8px;
+    padding: 7px 10px;
+    text-align: left;
+    font-size: var(--scale-subhead-size);
+    line-height: 20px;
+  }
+
+  .line.glyphed {
+    grid-template-areas:
+      "glyph title time"
+      "glyph sub time";
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  button.line:hover:not(:disabled) {
+    background: var(--background-hover);
+  }
+
+  .line[aria-current="page"] {
+    background: var(--background-selected);
+  }
+
+  .lineGlyph {
+    grid-area: glyph;
+    align-self: start;
+    margin-top: 1px;
+    color: var(--content-secondary);
+  }
+
+  .lineGlyph.refused {
+    color: var(--content-error);
+  }
+
+  .lineTitle {
+    grid-area: title;
+    overflow: hidden;
+    font-weight: var(--weight-medium);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lineTitle .emoji {
+    margin-right: 6px;
+  }
+
+  .lineSub {
+    grid-area: sub;
+    overflow: hidden;
+    color: var(--content-secondary);
+    font-size: var(--scale-footnote-size);
+    line-height: var(--scale-footnote-line);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lineTime {
+    grid-area: time;
+    color: var(--content-tertiary);
+    font-size: var(--scale-footnote-size);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Home: the sections of lines, one column. */
+
+  .home {
+    display: grid;
+    gap: 28px;
+    max-width: 760px;
+    padding: 8px 12px 96px;
+  }
+
+  .home .notice {
+    margin: 0;
+  }
+
+  .home .sectionLabel {
+    padding-left: 10px;
+  }
+
+  /* The list pane between the sidebar and the open page, at desktop width. */
+
+  .listPane {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    width: 300px;
+    height: 100%;
+    border-right: 1px solid var(--line-standard);
+    background: var(--background-primary);
+  }
+
+  .listHead {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    height: 52px;
+    padding: 0 8px;
+  }
+
+  .listSpace {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    border-radius: 8px;
+    padding: 4px 6px;
+    text-align: left;
+  }
+
+  .listSpace:hover:not(:disabled) {
+    background: var(--background-hover);
+  }
+
+  .listSpaceText {
+    display: grid;
+    min-width: 0;
+  }
+
+  .listSpaceName {
+    overflow: hidden;
+    font-size: var(--scale-subhead-size);
+    font-weight: var(--weight-semibold);
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .listSpaceDetail {
+    color: var(--content-secondary);
+    font-size: var(--scale-footnote-size);
+    line-height: var(--scale-footnote-line);
+  }
+
+  .listScroll {
+    display: grid;
+    flex: 1;
+    align-content: start;
+    gap: 1px;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 8px 24px;
+  }
+
+  .listEmpty {
+    padding: 8px 10px;
+    color: var(--content-secondary);
+    font-size: var(--scale-footnote-size);
+  }
+
+  @media (max-width: 1099px) {
+    .listPane {
+      display: none;
+    }
   }
 
   .column {
@@ -1381,6 +1551,12 @@
     line-height: var(--scale-footnote-line);
   }
 
+  .property {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
   .tag {
     display: inline-flex;
     align-items: center;
@@ -1460,10 +1636,9 @@
     max-width: 680px;
     margin: 0 auto;
     border-radius: var(--corner-sheet);
-    background: var(--glass);
+    background: var(--background-secondary);
     box-shadow: var(--sheet-shadow);
     padding: 18px 20px 16px;
-    backdrop-filter: blur(24px) saturate(1.4);
   }
 
   .scrubHead {
@@ -1741,13 +1916,6 @@
   }
 
   /* Adding a device */
-
-  .adding {
-    display: grid;
-    max-width: 560px;
-    margin: 0 auto;
-    padding: 56px 40px 96px;
-  }
 
   .addBrowser {
     display: grid;
@@ -2075,9 +2243,12 @@
   }
 
   @media (max-width: 767px) {
-    .grouped,
-    .adding {
+    .grouped {
       padding: 24px 16px 64px;
+    }
+
+    .home {
+      padding: 8px 8px 64px;
     }
 
     .column {
@@ -2092,6 +2263,35 @@
     .iconButton {
       width: 40px;
       height: 40px;
+    }
+
+    .topActions {
+      flex-shrink: 1;
+      min-width: 0;
+    }
+
+    .notice {
+      flex-wrap: wrap;
+    }
+
+    .notice > .noticeText {
+      flex-basis: calc(100% - 34px);
+    }
+
+    .notice > .button {
+      margin-left: 30px;
+    }
+
+    .topActions .badge {
+      margin-right: 2px;
+    }
+
+    .topActions .badge[data-quiet] {
+      padding: 0 8px;
+    }
+
+    .topActions .badge[data-quiet] .badgeText {
+      display: none;
     }
 
     .sheet {

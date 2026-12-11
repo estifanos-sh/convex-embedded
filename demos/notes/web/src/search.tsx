@@ -93,7 +93,7 @@ function Spaces(props: { query: string; close: () => void }): ReactElement {
       <div className="paletteEmpty">
         <Empty
           title={`Nothing matches “${props.query}”`}
-          body="Private spaces match titles only: their text is sealed, so only your devices read it."
+          body="Sealed spaces match titles only: their text is sealed, so only your devices read it."
         />
       </div>
     </>

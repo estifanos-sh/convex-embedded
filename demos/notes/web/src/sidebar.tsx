@@ -14,7 +14,6 @@ import {
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { principal } from "~convex/lib/access";
-import { devices } from "~convex/_embedded/keys";
 import { pinned, toggle } from "~local/pins";
 
 import { title, Tree, type Drop, type Page, type Row, type Space } from "../../lib/workspace";
@@ -22,7 +21,7 @@ import { Icon } from "./icon";
 import { SpaceName } from "./space-name";
 import { router, session } from "./lib/client";
 import { useLock } from "./keys";
-import { DeviceMark, Person } from "./mark";
+import { Person } from "./mark";
 import { Badge } from "./status";
 import { useShell } from "./shell";
 import { Banner, Loading, Region, SealedRow, unheld, type Failure } from "./ui";
@@ -38,8 +37,9 @@ function useRoute() {
 }
 
 /**
- * The sidebar: the app's name over the sync state in words, search, this device's favorites, one
- * section per space with its page tree, Trash and Settings, and who is signed in on this browser.
+ * The sidebar, as Linear's: who is signed in at the top with search and New beside them, the
+ * places (Home, this device's favorites), the spaces with their trees, and the sync badge at the
+ * foot. Trash is in Settings, as on mobile.
  */
 export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElement {
   const shell = useShell();
@@ -47,34 +47,29 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
   return (
     <nav className="sidebar" aria-label="Workspace">
       <header className="sidebarHead">
-        <div className="sidebarTitleRow">
-          <Badge />
-          {shell.compact ? null : (
-            <button
-              className="iconButton"
-              type="button"
-              aria-label="Hide sidebar"
-              title="Hide sidebar (⌘\)"
-              onClick={shell.toggleSidebar}
-            >
-              <Icon name="sidebar" size={20} />
-            </button>
-          )}
-        </div>
+        <Account name={props.name} />
+        <span className="sidebarTools">
+          <button
+            className="iconButton small"
+            type="button"
+            aria-label="Search"
+            title="Search (⌘K)"
+            onClick={shell.search}
+          >
+            <Icon name="search" size={18} />
+          </button>
+          <Compose />
+        </span>
       </header>
-      <button className="sidebarSearch" type="button" onClick={shell.search}>
-        <Icon name="search" size={18} />
-        <span className="sidebarSearchLabel">Search</span>
-        <kbd>⌘K</kbd>
-      </button>
       <div className="sidebarScroll">
-        <div className="sidebarSection">
+        <div className="sidebarSection places">
           <button
             className="sidebarRow"
             type="button"
             data-active={route.kind === "home" ? "" : undefined}
             onClick={() => router.go({ kind: "home" })}
           >
+            <Icon name="home" size={18} className="rowGlyph" />
             <span className="rowTitle">Home</span>
           </button>
         </div>
@@ -82,55 +77,84 @@ export const Sidebar = memo(function Sidebar(props: { name: string }): ReactElem
           <Favorites route={route} />
         </Region>
         <Spaces route={route} />
-        <div className="sidebarSection">
-          <button
-            className="sidebarRow"
-            type="button"
-            data-active={route.kind === "trash" ? "" : undefined}
-            onClick={() => router.go({ kind: "trash" })}
-          >
-            <span className="rowTitle">Trash</span>
-          </button>
-          <button
-            className="sidebarRow"
-            type="button"
-            data-active={route.kind === "settings" ? "" : undefined}
-            onClick={() => router.go({ kind: "settings" })}
-          >
-            <span className="rowTitle">Settings</span>
-          </button>
-        </div>
       </div>
-      <Account name={props.name} />
+      <footer className="sidebarFoot">
+        <Badge />
+        {shell.compact ? null : (
+          <button
+            className="iconButton small"
+            type="button"
+            aria-label="Hide sidebar"
+            title="Hide sidebar (⌘\)"
+            onClick={shell.toggleSidebar}
+          >
+            <Icon name="sidebar" size={18} />
+          </button>
+        )}
+      </footer>
     </nav>
   );
 });
 
-/** Who is signed in, beside this browser's own mark: the same mark its Devices row shows. */
+/** Who is signed in, as Linear's workspace switcher: the avatar, the name, and its menu. */
 function Account(props: { name: string }): ReactElement {
-  const listed = useQuery(devices, {});
-  const current = listed?.find((device) => device.current);
   return (
     <Menu.Root>
       <Menu.Trigger className="account">
-        {current === undefined ? (
-          <Person user={principal(props.name)} name={props.name} size={28} />
-        ) : (
-          <DeviceMark device={current.device} size={28} />
-        )}
-        <span className="accountText">
-          <span className="accountName">{props.name}</span>
-          <span className="accountSub">This browser</span>
-        </span>
+        <Person user={principal(props.name)} name={props.name} size={22} />
+        <span className="accountName">{props.name}</span>
+        <Icon name="expand" size={16} className="muted" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner className="positioner" side="top" align="start" sideOffset={6}>
+        <Menu.Positioner className="positioner" side="bottom" align="start" sideOffset={4}>
           <Menu.Popup className="popup menu">
             <Menu.Item className="menuItem" onClick={() => router.go({ kind: "settings" })}>
               Settings
             </Menu.Item>
             <Menu.Item className="menuItem" onClick={() => session.signOut()}>
               Sign out
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+/** New, as the mobile apps' compose menu: a page in one of the spaces, a space, or joining one. */
+function Compose(): ReactElement {
+  const shell = useShell();
+  const { results } = usePaginatedQuery(api.spaces.list, {}, { initialNumItems: 32 });
+  const create = useMutation(api.pages.create);
+  const add = (space: Space): void => {
+    create({
+      space: space.space._id,
+      parent: null,
+      after: null,
+      title: "",
+      ...(space.space.kind === "private" ? { sealed: "" } : {}),
+    }).then((page) => router.go({ kind: "page", id: page }), shell.report);
+  };
+  const writable = results.filter((space) => space.member.role !== "viewer");
+  return (
+    <Menu.Root>
+      <Menu.Trigger className="iconButton small" aria-label="New" title="New">
+        <Icon name="new" size={18} />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="positioner" side="bottom" align="end" sideOffset={4}>
+          <Menu.Popup className="popup menu">
+            {writable.map((space) => (
+              <Menu.Item key={space.space._id} className="menuItem" onClick={() => add(space)}>
+                New page in <SpaceName space={space} />
+              </Menu.Item>
+            ))}
+            {writable.length === 0 ? null : <Menu.Separator className="menuSeparator" />}
+            <Menu.Item className="menuItem" onClick={shell.newSpace}>
+              New space
+            </Menu.Item>
+            <Menu.Item className="menuItem" onClick={shell.scanJoin}>
+              Scan to join
             </Menu.Item>
           </Menu.Popup>
         </Menu.Positioner>
@@ -219,15 +243,6 @@ function Spaces(props: Routed): ReactElement {
           >
             <Icon name="new" size={16} />
           </button>
-          <button
-            className="iconButton small"
-            type="button"
-            aria-label="Scan to join"
-            title="Scan to join"
-            onClick={shell.scanJoin}
-          >
-            <Icon name="scanCode" size={16} />
-          </button>
         </span>
       </h3>
       {status === "LoadingFirstPage" ? (
@@ -252,10 +267,22 @@ function Spaces(props: Routed): ReactElement {
   );
 }
 
+/** A sealed space this browser cannot open yet: its name is sealed with its pages. */
 function LockedSpace(): ReactElement {
   const lock = useLock();
   return (
-    <SealedRow failure={{ code: "EMBEDDED_UNHELD", message: "" }} locked={lock.kind === "locked"} />
+    <div
+      className="sidebarRow quiet"
+      title={
+        lock.kind === "locked"
+          ? "Opens once a device that has your notes adds this browser"
+          : "Opens here once its key arrives"
+      }
+    >
+      <span className="disclosure" aria-hidden="true" />
+      <Icon name="sealed" size={18} className="rowGlyph" />
+      <span className="rowTitle">Sealed space</span>
+    </div>
   );
 }
 
@@ -270,7 +297,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(PAGE);
   }, [status, loadMore]);
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<Id<"pages">>>(() => new Set());
   const create = useMutation(api.pages.create);
   const move = useMutation(api.pages.move);
@@ -285,6 +312,7 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
     return new Tree(space.space.pages, byId, collapsed);
   }, [space.space.pages, byId, expanded]);
   const home = space.space.home;
+  const count = pages.results.filter((page) => page._id !== home).length;
   const toggle = (page: Id<"pages">): void =>
     setExpanded((now) => {
       const next = new Set(now);
@@ -327,10 +355,18 @@ function SpaceSection(props: { space: Space } & Routed): ReactElement {
           type="button"
           onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
         >
+          <Icon
+            name={sealed ? "sealed" : "shared"}
+            size={18}
+            className="rowGlyph"
+            label={sealed ? "Sealed" : "Shared"}
+          />
           <span className="rowTitle">
             <SpaceName space={space} />
           </span>
-          {sealed ? <Icon name="locked" size={16} className="muted" label="Private" /> : null}
+          {pages.status === "Exhausted" && count > 0 ? (
+            <span className="rowCount">{count}</span>
+          ) : null}
         </button>
         <span className="rowActions">
           <SpaceMenu

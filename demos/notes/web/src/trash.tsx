@@ -18,7 +18,6 @@ export function Trash(props: { now: number }): ReactElement {
   const purge = useMutation(api.pages.purge);
   return (
     <div className="grouped">
-      <h1 className="largeTitle">Trash</h1>
       <p className="lede">Pages stay in Trash for 30 days, then are deleted for good.</p>
       {spaces.status === "LoadingFirstPage" ? (
         <Loading />

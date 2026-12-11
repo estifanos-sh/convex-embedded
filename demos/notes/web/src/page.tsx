@@ -27,15 +27,27 @@ import { Comments } from "./comments";
 import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History, reason } from "./history";
 import { Icon } from "./icon";
-import { Locked, useLock } from "./keys";
+import { AddNotice, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
 import { held, router, session, titles } from "./lib/client";
 import { FirstSpace } from "./new-space";
+import { SpaceList } from "./space-list";
 import { SpaceName } from "./space-name";
 import { Badge } from "./status";
 import { Together } from "./together";
 import { useShell } from "./shell";
-import { ago, Banner, Empty, Loading, Region, SealedRow, unheld, when, type Failure } from "./ui";
+import {
+  ago,
+  Banner,
+  brief,
+  Empty,
+  Loading,
+  Region,
+  SealedRow,
+  unheld,
+  when,
+  type Failure,
+} from "./ui";
 
 const ICONS = [
   "📄",
@@ -66,7 +78,9 @@ export function PageView(props: { id: Id<"pages"> }): ReactElement {
         unheld(failure) && lock.kind === "locked" ? (
           <div className="canvas">
             <TopBar crumbs={[]} />
-            <Locked />
+            <div className="column">
+              <AddNotice text="This page is sealed. It opens here once a device that has your notes adds this browser." />
+            </div>
           </div>
         ) : (
           <div className="canvas">
@@ -158,6 +172,11 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
   const restore = useMutation(api.pages.restore);
   return (
     <div className="pageArea">
+      {shell.compact ? null : (
+        <Region fallback={() => null}>
+          <SpaceList space={page.space} open={page._id} />
+        </Region>
+      )}
       <div className="canvas" data-surface="page">
         <TopBar crumbs={crumbs}>
           <PageActions page={page} meta={meta} space={page.space} sealed={sealed} />
@@ -185,7 +204,13 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
                 onKey={(stroke) => editor.current?.hold(stroke) === true}
               />
             )}
-            <Properties page={page} meta={meta} sealed={sealed} now={now} />
+            <Properties
+              page={page}
+              meta={meta}
+              sealed={sealed}
+              editable={space !== undefined && space.member.role !== "viewer"}
+              now={now}
+            />
             <Together space={page.space} />
             <Saving status={status} />
             {space === undefined ? (
@@ -305,6 +330,8 @@ function useCrumbs(
 /** The bar over the canvas: the sidebar's toggle when it is hidden, the way back up, the actions. */
 function TopBar(props: {
   crumbs: { space: { sealed: boolean } | null; pages: Crumb[] } | readonly [];
+  /** The screen's name, where no page is open. */
+  title?: string;
   children?: ReactElement;
 }): ReactElement {
   const shell = useShell();
@@ -322,6 +349,7 @@ function TopBar(props: {
           <Icon name="sidebar" size={20} />
         </button>
       )}
+      {props.title === undefined ? null : <h1 className="topTitle">{props.title}</h1>}
       <nav className="crumbs" aria-label="Breadcrumb">
         {above.map((crumb, at) => (
           <span key={crumb.id} className="crumb">
@@ -342,7 +370,7 @@ function TopBar(props: {
 
 function CrumbTitle(props: { id: Id<"pages"> }): ReactElement {
   return (
-    <Region fallback={() => <>Private page</>}>
+    <Region fallback={() => <>Sealed page</>}>
       <Named id={props.id} />
     </Region>
   );
@@ -508,11 +536,17 @@ const TitleField = memo(function TitleField(props: {
 });
 
 /**
- * The line under the title: when the page was last edited and by whom ("Edited now by Ada" as a
- * co-member's write arrives), whether it is private or locked, and its tags. Tags merge across
- * devices; a locked page refuses edits.
+ * The line under the title: whether its space is sealed or shared, view only or locked, when the
+ * page was last edited and by whom ("Edited now by Ada" as a co-member's write arrives), and its
+ * tags. Tags merge across devices; a locked page refuses edits.
  */
-function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: number }): ReactElement {
+function Properties(props: {
+  page: Page;
+  meta: Meta;
+  sealed: boolean;
+  editable: boolean;
+  now: number;
+}): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
   const [draft, setDraft] = useState<string | null>(null);
@@ -521,14 +555,23 @@ function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: numbe
   const last = useQuery(api.pages.edited, { id });
   return (
     <div className="properties">
+      <span className="property">
+        <Icon name={props.sealed ? "sealed" : "shared"} size={16} />
+        {props.sealed ? "Sealed" : "Shared"}
+      </span>
+      {props.editable ? null : <span className="property">View only</span>}
+      {props.meta?.locked === true ? (
+        <span className="property">
+          <Icon name="locked" size={16} />
+          Locked
+        </span>
+      ) : null}
       {last === undefined || last === null ? null : (
         <time className="edited" title={when(last.at)}>
           Edited {ago(last.at, props.now)}
           {last.by === null ? null : ` by ${last.by}`}
         </time>
       )}
-      {props.sealed ? <span className="property">Private</span> : null}
-      {props.meta?.locked === true ? <span className="property">Locked</span> : null}
       {tags.map((name) => (
         <span key={name} className="tag">
           {name}
@@ -578,12 +621,17 @@ function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: numbe
   );
 }
 
-/** Notes with no page open: the locked browser's way in, or what needs you, the spaces and recent pages. */
+/**
+ * Home, as Linear's lists: a locked browser's way in as one line, what needs you, the pages this
+ * device opened last (each space's home aside), and the spaces, each a dense line.
+ */
 export function Home(): ReactElement {
   const lock = useLock();
-  if (lock.kind === "locked") return <Locked />;
   return (
-    <div className="grouped">
+    <div className="home">
+      {lock.kind === "locked" ? (
+        <AddNotice text="Sealed spaces open once a device that has your notes adds this browser." />
+      ) : null}
       <Region>
         <Start />
       </Region>
@@ -598,94 +646,141 @@ function Start(): ReactElement {
     {},
     { initialNumItems: 32 },
   );
-  const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 5 });
+  const recent = usePaginatedQuery(recentList, {}, { initialNumItems: 8 });
   useEffect(() => {
     if (status === "CanLoadMore") loadMore(32);
   }, [status, loadMore]);
+  const spaces = useMemo(
+    () => new Map(results.map((space) => [space.space._id, space] as const)),
+    [results],
+  );
   if (status === "LoadingFirstPage") return <Loading />;
   if (results.length === 0)
     return status === "Exhausted" ? <FirstSpace onMore={shell.newSpace} /> : <Loading />;
   const now = Date.now();
+  const opened = recent.results.filter(
+    ({ page }) => spaces.get(page.space)?.space.home !== page._id,
+  );
   return (
     <>
-      <div className="group needs">
+      <div className="lines needs">
         {recent.results.map(({ page }) => (
           <Region key={page._id} fallback={() => null}>
             <Refused page={page._id} />
           </Region>
         ))}
       </div>
+      {opened.length === 0 ? null : (
+        <section>
+          <h2 className="sectionLabel">Recent</h2>
+          <div className="lines">
+            {opened.map(({ page }) => {
+              const space = spaces.get(page.space);
+              return (
+                <button
+                  key={page._id}
+                  className="line"
+                  type="button"
+                  onClick={() => router.go({ kind: "page", id: page._id })}
+                >
+                  <span className="lineTitle">
+                    <Region fallback={() => <>Sealed page</>}>
+                      <Named id={page._id} />
+                    </Region>
+                  </span>
+                  <span className="lineSub">
+                    {space === undefined ? null : (
+                      <Region fallback={() => <>Sealed space</>}>
+                        <SpaceName space={space} />
+                      </Region>
+                    )}
+                  </span>
+                  <time className="lineTime" title={when(page.updatedAt)}>
+                    {brief(page.updatedAt, now)}
+                  </time>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <section>
-        <header className="groupHeader">
-          <h2>Spaces</h2>
-          <button className="button quiet small" type="button" onClick={shell.newSpace}>
-            New space
+        <h2 className="sectionLabel sectionLabelRow">
+          Spaces
+          <button
+            className="iconButton small"
+            type="button"
+            aria-label="New space"
+            title="New space"
+            onClick={shell.newSpace}
+          >
+            <Icon name="new" size={16} />
           </button>
-        </header>
-        <div className="group">
+        </h2>
+        <div className="lines">
           {results.map((space) => (
             <Region
               key={space.space._id}
-              fallback={(failure) => (unheld(failure) ? null : <Banner failure={failure} />)}
+              fallback={(failure) =>
+                unheld(failure) ? <LockedSpaceLine /> : <Banner failure={failure} />
+              }
             >
-              <SpaceRow space={space} />
+              <SpaceLine space={space} />
             </Region>
           ))}
         </div>
       </section>
-      {recent.results.length === 0 ? null : (
-        <section>
-          <header className="groupHeader">
-            <h2>Recent</h2>
-          </header>
-          <div className="group">
-            {recent.results.map(({ page }) => (
-              <button
-                key={page._id}
-                className="row"
-                type="button"
-                onClick={() => router.go({ kind: "page", id: page._id })}
-              >
-                <span className="rowText">
-                  <span className="rowName">
-                    <Region fallback={() => <>Private page</>}>
-                      <Named id={page._id} />
-                    </Region>
-                  </span>
-                  <span className="rowSub">Edited {ago(page.updatedAt, now)}</span>
-                </span>
-                <Icon name="disclosure" size={20} className="chevron" />
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
     </>
   );
 }
 
-/** One space on Notes' home: its name, whether it is private, and its home page one click away. */
-function SpaceRow(props: { space: Space }): ReactElement {
-  const home = props.space.space.home;
+/**
+ * One space on Home: sealed or shared, its name, and the mobile apps' detail line ("Sealed · View
+ * only · 3 pages"); its home page one click away.
+ */
+function SpaceLine(props: { space: Space }): ReactElement {
+  const { space, member } = props.space;
+  const home = space.home;
+  const sealed = space.kind === "private";
+  const pages = usePaginatedQuery(api.pages.list, { space: space._id }, { initialNumItems: 64 });
+  const count = pages.results.filter((page) => page._id !== home).length;
+  const detail = [
+    sealed ? "Sealed" : "Shared",
+    ...(member.role === "viewer" ? ["View only"] : []),
+    ...(pages.status === "Exhausted" && count > 0
+      ? [count === 1 ? "1 page" : `${count} pages`]
+      : []),
+  ].join(" · ");
   return (
     <button
-      className="row"
+      className="line glyphed"
       type="button"
       disabled={home === undefined}
       onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
     >
-      <span className="rowName">
+      <Icon name={sealed ? "sealed" : "shared"} size={18} className="lineGlyph" />
+      <span className="lineTitle">
         <SpaceName space={props.space} />
       </span>
-      {props.space.space.kind === "private" ? <span className="rowValue">Private</span> : null}
-      <Icon name="disclosure" size={20} className="chevron" />
+      <span className="lineSub">{detail}</span>
     </button>
+  );
+}
+
+/** A sealed space this browser cannot open yet: its name is sealed with its pages. */
+function LockedSpaceLine(): ReactElement {
+  return (
+    <div className="line glyphed">
+      <Icon name="sealed" size={18} className="lineGlyph" />
+      <span className="lineTitle">Sealed space</span>
+      <span className="lineSub">Opens once this browser is added</span>
+    </div>
   );
 }
 
 /**
  * The newest write of a recent page the deployment refused, if any: what needs you comes first on
- * Notes' home, and opens the page's history, where the device keeps it.
+ * Home, and opens the page's history, where the device keeps it.
  */
 function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   const shell = useShell();
@@ -700,23 +795,20 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   if (refused === undefined || answer === undefined || answer === null) return null;
   return (
     <button
-      className="row"
+      className="line glyphed"
       type="button"
       onClick={() => {
         router.go({ kind: "page", id: props.page });
         shell.inspect("history");
       }}
     >
-      <span className="dot" aria-hidden="true" />
-      <span className="rowText">
-        <span className="rowName">
-          Your edit to {named(answer.page) || "Untitled"} wasn't saved
-        </span>
-        <span className="rowSub">
-          Not saved because {reason(refused)}. It's kept in the page's history.
-        </span>
+      <Icon name="refused" size={18} className="lineGlyph refused" />
+      <span className="lineTitle">
+        Your edit to {named(answer.page) || "Untitled"} wasn't saved
       </span>
-      <Icon name="disclosure" size={20} className="chevron" />
+      <span className="lineSub">
+        Not saved because {reason(refused)}. It's kept in the page's history.
+      </span>
     </button>
   );
 }

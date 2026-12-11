@@ -165,15 +165,19 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
 }
 
 /**
- * A locked browser: its request as a code, with its own mark in the middle, for a device that
- * already has the notes to scan (arch/tap-approval.md); or a code typed or scanned. Shared spaces
- * stay usable behind it; only private content waits for the keys.
+ * A locked browser on Home or a sealed page: one line saying what waits, whose Add opens the way
+ * in as a sheet. Shared spaces stay usable behind it; only sealed content waits for the keys.
  */
-export function Locked(): ReactElement {
+export function AddNotice(props: { text: string }): ReactElement {
+  const [open, setOpen] = useState(false);
   return (
-    <div className="adding">
-      <h1 className="largeTitle">Add this browser</h1>
-      <AddBrowser size={264} />
+    <div className="notice" role="status">
+      <Icon name="sealed" size={18} className="rowIcon" />
+      <span className="noticeText">{props.text}</span>
+      <button className="button small" type="button" onClick={() => setOpen(true)}>
+        Add this browser
+      </button>
+      <AddSheet open={open} onClose={() => setOpen(false)} />
     </div>
   );
 }
@@ -220,9 +224,11 @@ function AddBrowser(props: { size: number }): ReactElement {
             label="This browser's code"
             {...(current === undefined ? {} : { mark: current.device })}
           />
-          <p className="footnote">
-            The other screen shows this same mark. If they match, it's this browser.
-          </p>
+          {current === undefined ? null : (
+            <p className="footnote">
+              The other screen shows this same mark. If they match, it's this browser.
+            </p>
+          )}
         </>
       )}
       <div className="addingActions">
@@ -258,16 +264,23 @@ function NotAdded(): ReactElement {
         Shared spaces work as usual. Sealed ones open once a device that already has your notes adds
         this browser.
       </p>
-      <Dialog.Root open={open} onOpenChange={setOpen}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="backdrop" />
-          <Dialog.Popup className="sheet">
-            <SheetHead title="Add this browser" onClose={() => setOpen(false)} />
-            <AddBrowser size={200} />
-          </Dialog.Popup>
-        </Dialog.Portal>
-      </Dialog.Root>
+      <AddSheet open={open} onClose={() => setOpen(false)} />
     </section>
+  );
+}
+
+/** The way in for this browser, as a sheet over the screen that asked for it. */
+function AddSheet(props: { open: boolean; onClose: () => void }): ReactElement {
+  return (
+    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="backdrop" />
+        <Dialog.Popup className="sheet">
+          <SheetHead title="Add this browser" onClose={props.onClose} />
+          <AddBrowser size={200} />
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

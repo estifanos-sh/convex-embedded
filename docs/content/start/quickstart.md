@@ -266,7 +266,13 @@ writes the page's tags (`api` comes from `convex/_generated/api`):
 <!-- sample: demos/notes/web/src/page.tsx -->
 
 ```tsx
-function Properties(props: { page: Page; meta: Meta; sealed: boolean; now: number }): ReactElement {
+function Properties(props: {
+  page: Page;
+  meta: Meta;
+  sealed: boolean;
+  editable: boolean;
+  now: number;
+}): ReactElement {
   const shell = useShell();
   const tag = useMutation(api.pages.tag);
   const [draft, setDraft] = useState<string | null>(null);

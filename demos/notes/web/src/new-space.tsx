@@ -90,7 +90,7 @@ export function NewSpace(props: {
                 onClick={() => setKind("private")}
               >
                 <span className="rowText">
-                  <span className="rowName">Private</span>
+                  <span className="rowName">Sealed</span>
                   <span className="rowSub">
                     Sealed on your devices. Only members' devices can read it.
                   </span>

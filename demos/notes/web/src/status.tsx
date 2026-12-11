@@ -61,6 +61,7 @@ export function Badge(): ReactElement {
       type="button"
       data-link={sync.link}
       data-quiet={sync.link === "synced" && sync.links === 0 ? "" : undefined}
+      aria-label={phrase(sync)}
       onClick={() => router.go({ kind: "settings" })}
     >
       <Icon name={glyph(sync)} size={18} />

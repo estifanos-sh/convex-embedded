@@ -189,7 +189,10 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
             <PageView id={route.id} />
           ) : (
             <div className="canvas">
-              <TopBar crumbs={[]} />
+              <TopBar
+                crumbs={[]}
+                {...(route.kind === "join" ? {} : { title: screens[route.kind] })}
+              />
               <div className="canvasScroll">
                 {route.kind === "join" ? (
                   <Region>

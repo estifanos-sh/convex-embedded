@@ -108,8 +108,8 @@ export function SealedRow(props: { failure: Failure; locked: boolean }): ReactEl
         {forged
           ? "This was changed by someone outside the space, so it isn't shown."
           : props.locked
-            ? "Private. Add this browser from a device that has your notes to read it."
-            : "Private. It opens here once its key arrives."}
+            ? "Sealed. Add this browser from a device that has your notes to read it."
+            : "Sealed. It opens here once its key arrives."}
       </span>
     </div>
   );
@@ -169,6 +169,18 @@ export function ago(at: number, now: number): string {
     value /= size;
   }
   return relative.format(Math.round(value), "year");
+}
+
+const day = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** `at` as a list's right edge shows it: "now", "5m", "3h", "2d", then the date. */
+export function brief(at: number, now: number): string {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+  if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+  return day.format(at);
 }
 
 /** `at` in full, as a hover shows it. */
