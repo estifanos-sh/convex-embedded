@@ -93,9 +93,10 @@ Searched:
     A search's store inputs (its filter fields, their values' encoding, the rows the mutation
     staged over its table and the ids it deleted) are taken at the stream's first read, for Convex's
     `SearchQuery` ranks once, at its first `next`: a write between chunks reaches a later stream
-    and never this one, and every chunk ranks again over the same rows. A chunk passes the ranked
-    rows before its start over undecoded, and a row the mutation staged stands in place of the
-    stored one.
+    and never this one, and every chunk ranks again over the same rows. A chunk stands on the last
+    row the one before it examined, a page's first on its cursor's (search/rank.yaml, Cursor), and
+    reads the bodies of the rows past it that it returns, never those before; a row the mutation
+    staged stands in place of the stored one.
   from: [Streamed, principles.Convex, principles.Cost]
 
 Systems:

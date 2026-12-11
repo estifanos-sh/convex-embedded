@@ -403,7 +403,8 @@ impl Session<'_, '_> {
                     index: index.to_owned(),
                     query: String::new(),
                     filters: Vec::new(),
-                    taken: 0,
+                    after: None,
+                    resumed: false,
                     inputs: None,
                 };
                 for filter in source
@@ -719,9 +720,8 @@ impl Session<'_, '_> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let want = stream
             .hint
-            .max(stream.emitted + 1)
-            .min(limit)
-            .min(Limits::SEARCH_RESULTS);
+            .min(limit.saturating_sub(stream.emitted))
+            .clamp(1, Limits::SEARCH_RESULTS);
         let held = stream
             .search
             .as_mut()
@@ -749,6 +749,7 @@ impl Session<'_, '_> {
                 })
                 .collect(),
             deleted: std::mem::take(&mut inputs.deleted),
+            after: search.after.take(),
         };
         let ranked = self
             .env
@@ -757,12 +758,19 @@ impl Session<'_, '_> {
             .search()
             .read(&spec, want)
             .map_err(typed)?;
+        let stood = spec.after;
         inputs.filters = spec.filters;
         inputs.deleted = spec.deleted;
         self.state.tracker.table(&stream.def.name);
         self.state.tracker.read_range(false);
-        let rows = Self::ranked_rows(&ranked, &inputs.staged, search.taken, want)?;
+        let rows = Self::ranked_rows(&ranked, &inputs.staged, want)?;
         search.inputs = Some(inputs);
+        let examined = want.min(ranked.hits.len());
+        search.after = examined
+            .checked_sub(1)
+            .and_then(|last| ranked.hits.get(last))
+            .cloned()
+            .or(stood);
         let mut kept = Buffer::default();
         for (document, bytes) in rows {
             let size = self.measure(&stream.def, &document)?;
@@ -780,7 +788,6 @@ impl Session<'_, '_> {
                 .read(&stream.def.name, size)
                 .map_err(typed)?;
             self.state.tracker.doc(&stream.def.name, &id);
-            search.taken += 1;
             let passes = stream
                 .filters
                 .iter()
@@ -794,13 +801,11 @@ impl Session<'_, '_> {
             }
         }
         Self::hand(&stream.def, &mut kept)?;
-        let kept_rows = kept.len();
+        stream.emitted += kept.len();
         stream.buffer.append(kept);
-        let kept = kept_rows;
-        stream.emitted += kept;
-        let ranked_all = ranked.ids.len() <= want;
-        if (ranked_all && search.taken >= ranked.ids.len()) || stream.emitted >= limit {
-            if !ranked_all || !ranked.capped || stream.emitted >= limit {
+        let ended = ranked.hits.len() <= want;
+        if ended || stream.emitted >= limit {
+            if !ended || !ranked.capped || search.resumed || stream.emitted >= limit {
                 stream.exhausted = true;
             } else {
                 return Err(invalid(&format!(
@@ -817,7 +822,6 @@ impl Session<'_, '_> {
     fn ranked_rows<'r>(
         ranked: &'r storage::SearchRanked,
         staged: &[(String, f64, Vec<u8>)],
-        from: usize,
         want: usize,
     ) -> Result<Vec<Ranked<'r>>, Fault> {
         let mut stored = ranked.rows.iter();
@@ -827,25 +831,18 @@ impl Session<'_, '_> {
             overlay.insert(id, (*time, bytes.as_slice()));
         }
         let mut rows = Vec::new();
-        for (at, id) in ranked.ids.iter().take(want).enumerate() {
-            let skipped = at < from;
-            if let Some((time, bytes)) = overlay.remove(id.as_str()) {
-                if skipped {
-                    continue;
-                }
-                if let Ok(Value::Object(mut fields)) = Value::decode(bytes) {
-                    fields.insert("_id", Value::String(id.clone()));
-                    fields.insert("_creationTime", Value::Float64(time));
-                    rows.push((fields, None));
-                    continue;
-                }
+        for hit in ranked.hits.iter().take(want) {
+            if let Some((time, bytes)) = overlay.remove(hit.id.as_str())
+                && let Ok(Value::Object(mut fields)) = Value::decode(bytes)
+            {
+                fields.insert("_id", Value::String(hit.id.clone()));
+                fields.insert("_creationTime", Value::Float64(time));
+                rows.push((fields, None));
+                continue;
             }
             let Some(document) = stored.next() else {
                 continue;
             };
-            if skipped {
-                continue;
-            }
             match Value::decode(document.bytes).map_err(|refusal| page_fault(&refusal))? {
                 Value::Object(fields) => rows.push((fields, Some(document.bytes))),
                 _ => {
@@ -1266,11 +1263,6 @@ impl Session<'_, '_> {
         size: usize,
         options: Options,
     ) -> Result<Vec<u8>, Fault> {
-        let fields = vec![
-            "$score".to_owned(),
-            "_creationTime".to_owned(),
-            "_id".to_owned(),
-        ];
         let scope = cursor::scope("query", &signature(stream));
         let pins = self.state.pins.clone();
         let journal = Pinned { pins: &pins };
@@ -1295,36 +1287,41 @@ impl Session<'_, '_> {
                 None,
             ));
         }
-        let skip = answer
-            .start
-            .as_ref()
-            .and_then(Cursor::key)
-            .map_or_default(|key| match key.first() {
-                Some(ColValue::Real(skipped)) => *skipped as usize,
-                _ => 0,
-            });
-        stream.limit = Some(stream.limit.unwrap_or(usize::MAX).min(skip + size));
+        // docs/spec/search/rank.yaml, Cursor
+        let after = match answer.start.as_ref().and_then(Cursor::key) {
+            None => None,
+            Some(key) => Some(stand(key).ok_or_else(|| invalid("Failed to parse cursor"))?),
+        };
+        if let Some(search) = stream.search.as_mut() {
+            search.resumed = after.is_some();
+            search.after = after;
+        }
+        stream.limit = Some(stream.limit.unwrap_or(usize::MAX).min(size));
         stream.hint = usize::MAX;
         while !stream.exhausted && stream.limit != Some(0) {
             self.fetch(stream)?;
         }
-        let rows = &mut stream.buffer;
-        rows.skip(skip);
-        rows.truncate(size);
+        let rows = &stream.buffer;
         let exhausted = rows.len() < size;
-        let continue_cursor = if exhausted {
-            Answer::provisional(&scope, &answer.key)
-        } else {
-            Cursor::at(
+        let last = stream
+            .search
+            .as_ref()
+            .and_then(|search| search.after.as_ref());
+        let continue_cursor = match last.filter(|_| !exhausted) {
+            None => Answer::provisional(&scope, &answer.key),
+            Some(last) => Cursor::at(
                 &scope,
-                vec![(
-                    "$score".to_owned(),
-                    ColValue::Real((skip + rows.len()) as f64),
-                )],
+                vec![
+                    ("$score".to_owned(), ColValue::Real(f64::from(last.score))),
+                    (
+                        "_creationTime".to_owned(),
+                        ColValue::Real(last.creation_time),
+                    ),
+                    ("_id".to_owned(), ColValue::Text(last.id.clone())),
+                ],
             )
-            .encode()
+            .encode(),
         };
-        drop(fields);
         Ok(page_answer(
             rows,
             answer.is_done(exhausted),
@@ -1747,6 +1744,27 @@ fn system_key(table: &str) -> &str {
         "_scheduled_jobs"
     } else {
         table
+    }
+}
+
+/// The row a search page's cursor stands on: its (score, creation time, id), the score held as
+/// the `f32` it ranked at (docs/spec/search/rank.yaml, Cursor).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the cursor wrote an f32 score as f64, which narrows back exactly"
+)]
+fn stand(key: Vec<ColValue>) -> Option<storage::SearchHit> {
+    match <[ColValue; 3]>::try_from(key).ok()? {
+        [
+            ColValue::Real(score),
+            ColValue::Real(creation_time),
+            ColValue::Text(id),
+        ] => Some(storage::SearchHit {
+            id,
+            score: score as f32,
+            creation_time,
+        }),
+        _ => None,
     }
 }
 

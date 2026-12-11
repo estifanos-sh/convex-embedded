@@ -275,32 +275,6 @@ impl Buffer {
     }
 
     /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn skip(&mut self, rows: usize) {
-        let rows = rows.min(self.ends.len());
-        let Some(cut) = rows.checked_sub(1).map(|at| self.ends[at]) else {
-            return;
-        };
-        self.bytes.drain(..cut);
-        self.ends.drain(..rows);
-        for end in &mut self.ends {
-            *end -= cut;
-        }
-        self.unbuilt
-            .drain(..(rows * self.width).min(self.unbuilt.len()));
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
-    pub(crate) fn truncate(&mut self, rows: usize) {
-        if rows >= self.ends.len() {
-            return;
-        }
-        self.bytes
-            .truncate(rows.checked_sub(1).map_or_default(|at| self.ends[at]));
-        self.ends.truncate(rows);
-        self.unbuilt.truncate(rows * self.width);
-    }
-
-    /// docs/spec/runtime/dispatch.yaml, Handed
     pub(crate) fn write_rows(&self, out: &mut Writer) {
         out.byte(Tag::ARRAY);
         out.count(self.ends.len());
@@ -328,8 +302,12 @@ pub(crate) struct Search {
     pub(crate) index: String,
     pub(crate) query: String,
     pub(crate) filters: Vec<(String, Value)>,
-    /// docs/spec/runtime/dispatch.yaml, Searched
-    pub(crate) taken: usize,
+    /// The last row the stream examined, which its next read starts past
+    /// (docs/spec/search/rank.yaml, Cursor).
+    pub(crate) after: Option<storage::SearchHit>,
+    /// Whether the stream began at a page's cursor, so it ends at the last candidate rather than
+    /// failing past it (docs/spec/search/rank.yaml, Candidates).
+    pub(crate) resumed: bool,
     /// docs/spec/runtime/dispatch.yaml, Searched
     pub(crate) inputs: Option<SearchInputs>,
 }

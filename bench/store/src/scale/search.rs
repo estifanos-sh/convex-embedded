@@ -196,10 +196,10 @@ fn prefixed(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let before = work(&store);
     let ranked = store.doc().search().read(&spec, 0)?;
     let work = work(&store) - before;
-    if ranked.ids.len() != 64 {
+    if ranked.hits.len() != 64 {
         return Err(StorageError::Invariant(format!(
             "a prefix search ranked {} rows, not 64",
-            ranked.ids.len()
+            ranked.hits.len()
         )));
     }
     Ok(work)
@@ -237,10 +237,10 @@ fn filtered(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
     let ranked = store.doc().search().read(&spec, 0)?;
     let work = work(&store) - before;
     let heads = storage::SEARCHED[1].load(std::sync::atomic::Ordering::Relaxed) - heads;
-    if ranked.ids.len() != 16 {
+    if ranked.hits.len() != 16 {
         return Err(StorageError::Invariant(format!(
             "a filtered search ranked {} rows, not 16",
-            ranked.ids.len()
+            ranked.hits.len()
         )));
     }
     Ok((heads, work))
@@ -281,7 +281,7 @@ fn unranked(dir: &Path, n: usize) -> Result<u64, StorageError> {
         deleted: overlay.deleted,
         ..SearchSpec::default()
     };
-    let ranked = store.doc().search().read(&spec, 0)?.ids.len();
+    let ranked = store.doc().search().read(&spec, 0)?.hits.len();
     store.run().finish(RunFinish::Threw)?;
     Ok(n.saturating_sub(ranked) as u64)
 }
@@ -313,14 +313,7 @@ pub fn run(dir: &Path) -> Result<(), StorageError> {
         small.0,
         large.0,
     );
-    flat &= super::flat(
-        "S17",
-        "search filter work",
-        unit,
-        1_000,
-        small.1,
-        large.1,
-    );
+    flat &= super::flat("S17", "search filter work", unit, 1_000, small.1, large.1);
     let owned = super::none(
         "C3",
         "own rows",

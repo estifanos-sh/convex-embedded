@@ -7,7 +7,8 @@ use crate::keyspace::search::{
     self, Entry, Podium, Ranked, Terms, Totals, UNIQUE_TERMS, Weight, rank, sort,
 };
 use crate::objects::Objects;
-use crate::types::{SearchRanked, SearchRow, SearchSpec};
+use crate::types::{SearchHit, SearchRanked, SearchRow, SearchSpec};
+use std::cmp::Ordering;
 
 /// The rows a mutation staged over the table, each in id order as the caller sends them: the rows
 /// it wrote with their entries, and the ids it deleted.
@@ -71,9 +72,11 @@ fn broken(what: &str, name: &str) -> StorageError {
 
 impl Txn<'_> {
     /// `spec`'s results: the rows its terms match and its filters admit, ranked by BM25 over the
-    /// index's rows with the mutation's staged rows laid over them, the first [`value::Limits::SEARCH_RESULTS`] of that
-    /// order, with the stored rows of the first `rows` of them. Ranking and rows are one read, so a
-    /// row answers as it stood when it was scored.
+    /// index's rows with the mutation's staged rows laid over them, the first
+    /// [`value::Limits::SEARCH_RESULTS`] of that order past the row `spec.after` stands on, with
+    /// the stored rows of the first `rows` of those: a page reads the bodies it returns, never the
+    /// rows before its cursor (docs/spec/search/cost.yaml, Search). Ranking and rows are one read,
+    /// so a row answers as it stood when it was scored.
     #[inline(never)]
     pub(super) fn search_read(
         &self,
@@ -122,6 +125,15 @@ impl Txn<'_> {
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
         let capped = offered >= value::Limits::SEARCH_RESULTS;
         sort(&mut ranked, &mut rank);
+        if let Some(after) = &spec.after {
+            let identity = self.identity_key.read();
+            let hosted = self.driver.keys(&mut |keys| {
+                keys.id_mapping_internal(&identity, &runtime.def.name, &after.id)
+            })?;
+            let stand = (after.id.clone(), after.score, after.creation_time, hosted);
+            let past = ranked.partition_point(|row| rank(row, &stand) != Ordering::Greater);
+            ranked.drain(..past);
+        }
         let stored = ranked
             .iter()
             .take(rows)
@@ -133,7 +145,14 @@ impl Txn<'_> {
         let mut rows_read = Objects::default();
         self.rows_read(&runtime, &stored, &mut rows_read)?;
         Ok(SearchRanked {
-            ids: ranked.into_iter().map(|(id, _, _, _)| id).collect(),
+            hits: ranked
+                .into_iter()
+                .map(|(id, score, creation_time, _)| SearchHit {
+                    id,
+                    score,
+                    creation_time,
+                })
+                .collect(),
             capped,
             rows: rows_read,
         })
