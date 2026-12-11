@@ -52,7 +52,7 @@ universal link needs two things the repository can't set up for you:
     "applinks": {
       "details": [
         {
-          "appIDs": ["<TEAM_ID>.dev.convex.embedded.notes"],
+          "appIDs": ["<TEAM_ID>.TrestleInc.Embedded"],
           "components": [{ "/": "/join", "comment": "Invite links" }]
         }
       ]

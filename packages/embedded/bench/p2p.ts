@@ -361,7 +361,7 @@ const iosApp = async (): Promise<string> => {
       "-project",
       "demos/notes/swift/Notes.xcodeproj",
       "-scheme",
-      "Notes",
+      "Embedded",
       "-sdk",
       "iphonesimulator",
       "-arch",
@@ -383,7 +383,7 @@ const iosApp = async (): Promise<string> => {
       },
     },
   );
-  const app = join(derived, "Build/Products/Debug-iphonesimulator/Notes.app");
+  const app = join(derived, "Build/Products/Debug-iphonesimulator/Embedded.app");
   const baked = readFileSync(join(app, "deployment.txt"), "utf8");
   if (baked !== hopUrl(IOS_HOP))
     throw new Error(

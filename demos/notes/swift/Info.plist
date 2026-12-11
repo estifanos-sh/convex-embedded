@@ -2,14 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDisplayName</key>
-	<string>Embedded</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Notes scans the code another of your devices shows, to add it to your account.</string>
+	<string>Embedded scans the code another of your devices shows, to add it to your account.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Notes syncs your edits straight to your other devices on this network.</string>
+	<string>Embedded syncs your edits straight to your other devices on this network.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Notes asks for Face ID before it adds another device to your account.</string>
+	<string>Embedded asks for Face ID before it adds another device to your account.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_convex-embedded._udp</string>

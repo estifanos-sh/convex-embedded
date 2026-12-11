@@ -347,6 +347,7 @@ const measure = async (): Promise<Logged> => {
 };
 
 const DEMO = "dev.convex.embedded.notes";
+const IOS_DEMO = "TrestleInc.Embedded";
 // Fixed, so a build kept from an earlier run reaches the backend this run starts.
 const LAUNCH_PORTS = [3301, 3302] as const;
 
@@ -359,7 +360,7 @@ const swiftDemo = (url: string): string => {
       "-project",
       join(root, "demos/notes/swift/Notes.xcodeproj"),
       "-scheme",
-      "Notes",
+      "Embedded",
       "-configuration",
       "Release",
       "-sdk",
@@ -374,7 +375,7 @@ const swiftDemo = (url: string): string => {
     ],
     { cwd: root },
   );
-  const app = join(derived, "Build/Products/Release-iphonesimulator/Notes.app");
+  const app = join(derived, "Build/Products/Release-iphonesimulator/Embedded.app");
   writeFileSync(join(app, "deployment.txt"), url);
   return app;
 };
@@ -515,12 +516,12 @@ const launches = async (): Promise<void> => {
     const samples: Record<string, { fresh: Launched[]; relaunched: Launched[] }> = {};
     try {
       const install = (app: string): void =>
-        device instanceof Simulator ? device.reinstall(app, DEMO) : device.reinstall(app, DEMO);
+        device instanceof Simulator ? device.reinstall(app, IOS_DEMO) : device.reinstall(app, DEMO);
       const launch = (): Promise<Launched> => {
         const marks = new Marks();
         return device instanceof Simulator
           ? device.launch(
-              DEMO,
+              IOS_DEMO,
               '(subsystem == "dev.convex.embedded.notes" AND category == "perf") OR (subsystem == "dev.convex.embedded" AND category == "launch")',
               (message, at) => marks.read(message, at),
             )
