@@ -176,7 +176,7 @@ export class Runs {
         ...(record === undefined ? [] : [record]),
       ];
       const carried =
-        record === undefined && carry?.carried === true
+        (record === undefined || last) && carry?.carried === true
           ? carry.take({ bytesWritten: 0, documentsWritten: 0 })
           : undefined;
       if ((pushed.length === 0 && carried === undefined) || first === undefined) return { handed };
@@ -191,10 +191,8 @@ export class Runs {
         ...(admission === undefined ? {} : { admission }),
         ...(carried === undefined ? {} : { heads: carried }),
       });
-      if (judged !== undefined) {
-        heads = judged;
-        await carry?.enter(judged);
-      }
+      if (judged !== undefined) heads = judged;
+      if (judged !== undefined && record === undefined) await carry?.enter(judged);
       admission = logged.at(-1)?.admission ?? admission;
       marks.add("push", pushing);
       marks.merge(spent, "push");
@@ -205,12 +203,18 @@ export class Runs {
         hand(replayed.tails);
       }
       const answer = record === undefined ? undefined : logged[held.length];
-      return { handed, ...(answer === undefined ? {} : { logged: answer }) };
+      return {
+        handed,
+        ...(answer === undefined ? {} : { logged: answer }),
+        ...(judged === undefined ? {} : { heads: judged }),
+      };
     };
     const chain = new Chain(carried);
     const marks = new Marks();
     const began = marks.now();
     let ran = 0;
+    /** The record replaying is the run's last, whose push carries the run's held fields. */
+    let last = false;
     for (const [at, record] of records.entries()) {
       const target = this.replaying.get(record.functionName);
       if (target === undefined)
@@ -276,6 +280,7 @@ export class Runs {
         const behind = ids.pairs(record.args, inserted);
         marks.add("validate", validating);
         const replaying = marks.now();
+        last = at === records.length - 1;
         const replayed = await target.replay(
           Transport.ctx(
             Meter.guard(this.ctx, target.installation.loads, opened, settles),

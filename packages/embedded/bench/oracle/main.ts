@@ -1303,6 +1303,7 @@ const main = async (args: readonly string[]): Promise<number> => {
   const failures = new Map<string, number[]>();
   let runs = 0;
   let commits = 0;
+  const pushes = { uncontended: { records: 0, calls: 0 }, contended: { records: 0, calls: 0 } };
   let firstAt: number | undefined;
   let played = 0;
   let flipped = 0;
@@ -1375,6 +1376,10 @@ const main = async (args: readonly string[]): Promise<number> => {
     const ran = await new System(history).run();
     runs += 1;
     commits += ran.commits;
+    for (const side of ["uncontended", "contended"] as const) {
+      pushes[side].records += ran.pushed[side].records;
+      pushes[side].calls += ran.pushed[side].calls;
+    }
     for (const cost of ran.costs) {
       const key = costed(cost);
       const seen = failures.get(key);
@@ -1421,6 +1426,11 @@ const main = async (args: readonly string[]): Promise<number> => {
   const unlisted = [...failures.keys()].filter((key) => !LISTED.has(key)).length;
   process.stdout.write(
     `oracle: ${runs} histories, ${commits} commits, ${unlisted} failure class(es), ${failures.size - unlisted} listed; wall ${seconds(wall)}, CPU ${seconds((used.user + used.system) / 1000)}; ${(runs / (wall / 1000)).toFixed(1)} histories/s; first failure ${firstAt === undefined ? "none" : seconds(firstAt)}\n`,
+  );
+  const each = ({ records, calls }: { records: number; calls: number }): string =>
+    `${calls} fields:push for ${records} record(s), ${(calls / Math.max(records, 1)).toFixed(3)} a record`;
+  process.stdout.write(
+    `pushed: uncontended ${each(pushes.uncontended)}; contended (with) ${each(pushes.contended)}\n`,
   );
   process.stdout.write(
     `calls: ${runs} histories of application calls, ${seconds(played)} (${(played / Math.max(runs, 1)).toFixed(1)} ms a seed); ${flipped} record(s) answered applied a fold then flipped\n`,

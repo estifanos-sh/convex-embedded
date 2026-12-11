@@ -403,6 +403,10 @@ export class Replays {
     await held?.read(
       [...pushed.fields, ...(pushed.held ?? [])].filter(({ rowId }) => !minting.has(rowId)),
     );
+    for (const { table, rowId, name } of pushed.held ?? [])
+      if (held?.born({ table, rowId }) === true) run.capture.bear(table, rowId, name);
+    for (const { table, rowId, name, value } of held?.left ?? [])
+      run.capture.head(table, rowId, name, value);
     const handed = this.handed(
       authored,
       replay.argued ?? [],
@@ -622,6 +626,7 @@ export class Replays {
       ),
     );
     if (held !== undefined && (pushed.held ?? []).length > 0) {
+      held.bear(inserts.taken.map(({ table, id }) => ({ table, rowId: id })));
       const lefts = [];
       for (const entry of pushed.held ?? []) {
         const { name, emptied, argument } = entry;
@@ -631,6 +636,8 @@ export class Replays {
           argument === undefined || !Object.hasOwn(handed, argument)
             ? undefined
             : Replays.#declared(capture, { table, rowId, name }, handed[argument]);
+        const value = (await capture.ledger.left(table, rowId, name))?.value;
+        if (value !== undefined && value !== null) held.leave({ table, rowId, name }, value);
         lefts.push({
           ...entry,
           rowId,
@@ -638,7 +645,6 @@ export class Replays {
           left: await this.#left(capture, { table, rowId, name }, emptied, declared, unspelling),
         });
       }
-      held.bear(inserts.taken.map(({ table, id }) => ({ table, rowId: id })));
       held.spell([...unspelling().spelled].map(([id, lineage]) => [lineage, id] as const));
       held.add({
         counter: pushed.counter,
@@ -687,6 +693,7 @@ export class Replays {
       await this.#folds(ctx, capture, unheld);
       if (writes.length > 0) await ctx.runMutation(component.fields.rendered, { writes });
     }
+    if (heads !== undefined) await held?.enter(heads);
     await run.owe(true);
     return Replays.carried(
       Replays.logged({ deferred, ...(await left()) }, logged, digests),
@@ -696,7 +703,7 @@ export class Replays {
   }
 
   /** {@link Delta}, {@link Carried}: a record replayed alone, its one `fields.push`, with its held
-   * fields where it carries any, each fold it answers written into its row. */
+   * fields where it carries any. */
   static async #push(
     this: void,
     ctx: Ctx,
@@ -712,7 +719,6 @@ export class Replays {
       ...(admission === undefined ? {} : { admission }),
       ...(heads === undefined ? {} : { heads }),
     });
-    if (answered.heads !== undefined) await held?.enter(answered.heads);
     return {
       ...(answered.records[0] === undefined ? {} : { logged: answered.records[0] }),
       ...(answered.heads === undefined ? {} : { heads: answered.heads }),

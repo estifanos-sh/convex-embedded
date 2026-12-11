@@ -218,6 +218,7 @@ export class Plan {
           ...(at < entry.fields.length ? {} : { owner: { table, rowId } }),
         });
       }
+    if (asked.length === 0) return { views: walked.map(({ at }) => ({ at, seen: [] })) };
     const walking = this.marks.now();
     const walk = await this.guarded.runQuery(
       component.fields.walk,

@@ -887,6 +887,11 @@ export class Capture implements HostedWriter {
     if (born) this.#born.add(`${key}\u0000${field}`);
   }
 
+  /** A held field of a row a record of the call inserted: the row holds what the run wrote. */
+  bear(table: string, rowId: string, field: string): void {
+    this.#born.add(`${memberKey(table, rowId)}\u0000${field}`);
+  }
+
   /** {@link Seated}: whether a seat wrote the record's head of the field to its row. */
   lifted(table: string, rowId: string, field: string): boolean {
     return this.#lifted.has(`${memberKey(table, rowId)}\u0000${field}`);

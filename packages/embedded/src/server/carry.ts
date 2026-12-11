@@ -34,6 +34,11 @@ export class Carry {
   readonly #gone = new Set<string>();
   readonly #spelled = new Map<string, string>();
   readonly #records: Pushed[] = [];
+  /** What each record of the run left of a held field, by `table\u0000rowId\u0000name`, which a
+   * later record of the run reads as Convex's run reads its own write. */
+  readonly #left = new Map<string, { table: string; rowId: string; name: string; value: Value }>();
+  /** The markers its device's fence made durable, until the run's push takes them. */
+  readonly #forget: string[];
 
   constructor(
     private readonly ctx: Ctx,
@@ -43,11 +48,12 @@ export class Carry {
     born: readonly { table: string; rowId: string }[] = [],
   ) {
     for (const row of born) this.#born.set(Carry.#key(row), row);
+    this.#forget = [...call.forget];
   }
 
   /** Whether the run carries any held record, or markers its device's fence made durable. */
   get carried(): boolean {
-    return this.#records.length > 0 || this.call.forget.length > 0;
+    return this.#records.length > 0 || this.#forget.length > 0;
   }
 
   /** {@link Snapshot}: `rows` read before the record naming them runs, each once a run. */
@@ -63,6 +69,22 @@ export class Carry {
   /** {@link Hold}: rows a record of the call inserted, which hold nothing before it. */
   bear(rows: readonly { table: string; rowId: string }[]): void {
     for (const row of rows) this.#born.set(Carry.#key(row), row);
+  }
+
+  /** {@link Hold}: whether a record of the call inserted `row`, whose fields hold the run's write
+   * bare. */
+  born(row: { table: string; rowId: string }): boolean {
+    return this.#born.has(Carry.#key(row));
+  }
+
+  /** What a record's handler left of `place`, which the run's later records read. */
+  leave(place: { table: string; rowId: string; name: string }, value: Value): void {
+    this.#left.set(`${Carry.#key(place)}\u0000${place.name}`, { ...place, value });
+  }
+
+  /** What the run's records left of their held fields, in the order they left it. */
+  get left(): readonly { table: string; rowId: string; name: string; value: Value }[] {
+    return [...this.#left.values()];
   }
 
   /** Rows a record of the run deleted. */
@@ -90,7 +112,7 @@ export class Carry {
     const framed = this.#framed(places);
     const args: HeadsArgs = {
       writer: this.call.writer,
-      forget: [...this.call.forget],
+      forget: this.#forget.splice(0),
       whole: this.call.whole,
       ...(this.identity === undefined ? {} : { identity: this.identity }),
       places: places.map((place) => ({ ...place, row: this.#row(place, framed) })),

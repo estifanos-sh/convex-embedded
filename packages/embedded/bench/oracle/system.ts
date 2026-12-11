@@ -650,7 +650,14 @@ export class System {
     this.#say("end: every device online, pushed, settled, synced");
     for (const [at, device] of this.#devices.entries()) {
       device.online = true;
-      await this.#push(at, 0);
+      for (let unsent = Number.POSITIVE_INFINITY; ;) {
+        await this.#push(at, 0);
+        const left = device.records.filter(
+          (record) => record.logged === undefined && record.code === undefined,
+        ).length;
+        if (left === 0 || left >= unsent) break;
+        unsent = left;
+      }
     }
     await this.#settle();
     for (const at of this.#devices.keys()) await this.#sync(at);
@@ -1044,7 +1051,7 @@ export class System {
   ): Promise<{ outcomes: Outcome[]; view: number }> {
     const checked = Math.max(this.#born, ctx.version - stale);
     const outcomes: Outcome[] = [];
-    let model = this.#model.copy();
+    const model = this.#model.copy();
     model.adopt(ctx.version);
     const argued = new Map<number, Value>();
     const rejects = new Map<number, string>();
@@ -1066,9 +1073,7 @@ export class System {
       const trial = model.copy();
       try {
         outcomes.push(...(await this.#pass(ctx, device, run, trial, checked, whole, seed, argued)));
-        model = trial;
-        from += run.length;
-        reach = Number.POSITIVE_INFINITY;
+        return { outcomes, view: ctx.version };
       } catch (error) {
         const unpush = Unpushed.decode(error);
         if (unpush === undefined) throw error;

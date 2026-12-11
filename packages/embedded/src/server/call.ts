@@ -546,14 +546,16 @@ export class Call {
       this.#counted(began, replayed, pushed);
       Transport.why("record", at, "alone");
       await this.#settled(pushed, replayed);
-      return 0;
+      return replayed.folded === true ? "end" : 0;
     } catch (error) {
       return await this.#failed(error, at, pushed, shared, failed, fields);
     }
   }
 
-  /** A shared run of the prepared records from `at`: how many past `at` it answered. */
-  async #shared(at: number, pushed: Entry, first: Bound): Promise<number> {
+  /** A shared run of the prepared records from `at`: how many past `at` it answered, or the
+   * call's end once its push carried held fields, whose `S` no later run's stale read holds
+   * (docs/spec/runtime/meta.yaml, Stale). */
+  async #shared(at: number, pushed: Entry, first: Bound): Promise<number | "end"> {
     const { ctx, request } = this;
     const plan = this.#plan;
     const lineages = this.#lineages;
@@ -755,7 +757,7 @@ export class Call {
     for (let index = at; index < at + done.answers.length; index += 1) plan.prepared.delete(index);
     if (done.refused !== undefined) plan.prepared.clear();
     if (done.refused !== undefined) this.#carried.set(at + done.refused.at, done.refused);
-    return done.answers.length - 1;
+    return done.answers.some(({ folded }) => folded === true) ? "end" : done.answers.length - 1;
   }
 
   /** A record's run that threw: taken again past a carried failure, or refused, or the end. */

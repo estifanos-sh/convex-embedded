@@ -261,7 +261,9 @@ export class Deployment {
   async push(ctx: Ctx, stale: number, heads: HeadsArgs): Promise<HeadsAnswer> {
     const restore = ctx.mark();
     try {
-      const answer: unknown = await this.#handler(Deployment.PUSH)(this.ctx(ctx, stale), { heads });
+      const answer: unknown = await this.#handler(
+        makeFunctionReference<"mutation">(Deployment.PUSH),
+      )(this.ctx(ctx, stale), { heads });
       if (!Deployment.#heads(answer))
         throw new EmbeddedInvariantError("oracle: fields:push answered no heads");
       return answer;
