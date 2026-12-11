@@ -32,6 +32,59 @@ impl Default for Mem {
     }
 }
 
+/// docs/spec/storage/segments.md, Weight
+pub(crate) fn hidden(
+    older: &[Arc<Segment>],
+    key: &[u8],
+    filtered: fn(&[u8]) -> bool,
+    held: &mut [Near],
+) -> Result<u64, Error> {
+    let hash = filter::probe(key, filtered);
+    for (segment, block) in older.iter().zip(held) {
+        if let Some(work) = segment.weigh(key, hash, block)? {
+            return Ok(work);
+        }
+        if segment.ranges().covers(key) {
+            break;
+        }
+    }
+    Ok(0)
+}
+
+/// docs/spec/storage/segments.md, Sorted
+pub(crate) struct Below<'a> {
+    frozen: Option<&'a Mem>,
+    segments: &'a [Arc<Segment>],
+    filtered: fn(&[u8]) -> bool,
+    held: Vec<Near>,
+}
+
+impl<'a> Below<'a> {
+    pub(crate) fn new(
+        frozen: Option<&'a Mem>,
+        segments: &'a [Arc<Segment>],
+        filtered: fn(&[u8]) -> bool,
+    ) -> Self {
+        Self {
+            frozen,
+            segments,
+            filtered,
+            held: segments.iter().map(|_| Near::default()).collect(),
+        }
+    }
+
+    pub(crate) fn hides(&mut self, key: &[u8]) -> Result<bool, Error> {
+        if let Some(frozen) = self.frozen {
+            match frozen.find(key, u64::MAX)? {
+                Found::Value(_) => return Ok(true),
+                Found::Deleted => return Ok(false),
+                Found::Silent => {}
+            }
+        }
+        Ok(hidden(self.segments, key, self.filtered, &mut self.held)? > 0)
+    }
+}
+
 /// docs/spec/storage/lsm.yaml, Fragments
 static UNRANGED: Ranged = Ranged::EMPTY;
 
@@ -91,23 +144,29 @@ impl Mem {
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn settle(&mut self, stamp: u64) -> Result<(), Error> {
+    pub(crate) fn settle(&mut self, stamp: u64, below: &mut Below<'_>) -> Result<(), Error> {
         let held = self.memtable.held();
         let sorted = self.sorted.as_deref().map_or_default(Sorted::held);
         if self.memtable.is_empty() || held < sorted {
             return Ok(());
         }
-        self.sort(stamp)
+        self.sort(stamp, below)
     }
 
     /// docs/spec/storage/segments.md, Sorted
-    pub(crate) fn sort(&mut self, stamp: u64) -> Result<(), Error> {
+    pub(crate) fn sort(&mut self, stamp: u64, below: &mut Below<'_>) -> Result<(), Error> {
         if self.memtable.is_empty() {
             return Ok(());
         }
         #[cfg(feature = "counters")]
         let _sort = crate::counted::Phase::enter("lsm sort");
-        let sorted = Sorted::new(&self.memtable, self.sorted.as_deref(), &self.ranges, stamp)?;
+        let sorted = Sorted::new(
+            &self.memtable,
+            self.sorted.as_deref(),
+            &self.ranges,
+            stamp,
+            below,
+        )?;
         self.sorted = Some(Arc::new(sorted));
         self.memtable = Arc::new(Memtable::default());
         Ok(())

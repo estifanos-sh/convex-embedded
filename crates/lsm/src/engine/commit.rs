@@ -110,9 +110,8 @@ impl Engine {
             state.live.write(key, placed, stamp);
         }
         let fresh = state.live.memtable.deleted().saturating_sub(deleted);
-        let stamp = state.stamp;
         // docs/spec/storage/segments.md, Sorted
-        if state.live.settle(stamp).is_err() {
+        if state.settle(self.options.filtered).is_err() {
             self.end(&mut state);
             self.publish(&mut state);
             return Err(Error::Indeterminate);

@@ -11,7 +11,7 @@ use crate::manifest::{Manifest, Slots};
 use crate::range::Ranges;
 use crate::segment::{self, Builder, Lane, Segment};
 use crate::staged::{Layer, Savepoint, Staged};
-use crate::version::{Mem, Scratch, Version};
+use crate::version::{Below, Mem, Scratch, Version};
 use crate::{Error, Io};
 
 mod clear;
@@ -292,6 +292,21 @@ pub(crate) struct State {
     commits: u64,
 }
 
+impl State {
+    /// docs/spec/storage/segments.md, Sorted
+    fn below(&self, filtered: fn(&[u8]) -> bool) -> Below<'_> {
+        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
+        Below::new(frozen, &self.segments, filtered)
+    }
+
+    /// docs/spec/storage/segments.md, Sorted
+    fn settle(&mut self, filtered: fn(&[u8]) -> bool) -> Result<(), Error> {
+        let frozen = self.frozen.as_ref().map(|frozen| &frozen.mem);
+        let mut below = Below::new(frozen, &self.segments, filtered);
+        self.live.settle(self.stamp, &mut below)
+    }
+}
+
 impl Engine {
     /// docs/spec/storage/lsm.yaml, Opened
     pub fn delete(io: &dyn Io, name: &str) -> Result<(), Error> {
@@ -366,7 +381,14 @@ impl Engine {
             .map(|id| Segment::open(io.as_ref(), name, *id, &cache, &cipher).map(Arc::new))
             .collect::<Result<Arc<[_]>, _>>()?;
         let mut stamp = 0;
-        let (frozen, live, mut log) = Self::journaled(journal, &manifest, fresh, &mut stamp)?;
+        let (frozen, live, mut log) = Self::journaled(
+            journal,
+            &manifest,
+            &segments,
+            options.filtered,
+            fresh,
+            &mut stamp,
+        )?;
         if let Some(frozen) = frozen.as_ref().and_then(|frozen| frozen.log.as_ref()) {
             log.inherit(frozen);
         }
@@ -420,6 +442,8 @@ impl Engine {
     fn journaled(
         journal: &Arc<dyn Journal>,
         manifest: &Manifest,
+        segments: &[Arc<Segment>],
+        filtered: fn(&[u8]) -> bool,
         fresh: bool,
         stamp: &mut u64,
     ) -> Result<(Option<Frozen>, Mem, Log), Error> {
@@ -464,7 +488,16 @@ impl Engine {
                 Self::replay(into, op, &mut along, stamp);
             }
             // docs/spec/storage/segments.md, Sorted
-            unsorted = into.settle(*stamp).is_err();
+            let settled = match frozen.as_mut() {
+                Some((mem, _, _)) if sequence < manifest.first => {
+                    mem.settle(*stamp, &mut Below::new(None, segments, filtered))
+                }
+                _ => {
+                    let below = frozen.as_ref().map(|(mem, _, _)| mem);
+                    live.settle(*stamp, &mut Below::new(below, segments, filtered))
+                }
+            };
+            unsorted = settled.is_err();
             next += 1;
             durable = durable.max(synced);
         };
@@ -482,7 +515,8 @@ impl Engine {
         }
         let frozen = match frozen {
             Some((mut mem, bytes, generation)) => {
-                mem.sort(*stamp).map_err(|_| Error::Indeterminate)?;
+                mem.sort(*stamp, &mut Below::new(None, segments, filtered))
+                    .map_err(|_| Error::Indeterminate)?;
                 Some((mem, bytes, generation))
             }
             None => None,
@@ -1062,7 +1096,7 @@ fn sorts(batches: &[Batch], instructions: &dyn Fn() -> u64) -> Result<Sorts, Err
         let before = held(&mem);
         let run = mem.sorted.clone();
         let start = instructions();
-        mem.settle(stamp)?;
+        mem.settle(stamp, &mut Below::new(None, &[], |_| true))?;
         let took = instructions() - start;
         if let Some(sorted) = mem.sorted.as_ref()
             && !run.as_ref().is_some_and(|run| Arc::ptr_eq(run, sorted))
@@ -1099,7 +1133,13 @@ pub fn probe(
             mem.write(key, placed, stamp);
         }
     }
-    let sorted = crate::sorted::Sorted::new(&mem.memtable, None, &mem.ranges, stamp)?;
+    let sorted = crate::sorted::Sorted::new(
+        &mem.memtable,
+        None,
+        &mem.ranges,
+        stamp,
+        &mut Below::new(None, &[], |_| true),
+    )?;
     let mut keys = Vec::new();
     let mut entries = mem
         .memtable

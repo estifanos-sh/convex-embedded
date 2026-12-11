@@ -158,7 +158,11 @@ in a segment's block encoding (prefix-shared keys in restart runs, each value af
 in slabs made once at their size and filled by whole blocks. Once the memtable holds as many bytes
 as the run, the commit that brought it there sorts it into the run: the run's entries and the
 memtable's newest versions merged, the memtable's winning a key both hold, an entry its log's range
-deletions hide left out, a block of the run whose keys all lie below the memtable's next key and that
+deletions hide left out, a deletion of the memtable's left out where it hides nothing below the log
+(the frozen log's newest version of its key, else the entry the newest segment holding the key
+holds, as a merge keeps a deletion only where it hides something older, docs/spec/storage/lsm.yaml, Planned), so the
+run holds no deletion of a key written and deleted since the log began, which would grow it, and
+every later sort, with the history, a block of the run whose keys all lie below the memtable's next key and that
 no range deletion stamped after the run touches laid in whole, its entries and their tally as they
 lie, and the new run stamped at that commit, so a range deletion stamped later
 hides its entries and no earlier one does. A fresh memtable then takes the next commits. A freeze

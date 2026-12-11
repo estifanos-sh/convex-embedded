@@ -2,7 +2,6 @@
 
 use crate::Error;
 use crate::cipher::Cipher;
-use crate::filter;
 use crate::maintenance::Stage;
 use crate::manifest::Manifest;
 use crate::merge::{Member, Merge};
@@ -386,7 +385,12 @@ impl Engine {
             let hidden = match value {
                 Some(_) => None,
                 None if job.oldest => Some(0),
-                None => Some(Self::hidden(older, key, self.options.filtered, &mut held)?),
+                None => Some(crate::version::hidden(
+                    older,
+                    key,
+                    self.options.filtered,
+                    &mut held,
+                )?),
             };
             if hidden != Some(0) {
                 job.builder.push(key, value)?;
@@ -417,25 +421,6 @@ impl Engine {
                 .map(|at| &segments[at + 1..])
                 .ok_or_else(|| Error::corrupt("merge", "its run left the pinned version")),
         }
-    }
-
-    /// docs/spec/storage/segments.md, Weight
-    pub(super) fn hidden(
-        older: &[Arc<Segment>],
-        key: &[u8],
-        filtered: fn(&[u8]) -> bool,
-        held: &mut [Near],
-    ) -> Result<u64, Error> {
-        let hash = filter::probe(key, filtered);
-        for (segment, block) in older.iter().zip(held) {
-            if let Some(work) = segment.weigh(key, hash, block)? {
-                return Ok(work);
-            }
-            if segment.ranges().covers(key) {
-                break;
-            }
-        }
-        Ok(0)
     }
 
     /// docs/spec/storage/segments.md, Hot

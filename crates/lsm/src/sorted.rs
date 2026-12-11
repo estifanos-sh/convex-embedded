@@ -216,6 +216,7 @@ impl Sorted {
         older: Option<&Self>,
         ranges: &Ranged,
         stamp: u64,
+        below: &mut crate::version::Below<'_>,
     ) -> Result<Self, Error> {
         let mut writer = Writer::new(
             older.map_or_default(Self::work) + memtable.work(),
@@ -247,7 +248,7 @@ impl Sorted {
                     Ordering::Greater => break,
                 }
             }
-            if !ranges.hides(key, at) {
+            if !ranges.hides(key, at) && (value.is_some() || below.hides(key)?) {
                 writer.push(key, value);
             }
             Ok(())
