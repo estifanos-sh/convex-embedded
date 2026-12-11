@@ -108,10 +108,11 @@ impl Core {
         }
     }
 
-    /// Whether a mutation refused on a field a held page disclosed that the device has not
-    /// reached waits for it: only while the deployment is reachable, which loads it.
+    /// Whether a refused mutation waits: on an unreached field while the deployment is reachable,
+    /// which loads it, or while `keys.state` loads (docs/spec/sync/keys.yaml, Added).
     fn waits(&self) -> bool {
-        self.phase == crate::Phase::Open && self.reaches()
+        self.phase == crate::Phase::Open
+            && (self.reaches() || matches!(self.outbox.sealer.status(), Ok(None)))
     }
 
     fn run_call(&mut self, now: Time, ready: Ready) {

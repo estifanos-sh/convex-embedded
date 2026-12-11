@@ -80,6 +80,8 @@
 //! - `traced`: no core traced a failure to its host in all, and no core asked a second marker
 //!   write of one slot before its host answered the first, while every host answers each write a
 //!   round late and writes of one slot asked at once race as one shared temporary file makes them.
+//! - `launched`: Carol creates a vault in the turn she signs in, before her keys load: her
+//!   membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
 //!
 //! Judged throughout: no write lost (each written row reaches every device and the deployment, or
 //! the step is red), online truth (each device online shows the deployment's rows), no push failed
@@ -95,7 +97,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use binding::{CallKind, CoreAnswer, CoreEffect, CoreInput};
+use binding::{CallKind, CallRequest, CoreAnswer, CoreEffect, CoreInput, Stand};
 use value::{Object, Value};
 
 use super::device::{Driven, request};
@@ -1573,7 +1575,58 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
         ),
     );
     restored(&mut world, &backup, judged)?;
+    launched(&mut world, pack, dir, judged)?;
     world.socket.close();
+    Ok(())
+}
+
+/// `launched`: Carol's first launch, a vault created in the turn she signs in, while her keys
+/// load: her membership insert waits for them, then applies (docs/spec/sync/keys.yaml, Added).
+fn launched(world: &mut World, pack: &str, dir: &Path, judged: &mut Judged) -> Result<(), String> {
+    let mut carol = Peer::new("carol", 5, Driven::apart(pack, &dir.join("carol"))?);
+    carol.boot()?;
+    let created = carol.driven.next_call();
+    carol.driven.drive(vec![CoreInput::Call {
+        call: created,
+        request: CallRequest {
+            stand: Stand::Provider {
+                provider: carol.provider,
+            },
+            ..request(
+                CallKind::Mutation,
+                "vaults:create",
+                &object(&[("run", Value::String("launched".to_owned()))]),
+            )
+        },
+    }])?;
+    world.peers.push(carol);
+    let at = world.peers.len() - 1;
+    let settled = world.settle();
+    let answer = world
+        .peers
+        .get_mut(at)
+        .and_then(|carol| carol.driven.settled(created));
+    let held = world
+        .socket
+        .rows("vaultMembers")?
+        .iter()
+        .any(|row| row["user"] == "carol");
+    judged.check(
+        "launched",
+        settled.is_ok() && matches!(answer, Some(CoreAnswer::Returned { .. })) && held,
+        format!(
+            "carol created a vault in the turn she signed in, before her keys loaded: {}; the deployment holds her membership {held}",
+            match &answer {
+                Some(CoreAnswer::Returned { .. }) => "returned".to_owned(),
+                Some(CoreAnswer::Threw { failure } | CoreAnswer::Failed { failure }) => format!(
+                    "{} {}",
+                    failure.code.as_deref().unwrap_or_default(),
+                    failure.message
+                ),
+                _ => settled.err().unwrap_or_else(|| "never settled".to_owned()),
+            }
+        ),
+    );
     Ok(())
 }
 

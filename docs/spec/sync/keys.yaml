@@ -1035,7 +1035,12 @@ Added:
     own user in an audience under a join it filed with that audience's keyring and the component
     kept marks that join `admitted` in its transaction, owes that device, no member yet, its own
     `Invited` once the escrow is answered (Invited), and is the application's half of the join; one
-    under no such join is refused `EMBEDDED_INVALID_ARGUMENT`, committing nothing. The deployment
+    under no such join is refused `EMBEDDED_INVALID_ARGUMENT`, committing nothing. A device's run that
+    inserts into, deletes from or moves a row of a membership table while `keys.state` loads
+    (Unlocked) waits, committing nothing, and runs again each time what that state reads moves:
+    the slot's answer, the deployment's identity or reachability, the keys' load; every later
+    mutation of the device runs behind it (fields/disclosure.yaml, Behind). It is refused only with
+    what `keys.state` then answers, `EMBEDDED_UNHELD` once no keys can come, never while they may. The deployment
     never decides membership: its own run through the replicated builders, a hosted or internal
     mutation, an action's `runMutation` or a scheduled job, that inserts into or deletes from a
     membership table, or moves one of its rows to another user or audience, throws

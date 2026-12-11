@@ -817,7 +817,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// docs/spec/sync/keys.yaml, Added: a membership write this device owes an entry for, refused
-    /// while the deployment would decide the call or before this device holds its keys.
+    /// while the deployment would decide the call, held while `keys.state` loads.
     fn owing(&mut self, table: &str, write: &str) -> Result<(), Fault> {
         self.state.members = true;
         if self.state.forwarded {
@@ -825,7 +825,8 @@ impl<'a, 'e> Session<'a, 'e> {
                 "{write} {table} while the deployment would decide the call"
             ))));
         }
-        if self.env.sealer.keyless() {
+        if !self.env.sealer.owable().map_err(Box::new)? {
+            self.state.keyed = true;
             return Err(typed(StorageError::Unheld(format!(
                 "{write} {table} before this device holds its keys"
             ))));
@@ -1375,17 +1376,7 @@ impl<'a, 'e> Session<'a, 'e> {
             )));
         }
         if self.state.mutation && self.env.sealer.membership(&def.name) {
-            self.state.members = true;
-            if self.state.forwarded {
-                return Err(typed(StorageError::Unheld(format!(
-                    "an insert into {table} while the deployment would decide the call"
-                ))));
-            }
-            if self.env.sealer.keyless() {
-                return Err(typed(StorageError::Unheld(format!(
-                    "an insert into {table} before this device holds its keys"
-                ))));
-            }
+            self.owing(table, "an insert into")?;
         }
         let id = self.env.ids.fresh(table);
         let write = RunWrite::Insert {

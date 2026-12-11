@@ -179,7 +179,7 @@ pub(crate) struct Sealer {
     pub(crate) keying: bool,
     /// Whether the session's identity read answered the partition the store stands in, so the
     /// store names the user it holds, or no user, as the deployment accepts it.
-    identified: bool,
+    pub(crate) identified: bool,
     /// The partition the keys were last stood in, which a move of the store leaves until the turn's
     /// next stand asks its slot.
     stood: Option<String>,
@@ -1197,10 +1197,13 @@ impl Sealer {
         Ok(swaps)
     }
 
-    /// Whether this device holds no keys to owe a membership's `Add` or `Remove` to, so a write to
-    /// a membership table waits (docs/spec/sync/keys.yaml, Added).
-    pub(crate) fn keyless(&self) -> bool {
-        self.sealing() && self.held.keys().is_none()
+    /// docs/spec/sync/keys.yaml, Added: whether this device holds keys to owe a membership's
+    /// `Add` or `Remove` to: not while `keys.state` loads, refused with what it answers.
+    pub(crate) fn owable(&self) -> Result<bool, Failure> {
+        if !self.sealing() || self.held.keys().is_some() {
+            return Ok(true);
+        }
+        self.unloaded().map(|()| false)
     }
 
     /// docs/spec/sync/keys.yaml, Added: the audience and user each membership row this device's

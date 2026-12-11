@@ -265,8 +265,9 @@ impl Core {
         let keying = self.slot.answering(&self.store);
         let online = matches!(self.client, ClientState::Active(_));
         let identified = online && self.replication.attached();
-        let ended =
-            (self.outbox.sealer.keying && !keying) || (self.outbox.sealer.online && !online);
+        let ended = (self.outbox.sealer.keying && !keying)
+            || (self.outbox.sealer.online && !online)
+            || (!self.outbox.sealer.identified && identified);
         self.outbox.sealer.reached(online, keying, identified);
         ended
     }
