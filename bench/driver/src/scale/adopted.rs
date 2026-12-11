@@ -23,13 +23,13 @@ fn born(hosted: &str) -> String {
     format!(r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":"x"}}}}"#)
 }
 
-/// The followed field is rich: a held text field is followed by no field log
-/// (docs/spec/fields/merge.yaml, Unlogged).
-const RICH: &str = r#"{"text":"x","marks":[]}"#;
+/// The followed field is on the field log (docs/spec/fields/merge.yaml, Holds): a held field is
+/// followed by no field log (docs/spec/fields/merge.yaml, Unlogged).
+const LOGGED: &str = r#"[{"text":"x"}]"#;
 
 fn followed(hosted: &str) -> String {
     format!(
-        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":{RICH}}},"caps":[{{"field":"body","cap":"00112233445566778899aabbccddeeff","upTo":0}}]}}"#
+        r#"{{"table":"notes","rowId":"{hosted}","fields":{{"body":{LOGGED}}},"caps":[{{"field":"body","cap":"00112233445566778899aabbccddeeff","upTo":0}}]}}"#
     )
 }
 
@@ -115,14 +115,15 @@ fn learned(deployment: &Deployment, hosted: &str) -> Result<i64, String> {
     Ok(i64::from(mapping.is_some()))
 }
 
-/// The schema, page body and inserted body of `window`: rich where a field is followed.
+/// The schema, page body and inserted body of `window`: on the field log where a field is
+/// followed.
 fn bodies(window: Window) -> (Body, StoreSchema, &'static str, Value) {
     if matches!(window, Window::Followed) {
         (
-            Body::Rich,
-            crate::fixture::device::rich(),
-            RICH,
-            super::fold::rich("x"),
+            Body::Logged,
+            crate::fixture::device::logged(),
+            LOGGED,
+            super::fold::logged("x"),
         )
     } else {
         (

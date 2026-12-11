@@ -1,9 +1,9 @@
 //! Reopens, lags, moves, lingering writes and their gate.
 
-use super::super::fold::rich;
+use super::super::fold::logged;
 use remote::{Command, RemoteScope};
+use sequence::Writer;
 use sequence::fold::{Fold, Op, Row};
-use sequence::{Kind, Writer};
 use std::path::Path;
 use std::sync::Arc;
 use storage::{EmbeddedStore, Value};
@@ -11,11 +11,14 @@ use value::Object;
 
 use super::{Answers, BODY, Ended, Played, Pushes, ROW, Setup, pull, subscription};
 
-/// The text of a rich value.
+/// The text of a value of the field log's kind, its first item's.
 pub fn text(value: &Value) -> String {
     match value {
-        Value::Object(rich) => match rich.get("text") {
-            Some(Value::String(text)) => text.clone(),
+        Value::Array(items) => match items.first() {
+            Some(Value::Object(item)) => match item.get("text") {
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            },
             _ => String::new(),
         },
         _ => String::new(),
@@ -24,10 +27,10 @@ pub fn text(value: &Value) -> String {
 
 pub fn seed() -> Result<String, String> {
     let writer = Writer::deployment();
-    let mut log = Fold::new(Kind::Rich, Fold::TOP);
+    let mut log = Fold::new(super::super::fold::logged_kind(), Fold::TOP);
     let frontier = log.frontier();
     let ops = log
-        .write(None, (&writer, 1), (&writer, 1), &rich(BODY))
+        .write(None, (&writer, 1), (&writer, 1), &logged(BODY))
         .map_err(|error| error.to_string())?;
     let row = Row {
         writer,
@@ -41,7 +44,7 @@ pub fn seed() -> Result<String, String> {
 
 pub fn rows(count: u64) -> Result<Vec<String>, String> {
     let writer = Writer::deployment();
-    let mut log = Fold::new(Kind::Rich, Fold::TOP);
+    let mut log = Fold::new(super::super::fold::logged_kind(), Fold::TOP);
     let mut clock = 1;
     let mut text = String::new();
     let mut rows = Vec::new();
@@ -49,7 +52,7 @@ pub fn rows(count: u64) -> Result<Vec<String>, String> {
         text.push('x');
         let frontier = log.frontier();
         let ops = log
-            .write(None, (&writer, counter), (&writer, clock), &rich(&text))
+            .write(None, (&writer, counter), (&writer, clock), &logged(&text))
             .map_err(|error| error.to_string())?;
         clock += ops.iter().map(Op::minted).sum::<u64>();
         log.settle(&writer, counter, counter)
@@ -72,7 +75,7 @@ pub fn fresh(
     setup: Setup,
 ) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let (store, entropy) = super::super::driver::store(dir, name)?;
-    let mut schema = crate::fixture::device::rich();
+    let mut schema = crate::fixture::device::logged();
     for table in &mut schema.tables {
         let mut def = (**table).clone();
         for field in &mut def.merge_fields {
@@ -308,7 +311,7 @@ pub fn written(
     id: &str,
     value: &str,
 ) -> Result<(), String> {
-    super::super::lacked::rich(store, id, ROW, value)?;
+    super::super::lacked::logged(store, id, ROW, value)?;
     played.call(
         9,
         Command::Pull {
@@ -348,7 +351,7 @@ pub fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u6
     played.quiet = true;
     played.opens = usize::MAX;
     let first = order[0];
-    super::super::lacked::rich(&reader, &format!("m{first}"), &format!("r{first}"), &value)?;
+    super::super::lacked::logged(&reader, &format!("m{first}"), &format!("r{first}"), &value)?;
     played.call(
         9,
         Command::Pull {
@@ -357,7 +360,7 @@ pub fn lingered(dir: &Path, n: usize, wide: bool, left: bool) -> Result<(u64, u6
     );
     played.drain()?;
     for at in order.into_iter().skip(1) {
-        super::super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), &value)?;
+        super::super::lacked::logged(&reader, &format!("m{at}"), &format!("r{at}"), &value)?;
     }
     played.call(
         10,
@@ -436,7 +439,7 @@ pub fn kept_by(dir: &Path, name: &str) -> Result<(usize, usize), String> {
     played.quiet = true;
     let value = format!("{}y", played.body());
     let write = |played: &mut Played, id: &str, row: &str| -> Result<(), String> {
-        super::super::lacked::rich(&reader, id, row, &value)?;
+        super::super::lacked::logged(&reader, id, row, &value)?;
         played.call(
             9,
             Command::Pull {
@@ -486,7 +489,7 @@ pub fn written_then_left(dir: &Path, same_turn: bool) -> Result<(usize, usize), 
     played.answer_held(&reader)?;
     played.tails()?;
     if same_turn {
-        super::super::lacked::rich(&reader, "m2", ROW, &format!("{value}z"))?;
+        super::super::lacked::logged(&reader, "m2", ROW, &format!("{value}z"))?;
     } else {
         written(&mut played, &reader, "m2", &format!("{value}z"))?;
     }
@@ -548,7 +551,7 @@ pub fn lagged_ops(dir: &Path, n: usize) -> Result<u64, String> {
     played.quiet = true;
     let value = format!("{}y", played.body());
     for at in 0..n {
-        super::super::lacked::rich(&reader, &format!("m{at}"), ROW, &value)?;
+        super::super::lacked::logged(&reader, &format!("m{at}"), ROW, &value)?;
         played.call(
             9,
             Command::Pull {

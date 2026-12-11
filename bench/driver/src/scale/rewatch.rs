@@ -113,7 +113,7 @@ fn rewatched(dir: &Path, n: usize, changed: usize, followed: bool) -> Result<Rew
                 0,
             )])
             .map_err(|error| error.to_string())?;
-        super::lacked::rich(&store, "m1", "r0", "x")?;
+        super::lacked::logged(&store, "m1", "r0", "x")?;
     }
     let (driver, socket) = relaunch(&store, n)?;
     let before = (commits(&store)?, super::store::files(&path));
@@ -2324,7 +2324,7 @@ fn written_live(dir: &Path, n: usize, inflight: bool) -> Result<usize, String> {
             0,
         )])
         .map_err(|error| error.to_string())?;
-    super::lacked::rich(&deployment.store, "m1", "r0", "x")?;
+    super::lacked::logged(&deployment.store, "m1", "r0", "x")?;
     deployment.input(Input::Call {
         call: 3,
         command: Command::Pull {

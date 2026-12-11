@@ -123,10 +123,12 @@ pub fn schema() -> StoreSchema {
                 vec![
                     MergeFieldDef {
                         field: NOTE.to_owned(),
-                        kind: MergeFieldKind::Rich,
+                        kind: MergeFieldKind::List,
                         optional: true,
                         validator: None,
-                        shape: None,
+                        shape: storage::json::value(crate::fixture::device::LOGGED)
+                            .ok()
+                            .map(|shape| value::Encoded::from(&shape)),
                         member: None,
                     },
                     MergeFieldDef {
@@ -568,12 +570,18 @@ pub fn stamped(row: &Row, stamp: u64) -> Row {
 
 impl Device {}
 
-/// A rich value of `text` with no marks: the note's kind, which stays on the field log.
-pub fn rich(text: &str) -> Value {
-    Value::Object(Object::from([
-        ("text".to_owned(), Value::String(text.to_owned())),
-        ("marks".to_owned(), Value::Array(Vec::new())),
-    ]))
+/// A value of the field log's kind holding `text` (docs/spec/fields/merge.yaml, Holds): one item
+/// whose text is `text`.
+pub fn logged(text: &str) -> Value {
+    Value::Array(vec![Value::Object(Object::from([(
+        "text".to_owned(),
+        Value::String(text.to_owned()),
+    )]))])
+}
+
+/// docs/spec/fields/merge.yaml, Holds: the field log's kind, a list whose items nest a text.
+pub fn logged_kind() -> Kind {
+    Kind::List(Box::new(Kind::Map(vec![("text".to_owned(), Kind::Text)])))
 }
 
 /// A row `model` commits at `stamp`: `writer`'s `counter`, minting from `mint`.
@@ -602,13 +610,13 @@ fn committed(
 
 /// The store closes between the answer and the log, and between the write and its answer: the
 /// flip still keeps a revision, and a settled row still lands.
-/// A device holding the rich `body` under a grant, with no log.
+/// A device holding the logged `note` under a grant, with no log.
 pub fn unlanded_device(dir: &Path, label: &str, body: &str) -> Result<Device, Failed> {
     let device = Device::open_on(dir, label, OUTLINES, NOTE)?;
     let mut row = Object::new();
     row.insert("_creationTime", Value::Float64(1.0));
     row.insert(TITLE, Value::Float64(0.0));
-    row.insert(NOTE, rich(body));
+    row.insert(NOTE, logged(body));
     device.store.remote().page().write(RemotePageWrite {
         withheld: Vec::new(),
         subscription: "s".to_owned(),
@@ -710,8 +718,8 @@ fn spent_below(dir: &Path, reopened: bool) -> Result<bool, Failed> {
     let label = if reopened { "reopened" } else { "resident" };
     let mut device = Device::open_on(dir, &format!("fold-spent-{label}"), OUTLINES, NOTE)?;
     let other = Writer([7; sequence::WRITER]);
-    let mut model = Fold::new(Kind::Rich, Fold::TOP);
-    let first = device.put(Object::from([(NOTE.to_owned(), rich("a"))]))?;
+    let mut model = Fold::new(logged_kind(), Fold::TOP);
+    let first = device.put(Object::from([(NOTE.to_owned(), logged("a"))]))?;
     device.merged(&first)?;
     let Some(base) = first.row.map(|row| stamped(&row, 1)) else {
         return Err(invariant("the first write carried no row".to_owned()));
@@ -723,9 +731,9 @@ fn spent_below(dir: &Path, reopened: bool) -> Result<bool, Failed> {
     };
     let plain = device.put(Object::from([(TITLE.to_owned(), Value::Float64(1.0))]))?;
     let dot = device.dot(&plain)?;
-    let refused = device.put(Object::from([(NOTE.to_owned(), rich("ab"))]))?;
-    let theirs = committed(&mut model, (&other, 1), 1, &rich("ao"), 2)?;
-    let head = committed(&mut model, (&writer, dot), 50_000, &rich("aoh"), 3)?;
+    let refused = device.put(Object::from([(NOTE.to_owned(), logged("ab"))]))?;
+    let theirs = committed(&mut model, (&other, 1), 1, &logged("ao"), 2)?;
+    let head = committed(&mut model, (&writer, dot), 50_000, &logged("aoh"), 3)?;
     let want = model.value(None).map_err(sequence_error)?;
     device.merged(&plain)?;
     device.rejected(&refused)?;

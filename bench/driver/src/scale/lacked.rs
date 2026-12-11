@@ -23,8 +23,8 @@ const ROOM: RunRoom = RunRoom {
     written: usize::MAX,
 };
 
-pub fn rich(store: &EmbeddedStore, id: &str, row: &str, text: &str) -> Result<(), String> {
-    patch(store, id, row, BODY, &super::fold::rich(text))
+pub fn logged(store: &EmbeddedStore, id: &str, row: &str, text: &str) -> Result<(), String> {
+    patch(store, id, row, BODY, &super::fold::logged(text))
 }
 
 pub fn plain(store: &EmbeddedStore, id: &str, row: &str) -> Result<(), String> {
@@ -180,14 +180,14 @@ fn blind(dir: &Path) -> Result<(bool, usize, Value, Option<String>), String> {
 fn newer(dir: &Path) -> Result<(Option<i64>, bool), String> {
     let error = |error: storage::StorageError| error.to_string();
     let mut device = unlanded_device(dir, "lacked-newer", "base").map_err(error)?;
-    let note = |text: &str| Object::from([(NOTE.to_owned(), super::fold::rich(text))]);
+    let note = |text: &str| Object::from([(NOTE.to_owned(), super::fold::logged(text))]);
     let sent = device.put(note("basex")).map_err(error)?;
     page(
         &device,
-        Some(super::fold::rich("basex")),
+        Some(super::fold::logged("basex")),
         Some(("newer", 9)),
     )?;
-    let other = seed(Kind::Rich, &super::fold::rich("other"))?;
+    let other = seed(super::fold::logged_kind(), &super::fold::logged("other"))?;
     device.fed_under(vec![&other], 5).map_err(error)?;
     device.merged(&sent).map_err(error)?;
     let (table, row, field) = device.place();

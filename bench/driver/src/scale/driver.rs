@@ -1490,7 +1490,7 @@ pub struct Deployment {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Body {
     Text,
-    Rich,
+    Logged,
 }
 
 impl Deployment {
@@ -1767,12 +1767,7 @@ impl Deployment {
     pub fn bodied(&self, page_id: Option<&str>, at: usize, hash: &str, body: &str) -> String {
         match self.body {
             Body::Text => Self::page(page_id, at, hash, body),
-            Body::Rich => Self::framed(
-                page_id,
-                at,
-                hash,
-                &format!(r#"{{"text":"{body}","marks":[]}}"#),
-            ),
+            Body::Logged => Self::framed(page_id, at, hash, &format!(r#"[{{"text":"{body}"}}]"#)),
         }
     }
 
@@ -2743,8 +2738,8 @@ pub fn watching(
 /// `watching`, the field rich: what a write follows by the field log, a held text field never
 /// being followed (docs/spec/fields/merge.yaml, Unlogged).
 pub fn watching_rich(dir: &Path, name: &str, n: usize) -> Result<Deployment, String> {
-    let mut deployment = entries_under(dir, name, n, None, &crate::fixture::device::rich())?;
-    deployment.body = Body::Rich;
+    let mut deployment = entries_under(dir, name, n, None, &crate::fixture::device::logged())?;
+    deployment.body = Body::Logged;
     pages(deployment, n, 0..0, 0)
 }
 

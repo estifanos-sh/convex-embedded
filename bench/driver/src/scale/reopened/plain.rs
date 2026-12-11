@@ -221,7 +221,7 @@ pub fn plain_away(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
     let (mut played, reader) = Played::over(store, &mut entropy, setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
     played.scoped(11, leave("notes:get"))?;
-    super::super::lacked::rich(&reader, "m1", ROW, &value)?;
+    super::super::lacked::logged(&reader, "m1", ROW, &value)?;
     let mut played = Played::restarted(played, &reader, &mut entropy, setup, false)?;
     played.drain()?;
     let waiting = reader
@@ -342,7 +342,7 @@ pub fn staged_away(dir: &Path) -> Result<Away, String> {
     deployment.resolves = Some(Vec::new());
     let watch = deployment.watch("pg0").ok_or("no watch of the page")?;
     let changed = format!(
-        r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":{{"text":"x","marks":[]}}}}}}]],"files":[]}}"#
+        r#"{{"pageId":"pg0","removed":[],"changes":[[{{"table":"notes","rowId":"{hosted}","fields":{{"body":[{{"text":"x"}}]}}}}]],"files":[]}}"#
     );
     deployment.transition(deployment.version.0, &[(watch, changed)]);
     deployment.drain()?;

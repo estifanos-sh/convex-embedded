@@ -116,7 +116,7 @@ pub fn crowded(dir: &Path, n: usize) -> Result<(usize, u64, usize), String> {
     let (mut played, reader) = Played::open(dir, &format!("crowded-{n}"), setup, &["notes:get"])?;
     let first = played.reads;
     for at in 0..n {
-        super::super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+        super::super::lacked::logged(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
     }
     played.call(
         9,
@@ -198,7 +198,7 @@ pub fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], Strin
         &["notes:get"],
     )?;
     for at in (0..n).step_by(2) {
-        super::super::lacked::rich(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
+        super::super::lacked::logged(&reader, &format!("m{at}"), &format!("r{at}"), "hellox")?;
     }
     played.answers = Answers::Refused;
     played.sealing = sealed;
@@ -223,7 +223,7 @@ pub fn unrevoked(dir: &Path, n: usize, sealed: bool) -> Result<[usize; 3], Strin
         played.deaf = true;
         played.drain()?;
         for at in (0..n).step_by(2) {
-            super::super::lacked::rich(&reader, &format!("w{at}"), &format!("r{at}"), "helloxy")?;
+            super::super::lacked::logged(&reader, &format!("w{at}"), &format!("r{at}"), "helloxy")?;
         }
         let capped = reader
             .fields()

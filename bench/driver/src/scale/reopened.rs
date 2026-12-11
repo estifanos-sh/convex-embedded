@@ -1,5 +1,6 @@
 //! The field rows of the driver entry: docs/spec/fields/log.yaml, `Followed`, `Feed`, `Seeded`.
-//! The field is rich, which stays on the field log (docs/spec/fields/merge.yaml, Both).
+//! The field is a list whose items nest a text, which stays on the field log
+//! (docs/spec/fields/merge.yaml, Holds).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -7,14 +8,14 @@ use std::sync::Arc;
 
 use remote::{ChangedRow, Command, Effect, Input, Operations, RemoteDriver};
 use remote::{RemoteSubscription, TickEvent};
+use sequence::Writer;
 use sequence::fold::{Bases, Fold, Op, Row};
-use sequence::{Kind, Writer};
 use storage::{EmbeddedStore, Value};
 use value::Object;
 
 use super::driver::Served;
 use super::driver::TRACE;
-use super::fold::rich;
+use super::fold::logged;
 
 pub mod copied;
 pub mod crossed;
@@ -267,7 +268,7 @@ impl Played {
                     )
                 } else {
                     format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":{{"text":"{body}","marks":[]}}}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
+                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":[{{"text":"{body}"}}]}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
                         self.bound
                     )
                 }
@@ -937,7 +938,7 @@ impl Played {
     /// docs/spec/fields/merge.yaml, Answered: a third writer's rows.
     fn third(&mut self) -> Result<(), String> {
         let writer = Writer::replica(THIRD);
-        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
+        let mut fold = Fold::new(super::fold::logged_kind(), Fold::TOP);
         for counter in 1..=3 {
             let frontier = fold.frontier();
             let ops = fold
@@ -945,7 +946,7 @@ impl Played {
                     None,
                     (&writer, counter),
                     (&writer, 3000 + counter * 8),
-                    &rich(&"Q".repeat(usize::try_from(counter).unwrap_or(0))),
+                    &logged(&"Q".repeat(usize::try_from(counter).unwrap_or(0))),
                 )
                 .map_err(|error| error.to_string())?;
             let row = Row {
@@ -1002,7 +1003,7 @@ impl Played {
                 None,
                 (&writer, counter),
                 (&writer, 1000 * counter),
-                &rich(text),
+                &logged(text),
             )
             .map_err(|error| error.to_string())?;
         let row = Row {
@@ -1068,7 +1069,7 @@ impl Played {
         let mut fold = self.folded(spent)?;
         let frontier = fold.frontier();
         let ops = fold
-            .write(None, (&writer, counter), (&writer, clock), &rich(text))
+            .write(None, (&writer, counter), (&writer, clock), &logged(text))
             .map_err(|error| error.to_string())?;
         let row = Row {
             writer,
@@ -1082,7 +1083,7 @@ impl Played {
     }
 
     fn folded(&self, spent: &[(Writer, u64)]) -> Result<Fold, String> {
-        let mut fold = Fold::new(Kind::Rich, Fold::TOP);
+        let mut fold = Fold::new(super::fold::logged_kind(), Fold::TOP);
         for row in &self.log {
             let row = Row::decode(&super::driver::unbase64(row))
                 .map_err(|_| "a logged row does not decode")?;

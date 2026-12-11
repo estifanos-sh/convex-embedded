@@ -1,6 +1,6 @@
 //! Copied records, answers, asleep stores, frontiers, walks and overlaps.
 
-use super::super::fold::rich;
+use super::super::fold::logged;
 use remote::Command;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -280,7 +280,7 @@ pub fn copied(
     for (at, record) in case.records.iter().enumerate() {
         let id = format!("m{}", at + 1);
         match record {
-            Record::Field(value) => super::super::lacked::rich(&reader, &id, ROW, value)?,
+            Record::Field(value) => super::super::lacked::logged(&reader, &id, ROW, value)?,
             Record::Plain => super::super::lacked::plain(&reader, &id, ROW)?,
         }
     }
@@ -298,7 +298,7 @@ pub fn copied(
         let Some(seen) = shown(&reader)?.as_ref().map(text) else {
             return Err("no body is shown".to_owned());
         };
-        super::super::lacked::rich(&reader, "m5", ROW, &format!("{seen}W"))?;
+        super::super::lacked::logged(&reader, "m5", ROW, &format!("{seen}W"))?;
         played.scoped(23, pull())?;
         played.later()?;
         played.scoped(25, pull())?;
@@ -307,7 +307,7 @@ pub fn copied(
         if let Some(calls) = played.calls.as_mut() {
             calls.late = copy.map(|copy| ("m9", Some(copy)));
         }
-        super::super::lacked::rich(&reader, "m9", ROW, value)?;
+        super::super::lacked::logged(&reader, "m9", ROW, value)?;
         played.scoped(17, pull())?;
         played.scoped(19, pull())?;
         played.answered()?;
@@ -384,7 +384,7 @@ pub fn answered(dir: &Path, n: usize, then: Then) -> Result<(Compared, Counted),
     let mut value = String::from("xa");
     for at in 1..=2 * n {
         value.push(if at <= n { 'b' } else { 'c' });
-        super::super::lacked::rich(&reader, &format!("m{at}"), ROW, &value)?;
+        super::super::lacked::logged(&reader, &format!("m{at}"), ROW, &value)?;
     }
     let operations = || reader.maintenance().counters().operations;
     let before = (
@@ -575,7 +575,7 @@ pub fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
         if let Some(calls) = played.calls.as_mut() {
             calls.reclaims.insert(1, None);
         }
-        super::super::lacked::rich(&reader, "m1", ROW, "xab")?;
+        super::super::lacked::logged(&reader, "m1", ROW, "xab")?;
         played.scoped(7, pull())?;
     }
     let spent = played
@@ -588,7 +588,7 @@ pub fn ahead(dir: &Path, busy: bool) -> Result<Compared, String> {
     let Some(seen) = shown(&reader)?.as_ref().map(text) else {
         return Err("no body is shown".to_owned());
     };
-    super::super::lacked::rich(&reader, "m2", ROW, &format!("c{seen}"))?;
+    super::super::lacked::logged(&reader, "m2", ROW, &format!("c{seen}"))?;
     played.scoped(9, pull())?;
     played.answered()?;
     played.scoped(11, pull())?;
@@ -627,7 +627,7 @@ pub fn retired(dir: &Path) -> Result<[usize; 6], String> {
     });
     written(&mut played, &reader, "m0", "xa")?;
     let before = played.settlements;
-    super::super::lacked::rich(&reader, "m1", ROW, "xab")?;
+    super::super::lacked::logged(&reader, "m1", ROW, "xab")?;
     super::super::lacked::plain(&reader, "m2", ROW)?;
     played.scoped(7, pull())?;
     played.scoped(9, pull())?;
@@ -680,10 +680,10 @@ pub fn asleep(dir: &Path) -> Result<Asleep, String> {
         reclaims: BTreeMap::from([(1, None)]),
         ..Calls::default()
     });
-    super::super::lacked::rich(&reader, "m1", ROW, "xa")?;
+    super::super::lacked::logged(&reader, "m1", ROW, "xa")?;
     played.scoped(5, pull())?;
-    super::super::lacked::rich(&reader, "m2", ROW, "xab")?;
-    super::super::lacked::rich(&reader, "m3", ROW, "cxab")?;
+    super::super::lacked::logged(&reader, "m2", ROW, "xab")?;
+    super::super::lacked::logged(&reader, "m3", ROW, "cxab")?;
     played.scoped(7, pull())?;
     played.scoped(9, pull())?;
     let followed = played.followed();
@@ -794,7 +794,7 @@ pub fn copied_gate(dir: &Path) -> Result<bool, String> {
             if busy { "a push out" } else { "no push out" }
         );
         let (shown, log, unstated, ended) = ahead(dir, busy)?;
-        let wanted = rich("cxaT");
+        let wanted = logged("cxaT");
         let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
         println!(
             "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}"
@@ -816,7 +816,7 @@ pub fn copied_gate(dir: &Path) -> Result<bool, String> {
                 if awake { "awake" } else { "asleep" },
                 if early { "before" } else { "after" }
             );
-            let wanted = rich(&format!("{}Z", case.settled));
+            let wanted = logged(&format!("{}Z", case.settled));
             let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
             println!(
                 "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held"
@@ -865,7 +865,7 @@ pub fn frontier(dir: &Path, n: u64) -> Result<u64, String> {
         played.other_at("y", counter)?;
         played.tails()?;
     }
-    super::super::lacked::rich(&reader, "m1", ROW, "xab")?;
+    super::super::lacked::logged(&reader, "m1", ROW, "xab")?;
     played.scoped(7, pull())?;
     played.tails()?;
     played

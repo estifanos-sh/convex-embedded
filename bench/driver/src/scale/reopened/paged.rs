@@ -372,7 +372,7 @@ pub fn resubscribed(dir: &Path) -> Result<(usize, u64, usize), String> {
     };
     let (mut played, reader) = Played::open(dir, "resubscribed", setup, &["notes:get"])?;
     let value = format!("{}y", played.body());
-    super::super::lacked::rich(&reader, "m1", ROW, &value)?;
+    super::super::lacked::logged(&reader, "m1", ROW, &value)?;
     played.edited("there")?;
     played.call(
         9,
