@@ -95,7 +95,7 @@ fun Shell(workspace: Workspace) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     LaunchedEffect(workspace.notice) {
         val notice = workspace.notice ?: return@LaunchedEffect
-        val result = snackbar.showSnackbar(notice.message, actionLabel = notice.action, duration = if (notice.action != null) SnackbarDuration.Long else SnackbarDuration.Short)
+        val result = snackbar.showSnackbar(notice.message, actionLabel = notice.action, duration = when { notice.lasting -> SnackbarDuration.Indefinite; notice.action != null -> SnackbarDuration.Long; else -> SnackbarDuration.Short })
         if (result == SnackbarResult.ActionPerformed) notice.run?.invoke()
         if (workspace.notice == notice) workspace.notice = null
     }

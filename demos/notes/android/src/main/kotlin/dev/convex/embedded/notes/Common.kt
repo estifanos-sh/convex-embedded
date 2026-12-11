@@ -43,6 +43,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.google.android.gms.common.moduleinstall.InstallStatusListener
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -328,13 +332,54 @@ fun grouped(text: String, size: Int, separator: String): String = text.filter { 
 /**
  * Reads a code with the Google code scanner: no camera permission, the scan runs in Play
  * services' own screen. One scanner for every code: what the text is, the caller decides.
+ *
+ * Play services may download the scanner's module on first use, and its download sends no
+ * failure while it waits; so the scan asks whether the module is installed, and if not, installs
+ * it and says so in [told] until Play services' install ends it (null clears the notice).
  */
-fun scan(context: Context, read: (String) -> Unit, failed: (String) -> Unit) {
+fun scan(context: Context, read: (String) -> Unit, told: (Notice?) -> Unit) {
     val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).enableAutoZoom().build()
     val scanner = GmsBarcodeScanning.getClient(context, options)
-    scanner.startScan()
-        .addOnSuccessListener { barcode -> barcode.rawValue?.let(read) }
-        .addOnFailureListener { failed("The camera couldn’t start. Try again, or type the code instead.") }
+    val installer = ModuleInstall.getClient(context)
+    val failed = { told(Notice("The camera couldn’t start. Try again, or type the code instead.")) }
+    val start = {
+        scanner.startScan()
+            .addOnSuccessListener { barcode -> barcode.rawValue?.let(read) }
+            .addOnFailureListener { failed() }
+    }
+    val install = {
+        val listener = object : InstallStatusListener {
+            override fun onInstallStatusUpdated(update: ModuleInstallStatusUpdate) {
+                when (update.installState) {
+                    ModuleInstallStatusUpdate.InstallState.STATE_COMPLETED -> {
+                        installer.unregisterListener(this)
+                        told(null)
+                        start()
+                    }
+                    ModuleInstallStatusUpdate.InstallState.STATE_FAILED, ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> {
+                        installer.unregisterListener(this)
+                        failed()
+                    }
+                }
+            }
+        }
+        told(Notice("Getting the scanner ready", lasting = true))
+        installer.installModules(ModuleInstallRequest.newBuilder().addApi(scanner).setListener(listener).build())
+            .addOnSuccessListener { response ->
+                if (response.areModulesAlreadyInstalled()) {
+                    installer.unregisterListener(listener)
+                    told(null)
+                    start()
+                }
+            }
+            .addOnFailureListener {
+                installer.unregisterListener(listener)
+                failed()
+            }
+    }
+    installer.areModulesAvailable(scanner)
+        .addOnSuccessListener { if (it.areModulesAvailable()) start() else install() }
+        .addOnFailureListener { failed() }
 }
 
 /** When [at] was, as a person says it: "Just now", "5 minutes ago", "Yesterday". */

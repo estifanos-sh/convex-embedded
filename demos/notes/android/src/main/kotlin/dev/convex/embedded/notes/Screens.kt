@@ -341,6 +341,9 @@ private fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var showing by remember { mutableStateOf(false) }
+    // The sheet's window covers the shell's snackbar, so while it is open its one line under Scan
+    // its code is where every message it has shows: the scan's, and Copy code's.
+    var said by remember { mutableStateOf<String?>(null) }
     val link = workspace.keys.value?.link
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
@@ -353,15 +356,20 @@ private fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
             )
             Spacer(Modifier.height(24.dp))
             Primary("Scan its code", {
+                said = null
                 scan(context, { text ->
                     if (Sigil.device(text) != null) {
                         close()
                         workspace.approving = text
                     } else {
-                        workspace.notice = Notice("That isn’t a new device’s code. Scan the one its Add this phone screen shows.")
+                        said = "That isn’t a new device’s code. Scan the one its Add this phone screen shows."
                     }
-                }) { workspace.notice = Notice(it) }
+                }) { said = it?.message }
             }, Modifier.fillMaxWidth())
+            said?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (link != null) {
                 Spacer(Modifier.height(8.dp))
                 if (!showing) {
@@ -386,7 +394,7 @@ private fun AddDeviceSheet(workspace: Workspace, close: () -> Unit) {
                     )
                     TextButton(onClick = {
                         clipboard.setText(AnnotatedString(codeGroups(link)))
-                        workspace.notice = Notice("Code copied")
+                        said = "Code copied"
                     }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Copy code") }
                 }
             }
@@ -511,7 +519,7 @@ fun Verify(workspace: Workspace, done: () -> Unit) {
                 )
                 Spacer(Modifier.height(24.dp))
                 Primary("Scan their code", {
-                    scan(context, { text -> scope.launch { if (workspace.unlock(text)) done() } }) { workspace.notice = Notice(it) }
+                    scan(context, { text -> scope.launch { if (workspace.unlock(text)) done() } }) { workspace.notice = it }
                 }, Modifier.fillMaxWidth())
             }
         }

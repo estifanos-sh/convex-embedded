@@ -34,7 +34,8 @@ sealed interface Route {
 }
 
 /** A snackbar's message, with the one action it offers. */
-data class Notice(val message: String, val action: String? = null, val run: (() -> Unit)? = null)
+/** A snackbar's message and its one action; a [lasting] one stays until the next notice replaces it. */
+data class Notice(val message: String, val action: String? = null, val lasting: Boolean = false, val run: (() -> Unit)? = null)
 
 /** A write of a page the deployment refused, as Home's card tells it until it is reviewed or put off. */
 data class Refusal(val page: String, val space: String, val title: String, val revision: Revision)

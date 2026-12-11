@@ -90,6 +90,8 @@ dependencies {
     implementation("androidx.compose.material3.adaptive:adaptive-layout:1.3.0")
     // The Google code scanner: Play services' own scan screen, so the app asks for no camera permission.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // ModuleInstallClient (18.2+): the scanner's module asked for and installed before a scan.
+    implementation("com.google.android.gms:play-services-base:18.11.1")
     implementation("com.google.zxing:core:3.5.3")
     // The system's own prompt before this phone adds another: `rememberAuthenticationLauncher`.
     implementation("androidx.biometric:biometric-compose:1.4.0")

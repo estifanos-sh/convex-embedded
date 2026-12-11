@@ -157,7 +157,7 @@ private fun LazyListScope.spaces(workspace: Workspace, create: () -> Unit) {
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Primary("New space", create, compact = true)
-                    TextButton(onClick = { scan(context, { text -> scanned(workspace, text) }) { workspace.notice = Notice(it) } }) {
+                    TextButton(onClick = { scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it } }) {
                         Text("Scan to join", color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
@@ -283,7 +283,7 @@ private fun NewPageSheet(workspace: Workspace, close: () -> Unit, space: () -> U
             colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
             modifier = Modifier.clickable {
                 close()
-                scan(context, { text -> scanned(workspace, text) }) { workspace.notice = Notice(it) }
+                scan(context, { text -> scanned(workspace, text) }) { workspace.notice = it }
             }.padding(horizontal = 8.dp),
         )
         Spacer(Modifier.height(24.dp))
