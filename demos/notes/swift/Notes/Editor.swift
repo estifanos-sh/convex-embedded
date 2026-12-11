@@ -5,10 +5,11 @@ import UniformTypeIdentifiers
 /// A document's body as a list of blocks, each its own text input, laid out only while on screen.
 struct BlockEditor: UIViewControllerRepresentable {
   let content: Body
+  let selection: Selection
   let perf: Perf
 
   func makeUIViewController(context: Context) -> EditorController {
-    EditorController(content: content, perf: perf)
+    EditorController(content: content, selection: selection, perf: perf)
   }
 
   func updateUIViewController(_ controller: EditorController, context: Context) {}
@@ -25,9 +26,9 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   let content: Body
   private let perf: Perf
-  private let slash = Slash()
-  private let picking = Selection()
-  private(set) var selecting = false
+  /// The blocks selected, which the page's bottom toolbar acts on while blocks are selected.
+  private let picking: Selection
+  var selecting: Bool { picking.count != nil }
   private var collection: UICollectionView!
   private var source: UICollectionViewDiffableDataSource<Int, String>!
   private var lines: [Line] = []
@@ -82,26 +83,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private var dismissedSlash: Int?
   private var keyAt: ContinuousClock.Instant?
   private var observer: CFRunLoopObserver?
-  private var slashHost: UIViewController?
-  private var pickHost: UIViewController?
   private let empty = UILabel()
 
-  private(set) lazy var accessory: UIView = {
-    let host: UIHostingController<AnyView> =
-      if #available(iOS 26.0, *) { UIHostingController(rootView: AnyView(FormatBar(state: formatting))) } else {
-        UIHostingController(rootView: AnyView(EmptyView()))
-      }
-    host.view.backgroundColor = .clear
-    host.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 56)
-    host.view.autoresizingMask = .flexibleWidth
-    host.sizingOptions = []
-    return host.view
-  }()
+  var accessory: UIView { formatting.bar }
 
   private let formatting = Toolbar()
 
-  init(content: Body, perf: Perf) {
+  init(content: Body, selection: Selection, perf: Perf) {
     self.content = content
+    picking = selection
     self.perf = perf
     super.init(nibName: nil, bundle: nil)
   }
@@ -153,7 +143,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       case .media: view.dequeueConfiguredReusableCell(using: media, for: path, item: id)
       }
     }
-    slash.choose = { [weak self] kind in self?.choose(kind) }
+    formatting.choose = { [weak self] kind in self?.choose(kind) }
     picking.act = { [weak self] act in self?.pick(act) }
     content.answered = { [weak self] changed in self?.answer(changed) }
     content.renamed = { [weak self] old, new in self?.rename(old, new) }
@@ -444,13 +434,13 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   func press(_ key: UIKey, in input: BlockTextView) -> Bool {
     let shift = key.modifierFlags.contains(.shift)
     let plain = key.modifierFlags.subtracting([.numericPad]).isEmpty
-    if slashAt != nil, !slash.matches.isEmpty {
+    if slashAt != nil, !formatting.matches.isEmpty {
       switch key.keyCode {
       case .keyboardUpArrow:
-        slash.highlighted = (slash.highlighted + slash.matches.count - 1) % slash.matches.count
+        formatting.highlighted = (formatting.highlighted + formatting.matches.count - 1) % formatting.matches.count
         return true
       case .keyboardDownArrow:
-        slash.highlighted = (slash.highlighted + 1) % slash.matches.count
+        formatting.highlighted = (formatting.highlighted + 1) % formatting.matches.count
         return true
       case .keyboardEscape:
         dismissedSlash = slashAt
@@ -515,8 +505,8 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
       hold = hold.plus(text)
       return false
     }
-    if text == "\n", slashAt != nil, slash.matches.indices.contains(slash.highlighted) {
-      choose(slash.matches[slash.highlighted])
+    if text == "\n", slashAt != nil, formatting.matches.indices.contains(formatting.highlighted) {
+      choose(formatting.matches[formatting.highlighted])
       return false
     }
     if text == "\t" {
@@ -979,45 +969,15 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     let matches = Kind.matching(query)
     guard !matches.isEmpty else { return hideSlash() }
     slashAt = found
-    if slash.matches != matches {
-      slash.matches = matches
-      slash.highlighted = 0
+    if formatting.matches != matches {
+      formatting.matches = matches
+      formatting.highlighted = 0
     }
-    showSlash(at: input)
-  }
-
-  private func showSlash(at input: BlockTextView) {
-    let host = slashHost ?? {
-      let host: UIHostingController<AnyView> =
-        if #available(iOS 26.0, *) { UIHostingController(rootView: AnyView(SlashMenu(state: slash))) } else {
-          UIHostingController(rootView: AnyView(EmptyView()))
-        }
-      host.view.backgroundColor = .clear
-      host.sizingOptions = .intrinsicContentSize
-      addChild(host)
-      view.addSubview(host.view)
-      host.didMove(toParent: self)
-      slashHost = host
-      return host
-    }()
-    guard let position = input.selectedTextRange?.end else { return }
-    let caret = input.convert(input.caretRect(for: position), to: view)
-    let size = host.view.intrinsicContentSize
-    let height = min(size.height > 0 ? size.height : 300, 300)
-    let bottom = min(view.bounds.maxY, view.keyboardLayoutGuide.layoutFrame.minY) - 8
-    let below = bottom - caret.maxY - 6
-    let above = caret.minY - 6 - view.safeAreaInsets.top
-    let fits = below >= min(height, 180) || below >= above
-    let shown = min(height, fits ? below : above)
-    let y = fits ? caret.maxY + 6 : caret.minY - 6 - shown
-    let x = min(max(12, caret.minX - 16), view.bounds.width - 272)
-    host.view.frame = CGRect(x: x, y: y, width: 260, height: shown)
-    host.view.isHidden = false
   }
 
   private func hideSlash() {
     slashAt = nil
-    slashHost?.view.isHidden = true
+    formatting.matches = []
   }
 
   /// A slash command chosen: the typed command leaves the text and the block becomes `kind`.
@@ -1087,12 +1047,11 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
   private func select(_ ids: [String]) {
     guard !ids.isEmpty else { return }
     if !selecting {
-      selecting = true
+      picking.count = 0
       view.window?.endEditing(true)
       collection.isEditing = true
       collection.allowsSelection = true
       for case let cell as TextCell in collection.visibleCells { cell.input.isUserInteractionEnabled = false }
-      showPicking()
       becomeFirstResponder()
     }
     for id in ids {
@@ -1105,35 +1064,12 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
 
   private func endSelecting() {
     guard selecting else { return }
-    selecting = false
+    picking.count = nil
     for path in collection.indexPathsForSelectedItems ?? [] { collection.deselectItem(at: path, animated: false) }
     collection.isEditing = false
     collection.allowsSelection = false
     for case let cell as TextCell in collection.visibleCells { cell.input.isUserInteractionEnabled = true }
-    pickHost?.view.isHidden = true
     resignFirstResponder()
-  }
-
-  private func showPicking() {
-    let host = pickHost ?? {
-      let host: UIHostingController<AnyView> =
-        if #available(iOS 26.0, *) { UIHostingController(rootView: AnyView(SelectionBar(state: picking))) } else {
-          UIHostingController(rootView: AnyView(EmptyView()))
-        }
-      host.view.backgroundColor = .clear
-      host.sizingOptions = .intrinsicContentSize
-      addChild(host)
-      host.view.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(host.view)
-      NSLayoutConstraint.activate([
-        host.view.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-        host.view.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-      ])
-      host.didMove(toParent: self)
-      pickHost = host
-      return host
-    }()
-    host.view.isHidden = false
   }
 
   override var canBecomeFirstResponder: Bool { selecting }

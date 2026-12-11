@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// A kind of block a person can turn a block into, with the props BlockNote gives a new one.
 struct Kind: Identifiable, Equatable {
@@ -77,8 +78,10 @@ struct Kind: Identifiable, Equatable {
   var text: Bool { type != "divider" }
 }
 
-/// What the formatting bar shows: the marks over the selection, the block's kind, and what a tap does.
-@MainActor @Observable
+/// The keyboard's toolbar, the system's own bar above the keyboard: the block's kind and its marks
+/// as menus, nesting, selecting blocks and hiding the keyboard; while a slash command is typed, the
+/// kinds its words match. Its menus read the marks and kind when they open.
+@MainActor
 final class Toolbar {
   enum Act {
     case mark(String)
@@ -92,134 +95,106 @@ final class Toolbar {
 
   var marks: Set<String> = []
   var kind = Kind.all[0]
-  @ObservationIgnored var act: (Act) -> Void = { _ in }
-}
+  var act: (Act) -> Void = { _ in }
+  /// The slash command's kinds, best first; none while no slash command is typed.
+  var matches: [Kind] = [] {
+    didSet { if matches != oldValue { show() } }
+  }
+  var highlighted = 0 {
+    didSet { if highlighted != oldValue { show() } }
+  }
+  var choose: (Kind) -> Void = { _ in }
+  let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 44))
 
-/// The formatting bar above the keyboard: the block's kind, the marks, nesting and selecting blocks.
-@available(iOS 26.0, *)
-struct FormatBar: View {
-  let state: Toolbar
+  /// The slash command's kinds the bar holds; the rest are under More.
+  private static let shown = 2
 
-  var body: some View {
-    GlassEffectContainer(spacing: 8) {
-      HStack(spacing: 8) {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 2) {
-            Menu {
-              ForEach(Kind.all) { kind in
-                Button(kind.title, systemImage: kind.symbol) { state.act(.turn(kind)) }
-              }
-            } label: {
-              HStack(spacing: 4) {
-                Image(systemName: state.kind.symbol)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
-              }
-              .frame(height: 40).padding(.horizontal, 10)
-            }
-            .accessibilityLabel("Turn into")
-            Divider().frame(height: 22)
-            mark("bold", "bold", "Bold")
-            mark("italic", "italic", "Italic")
-            mark("underline", "underline", "Underline")
-            mark("strike", "strikethrough", "Strikethrough")
-            mark("code", "chevron.left.forwardslash.chevron.right", "Code")
-            button("link", "Link", active: state.marks.contains("link")) { state.act(.link) }
-            Divider().frame(height: 22)
-            button("decrease.indent", "Outdent") { state.act(.outdent) }
-            button("increase.indent", "Indent") { state.act(.indent) }
-            button("checkmark.circle", "Select blocks") { state.act(.select) }
+  init() {
+    bar.autoresizingMask = .flexibleWidth
+    bar.tintColor = Theme.UI.accentBase
+    bar.sizeToFit()
+    show()
+  }
+
+  private func show() {
+    bar.setItems(matches.isEmpty ? formatting : kinds, animated: false)
+  }
+
+  private var formatting: [UIBarButtonItem] {
+    [
+      UIBarButtonItem(
+        title: "Turn into", image: UIImage(systemName: "textformat"), primaryAction: nil,
+        menu: UIMenu(children: [
+          UIDeferredMenuElement.uncached { [weak self] done in
+            guard let self else { return done([]) }
+            done(Kind.all.map { kind in self.action(kind, on: kind == self.kind) { $0.act(.turn(kind)) } })
           }
-          .padding(.horizontal, 6)
-        }
-        .clipShape(.capsule)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        Button {
-          state.act(.done)
-        } label: {
-          Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
-        }
-        .glassEffect(.regular.interactive(), in: .circle)
-        .accessibilityLabel("Hide keyboard")
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 4)
-    }
-    .tint(.primary)
-    .foregroundStyle(.primary)
-  }
-
-  private func mark(_ key: String, _ symbol: String, _ label: String) -> some View {
-    button(symbol, label, active: state.marks.contains(key)) { state.act(.mark(key)) }
-  }
-
-  private func button(_ symbol: String, _ label: String, active: Bool = false, _ action: @escaping () -> Void)
-    -> some View
-  {
-    Button(action: action) {
-      Image(systemName: symbol)
-        .font(.body.weight(active ? .bold : .regular))
-        .frame(width: 38, height: 40)
-        .background(active ? Theme.backgroundSelected : .clear, in: .rect(cornerRadius: Theme.radiusSmall))
-    }
-    .accessibilityLabel(label)
-    .accessibilityAddTraits(active ? .isSelected : [])
-  }
-}
-
-/// The slash command's kinds, filtered by the words typed after the slash.
-@MainActor @Observable
-final class Slash {
-  var matches: [Kind] = []
-  var highlighted = 0
-  @ObservationIgnored var choose: (Kind) -> Void = { _ in }
-}
-
-@available(iOS 26.0, *)
-struct SlashMenu: View {
-  let state: Slash
-
-  var body: some View {
-    ScrollViewReader { reader in
-      ScrollView {
-        VStack(alignment: .leading, spacing: 2) {
-          Text("Turn into")
-            .font(.footnote).foregroundStyle(Theme.contentSecondary)
-            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
-          ForEach(Array(state.matches.enumerated()), id: \.element.id) { index, kind in
-            Button {
-              state.choose(kind)
-            } label: {
-              HStack(spacing: 12) {
-                Image(systemName: kind.symbol)
-                  .font(.subheadline.weight(.medium))
-                  .frame(width: 32, height: 32)
-                  .background(.quaternary, in: .rect(cornerRadius: Theme.radiusSmall))
-                Text(kind.title).font(.body)
-                Spacer()
-              }
-              .padding(.horizontal, 8).padding(.vertical, 4)
-              .background(
-                index == state.highlighted ? Theme.backgroundSelected : .clear, in: .rect(cornerRadius: Theme.radiusSmall)
-              )
-              .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .id(kind.id)
+        ])),
+      UIBarButtonItem(
+        title: "Format", image: UIImage(systemName: "bold.italic.underline"), primaryAction: nil,
+        menu: UIMenu(children: [
+          UIDeferredMenuElement.uncached { [weak self] done in
+            guard let self else { return done([]) }
+            done(
+              Self.marks.map { key, title, symbol in
+                self.action(title, symbol, on: self.marks.contains(key)) { $0.act(.mark(key)) }
+              } + [self.action("Link…", "link", on: self.marks.contains("link")) { $0.act(.link) }])
           }
-        }
-        .padding(6)
-      }
-      .onChange(of: state.highlighted) { _, index in
-        if state.matches.indices.contains(index) { reader.scrollTo(state.matches[index].id) }
-      }
+        ])),
+      button("decrease.indent", "Outdent", .outdent),
+      button("increase.indent", "Indent", .indent),
+      button("checkmark.circle", "Select blocks", .select),
+      .flexibleSpace(),
+      button("keyboard.chevron.compact.down", "Hide keyboard", .done),
+    ]
+  }
+
+  private static let marks = [
+    ("bold", "Bold", "bold"), ("italic", "Italic", "italic"), ("underline", "Underline", "underline"),
+    ("strike", "Strikethrough", "strikethrough"), ("code", "Code", "chevron.left.forwardslash.chevron.right"),
+  ]
+
+  private var kinds: [UIBarButtonItem] {
+    var items = matches.prefix(Self.shown).enumerated().map { index, kind in
+      prominent(
+        UIBarButtonItem(primaryAction: UIAction(title: kind.title) { [weak self] _ in self?.choose(kind) }),
+        index == highlighted)
     }
-    .frame(width: 260)
-    .frame(maxHeight: 300)
-    .glassEffect(.regular, in: .rect(cornerRadius: 22))
+    if matches.count > Self.shown {
+      let more = matches.dropFirst(Self.shown).map { kind in action(kind, on: false) { $0.choose(kind) } }
+      items.append(
+        prominent(
+          UIBarButtonItem(
+            title: "More", image: UIImage(systemName: "ellipsis"), primaryAction: nil, menu: UIMenu(children: more)),
+          highlighted >= Self.shown))
+    }
+    return items + [.flexibleSpace()]
+  }
+
+  private func prominent(_ item: UIBarButtonItem, _ on: Bool) -> UIBarButtonItem {
+    if on { item.style = .prominent }
+    return item
+  }
+
+  private func button(_ symbol: String, _ label: String, _ act: Act) -> UIBarButtonItem {
+    let item = UIBarButtonItem(
+      primaryAction: UIAction(title: label, image: UIImage(systemName: symbol)) { [weak self] _ in self?.act(act) })
+    item.accessibilityLabel = label
+    return item
+  }
+
+  private func action(_ kind: Kind, on: Bool, _ run: @escaping (Toolbar) -> Void) -> UIAction {
+    action(kind.title, kind.symbol, on: on, run)
+  }
+
+  private func action(_ title: String, _ symbol: String, on: Bool, _ run: @escaping (Toolbar) -> Void) -> UIAction {
+    UIAction(title: title, image: UIImage(systemName: symbol), state: on ? .on : .off) { [weak self] _ in
+      if let self { run(self) }
+    }
   }
 }
 
-/// What a selection of blocks can do.
+/// What a selection of blocks can do, which the page's bottom toolbar shows while blocks are selected.
 @MainActor @Observable
 final class Selection {
   enum Act {
@@ -231,55 +206,37 @@ final class Selection {
     case done
   }
 
-  var count = 0
+  /// How many blocks are selected while the editor selects blocks; nil while it writes.
+  var count: Int?
   @ObservationIgnored var act: (Act) -> Void = { _ in }
 }
 
-@available(iOS 26.0, *)
-struct SelectionBar: View {
-  let state: Selection
+/// The page's bottom toolbar while blocks are selected, as Mail and Files swap theirs: what the
+/// selection can do, and Done.
+struct SelectionBar: ToolbarContent {
+  let selection: Selection
+  let count: Int
 
-  var body: some View {
-    GlassEffectContainer(spacing: 10) {
-      HStack(spacing: 10) {
-        HStack(spacing: 2) {
-          Text(state.count == 1 ? "1 block" : "\(state.count) blocks")
-            .font(.subheadline.weight(.semibold)).padding(.horizontal, 12)
-            .contentTransition(.numericText())
-          Menu {
-            ForEach(Kind.all.filter(\.text)) { kind in
-              Button(kind.title, systemImage: kind.symbol) { state.act(.turn(kind)) }
-            }
-          } label: {
-            Image(systemName: "arrow.triangle.2.circlepath").frame(width: 40, height: 44)
+  var body: some ToolbarContent {
+    ToolbarItemGroup(placement: .bottomBar) {
+      Group {
+        Menu("Turn into", systemImage: "arrow.triangle.2.circlepath") {
+          ForEach(Kind.all.filter(\.text)) { kind in
+            Button(kind.title, systemImage: kind.symbol) { selection.act(.turn(kind)) }
           }
-          .accessibilityLabel("Turn into")
-          item("doc.on.doc", "Copy", .copy)
-          item("scissors", "Cut", .cut)
-          item("doc.on.clipboard", "Paste", .paste)
-          item("trash", "Delete", .delete).foregroundStyle(.red)
         }
-        .padding(.horizontal, 4)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .disabled(state.count == 0)
-        Button {
-          state.act(.done)
-        } label: {
-          Image(systemName: "checkmark").font(.headline).foregroundStyle(Theme.contentOnAccent).frame(width: 48, height: 48)
-        }
-        .glassEffect(.regular.tint(Theme.accentBase).interactive(), in: .circle)
-        .accessibilityLabel("Done selecting")
+        Button("Copy", systemImage: "doc.on.doc") { selection.act(.copy) }
+        Button("Cut", systemImage: "scissors") { selection.act(.cut) }
+        Button("Paste", systemImage: "doc.on.clipboard") { selection.act(.paste) }
+        Button("Delete", systemImage: "trash", role: .destructive) { selection.act(.delete) }
       }
+      .disabled(count == 0)
     }
-    .tint(.primary)
-  }
-
-  private func item(_ symbol: String, _ label: String, _ act: Selection.Act) -> some View {
-    Button {
-      state.act(act)
-    } label: {
-      Image(systemName: symbol).frame(width: 40, height: 44)
+    ToolbarSpacer(.flexible, placement: .bottomBar)
+    ToolbarItem(placement: .bottomBar) {
+      Button("Done", systemImage: "checkmark") { selection.act(.done) }
+        .buttonStyle(.glassProminent)
+        .accessibilityValue(count == 1 ? "1 block selected" : "\(count) blocks selected")
     }
-    .accessibilityLabel(label)
   }
 }

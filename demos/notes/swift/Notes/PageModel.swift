@@ -13,6 +13,8 @@ final class PageModel {
   let edited: Live<Edited?>
   let title: Title
   let body: Body
+  /// The blocks the editor has selected, for the bottom toolbar.
+  let selection = Selection()
   private(set) var revisions: Live<PageResult<Revision>>?
   private(set) var comments: Pages<CommentRow>?
   var failure: Failure?

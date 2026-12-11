@@ -47,9 +47,13 @@ struct PageScreen: View {
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItemGroup(placement: .topBarTrailing) { PageActions(workspace: workspace, page: page) }
-      ToolbarItem(placement: .bottomBar) { TrashButton(workspace: workspace, page: page) }
-      ToolbarSpacer(.flexible, placement: .bottomBar)
-      ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
+      if let count = page.selection.count {
+        SelectionBar(selection: page.selection, count: count)
+      } else {
+        ToolbarItem(placement: .bottomBar) { TrashButton(workspace: workspace, page: page) }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        ToolbarItem(placement: .bottomBar) { ComposeMenu(workspace: workspace, space: page.space) }
+      }
     }
     .modifier(HistoryPanel(page: page, wide: wide))
     .sheet(isPresented: $page.discussing, onDismiss: page.closeComments) {
@@ -71,7 +75,7 @@ struct PageScreen: View {
       .padding(.horizontal, wide ? Theme.spaceXxxl : Theme.spaceXl)
       .padding(.top, Theme.spaceSm)
       .padding(.bottom, Theme.spaceSm)
-      BlockEditor(content: page.body, perf: app.perf)
+      BlockEditor(content: page.body, selection: page.selection, perf: app.perf)
         .padding(.horizontal, wide ? Theme.spaceXxxl - Theme.spaceLg : Theme.spaceXs)
     }
     .frame(maxWidth: Theme.layoutColumn + (wide ? 2 * Theme.spaceXxxl : 0))
@@ -298,7 +302,7 @@ private struct HistorySheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.spaceXl)
       }
-      .safeAreaInset(edge: .bottom) {
+      .safeAreaBar(edge: .bottom) {
         Card(revision: shown, revisions: revisions, busy: busy, editable: page.space.editable, picked: $picked) {
           busy = true
           Task {
@@ -307,8 +311,6 @@ private struct HistorySheet: View {
             if page.failure == nil { dismiss() }
           }
         }
-        .padding(.horizontal, Theme.spaceMd)
-        .padding(.bottom, Theme.spaceSm)
       }
     }
   }
@@ -346,8 +348,8 @@ private struct Card: View {
       .buttonStyle(Ink())
       .disabled(busy || !editable)
     }
-    .padding(Theme.spaceLg)
-    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    .padding(.horizontal, Theme.spaceXl)
+    .padding(.vertical, Theme.spaceLg)
   }
 }
 
