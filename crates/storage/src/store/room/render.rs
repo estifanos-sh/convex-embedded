@@ -626,11 +626,11 @@ impl Order<'_, '_> {
                 taken.push((writer, counter));
             }
         }
+        self.room.unoffer(cell);
         if taken.is_empty() && dropped.is_empty() {
             return None;
         }
         *walked += u64::try_from(taken.len() + dropped.len()).unwrap_or(u64::MAX);
-        self.room.unoffer(cell);
         Some(Shown::Held {
             principal: sequence::chunk::rank::Rank::roomed(self.facts.name()),
             placed: Vec::new(),

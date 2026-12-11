@@ -2349,6 +2349,7 @@ pub(super) fn run() -> bool {
         failed.extend(held_rows(&dir)?);
         failed.extend(landed_reopened(&dir)?);
         failed.extend(owned_rows(&dir)?);
+        failed.extend(switched_sibling(&dir)?);
         failed.extend(audience(&dir)?);
         failed.extend(costed(&dir)?);
         failed.extend(remarked(&dir)?);
@@ -3397,6 +3398,39 @@ fn owned_rows(dir: &Path) -> Ran<Vec<String>> {
         "held own writer named",
         read == vec![(1, None), (2, Some(1))],
         &format!("read {read:?}, want 2 under 1: the move names the reading end's node by its tie"),
+    );
+    Ok(failed)
+}
+
+/// `switched sibling`: a sibling device's held frame reaching the reading end while its row shows
+/// the answer under its own writes alone places once the device is offline and the row shows its
+/// room's frames again (docs/spec/sync/peers.yaml, Released, Placed).
+fn switched_sibling(dir: &Path) -> Ran<Vec<String>> {
+    let mut failed = Vec::new();
+    let (store, x) = held_store(dir, "switched.db", &[])?;
+    let sibling = Author {
+        account: 1,
+        device: 2,
+    };
+    let mut room = Room::of(&store, &[author(1), sibling, author(2)]);
+    store.rooms().landed(NOTES, &x, true).map_err(held)?;
+    room.switched.insert(x.clone());
+    let mut tally = Authored::new("tally", 1)?;
+    let (counter, rows) = tally.write(&Value::Float64(3.0))?;
+    room.carried(
+        1,
+        &held_push(&x, "tally", counter),
+        &[(tally.writer, None, rows, tally.field.origin())],
+    );
+    room.show(&BTreeSet::new(), &room.switched.clone())?;
+    room.switched.clear();
+    room.show(&BTreeSet::new(), &BTreeSet::new())?;
+    let read = tallied(held_read(&store, &x, "tally")?.as_ref());
+    expect_true(
+        &mut failed,
+        "switched sibling",
+        read == Some(3.0),
+        &format!("read {read:?}, want 3 from the frame that reached the switched row"),
     );
     Ok(failed)
 }
