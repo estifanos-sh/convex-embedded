@@ -7,7 +7,7 @@ import {
   type CapabilityCode,
 } from "./refusal";
 import { EMBEDDED_ERROR_CODES } from "../contract/codes";
-import type { Cause, Failure } from "../storage/call";
+import type { Failure } from "../storage/call";
 import type { Reopen } from "../../../../docs/spec/storage/end.md";
 import type { Data, Redacted } from "../../../../docs/spec/errors/redaction.yaml";
 import type {
@@ -185,11 +185,6 @@ function bridgeFailure(text: string): Failure | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** {@link Recorded} */
-export function causeError(cause: Cause): EmbeddedError {
-  return new EmbeddedError(embeddedErrorCode(cause.code) ?? "EMBEDDED_REPLICATION", cause.message);
 }
 
 /** {@link Deployed} */

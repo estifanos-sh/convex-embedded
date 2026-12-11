@@ -30,6 +30,7 @@
     "packages/embedded/src/contract/seal.ts",
     "packages/embedded/src/lib/sealed.ts",
     "packages/embedded/src/contract/limits.ts",
+    "packages/embedded/src/contract/files.ts",
     "packages/embedded/src/contract/digest.ts",
     "packages/embedded/src/client/client.check.ts",
     "packages/embedded/src/server/contexts.check.ts",
