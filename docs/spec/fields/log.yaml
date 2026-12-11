@@ -148,8 +148,9 @@ Fence:
     nothing: it orders no later write of the row after it, so its fence would stand past a commit
     whose snapshot predates it, superseded by none. The meters hold a fence back for it all the
     same, the device's and the deployment's alike. A patch that moves a held field's key (Removed) is a plain write however
-    few plain fields it names, and one naming collaborative fields alone, or none, is not, on the
-    device and the deployment alike. The log holds each fence back before it logs, the device's
+    few plain fields it names, and one naming collaborative fields alone, or none,
+    fences nothing, on the device and the deployment alike: a held field's patch holds its row,
+    read and written in its run's transaction (Hold), so Convex orders it as it orders any patch. The log holds each fence back before it logs, the device's
     meter and the deployment's alike (runtime/limits/transactions.yaml, Replay), so a record whose
     plain writes leave its log no room for their fences is refused `limitExceeded` and writes
     nothing; a hosted run holds back its fences and its log's module context alike, through every
@@ -158,8 +159,8 @@ Fence:
     which the insert of every fence committed after the push's snapshot falls in, and one document,
     however many fences the row holds; any other read of a row its fields name renders the record
     (Deferred), and it reads none for a row it
-    only patches in collaborative fields: a plain write since the row the record read conflicts with
-    the push, a blind patch, whose handler saw no plain value, merges beside one, and the settle,
+    only patches in field-log fields: a plain write since the row the record read conflicts with
+    the push, and the settle,
     which never writes the fence, conflicts with neither. The row the handler is handed is the one
     its transaction reads before the handler sees it: a stale answer stands only where its snapshot
     is its transaction's (runtime/meta.yaml, Stale), and a row read on an older one is read again in
