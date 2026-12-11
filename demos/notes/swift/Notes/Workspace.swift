@@ -67,7 +67,7 @@ final class Workspace {
   /// The compact layout's stack above the sidebar.
   var path: [Route] = []
   var sheet: Sheet?
-  var failure: String?
+  var failure: Failure?
   var refused: Refused?
   private(set) var models: [String: SpaceModel] = [:]
   @ObservationIgnored private(set) weak var app: AppModel?
@@ -157,7 +157,7 @@ final class Workspace {
     do {
       let _: Bool = try await client.mutation("local/pins:toggle", with: ["page": page])
     } catch {
-      failure = describe(error)
+      failure = Failure(error)
     }
   }
 
@@ -172,7 +172,7 @@ final class Workspace {
       }
       return true
     } catch {
-      failure = describe(error)
+      failure = Failure(error)
       return false
     }
   }
@@ -193,7 +193,7 @@ final class Workspace {
       if let parent { space.collapsed.remove(parent) }
       show(.page(made))
     } catch {
-      failure = describe(error)
+      failure = Failure(error)
     }
   }
 
@@ -241,13 +241,22 @@ final class Workspace {
   /// A scanned or typed code, given to `keys.unlock`, which decides what it does: a link or
   /// recovery code unlocks a locked device, another device's request adds it, a recovery code on an
   /// unlocked device confirms it, and a person's fingerprint pins their account.
-  func unlock(_ value: String) async -> String? {
+  /// Answers its refusal as a screen shows it: a code `keys.unlock` doesn't take is one for
+  /// another account, or mistyped.
+  func unlocking(_ value: String) async -> Failure? {
     do {
       try await client.mutation("_embedded/keys:unlock", with: ["value": value])
       return nil
     } catch {
-      return describe(error)
+      let failure = Failure(error)
+      guard failure.code == .invalidArgument else { return failure }
+      return .said("That code isn't for this account. Check it and try again.", code: failure.code?.rawValue)
     }
+  }
+
+  /// `unlocking`'s refusal as the drill logs it.
+  func unlock(_ value: String) async -> String? {
+    await unlocking(value)?.message
   }
 
   func remove(device: String) async {
@@ -281,7 +290,7 @@ final class Workspace {
     do {
       try await client.mutation(name, with: args)
     } catch {
-      failure = describe(error)
+      failure = Failure(error)
     }
   }
 

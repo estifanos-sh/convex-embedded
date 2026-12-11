@@ -97,12 +97,12 @@ struct HomeScreen: View {
         }
         if locked {
           Notice(
-            title: "This \(Device.model) can't open private spaces yet",
+            title: "This \(Device.model) can't open sealed spaces yet",
             detail: "Add it from a device that already has your notes."
           ) { workspace.show(.devices) }
         }
         if let failure {
-          FailureRow(message: failure) { workspace.failure = nil }
+          FailureRow(failure: failure) { workspace.failure = nil }
         }
       }
       .paper()
@@ -115,7 +115,7 @@ struct HomeScreen: View {
         if let kind = SealedState.of(failed, lock: workspace.lock) {
           SealedState(kind: kind).paper()
         } else {
-          FailureRow(message: failed.message) { workspace.spaces.reopen() }.paper()
+          FailureRow(failure: failed) { workspace.spaces.reopen() }.paper()
         }
       } else {
         ProgressView().frame(maxWidth: .infinity).paper()
@@ -317,7 +317,7 @@ struct SpaceScreen: View {
         }
       }
       if let failure = workspace.failure {
-        Section { FailureRow(message: failure) { workspace.failure = nil } }.paper()
+        Section { FailureRow(failure: failure) { workspace.failure = nil } }.paper()
       }
     }
     .grouped()
@@ -342,7 +342,7 @@ struct SpaceScreen: View {
       if let kind = SealedState.of(failed, lock: workspace.lock) {
         SealedState(kind: kind).paper()
       } else {
-        FailureRow(message: failed.message) { space.reopen() }.paper()
+        FailureRow(failure: failed) { space.reopen() }.paper()
       }
     } else if space.pages.status != .exhausted {
       ProgressView().frame(maxWidth: .infinity).paper()

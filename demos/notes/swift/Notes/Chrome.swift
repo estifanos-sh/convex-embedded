@@ -115,6 +115,8 @@ func links(_ state: SessionState) -> Int {
 struct EmptyState: View {
   let title: String
   let message: String
+  /// An unsaid failure's typed code, under Details.
+  var detail: String?
   var action: (String, () -> Void)?
 
   var body: some View {
@@ -122,6 +124,7 @@ struct EmptyState: View {
       Text(title).font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
     } description: {
       Text(message).font(.subheadline).foregroundStyle(Theme.contentSecondary)
+      if let detail { Details(code: detail).fixedSize() }
     } actions: {
       if let (label, run) = action {
         Button(label, action: run).buttonStyle(Ink(compact: true))
@@ -219,16 +222,45 @@ struct Chevron: View {
 
 /// A failure said in a row, with its dismiss.
 struct FailureRow: View {
-  let message: String
+  let failure: Failure
   let dismiss: () -> Void
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: Theme.spaceMd) {
-      Text(message).font(.subheadline).foregroundStyle(Theme.contentError).textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      VStack(alignment: .leading, spacing: Theme.spaceXs) {
+        Text(failure.message).font(.subheadline).foregroundStyle(Theme.contentError)
+        if let detail = failure.detail { Details(code: detail) }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
       Button("Dismiss", systemImage: "xmark", action: dismiss).labelStyle(.iconOnly)
         .font(.footnote.weight(.semibold)).foregroundStyle(Theme.contentSecondary)
     }
+  }
+}
+
+/// An unsaid failure's typed code, behind a disclosure.
+struct Details: View {
+  let code: String
+  @State private var open = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Theme.spaceXs) {
+      Button {
+        withAnimation(.snappy) { open.toggle() }
+      } label: {
+        HStack(spacing: 4) {
+          Text("Details")
+          Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0))
+        }
+      }
+      .buttonStyle(.plain)
+      .accessibilityValue(open ? "Shown" : "Hidden")
+      if open {
+        Text(code).font(.footnote.monospaced()).textSelection(.enabled)
+      }
+    }
+    .font(.footnote)
+    .foregroundStyle(Theme.contentSecondary)
   }
 }
 

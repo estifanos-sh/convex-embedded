@@ -155,7 +155,7 @@ struct ScanSheet: View {
 
   private enum Progress: Equatable {
     case idle, busy
-    case failed(String)
+    case failed(Failure)
   }
 
   var body: some View {
@@ -184,8 +184,8 @@ struct ScanSheet: View {
     .presentationDragIndicator(.visible)
   }
 
-  private var failure: String? {
-    if case .failed(let message) = state { message } else { nil }
+  private var failure: Failure? {
+    if case .failed(let failure) = state { failure } else { nil }
   }
 
   private var reader: some View {
@@ -211,7 +211,7 @@ struct ScanSheet: View {
         ProgressView().frame(maxWidth: .infinity)
       }
       if let failure {
-        FailureRow(message: failure) { state = .idle }
+        FailureRow(failure: failure) { state = .idle }
       }
       Spacer(minLength: 0)
       if Scanner.available {
@@ -281,7 +281,7 @@ struct ScanSheet: View {
     if scanning == .join {
       let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard let url = URL(string: link), Invitation.decode(url) != nil, let app = workspace.app else {
-        state = .failed("That isn't an invite link. Scan the code a member shows from Share.")
+        state = .failed(Failure(message: "That isn't an invite link. Scan the code a member shows from Share."))
         return
       }
       dismiss()
@@ -309,7 +309,7 @@ struct ScanSheet: View {
   private func submit(_ text: String) {
     state = .busy
     Task {
-      if let failure = await workspace.unlock(text) {
+      if let failure = await workspace.unlocking(text) {
         state = .failed(failure)
       } else {
         dismiss()
@@ -323,7 +323,7 @@ private struct Approval: View {
   let workspace: Workspace
   let request: String
   let busy: Bool
-  let failure: String?
+  let failure: Failure?
   let add: () -> Void
   let cancel: () -> Void
 
@@ -349,7 +349,11 @@ private struct Approval: View {
       .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerGroup, style: .continuous))
       .padding(.top, Theme.spaceXl)
       if let failure {
-        Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
+        VStack(alignment: .leading, spacing: Theme.spaceXs) {
+          Text(failure.message).font(.footnote).foregroundStyle(Theme.contentError)
+          if let detail = failure.detail { Details(code: detail) }
+        }
+        .padding(.top, Theme.spaceMd)
       }
       Spacer(minLength: Theme.spaceXl)
       Button(action: add) {

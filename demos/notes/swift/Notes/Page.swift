@@ -27,7 +27,7 @@ struct PageScreen: View {
           }
           .padding(Theme.spaceXl)
         } else {
-          EmptyState(title: "This page can't be opened", message: failed.message, action: ("Try again", page.reopen))
+          EmptyState(title: "This page can't be opened", message: failed.message, detail: failed.detail, action: ("Try again", page.reopen))
         }
       } else if page.loaded {
         canvas(wide: wide).transition(.opacity)
@@ -138,7 +138,7 @@ private struct PageNotice: View {
       }
     } else if let failure = page.saveFailure ?? page.failure {
       box {
-        FailureRow(message: failure) {
+        FailureRow(failure: failure) {
           page.failure = nil
           page.title.retry()
           page.body.retry()
@@ -261,7 +261,7 @@ private struct HistorySheet: View {
         switch page.revisions?.state ?? .unloaded {
         case .unloaded: LoadingState()
         case .failed(let failed):
-          EmptyState(title: "History can't be shown", message: failed.message)
+          EmptyState(title: "History can't be shown", message: failed.message, detail: failed.detail)
         case .ready(let result):
           content(result.page.filter { $0.status == "retained" }.sorted { $0.createdAt < $1.createdAt })
         }
@@ -427,6 +427,9 @@ extension Revision {
     case "MOVED": "someone moved or changed this block first."
     case "FORBIDDEN": "you could no longer edit here when it arrived."
     case "NOT_FOUND": "the page or block was deleted first."
+    case EmbeddedErrorCode.rejected.rawValue: "the server checked it again when it arrived and turned it down."
+    case EmbeddedErrorCode.inadmissible.rawValue: "it was larger than one save can hold."
+    case EmbeddedErrorCode.replayReclaimed.rawValue: "it waited offline longer than the server keeps its place."
     default: "it couldn't be saved."
     }
   }
@@ -478,7 +481,7 @@ private struct CommentsSheet: View {
           if let kind = SealedState.of(failed, lock: workspace.lock) {
             SealedState(kind: kind).padding(Theme.spaceXl).frame(maxHeight: .infinity, alignment: .top)
           } else {
-            EmptyState(title: "Comments can't be shown", message: failed.message)
+            EmptyState(title: "Comments can't be shown", message: failed.message, detail: failed.detail)
           }
         } else {
           LoadingState()

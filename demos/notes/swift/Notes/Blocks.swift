@@ -209,11 +209,11 @@ final class Body {
   private var pipeline: Pipeline = .idle
   /// The failure of each block's last write that failed, kept until that block writes again; `""`
   /// an intent of no one block.
-  private var failures: [String: String] = [:]
+  private var failures: [String: Failure] = [:]
   var saving: Bool {
     if case .idle = pipeline { false } else { true }
   }
-  var failure: String? { failures.min { $0.key < $1.key }?.value }
+  var failure: Failure? { failures.min { $0.key < $1.key }?.value }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   @ObservationIgnored var changed: (() -> Void)?
   /// Told each time the reads answer, with the blocks whose rows changed.
@@ -429,7 +429,7 @@ final class Body {
       case .failure(let error):
         release(name, args, applied: false)
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed.message }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[id] = failed }
       }
       guard keyed.isEmpty, case .keys = pipeline else { return }
       pipeline = .idle
@@ -440,7 +440,7 @@ final class Body {
 
   /// Shows a failure of an intent the editor could not send.
   func fail(_ message: String) {
-    failures[""] = message
+    failures[""] = Failure(message: message)
   }
 
   func retry() {
@@ -483,7 +483,7 @@ final class Body {
         if intent.typed != nil { committed?(intent.since) }
       } catch {
         let failed = Failure(error)
-        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed ?? ""] = failed.message }
+        if failed.code == .rejected { refused?(failed.message) } else { failures[intent.typed ?? ""] = failed }
       }
       running = nil
       release(name, send, applied: applied)

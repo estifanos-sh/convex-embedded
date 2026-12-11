@@ -19,7 +19,7 @@ final class Title {
     case sent(writes: Int, newest: Int, since: Int)
     /// A write failed: the draft typed over `base`, from write `since` on, is still unwritten,
     /// whatever the `writes` still to resolve answer, until the next write carries it.
-    case failed(base: String?, since: Int, message: String, writes: Int)
+    case failed(base: String?, since: Int, failure: Failure, writes: Int)
   }
 
   private(set) var draft = ""
@@ -31,8 +31,8 @@ final class Title {
     case .failed(_, _, _, let writes): writes > 0
     }
   }
-  var failure: String? {
-    if case .failed(_, _, let message, _) = write { message } else { nil }
+  var failure: Failure? {
+    if case .failed(_, _, let failure, _) = write { failure } else { nil }
   }
   @ObservationIgnored var committed: ((ContinuousClock.Instant) -> Void)?
   /// Told when a read changed the draft.
@@ -109,11 +109,11 @@ final class Title {
     switch now {
     case .settled:
       return now
-    case .failed(let base, let at, let message, let writes):
-      return .failed(base: base, since: at, message: error.map(describe) ?? message, writes: writes - 1)
+    case .failed(let base, let at, let failure, let writes):
+      return .failed(base: base, since: at, failure: error.map(Failure.init) ?? failure, writes: writes - 1)
     case .sent(let writes, let newest, let held):
       if let error, newest == serial || held > since {
-        return .failed(base: from, since: since, message: describe(error), writes: writes - 1)
+        return .failed(base: from, since: since, failure: Failure(error), writes: writes - 1)
       }
       return writes == 1 ? .settled : .sent(writes: writes - 1, newest: newest, since: held)
     }

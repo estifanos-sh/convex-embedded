@@ -30,7 +30,7 @@ struct ShareSheet: View {
         }
         .paper()
         if let failure = workspace.failure {
-          Section { FailureRow(message: failure) { workspace.failure = nil } }.paper()
+          Section { FailureRow(failure: failure) { workspace.failure = nil } }.paper()
         }
         if space.role == .owner {
           Links(workspace: workspace, space: space, open: links)
@@ -77,8 +77,8 @@ struct ShareSheet: View {
           verified: !(workspace.keys.value?.unverified.contains(member.user) ?? false)
         ) { verifying = true }
       }
-    } else if let failure = members?.failure {
-      FailureRow(message: failure) { members?.reopen() }
+    } else if let failure = members?.failed {
+      FailureRow(failure: failure) { members?.reopen() }
     } else {
       ProgressView().frame(maxWidth: .infinity)
     }
@@ -91,7 +91,7 @@ private enum Minted: Equatable {
   case none
   case asked
   case shown(link: String, role: Role)
-  case failed(String)
+  case failed(Failure)
 }
 
 /// The invite section: the role a link joins as, one button that hands a fresh link to the
@@ -115,7 +115,7 @@ private struct Links: View {
       .pickerStyle(.menu)
       .foregroundStyle(Theme.contentPrimary)
       if case .failed(let failure) = minted {
-        FailureRow(message: failure) { minted = .none }
+        FailureRow(failure: failure) { minted = .none }
       }
     } header: {
       Header("Invite with a link")
@@ -192,12 +192,14 @@ private struct Links: View {
   }
 
   /// A refusal of an invite link as the person reads it.
-  private static func refusal(_ error: Error) -> String {
-    switch Failure(error).code {
-    case .unheld?: "You're offline. Share a link once you're back online."
+  private static func refusal(_ error: Error) -> Failure {
+    let failure = Failure(error)
+    switch failure.code {
+    case .unheld?: return Failure(message: "You're offline. Share a link once you're back online.")
     case .invalidArgument?:
-      "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can."
-    default: describe(error)
+      return Failure(
+        message: "This space has no keys of its own yet, so it can't take an invite link. Spaces you make with New space can.")
+    default: return failure
     }
   }
 }
@@ -278,8 +280,8 @@ struct VerifyCard: View {
             .multilineTextAlignment(.center)
             .textSelection(.enabled)
             .frame(maxWidth: 260)
-        } else if let failure = workspace.keys.failure {
-          FailureRow(message: failure) { workspace.keys.reopen() }
+        } else if let failure = workspace.keys.failed {
+          FailureRow(failure: failure) { workspace.keys.reopen() }
         } else {
           LoadingState().frame(height: 256)
         }

@@ -83,6 +83,7 @@ struct DevicesScreen: View {
           title: "Your devices can't be shown",
           message: failed.code == .unheld
             ? "This \(Device.model) reads its keys once it's online." : failed.message,
+          detail: failed.code == .unheld ? nil : failed.detail,
           action: ("Try again", workspace.keys.reopen))
       case .ready(let keys):
         if keys.kind == .locked {
@@ -146,7 +147,7 @@ private struct DeviceList: View {
       Section {
         switch workspace.devices.state {
         case .unloaded: ProgressView().frame(maxWidth: .infinity)
-        case .failed(let failed): FailureRow(message: failed.message) { workspace.devices.reopen() }
+        case .failed(let failed): FailureRow(failure: failed) { workspace.devices.reopen() }
         case .ready(let devices):
           ForEach(Self.ordered(devices)) { device in
             HStack(spacing: Theme.spaceMd) {
@@ -194,7 +195,7 @@ private struct DeviceList: View {
         if let device = removing { Task { await workspace.remove(device: device.device) } }
       }
     } message: {
-      Text("It can no longer open your private spaces. Your other devices move to new keys.")
+      Text("It can no longer open your sealed spaces. Your other devices move to new keys.")
     }
   }
 
@@ -259,7 +260,7 @@ private struct RecoveryScreen: View {
   let code: String
   @State private var confirming = false
   @State private var typed = ""
-  @State private var failure: String?
+  @State private var failure: Failure?
 
   var body: some View {
     List {
@@ -279,15 +280,15 @@ private struct RecoveryScreen: View {
         Footer(
           confirming
             ? "Type it as you wrote it. Once it matches, it's no longer shown here."
-            : "If you lose every device, this code opens your private spaces again. Write it down somewhere safe.")
+            : "If you lose every device, this code opens your sealed spaces again. Write it down somewhere safe.")
       }
       .paper()
       if let failure {
-        Section { FailureRow(message: failure) { self.failure = nil } }.paper()
+        Section { FailureRow(failure: failure) { self.failure = nil } }.paper()
       }
       Section {
         if confirming {
-          Button("Check") { Task { failure = await workspace.unlock(typed) } }
+          Button("Check") { Task { failure = await workspace.unlocking(typed) } }
             .buttonStyle(Ink())
             .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
         } else {

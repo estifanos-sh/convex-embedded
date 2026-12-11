@@ -10,7 +10,7 @@ struct JoinScreen: View {
   enum Stage: Equatable {
     case asked
     case opened(String)
-    case failed(String)
+    case failed(Failure)
   }
 
   let app: AppModel
@@ -26,8 +26,8 @@ struct JoinScreen: View {
         LoadingState()
       case .opened(let token):
         Invited(app: app, workspace: workspace, token: token)
-      case .failed(let message):
-        Stopped(title: "This invite didn't open", message: message, again: retry, leave: { app.invitation = nil })
+      case .failed(let failure):
+        Stopped(title: "This invite didn't open", failure: failure, again: retry, leave: { app.invitation = nil })
       }
     }
     .task(id: invitation) { await open() }
@@ -39,7 +39,7 @@ struct JoinScreen: View {
       if let unlocked = try await workspace.open(invite: invitation.text) {
         opening = .opened(unlocked.token)
       } else {
-        opening = .failed("This isn't an invite link. Open the whole link you were sent.")
+        opening = .failed(Failure(message: "This isn't an invite link. Open the whole link you were sent."))
       }
     } catch {
       opening = .failed(refusal(error))
@@ -52,21 +52,13 @@ struct JoinScreen: View {
 }
 
 /// A refusal of an invite's opening or join as the person reads it.
-private func refusal(_ error: Error) -> String {
-  let failure = error as? Failure ?? Failure(error)
-  if failure.code == .unheld { return "You're offline. Join once you're back online." }
-  if failure.code == .invalidArgument || thrown(error) == "NOT_FOUND" {
-    return "Someone else joined with this link, or it was turned off. Ask for a new one."
+private func refusal(_ error: Error) -> Failure {
+  let failure = Failure(error)
+  if failure.code == .unheld { return .said("You're offline. Join once you're back online.", code: failure.code?.rawValue) }
+  if failure.code == .invalidArgument || failure.thrown == "NOT_FOUND" {
+    return Failure(message: "Someone else joined with this link, or it was turned off. Ask for a new one.")
   }
-  return failure.message
-}
-
-/// The `code` of a `ConvexError` the application threw, nil for any other failure.
-private func thrown(_ error: Error) -> String? {
-  guard case .ConvexError(let data)? = error as? ClientError,
-    case .string(let code)? = (try? JSONDecoder().decode(JSON.self, from: Data(data.utf8)))?["code"]
-  else { return nil }
-  return code
+  return failure
 }
 
 /// The invite `token` names, as the app's row of it says: none until the inviter's device wrote
@@ -85,11 +77,11 @@ private struct Invited: View {
       case .ready(nil)?:
         Stopped(
           title: "This link doesn't work anymore",
-          message: "Someone else joined with it, or it was turned off. Ask for a new one.",
+          failure: Failure(message: "Someone else joined with it, or it was turned off. Ask for a new one."),
           leave: { app.invitation = nil })
       case .failed(let failure)?:
         Stopped(
-          title: "This invite didn't open", message: refusal(failure), again: { read?.reopen() },
+          title: "This invite didn't open", failure: refusal(failure), again: { read?.reopen() },
           leave: { app.invitation = nil })
       case .unloaded?, nil:
         LoadingState()
@@ -107,7 +99,7 @@ private struct InviteCard: View {
   enum Attempt: Equatable {
     case idle
     case asked
-    case failed(String)
+    case failed(Failure)
   }
 
   let app: AppModel
@@ -135,8 +127,12 @@ private struct InviteCard: View {
         .font(.body)
         .foregroundStyle(Theme.contentSecondary)
         .padding(.top, Theme.spaceXs)
-      if case .failed(let message) = joining {
-        Text(message).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
+      if case .failed(let failure) = joining {
+        VStack(alignment: .leading, spacing: Theme.spaceXs) {
+          Text(failure.message).font(.footnote).foregroundStyle(Theme.contentError)
+          if let detail = failure.detail { Details(code: detail) }
+        }
+        .padding(.top, Theme.spaceMd)
       }
       if answer.member {
         Button("Open", action: open).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
@@ -166,7 +162,7 @@ private struct InviteCard: View {
   }
 
   private var named: String {
-    guard let title = answer.title, !title.isEmpty else { return "A private space" }
+    guard let title = answer.title, !title.isEmpty else { return "A sealed space" }
     return title
   }
 
@@ -204,7 +200,7 @@ private struct InviteCard: View {
 /// An invite that can't go on: what happened, how to fix it, and the way back to Notes.
 private struct Stopped: View {
   let title: String
-  let message: String
+  let failure: Failure
   var again: (() -> Void)?
   let leave: () -> Void
 
@@ -212,7 +208,8 @@ private struct Stopped: View {
     VStack(alignment: .leading, spacing: 0) {
       Spacer()
       Text(title).font(.title2.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
-      Text(message).font(.body).foregroundStyle(Theme.contentSecondary).padding(.top, Theme.spaceXs)
+      Text(failure.message).font(.body).foregroundStyle(Theme.contentSecondary).padding(.top, Theme.spaceXs)
+      if let detail = failure.detail { Details(code: detail).padding(.top, Theme.spaceXs) }
       if let again {
         Button("Try again", action: again).buttonStyle(Ink()).padding(.top, Theme.spaceXl)
         Button("Not now", action: leave).buttonStyle(Quiet()).padding(.top, Theme.spaceXs)

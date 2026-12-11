@@ -69,25 +69,94 @@ struct PageResult<Item: Decodable & Equatable>: Decodable, Equatable {
   let continueCursor: String
 }
 
-/// A failure as a screen shows it: what it says to a person, and the typed code it carries, which a
-/// screen switches on (a sealed value still waiting for its key, a write the deployment refused).
-struct Failure: Equatable, Error {
-  let message: String
-  let code: EmbeddedErrorCode?
+/// A failure as a screen shows it: the demo's own sentence for a refusal it names (`said`), or, for
+/// any other, "That didn't work" with its typed code under Details (`unsaid`). A library's message
+/// is never shown; `describe` keeps it for the drill's log.
+enum Failure: Equatable, Error {
+  case said(String, code: String?)
+  case unsaid(code: String?)
 
   init(_ error: Error) {
-    message = describe(error)
-    if case .EmbeddedError(_, let code, _)? = error as? ClientError { self.code = code } else { code = nil }
+    if let failure = error as? Failure {
+      self = failure
+      return
+    }
+    switch error as? ClientError {
+    case .EmbeddedError(_, let code, _)?:
+      self = Failure.refused(code.rawValue)
+    case .ConvexError(let data)?:
+      let decoded = try? JSONDecoder().decode(JSON.self, from: Data(data.utf8))
+      if case .string(let code)? = decoded?["code"] {
+        self = Failure.refused(code)
+      } else if case .string(let message)? = decoded {
+        self = .said(message, code: nil)
+      } else {
+        self = .unsaid(code: nil)
+      }
+    case .ServerError?, .InternalError?, nil:
+      self = .unsaid(code: nil)
+    }
   }
 
   init(message: String) {
-    self.message = message
-    code = nil
+    self = .said(message, code: nil)
+  }
+
+  /// A typed code as its failure: said where the demo has copy for it, unsaid otherwise.
+  static func refused(_ code: String) -> Failure {
+    sentence(code).map { .said($0, code: code) } ?? .unsaid(code: code)
+  }
+
+  /// The line a screen shows.
+  var message: String {
+    switch self {
+    case .said(let message, _): message
+    case .unsaid: "That didn't work"
+    }
+  }
+
+  /// The code an unsaid failure shows under Details; nil for a said one.
+  var detail: String? {
+    if case .unsaid(let code) = self { code ?? "No code" } else { nil }
+  }
+
+  /// The store's typed code, which a screen switches on.
+  var code: EmbeddedErrorCode? {
+    switch self {
+    case .said(_, let code), .unsaid(let code): code.flatMap(EmbeddedErrorCode.init(rawValue:))
+    }
+  }
+
+  /// The application's own `ConvexError` code, which a screen switches on.
+  var thrown: String? {
+    switch self {
+    case .said(_, let code), .unsaid(let code): code.flatMap { EmbeddedErrorCode(rawValue: $0) == nil ? $0 : nil }
+    }
+  }
+
+  /// The demo's refusal codes, and the store's codes for a write the deployment turned down, said
+  /// as the person would read them (the web app's `sentence`).
+  private static func sentence(_ code: String) -> String? {
+    switch code {
+    case "LOCKED": "This page is locked."
+    case "FORBIDDEN": "Your role in this space doesn't allow that."
+    case "NOT_FOUND": "It's no longer here."
+    case "ALREADY_MEMBER": "They're already a member."
+    case "LAST_OWNER": "A space keeps at least one owner."
+    case "HOME": "A space's home page can't be trashed."
+    case "INVALID_TAG": "A tag is 1 to 32 characters."
+    case "INVALID_NAME": "Type a name."
+    case "INVALID_CODE": "That link couldn't be made. Try again."
+    case EmbeddedErrorCode.rejected.rawValue: "The server checked it again when it arrived and turned it down."
+    case EmbeddedErrorCode.inadmissible.rawValue: "It was larger than one save can hold."
+    case EmbeddedErrorCode.replayReclaimed.rawValue: "It waited offline longer than the server keeps its place."
+    default: nil
+    }
   }
 }
 
-/// What a failure says to a person, in words: a typed code stays on the `Failure` for the screens
-/// that switch on it, never in the sentence.
+/// A failure as the drill's log and the developer read it, the library's message included; a
+/// screen shows `Failure` instead.
 func describe(_ error: Error) -> String {
   if let failure = error as? Failure { return failure.message }
   guard let failure = error as? ClientError else { return error.localizedDescription }
@@ -148,7 +217,7 @@ final class Live<Value: Decodable & Equatable> {
   /// fail (a field the device held only as a manifest while offline) may be gone once the link is
   /// back. A query still holding answers is left as it is.
   func reopen() {
-    guard failure != nil else { return }
+    guard failed != nil else { return }
     state = .unloaded
     answers += 1
     watched = .now
@@ -170,8 +239,6 @@ final class Live<Value: Decodable & Equatable> {
   var value: Value? {
     if case .ready(let value) = state { value } else { nil }
   }
-
-  var failure: String? { failed?.message }
 
   var failed: Failure? {
     if case .failed(let failure) = state { failure } else { nil }
@@ -233,8 +300,6 @@ final class Pages<Item: Decodable & Equatable & Identifiable> where Item.ID == S
     }
     add(nil)
   }
-
-  var failure: String? { failed?.message }
 
   var status: Status {
     switch state {

@@ -15,7 +15,7 @@ final class PageModel {
   let body: Body
   private(set) var revisions: Live<PageResult<Revision>>?
   private(set) var comments: Pages<CommentRow>?
-  var failure: String?
+  var failure: Failure?
   /// The one panel over the page: its history (the inspector on a wide screen, a sheet on a
   /// phone) or its comments.
   enum Panel { case none, history, comments }
@@ -78,7 +78,7 @@ final class PageModel {
   }
 
   var saving: Bool { title.saving || body.saving }
-  var saveFailure: String? { title.failure ?? body.failure }
+  var saveFailure: Failure? { title.failure ?? body.failure }
 
   func type(_ next: String) { title.type(next) }
 
@@ -180,6 +180,6 @@ final class PageModel {
 
   private func fail(_ error: Error) {
     let failed = Failure(error)
-    if failed.code == .rejected { refuse(failed.message) } else { failure = failed.message }
+    if failed.code == .rejected { refuse(failed.message) } else { failure = failed }
   }
 }

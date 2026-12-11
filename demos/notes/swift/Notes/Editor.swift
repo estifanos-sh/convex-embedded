@@ -1038,7 +1038,7 @@ final class EditorController: UIViewController, UICollectionViewDelegate, UIText
     input.selectedRange = NSRange(location: at, length: 0)
     textViewDidChange(input)
     if kind == .image, content.sealed {
-      content.fail("Images in a private space are not stored on this device yet.")
+      content.fail("Images in a sealed space are not stored on this device yet.")
     } else if kind == .image {
       placing = (input.id, line(input.id)?.parent)
       let picker = UIImagePickerController()
