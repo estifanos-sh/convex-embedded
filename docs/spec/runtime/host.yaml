@@ -52,7 +52,10 @@ Selected:
     platform names, which a store moved to another directory keeps, as its slot's name does
     (storage/cipher.md, Key): iOS moves an app's data container to a new path at an update, and a
     selector that moved with it would find no identity, so a signed-in store would open signed out
-    and wait on the deployment to admit its own user (sync/auth/admit.yaml, First, Set).
+    and wait on the deployment to admit its own user (sync/auth/admit.yaml, First, Set). Every
+    record the selector keys (the cached identity, a client's receipts: runtime/tabs.yaml, Receipt)
+    lies in that store's own files, so two stores of one app with one file name in two directories
+    never read each other's under it.
   from: [Opened, storage/cipher.Key, sync/auth/admit.First, principles.Deterministic]
 
 Numbered:
