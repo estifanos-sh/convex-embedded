@@ -25,7 +25,12 @@ import SwiftUI
 /// `-drill peers` logs the session's links and each room member's turns and carrier, `-drill request`
 /// logs the text a locked device asks one of its account's devices to scan, and `-drill unlock:<text>`
 /// gives a text to `keys.unlock`, as a scan of it does;
-/// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does.
+/// `-drill join:<text>` opens an invite link's text as the link `<site>/join#<text>` does;
+/// `-drill unlocked` waits until this device's keys are unlocked, `-drill linked` until the session links another device, `-drill offline` until the socket
+/// to the deployment is lost, `-drill idle` until it is open with no write unsettled; `-drill exchange:<mine>|<theirs>|<n>|<ms>`
+/// shows the page `theirs`, appends `n` letters to the first block of the page `mine`, one write each
+/// `ms` apart, logging `drill wrote <i>`, logs `drill saw <length>` each time the first block of
+/// `theirs` grows, and ends once it has seen `n` (`packages/embedded/bench/p2p.ts` reads both).
 /// Several steps are joined by `,`.
 @MainActor
 enum Drill {
@@ -52,6 +57,16 @@ enum Drill {
       await dump(workspace)
     } else if step == "peers" {
       await peers(app, workspace)
+    } else if step == "linked" {
+      await until { if case .open(let links, _) = app.session { links > 0 } else { false } }
+    } else if step == "unlocked" {
+      await until { workspace.keys.value?.kind == .unlocked }
+    } else if step == "offline" {
+      await until { app.connection.link == .offline }
+    } else if step == "idle" {
+      await until { app.connection.link == .online && !app.connection.pending }
+    } else if step.hasPrefix("exchange:") {
+      await exchange(String(step.dropFirst("exchange:".count)), workspace)
     } else if step == "request" {
       await until { workspace.keys.value?.request != nil || workspace.keys.value?.kind == .unlocked }
       log.notice("drill request \(workspace.keys.value?.request ?? "none", privacy: .public)")
@@ -384,6 +399,48 @@ enum Drill {
       break
     }
     log.notice("peers session \(String(describing: app.session), privacy: .public) rooms \(rooms.joined(separator: " | "), privacy: .public)")
+  }
+
+  private static func exchange(_ spec: String, _ workspace: Workspace) async {
+    let parts = spec.split(separator: "|").map(String.init)
+    guard parts.count == 4, let n = Int(parts[2]), let gap = Int(parts[3]),
+      let (_, mine) = await find(parts[0], workspace), let (space, theirs) = await find(parts[1], workspace)
+    else { return }
+    let client = workspace.client
+    let first = JSON.object(["numItems": .number(1), "cursor": .null])
+    guard let rows = await answer(client, "pages:blocks", ["id": mine, "paginationOpts": first]),
+      case .array(let blocks)? = rows["page"], case .string(let block)? = blocks.first?["_id"],
+      case .string(var shown)? = blocks.first?["content"]?["text"]
+    else { return }
+    let page = workspace.page(theirs, in: space)
+    still { workspace.show(.page(theirs)) }
+    await until { page.loaded || page.unavailable != nil }
+    let watcher = Task { @MainActor in
+      var seen = 0
+      let read = client.subscribe(to: "pages:blocks", with: ["id": theirs, "paginationOpts": first], yielding: JSON.self)
+      for await value in read.replaceError(with: .null).values {
+        guard case .array(let rows)? = value["page"], case .string(let text)? = rows.first?["content"]?["text"] else { continue }
+        let letters = text.filter(\.isLetter).count
+        if letters > seen {
+          seen = letters
+          log.notice("drill saw \(seen, privacy: .public)")
+        }
+        if seen >= n { return }
+      }
+    }
+    let letters = Array("abcdefghijklmnopqrstuvwxyz")
+    for at in 0..<n {
+      let next = shown + String(letters[at % letters.count])
+      do {
+        try await client.mutation("blocks:type", with: ["id": block, "text": next, "base": shown])
+        shown = next
+        log.notice("drill wrote \(at + 1, privacy: .public)")
+      } catch {
+        log.error("drill write failed: \(describe(error), privacy: .public)")
+      }
+      try? await Task.sleep(for: .milliseconds(gap))
+    }
+    await watcher.value
   }
 
   private static func answer(_ client: ConvexClient, _ name: String, _ args: [String: ConvexEncodable?]) async -> JSON? {

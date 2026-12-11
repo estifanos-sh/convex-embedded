@@ -31,8 +31,8 @@ import { spaceName, title, type Space } from "../../lib/workspace";
  * writes `text` into its one block a key at a time;
  * `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
  * the space of that name, its one block `text`; `open:<title>` opens the shared page of that title;
- * `idle` waits for the socket open and no write unsettled, `offline` for the socket lost, `linked`
- * for a link to another device; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
+ * `unlocked` waits for this device's keys unlocked, `idle` for the socket open and no write
+ * unsettled, `offline` for the socket lost, `linked` for a link to another device; `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the
  * first block of `mine` while it watches `theirs`' (`#exchange`), as the Swift app's does;
  * `burst:<page>:<text>` types `text` at the end of the page's last block of
  * text, a key a frame, waiting for no write; `enter:<page>:<text>`
@@ -107,6 +107,10 @@ export class Drill {
       );
       return;
     }
+    if (verb === "unlocked") {
+      await this.#answer(state, {}, (keys) => (keys.kind === "unlocked" ? keys : undefined));
+      return;
+    }
     if (verb === "idle") {
       await this.#connection(
         (state) => state.isWebSocketConnected && state.inflightMutations === 0,
@@ -177,7 +181,7 @@ export class Drill {
           });
           shown.push(`${page.title} => ${blocks.page.map((row) => row.content.text).join(" / ")}`);
         }
-        device.log(`dump ${held.space._id}: ${shown.sort().join(" || ")}`);
+        device.log(`dump ${spaceName(held) ?? held.space._id}: ${shown.sort().join(" || ")}`);
       }
       return;
     }

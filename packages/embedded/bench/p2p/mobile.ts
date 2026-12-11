@@ -1,0 +1,262 @@
+// The notes demo's Android (Kotlin) and React Native builds for the pair harness (`bench/p2p.ts`),
+// and the Android host: an emulator of its own a device, booted read-only so each run starts from a
+// fresh install, driven by the demos' drills and read from logcat.
+import { spawn, type ChildProcess } from "node:child_process";
+import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+import { exec, Lines, ROOT, type Host } from "./host.ts";
+
+const SDK = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? "";
+const ADB = join(SDK, "platform-tools/adb");
+/** Emulator console ports clear of 5554 and 5556, where a person's own emulators usually run. */
+const CONSOLE = { a: 5584, b: 5586 } as const;
+const NATIVE = join(ROOT, "demos/notes/native");
+
+/**
+ * Each app a run installs, built once for the hop it dials, one build at a time: the Kotlin demo
+ * and React Native's prebuild write into their own trees.
+ */
+export class Builds {
+  private queue: Promise<unknown> = Promise.resolve();
+  private readonly made = new Map<string, Promise<string>>();
+
+  constructor(
+    private readonly key: string,
+    private readonly target: string,
+  ) {}
+
+  /** The Kotlin demo for device `name`, dialing `hop`. */
+  kotlin(name: string, hop: string): Promise<string> {
+    return this.once(`kotlin-${name}`, async () => {
+      const project = join(ROOT, "demos/notes/android");
+      await exec("gradle", [
+        "-p",
+        project,
+        "assembleRelease",
+        "-q",
+        `-PdeploymentUrl=${hop}`,
+        `-PapplicationIdSuffix=.p2p${name}`,
+        `-PsigningKeyFile=${this.key}`,
+      ]);
+      return this.keep(join(project, "build/outputs/apk/release"), `kotlin-${name}.apk`);
+    });
+  }
+
+  /** React Native's demo for Android device `name`, dialing `hop`. */
+  android(name: string, hop: string): Promise<string> {
+    return this.once(`native-${name}`, async () => {
+      const env = this.native(hop, { CONVEX_EMBEDDED_DEMO_SUFFIX: `.p2p${name}` });
+      await this.prebuild("android", env);
+      await exec("./gradlew", ["assembleRelease", "-q"], { cwd: join(NATIVE, "android"), env });
+      return this.keep(join(NATIVE, "android/app/build/outputs/apk/release"), `native-${name}.apk`);
+    });
+  }
+
+  /** React Native's demo for the simulator, dialing `hop`. */
+  ios(hop: string): Promise<string> {
+    return this.once("native-ios", async () => {
+      const env = this.native(hop, {});
+      await this.prebuild("ios", env);
+      await exec("pod", ["install"], { cwd: join(NATIVE, "ios"), env });
+      const derived = join(this.target, "native-ios");
+      await exec(
+        "xcodebuild",
+        [
+          "-workspace",
+          "ios/ConvexEmbedded.xcworkspace",
+          "-scheme",
+          "ConvexEmbedded",
+          "-configuration",
+          "Release",
+          "-sdk",
+          "iphonesimulator",
+          "-arch",
+          "arm64",
+          "-derivedDataPath",
+          derived,
+          "-quiet",
+          "build",
+        ],
+        { cwd: NATIVE, env },
+      );
+      return join(derived, "Build/Products/Release-iphonesimulator/ConvexEmbedded.app");
+    });
+  }
+
+  /** What React Native's bundle bakes: the hop, no telemetry site, the pack's key. */
+  private native(hop: string, more: Record<string, string>): Record<string, string> {
+    return {
+      CI: "1",
+      NODE_ENV: "production",
+      EXPO_PUBLIC_CONVEX_URL: hop,
+      EXPO_PUBLIC_CONVEX_SITE_URL: "",
+      CONVEX_EMBEDDED_SIGNING_KEY_FILE: this.key,
+      ...more,
+    };
+  }
+
+  private prebuild(platform: string, env: Record<string, string>): Promise<string> {
+    return exec(
+      join(ROOT, "node_modules/.bin/vp"),
+      ["exec", "expo", "prebuild", "--platform", platform, "--clean", "--no-install"],
+      { cwd: NATIVE, env },
+    );
+  }
+
+  /** The one APK a build wrote under `directory`, copied out before the next build overwrites it. */
+  private keep(directory: string, name: string): string {
+    const apk = readdirSync(directory).find((file) => file.endsWith(".apk"));
+    if (apk === undefined) throw new Error(`no APK under ${directory}`);
+    mkdirSync(this.target, { recursive: true });
+    const kept = join(this.target, name);
+    copyFileSync(join(directory, apk), kept);
+    return kept;
+  }
+
+  private once(key: string, make: () => Promise<string>): Promise<string> {
+    const made = this.made.get(key);
+    if (made !== undefined) return made;
+    const next = this.queue.then(make);
+    this.queue = next.catch(() => undefined);
+    this.made.set(key, next);
+    return next;
+  }
+}
+
+/** How the harness's steps reach an installed demo, and the logcat tag its drill logs under. */
+export interface Drill {
+  readonly tag: string;
+  /** The `am` arguments that hand `steps` to `bundle` as `user`; `first` on the device's first launch. */
+  start(bundle: string, user: string, steps: string[], first: boolean): string[];
+}
+
+/** The Kotlin demo: a launch extra of `;`-joined steps, which sign in with `signin:`. */
+export const kotlinDrill: Drill = {
+  tag: "perf",
+  start: (bundle, user, steps, first) => [
+    "start",
+    "-n",
+    `${bundle}/dev.convex.embedded.notes.NotesActivity`,
+    "-e",
+    "drill",
+    (first ? [`signin:${user}`, ...steps] : steps).join(";"),
+  ],
+};
+
+/** React Native's demo: a drill link, each `:`-part of a step percent-encoded. */
+export const nativeDrill: Drill = {
+  tag: "drill",
+  start: (bundle, user, steps) => [
+    "start",
+    "-a",
+    "android.intent.action.VIEW",
+    "-d",
+    `convex-embedded-demo://drill/${[`name:${user}`, ...steps]
+      .map((step) => step.split(":").map(encodeURIComponent).join(":"))
+      .join(",")}`,
+    bundle,
+  ],
+};
+
+/** A device shell's word for `text`, which `adb shell` hands that shell whole. */
+const quoted = (text: string): string => `'${text.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * The demo on an emulator of its own: booted read-only for the run, so its writes are dropped at
+ * exit, and killed after it. The relay the deployment names is on the host's loopback, which the
+ * emulator reaches through `adb reverse`; the hop it dials is baked as the host's 10.0.2.2.
+ */
+export class AndroidHost implements Host {
+  readonly lines = new Lines();
+  private launched = false;
+
+  private constructor(
+    readonly name: string,
+    private readonly serial: string,
+    private readonly bundle: string,
+    private readonly user: string,
+    private readonly drill: Drill,
+    private readonly emulator: ChildProcess,
+    private readonly stream: ChildProcess,
+  ) {
+    createInterface({ input: stream.stdout ?? process.stdin }).on("line", (raw) => {
+      const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(raw);
+      if (parts !== null) this.lines.push({ at: Number(parts[1]) * 1000, message: parts[2] ?? "" });
+    });
+  }
+
+  static async open(
+    name: "a" | "b",
+    apk: string,
+    user: string,
+    drill: Drill,
+    relay: string,
+  ): Promise<AndroidHost> {
+    const emulator = join(SDK, "emulator/emulator");
+    const avd =
+      process.env.P2P_AVD ??
+      (await exec(emulator, ["-list-avds"])).split("\n").find((line) => line.trim() !== "");
+    if (avd === undefined) throw new Error("no Android virtual device: create one or set P2P_AVD");
+    const port = CONSOLE[name];
+    const serial = `emulator-${port}`;
+    const child = spawn(
+      emulator,
+      [
+        "-avd",
+        avd,
+        "-port",
+        String(port),
+        "-read-only",
+        "-no-snapshot",
+        "-no-window",
+        "-no-audio",
+        "-no-boot-anim",
+        "-gpu",
+        "swiftshader_indirect",
+      ],
+      { stdio: "ignore" },
+    );
+    const adb = (...args: string[]) => exec(ADB, ["-s", serial, ...args]);
+    await adb(
+      "wait-for-device",
+      "shell",
+      'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done',
+    );
+    await adb("install", "-r", apk);
+    const bundle = (
+      await exec(join(SDK, "build-tools", AndroidHost.tools(), "aapt2"), [
+        "dump",
+        "packagename",
+        apk,
+      ])
+    ).trim();
+    await adb("reverse", `tcp:${new URL(relay).port}`, `tcp:${new URL(relay).port}`);
+    await adb("logcat", "-c");
+    const stream = spawn(ADB, ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return new AndroidHost(name, serial, bundle, user, drill, child, stream);
+  }
+
+  /** The newest build-tools the SDK holds, whose `aapt2` reads an APK's package. */
+  private static tools(): string {
+    const all = readdirSync(join(SDK, "build-tools")).sort();
+    const newest = all.at(-1);
+    if (newest === undefined) throw new Error(`no build-tools under ${SDK}`);
+    return newest;
+  }
+
+  async launch(steps: string[]): Promise<void> {
+    const words = this.drill.start(this.bundle, this.user, steps, !this.launched).map(quoted);
+    this.launched = true;
+    await exec(ADB, ["-s", this.serial, "shell", "am", ...words]);
+  }
+
+  async close(): Promise<void> {
+    this.stream.kill();
+    await exec(ADB, ["-s", this.serial, "emu", "kill"]).catch(() => "");
+    this.emulator.kill();
+  }
+}

@@ -45,8 +45,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  * - `newspace:<title>` makes a shared space of that title on this device and opens it;
  * - `made:<kind>|<name>` makes a space of that kind and name; `page:<space>|<title>|<text>` a page in
  *   the space of that name, its one block `text`;
- * - `idle` waits for the socket open and no write unsettled, `offline` for the socket lost, `linked`
- *   for a link to another device;
+ * - `unlocked` waits for this device's keys unlocked, `idle` for the socket open and no write
+ *   unsettled, `offline` for the socket lost, `linked` for a link to another device;
  * - `exchange:<mine>|<theirs>|<n>|<ms>` appends `n` letters to the first block of `mine` while it
  *   watches `theirs`', as the Swift app's does.
  *
@@ -151,6 +151,7 @@ object Drill {
             }
             "made" -> made(workspace, rest)
             "page" -> page(workspace, rest)
+            "unlocked" -> until { workspace.keys.value?.kind == "unlocked" }
             "idle" -> until { app.connection.link == Connection.Link.Online && app.connection.unsent == 0 }
             "offline" -> until { app.connection.link == Connection.Link.Offline }
             "linked" -> until { ((app.session as? SessionState.Open)?.links ?: 0) >= 1 }
@@ -365,7 +366,7 @@ object Drill {
                 val texts = rows.associate { it.id to it.content.text }
                 "${page.title} => ${order.joinToString(" / ") { texts[it] ?: "<missing $it>" }}"
             }
-            Log.i(TAG, "dump ${entry.space.id}: ${shown.sorted().joinToString(" || ")}")
+            Log.i(TAG, "dump ${workspace.name(entry)}: ${shown.sorted().joinToString(" || ")}")
         }
     }
 
