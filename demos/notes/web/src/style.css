@@ -21,6 +21,28 @@
   }
 }
 
+/* The desktop scale, as Linear's: the shared tokens are the phones' type, so a window wider than a
+   phone reads at 13-14px, its lines 28-32px tall. `html:root` outranks the generated theme's
+   `:root` wherever the two sheets land. */
+@media (min-width: 768px) {
+  html:root {
+    --scale-large-title-size: 26px;
+    --scale-large-title-line: 32px;
+    --scale-large-title-tracking: -0.3px;
+    --scale-title-size: 17px;
+    --scale-title-line: 22px;
+    --scale-body-size: 14px;
+    --scale-body-line: 22px;
+    --scale-subhead-size: 13px;
+    --scale-subhead-line: 18px;
+    --scale-footnote-size: 12px;
+    --scale-footnote-line: 16px;
+    --type-heading1: 21px;
+    --type-heading2: 18px;
+    --type-heading3: 16px;
+  }
+}
+
 @layer base {
   *,
   ::before,
@@ -975,27 +997,26 @@
   }
 
   /* Sync as the mobile apps' badge: its icon and a word or two, which opens Settings. */
+  /* Sync as a quiet glyph; its words show only when all is not well. */
   .badge {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
-    height: 32px;
-    border-radius: 999px;
-    padding: 0 12px 0 10px;
-    background: var(--background-secondary);
-    box-shadow: inset 0 0 0 1px var(--line-standard);
+    height: 28px;
+    border-radius: 6px;
+    padding: 0 8px;
     color: var(--content-primary);
-    font-size: var(--scale-subhead-size);
+    font-size: var(--scale-footnote-size);
     font-weight: var(--weight-medium);
   }
 
-  .badge:hover {
-    background: var(--background-hover);
+  .badge[data-quiet] {
+    color: var(--content-tertiary);
   }
 
-  .badge[data-quiet] {
-    color: var(--content-secondary);
+  .badge[data-quiet] .badgeText {
+    display: none;
   }
 
   .badge[data-link="stopped"] {
@@ -1009,7 +1030,7 @@
   }
 
   .topActions .badge {
-    margin-right: 8px;
+    margin-right: 4px;
   }
 
   .sidebarScroll {
@@ -1022,7 +1043,7 @@
 
   .sidebarSection {
     display: grid;
-    margin-top: 22px;
+    margin-top: 16px;
   }
 
   .sectionLabel {
@@ -1051,8 +1072,8 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    min-height: 30px;
-    border-radius: 8px;
+    min-height: 28px;
+    border-radius: 6px;
     padding: 0 6px 0 8px;
     text-align: left;
   }
@@ -1302,29 +1323,16 @@
   }
 
   .line {
-    display: grid;
-    grid-template-areas:
-      "title time"
-      "sub time";
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
     width: 100%;
-    border-radius: 8px;
-    padding: 7px 10px;
+    min-height: 32px;
+    border-radius: 6px;
+    padding: 0 8px;
     text-align: left;
     font-size: var(--scale-subhead-size);
-    line-height: 20px;
-  }
-
-  .line.glyphed {
-    grid-template-areas:
-      "glyph title time"
-      "glyph sub time";
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-
-  button.line:hover:not(:disabled) {
-    background: var(--background-hover);
+    line-height: var(--scale-subhead-line);
   }
 
   .line[aria-current="page"] {
@@ -1332,9 +1340,7 @@
   }
 
   .lineGlyph {
-    grid-area: glyph;
-    align-self: start;
-    margin-top: 1px;
+    flex: none;
     color: var(--content-secondary);
   }
 
@@ -1343,7 +1349,8 @@
   }
 
   .lineTitle {
-    grid-area: title;
+    flex: 0 1 auto;
+    min-width: 0;
     overflow: hidden;
     font-weight: var(--weight-medium);
     text-overflow: ellipsis;
@@ -1354,28 +1361,36 @@
     margin-right: 6px;
   }
 
+  /* The secondary text gives way before the title does. */
   .lineSub {
-    grid-area: sub;
+    flex: 1 1000 0;
+    min-width: 0;
     overflow: hidden;
     color: var(--content-secondary);
-    font-size: var(--scale-footnote-size);
-    line-height: var(--scale-footnote-line);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .lineTime {
-    grid-area: time;
+    flex: none;
     color: var(--content-tertiary);
     font-size: var(--scale-footnote-size);
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Only a pointer that hovers tints a line or the badge: a tap leaves nothing behind. */
+  @media (hover: hover) {
+    button.line:hover:not(:disabled),
+    .badge:hover {
+      background: var(--background-hover);
+    }
   }
 
   /* Home: the sections of lines, one column. */
 
   .home {
     display: grid;
-    gap: 28px;
+    gap: 20px;
     max-width: 760px;
     padding: 8px 12px 96px;
   }
@@ -1405,7 +1420,7 @@
     flex: none;
     align-items: center;
     gap: 4px;
-    height: 52px;
+    height: 48px;
     padding: 0 8px;
   }
 
@@ -1535,7 +1550,7 @@
     overflow: hidden;
     font-size: var(--scale-large-title-size);
     line-height: var(--scale-large-title-line);
-    font-weight: var(--weight-bold);
+    font-weight: var(--weight-semibold);
     letter-spacing: var(--scale-large-title-tracking);
   }
 
@@ -2280,18 +2295,6 @@
 
     .notice > .button {
       margin-left: 30px;
-    }
-
-    .topActions .badge {
-      margin-right: 2px;
-    }
-
-    .topActions .badge[data-quiet] {
-      padding: 0 8px;
-    }
-
-    .topActions .badge[data-quiet] .badgeText {
-      display: none;
     }
 
     .sheet {

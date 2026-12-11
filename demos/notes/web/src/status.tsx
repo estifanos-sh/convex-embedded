@@ -50,8 +50,8 @@ export function useSync(): Sync {
 }
 
 /**
- * Sync as the mobile apps' badge: its icon and a word or two, always shown, which opens Settings.
- * State is words; only a stop reads in the error colour.
+ * Sync as a quiet glyph that opens Settings, and a word or two beside it once all is not well
+ * (offline, sending, linked to a device); only a stop reads in the error colour.
  */
 export function Badge(): ReactElement {
   const sync = useSync();
@@ -62,6 +62,7 @@ export function Badge(): ReactElement {
       data-link={sync.link}
       data-quiet={sync.link === "synced" && sync.links === 0 ? "" : undefined}
       aria-label={phrase(sync)}
+      title={phrase(sync)}
       onClick={() => router.go({ kind: "settings" })}
     >
       <Icon name={glyph(sync)} size={18} />

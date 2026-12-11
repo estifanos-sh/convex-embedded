@@ -753,7 +753,7 @@ function SpaceLine(props: { space: Space }): ReactElement {
   ].join(" · ");
   return (
     <button
-      className="line glyphed"
+      className="line"
       type="button"
       disabled={home === undefined}
       onClick={() => home !== undefined && router.go({ kind: "page", id: home })}
@@ -770,7 +770,7 @@ function SpaceLine(props: { space: Space }): ReactElement {
 /** A sealed space this browser cannot open yet: its name is sealed with its pages. */
 function LockedSpaceLine(): ReactElement {
   return (
-    <div className="line glyphed">
+    <div className="line">
       <Icon name="sealed" size={18} className="lineGlyph" />
       <span className="lineTitle">Sealed space</span>
       <span className="lineSub">Opens once this browser is added</span>
@@ -795,7 +795,7 @@ function Refused(props: { page: Id<"pages"> }): ReactElement | null {
   if (refused === undefined || answer === undefined || answer === null) return null;
   return (
     <button
-      className="line glyphed"
+      className="line"
       type="button"
       onClick={() => {
         router.go({ kind: "page", id: props.page });
