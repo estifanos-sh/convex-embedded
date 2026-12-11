@@ -181,6 +181,9 @@ struct Peer {
     token: String,
     /// The routes the device's rooms report: none once no room seats it.
     rooms: usize,
+    /// The slot reads the host holds unanswered, each `(op, name)`, while it holds any: a host
+    /// whose keystore answers late, as Android's does.
+    unanswered: Option<Vec<(u32, String)>>,
     /// The rooms' members the `peers` report last named (docs/spec/sync/peers.yaml, Observed).
     seats: Vec<binding::PeersRoom>,
     /// The vault's newest log as the device verified it: its length and member accounts.
@@ -214,6 +217,7 @@ impl Peer {
             traces: Vec::new(),
             token: token(user),
             rooms: 0,
+            unanswered: None,
             seats: Vec::new(),
             vault: None,
             inbox: Vec::new(),
@@ -510,6 +514,10 @@ impl World {
                 CoreEffect::Slot {
                     op, name, count, ..
                 } => {
+                    if let Some(unanswered) = &mut peer.unanswered {
+                        unanswered.push((op, name));
+                        continue;
+                    }
                     if let Some(count) = count
                         && peer.slots.contains_key(&name)
                         && peer.markers.get(&name).is_none_or(|marked| *marked > count)
@@ -1491,6 +1499,7 @@ fn scenario(pack: &str, program: &str, dir: &Path, judged: &mut Judged) -> Resul
     );
     own_refused(&mut world, &vault, judged)?;
     carried(&mut world, pack, dir, &vault, judged)?;
+    unloaded(&mut world, pack, dir, &vault, judged)?;
     accounted(&mut world, judged)?;
     halfopen(&mut world, &vault, judged)?;
     reset(&mut world, &vault, judged)?;
@@ -1839,6 +1848,75 @@ fn carried(
         ),
     );
     world.network(0, true)
+}
+
+/// docs/spec/sync/peers.yaml, Keyrings, Room: alice's third device, whose host answers its slot
+/// reads late, holds the vault row while its keys cannot load, then has its slot answered and is
+/// approved: its keys meet the row they found held as they load, so it is seated in the vault's
+/// room with no later change of the row.
+fn unloaded(
+    world: &mut World,
+    pack: &str,
+    dir: &Path,
+    vault: &Value,
+    judged: &mut Judged,
+) -> Result<(), String> {
+    let mut third = Peer::new("alice", 4, Driven::apart(pack, &dir.join("alice-third"))?);
+    third.unanswered = Some(Vec::new());
+    third.boot()?;
+    world.peers.push(third);
+    let at = world.peers.len() - 1;
+    world.settle()?;
+    let held = world.hold(at, vault);
+    let peer = world.peers.get_mut(at).ok_or("no such device")?;
+    let unloaded = peer.state.clone();
+    for (op, name) in peer.unanswered.take().unwrap_or_default() {
+        let secret = peer.slots.get(&name).cloned();
+        peer.inbox.push(CoreInput::Slotted {
+            op,
+            secret,
+            failure: None,
+        });
+    }
+    world.settle()?;
+    let request = world
+        .call(at, CallKind::Query, "_embedded/keys:state", &object(&[]))
+        .and_then(|state| {
+            state
+                .get("request")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "the third device shows no request".to_owned())
+        });
+    let approved = held.and(request).and_then(|text| {
+        world
+            .call(
+                0,
+                CallKind::Mutation,
+                "_embedded/keys:unlock",
+                &object(&[("value", Value::String(text))]),
+            )
+            .map(drop)
+    });
+    let settled = approved.and_then(|()| world.settle());
+    let id = vault.as_str().unwrap_or_default();
+    let third = world.peers.get(at);
+    judged.check(
+        "unloaded",
+        settled.is_ok() && third.is_some_and(|third| third.seats.iter().any(|room| room.audience == id)),
+        format!(
+            "the third device held the vault row while its keys were {unloaded:?}, then was approved ({}): keys {}, rings [{}], rooms {:?}",
+            settled.as_ref().map_or_else(Clone::clone, |()| "approved".to_owned()),
+            third.map_or("", |third| third.state.as_str()),
+            third.map_or_else(String::new, |third| third.rings.join("; ")),
+            third.map_or_else(Vec::new, |third| third
+                .seats
+                .iter()
+                .map(|room| room.audience.clone())
+                .collect()),
+        ),
+    );
+    Ok(())
 }
 
 /// docs/spec/sync/peers.yaml, Carried, Scope: a plain row, an account scope's, that alice's second

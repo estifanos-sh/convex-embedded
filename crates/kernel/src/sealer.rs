@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, Failure, KeysDevice, KeysReport, KeysState};
 use seal::Entropy;
-use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld};
+use storage::{EmbeddedStore, KeyringDeleted, KeyringMember, KeyringsHeld, ReadSpec, StorageError};
 use value::{Limits, Reader, RowId, Tag, Validator, Value};
 
 pub(crate) use files::{Plain, Unread};
@@ -417,6 +417,41 @@ impl Sealer {
         self.load(store, partition, seed)
     }
 
+    /// docs/spec/sync/peers.yaml, Keyrings
+    fn held_audiences(&self, store: &EmbeddedStore) -> Result<Vec<(String, String)>, StorageError> {
+        let tables: BTreeSet<&str> = self
+            .readers
+            .values()
+            .map(|readers| readers.table.as_str())
+            .chain(
+                self.fields
+                    .values()
+                    .flatten()
+                    .map(|field| field.table.as_str()),
+            )
+            .collect();
+        let mut met = Vec::new();
+        for table in tables {
+            let mut spec = ReadSpec {
+                table: table.to_owned(),
+                ..ReadSpec::default()
+            };
+            loop {
+                let (rows, next) = store.doc().page().read(&spec)?;
+                for row in rows.iter() {
+                    if let Ok(id) = row.id()
+                        && let Some(held) = hosted(store, table, &id)
+                    {
+                        met.push((table.to_owned(), held));
+                    }
+                }
+                let Some(next) = next else { break };
+                spec.resume_after_key = Some(next);
+            }
+        }
+        Ok(met)
+    }
+
     /// The keys of `partition` loaded from what `store` holds, every log verified and every
     /// generation opened under `seed`: once a partition, so out of line from the turn's check
     /// (docs/engineering/size.yaml, Compiles).
@@ -447,6 +482,10 @@ impl Sealer {
             Ok(keys) => keys,
             Err(error) => return self.fail(INVARIANT, unloaded(&error)),
         };
+        let met = match self.held_audiences(store) {
+            Ok(met) => met,
+            Err(error) => return self.fail(error.code(), error.into()),
+        };
         if self.held.failure().is_some() {
             self.restated = true;
         }
@@ -461,6 +500,9 @@ impl Sealer {
             );
             keys.label(&self.label);
             keys.sealers.clone_from(&self.sealers);
+            for (table, row) in &met {
+                self.keyed |= keys.met(table, row);
+            }
             for ((table, id), (audience, user)) in &self.members {
                 if let Some(readers) = self.readers.get(table) {
                     let row =
