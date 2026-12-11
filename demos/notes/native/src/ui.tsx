@@ -83,7 +83,10 @@ export function Button({
   );
 }
 
-/** A region with nothing in it: what it is, a line on what fills it, and one action. */
+/**
+ * A region with nothing in it: what it is, a line on what fills it, and its actions side by side,
+ * all from the leading edge, as Swift's and Android's are.
+ */
 export function Empty({
   title,
   body,
@@ -97,7 +100,7 @@ export function Empty({
   return (
     <View style={styles.empty}>
       <Text style={[text.body, styles.emptyTitle]}>{title}</Text>
-      <Text style={[text.subhead, styles.muted, styles.center]}>{body}</Text>
+      <Text style={[text.subhead, styles.muted]}>{body}</Text>
       {children === undefined ? null : <View style={styles.emptyAction}>{children}</View>}
     </View>
   );
@@ -372,14 +375,14 @@ function sheet(colors: Palette) {
     busy: { opacity: 0.7 },
     empty: {
       flexGrow: 1,
-      alignItems: "center",
+      alignItems: "flex-start",
       justifyContent: "center",
       gap: space.xs,
       paddingHorizontal: space.xxl,
       paddingVertical: space.xxxl,
     },
-    emptyTitle: { fontWeight: "600", color: colors.content.primary, textAlign: "center" },
-    emptyAction: { marginTop: space.lg, alignSelf: "stretch" },
+    emptyTitle: { fontWeight: "600", color: colors.content.primary },
+    emptyAction: { marginTop: space.lg, flexDirection: "row", alignItems: "center", gap: space.sm },
     loading: {
       flexGrow: 1,
       minHeight: 120,
