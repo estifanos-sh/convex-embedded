@@ -1,4 +1,5 @@
 import { Hex } from "../lib/digest";
+import { Partition } from "../lib/partition";
 import type { Id, MutationCtx } from "./server";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
 import type { Appended, Keyring } from "../../../../docs/spec/sync/keys.yaml";
@@ -17,7 +18,7 @@ export class Joined {
   constructor(
     private readonly ctx: MutationCtx,
     /** The account log's user; none for a log no principal owns, which unlists nothing. */
-    private readonly principal: string | undefined,
+    private readonly user: string | undefined,
   ) {}
 
   /** The members the keyring holds joined, one range. */
@@ -69,7 +70,11 @@ export class Joined {
       .query("directory")
       .withIndex("by_key", (q) => q.eq("key", member))
       .unique();
-    if (listed !== null && this.principal !== undefined && listed.principal === this.principal) {
+    if (
+      listed !== null &&
+      this.user !== undefined &&
+      listed.principal === Partition.encode(this.user)
+    ) {
       await this.ctx.db.delete("directory", listed._id);
       for (const published of await this.ctx.db
         .query("published")

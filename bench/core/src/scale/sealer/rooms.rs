@@ -268,7 +268,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
             .members()
             .any(|member| member == account_member(bob_root))
             && verified.basis(&bob_root) == Some(&[alice_root][..])
-            && verified.invited_by(&invite, &text.key()?, &inviter),
+            && verified.invited_by(&invite, &text.key()?, text.holder()?.public(), &inviter),
     );
     counted.escrow = u64::from(
         Log::verify(&room, &logs)?
@@ -324,10 +324,16 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         },
     )?;
     let held = Log::verify(&forged, &logs)?;
-    counted.resigned = u64::from(!held.invited_by(&resigned, &text.key()?, &inviter));
+    counted.resigned =
+        u64::from(!held.invited_by(&resigned, &text.key()?, text.holder()?.public(), &inviter));
     counted.forged = u64::from(
-        !held.invited_by(&invite, &text.key()?, &inviter)
-            && Log::verify(&honest, &logs)?.invited_by(&invite, &text.key()?, &inviter),
+        !held.invited_by(&invite, &text.key()?, text.holder()?.public(), &inviter)
+            && Log::verify(&honest, &logs)?.invited_by(
+                &invite,
+                &text.key()?,
+                text.holder()?.public(),
+                &inviter,
+            ),
     );
     Ok(counted)
 }

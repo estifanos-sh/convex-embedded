@@ -161,8 +161,13 @@ export class Keyrings {
       return v.union(v.object({ public: v.bytes() }), v.null());
     },
     handler: async (ctx, read) => {
-      await Keyrings.#principal(ctx);
-      return ctx.runQuery(this.component.directory.published, read);
+      const principal = await Principal.open(ctx);
+      if (principal === undefined)
+        throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
+      return ctx.runQuery(this.component.directory.published, {
+        ...read,
+        principal: principal.key,
+      });
     },
   });
 
@@ -189,6 +194,6 @@ export class Keyrings {
     const principal = await Principal.open(ctx);
     if (principal === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "a keyring is read and written signed in");
-    return principal.user ?? principal.identity.tokenIdentifier;
+    return principal.name;
   }
 }

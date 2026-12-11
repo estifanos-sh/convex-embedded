@@ -278,24 +278,17 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     }]);
     let device = Device::new(&seed).map_err(fail)?;
     for _ in 0..others {
+        let other = Device::new(&entropy.draw()).map_err(fail)?;
         let added = Entry::signed(
             &device,
             deployment.head()?,
             None,
-            Op::Add {
-                member: seal::layout::Member {
-                    kind: Kind::Device,
-                    key: Device::new(&entropy.draw()).map_err(fail)?.key(),
-                },
-                recipient: None,
-                via: Vec::new(),
-                public: Some(
-                    Device::new(&entropy.draw())
-                        .map_err(fail)?
-                        .holder()
-                        .published()
-                        .clone(),
-                ),
+            Op::Approved {
+                member: other.key(),
+                proof: seal::Request::new(&other, &root)
+                    .and_then(|request| request.proof(&root))
+                    .map_err(fail)?,
+                public: other.holder().published().clone(),
             },
         )
         .map_err(fail)?;

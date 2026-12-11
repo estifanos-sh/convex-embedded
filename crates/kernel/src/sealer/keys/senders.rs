@@ -1,8 +1,9 @@
 //! docs/spec/sync/keys.yaml, Sender, Trusted
 
 use super::{
-    Audience, BTreeSet, Bound, Digest, Entropy, Found, HANDLE, KEY_ID, Key, KeyringDeleted, Keys,
-    Log, Name, Place, Resolve, Sender, Unopened, audience_name, pending, removed_since, sender_of,
+    Audience, BTreeSet, Bound, Digest, Entropy, Found, HANDLE, Hex, KEY_ID, Key, KeyringDeleted,
+    KeyringSender, Keys, Log, Name, Place, Resolve, Sender, Unopened, audience_name, pending,
+    removed_since, sender_of,
 };
 
 impl Keys {
@@ -216,6 +217,15 @@ impl Keys {
                 &record,
             ) {
                 audience.own = Some((at, key.clone()));
+                // docs/spec/sync/keys.yaml, Held
+                if audience.arrived.remove(&(at, id)) {
+                    self.unkept.senders.push(KeyringSender {
+                        root,
+                        key: generation_id,
+                        sender: Hex::encode(&id),
+                        bytes,
+                    });
+                }
                 return Ok(key);
             }
         }
@@ -351,10 +361,20 @@ impl Keys {
                     continue;
                 }
                 Err(_) => {
+                    held.arrived.remove(&(at, *id));
                     held.unverified.insert((at, *id));
                     continue;
                 }
             };
+            // docs/spec/sync/keys.yaml, Held
+            if held.arrived.remove(&(at, *id)) {
+                self.unkept.senders.push(KeyringSender {
+                    root,
+                    key: *generation_key.id(),
+                    sender: Hex::encode(id),
+                    bytes: bytes.clone(),
+                });
+            }
             self.counted.unwrapped += 1;
             opened = opens(&root, &key);
             held.senders.insert((at, *id), key);

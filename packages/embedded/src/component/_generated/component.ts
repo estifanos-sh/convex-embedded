@@ -669,7 +669,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       published: FunctionReference<
         "query",
         "internal",
-        { name: string },
+        { name: string; principal: string },
         { public: ArrayBuffer } | null,
         Name
       >;
@@ -686,9 +686,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           key: string;
           principal: string;
-          published: { name: string; public: ArrayBuffer };
+          published: ArrayBuffer;
           relay?: string;
           replica: string;
+          user: string;
         },
         null,
         Name

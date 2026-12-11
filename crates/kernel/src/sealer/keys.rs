@@ -424,7 +424,7 @@ impl Ring {
 /// docs/spec/sync/sealer.yaml, Opened
 struct Account {
     root: Digest,
-    opened: Option<(Key, Holder)>,
+    opened: (Key, Holder),
     /// docs/spec/sync/sealer.yaml, Opened
     older: BTreeMap<[u8; 32], (Key, Holder)>,
 }
@@ -489,6 +489,8 @@ struct Audience {
     opened: BTreeMap<u32, (Key, Holder)>,
     /// docs/spec/sync/sealer.yaml, Opened
     records: BTreeMap<u32, BTreeMap<[u8; KEY_ID], Vec<u8>>>,
+    /// docs/spec/sync/keys.yaml, Held
+    arrived: BTreeSet<(u32, [u8; KEY_ID])>,
     /// docs/spec/sync/sealer.yaml, Opened
     senders: BTreeMap<(u32, [u8; KEY_ID]), Key>,
     /// docs/spec/sync/sealer.yaml, Opened
@@ -533,6 +535,7 @@ impl Audience {
             wrap: Asked::Unanswered,
             opened: BTreeMap::new(),
             records: BTreeMap::new(),
+            arrived: BTreeSet::new(),
             senders: BTreeMap::new(),
             unverified: BTreeSet::new(),
             own: None,
@@ -1025,7 +1028,7 @@ impl Keys {
                     newest: self
                         .account
                         .as_ref()
-                        .is_some_and(|account| account.root == *root && account.opened.is_some()),
+                        .is_some_and(|account| account.root == *root),
                 });
             }
         }

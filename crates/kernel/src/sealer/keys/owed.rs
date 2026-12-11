@@ -1,9 +1,9 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    APPEND, Account, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed,
-    KeyringProposed, KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Reader, STAGED,
-    Settled, Unopened, Value, Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
+    APPEND, BTreeSet, Debt, Digest, Entry, Filed, Held, Hex, KEY_ID, KeyringOwed, KeyringProposed,
+    KeyringWrap, Keys, Log, Name, Object, Op, Owed, Proposed, Reader, STAGED, Settled, Unopened,
+    Value, Wraps, bytes_of, fixed, owing, settled, staging, text, wrap_of,
 };
 
 impl Keys {
@@ -27,15 +27,11 @@ impl Keys {
 
     /// docs/spec/sync/keys.yaml, Held
     pub(super) fn unkeyed(&self) -> Option<bool> {
-        match &self.account {
-            Some(Account {
-                opened: Some(_), ..
-            }) => None,
-            Some(account) => Some(
-                self.account_wraps
-                    .get(&account.root)
-                    .is_some_and(Wraps::answered),
-            ),
+        if self.account.is_some() {
+            return None;
+        }
+        match self.opening() {
+            Some(root) => Some(self.account_wraps.get(&root).is_some_and(Wraps::answered)),
             None => Some(match &self.found {
                 None => false,
                 Some(roots) if roots.is_empty() => self.halted().is_some(),
@@ -352,7 +348,7 @@ impl Keys {
         let own = self
             .account
             .as_ref()
-            .and_then(|account| Some((account.root, &account.opened.as_ref()?.1)));
+            .map(|account| (account.root, &account.opened.1));
         // docs/spec/sync/keys.yaml, Paged
         let rekeyed = rekeys.zip(own).and_then(|(id, (account, holder))| {
             let row = staged

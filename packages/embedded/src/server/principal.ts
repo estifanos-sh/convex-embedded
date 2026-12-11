@@ -1,8 +1,6 @@
 import type { GenericDataModel, GenericQueryCtx, UserIdentity } from "convex/server";
 
-import { Hasher, Hex } from "../lib/digest";
-import { Domain } from "../lib/domain";
-import { EmbeddedInvalidArgumentError } from "../lib/error";
+import { Partition } from "../lib/partition";
 import { GET_SESSION, Session } from "./session";
 import type { Capability } from "../../../../docs/spec/fields/disclosure.yaml";
 import type { Principal as Rule } from "../../../../docs/spec/sync/auth/partitions.yaml";
@@ -38,12 +36,13 @@ export class Principal {
     return typeof user === "string" ? new Principal(identity, user) : undefined;
   }
 
+  /** {@link Rule} */
+  get name(): string {
+    return this.user ?? this.identity.tokenIdentifier;
+  }
+
   /** The key of the partition the principal's data lives in. */
   get key(): string {
-    const principal = this.user ?? this.identity.tokenIdentifier;
-    const bytes = new TextEncoder().encode(principal);
-    if (new TextDecoder().decode(bytes) !== principal)
-      throw new EmbeddedInvalidArgumentError("a principal is not well-formed text");
-    return `ik_${Hex.encode(new Hasher(Domain.AUTHENTICATED_IDENTITY).bytes(bytes).finish())}`;
+    return Partition.encode(this.name);
   }
 }

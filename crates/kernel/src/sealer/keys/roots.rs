@@ -281,7 +281,7 @@ impl Keys {
             self.unkept.wraps.push(wrap);
             self.account = Some(Account {
                 root,
-                opened: Some(opened),
+                opened,
                 older: BTreeMap::new(),
             });
             return Ok(());

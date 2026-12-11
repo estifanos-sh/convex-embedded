@@ -553,9 +553,14 @@ export default defineSchema({
     .index("by_principal", ["principal", "index"])
     .index("by_writer", ["writer"]),
   /** {@link Published}, {@link Requested} */
-  published: defineTable({ key: v.string(), name: v.string(), public: v.bytes() })
+  published: defineTable({
+    key: v.string(),
+    principal: v.string(),
+    name: v.string(),
+    public: v.bytes(),
+  })
     .index("by_key", ["key"])
-    .index("by_name", ["name"]),
+    .index("by_principal_and_name", ["principal", "name"]),
   /**
    * A room record's reference ({@link Ranked}): 60 B read from the signed header its push carried,
    * which names the record, verified under the key the room's logs give its author, beside the

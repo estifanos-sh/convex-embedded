@@ -223,9 +223,16 @@ Anchored:
     adds again, signed by the
     re-keying device and wrapped the new generation, each such member whose membership row that
     device holds (Added), so a member honestly added by a device since removed keeps the audience;
-    one whose row it holds none of stays removed. A member removed past the first `Key` by a device
+    one whose row it holds none of stays removed. A membership row names a user and never which
+    root is that user's, and a user has one root (Trusted), so a row adds again one root of its
+    user and none while another root of that user stands a member the removed device did not add,
+    the re-keying device's own account among them: of several roots of one user the removed device
+    added, only one the re-keying device pins directly, so a second root a stolen device
+    added for a member's user, its own account's user included, holds no generation past the
+    re-key. A member removed past the first `Key` by a device
     the log of the account it signed for no longer holds is added again by the same append, signed
-    and wrapped alike, while the re-keying device holds its membership row, for a `Remove` signed
+    and wrapped alike, while the re-keying device holds its membership row and no other root of
+    its user stands a member, for a `Remove` signed
     in that backdated window is no more its account's than such an `Add`. A device signs on an
     audience only as every verifier admits it: behind no anchor of its account the log holds, its
     own account's log holding the generation the audience's newest `Key` wraps it at, and a device
@@ -481,7 +488,15 @@ Approved:
     it. The device it names takes the generation it wraps, as its own, only when the proof is the
     one its own secret for that log's root makes: one whose proof fails leaves it locked, so a
     deployment that roots a forged account for its user and approves it there, holding no secret
-    shown only on its screen, unlocks nothing. It then labels itself in its first append after
+    shown only on its screen, unlocks nothing. No other entry a device did not sign enters it: a
+    device takes an account as its own, at an answer or a reopen, only when that account's log
+    names it a current device under the public its own seed expands to (sync/seal.yaml,
+    Published) and either holds this proof for it or an entry the device itself signed while a
+    device there (its root, or its first append after a link or a recovery admitted it), and a
+    plain `Add` of a device is admitted only signed by the link member (Linked), never by a
+    device, so no log the deployment roots and extends alone names a device into it. A device
+    holding an account takes no other root's generation, whatever log of its user the deployment
+    answers; it leaves its account only by its own act (Unlock). It then labels itself in its first append after
     (Labeled). No generation is rotated and no link is spent: an add never re-keys, and Linked's
     link counts its link member's `Add` alone (`lean/Embedded/Approve.lean`, `adds_read`,
     `prefix_refused`, `forged_locked`, `approved_unlocks`).
@@ -1224,7 +1239,10 @@ Ordered:
 Held:
   rule: >-
     A device keeps, in its store under the signed-in user's partition, every keyring log, wrap and
-    sender record the deployment answered it, as the bytes arrived once it verified them, each
+    sender record the deployment answered it, as the bytes arrived once it verified them (a log's
+    entries as its verifier admits them, a wrap once it opens under a key the device holds, a sender
+    record once its signature and its key verify under the generation it names; until then each is
+    held in memory alone and a store never holds one that did not), each
     `Key` beside the recipients it filed (Staged), and never an opened key: at each open it verifies its logs again and opens each generation's wrap under
     the device key its slot holds, so a store copied without its slot opens nothing. Each log entry
     is filed with the chain digest and era its verification reached at it, so a room reads a frame's

@@ -366,11 +366,17 @@ fn anchored(entries: &[KeyringEntry]) -> Result<Anchor, String> {
     clippy::too_many_lines,
     reason = "one removed device's entries before, past and backdated across its removal"
 )]
-fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, String> {
+fn window(
+    seed: Digest,
+    k: usize,
+    dir: &Path,
+    held_row: bool,
+    user: &str,
+) -> Result<Window, String> {
     let mut entropy = Entropy::new(seed);
     let owner = Account::new(&mut entropy, "owner").map_err(fail)?;
     let b = Account::with(&mut entropy, "member0", 1).map_err(fail)?;
-    let attacker = Account::new(&mut entropy, "attacker").map_err(fail)?;
+    let attacker = Account::new(&mut entropy, user).map_err(fail)?;
     let intruder = Account::new(&mut entropy, "intruder").map_err(fail)?;
     let guest = Account::new(&mut entropy, "guest").map_err(fail)?;
     let mut fillers = Vec::with_capacity(k.saturating_sub(1));
@@ -399,7 +405,7 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
     let mut rotated = deployed(&held);
     let store = keyed(
         dir,
-        &format!("scale-sealer-window-{k}-{held_row}"),
+        &format!("scale-sealer-window-{k}-{held_row}-{user}"),
         &copied(&held),
     )?;
     let mut a = Sealing::reopen(&owner.seed, "owner", &store, owner.seed)?;
@@ -425,15 +431,38 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
         &key,
         (b_root, b.published.clone()),
     )?);
-    let mut device_d = Sealing::load(d_seed, "member0", d_held)?;
     let before = b.anchor().map_err(fail)?;
-    device_d.add(
-        (TABLE, &row(0)),
-        "attacker",
-        attacker.root().map_err(fail)?,
-        false,
-    )?;
-    rotated.ordered(&mut device_d, None)?;
+    if user == "attacker" {
+        let mut device_d = Sealing::load(d_seed, "member0", d_held)?;
+        device_d.add(
+            (TABLE, &row(0)),
+            user,
+            attacker.root().map_err(fail)?,
+            false,
+        )?;
+        rotated.ordered(&mut device_d, None)?;
+    } else {
+        let log = rotated.logs.get_mut(&root).ok_or("the audience's log")?;
+        let entry = Entry::signed(
+            d,
+            log.head()?,
+            Some(before.clone()),
+            Op::Add {
+                member: Member {
+                    kind: Kind::Account,
+                    key: attacker.root().map_err(fail)?,
+                },
+                recipient: Some(attacker.public),
+                via: Vec::new(),
+                public: None,
+            },
+        )
+        .map_err(fail)?;
+        log.entries.push(KeyringEntry {
+            bytes: encoded(&entry, Entry::encode),
+            recipients: Vec::new(),
+        });
+    }
 
     let mut b_own = KeyringsHeld::default();
     b.held(&mut entropy, true, &mut b_own).map_err(fail)?;
@@ -519,7 +548,7 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
     };
     let before_rekey = wraps(&rotated);
     if held_row {
-        a.deliver((TABLE, &row(0)), "attacker", "membership");
+        a.deliver((TABLE, &row(0)), user, "membership");
     }
     a.turn(&store)?;
     rotated.ordered(&mut a, None)?;
@@ -533,6 +562,17 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
     Ok(counted)
 }
 
+/// docs/spec/sync/keys.yaml, Anchored, Trusted: a removed device's `Add` of a second root of
+/// `user`, whose membership row the re-keying device holds: the wraps the re-key past the removal
+/// made to that root, for a user whose own root stands a member and for the re-keying device's
+/// own user.
+pub(super) fn seconded(dir: &Path) -> Result<(u64, u64), String> {
+    Ok((
+        window([56; 32], 3, dir, true, "member1")?.carried,
+        window([57; 32], 3, dir, true, "owner")?.carried,
+    ))
+}
+
 /// The rotated accounts' gates and counted lines, and whether they hold.
 #[expect(clippy::too_many_lines, reason = "one gate after another")]
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
@@ -543,12 +583,12 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let lying = (lied([50; 32], n, true)?, lied([51; 32], m, true)?);
     let (small, large) = (moved([52; 32], n, &dir)?, moved([53; 32], m, &dir)?);
     let (narrow, wide) = (
-        window([54; 32], n, &dir, false)?,
-        window([55; 32], m, &dir, false)?,
+        window([54; 32], n, &dir, false, "attacker")?,
+        window([55; 32], m, &dir, false, "attacker")?,
     );
     let (kept_narrow, kept_wide) = (
-        window([54; 32], n, &dir, true)?,
-        window([55; 32], m, &dir, true)?,
+        window([54; 32], n, &dir, true, "attacker")?,
+        window([55; 32], m, &dir, true, "attacker")?,
     );
     let holds = |at: &Moved, k: usize| {
         at.waited == expected(k)

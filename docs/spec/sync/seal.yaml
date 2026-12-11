@@ -230,10 +230,14 @@ Requested:
     public itself the device writes with its directory row (sync/peers.yaml, Members), which a
     locked device holding a `Session` open lists without keys: the deployment keeps it as a
     document of its own beside the row, written and dropped with it, so no directory read carries
-    it, and answers `_embedded/keyrings:published` with the one a name names, one indexed read.
+    it, names it itself from its bytes (a caller names none, and bytes that are no public layout
+    are refused `EMBEDDED_PEER_REFUSED`), holds one public a name under a principal, and answers
+    `_embedded/keyrings:published` with the one a name names among the caller's own principal's
+    devices, one indexed read, and no other principal's.
     The approving device reads it by the request's name, online, and takes it only when its name
     is the request's, so the QR still pins the key and a deployment that answers another public
-    is refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing. An `Approved` proof is HMAC-SHA256
+    is refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing, as is a request whose public the
+    deployment answers none or refuses: the call ends then, never waiting on another answer. An `Approved` proof is HMAC-SHA256
     under the secret of the root, the device key and its public's name (sync/keys.yaml,
     Approved), checked in constant time, so a public no camera read is never taken for the
     device's.

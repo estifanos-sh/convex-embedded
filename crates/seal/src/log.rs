@@ -250,6 +250,8 @@ pub struct Log {
     labels: BTreeMap<[u8; 32], Labeled>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Approved
     approvals: BTreeMap<[u8; 32], [u8; 32]>,
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Approved
+    signers: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
     invites: BTreeMap<Digest, Invite>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Trusted, Added
@@ -329,11 +331,13 @@ impl Log {
         let mut pending = Vec::new();
         let mut joining = Vec::new();
         let mut tenure = BTreeMap::new();
+        let mut signers = BTreeSet::new();
         match (name, member.kind, &first.body.anchor, public) {
             (Name::Account { .. }, Kind::Device, None, Some(_))
                 if first.body.signer == member.key =>
             {
                 tenure.insert(member.key, vec![(0, u64::MAX)]);
+                signers.insert(member.key);
             }
             (Name::Audience { .. }, Kind::Account, Some(anchor), None) => {
                 pending.push((first.body.signer, anchor.clone()));
@@ -377,6 +381,7 @@ impl Log {
             reappended: 0,
             labels: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            signers,
             invites: BTreeMap::new(),
             bases: BTreeMap::new(),
             named: BTreeMap::new(),
@@ -418,6 +423,9 @@ impl Log {
                     return Err(SealError::malformed("an account entry's anchor"));
                 }
                 self.own(entry)?;
+                if self.members.get(&entry.body.signer) == Some(&Kind::Device) {
+                    self.signers.insert(entry.body.signer);
+                }
                 self.tips.push(tip);
             }
             Name::Audience { .. } => {
@@ -448,10 +456,7 @@ impl Log {
                     public: Some(public),
                 },
                 Kind::Device,
-            ) if via.is_empty()
-                && (member.kind == Kind::Device
-                    || (member.kind == Kind::Recovery && !self.holds(Kind::Recovery))) =>
-            {
+            ) if via.is_empty() && member.kind == Kind::Recovery && !self.holds(Kind::Recovery) => {
                 self.add(member)?;
                 self.publish(member.key, public)?;
             }
@@ -566,6 +571,7 @@ impl Log {
         }
         self.members = BTreeMap::from([(*signer, Kind::Recovery), (*keep, Kind::Device)]);
         self.approvals.retain(|device, _| device == keep);
+        self.signers.clear();
         self.keys = Keys::Reset;
         Ok(())
     }
@@ -1379,6 +1385,7 @@ impl Log {
         if member.kind == Kind::Device {
             close(&mut self.tenure, &member.key, self.length);
             self.approvals.remove(&member.key);
+            self.signers.remove(&member.key);
         }
         if let Keys::Keyed(coded) = &mut self.keys
             && coded.as_ref().is_some_and(|coded| coded.key == member.key)
@@ -1419,6 +1426,12 @@ impl Log {
         self.approvals.get(device)
     }
 
+    /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Approved
+    #[must_use]
+    pub fn signed(&self, device: &[u8; 32]) -> bool {
+        self.signers.contains(device)
+    }
+
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Labeled
     #[must_use]
     pub fn label(&self, device: &[u8; 32]) -> Option<&Labeled> {
@@ -1434,10 +1447,16 @@ impl Log {
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
     #[must_use]
-    pub fn invited_by(&self, invite: &Digest, key: &[u8; 32], inviter: &Fingerprint) -> bool {
-        self.invites
-            .get(invite)
-            .is_some_and(|held| held.key == *key && inviter.names(&held.by))
+    pub fn invited_by(
+        &self,
+        invite: &Digest,
+        key: &[u8; 32],
+        recipient: &[u8; 32],
+        inviter: &Fingerprint,
+    ) -> bool {
+        self.invites.get(invite).is_some_and(|held| {
+            held.key == *key && held.recipient == *recipient && inviter.names(&held.by)
+        })
     }
 
     /// docs/spec/sync/seal.yaml, Verifier

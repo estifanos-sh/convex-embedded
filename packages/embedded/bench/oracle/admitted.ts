@@ -6,18 +6,26 @@
  * version; its own row write is then refused `EMBEDDED_PEER_REFUSED` `identity`; a later `Add`
  * lets it list again; and a `Reset` unlists every device it dismisses. A `Remove` in one
  * principal's account log never unlists another principal's row of the same key (principles.yaml,
- * Authorization). A key no account log seats lists as it always did: the relay admits a device
- * the directory lists, never a session.
+ * Authorization), nor refuses that key its own principal's row, and a seat another principal's
+ * log gives a key lets no device its own account removed list again. A row's principal is its
+ * partition key and a log's its user, as the product writes each, and a removed device's
+ * published public goes with its row ({@link Requested}). A key no account log seats lists as it
+ * always did: the relay admits a device the directory lists, never a session.
  */
 import { ConvexError, v } from "convex/values";
 
 import { Joined } from "../../src/component/joined";
 import { internalMutation } from "../../src/component/server";
 import { Hex } from "../../src/lib/digest";
+import { Partition } from "../../src/lib/partition";
+import { Published } from "../../src/lib/published";
+import { writePublic } from "../../src/lib/sealed";
+import { Writer } from "../../src/lib/writer";
 import { Registry } from "./registry";
 import { Versions } from "./store";
 import type { Admitted } from "../../../../docs/spec/sync/peers.yaml";
 import type { Appended } from "../../../../docs/spec/sync/keys.yaml";
+import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 const PRINCIPAL = "principal";
 
@@ -65,13 +73,33 @@ export class Admission {
     return (await this.#registry.query("directory:listed", { key })) === true;
   }
 
-  async #write(key: string, replica: string, principal = PRINCIPAL): Promise<string> {
+  /** A suite 2 public of its own for `key`, as a device publishes one beside its row. */
+  static #public(this: void, key: string): Uint8Array<ArrayBuffer> {
+    const bytes = new Uint8Array(1216);
+    bytes.set(Hex.decode(key) ?? new Uint8Array(0));
+    const out = new Writer();
+    writePublic(out, { suite: 2, key: bytes });
+    return out.finish().slice();
+  }
+
+  async #published(key: string, user = PRINCIPAL): Promise<boolean> {
+    const name = Published.decode(Admission.#public(key));
+    return (
+      (await this.#registry.query("directory:published", {
+        principal: Partition.encode(user),
+        name,
+      })) !== null
+    );
+  }
+
+  async #write(key: string, replica: string, user = PRINCIPAL): Promise<string> {
     try {
       await this.#registry.mutation("directory:write", {
-        principal,
+        principal: Partition.encode(user),
+        user,
         key,
         replica,
-        published: { name: key, public: new ArrayBuffer(0) },
+        published: Admission.#public(key).buffer,
       });
       return "written";
     } catch (error) {
@@ -81,9 +109,14 @@ export class Admission {
     }
   }
 
-  async #seat(member: string, op: "add" | "remove" | "reset", keyring?: string): Promise<string> {
+  async #seat(
+    member: string,
+    op: "add" | "remove" | "reset",
+    keyring?: string,
+    user = PRINCIPAL,
+  ): Promise<string> {
     const held = await this.#registry.mutation("admitted:seat", {
-      principal: PRINCIPAL,
+      principal: user,
       member,
       op,
       ...(keyring === undefined ? {} : { keyring }),
@@ -108,12 +141,21 @@ export class Admission {
     this.#expect("a sibling lists its key", await this.#write(sibling, "b2".repeat(16)), "written");
     await this.#seat(device, "remove", keyring);
     this.#expect("listed after its Remove commits", await this.#listed(device), false);
+    this.#expect("its public after its Remove commits", await this.#published(device), false);
     this.#expect("the sibling still listed", await this.#listed(sibling), true);
+    this.#expect("the sibling's public kept", await this.#published(sibling), true);
     this.#expect(
       "the removed device writes its row again",
       await this.#write(device, "a1".repeat(16)),
       "EMBEDDED_PEER_REFUSED identity",
     );
+    const other = await this.#seat(device, "add", undefined, "other");
+    this.#expect(
+      "the removed device, seated by another principal's log, writes its row again",
+      await this.#write(device, "a1".repeat(16)),
+      "EMBEDDED_PEER_REFUSED identity",
+    );
+    await this.#seat(device, "remove", other, "other");
     await this.#seat(device, "add", keyring);
     this.#expect(
       "after an Add seats it again",
@@ -133,6 +175,40 @@ export class Admission {
     await this.#seat(foreign, "add", keyring);
     await this.#seat(foreign, "remove", keyring);
     this.#expect("this principal's log removes that key", await this.#listed(foreign), true);
+    this.#expect(
+      "that key's own principal writes its row again",
+      await this.#write(foreign, "d4".repeat(16), "other"),
+      "written",
+    );
+    this.#expect(
+      "a public read by another principal than its device's",
+      await this.#published(foreign),
+      false,
+    );
+    this.#expect(
+      "a public read by its own principal",
+      await this.#published(foreign, "other"),
+      true,
+    );
+    this.#expect(
+      "a public that is no public layout",
+      await (async () => {
+        try {
+          await this.#registry.mutation("directory:write", {
+            principal: Partition.encode(PRINCIPAL),
+            user: PRINCIPAL,
+            key: "55".repeat(32),
+            replica: "e5".repeat(16),
+            published: new ArrayBuffer(3),
+          });
+          return "written";
+        } catch (error) {
+          if (!(error instanceof ConvexError)) throw error;
+          return String(Reflect.get(Object(error.data), "code"));
+        }
+      })(),
+      "EMBEDDED_PEER_REFUSED",
+    );
     this.#expect(
       "a key no account log seats",
       await this.#write(stranger, "c3".repeat(16)),

@@ -12,9 +12,7 @@ import { wireContractId } from "../contract/wire";
 import { unbase64 } from "../lib/base64";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
-import { EmbeddedError, hostedError, peerRefused, replicaRefused } from "../lib/error";
-import { Reader } from "../lib/reader";
-import { readPublic } from "../lib/sealed";
+import { hostedError, peerRefused, replicaRefused } from "../lib/error";
 import { record as recordOf } from "../lib/record";
 import {
   type Batch,
@@ -39,7 +37,6 @@ import type { Begin } from "../../../../docs/spec/sync/reset.md";
 import type { Forward } from "../../../../docs/spec/sync/push.yaml";
 import type { Carried as CarriedLaw } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Members } from "../../../../docs/spec/sync/peers.yaml";
-import type { Published } from "../../../../docs/spec/sync/seal.yaml";
 
 /** {@link Seeded}, {@link Begin}, {@link Forward} */
 const pushRequestValidator = () =>
@@ -183,37 +180,22 @@ export class Push {
     const { replicaId, key, relay, proof, published } = request;
     if (ReplicaId.decode(replicaId) === undefined) throw replicaRefused();
     wireContractId(request.contract);
-    const principal = (await Principal.open(ctx))?.key;
-    if (principal === undefined) throw peerRefused("A signed-out device holds no directory row.");
+    const caller = await Principal.open(ctx);
+    if (caller === undefined) throw peerRefused("A signed-out device holds no directory row.");
+    const principal = caller.key;
     const held = new Uint8Array(key);
     const signed = new Hasher(Domain.DIRECTORY).text(principal).fixed(held).finish();
     if (held.length !== 32 || !(await Push.#proves(key, proof, signed.slice())))
       throw peerRefused("A device key's proof of possession does not hold.");
-    const named = Push.#named(published);
-    if (named === undefined) throw peerRefused("A device's public is no public layout.");
     await ctx.runMutation(this.installation.component.directory.write, {
       principal,
+      user: caller.name,
       key: Hex.encode(held),
       ...(relay === undefined ? {} : { relay }),
       replica: replicaId,
-      published: { name: named, public: published },
+      published,
     });
     return null;
-  }
-
-  /** {@link Published} */
-  static #named(this: void, bytes: ArrayBuffer): string | undefined {
-    const input = new Reader(new Uint8Array(bytes));
-    try {
-      const { suite, key } = readPublic(input);
-      input.finish();
-      const number = new Uint8Array(4);
-      new DataView(number.buffer).setUint32(0, suite, true);
-      return Hex.encode(new Hasher(Domain.SEAL_RECIPIENT).fixed(number).bytes(key).finish());
-    } catch (error) {
-      if (error instanceof EmbeddedError) return undefined;
-      throw error;
-    }
   }
 
   static async #proves(

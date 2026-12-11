@@ -1,9 +1,9 @@
 //! docs/spec/sync/sealer.yaml, Asked
 
 use super::{
-    Account, Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found,
-    HANDLE, Hex, KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS,
-    StorageError, Value, WRAP, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
+    Asked, Audience, BTreeMap, BTreeSet, Digest, ENTRIES, EmbeddedStore, FIND, Found, HANDLE, Hex,
+    KEY_ID, KeyringUnsent, Keys, Log, Object, PAGE, RECIPIENTS, Ring, SENDERS, StorageError, Value,
+    WRAP, Wraps, args, fixed, float, ordinal, read, refused, roots_of, text,
 };
 
 impl Keys {
@@ -328,14 +328,11 @@ impl Keys {
                 audiences.extend(self.roots.get(&root).cloned());
             }
             self.pin();
-            if self
-                .account
-                .as_ref()
-                .is_none_or(|account| account.opened.is_none())
-                || self.stale()
-            {
+            if self.account.is_none() || self.stale() {
                 let wraps = std::mem::take(&mut self.account_wraps);
-                self.adopt(&mut wraps.values().flat_map(Wraps::held));
+                // docs/spec/sync/keys.yaml, Held
+                let adopted = self.adopt(&mut wraps.values().flat_map(Wraps::held));
+                self.unkept.wraps.extend(adopted);
                 self.account_wraps = wraps;
                 if self.unkeyed().is_none() {
                     audiences.extend(self.audiences.keys().cloned());
@@ -343,7 +340,8 @@ impl Keys {
             }
             for name in audiences {
                 self.verify_audience(&name);
-                self.open_audience(&name);
+                let opened = self.open_audience(&name);
+                self.unkept.wraps.extend(opened);
             }
             self.settle();
             self.anchor();
@@ -405,21 +403,13 @@ impl Keys {
                     self.unkept.wraps.push(wrap);
                 }
             } else if let Some(root) = account {
-                let own = self.account.get_or_insert(Account {
-                    root,
-                    opened: None,
-                    older: BTreeMap::new(),
-                });
-                if own.root == root {
-                    self.counted.adopted += 1;
-                    let public = *holder.public();
-                    if let Some(before) = own.opened.replace((key, holder))
-                        && *before.1.public() != public
-                    {
-                        own.older.insert(*before.1.public(), before);
-                    }
-                    self.unkept.wraps.push(wrap);
+                // docs/spec/sync/keys.yaml, Trusted
+                if self.account.as_ref().is_some_and(|own| own.root != root) {
+                    continue;
                 }
+                self.counted.adopted += 1;
+                self.open_account(root, (key, holder));
+                self.unkept.wraps.push(wrap);
             }
         }
     }
@@ -494,6 +484,8 @@ impl Keys {
             "link" | "rescue" => {
                 fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, &Value::Null))
             }
+            // docs/spec/sync/keys.yaml, Approved
+            "published" => fixed::<32>(rest).is_some_and(|name| self.act_unpublished(&name)),
             "escrow" => self.unescrowed(rest, refusal),
             _ => false,
         }

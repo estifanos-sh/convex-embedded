@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 
 import { peerRefused } from "../lib/error";
+import { Published } from "../lib/published";
 import { Writer } from "../sequence/id";
 import { Replicas } from "./sequenced/replicas";
 import { Keyrings } from "./keyring";
@@ -8,12 +9,12 @@ import { homeValidator, listedValidator } from "./listed";
 import { mutation, query } from "./server";
 import type { Admitted, Homes, Members } from "../../../../docs/spec/sync/peers.yaml";
 import type { Retired } from "../../../../docs/spec/mutations/admission.yaml";
-import type { Published, Requested } from "../../../../docs/spec/sync/seal.yaml";
+import type { Published as Rule, Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 export const experimental_reuseContext = true;
 
 /**
- * {@link Members}, {@link Published}: the row of the device key `key`, which the caller proved it holds under its live
+ * {@link Members}, {@link Rule}: the row of the device key `key`, which the caller proved it holds under its live
  * token as `principal`; one row a device, so the replica's row under an earlier key goes, and a
  * row that already says this writes nothing. A key's first row of a principal takes the author
  * index one past the principal's highest, which it keeps while it is listed, so no two of a
@@ -25,16 +26,19 @@ export const write = mutation({
   get args() {
     return {
       principal: v.string(),
+      user: v.string(),
       key: v.string(),
       relay: v.optional(v.string()),
       replica: v.string(),
-      published: v.object({ name: v.string(), public: v.bytes() }),
+      published: v.bytes(),
     };
   },
   get returns() {
     return v.null();
   },
-  handler: async (ctx, { principal, key, relay, replica, published }) => {
+  handler: async (ctx, { principal, user, key, relay, replica, published }) => {
+    const name = Published.decode(new Uint8Array(published));
+    if (name === undefined) throw peerRefused("A device's public is no public layout.");
     const writer = Writer.replica(replica).hex;
     const retiredWriter = await ctx.db
       .query("retired")
@@ -46,13 +50,16 @@ export const write = mutation({
       .first();
     if (retiredWriter !== null || retiredKey !== null)
       throw peerRefused("A retired replica, or a key one listed, holds no directory row.");
-    const seated = await ctx.db
-      .query("seats")
-      .withIndex("by_member_and_joined", (q) => q.eq("member", key))
-      .order("desc")
-      .first();
-    if (seated?.joined === false)
-      throw peerRefused("A device its account's log removed holds no directory row.");
+    for await (const account of ctx.db
+      .query("keyrings")
+      .withIndex("by_user", (q) => q.eq("user", user))) {
+      const seated = await ctx.db
+        .query("seats")
+        .withIndex("by_keyring_and_member", (q) => q.eq("keyring", account._id).eq("member", key))
+        .first();
+      if (seated?.joined === false)
+        throw peerRefused("A device its account's log removed holds no directory row.");
+    }
     const admission = await Replicas.row(ctx.db, writer);
     if (admission !== null && admission.identity !== principal)
       throw peerRefused("A directory row names a replica of another principal.");
@@ -68,13 +75,20 @@ export const write = mutation({
           .collect())
           await ctx.db.delete("published", gone._id);
       }
+    const named = await ctx.db
+      .query("published")
+      .withIndex("by_principal_and_name", (q) => q.eq("principal", principal).eq("name", name))
+      .unique();
+    if (named !== null && named.key !== key)
+      throw peerRefused("A device's public is another of its principal's keys' already.");
     const kept = await ctx.db
       .query("published")
       .withIndex("by_key", (q) => q.eq("key", key))
       .unique();
-    const document = { key, ...published };
+    const document = { key, principal, name, public: published };
     if (kept === null) await ctx.db.insert("published", document);
-    else if (kept.name !== published.name) await ctx.db.replace("published", kept._id, document);
+    else if (kept.name !== name || kept.principal !== principal)
+      await ctx.db.replace("published", kept._id, document);
     const held = await ctx.db
       .query("directory")
       .withIndex("by_key", (q) => q.eq("key", key))
@@ -129,19 +143,19 @@ export const homes = query({
   handler: async (ctx, { principal, root, keys }) => new Keyrings(ctx).homes(principal, root, keys),
 });
 
-/** {@link Published}, {@link Requested} */
+/** {@link Rule}, {@link Requested} */
 export const published = query({
   get args() {
-    return { name: v.string() };
+    return { principal: v.string(), name: v.string() };
   },
   get returns() {
     return v.union(v.object({ public: v.bytes() }), v.null());
   },
-  handler: async (ctx, { name }) => {
+  handler: async (ctx, { principal, name }) => {
     const held = await ctx.db
       .query("published")
-      .withIndex("by_name", (q) => q.eq("name", name))
-      .first();
+      .withIndex("by_principal_and_name", (q) => q.eq("principal", principal).eq("name", name))
+      .unique();
     return held === null ? null : { public: held.public };
   },
 });

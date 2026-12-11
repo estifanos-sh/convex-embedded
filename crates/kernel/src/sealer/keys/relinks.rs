@@ -10,7 +10,7 @@ impl Keys {
     /// docs/spec/sync/keys.yaml, Linked
     pub(super) fn shown(&self) -> Option<Code> {
         let account = self.account.as_ref()?;
-        let (newest, _) = account.opened.as_ref()?;
+        let (newest, _) = &account.opened;
         let log = self.holdings.accounts.get(&account.root)?;
         let coded = log.coded().filter(|coded| !log.spent(&coded.key))?;
         let mut at = log.newest()?;
@@ -58,7 +58,7 @@ impl Keys {
         }
         let Some(Account {
             root,
-            opened: Some((key, _)),
+            opened: (key, _),
             ..
         }) = &self.account
         else {

@@ -2,9 +2,9 @@
 
 use super::chain;
 use super::{
-    Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holdings, KEY_ID,
-    KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Recipient, Resolve,
-    Ring, Seated, eras, ordinal, room, wrap_of,
+    Account, Anchor, Audience, BTreeMap, BTreeSet, Digest, Entropy, Found, Held, Holder, Holdings,
+    KEY_ID, Key, KeyringPin, KeyringUnsent, KeyringWrap, Keys, Kind, Log, Member, Name, Op,
+    Recipient, Resolve, Ring, Seated, eras, ordinal, room, wrap_of,
 };
 
 /// docs/spec/sync/keys.yaml, Reappended
@@ -405,47 +405,73 @@ impl Keys {
         self.audiences.get_mut(name)?.chained(root)
     }
 
-    /// docs/spec/sync/keys.yaml, Generation
-    pub(super) fn adopt(&mut self, wraps: &mut dyn Iterator<Item = &KeyringWrap>) {
+    /// docs/spec/sync/keys.yaml, Approved, Trusted
+    pub(super) fn entered(&self, root: &Digest) -> bool {
         let device = self.device.key();
-        let own = self.rings.iter().find(|(root, ring)| {
-            matches!(ring.name(), Some(Name::Account { user }) if *user == self.user)
-                && self.holdings.accounts.get(*root).is_some_and(|log| {
-                    log.members()
-                        .any(|member| member.kind == Kind::Device && member.key == device)
-                })
-        });
-        let Some(root) = own.map(|(root, _)| *root) else {
-            return;
-        };
-        // docs/spec/sync/keys.yaml, Approved
-        let proved = self
-            .holdings
-            .accounts
-            .get(&root)
-            .and_then(|log| log.approval(&device))
-            .is_none_or(|proof| {
-                seal::Request::new(&self.device, &root)
-                    .is_ok_and(|request| request.proves(&root, proof))
-            });
+        self.holdings.accounts.get(root).is_some_and(|log| {
+            log.device(&device)
+                && log.recipient_of(&device) == Some(self.device.holder().public())
+                && match log.approval(&device) {
+                    Some(proof) => seal::Request::new(&self.device, root)
+                        .is_ok_and(|request| request.proves(root, proof)),
+                    None => log.signed(&device),
+                }
+        })
+    }
+
+    /// docs/spec/sync/keys.yaml, Unlocked
+    pub(super) fn opening(&self) -> Option<Digest> {
+        if self.account.is_some() {
+            return None;
+        }
+        self.logs
+            .get(&self.user)?
+            .iter()
+            .find(|root| self.entered(root))
+            .copied()
+    }
+
+    /// docs/spec/sync/keys.yaml, Generation, Approved, Trusted
+    pub(super) fn adopt(
+        &mut self,
+        wraps: &mut dyn Iterator<Item = &KeyringWrap>,
+    ) -> Option<KeyringWrap> {
+        let device = self.device.key();
+        let held = self.account.as_ref().map(|account| account.root);
+        let own = self.logs.get(&self.user);
         let opened = wraps
-            .filter(|wrap| proved && wrap.root == root && wrap.member == device)
+            .filter(|wrap| {
+                wrap.member == device
+                    && match held {
+                        Some(held) => held == wrap.root,
+                        None => own.is_some_and(|roots| roots.contains(&wrap.root)),
+                    }
+            })
             .find_map(|wrap| {
-                let log = self.holdings.accounts.get(&root)?;
+                if !self.entered(&wrap.root) {
+                    return None;
+                }
+                let log = self.holdings.accounts.get(&wrap.root)?;
                 let (id, _) = log.key()?;
                 (wrap.key == *id).then_some(())?;
-                log.unwrap(self.device.holder(), &wrap_of(&wrap.bytes)?)
-                    .ok()
+                let opened = log
+                    .unwrap(self.device.holder(), &wrap_of(&wrap.bytes)?)
+                    .ok()?;
+                Some((wrap.clone(), opened))
             });
-        if opened.is_some() {
-            self.counted.unwrapped += 1;
-            self.counted.adopted += 1;
-        }
-        match self.account.as_mut().filter(|account| account.root == root) {
+        let (wrap, opened) = opened?;
+        self.counted.unwrapped += 1;
+        self.counted.adopted += 1;
+        self.open_account(wrap.root, opened);
+        Some(wrap)
+    }
+
+    /// docs/spec/sync/sealer.yaml, Opened
+    pub(super) fn open_account(&mut self, root: Digest, opened: (Key, Holder)) {
+        match self.account.as_mut() {
             Some(account) => {
-                if let Some(opened) = opened
-                    && let Some(before) = account.opened.replace(opened)
-                {
+                let before = std::mem::replace(&mut account.opened, opened);
+                if before.1.public() != account.opened.1.public() {
                     account.older.insert(*before.1.public(), before);
                 }
             }
@@ -463,7 +489,7 @@ impl Keys {
     pub(super) fn stale(&self) -> bool {
         let Some(Account {
             root,
-            opened: Some((key, _)),
+            opened: (key, _),
             ..
         }) = &self.account
         else {
@@ -487,9 +513,7 @@ impl Keys {
         let Some(log) = holdings.accounts.get(&account.root) else {
             return;
         };
-        let Some((newest, holder)) = &account.opened else {
-            return;
-        };
+        let (newest, holder) = &account.opened;
         if holder.public() == recipient || account.older.contains_key(recipient) {
             return;
         }
@@ -908,7 +932,8 @@ impl Keys {
     }
 
     /// docs/spec/sync/sealer.yaml, Opened
-    pub(super) fn open_audience(&mut self, name: &(String, String)) {
+    pub(super) fn open_audience(&mut self, name: &(String, String)) -> Vec<KeyringWrap> {
+        let mut opened = Vec::new();
         let mut depth = 0;
         while self
             .audiences
@@ -916,17 +941,20 @@ impl Keys {
             .and_then(|audience| audience.nth(depth))
             .is_some()
         {
-            self.open_era(name, depth);
+            opened.extend(self.open_era(name, depth));
             depth += 1;
         }
+        opened
     }
 
     /// docs/spec/sync/keys.yaml, Succeeded; docs/spec/sync/sealer.yaml, Opened
-    pub(super) fn open_era(&mut self, name: &(String, String), depth: usize) {
-        let Some(own) = self.account.as_ref().map(|account| account.root) else {
-            return;
-        };
-        let Some(recipient) = self
+    pub(super) fn open_era(
+        &mut self,
+        name: &(String, String),
+        depth: usize,
+    ) -> Option<KeyringWrap> {
+        let own = self.account.as_ref().map(|account| account.root)?;
+        let recipient = self
             .audiences
             .get_mut(name)
             .and_then(|audience| audience.nth(depth))
@@ -938,47 +966,28 @@ impl Keys {
                     .as_ref()?
                     .recipient(&wrap.key, &own)
                     .copied()
-            })
-        else {
-            return;
-        };
+            })?;
         self.reach(&recipient);
-        let Some(account) = self.account.as_ref() else {
-            return;
-        };
+        let account = self.account.as_ref()?;
         let holder = match &account.opened {
-            Some((_, holder)) if *holder.public() == recipient => holder,
-            Some(_) => match account.older.get(&recipient) {
-                Some((_, holder)) => holder,
-                None => return,
-            },
-            None => return,
+            (_, holder) if *holder.public() == recipient => holder,
+            _ => &account.older.get(&recipient)?.1,
         };
-        let Some(audience) = self
+        let audience = self
             .audiences
             .get_mut(name)
-            .and_then(|audience| audience.nth(depth))
-        else {
-            return;
-        };
-        let Some(log) = &audience.ring.log else {
-            return;
-        };
-        let Some(wrap) = audience.wrap.held() else {
-            return;
-        };
-        let (Some((id, _)), Some(newest)) = (log.key(), log.newest()) else {
-            return;
-        };
+            .and_then(|audience| audience.nth(depth))?;
+        let log = audience.ring.log.as_ref()?;
+        let wrap = audience.wrap.held()?;
+        let ((id, _), newest) = log.key().zip(log.newest())?;
         if wrap.key != *id || audience.opened.contains_key(&newest) {
-            return;
+            return None;
         }
-        let Some(wrapped) = wrap_of(&wrap.bytes) else {
-            return;
-        };
-        if let Ok(opened) = log.unwrap(holder, &wrapped) {
-            self.counted.unwrapped += 1;
-            audience.opened.insert(newest, opened);
-        }
+        let wrapped = wrap_of(&wrap.bytes)?;
+        let opened = log.unwrap(holder, &wrapped).ok()?;
+        let wrap = wrap.clone();
+        self.counted.unwrapped += 1;
+        audience.opened.insert(newest, opened);
+        Some(wrap)
     }
 }

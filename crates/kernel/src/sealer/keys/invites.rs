@@ -654,13 +654,14 @@ impl Keys {
         let Some(entering) = self.entering.get(token) else {
             return Moved::Waits;
         };
-        let Ok(key) = entering.invitation.key() else {
+        let (Ok(key), Ok(escrow)) = (entering.invitation.key(), entering.invitation.holder())
+        else {
             return refused(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "keys.unlock: the value is no invite",
             );
         };
-        if !log.invited_by(&invite, &key, &entering.inviter) {
+        if !log.invited_by(&invite, &key, escrow.public(), &entering.inviter) {
             return self.dead(
                 token,
                 "keys.unlock: the invite's log holds no `Invite` its text names",

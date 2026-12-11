@@ -405,9 +405,12 @@ Admitted:
     under Convex's own limits. A row lists its key until `replicas:retire` deletes it or the
     account log's `Remove` of the device does: the transaction that appends the `Remove`, or a
     `Reset` for each device it dismisses, keeps that member's seat as `joined: false` and deletes
-    the key's directory row under that principal (sync/keys.yaml, Appended); a directory write of a
-    key whose seat is not joined is refused `EMBEDDED_PEER_REFUSED` with reason `identity`, and a
-    later `Add` that seats the key again lets its device list it again
+    the key's directory row under that principal (sync/keys.yaml, Appended), the log's user and
+    the row's partition key compared as partition keys, and the public published beside it
+    (sync/seal.yaml, Requested); a directory write of a key whose seat in an account log of the
+    caller's own user is not joined is refused `EMBEDDED_PEER_REFUSED` with reason `identity`,
+    whatever seat another principal's log gives the key, which neither lists it nor refuses it,
+    and a later `Add` that seats the key again lets its device list it again
     (`lean/Embedded/RoomRemove.lean`, `listed_seated`, `unlisted_while_removed`, `relisted`).
     Admission spends the relay and never grants a session: a member refuses a removed device's
     links all the same (Members). A device closes its endpoint at every relay on the event that

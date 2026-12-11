@@ -32,7 +32,7 @@ import { internalMutation } from "../../src/component/server";
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import { Reader } from "../../src/lib/reader";
-import { type Op, writeEntry } from "../../src/lib/sealed";
+import { type Op, writeEntry, writePublic } from "../../src/lib/sealed";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Header } from "../../src/sequence/room/header";
 import { Marks } from "../../src/sequence/room/marks";
@@ -310,14 +310,24 @@ export class Roomed {
     this.#registry.add("roomed:homes", homes);
   }
 
+  /** A suite 2 public of its own for `key`, as a device publishes one beside its row. */
+  static #public(this: void, key: string): ArrayBuffer {
+    const bytes = new Uint8Array(1216);
+    bytes.set(Hex.decode(key) ?? new Uint8Array(0));
+    const out = new Bytes();
+    writePublic(out, { suite: 2, key: bytes });
+    return out.finish().slice().buffer;
+  }
+
   async #device(replica: string, author: Author, principal: string): Promise<Device> {
     const keys = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
     const raw = new Uint8Array(await crypto.subtle.exportKey("raw", keys.publicKey));
     await this.#registry.mutation("directory:write", {
       principal,
+      user: principal,
       key: Hex.encode(raw),
       replica,
-      published: { name: Hex.encode(raw), public: new ArrayBuffer(0) },
+      published: Roomed.#public(Hex.encode(raw)),
     });
     return {
       replica,
@@ -1074,9 +1084,10 @@ export class Roomed {
     );
     await this.#registry.mutation("directory:write", {
       principal: a.principal,
+      user: a.principal,
       key: relisted,
       replica: a.replica,
-      published: { name: relisted, public: new ArrayBuffer(0) },
+      published: Roomed.#public(relisted),
     });
     this.#expect(
       "a record framed before a restore listed a new key for its writer",
@@ -1104,10 +1115,11 @@ export class Roomed {
     const c = await this.#device("f6".repeat(16), { account: 6, device: 1 }, "fay");
     await this.#registry.mutation("directory:write", {
       principal: "erin",
+      user: "erin",
       key: b.key,
       relay: RELAY,
       replica: b.replica,
-      published: { name: b.key, public: new ArrayBuffer(0) },
+      published: Roomed.#public(b.key),
     });
     await this.#act({
       op: "seated",

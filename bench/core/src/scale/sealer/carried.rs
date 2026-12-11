@@ -27,6 +27,163 @@ use value::{Digest, Hex, Object, Value};
 use super::invites::{Recorded, URL, decoded, entries_of, kept, member_wrap};
 use super::{Account, Deployment, TABLE, audience, encoded, fail};
 
+/// docs/spec/sync/keys.yaml, Approved, Trusted: a device whose store holds an account the
+/// deployment rooted for its user, naming it and wrapped to it: by that account's own device's
+/// plain `Add`, which no verifier admits; by that account's link member's `Add`, which the device
+/// never signed past; and beside the account it roots itself, which it keeps. Whether each left
+/// it locked, locked, and unlocked under its own root.
+fn adopted() -> Result<(bool, bool, bool), String> {
+    let mut entropy = seal::Entropy::new([71; 32]);
+    let own = Account::new(&mut entropy, "owner").map_err(fail)?;
+    let victim = &own.device;
+    let named = |signer: &seal::Device, log: &[Entry]| {
+        Entry::signed(
+            signer,
+            log.last()
+                .ok_or(seal::SealError::Malformed("an account with no root"))?
+                .digest()?,
+            None,
+            Op::Add {
+                member: Member {
+                    kind: Kind::Device,
+                    key: victim.key(),
+                },
+                recipient: None,
+                via: Vec::new(),
+                public: Some(victim.holder().published().clone()),
+            },
+        )
+    };
+    let mut wrapped = |forged: &Account, held: &mut KeyringsHeld| -> Result<(), String> {
+        let root = forged.root().map_err(fail)?;
+        forged.held(&mut entropy, false, held).map_err(fail)?;
+        let wrap = seal::wrap(
+            &mut entropy,
+            &root,
+            victim.holder().published(),
+            &forged.key,
+        )
+        .map_err(fail)?;
+        held.wraps.push(storage::KeyringWrap {
+            root,
+            key: *forged.key.id(),
+            member: victim.key(),
+            recipient: *victim.holder().public(),
+            bytes: encoded(&wrap, seal::layout::Wrap::encode),
+        });
+        Ok(())
+    };
+    let unlocked = |held: &KeyringsHeld| -> Result<Option<String>, String> {
+        let keys = Sealing::load(&own.seed, "owner", super::copied(held))?;
+        Ok(keys.state().filter(|state| state.0).map(|state| state.3))
+    };
+
+    let mut forging = seal::Entropy::new([72; 32]);
+    let mut plain = Account::new(&mut forging, "owner").map_err(fail)?;
+    plain
+        .log
+        .push(named(&plain.device, &plain.log).map_err(fail)?);
+    let mut held = KeyringsHeld::default();
+    wrapped(&plain, &mut held)?;
+    let by_device = unlocked(&held)?.is_none();
+
+    let mut linked = Account::new(&mut forging, "owner").map_err(fail)?;
+    let root = linked.root().map_err(fail)?;
+    let Some(Op::Linked {
+        key, nonce, sealed, ..
+    }) = linked.log.last().map(|entry| &entry.body.op)
+    else {
+        return Err("an account with no link".to_owned());
+    };
+    let link = seal::Code::open(&root, &linked.key, key, nonce, sealed)
+        .and_then(|code| code.member(&root, Kind::Link))
+        .map_err(fail)?;
+    linked.log.push(named(&link, &linked.log).map_err(fail)?);
+    let mut held = KeyringsHeld::default();
+    wrapped(&linked, &mut held)?;
+    let by_link = unlocked(&held)?.is_none();
+
+    own.held(&mut entropy, true, &mut held).map_err(fail)?;
+    let fingerprint = seal::Fingerprint::new(&own.root().map_err(fail)?).text();
+    let kept = unlocked(&held)? == Some(fingerprint);
+    Ok((by_device, by_link, kept))
+}
+
+/// docs/spec/sync/keys.yaml, Held: what a device keeps of a wrap that opens under no key it
+/// holds, of a sender record that verifies under no generation, and of the record that does once
+/// its value opens: the wraps and records each left unkept.
+fn unkept() -> Result<(usize, usize, usize), String> {
+    let mut vault = super::attacks::vault([73; 32], "kept", 1)?;
+    let root = vault.deployment.root;
+    let other = vault.others.first().ok_or("an audience of no members")?;
+    let accounts = [&vault.owner, other];
+    let held = super::member(
+        &mut vault.entropy,
+        other,
+        Some(&vault.owner),
+        &accounts,
+        &vault.held,
+        (root, &vault.key),
+    )?;
+    let mut author = Sealing::load(&other.seed, "member0", held)?;
+    let envelope = author.seal((TABLE, "kept"), super::FIELD, b"kept")?;
+    let record = super::records(&mut author);
+    let honest = record.first().ok_or("a seal that filed no sender record")?;
+    let bytes = honest.get("bytes").ok_or("a sender record with no bytes")?;
+    let handle = super::sender_id(honest)
+        .get(..2 * seal::HANDLE)
+        .ok_or("a sender record with no id")?;
+
+    let mut reader = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    reader.kept();
+    let stranger = Account::new(&mut vault.entropy, "stranger").map_err(fail)?;
+    let wrap =
+        seal::wrap(&mut vault.entropy, &root, &stranger.published, &vault.key).map_err(fail)?;
+    let mut row = Object::with_capacity(4);
+    row.insert("key", Value::String(Hex::encode(vault.key.id())));
+    row.insert(
+        "member",
+        Value::String(Hex::encode(&vault.owner.root().map_err(fail)?)),
+    );
+    row.insert("recipient", Value::Bytes(vault.owner.public.to_vec()));
+    row.insert(
+        "bytes",
+        Value::Bytes(encoded(&wrap, seal::layout::Wrap::encode)),
+    );
+    reader.answer(vec![super::answered(
+        format!("wrap:{}", Hex::encode(&root)),
+        Value::Object(row),
+    )]);
+    let wraps = reader.kept().wraps.len();
+
+    let mut reader = Sealing::load(&vault.owner.seed, "owner", super::copied(&vault.held))?;
+    reader.kept();
+    let asked = reader.open_online((TABLE, "kept"), super::FIELD, &envelope);
+    let read = reader
+        .reads()
+        .into_keys()
+        .find(|key| key.starts_with("senders:"))
+        .ok_or_else(|| format!("no sender read after {asked:?}"))?;
+    reader.answer(vec![super::answered(
+        read.clone(),
+        Value::Array(super::collider(handle, bytes, "f")),
+    )]);
+    let refused = reader
+        .open_online((TABLE, "kept"), super::FIELD, &envelope)
+        .is_err();
+    let forged = reader.kept().senders.len();
+    reader.answer(vec![super::answered(read, Value::Array(record.clone()))]);
+    let opened = reader
+        .open_online((TABLE, "kept"), super::FIELD, &envelope)
+        .is_ok_and(|plain| plain == b"kept");
+    let verified = reader.kept().senders.len();
+    Ok((
+        wraps,
+        if refused { forged } else { usize::MAX },
+        if opened { verified } else { usize::MAX },
+    ))
+}
+
 /// An invite's entry bytes, its escrow and its link's text.
 type Minted = (Vec<Vec<u8>>, Option<Object>, String);
 
@@ -414,6 +571,44 @@ fn restarted(seed: Digest, dir: &Path) -> Result<(u64, u64), String> {
     Ok((u64::from(waited), u64::from(rooted)))
 }
 
+/// docs/spec/sync/keys.yaml, Approved, Trusted, Anchored, Held: the seeds of what a device
+/// takes from a deployment's answers alone, each 1 when held.
+fn trust(dir: &Path) -> Result<[(&'static str, u64); 7], String> {
+    let adopted = adopted()?;
+    let seconded = super::rotated::seconded(dir)?;
+    let unkept = unkept()?;
+    Ok([
+        (
+            "account its own device's Add names this device into unlocks nothing",
+            u64::from(adopted.0),
+        ),
+        (
+            "account its link's Add names this device into unlocks nothing",
+            u64::from(adopted.1),
+        ),
+        (
+            "device keeps its own account beside one rooted for its user",
+            u64::from(adopted.2),
+        ),
+        (
+            "second root of a member's user a removed device added is wrapped no re-key",
+            u64::from(seconded.0 == 0),
+        ),
+        (
+            "second root of this device's own user a removed device added is wrapped no re-key",
+            u64::from(seconded.1 == 0),
+        ),
+        (
+            "wrap that opens under no key this device holds is not kept",
+            u64::from(unkept.0 == 0),
+        ),
+        (
+            "sender record that does not verify is not kept, the one that does is",
+            u64::from(unkept.1 == 0 && unkept.2 == 1),
+        ),
+    ])
+}
+
 pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
     let dir = std::env::temp_dir().join("device-harness");
     let (waited, rooted) = restarted([61; 32], &dir)?;
@@ -469,7 +664,7 @@ pub(super) fn run(lines: &mut Vec<String>) -> Result<bool, String> {
         ),
     ];
     let mut pass = true;
-    for (name, held) in seeds {
+    for (name, held) in seeds.into_iter().chain(trust(&dir)?) {
         pass &= held == 1;
         lines.push(super::super::gate(
             format!("sealer: rooms: {name}"),

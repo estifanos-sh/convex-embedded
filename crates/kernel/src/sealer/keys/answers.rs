@@ -1,10 +1,10 @@
 //! docs/spec/sync/keys.yaml, Ordered
 
 use super::{
-    Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, Hex, KEY_ID, KeyringEntry,
-    KeyringRecipient, KeyringSender, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed,
-    StorageError, Value, Wraps, bytes_of, diverged, fixed, kind_byte, kind_named, number, refused,
-    sender_of, unordered, unrootable, walk,
+    Asked, Audience, Digest, EmbeddedStore, Entropy, Found, HANDLE, KEY_ID, KeyringEntry,
+    KeyringRecipient, KeyringWrap, Keys, Name, Ordered, PAGE, Proposed, StorageError, Value, Wraps,
+    bytes_of, diverged, fixed, kind_byte, kind_named, number, refused, sender_of, unordered,
+    unrootable, walk,
 };
 
 impl Keys {
@@ -344,7 +344,6 @@ impl Keys {
                 })
             })();
             if let Some(wrap) = wrap {
-                self.unkept.wraps.push(wrap.clone());
                 wraps.push(wrap);
             }
             return true;
@@ -367,8 +366,7 @@ impl Keys {
         })();
         let moved = wrap.is_some() && audience.wrap.held() != wrap.as_ref();
         if moved {
-            audience.wrap = Asked::Answered(wrap.clone());
-            self.unkept.wraps.extend(wrap);
+            audience.wrap = Asked::Answered(wrap);
         } else if !audience.wrap.answered() {
             audience.wrap = Asked::Answered(None);
         }
@@ -429,12 +427,8 @@ impl Keys {
                 self.handles.entry(prefix).or_default().insert(name.clone());
             }
             audience.exhausted.remove(&(at, prefix));
-            self.unkept.senders.push(KeyringSender {
-                root,
-                key: id,
-                sender: Hex::encode(&sender),
-                bytes: bytes.to_vec(),
-            });
+            // docs/spec/sync/keys.yaml, Held
+            audience.arrived.insert((at, sender));
             moved = true;
         }
         let waiting = audience

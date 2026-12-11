@@ -193,15 +193,10 @@ impl Keys {
     pub(super) fn unlocked(&self) -> bool {
         let device = self.device.key();
         self.account.as_ref().is_some_and(|account| {
-            account.opened.is_some()
-                && self
-                    .holdings
-                    .accounts
-                    .get(&account.root)
-                    .is_some_and(|log| {
-                        log.members()
-                            .any(|member| member.kind == Kind::Device && member.key == device)
-                    })
+            self.holdings
+                .accounts
+                .get(&account.root)
+                .is_some_and(|log| log.device(&device))
         })
     }
 
@@ -231,18 +226,9 @@ impl Keys {
                 request: None,
             });
         }
-        let waiting = self.account.as_ref().is_some_and(|account| {
-            account.opened.is_none()
-                && !self
-                    .account_wraps
-                    .get(&account.root)
-                    .is_some_and(Wraps::answered)
-                && self
-                    .holdings
-                    .accounts
-                    .get(&account.root)
-                    .is_some_and(|log| log.members().any(|member| member.key == self.device.key()))
-        });
+        let waiting = self
+            .opening()
+            .is_some_and(|root| !self.account_wraps.get(&root).is_some_and(Wraps::answered));
         if waiting {
             return None;
         }
@@ -303,10 +289,7 @@ impl Keys {
             .map(|member| member.key)
             .collect();
         let mut keys: Vec<(u32, Key)> = Vec::new();
-        if let Some((newest, _)) = self
-            .account
-            .as_ref()
-            .and_then(|account| account.opened.as_ref())
+        if let Some((newest, _)) = self.account.as_ref().map(|account| &account.opened)
             && let Some(mut at) = log.newest()
             && log.generation(at).is_some_and(|(id, _)| id == newest.id())
         {
@@ -711,7 +694,7 @@ impl Keys {
                     Asked::Answered(None) => {
                         return refused(
                             "EMBEDDED_INVALID_ARGUMENT",
-                            "keys.unlock: the key the request's device published is not the one its request names",
+                            "keys.unlock: the deployment answered no key under the name the request carries",
                         );
                     }
                     Asked::Answered(Some(public)) => public.clone(),
@@ -948,8 +931,7 @@ impl Keys {
         let key = self
             .account
             .as_ref()
-            .and_then(|account| account.opened.as_ref())
-            .map(|(key, _)| key.clone())
+            .map(|account| account.opened.0.clone())
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let member = *request.key();
         let proof = request.proof(root)?;
@@ -973,12 +955,11 @@ impl Keys {
         if self.stale() {
             return Ok(false);
         }
-        let Some((root, key)) = self.account.as_ref().and_then(|account| {
-            account
-                .opened
-                .as_ref()
-                .map(|(key, _)| (account.root, key.clone()))
-        }) else {
+        let Some((root, key)) = self
+            .account
+            .as_ref()
+            .map(|account| (account.root, account.opened.0.clone()))
+        else {
             return Ok(false);
         };
         let device = self.device.key();
@@ -1190,11 +1171,27 @@ impl Keys {
         if request.name() != name {
             return false;
         }
-        let Some(bytes) = value.get("public").and_then(super::bytes_of) else {
+        let published = value
+            .get("public")
+            .and_then(super::bytes_of)
+            .and_then(super::public_of)
+            .filter(|held| request.names_public(held));
+        *public = Asked::Answered(published);
+        true
+    }
+
+    /// docs/spec/sync/keys.yaml, Approved
+    pub(super) fn act_unpublished(&mut self, name: &[u8; 32]) -> bool {
+        let Some(Act::Approve {
+            request, public, ..
+        }) = &mut self.act
+        else {
             return false;
         };
-        let published = super::public_of(bytes).filter(|held| request.names_public(held));
-        *public = Asked::Answered(published);
+        if request.name() != name {
+            return false;
+        }
+        *public = Asked::Answered(None);
         true
     }
 

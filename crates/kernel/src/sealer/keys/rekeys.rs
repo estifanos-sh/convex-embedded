@@ -307,13 +307,17 @@ impl Keys {
                     && unvouched(log, &self.holdings, &member.key)
             })
             .collect();
-        let users = self.owners(&undone);
-        let (readd, undone): (Vec<Member>, Vec<Member>) = undone.into_iter().partition(|member| {
-            users.get(&member.key).is_some_and(|user| {
-                let key = (name.0.clone(), name.1.clone(), user.clone());
-                self.rows.contains_key(&key) && !self.deleted.contains_key(&key)
+        let voided: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
+        let standing: Vec<Member> = log
+            .members()
+            .filter(|member| {
+                member.kind == Kind::Account
+                    && !removed.contains(&member.key)
+                    && !voided.contains(&member.key)
             })
-        });
+            .collect();
+        let mut seated: BTreeSet<String> = self.owners(&standing).into_values().collect();
+        let (readd, undone) = self.rejoining(name, undone, &mut seated);
         let dropped: BTreeSet<Digest> = undone.iter().map(|member| member.key).collect();
         // docs/spec/sync/keys.yaml, Anchored
         let unremoved: Vec<Member> = log
@@ -334,16 +338,7 @@ impl Keys {
                 key: *member,
             })
             .collect();
-        let owners = self.owners(&unremoved);
-        let unremoved: Vec<Member> = unremoved
-            .into_iter()
-            .filter(|member| {
-                owners.get(&member.key).is_some_and(|user| {
-                    let key = (name.0.clone(), name.1.clone(), user.clone());
-                    self.rows.contains_key(&key) && !self.deleted.contains_key(&key)
-                })
-            })
-            .collect();
+        let (unremoved, _) = self.rejoining(name, unremoved, &mut seated);
         let rejoined: BTreeSet<Digest> = unremoved.iter().map(|member| member.key).collect();
         let mut recipients = Vec::with_capacity(audience.ring.named.len());
         for member in audience.ring.named.iter().filter(|member| {
@@ -547,6 +542,34 @@ impl Keys {
     }
 
     /// docs/spec/sync/keys.yaml, Added
+    /// docs/spec/sync/keys.yaml, Anchored, Trusted
+    fn rejoining(
+        &self,
+        name: &(String, String),
+        members: Vec<Member>,
+        seated: &mut BTreeSet<String>,
+    ) -> (Vec<Member>, Vec<Member>) {
+        let users = self.owners(&members);
+        let mut roots: BTreeMap<&String, usize> = BTreeMap::new();
+        for user in users.values() {
+            *roots.entry(user).or_default() += 1;
+        }
+        members.into_iter().partition(|member| {
+            let Some(user) = users.get(&member.key) else {
+                return false;
+            };
+            let key = (name.0.clone(), name.1.clone(), user.clone());
+            let rejoins = !seated.contains(user)
+                && (roots.get(user) == Some(&1) || self.direct(&member.key))
+                && self.rows.contains_key(&key)
+                && !self.deleted.contains_key(&key);
+            if rejoins {
+                seated.insert(user.clone());
+            }
+            rejoins
+        })
+    }
+
     pub(super) fn owners(&self, members: &[Member]) -> BTreeMap<Digest, String> {
         if members.is_empty() {
             return BTreeMap::new();
@@ -661,7 +684,7 @@ impl Keys {
         }
         let Some(Account {
             root,
-            opened: Some((older, _)),
+            opened: (older, _),
             ..
         }) = &self.account
         else {

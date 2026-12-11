@@ -78,8 +78,8 @@ impl Account {
         Self::with(entropy, user, 0)
     }
 
-    /// An account whose first device added `others` more before its first key, then sealed its
-    /// link under it (docs/spec/sync/keys.yaml, Linked).
+    /// An account whose first device approved `others` more under its first key, then sealed its
+    /// link under it (docs/spec/sync/keys.yaml, Approved, Linked).
     fn with(entropy: &mut Entropy, user: &str, others: usize) -> Result<Self, SealError> {
         let seed = entropy.draw();
         let device = Device::new(&seed)?;
@@ -103,34 +103,10 @@ impl Account {
                 public: Some(device.holder().published().clone()),
             },
         )?];
-        for (_, other) in &added {
-            let prev = log
-                .last()
-                .ok_or(SealError::Malformed("an account with no root"))?
-                .digest()?;
-            log.push(Entry::signed(
-                &device,
-                prev,
-                None,
-                Op::Add {
-                    member: Member {
-                        kind: Kind::Device,
-                        key: other.key(),
-                    },
-                    recipient: None,
-                    via: Vec::new(),
-                    public: Some(other.holder().published().clone()),
-                },
-            )?);
-        }
         let key = Key::fresh(entropy)?;
         let published = key.holder()?.published().clone();
         let public = seal::named(&published);
-        let mut recipients: Vec<Recipient> = std::iter::once(&device)
-            .chain(added.iter().map(|(_, other)| other))
-            .map(Self::recipient)
-            .collect();
-        recipients.sort_by_key(|each| each.member.key);
+        let recipients = [Self::recipient(&device)];
         let prev = log
             .last()
             .ok_or(SealError::Malformed("an account with no root"))?
@@ -150,6 +126,22 @@ impl Account {
             .first()
             .ok_or(SealError::Malformed("an account with no root"))?
             .digest()?;
+        for (_, other) in &added {
+            let prev = log
+                .last()
+                .ok_or(SealError::Malformed("an account with no root"))?
+                .digest()?;
+            log.push(Entry::signed(
+                &device,
+                prev,
+                None,
+                Op::Approved {
+                    member: other.key(),
+                    proof: seal::Request::new(other, &root)?.proof(&root)?,
+                    public: other.holder().published().clone(),
+                },
+            )?);
+        }
         let code = seal::Code::fresh(entropy);
         let link = code.member(&root, Kind::Link)?;
         let (nonce, sealed) = code.seal(entropy, &root, &key, &link.key())?;
@@ -245,18 +237,11 @@ impl Account {
     ) -> Result<(), SealError> {
         let root = self.root()?;
         let recipient = Self::recipient(&self.device);
-        let mut filed: Vec<KeyringRecipient> = std::iter::once(&self.device)
-            .chain(self.others.iter().map(|(_, other)| other))
-            .map(|device| {
-                let each = Self::recipient(device);
-                KeyringRecipient {
-                    kind: 0,
-                    member: each.member.key,
-                    recipient: each.recipient,
-                }
-            })
-            .collect();
-        filed.sort_by_key(|each| each.member);
+        let filed = vec![KeyringRecipient {
+            kind: 0,
+            member: recipient.member.key,
+            recipient: recipient.recipient,
+        }];
         let last = self
             .log
             .iter()
@@ -2404,14 +2389,12 @@ fn covered(seed: Digest, n: usize) -> Result<(u64, u64, u64), String> {
         &first.device,
         prev,
         None,
-        Op::Add {
-            member: Member {
-                kind: Kind::Device,
-                key: added.key(),
-            },
-            recipient: None,
-            via: Vec::new(),
-            public: Some(added.holder().published().clone()),
+        Op::Approved {
+            member: added.key(),
+            proof: seal::Request::new(&added, &account)
+                .and_then(|request| request.proof(&account))
+                .map_err(fail)?,
+            public: added.holder().published().clone(),
         },
     )
     .map_err(fail)?;
