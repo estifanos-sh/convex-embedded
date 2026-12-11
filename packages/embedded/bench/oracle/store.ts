@@ -84,6 +84,8 @@ export interface Conflict {
   readonly writer: string;
   /** The reader's transaction rewrote the document read, or began to and rolled back. */
   readonly rewrote: boolean;
+  /** The reader's run of its transaction that met it, one a retry. */
+  readonly attempt: number;
 }
 
 const rank = (value: unknown): number => {
@@ -572,6 +574,7 @@ export class Versions implements HostedIds {
   readonly #ops: string[] = [""];
   /** The operation the next {@link write} runs, which a conflict names. */
   op = "";
+  #attempts = 0;
   /** The functions running, outermost first, which a read and a write name. */
   readonly calling: string[] = [];
   /** Every conflict a {@link write} at an older snapshot met, oldest first. */
@@ -840,6 +843,7 @@ export class Versions implements HostedIds {
   /** The conflicts `reads`, made on `snapshot`, meet in the commits past it. */
   #met(reads: readonly Read[], snapshot: number): Conflict[] {
     const out: Conflict[] = [];
+    const attempt = (this.#attempts += 1);
     const rewritten = new Set(
       reads.flatMap((read) =>
         read.rewrite === true && !("index" in read) ? [`${read.table}\0${read.id}`] : [],
@@ -858,6 +862,7 @@ export class Versions implements HostedIds {
             reader: this.op,
             writer: this.#ops[version] ?? "",
             rewrote: rewrote(read),
+            attempt,
           });
       }
     }
@@ -876,7 +881,7 @@ export class Versions implements HostedIds {
           after: then ?? undefined,
           by: writer,
         };
-        out.push({ read, write, reader: this.op, writer, rewrote: rewrote(read) });
+        out.push({ read, write, reader: this.op, writer, rewrote: rewrote(read), attempt });
         break;
       }
     }

@@ -3,13 +3,14 @@
  * values are. A transaction whose read a write committed past its snapshot lands in conflicts
  * (docs/spec/fields/log.yaml, Root, Spelled: a fold conflicts with no push, and two writers' pushes
  * never conflict), but a push's read of an application row it rewrites, which two plain patches
- * of one row meet alike (owner ruling 12-11, principles.Convex); a push or a settle's step whose application calls the component more than once
+ * of one row meet alike, and the component's conflicts of a push's run that met it, which that
+ * row orders (owner rulings 12-11; principles.Convex; docs/spec/fields/merge.yaml, Versioned); a push or a settle's step whose application calls the component more than once
  * crosses the boundary too often (one call an operation, 11-09); and one that reads or writes
  * more documents of a table than what it touches allows is over its bound (principles.Cost).
  */
 import schema from "../../src/component/schema";
 import type { Op } from "./registry";
-import { type Read, Versions } from "./store";
+import { type Conflict, type Read, Versions } from "./store";
 import type { Failure } from "./system";
 
 /** What one operation may touch of a table: documents for the operation, for each record it
@@ -106,12 +107,14 @@ export class Costs {
 
   /** Each conflict the store met since the last look, a failure each. */
   conflicts(step: number): string[] {
-    const met = this.store.conflicts
-      .slice(this.#seen)
-      .filter(
-        ({ read, reader, rewrote }) =>
-          !(rewrote && reader === "push" && !COMPONENT.has(read.table)),
-      );
+    const fresh = this.store.conflicts.slice(this.#seen);
+    const own = ({ read, reader, rewrote }: Conflict): boolean =>
+      rewrote && reader === "push" && !COMPONENT.has(read.table);
+    const ordered = new Set(fresh.filter(own).map(({ attempt }) => attempt));
+    const met = fresh.filter(
+      (conflict) =>
+        !own(conflict) && !(ordered.has(conflict.attempt) && COMPONENT.has(conflict.read.table)),
+    );
     this.#seen = this.store.conflicts.length;
     return met.map(({ read, write, reader, writer }) =>
       this.add(
