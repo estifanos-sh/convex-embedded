@@ -249,7 +249,7 @@ impl Keys {
         self.sender(audience, at, handle, asking, &mut |root, key| {
             out.clear();
             Bound::new(root, place.0, place.1)
-                .and_then(|bound| bound.open(&Place::Value(None), key, envelope, &mut out))
+                .and_then(|bound| bound.open(&Place::Value, key, envelope, &mut out))
                 .is_ok()
         })?;
         self.counted.opened += 1;

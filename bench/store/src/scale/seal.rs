@@ -676,7 +676,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         let mut envelope = Vec::new();
         bound.seal(
             &mut acts.entropy,
-            &Place::Value(None),
+            &Place::Value,
             0,
             &senders[note % writers].0,
             &body,
@@ -747,7 +747,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             .get(&under)
             .ok_or_else(|| SealError::unadmitted("a value under no admitted sender"))?;
         plain.clear();
-        let opened = bound.open(&Place::Value(None), sender, envelope, &mut plain)?;
+        let opened = bound.open(&Place::Value, sender, envelope, &mut plain)?;
         read.aead += 1;
         if opened.get(..body.len()) != Some(&body[..]) {
             return Err(SealError::forged("a note"));
@@ -945,28 +945,13 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         *byte ^= 1;
     }
     let sender = &senders[0].0;
-    for (name, field, row, envelope) in [
-        ("a value tampered with", "body", None, &tampered),
-        (
-            "a value moved to another field",
-            "title",
-            None,
-            &envelopes[0],
-        ),
-        (
-            "a value moved to another row",
-            "body",
-            Some("k57a2rxtq5ah8sx7cn1n6jd2hd7rprh1"),
-            &envelopes[0],
-        ),
+    for (name, field, envelope) in [
+        ("a value tampered with", "body", &tampered),
+        ("a value moved to another field", "title", &envelopes[0]),
     ] {
         plain.clear();
-        let verdict = Bound::new(&root, "notes", field)?.open(
-            &Place::Value(row),
-            sender,
-            envelope,
-            &mut plain,
-        );
+        let verdict =
+            Bound::new(&root, "notes", field)?.open(&Place::Value, sender, envelope, &mut plain);
         refusals.push((name, matches!(verdict, Err(SealError::Forged(_)))));
     }
     let signer = &accounts[0].devices[0];
@@ -1030,7 +1015,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         matches!(
             bound.seal(
                 &mut acts.entropy,
-                &Place::Value(None),
+                &Place::Value,
                 0,
                 &senders[0].0,
                 &large,
@@ -1450,14 +1435,10 @@ fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
         (
             "a string",
             Value::String("hello world".to_owned()).encode(),
-            Place::Value(None),
+            Place::Value,
         ),
-        ("a number", Value::Float64(1.5).encode(), Place::Value(None)),
-        (
-            "an object",
-            Value::Object(object).encode(),
-            Place::Value(Some(row)),
-        ),
+        ("a number", Value::Float64(1.5).encode(), Place::Value),
+        ("an object", Value::Object(object).encode(), Place::Value),
         ("a log row", ops, dot(7, &frontier)),
     ] {
         let mut envelope = Vec::new();
@@ -1477,7 +1458,7 @@ fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
         }
         let bytes = u64::try_from(envelope.len()).unwrap_or(u64::MAX);
         flips.push((name, bytes, opened, whole));
-        if matches!(place, Place::Value(_)) {
+        if matches!(place, Place::Value) {
             let codec = u64::try_from(value.len()).unwrap_or(u64::MAX);
             let padded = bytes - u64::try_from(seal::OVERHEAD).unwrap_or(0);
             sizes.push((name, codec, bytes, padded));
@@ -1546,50 +1527,29 @@ fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
     for (name, place) in [
         ("a row replayed at another counter", dot(9, &frontier)),
         ("a row replayed at another frontier", dot(8, &[8; 40])),
-        ("a row moved into a value's place", Place::Value(Some(row))),
+        ("a row moved into a value's place", Place::Value),
     ] {
         plain.clear();
         let verdict = bound.open(&place, &key, &before, &mut plain);
         refusals.push((name, verdict.is_err() && plain.is_empty()));
     }
     let mut value = Vec::new();
-    bound.seal(
-        &mut entropy,
-        &Place::Value(None),
-        0,
-        &key,
-        &first,
-        &mut value,
-    )?;
+    bound.seal(&mut entropy, &Place::Value, 0, &key, &first, &mut value)?;
     plain.clear();
     refusals.push((
         "a value under another sender key",
         bound
-            .open(&Place::Value(None), &other, &value, &mut plain)
+            .open(&Place::Value, &other, &value, &mut plain)
             .is_err(),
     ));
     let mut repeat = Vec::new();
-    bound.seal(
-        &mut entropy,
-        &Place::Value(None),
-        0,
-        &key,
-        &first,
-        &mut repeat,
-    )?;
+    bound.seal(&mut entropy, &Place::Value, 0, &key, &first, &mut repeat)?;
     refusals.push((
         "a value sealed twice under fresh nonces sealing apart",
         value != repeat,
     ));
     let mut later = Vec::new();
-    bound.seal(
-        &mut entropy,
-        &Place::Value(None),
-        200,
-        &key,
-        &first,
-        &mut later,
-    )?;
+    bound.seal(&mut entropy, &Place::Value, 200, &key, &first, &mut later)?;
     refusals.push((
         "a value's generation named in its envelope",
         seal::sealed_under(&later) == Some((200, handle(&key)))

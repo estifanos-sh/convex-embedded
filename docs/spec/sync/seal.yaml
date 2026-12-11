@@ -130,12 +130,12 @@ Enveloped:
     An envelope is version 1 (fields/sealed.yaml, Frozen) and its header a version and a
     generation of at most five varint bytes each, then, for a value, its sender's handle and nonce:
     sealing adds 38 bytes to a padded value below the 128th generation and 18 to a row. A value's
-    additional data is the `value\0` message of its Bound digest, an optional row id and its header;
+    additional data is the `value\0` message of its Bound digest, one zero byte and its header,
+    the byte frozen with version 1 though a value binds no row (fields/sealed.yaml, Bound);
     a row's the `row\0` message of the Bound digest, its row id, writer, counter, the
     `SEAL_FRONTIER` digest of its frontier's canonical spelling (fields/merge.yaml, Named) and its
-    header, each name past Convex's bound refused `limitExceeded` (fields/sealed.yaml, Bound). Every
-    product seal of a value leaves its row id absent. A row's nonce is its counter (fields/sealed.yaml,
-    Envelope). Sealing pads the plaintext to its Padmé length (fields/sealed.yaml, Padded), which
+    header, each name past Convex's bound refused `limitExceeded` (fields/sealed.yaml, Bound). A
+    row's nonce is its counter (fields/sealed.yaml, Envelope). Sealing pads the plaintext to its Padmé length (fields/sealed.yaml, Padded), which
     cannot overflow since a slice is at most `isize::MAX` bytes, and appends the whole envelope or
     nothing; opening appends the padded plaintext, the self-delimiting codec value read before the
     padding. The generation and handle are read before any key is looked up, the opener trying

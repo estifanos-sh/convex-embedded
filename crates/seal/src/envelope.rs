@@ -25,7 +25,7 @@ const LINKED: &[u8] = b"convex-embedded/seal/linked\0";
 /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Envelope
 pub enum Place<'a> {
     /// docs/spec/sync/seal.yaml, Enveloped
-    Value(Option<&'a str>),
+    Value,
     /// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/merge.yaml, Named
     Row {
         row: &'a str,
@@ -64,16 +64,11 @@ impl Bound {
 
     fn aad(&self, place: &Place<'_>, header: &[u8]) -> Result<Message, SealError> {
         match place {
-            Place::Value(row) => {
-                if row.is_some_and(|row| row.len() > Limits::LONGEST_ID) {
-                    return Err(SealError::limit("a sealed value's row id"));
-                }
-                Message::new(VALUE, &mut |out| {
-                    out.raw(&self.digest);
-                    out.option(row.as_ref(), &mut |out, row| out.str(row));
-                    out.raw(header);
-                })
-            }
+            Place::Value => Message::new(VALUE, &mut |out| {
+                out.raw(&self.digest);
+                out.byte(0);
+                out.raw(header);
+            }),
             Place::Row {
                 row,
                 writer,
@@ -114,7 +109,7 @@ impl Bound {
         }
         .encode(&mut writer);
         let nonce = match place {
-            Place::Value(_) => {
+            Place::Value => {
                 let named = Named {
                     sender: handle(key),
                     nonce: entropy.bytes(),
@@ -172,7 +167,7 @@ impl Bound {
             return Err(SealError::malformed("an envelope of another version"));
         }
         let nonce = match place {
-            Place::Value(_) => {
+            Place::Value => {
                 let named = Named::decode(&mut input).map_err(SealError::layout)?;
                 if named.sender != handle(key) {
                     return Err(SealError::malformed("an envelope under another sender"));

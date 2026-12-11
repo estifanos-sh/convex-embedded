@@ -266,14 +266,7 @@ fn sealed() -> Result<Sealed, String> {
     let bound = Bound::new(&root, FIELD.0, FIELD.1).map_err(fail)?;
     let mut forged = Vec::new();
     bound
-        .seal(
-            &mut entropy,
-            &Place::Value(None),
-            1,
-            &later,
-            &plain,
-            &mut forged,
-        )
+        .seal(&mut entropy, &Place::Value, 1, &later, &plain, &mut forged)
         .map_err(fail)?;
     let mut later_filed = filed;
     let mut row = value::Object::with_capacity(2);

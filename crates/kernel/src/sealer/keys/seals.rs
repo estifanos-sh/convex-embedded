@@ -36,14 +36,7 @@ impl Keys {
         let (bound, newest, sender) = self.sealing(entropy, audience, place, resolve, asking)?;
         let mut out = Vec::new();
         bound
-            .seal(
-                entropy,
-                &Place::Value(None),
-                newest,
-                &sender,
-                plaintext,
-                &mut out,
-            )
+            .seal(entropy, &Place::Value, newest, &sender, plaintext, &mut out)
             .map_err(|_| Unopened::Unheld("sealed value within a document's bound"))?;
         self.counted.sealed += 1;
         Ok(out)
