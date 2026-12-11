@@ -50,12 +50,13 @@ import type {
   Superseded as SupersededLaw,
 } from "../../../../docs/spec/sync/peers.yaml";
 import type { Sealed } from "../../../../docs/spec/sync/reclaim.yaml";
+import type { Published, Requested } from "../../../../docs/spec/sync/seal.yaml";
 import type { Validated } from "../../../../docs/spec/sync/reset.md";
 import { recipientValidator } from "./keyring";
 import { stagingStateValidator } from "./staged";
 import { contractStatusValidator, sliceStatusValidator } from "./stamped";
 
-/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated} */
+/** {@link Protocol}, {@link Cursor}, {@link Root}, {@link Paged}, {@link Keyed}, {@link Whole}, {@link Rendered}, {@link Shown}, {@link Unwritten}, {@link Control}, {@link Fence}, {@link Counter}, {@link Clock}, {@link Bound}, {@link Resend}, {@link Carried}, {@link Appended}, {@link Invited}, {@link Reappended}, {@link Retained}, {@link Sealer}, {@link Staged}, {@link Succeeded}, {@link Members}, {@link Moved}, {@link Ranked}, {@link SupersededLaw}, {@link Signed}, {@link Retired}, {@link Sealed}, {@link Validated}, {@link Published}, {@link Requested} */
 export default defineSchema({
   fieldLog: defineTable({
     field: v.string(),
@@ -551,6 +552,10 @@ export default defineSchema({
     .index("by_key", ["key"])
     .index("by_principal", ["principal", "index"])
     .index("by_writer", ["writer"]),
+  /** {@link Published}, {@link Requested} */
+  published: defineTable({ key: v.string(), name: v.string(), public: v.bytes() })
+    .index("by_key", ["key"])
+    .index("by_name", ["name"]),
   /**
    * A room record's reference ({@link Ranked}): 60 B read from the signed header its push carried,
    * which names the record, verified under the key the room's logs give its author, beside the

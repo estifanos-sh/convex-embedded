@@ -317,6 +317,7 @@ export class Roomed {
       principal,
       key: Hex.encode(raw),
       replica,
+      published: { name: Hex.encode(raw), public: new ArrayBuffer(0) },
     });
     return {
       replica,
@@ -1068,10 +1069,14 @@ export class Roomed {
     );
     const queued = await this.#frame(a, 22, 34);
     const restored = await crypto.subtle.generateKey(ED25519, true, ["sign", "verify"]);
+    const relisted = Hex.encode(
+      new Uint8Array(await crypto.subtle.exportKey("raw", restored.publicKey)),
+    );
     await this.#registry.mutation("directory:write", {
       principal: a.principal,
-      key: Hex.encode(new Uint8Array(await crypto.subtle.exportKey("raw", restored.publicKey))),
+      key: relisted,
       replica: a.replica,
+      published: { name: relisted, public: new ArrayBuffer(0) },
     });
     this.#expect(
       "a record framed before a restore listed a new key for its writer",
@@ -1102,6 +1107,7 @@ export class Roomed {
       key: b.key,
       relay: RELAY,
       replica: b.replica,
+      published: { name: b.key, public: new ArrayBuffer(0) },
     });
     await this.#act({
       op: "seated",

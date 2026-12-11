@@ -67,7 +67,12 @@ export class Admission {
 
   async #write(key: string, replica: string, principal = PRINCIPAL): Promise<string> {
     try {
-      await this.#registry.mutation("directory:write", { principal, key, replica });
+      await this.#registry.mutation("directory:write", {
+        principal,
+        key,
+        replica,
+        published: { name: key, public: new ArrayBuffer(0) },
+      });
       return "written";
     } catch (error) {
       if (!(error instanceof ConvexError)) throw error;

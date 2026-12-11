@@ -1,12 +1,15 @@
 //! docs/spec/runtime/kernel.yaml, Slotted; docs/spec/sync/keys.yaml, Slot, Recovery
 
 use binding::{CoreEffect, HostFailure, Writer};
-use seal::{CODE, Code, Entropy, Seed};
+use seal::{CODE, Code, Device, Entropy, Seed};
 use storage::EmbeddedStore;
 use value::{Digest, Domain, Hasher, Hex};
 use zeroize::Zeroize as _;
 
 use crate::outbox::Outbox;
+
+/// docs/spec/sync/peers.yaml, Members; docs/spec/sync/seal.yaml, Published
+pub(crate) type Listed<'a> = (&'a str, &'a [u8; 32], &'a [u8; 64], &'a [u8]);
 
 /// docs/spec/runtime/kernel.yaml, Slotted
 struct Owner {
@@ -61,6 +64,8 @@ enum State {
         seed: Seed,
         public: [u8; 32],
         proof: Box<[u8; 64]>,
+        /// docs/spec/sync/seal.yaml, Published
+        published: Box<[u8]>,
     },
     Failed {
         owner: Owner,
@@ -260,7 +265,7 @@ impl Slot {
             }
             (Some(secret), None) => match Seed::take(secret) {
                 Some(seed) => {
-                    self.hold(owner, seed);
+                    self.hold(owner, seed, outbox);
                     self.caught(count, store, outbox);
                 }
                 None => self.fail(owner, "the slot holds no 32-byte seed".to_owned(), outbox),
@@ -314,7 +319,7 @@ impl Slot {
                 ..
             } if asked == op => match failure {
                 None => {
-                    self.hold(owner, seed);
+                    self.hold(owner, seed, outbox);
                     self.caught(count, store, outbox);
                 }
                 Some(failure) => {
@@ -670,7 +675,15 @@ impl Slot {
             && !matches!(self.state, State::Failed { .. })
     }
 
-    fn hold(&mut self, owner: Owner, seed: Seed) {
+    fn hold(&mut self, owner: Owner, seed: Seed, outbox: &mut Outbox) {
+        let published = match Device::new(seed.bytes()) {
+            Ok(device) => {
+                let mut out = value::Writer::new();
+                device.holder().published().encode(&mut out);
+                out.finish().into_boxed_slice()
+            }
+            Err(error) => return self.fail(owner, error.to_string(), outbox),
+        };
         let public = seed.key();
         let proof = Box::new(seed.listed(&owner.key));
         self.state = State::Held {
@@ -678,18 +691,20 @@ impl Slot {
             seed,
             public,
             proof,
+            published,
         };
     }
 
     /// docs/spec/runtime/kernel.yaml, Slotted
-    pub(crate) fn listed(&self) -> Option<(&str, &[u8; 32], &[u8; 64])> {
+    pub(crate) fn listed(&self) -> Option<Listed<'_>> {
         match &self.state {
             State::Held {
                 owner,
                 public,
                 proof,
+                published,
                 ..
-            } if self.told == Some(*public) => Some((&owner.key, public, proof)),
+            } if self.told == Some(*public) => Some((&owner.key, public, proof, published)),
             _ => None,
         }
     }

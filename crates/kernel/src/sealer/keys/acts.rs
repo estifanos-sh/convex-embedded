@@ -1,7 +1,7 @@
 //! docs/spec/sync/keys.yaml, Unlocked, Unlock, Approved, Leave
 
 use binding::Failure;
-use seal::layout::{Entry, Kind, Member, Op, Wrap};
+use seal::layout::{Entry, Kind, Member, Op, Public, Wrap};
 use seal::{Code, Device, Entropy, Fingerprint, Holder, Invitation, Key, Log, Recipient, Request};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap};
 use value::{Digest, Hex};
@@ -88,6 +88,7 @@ pub(super) enum Act {
     /// docs/spec/sync/keys.yaml, Approved
     Approve {
         request: Request,
+        public: Asked<Public>,
         appended: Option<u64>,
     },
     /// docs/spec/sync/keys.yaml, Linked
@@ -537,6 +538,7 @@ impl Keys {
         }
         Ok(Act::Approve {
             request,
+            public: Asked::Unanswered,
             appended: None,
         })
     }
@@ -687,7 +689,11 @@ impl Keys {
                     Err(_) => unknown(),
                 }
             }
-            Act::Approve { request, appended } => {
+            Act::Approve {
+                request,
+                public,
+                appended,
+            } => {
                 let Some(own) = self.account.as_ref().map(|account| account.root) else {
                     return unknown();
                 };
@@ -700,13 +706,23 @@ impl Keys {
                 {
                     return Moved::Done;
                 }
+                let public = match public {
+                    Asked::Unanswered => return Moved::Waits,
+                    Asked::Answered(None) => {
+                        return refused(
+                            "EMBEDDED_INVALID_ARGUMENT",
+                            "keys.unlock: the key the request's device published is not the one its request names",
+                        );
+                    }
+                    Asked::Answered(Some(public)) => public.clone(),
+                };
                 if appended.is_some_and(|id| self.proposals.contains_key(&id))
                     || !self.settled(&own)
                     || self.stale()
                 {
                     return Moved::Waits;
                 }
-                match self.approve(entropy, &own, request) {
+                match self.approve(entropy, &own, request, public) {
                     Ok(id) => {
                         *appended = Some(id);
                         Moved::Waits
@@ -927,6 +943,7 @@ impl Keys {
         entropy: &mut Entropy,
         root: &Digest,
         request: &Request,
+        public: Public,
     ) -> Result<u64, seal::SealError> {
         let key = self
             .account
@@ -936,8 +953,7 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let member = *request.key();
         let proof = request.proof(root)?;
-        let public = request.public().clone();
-        let recipient = seal::named(&public);
+        let recipient = *request.name();
         let wrap = seal::wrap(entropy, root, &public, &key)?;
         self.counted.wrapped += 1;
         let row = Self::wrap_row(key.id(), Kind::Device, &member, &recipient, &wrap);
@@ -1133,6 +1149,21 @@ impl Keys {
         let (kind, root, member) = match &self.act {
             Some(Act::Join { root, link, .. }) => ("link", root, link.key()),
             Some(Act::Reset { root, rescue, .. }) => ("rescue", root, rescue.key()),
+            Some(Act::Approve {
+                request,
+                public: Asked::Unanswered,
+                ..
+            }) => {
+                let name = Hex::encode(request.name());
+                reads.insert(
+                    format!("published:{name}"),
+                    super::read(
+                        super::PUBLISHED,
+                        super::args(&[("name", super::text(&name))]),
+                    ),
+                );
+                return;
+            }
             _ => return,
         };
         let hex = Hex::encode(root);
@@ -1146,6 +1177,25 @@ impl Keys {
                 ]),
             ),
         );
+    }
+
+    /// docs/spec/sync/seal.yaml, Requested
+    pub(super) fn act_published(&mut self, name: &[u8; 32], value: &value::Value) -> bool {
+        let Some(Act::Approve {
+            request, public, ..
+        }) = &mut self.act
+        else {
+            return false;
+        };
+        if request.name() != name {
+            return false;
+        }
+        let Some(bytes) = value.get("public").and_then(super::bytes_of) else {
+            return false;
+        };
+        let published = super::public_of(bytes).filter(|held| request.names_public(held));
+        *public = Asked::Answered(published);
+        true
     }
 
     /// docs/spec/sync/keys.yaml, Unlock

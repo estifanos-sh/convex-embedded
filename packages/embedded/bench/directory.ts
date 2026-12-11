@@ -11,7 +11,10 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../src/contract/generated";
 import { Hasher, Hex } from "../src/lib/digest";
 import { Domain } from "../src/lib/domain";
 import { record, text } from "../src/lib/record";
+import { writePublic } from "../src/lib/sealed";
+import { Writer } from "../src/lib/writer";
 import { Marks } from "./marks";
+import { published } from "./ring";
 import { encodeSent } from "./sent";
 import type { Venue } from "./search";
 import { Verdict } from "./verdict";
@@ -67,6 +70,8 @@ class Device {
   async row(principal: string, relay: string): Promise<Record<string, unknown>> {
     const signed = new Hasher(Domain.DIRECTORY).text(principal).fixed(this.key).finish();
     const proof = await crypto.subtle.sign(ED25519, this.signer, signed.slice());
+    const out = new Writer();
+    writePublic(out, published());
     return {
       kind: "directory",
       contract: CURRENT_WIRE_CONTRACT_ID,
@@ -74,6 +79,7 @@ class Device {
       key: this.key.slice().buffer,
       relay,
       proof,
+      published: out.finish().buffer,
     };
   }
 

@@ -224,13 +224,19 @@ Invitations:
 Requested:
   rule: >-
     A request (sync/keys.yaml, Texts) is a device key, the first 16 bytes of a root, a secret
-    HKDF-SHA256 expands from the device's seed salted by that root, and the device's public
-    (Published) after its suite as one byte, so it is stable across restarts with nothing stored
-    and another for every root, its secret wiped as it drops; it names an account whose root begins
-    with its prefix, and one naming a suite this version does not declare decodes as none. An
-    `Approved` proof is HMAC-SHA256 under the secret of the root, the device key and its public's
-    name (sync/keys.yaml, Approved), checked in constant time, so a public no camera read is never
-    taken for the device's.
+    HKDF-SHA256 expands from the device's seed salted by that root, and the name of the device's
+    public (Published), so it is stable across restarts with nothing stored and another for every
+    root, its secret wiped as it drops; it names an account whose root begins with its prefix. The
+    public itself the device writes with its directory row (sync/peers.yaml, Members), which a
+    locked device holding a `Session` open lists without keys: the deployment keeps it as a
+    document of its own beside the row, written and dropped with it, so no directory read carries
+    it, and answers `_embedded/keyrings:published` with the one a name names, one indexed read.
+    The approving device reads it by the request's name, online, and takes it only when its name
+    is the request's, so the QR still pins the key and a deployment that answers another public
+    is refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing. An `Approved` proof is HMAC-SHA256
+    under the secret of the root, the device key and its public's name (sync/keys.yaml,
+    Approved), checked in constant time, so a public no camera read is never taken for the
+    device's.
   from: [Wiped, Verified, sync/keys.Texts, sync/keys.Approved]
   source:
     - name: HMAC, Keyed-Hashing for Message Authentication (RFC 2104)

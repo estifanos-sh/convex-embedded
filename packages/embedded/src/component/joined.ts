@@ -69,8 +69,14 @@ export class Joined {
       .query("directory")
       .withIndex("by_key", (q) => q.eq("key", member))
       .unique();
-    if (listed !== null && this.principal !== undefined && listed.principal === this.principal)
+    if (listed !== null && this.principal !== undefined && listed.principal === this.principal) {
       await this.ctx.db.delete("directory", listed._id);
+      for (const published of await this.ctx.db
+        .query("published")
+        .withIndex("by_key", (q) => q.eq("key", member))
+        .collect())
+        await this.ctx.db.delete("published", published._id);
+    }
   }
 
   async #held(keyring: Id<"keyrings">): Promise<Map<string, Id<"seats">>> {

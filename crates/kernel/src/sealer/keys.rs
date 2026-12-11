@@ -45,6 +45,7 @@ const WRAP: &str = "_embedded/keyrings:wrap";
 const SENDERS: &str = "_embedded/keyrings:senders";
 const RECIPIENTS: &str = "_embedded/keyrings:recipients";
 const FIND: &str = "_embedded/keyrings:find";
+const PUBLISHED: &str = "_embedded/keyrings:published";
 /// docs/spec/sync/sealer.yaml, Asked
 const PAGE: i64 = 256;
 /// docs/spec/sync/keys.yaml, Paged
@@ -946,6 +947,14 @@ fn wrap_of(bytes: &[u8]) -> Option<Wrap> {
     let wrap = Wrap::decode(&mut input).ok()?;
     input.finish().ok()?;
     Some(wrap)
+}
+
+/// docs/spec/sync/seal.yaml, Requested
+fn public_of(bytes: &[u8]) -> Option<Public> {
+    let mut input = Reader::new(bytes);
+    let public = Public::decode(&mut input).ok()?;
+    input.finish().ok()?;
+    Some(public)
 }
 
 fn sender_of(bytes: &[u8]) -> Option<Sender> {

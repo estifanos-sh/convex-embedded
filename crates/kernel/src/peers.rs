@@ -253,27 +253,29 @@ impl Peers {
     #[inline(never)]
     fn list(&mut self, slot: &Slot) -> bool {
         let listed = match (&self.endpoint, slot.listed()) {
-            (Endpoint::Open { relay }, Some((principal, key, proof))) => {
-                Some((principal, key, proof, relay))
+            (Endpoint::Open { relay }, Some((principal, key, proof, published))) => {
+                Some((principal, key, proof, relay, published))
             }
             _ => None,
         };
         let same = match (&self.listing, &listed) {
             (None, None) => true,
-            (Some(held), Some((principal, key, proof, relay))) => {
+            (Some(held), Some((principal, key, proof, relay, published))) => {
                 held.principal == *principal
                     && held.key == **key
                     && held.proof == **proof
                     && held.relay == **relay
+                    && *held.published == **published
             }
             _ => false,
         };
         if !same {
-            self.listing = listed.map(|(principal, key, proof, relay)| Card {
+            self.listing = listed.map(|(principal, key, proof, relay, published)| Card {
                 principal: principal.to_owned(),
                 key: *key,
                 proof: *proof,
                 relay: relay.clone(),
+                published: published.into(),
             });
             self.stale = true;
         }
@@ -375,7 +377,7 @@ impl Peers {
     ) -> Result<Moved, StorageError> {
         let held = slot
             .listed()
-            .map(|(_, key, _)| *key)
+            .map(|(_, key, ..)| *key)
             .zip(slot.seed(store).map(|seed| *seed.bytes()));
         let open = self.shared != Shared::Closed;
         let at = held.map(|(key, _)| (key, outbox.sealer.moves(), open));
@@ -452,7 +454,7 @@ impl Peers {
 
     /// docs/spec/sync/peers.yaml, Admitted
     fn home(store: &EmbeddedStore, slot: &Slot) -> Result<Option<String>, StorageError> {
-        let listed = slot.listed().map_or(Ok(false), |(principal, key, _)| {
+        let listed = slot.listed().map_or(Ok(false), |(principal, key, ..)| {
             Ok::<bool, StorageError>(store.book().wanted(principal)?.contains_key(key))
         })?;
         if !listed {

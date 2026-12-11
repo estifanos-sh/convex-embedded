@@ -433,12 +433,13 @@ Texts:
     verified log roots and a secret (16 bytes), the first 16 bytes HKDF-SHA256 expands from the
     device's seed, salted by that root, under `convex-embedded/seal/request\0` (Separated), so it is
     stable across restarts with nothing stored, fresh with a fresh seed, and another for every
-    root, then the device's public after its suite (sync/seal.yaml, Requested), 1,216 bytes in
-    suite 2; its text is the spare bits `000` then those 10,248 bits as 2,051 Crockford base32
+    root, then the 32-byte name of the device's public (sync/seal.yaml, Published, Requested), the
+    public itself travelling in the device's directory row's published document and never on
+    the screen; its text is the spare bits `000` then those 768 bits as 155 Crockford base32
     symbols in one run, decoded as a code's is. An invite is an audience's: the first 16 bytes of the
     inviter's account root and the invite's seed (16 bytes, Invited); its text is the spare bits
     `001` then those 256 bits as 52 Crockford base32 symbols in one run. A code's text holds a
-    letter and a fingerprint's none, a request's is 2,051 symbols and an invite's 52, so a value
+    letter and a fingerprint's none, a request's is 155 symbols and an invite's 52, so a value
     decodes as one of them alone, and one with another length, a lead
     other than `10`, `000` or `001`, nonzero padding, digits past 128 bits or any prefix decodes
     as none.
@@ -470,7 +471,9 @@ Approved:
     names a device ends the call appending nothing (Ordered). Otherwise it appends, once, its
     `Approved{member, proof, public}`, `proof` HMAC-SHA256 under the request's secret of
     `convex-embedded/seal/approved\0`, the root, `member` and the name of the public the request
-    carries, `public` that public, with one wrap of the account's newest generation to it, and the call waits until the log orders and this device
+    carries, `public` the public the deployment answers for that name (sync/seal.yaml, Requested),
+    refused `EMBEDDED_INVALID_ARGUMENT` appending nothing when its name is not the request's, with
+    one wrap of the account's newest generation to it, and the call waits until the log orders and this device
     verifies it, refused `EMBEDDED_UNHELD` offline. A locked device's request is refused
     `EMBEDDED_INVALID_ARGUMENT`. Every verifier admits an `Approved` only signed by a current
     device of the account, of a member it does not name and of large order, after the account's

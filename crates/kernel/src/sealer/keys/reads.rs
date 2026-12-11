@@ -596,6 +596,7 @@ impl Keys {
             "link" | "rescue" => {
                 fixed::<32>(rest).is_some_and(|root| self.act_wrapped(&root, value))
             }
+            "published" => fixed::<32>(rest).is_some_and(|name| self.act_published(&name, value)),
             "senders" => {
                 let mut parts = rest.split(':');
                 match (

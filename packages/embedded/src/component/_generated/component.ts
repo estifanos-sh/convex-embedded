@@ -666,6 +666,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         boolean,
         Name
       >;
+      published: FunctionReference<
+        "query",
+        "internal",
+        { name: string },
+        { public: ArrayBuffer } | null,
+        Name
+      >;
       read: FunctionReference<
         "query",
         "internal",
@@ -676,7 +683,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       write: FunctionReference<
         "mutation",
         "internal",
-        { key: string; principal: string; relay?: string; replica: string },
+        {
+          key: string;
+          principal: string;
+          published: { name: string; public: ArrayBuffer };
+          relay?: string;
+          replica: string;
+        },
         null,
         Name
       >;

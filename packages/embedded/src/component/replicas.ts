@@ -29,6 +29,11 @@ export const retire = internalMutation({
       .collect();
     for (const { _id, key } of listed) {
       await ctx.db.delete("directory", _id);
+      for (const published of await ctx.db
+        .query("published")
+        .withIndex("by_key", (q) => q.eq("key", key))
+        .collect())
+        await ctx.db.delete("published", published._id);
       await ctx.db.insert("retired", { writer, key });
     }
     if (

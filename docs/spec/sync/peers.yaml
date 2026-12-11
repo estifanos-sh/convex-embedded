@@ -194,7 +194,8 @@ Members:
     A session's members are the deployment's directory rows of its principal: one row a device,
     its key, the partition key of the principal it signed in as and its home relay, which the device
     writes through `embedded:push` under its live token with its key's signature of that partition
-    key and the key (domain `directory`). A key's first row names no relay, as its endpoint opens at
+    key and the key (domain `directory`), and beside it the device's sealing public
+    (sync/seal.yaml, Requested), kept as a document of its own that goes with the row. A key's first row names no relay, as its endpoint opens at
     a relay only once the directory lists the key (Admitted), and the row it writes next names that
     relay. A row replayed under another principal's token, or from a
     key its caller does not hold, is refused `EMBEDDED_PEER_REFUSED` with reason `identity` and

@@ -273,7 +273,8 @@ ${REUSE}
 
 const keyrings = new Keyrings(${mount.reference});
 
-export const { append, entries, recipients, wrap, senders, find, join, escrow } = keyrings;
+export const { append, entries, recipients, wrap, senders, find, join, escrow, published } =
+  keyrings;
 `,
     );
     sources.set(

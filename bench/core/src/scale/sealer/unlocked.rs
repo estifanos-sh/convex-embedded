@@ -120,6 +120,25 @@ fn idle(
     Ok(keys.restatements() - before)
 }
 
+/// The public the deployment answers `keys`' read of a request's published key with, the read
+/// named by `name` (docs/spec/sync/seal.yaml, Requested): whether `keys` asked it.
+fn published(keys: &mut Sealing, name: &[u8; 32], public: &seal::layout::Public) -> bool {
+    let key = format!("published:{}", Hex::encode(name));
+    if !keys.reads().contains_key(&key) {
+        return false;
+    }
+    let mut answer = value::Object::with_capacity(1);
+    answer.insert(
+        "public",
+        Value::Bytes(encoded(public, seal::layout::Public::encode)),
+    );
+    keys.answer(vec![remote::KeyringAnswer::Read {
+        key,
+        result: Ok(Value::Object(answer)),
+    }]);
+    true
+}
+
 /// The deployment's log of `account` as a store holds it.
 fn deployed(entropy: &mut Entropy, account: &Account) -> Result<Deployment, String> {
     let mut held = KeyringsHeld::default();
@@ -576,7 +595,8 @@ fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let (mut deployment, mut keys) = approver(entropy, &account)?;
     let seed = entropy.draw();
     let mut fresh = locked(entropy, &account, &deployment, &seed)?;
-    let member = Device::new(&seed).map_err(fail)?.key();
+    let device = Device::new(&seed).map_err(fail)?;
+    let member = device.key();
     let text = fresh
         .request()
         .ok_or("a locked device that shows no request")?;
@@ -585,6 +605,12 @@ fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let Ok(false) = keys.unlock(&text) else {
         return Ok(acted);
     };
+    let name = seal::Request::decode(&text)
+        .map(|request| *request.name())
+        .ok_or("a request that does not decode")?;
+    let asked = keys.appends().is_empty()
+        && published(&mut keys, &name, device.holder().published())
+        && matches!(keys.unlock(&text), Ok(false));
     acted.idle += idle(&mut keys, &mut |keys| keys.unlock(&text))?;
     let appends = keys.appends();
     count(&appends, Some(text.as_bytes()), &mut acted);
@@ -605,7 +631,8 @@ fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     count(&labels, None, &mut acted);
     ordered(&mut deployment, &mut fresh, labels);
     acted.ended = u64::from(
-        approved
+        asked
+            && approved
             && fresh.state().is_some_and(|(unlocked, ..)| unlocked)
             && fresh.request().is_none()
             && !fresh.relabel()?,
@@ -616,7 +643,8 @@ fn approve(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
 }
 
 /// A request naming another account, read by the device of an account of `others + 1` devices:
-/// refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing; and an `Approved` of a fresh device whose
+/// refused `EMBEDDED_INVALID_ARGUMENT`, appending nothing; a request whose device's published key
+/// the deployment answers with another device's, refused alike; and an `Approved` of a fresh device whose
 /// proof that device's secret for the account's root did not make, which it does not take.
 fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let account = Account::with(entropy, "owner", others).map_err(fail)?;
@@ -633,6 +661,23 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         .unlock(&request.text())
         .is_err_and(|error| error.starts_with("EMBEDDED_INVALID_ARGUMENT"));
     count(&keys.appends(), None, &mut acted);
+    let substituted = {
+        let shown = Device::new(&entropy.draw()).map_err(fail)?;
+        let other = Device::new(&entropy.draw()).map_err(fail)?;
+        let text = seal::Request::new(&shown, &root).map_err(fail)?.text();
+        let waited = matches!(keys.unlock(&text), Ok(false));
+        let asked = published(
+            &mut keys,
+            &seal::named(shown.holder().published()),
+            other.holder().published(),
+        );
+        waited
+            && asked
+            && keys
+                .unlock(&text)
+                .is_err_and(|error| error.starts_with("EMBEDDED_INVALID_ARGUMENT"))
+            && keys.appends().is_empty()
+    };
     let proof = request.proof(&root).map_err(fail)?;
     let approved = Entry::signed(
         &account.device,
@@ -641,7 +686,7 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         Op::Approved {
             member: device.key(),
             proof,
-            public: request.public().clone(),
+            public: device.holder().published().clone(),
         },
     )
     .map_err(fail)?;
@@ -650,7 +695,8 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         recipients: Vec::new(),
     });
     let recipient = *device.holder().public();
-    let wrap = seal::wrap(entropy, &root, request.public(), &account.key).map_err(fail)?;
+    let wrap =
+        seal::wrap(entropy, &root, device.holder().published(), &account.key).map_err(fail)?;
     let mut held = KeyringsHeld::default();
     account.held(entropy, false, &mut held).map_err(fail)?;
     let mut fresh = Sealing::load(&seed, "owner", held)?;
@@ -667,6 +713,7 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     deployment.served(&mut fresh);
     acted.ended = u64::from(
         refused
+            && substituted
             && fresh.state().is_some_and(|(unlocked, ..)| !unlocked)
             && fresh.request().is_some(),
     );

@@ -20,6 +20,8 @@ pub struct Card {
     pub key: [u8; 32],
     pub proof: [u8; 64],
     pub relay: Option<String>,
+    /// docs/spec/sync/seal.yaml, Published
+    pub published: Box<[u8]>,
 }
 
 /// docs/spec/sync/peers.yaml, Homes
@@ -127,7 +129,8 @@ impl Directory {
             .text("contract", &session.config.runtime.contract_id)
             .text("replicaId", session.replica()?.as_str())
             .value("key", Value::Bytes(listing.key.to_vec()))
-            .value("proof", Value::Bytes(listing.proof.to_vec()));
+            .value("proof", Value::Bytes(listing.proof.to_vec()))
+            .value("published", Value::Bytes(listing.published.to_vec()));
         if let Some(relay) = &listing.relay {
             row = row.text("relay", relay);
         }

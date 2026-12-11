@@ -19,6 +19,7 @@ import {
 import { hostedError } from "../lib/error";
 import { Principal } from "../server/principal";
 import type { Appended, Invited, Retained, Module } from "../../../../docs/spec/sync/keys.yaml";
+import type { Requested } from "../../../../docs/spec/sync/seal.yaml";
 
 /** {@link Module} */
 export class Keyrings {
@@ -149,6 +150,20 @@ export class Keyrings {
         ...join,
         principal: await Keyrings.#principal(ctx),
       }),
+  });
+
+  /** {@link Requested} */
+  readonly published = queryGeneric({
+    get args() {
+      return { name: v.string() };
+    },
+    get returns() {
+      return v.union(v.object({ public: v.bytes() }), v.null());
+    },
+    handler: async (ctx, read) => {
+      await Keyrings.#principal(ctx);
+      return ctx.runQuery(this.component.directory.published, read);
+    },
   });
 
   /** {@link Invited} */
