@@ -1970,12 +1970,8 @@ impl<'a> System<'a> {
     }
 
     /// docs/spec/sync/reclaim.yaml, Taken, Rotate: as the driver's `reclaim` rotates, the store
-    /// taking a fresh replica with its held take-over (storage/src/store/held.rs, `retaken`, its
+    /// taking a fresh replica with its held take-over (`storage/src/held/field.rs`, `retaken`, its
     /// queued records the twin's queue), fenced, then the held state.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one rotation as the driver's reclaim runs it, its take-over counted"
-    )]
     fn rotate(&mut self, d: usize, answered: i64) -> Out<String> {
         self.takens += 1;
         self.rotations += 1;
@@ -2001,51 +1997,9 @@ impl<'a> System<'a> {
         sealed.dedup();
         let queue = device.queue.clone();
         let field = device.field()?;
-        for counter in field.stranded(&sealed) {
-            if !queue.contains(&counter) {
-                field.answered(counter);
-            }
-        }
-        let moving = field.stranded(&sealed);
-        let taken: Result<(Vec<i64>, Vec<storage::held::Unkeyed>), storage::StorageError> =
-            (|| {
-                let mut released = Vec::new();
-                let mut refused = Vec::new();
-                let mut writers: Vec<Writer> = field
-                    .stranding(&sealed)
-                    .into_iter()
-                    .filter_map(|(_, writer)| writer)
-                    .collect();
-                writers.dedup();
-                for writer in writers {
-                    let (moved, unkeyed) = field.retake(writer)?;
-                    released.extend(moved);
-                    refused.extend(unkeyed);
-                }
-                if field
-                    .owners()
-                    .writer
-                    .is_some_and(|writer| writer != fresh && sealed.binary_search(&writer).is_ok())
-                {
-                    let (moved, unkeyed) = field.rotate(fresh)?;
-                    released.extend(moved);
-                    refused.extend(unkeyed);
-                }
-                Ok((released, refused))
-            })();
-        let (released, mut refused, left, refusal) = match taken {
-            Ok((released, unkeyed)) => (
-                released,
-                unkeyed,
-                field.stranded(&sealed),
-                storage::StorageError::Invariant(
-                    "a held record no answer reached stands under a writer whose replica is retired"
-                        .to_owned(),
-                ),
-            ),
-            Err(refusal) => (Vec::new(), Vec::new(), moving, refusal),
-        };
-        refused.extend(field.unkey(&left, &refusal).map_err(held)?);
+        let (released, refused) = field
+            .retaken(fresh, &sealed, &|counter| queue.contains(&counter))
+            .map_err(held)?;
         if !released.contains(&answered)
             && !refused.iter().any(|unkeyed| unkeyed.counter == answered)
         {

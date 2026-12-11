@@ -16,7 +16,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase, SHOWN, Unkeyed};
+use crate::held::{Field, Mutation, Phase, SHOWN};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
@@ -1449,7 +1449,7 @@ impl Txn<'_> {
                     continue;
                 };
                 let carried = queued.get(name);
-                let (moved, refused) = retaken(field, own, &sealed, &|counter| {
+                let (moved, refused) = field.retaken(own, &sealed, &|counter| {
                     carried.is_some_and(|carried| carried.contains(&counter))
                 })?;
                 released.extend(moved.into_iter().map(|counter| (name.clone(), counter)));
@@ -1774,80 +1774,6 @@ type Left = (sequence::Writer, i64);
 
 fn own_writer(replica: &[u8; 16]) -> sequence::Writer {
     sequence::Writer::replica(&value::Hex::encode(replica))
-}
-
-/// docs/spec/sync/reclaim.yaml, Rotate: `field` takes `own` over from the writers `sealed`
-/// ([`Txn::held_retake`]): the records released, and those that left it refused. A record no
-/// queued push carries was answered, as a sent one whose push left the queue is
-/// (docs/spec/fields/log.yaml, Removed): a carrier's push this store asked the answer of settled
-/// it, and it awaits its status under the writer it was written under. Once the take-over ends,
-/// no record no answer reached stands under a sealed writer: one the take-over refused, or left
-/// below a record answered under that writer, leaves the field refused.
-fn retaken(
-    field: &mut Field,
-    own: sequence::Writer,
-    sealed: &[sequence::Writer],
-    queued: &dyn Fn(i64) -> bool,
-) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
-    for counter in field.stranded(sealed) {
-        if !queued(counter) {
-            field.answered(counter);
-        }
-    }
-    let moving = field.stranded(sealed);
-    let (released, mut refused, left, refusal) = match take(field, own, sealed) {
-        Ok((released, unkeyed)) => (released, unkeyed, field.stranded(sealed), unmoved()),
-        Err(refusal) => (Vec::new(), Vec::new(), moving, refusal),
-    };
-    refused.extend(field.unkey(&left, &refusal)?);
-    Ok((released, refused))
-}
-
-/// [`retaken`]'s moves: each sealed retired writer's records no answer reached, found in one walk
-/// of the field's records ([`Field::stranding`]), then the field's own writer where it is sealed.
-fn take(
-    field: &mut Field,
-    own: sequence::Writer,
-    sealed: &[sequence::Writer],
-) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
-    #[cfg(feature = "counters")]
-    if crate::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        return Err(StorageError::Invariant(
-            "the bench refused a held field's take-over".to_owned(),
-        ));
-    }
-    let mut released = Vec::new();
-    let mut refused = Vec::new();
-    let mut retired: Vec<sequence::Writer> = field
-        .stranding(sealed)
-        .into_iter()
-        .filter_map(|(_, writer)| writer)
-        .collect();
-    retired.dedup();
-    for writer in retired {
-        let (moved, unkeyed) = field.retake(writer)?;
-        released.extend(moved);
-        refused.extend(unkeyed);
-    }
-    if field
-        .owners()
-        .writer
-        .is_some_and(|writer| writer != own && sealed.binary_search(&writer).is_ok())
-    {
-        let (moved, unkeyed) = field.rotate(own)?;
-        released.extend(moved);
-        refused.extend(unkeyed);
-    }
-    Ok((released, refused))
-}
-
-#[cold]
-#[optimize(size)]
-#[inline(never)]
-fn unmoved() -> StorageError {
-    StorageError::Invariant(
-        "a held record no answer reached stands under a writer whose replica is retired".to_owned(),
-    )
 }
 
 /// The rejection a held record the store refused keeps: a field's limit by the code it names,

@@ -216,6 +216,71 @@ impl Field {
         Ok((minted, unkeyed))
     }
 
+    /// docs/spec/sync/reclaim.yaml, Rotate: the field takes `own` over from the writers `sealed`:
+    /// the records released, and those that left it refused. A record no queued push carries was
+    /// answered (docs/spec/fields/log.yaml, Removed); once the take-over ends, none no answer
+    /// reached stands under a sealed writer.
+    ///
+    /// # Errors
+    ///
+    /// A refusal its re-key cannot keep.
+    pub fn retaken(
+        &mut self,
+        own: Writer,
+        sealed: &[Writer],
+        queued: &dyn Fn(i64) -> bool,
+    ) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+        for counter in self.stranded(sealed) {
+            if !queued(counter) {
+                self.answered(counter);
+            }
+        }
+        let moving = self.stranded(sealed);
+        let (released, mut refused, left, refusal) = match self.take(own, sealed) {
+            Ok((released, unkeyed)) => (released, unkeyed, self.stranded(sealed), unmoved()),
+            Err(refusal) => (Vec::new(), Vec::new(), moving, refusal),
+        };
+        refused.extend(self.unkey(&left, &refusal)?);
+        Ok((released, refused))
+    }
+
+    /// [`Self::retaken`]'s moves: each sealed writer's records, then the field's own writer's.
+    fn take(
+        &mut self,
+        own: Writer,
+        sealed: &[Writer],
+    ) -> Result<(Vec<i64>, Vec<Unkeyed>), StorageError> {
+        #[cfg(feature = "counters")]
+        if crate::REFUSE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Invariant(
+                "the bench refused a held field's take-over".to_owned(),
+            ));
+        }
+        let mut released = Vec::new();
+        let mut refused = Vec::new();
+        let mut retired: Vec<Writer> = self
+            .stranding(sealed)
+            .into_iter()
+            .filter_map(|(_, writer)| writer)
+            .collect();
+        retired.dedup();
+        for writer in retired {
+            let (moved, unkeyed) = self.retake(writer)?;
+            released.extend(moved);
+            refused.extend(unkeyed);
+        }
+        if self
+            .owners()
+            .writer
+            .is_some_and(|writer| writer != own && sealed.binary_search(&writer).is_ok())
+        {
+            let (moved, unkeyed) = self.rotate(own)?;
+            released.extend(moved);
+            refused.extend(unkeyed);
+        }
+        Ok((released, refused))
+    }
+
     /// docs/spec/sync/reclaim.yaml, Rotate: the records of the retired writer `sealed`, whose
     /// replica a rotation retired, that no answer reached go on under the current writer, as the
     /// rotation would have moved them had the field not taken the current writer over before it
@@ -1289,5 +1354,14 @@ fn unretaken() -> StorageError {
     StorageError::Invariant(
         "a rotation's retired writer holds records no answer reached under a later retired writer"
             .to_owned(),
+    )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn unmoved() -> StorageError {
+    StorageError::Invariant(
+        "a held record no answer reached stands under a writer whose replica is retired".to_owned(),
     )
 }
