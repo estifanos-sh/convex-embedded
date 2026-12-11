@@ -529,7 +529,6 @@ impl Txn<'_> {
             return Ok(());
         }
         let mut falls = FxHashMap::default();
-        let records = self.fields_records()?;
         let runtime = self.store().runtime(&place.0)?;
         for (ordinal, row) in standing {
             let mut lowered = Vec::with_capacity(row.frontier.entries().len());
@@ -550,7 +549,7 @@ impl Txn<'_> {
                 frontier: Frontier::new(lowered),
                 ..row.clone()
             };
-            if let Some(mut push) = match records.get(&(row.writer, row.counter)) {
+            if let Some(mut push) = match self.fields_record(&row.writer, row.counter)? {
                 Some(record) => self
                     .queued_push_held(&record.mutation_id)?
                     .map(|push| (record.mutation_id.clone(), push)),

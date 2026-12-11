@@ -1,7 +1,8 @@
 //! `fold [dir]`: the device's field log against a deployment played in process
 //! (docs/spec/fields/log.yaml, Flipped; docs/spec/fields/merge.yaml, Unsettled, Ready, Answered). A
 //! text, and a tree of plain maps, is held (`storage::held`), and its rows count on the held path
-//! in `bench-merge merge chunk held`.
+//! in `bench-merge merge chunk held`. A page's members asked which hold a followed field cost each
+//! member its own reads at `r` and `10r` members.
 
 #![expect(
     clippy::use_debug,
@@ -826,7 +827,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let dir = args
         .first()
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    match spent(&dir).and_then(|spent| Ok(refused(&dir)? && spent)) {
+    match spent(&dir).and_then(|spent| Ok(refused(&dir)? & followed(&dir)? && spent)) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(error) => {
@@ -834,6 +835,109 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// docs/spec/fields/log.yaml, Followed: a page's members asked which hold a followed field, the
+/// first of `r` holding one, costs each member its own reads: the engine's ops and steps and the
+/// allocations a member.
+fn followed(dir: &Path) -> Result<bool, Failed> {
+    let r = 100;
+    let (small, large) = (follows(dir, r)?, follows(dir, 10 * r)?);
+    let n = r as u64;
+    let named = small[2] == 1 && large[2] == 1;
+    println!(
+        "{}",
+        super::gate(
+            "follows",
+            "follows: the followed member named",
+            "members followed",
+            (n, 10 * n),
+            (small[2], large[2]),
+            "= 1",
+            named,
+        )
+    );
+    let mut held = named;
+    held &= super::flat(
+        "follows",
+        "follows: work a page member",
+        "engine ops and steps a member",
+        n,
+        small[0],
+        large[0],
+    );
+    held &= super::flat(
+        "follows",
+        "follows: allocations a page member",
+        "allocations a member",
+        n,
+        small[1],
+        large[1],
+    );
+    Ok(held)
+}
+
+/// One page of `r` members whose first holds a followed field, asked which are followed: the
+/// engine's ops and steps a member, the allocations a member, and the members followed.
+fn follows(dir: &Path, r: usize) -> Result<[u64; 3], Failed> {
+    let mut device = Device::open_on(dir, &format!("follows-{r}"), OUTLINES, NOTE)?;
+    let first = device.put(Object::from([(NOTE.to_owned(), logged("a"))]))?;
+    device.merged(&first)?;
+    let Some(base) = first.row.as_ref().map(|row| stamped(row, 1)) else {
+        return Err(StorageError::Invariant("follows: no first row".to_owned()));
+    };
+    device.feed(vec![(&base, false)])?;
+    let mut members = vec![RemoteMember {
+        table: OUTLINES.to_owned(),
+        server_document_id: device.place().1,
+    }];
+    let mut projections = Vec::with_capacity(r);
+    for id in (2..=r).map(convex_id) {
+        let mut row = Object::new();
+        row.insert("_creationTime", Value::Float64(1.0));
+        row.insert(TITLE, Value::Float64(0.0));
+        members.push(RemoteMember {
+            table: OUTLINES.to_owned(),
+            server_document_id: id.clone(),
+        });
+        projections.push(AuthoritativeRow {
+            table: OUTLINES.to_owned(),
+            local_document_id: None,
+            server_document_id: id,
+            plain_hash: "0".repeat(64),
+            row: Some(value::Shared::from(&Value::Object(row))),
+            logical_clock: Some(1),
+            received_time: 1,
+        });
+    }
+    device.store.remote().page().write(RemotePageWrite {
+        withheld: Vec::new(),
+        subscription: "follows".to_owned(),
+        members: Membership::Whole(members.clone()),
+        projections,
+        holdings: Vec::new(),
+        files: Vec::new(),
+        received_time: 1,
+        results: Vec::new(),
+        kept: false,
+        stands: false,
+        observed: None,
+        read_at: None,
+        tails: Vec::new(),
+        landed: Vec::new(),
+    })?;
+    let rows: Vec<(&str, &str)> = members
+        .iter()
+        .map(|member| (member.table.as_str(), member.server_document_id.as_str()))
+        .collect();
+    let store = &device.store;
+    let before = store.maintenance().counters();
+    let (usage, asked) = crate::HEAP.measure(|| store.fields().follows(&rows));
+    let followed = asked?.len() as u64;
+    let after = store.maintenance().counters();
+    let work = after.operations - before.operations + after.steps - before.steps;
+    let each = r as u64;
+    Ok([work / each, usage.blocks / each, followed])
 }
 
 /// docs/spec/sync/reclaim.yaml, Spent: rows the feed brings below a counter a push answer spent.

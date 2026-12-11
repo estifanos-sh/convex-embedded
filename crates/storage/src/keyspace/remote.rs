@@ -369,6 +369,78 @@ impl Keys<'_> {
         Ok(queued)
     }
 
+    /// The commit sequence and header of the first push queued at or past `at`.
+    fn remote_first(
+        &mut self,
+        identity: &str,
+        at: i64,
+    ) -> Result<Option<(i64, Header)>, StorageError> {
+        let queue = self.envelopes(identity)?;
+        let after = (at > 0)
+            .then(|| self.envelope_key(identity, at - 1))
+            .transpose()?;
+        let mut first = None;
+        let ranged = self.queue_range(
+            &queue,
+            after.as_deref(),
+            lsm::Order::Asc,
+            1,
+            &mut |mut fields, value| {
+                first = Some((fields.ordinal()?.cast_signed(), Header::decode(value)?));
+                Ok(false)
+            },
+        );
+        self.queue_after_done(queue, after);
+        ranged?;
+        Ok(first)
+    }
+
+    /// The mutation id of the push queued in the commit sequences `from..=through`, one writer's,
+    /// under the record counter `counter`, the last so where several are: the writer's counters
+    /// rise with the queue, so one seek a step, galloping from the first and halving back, finds
+    /// it, never a walk of the queue (docs/spec/principles.yaml, Cost).
+    pub(crate) fn remote_counter(
+        &mut self,
+        identity: &str,
+        (from, through): (i64, i64),
+        counter: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let mut seek = |at: i64| -> Result<Option<(i64, Header)>, StorageError> {
+            Ok(self
+                .remote_first(identity, at)?
+                .filter(|(seq, header)| *seq <= through && header.counter <= counter))
+        };
+        let Some(mut best) = seek(from)? else {
+            return Ok(None);
+        };
+        let mut step: i64 = 1;
+        let mut hi = loop {
+            let probe = best.0.saturating_add(step);
+            if probe > through {
+                break through;
+            }
+            match seek(probe)? {
+                Some(found) => {
+                    best = found;
+                    step = step.saturating_mul(2);
+                }
+                None => break probe - 1,
+            }
+        };
+        let mut lo = best.0.saturating_add(1);
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            match seek(mid)? {
+                Some(found) if found.0 <= hi => {
+                    lo = found.0.saturating_add(1);
+                    best = found;
+                }
+                _ => hi = mid - 1,
+            }
+        }
+        Ok((best.1.counter == counter).then_some(best.1.mutation_id))
+    }
+
     /// The record counter of the first push queued past commit sequence `after`.
     pub(crate) fn remote_front(
         &mut self,

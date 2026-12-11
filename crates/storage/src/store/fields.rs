@@ -4208,26 +4208,44 @@ impl Txn<'_> {
         Ok(committed)
     }
 
-    fn fields_records(&self) -> Result<FxHashMap<(Writer, u64), Deferred>, StorageError> {
-        let identity = self.fields_identity();
+    /// The queued push that carries `writer`'s row `dot`, as its deferral names it: its record
+    /// counter is `dot - 1`, found by key in that writer's commit sequences, the one push decoded
+    /// (docs/spec/storage/outbox.md: the queue's layout stays as it is).
+    pub(super) fn fields_record(
+        &self,
+        writer: &Writer,
+        dot: u64,
+    ) -> Result<Option<Deferred>, StorageError> {
+        let Some(counter) = dot.checked_sub(1) else {
+            return Ok(None);
+        };
         let replica = self.replica_record()?;
-        let mut records = FxHashMap::default();
-        for (seq, id) in self
-            .driver
-            .keys(&mut |keys| keys.remote_queued(&identity, None, usize::MAX))?
-        {
-            if let Some(push) = self.queued_push_held(&id)? {
-                let writer = Writer::replica(&Hex::encode(&replica.writer_of(seq)));
-                records.insert(
-                    (writer, push.counter + 1),
-                    Deferred {
-                        mutation_id: push.mutation_id,
-                        time: push.mutation_time,
-                    },
-                );
+        let mut from = 0;
+        let mut range = None;
+        for retired in &replica.retired {
+            if Writer::replica(&Hex::encode(&retired.id)) == *writer {
+                range = Some((from, retired.through));
+                break;
             }
+            from = from.max(retired.through.saturating_add(1));
         }
-        Ok(records)
+        if range.is_none() && Writer::replica(&Hex::encode(&replica.id)) == *writer {
+            range = Some((from, i64::MAX));
+        }
+        let Some(range) = range else {
+            return Ok(None);
+        };
+        let identity = self.fields_identity();
+        let Some(id) = self
+            .driver
+            .keys(&mut |keys| keys.remote_counter(&identity, range, counter))?
+        else {
+            return Ok(None);
+        };
+        Ok(self.queued_push_held(&id)?.map(|push| Deferred {
+            mutation_id: push.mutation_id,
+            time: push.mutation_time,
+        }))
     }
 
     /// The landed collaborative fields of the row `id` keep what the device's document holds of
@@ -4515,7 +4533,6 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity = self.fields_identity();
         let at = at_place(&identity, place);
-        let records = self.fields_records()?;
         for (counter, ordinal) in above {
             let Some(Logged::Held(row)) = self
                 .driver
@@ -4523,7 +4540,7 @@ impl Txn<'_> {
             else {
                 return Err(corrupt("a held row's entry names no held row"));
             };
-            let Some(record) = records.get(&(*writer, *counter)) else {
+            let Some(record) = self.fields_record(writer, *counter)? else {
                 continue;
             };
             let value = self.fields_image(place, kind, &row)?;
