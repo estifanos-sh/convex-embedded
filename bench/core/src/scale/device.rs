@@ -1963,6 +1963,7 @@ fn departed(pack: &str, dir: &Path, n: u32) -> Result<(u64, u64), String> {
         call,
         worker: "page".to_owned(),
         client: "page".to_owned(),
+        generation: 1,
         hosted: false,
         carries: false,
         held: false,

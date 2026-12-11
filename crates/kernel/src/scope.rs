@@ -38,6 +38,8 @@ struct Client {
     running: BTreeMap<String, u32>,
     /// The host was asked to tell its end.
     attended: bool,
+    /// docs/spec/runtime/tabs.yaml, Superseded
+    generation: i64,
 }
 
 pub(crate) struct Judged {
@@ -55,6 +57,7 @@ pub(crate) enum Claim {
 pub(crate) struct Attachment<'a> {
     pub(crate) worker: &'a str,
     pub(crate) client: &'a str,
+    pub(crate) generation: i64,
     pub(crate) provider: u32,
     pub(crate) carries: bool,
     pub(crate) held: bool,
@@ -103,6 +106,11 @@ impl Scope {
         }
     }
 
+    /// docs/spec/runtime/tabs.yaml, Superseded
+    pub(crate) fn superseded(&self, client: &str, generation: i64) -> Option<Failure> {
+        (self.clients.get(client)?.generation > generation).then(older)
+    }
+
     pub(crate) fn attach(&mut self, attaching: &Attachment<'_>) -> Judged {
         self.workers.insert(
             attaching.worker.to_owned(),
@@ -120,6 +128,7 @@ impl Scope {
             (false, Presence::Plain | Presence::Carries) => Presence::Plain,
         };
         entry.provider = Some(attaching.provider);
+        entry.generation = attaching.generation;
         let fates = attaching
             .carried
             .iter()
@@ -186,6 +195,7 @@ impl Scope {
     pub(crate) fn ended(&mut self, client: &str) -> bool {
         let entry = self.clients.entry(client.to_owned()).or_default();
         entry.presence = Presence::Ended;
+        entry.generation = 0;
         entry.replays.clear();
         entry.running.is_empty()
     }
@@ -234,6 +244,16 @@ fn foreign_owner() -> Failure {
     Failure::coded(
         "EMBEDDED_RUNTIME",
         "A worker carried a request of another client than its own.",
+    )
+}
+
+#[cold]
+#[optimize(size)]
+#[inline(never)]
+fn older() -> Failure {
+    Failure::coded(
+        "EMBEDDED_RUNTIME",
+        "A newer worker of this ConvexEmbeddedClient already attached.",
     )
 }
 

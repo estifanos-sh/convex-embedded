@@ -3437,6 +3437,7 @@ pub enum CoreInput<'a> {
         call: u32,
         worker: String,
         client: String,
+        generation: i64,
         hosted: bool,
         carries: bool,
         held: bool,
@@ -3850,6 +3851,7 @@ impl<'a> CoreInput<'a> {
             call,
             worker,
             client,
+            generation,
             hosted,
             carries,
             held,
@@ -3863,6 +3865,7 @@ impl<'a> CoreInput<'a> {
         out.u32(*call);
         out.str(worker);
         out.str(client);
+        out.i64(*generation);
         out.bool(*hosted);
         out.bool(*carries);
         out.bool(*held);
@@ -4489,6 +4492,7 @@ impl<'a> CoreInput<'a> {
             call: input.u32()?,
             worker: input.str()?,
             client: input.str()?,
+            generation: input.i64()?,
             hosted: input.bool()?,
             carries: input.bool()?,
             held: input.bool()?,
@@ -4836,6 +4840,7 @@ impl<'a> CoreInput<'a> {
                 call,
                 worker,
                 client,
+                generation,
                 hosted,
                 carries,
                 held,
@@ -4845,6 +4850,7 @@ impl<'a> CoreInput<'a> {
                 call,
                 worker,
                 client,
+                generation,
                 hosted,
                 carries,
                 held,

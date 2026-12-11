@@ -16,7 +16,7 @@ import type {
   UploadSurface,
   WatchSurface,
 } from "./types";
-import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Judge, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
 import type { Signal } from "../lib/signal";
 import type { Peers, Shared } from "./peer";
@@ -117,6 +117,8 @@ export interface ScopeSurface {
 /** What a worker carries to the term it attaches to. */
 export interface Attach {
   client: string;
+  /** {@link Superseded} */
+  generation: number;
   hosted: boolean;
   carries: boolean;
   /** Its provider held the replication session before. */

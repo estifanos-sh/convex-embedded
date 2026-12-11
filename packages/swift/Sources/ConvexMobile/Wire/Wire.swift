@@ -1066,7 +1066,7 @@ extension Wire {
     case install(call: UInt32, root: String, files: [PackFile], icu: String? = nil, key: String? = nil, cache: String? = nil)
     case fetched(op: UInt32, reply: FetchReply? = nil, failure: HostFailure? = nil)
     case arrive(call: UInt32, hosted: Bool)
-    case attach(call: UInt32, worker: String, client: String, hosted: Bool, carries: Bool = false, held: Bool = false, reset: Bool = false, carried: [Carried])
+    case attach(call: UInt32, worker: String, client: String, generation: Int64, hosted: Bool, carries: Bool = false, held: Bool = false, reset: Bool = false, carried: [Carried])
     case ack(client: String, mutationIds: [String])
     case keep(client: String, mutationIds: [String])
     case gone(worker: String)
@@ -2890,11 +2890,12 @@ extension Wire {
       out.u32(15)
       out.u32(f_call)
       out.bool(f_hosted)
-      case .attach(let f_call, let f_worker, let f_client, let f_hosted, let f_carries, let f_held, let f_reset, let f_carried):
+      case .attach(let f_call, let f_worker, let f_client, let f_generation, let f_hosted, let f_carries, let f_held, let f_reset, let f_carried):
       out.u32(16)
       out.u32(f_call)
       out.str(f_worker)
       out.str(f_client)
+      out.i64(f_generation)
       out.bool(f_hosted)
       out.bool(f_carries)
       out.bool(f_held)
@@ -3121,12 +3122,13 @@ extension Wire {
       let f_call = try input.u32()
       let f_worker = try input.str()
       let f_client = try input.str()
+      let f_generation = try input.i64()
       let f_hosted = try input.bool()
       let f_carries = try input.bool()
       let f_held = try input.bool()
       let f_reset = try input.bool()
       let f_carried = try input.list { try Wire.readCarried(input) }
-      return .attach(call: f_call, worker: f_worker, client: f_client, hosted: f_hosted, carries: f_carries, held: f_held, reset: f_reset, carried: f_carried)
+      return .attach(call: f_call, worker: f_worker, client: f_client, generation: f_generation, hosted: f_hosted, carries: f_carries, held: f_held, reset: f_reset, carried: f_carried)
       case 17:
       let f_client = try input.str()
       let f_mutationIds = try input.list { try input.str() }

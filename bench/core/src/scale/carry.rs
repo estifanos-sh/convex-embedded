@@ -215,6 +215,7 @@ impl Page {
             call,
             worker: self.worker(),
             client: self.client.clone(),
+            generation: 1,
             hosted: self.written != Written::Device,
             carries: true,
             held: false,

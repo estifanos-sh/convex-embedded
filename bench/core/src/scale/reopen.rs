@@ -876,6 +876,7 @@ fn replays(pack: &str, dir: &Path, n: u32) -> Result<u64, String> {
                 call: attach,
                 worker: "worker".to_owned(),
                 client: "worker".to_owned(),
+                generation: 1,
                 hosted: false,
                 carries: true,
                 held: false,

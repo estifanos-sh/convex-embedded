@@ -664,6 +664,7 @@ fn attached(driven: &mut Driven, worker: &str) -> Result<u32, String> {
         call,
         worker: worker.to_owned(),
         client: worker.to_owned(),
+        generation: 1,
         hosted: true,
         carries: true,
         held: false,

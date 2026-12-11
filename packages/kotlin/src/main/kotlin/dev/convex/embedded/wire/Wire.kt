@@ -363,7 +363,7 @@ sealed interface CoreInput {
   data class Install(val call: Long, val root: String, val files: List<dev.convex.embedded.wire.PackFile>, val icu: String? = null, val key: String? = null, val cache: String? = null) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Arrive(val call: Long, val hosted: Boolean) : CoreInput
-  data class Attach(val call: Long, val worker: String, val client: String, val hosted: Boolean, val carried: List<dev.convex.embedded.wire.Carried>, val carries: Boolean = false, val held: Boolean = false, val reset: Boolean = false) : CoreInput
+  data class Attach(val call: Long, val worker: String, val client: String, val generation: Long, val hosted: Boolean, val carried: List<dev.convex.embedded.wire.Carried>, val carries: Boolean = false, val held: Boolean = false, val reset: Boolean = false) : CoreInput
   data class Ack(val client: String, val mutationIds: List<String>) : CoreInput
   data class Keep(val client: String, val mutationIds: List<String>) : CoreInput
   data class Gone(val worker: String) : CoreInput
@@ -2265,6 +2265,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(value.call)
       out.str(value.worker)
       out.str(value.client)
+      out.i64(value.generation)
       out.bool(value.hosted)
       out.bool(value.carries)
       out.bool(value.held)
@@ -2544,12 +2545,13 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_call = input.u32()
       val f_worker = input.str()
       val f_client = input.str()
+      val f_generation = input.i64()
       val f_hosted = input.bool()
       val f_carries = input.bool()
       val f_held = input.bool()
       val f_reset = input.bool()
       val f_carried = input.list { readCarried(input) }
-      CoreInput.Attach(call = f_call, worker = f_worker, client = f_client, hosted = f_hosted, carries = f_carries, held = f_held, reset = f_reset, carried = f_carried)
+      CoreInput.Attach(call = f_call, worker = f_worker, client = f_client, generation = f_generation, hosted = f_hosted, carries = f_carries, held = f_held, reset = f_reset, carried = f_carried)
     }
     17 -> {
       val f_client = input.str()

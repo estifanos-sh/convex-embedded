@@ -93,8 +93,6 @@ export class Leader {
   readonly storagePath: string;
   readonly runners = new Map<string, RunnerState>();
   private readonly clients = new Map<string, RunnerState>();
-  /** {@link Superseded} */
-  private readonly newest = new Map<string, number>();
   /** Each page's runner by the core's number for its provider. */
   private readonly providers = new Map<number, RunnerState>();
   /** The token requests a page has yet to answer, by id. */
@@ -150,27 +148,38 @@ export class Leader {
     attach: { carries: boolean; held: boolean; reset: boolean },
     attached: () => void = () => undefined,
   ): Promise<void> {
-    const older = this.clients.get(runner.client);
-    this.clients.set(runner.client, runner);
-    this.newest.set(runner.client, runner.generation);
-    if (older !== undefined && older !== runner) {
-      if (older.attach.kind === "asked")
-        older.attach = { kind: "unattached", gone: older.attach.gone };
-      this.disconnect(older);
-    }
     const gone = runner.attach.kind === "gone" ? new AbortController() : runner.attach.gone;
     const asked: Attachment = { kind: "asked", queued: [], gone };
     runner.attach = asked;
     this.runners.set(runner.id, runner);
-    const { provider, fates } = await this.runtime.store.scope.attach(runner.id, {
-      client: runner.client,
-      hosted: runner.remoteConfigured,
-      ...attach,
-      carried: held.map(({ request, sent }) => ({ ...carry(request, sent), owner: runner.client })),
-    });
+    let answer: { provider: number; fates: Fate[] };
+    try {
+      answer = await this.runtime.store.scope.attach(runner.id, {
+        client: runner.client,
+        generation: runner.generation,
+        hosted: runner.remoteConfigured,
+        ...attach,
+        carried: held.map(({ request, sent }) => ({
+          ...carry(request, sent),
+          owner: runner.client,
+        })),
+      });
+    } catch (error) {
+      if (this.runners.get(runner.id) === runner) this.runners.delete(runner.id);
+      runner.attach = { kind: "unattached", gone };
+      throw error;
+    }
+    const { provider, fates } = answer;
     if (this.runners.get(runner.id) !== runner || runner.attach !== asked) {
       this.runtime.store.scope.gone(runner.id, provider);
       return;
+    }
+    const older = this.clients.get(runner.client);
+    this.clients.set(runner.client, runner);
+    if (older !== undefined && older !== runner) {
+      if (older.attach.kind === "asked")
+        older.attach = { kind: "unattached", gone: older.attach.gone };
+      this.disconnect(older);
     }
     runner.attach = { kind: "attached", provider, gone };
     this.providers.set(provider, runner);
@@ -193,12 +202,6 @@ export class Leader {
   /** Admits a follower's attach over `peer`, or throws the refusal to send it. */
   admit(message: Attach, peer: Peer): RunnerState {
     assertSameRuntimeIdentity(message.identity, this.identity);
-    if ((this.newest.get(message.client) ?? 0) > message.generation) {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "A newer worker of this ConvexEmbeddedClient already attached.",
-      );
-    }
     if (message.storagePath !== this.storagePath) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
@@ -474,7 +477,6 @@ export class Leader {
   }
 
   lost(client: string): void {
-    this.newest.delete(client);
     if (!this.runtime.abandoned) this.runtime.store.scope.ended(client);
   }
 

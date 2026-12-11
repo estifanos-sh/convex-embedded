@@ -43,6 +43,7 @@ impl Core {
                 call,
                 worker,
                 client,
+                generation,
                 hosted,
                 carries,
                 held,
@@ -54,13 +55,16 @@ impl Core {
                         .settle(call, failed(&Failure::from(self.refused())));
                     return;
                 }
-                if let Some(failure) = scope::foreign(&client, &carried) {
+                if let Some(failure) = scope::foreign(&client, &carried)
+                    .or_else(|| self.scope.superseded(&client, generation))
+                {
                     return self.outbox.settle(call, failed(&failure));
                 }
                 let provider = self.number(hosted);
                 let judged = self.scope.attach(&Attachment {
                     worker: &worker,
                     client: &client,
+                    generation,
                     provider,
                     carries,
                     held,

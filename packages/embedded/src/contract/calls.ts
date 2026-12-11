@@ -535,10 +535,12 @@ export const BINDING_DECLARATION = {
         fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // docs/spec/runtime/calls.yaml, Providers
         arrive: { call: "u32", hosted: "bool" },
+        // docs/spec/runtime/tabs.yaml, Superseded
         attach: {
           call: "u32",
           worker: "str",
           client: "str",
+          generation: "i64",
           hosted: "bool",
           carries: "flag",
           held: "flag",

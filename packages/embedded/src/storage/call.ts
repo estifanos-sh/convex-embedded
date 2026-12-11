@@ -523,6 +523,7 @@ export type CoreInput =
       call: number;
       worker: string;
       client: string;
+      generation: number;
       hosted: boolean;
       carries?: boolean;
       held?: boolean;
@@ -2094,6 +2095,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(value.call);
       out.str(value.worker);
       out.str(value.client);
+      out.i64(value.generation);
       out.bool(value.hosted);
       out.bool(value.carries === true);
       out.bool(value.held === true);

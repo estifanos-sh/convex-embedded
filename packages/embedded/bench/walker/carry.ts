@@ -12,7 +12,7 @@ import { Inline } from "../../src/browser/inline";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
 import { EmbeddedClient } from "../../src/client/client";
 import { Functions } from "../../src/client/described";
-import { IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
+import { EmbeddedError, IndeterminateMutationError, StoreHeldError } from "../../src/lib/error";
 import type { Attach } from "../../src/storage/port";
 import { BundleIdentity } from "../../src/worker/identity";
 import type { InitRequest, WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
@@ -298,7 +298,11 @@ class Core {
   private readonly queue: Array<() => boolean> = [];
   private attend: ((client: string) => void) | undefined;
   private readonly unattended: string[] = [];
-  private readonly clients = new Map<string, { attended: boolean; ended: boolean }>();
+  /** Each client as the core keeps it, with its newest attached worker's generation (Superseded). */
+  private readonly clients = new Map<
+    string,
+    { attended: boolean; ended: boolean; generation: number }
+  >();
   private readonly replays = new Set<string>();
   private readonly running = new Map<string, Promise<string>>();
   private providers = 0;
@@ -369,7 +373,7 @@ class Core {
   }
 
   private attending(client: string): void {
-    const entry = this.clients.get(client) ?? { attended: false, ended: false };
+    const entry = this.clients.get(client) ?? { attended: false, ended: false, generation: 0 };
     this.clients.set(client, entry);
     if (entry.attended) return;
     entry.attended = true;
@@ -378,6 +382,21 @@ class Core {
   }
 
   private attach(_worker: string, attach: Attach) {
+    const known = this.clients.get(attach.client);
+    if (known !== undefined && known.generation > attach.generation)
+      return new Promise<never>((_, reject) =>
+        this.tasks.later(() =>
+          reject(
+            new EmbeddedError(
+              "EMBEDDED_RUNTIME",
+              "A newer worker of this ConvexEmbeddedClient already attached.",
+            ),
+          ),
+        ),
+      );
+    const entry = known ?? { attended: false, ended: false, generation: 0 };
+    entry.generation = attach.generation;
+    this.clients.set(attach.client, entry);
     if (attach.carries) this.attending(attach.client);
     const fates = attach.carried.map(({ kind, sent, mutationId }) => {
       if (kind === "reset" && attach.reset) return "done" as const;
@@ -406,7 +425,10 @@ class Core {
   private ended(client: string): void {
     if (this.dead) return;
     const entry = this.clients.get(client);
-    if (entry !== undefined) entry.ended = true;
+    if (entry !== undefined) {
+      entry.ended = true;
+      entry.generation = 0;
+    }
     for (const [id, receipt] of this.disk.receipts)
       if (receipt.owner === client) this.disk.receipts.delete(id);
   }
