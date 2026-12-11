@@ -579,6 +579,41 @@ pub fn logged(text: &str) -> Value {
     )]))])
 }
 
+/// The value of the field log's kind the deployment's seed shows for `text`: its one item under
+/// the id the deployment's first write minted (docs/spec/fields/lineage.yaml, Row), as a page
+/// answer carries it and a device writes it back.
+pub fn shown(text: &str) -> Value {
+    let writer = Writer::deployment();
+    let mut fold = Fold::new(logged_kind(), Fold::TOP);
+    fold.write(None, (&writer, 1), (&writer, 1), &logged(text))
+        .and_then(|_| fold.value(None))
+        .unwrap_or(Value::Null)
+}
+
+/// `text` written over `read`, the field's value as a writer reads it: the item it read keeps its
+/// `_id` (docs/spec/fields/lineage.yaml, Row), a field holding none gains a new item.
+pub fn edited(read: Option<&Value>, text: &str) -> Value {
+    let id = match read {
+        Some(Value::Array(items)) => match items.first() {
+            Some(Value::Object(item)) => item.get("_id").cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    match id {
+        Some(id) => Value::Array(vec![Value::Object(Object::from([
+            ("_id".to_owned(), id),
+            ("text".to_owned(), Value::String(text.to_owned())),
+        ]))]),
+        None => logged(text),
+    }
+}
+
+/// [`shown`] as the JSON a page answer carries.
+pub fn shown_json(text: &str) -> String {
+    storage::json::text(&shown(text))
+}
+
 /// docs/spec/fields/merge.yaml, Holds: the field log's kind, a list whose items nest a text.
 pub fn logged_kind() -> Kind {
     Kind::List(Box::new(Kind::Map(vec![("text".to_owned(), Kind::Text)])))

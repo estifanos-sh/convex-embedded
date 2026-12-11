@@ -23,8 +23,15 @@ const ROOM: RunRoom = RunRoom {
     written: usize::MAX,
 };
 
+/// A write of `text` into `row`'s logged body as an application writes it back
+/// ([`super::fold::edited`]).
 pub fn logged(store: &EmbeddedStore, id: &str, row: &str, text: &str) -> Result<(), String> {
-    patch(store, id, row, BODY, &super::fold::logged(text))
+    let image = store
+        .doc()
+        .image(NOTES, row)
+        .map_err(|error| error.to_string())?;
+    let read = image.as_ref().and_then(|image| image.get(BODY));
+    patch(store, id, row, BODY, &super::fold::edited(read, text))
 }
 
 pub fn plain(store: &EmbeddedStore, id: &str, row: &str) -> Result<(), String> {

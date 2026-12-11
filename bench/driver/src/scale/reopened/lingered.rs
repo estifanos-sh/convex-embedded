@@ -51,8 +51,9 @@ pub fn rows(count: u64) -> Result<Vec<String>, String> {
     for counter in 1..=count {
         text.push('x');
         let frontier = log.frontier();
+        let written = super::super::fold::edited(log.value(None).ok().as_ref(), &text);
         let ops = log
-            .write(None, (&writer, counter), (&writer, clock), &logged(&text))
+            .write(None, (&writer, counter), (&writer, clock), &written)
             .map_err(|error| error.to_string())?;
         clock += ops.iter().map(Op::minted).sum::<u64>();
         log.settle(&writer, counter, counter)

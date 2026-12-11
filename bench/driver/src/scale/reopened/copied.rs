@@ -1,6 +1,5 @@
 //! Copied records, answers, asleep stores, frontiers, walks and overlaps.
 
-use super::super::fold::logged;
 use remote::Command;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -794,8 +793,7 @@ pub fn copied_gate(dir: &Path) -> Result<bool, String> {
             if busy { "a push out" } else { "no push out" }
         );
         let (shown, log, unstated, ended) = ahead(dir, busy)?;
-        let wanted = logged("cxaT");
-        let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
+        let same = agrees(shown.as_ref(), log.as_ref().ok(), "cxaT");
         println!(
             "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}"
         );
@@ -816,8 +814,11 @@ pub fn copied_gate(dir: &Path) -> Result<bool, String> {
                 if awake { "awake" } else { "asleep" },
                 if early { "before" } else { "after" }
             );
-            let wanted = logged(&format!("{}Z", case.settled));
-            let same = shown.as_ref() == Some(&wanted) && log.as_ref().ok() == Some(&wanted);
+            let same = agrees(
+                shown.as_ref(),
+                log.as_ref().ok(),
+                &format!("{}Z", case.settled),
+            );
             println!(
                 "H1 {name}: shown {shown:?}, the log renders {log:?}, {unstated} unstated, ended {ended:?}, a moved row names its first writer through {moved:?}, {spent} spends held"
             );
@@ -1231,4 +1232,10 @@ pub fn overlap_gate(dir: &Path) -> Result<bool, String> {
         )
     );
     Ok(pass)
+}
+
+/// The row shows what its log renders, and its text is `wanted`: the item's `_id` is the one
+/// the engine minted for it (docs/spec/fields/lineage.yaml, Row).
+fn agrees(shown: Option<&Value>, log: Option<&Value>, wanted: &str) -> bool {
+    shown.is_some() && shown == log && shown.map(super::lingered::text).as_deref() == Some(wanted)
 }

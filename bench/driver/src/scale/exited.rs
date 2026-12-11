@@ -1,6 +1,7 @@
 //! `exited`, run by `fielded <dir>` (docs/spec/fields/sequencer.yaml, Lag): a page write dropping
 //! `m` members whose two fields are owed and followed, at `10m` and `10x` pages, past no fields.
-//! The fields are rich: a held text field is followed by no field log.
+//! The fields are lists whose items nest a text, which the field log keeps
+//! (docs/spec/fields/merge.yaml, Holds): a held field is followed by no field log.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -35,10 +36,12 @@ fn schema() -> StoreSchema {
         .iter()
         .map(|field| MergeFieldDef {
             field: (*field).to_owned(),
-            kind: MergeFieldKind::Rich,
+            kind: MergeFieldKind::List,
             optional: true,
             validator: None,
-            shape: None,
+            shape: storage::json::value(crate::fixture::device::LOGGED)
+                .ok()
+                .map(|shape| value::Encoded::from(&shape)),
             member: None,
         })
         .collect();
@@ -108,13 +111,7 @@ fn written(store: &EmbeddedStore, table: &str, ids: &[String]) -> Result<(), Fai
         for id in chunk {
             let mut patch = Object::new();
             for field in FIELDS {
-                patch.insert(
-                    field,
-                    Value::Object(Object::from([
-                        ("text".to_owned(), Value::String("x".to_owned())),
-                        ("marks".to_owned(), Value::Array(Vec::new())),
-                    ])),
-                );
+                patch.insert(field, super::fold::logged("x"));
             }
             store.run().write(
                 &RunWrite::Patch {

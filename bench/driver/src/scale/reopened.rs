@@ -15,7 +15,7 @@ use value::Object;
 
 use super::driver::Served;
 use super::driver::TRACE;
-use super::fold::logged;
+use super::fold::edited;
 
 pub mod copied;
 pub mod crossed;
@@ -268,7 +268,8 @@ impl Played {
                     )
                 } else {
                     format!(
-                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":[{{"text":"{body}"}}]}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
+                        r#"{{"table":"notes","rowId":"{id}","fields":{{"_creationTime":{at},"body":{}}},"caps":[{{"field":"body","cap":"{CAP}","upTo":{}}}]}}"#,
+                        super::fold::shown_json(&body),
                         self.bound
                     )
                 }
@@ -941,12 +942,16 @@ impl Played {
         let mut fold = Fold::new(super::fold::logged_kind(), Fold::TOP);
         for counter in 1..=3 {
             let frontier = fold.frontier();
+            let written = edited(
+                fold.value(None).ok().as_ref(),
+                &"Q".repeat(usize::try_from(counter).unwrap_or(0)),
+            );
             let ops = fold
                 .write(
                     None,
                     (&writer, counter),
                     (&writer, 3000 + counter * 8),
-                    &logged(&"Q".repeat(usize::try_from(counter).unwrap_or(0))),
+                    &written,
                 )
                 .map_err(|error| error.to_string())?;
             let row = Row {
@@ -998,12 +1003,13 @@ impl Played {
         let mut fold = self.folded(&spent)?;
         let writer = Writer::replica(OTHER);
         let frontier = fold.frontier();
+        let written = edited(fold.value(None).ok().as_ref(), text);
         let ops = fold
             .write(
                 None,
                 (&writer, counter),
                 (&writer, 1000 * counter),
-                &logged(text),
+                &written,
             )
             .map_err(|error| error.to_string())?;
         let row = Row {
@@ -1068,8 +1074,9 @@ impl Played {
     ) -> Result<(), String> {
         let mut fold = self.folded(spent)?;
         let frontier = fold.frontier();
+        let written = edited(fold.value(None).ok().as_ref(), text);
         let ops = fold
-            .write(None, (&writer, counter), (&writer, clock), &logged(text))
+            .write(None, (&writer, counter), (&writer, clock), &written)
             .map_err(|error| error.to_string())?;
         let row = Row {
             writer,
