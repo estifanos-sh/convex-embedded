@@ -146,10 +146,17 @@ export class Drill {
       const [kind, title = ""] = id.split("|");
       // A write before the store has loaded the account's held state is refused, as Swift's waits.
       await this.#answer(api.spaces.list, { paginationOpts: ALL }, (spaces) => spaces);
-      await this.client.mutation(api.spaces.create, {
-        kind: kind === "private" ? "private" : "shared",
-        title,
+      const sealed = kind === "private";
+      const made = await this.client.mutation(api.spaces.create, {
+        kind: sealed ? "private" : "shared",
+        title: sealed ? "" : title,
       });
+      if (sealed)
+        await this.client.mutation(api.pages.sealTitle, {
+          space: made.space,
+          id: made.home,
+          sealed: title,
+        });
       return;
     }
     if (verb === "page") {
