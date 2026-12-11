@@ -4,7 +4,7 @@
 //! (`socket.mjs notes`, `packages/embedded/bench/oracle/socket.ts`, `APPLICATIONS`), and links
 //! played in process as `paired.rs` plays them. Alice signs in and creates a shared space
 //! (`spaces:create`) and invites to it by link (`_embedded/keys:invite`); Bob unlocks the link, and
-//! Alice adds him by name (`members:create`), which the link pins. The demo's own link row
+//! Alice adds him (`members:create`), which the link pins. The demo's own link row
 //! (`invites:create`, `spaces:join`) is not taken: the oracle's store holds the application's
 //! tables and the component's under one name each, and the component's `invites` row of the token
 //! reads as the link already taken. Each watches the home page as the demo's page view
@@ -35,12 +35,9 @@ use std::process::ExitCode;
 use binding::{CallKind, CoreAnswer, CoreInput};
 use value::Value;
 
-use super::{Driven, Peer, Socket, URL, World, object, request, signed};
+use super::{Driven, Peer, Socket, URL, World, object, request, token};
 
 const DEPTHS: [u64; 3] = [1, 19, 1_000];
-/// The demo's sign-in (`demos/notes/lib/signin.ts`): no Convex Auth session, so a member's
-/// principal is its `tokenIdentifier`, which `demos/notes/convex/lib/access.ts` names.
-const ISSUER: &str = "https://demo.convex-embedded.dev";
 /// The rounds of every device's turn the return may take before the world is called stalled.
 const ROUNDS: usize = 100_000;
 /// The application's settle module, whose jobs a push schedules.
@@ -199,7 +196,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
     };
     for (user, session) in [("alice", 1), ("bob", 2)] {
         let mut peer = Peer::new(user, session, Driven::apart(pack, &dir.join(user))?);
-        peer.token = signed(ISSUER, user);
+        peer.token = token(user);
         peer.boot()?;
         world.peers.push(peer);
     }
@@ -265,6 +262,7 @@ fn space(pack: &str, program: &str, dir: &Path) -> Result<(World, [Value; 2]), S
         "members:create",
         &object(&[
             ("space", space.clone()),
+            ("user", Value::String("bob".to_owned())),
             ("name", Value::String("bob".to_owned())),
             ("role", Value::String("editor".to_owned())),
         ]),
@@ -579,7 +577,7 @@ fn cut(pack: &str, program: &str, dir: &Path) -> Result<bool, String> {
     };
     for (name, session) in [("first", 1), ("second", 3)] {
         let mut peer = Peer::new("alice", session, Driven::apart(pack, &dir.join(name))?);
-        peer.token = signed(ISSUER, "alice");
+        peer.token = token("alice");
         peer.boot()?;
         world.peers.push(peer);
         world.settle()?;

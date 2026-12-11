@@ -69,8 +69,9 @@ catalog:
   # The compatibility gate type-checks the embedded client as the client TanStack Query's Convex
   # adapter takes (`packages/embedded/bench/compat/react.ts`).
   "@convex-dev/react-query": ^0.1.0
-  # Convex Auth 2.0, the bench application's sign-in for the `principal` check
-  # (docs/spec/sync/auth/partitions.yaml, Principal); shipped code never imports it.
+  # Convex Auth 2.0: the notes demo's username and passkey sign-in, and the bench application's
+  # for the `principal` check (docs/spec/sync/auth/partitions.yaml, Principal); the package never
+  # imports it.
   "@convex-dev/auth": ^2.1.0
   "@tanstack/react-query": ^5.108.4
   "@tanstack/devtools": ^0.17.0

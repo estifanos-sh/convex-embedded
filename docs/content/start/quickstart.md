@@ -26,18 +26,37 @@ This writes `.env.local` with `VITE_CONVEX_URL` and generates `convex/_generated
 Embedded bundler reads in step 9.
 
 **2. Install the component** in `convex/convex.config.ts`. The demo also installs Convex's static
-hosting, which serves its web build:
+hosting, which serves its web build, and Convex Auth's username and passkey sign-in, whose
+passkey domain and apps the deployment's environment names:
 
 <!-- sample: demos/notes/convex/convex.config.ts -->
 
 ```ts
 import { defineApp } from "convex/server";
+import { v } from "convex/values";
+import auth from "@convex-dev/auth/convex.config.js";
+import authPasskey from "@convex-dev/auth/components/passkey/convex.config.js";
+import authUsername from "@convex-dev/auth/components/username/convex.config.js";
 import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import staticHosting from "@convex-dev/static-hosting/convex.config";
 
-const app = defineApp();
+const app = defineApp({
+  env: {
+    // The passkeys' relying party (`auth.ts`): its domain, and the origins a ceremony may come
+    // from, comma-separated. Unset, the Vite dev server's.
+    RP_ID: v.optional(v.string()),
+    RP_ORIGINS: v.optional(v.string()),
+    // The apps the passkeys' domain vouches for (`http.ts`, `/.well-known`).
+    APPLE_TEAM_ID: v.optional(v.string()),
+    ANDROID_PACKAGE: v.optional(v.string()),
+    ANDROID_CERT_SHA256: v.optional(v.string()),
+  },
+});
 app.use(embedded);
 app.use(staticHosting, { name: "staticHosting" });
+app.use(auth);
+app.use(authPasskey);
+app.use(authUsername);
 
 export default app;
 ```
@@ -233,9 +252,9 @@ An application of your own also needs the page that mounts it: an `index.html` w
 `<div id="app"></div>` and `<script type="module" src="/src/main.tsx"></script>`, and a `src/main.tsx`
 that renders the app under `ConvexProvider` (below).
 
-**8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts` (its `Session`
-signs the demo's users in, and `web/src/lib/exporter.ts` passes the `otel` option that posts the
-core's spans to the deployment's `/telemetry`):
+**8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts`
+(`web/src/lib/exporter.ts` passes the `otel` option that posts the core's spans to the
+deployment's `/telemetry`):
 
 <!-- sample: demos/notes/web/src/lib/client.ts -->
 
@@ -247,18 +266,15 @@ import { Held } from "./held";
 import { Paused } from "./paused";
 import { Peers } from "./peers";
 import { Router } from "./route";
-import { Session } from "./session";
 import { Titles } from "./titles";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
 
-export const session = new Session(client);
-session.open();
-
 export const held = new Held(client);
 ```
 
-The demo hands the client to `ConvexProvider` (`web/src/main.tsx`), and Convex's own hooks read
+The demo hands the client to Convex Auth's `ConvexAuthProvider` (`web/src/main.tsx`), which signs
+its users in with a passkey and gives the client their tokens through `setAuth`, and Convex's own hooks read
 and write through it. A query answers and every change to it re-renders, and a mutation commits on
 the device at once. The demo's page reads a page with `useQuery(api.pages.get, { id })`, and its properties row
 writes the page's tags (`api` comes from `convex/_generated/api`):

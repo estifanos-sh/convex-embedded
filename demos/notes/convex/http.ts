@@ -2,7 +2,7 @@ import { httpRouter } from "convex/server";
 
 import { components, internal } from "./_generated/api";
 import { decodeBatch, decodeExecutions } from "./telemetry";
-import { httpAction, type ActionCtx } from "./_generated/server";
+import { env, httpAction, type ActionCtx } from "./_generated/server";
 
 const http = httpRouter();
 
@@ -178,6 +178,48 @@ const CORS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
+// The domain the passkeys belong to (`auth.ts`, `RP_ID`) vouches for the apps that may use them
+// and open its invite links (`/join`): the iOS app by its team and bundle, the Android app by its
+// package and signing certificates. A domain pointed at this deployment serves both from here;
+// with no app named, each file names none.
+const BUNDLE = "TrestleInc.Embedded";
+
+const association = httpAction(async () => {
+  const apps = env.APPLE_TEAM_ID === undefined ? [] : [`${env.APPLE_TEAM_ID}.${BUNDLE}`];
+  return json({
+    webcredentials: { apps },
+    applinks: { details: [{ appIDs: apps, components: [{ "/": "/join" }] }] },
+  });
+});
+
+const assetlinks = httpAction(async () =>
+  json(
+    env.ANDROID_PACKAGE === undefined || env.ANDROID_CERT_SHA256 === undefined
+      ? []
+      : [
+          {
+            relation: [
+              "delegate_permission/common.get_login_creds",
+              "delegate_permission/common.handle_all_urls",
+            ],
+            target: {
+              namespace: "android_app",
+              package_name: env.ANDROID_PACKAGE,
+              sha256_cert_fingerprints: env.ANDROID_CERT_SHA256.split(",").map((one) => one.trim()),
+            },
+          },
+        ],
+  ),
+);
+
+http.route({
+  path: "/.well-known/apple-app-site-association",
+  method: "GET",
+  handler: association,
+});
+
+http.route({ path: "/.well-known/assetlinks.json", method: "GET", handler: assetlinks });
+
 http.route({ path: "/telemetry", method: "POST", handler: telemetry });
 
 http.route({ path: "/telemetry/executions", method: "POST", handler: executions });
@@ -209,6 +251,10 @@ async function readAsset(ctx: ActionCtx, path: string) {
     path,
     spaFallback: false,
   });
+}
+
+function json(body: unknown): Response {
+  return response(JSON.stringify(body), 200, { "Content-Type": "application/json" });
 }
 
 function response(

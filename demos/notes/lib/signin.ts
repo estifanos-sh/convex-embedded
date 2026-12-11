@@ -1,8 +1,10 @@
 /**
- * The demo's sign-in: a fixed development key pair signs a token naming whoever the user says
- * they are, so sign-in works offline and against any deployment the demo runs on, with no
- * account service. Anyone holding the demo holds the private key, so the identity it proves is a
- * name, never an account: it exercises `client.setAuth` and `ctx.auth`, not access control.
+ * A development sign-in: a fixed key pair signs a token naming whoever the caller says they are.
+ * Anyone holding the repository holds the private key, so the identity it proves is a name, never
+ * an account. The notes deployment no longer trusts it (`convex/auth.config.ts` accepts Convex
+ * Auth's tokens alone, which the web app's passkey sign-in mints); the bench's application
+ * (`packages/embedded/bench/linear/convex/auth.config.ts`) and the native apps, until their
+ * passkey sign-in lands, still sign with it.
  */
 export const ISSUER = "https://demo.convex-embedded.dev";
 export const AUDIENCE = "convex-embedded-demo";
@@ -19,7 +21,7 @@ const KEY_ID = "demo";
 /** The private key's scalar, base64url, for a host whose JavaScript has no WebCrypto to sign with. */
 export const SCALAR = PRIVATE_KEY.d;
 
-/** The key set `auth.config.ts` names, as the data URL Convex reads a JWKS from. */
+/** The key set an `auth.config.ts` names, as the data URL Convex reads a JWKS from. */
 export const JWKS = `data:text/plain;charset=utf-8;base64,${btoa(
   JSON.stringify({ keys: [{ ...PUBLIC_KEY, alg: "ES256", use: "sig", kid: KEY_ID }] }),
 )}`;

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { Id } from "~convex/_generated/dataModel";
+import type { Doc, Id } from "~convex/_generated/dataModel";
 
 /** A short notice at the screen's edge, with its one action where there is one. */
 export type Toast = {
@@ -16,6 +16,8 @@ export type Inspector = "history" | "comments" | null;
 
 /** The screen-level actions every region reaches: dialogs, panels and the sidebar. */
 export type Shell = {
+  /** Who is signed in: their principal and username. */
+  readonly me: Pick<Doc<"people">, "user" | "name">;
   readonly compact: boolean;
   readonly sidebar: boolean;
   readonly toggleSidebar: () => void;

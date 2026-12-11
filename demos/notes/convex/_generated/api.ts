@@ -18,6 +18,7 @@ import type * as _embedded_keys from "../_embedded/keys.js";
 import type * as _embedded_local from "../_embedded/local.js";
 import type * as _embedded_members from "../_embedded/members.js";
 import type * as _embedded_pages from "../_embedded/pages.js";
+import type * as _embedded_people from "../_embedded/people.js";
 import type * as _embedded_rev from "../_embedded/rev.js";
 import type * as _embedded_samples from "../_embedded/samples.js";
 import type * as _embedded_spaces from "../_embedded/spaces.js";
@@ -28,9 +29,11 @@ import type * as _embedded_transport_files from "../_embedded/transport/files.js
 import type * as _embedded_transport_invites from "../_embedded/transport/invites.js";
 import type * as _embedded_transport_members from "../_embedded/transport/members.js";
 import type * as _embedded_transport_pages from "../_embedded/transport/pages.js";
+import type * as _embedded_transport_people from "../_embedded/transport/people.js";
 import type * as _embedded_transport_rev from "../_embedded/transport/rev.js";
 import type * as _embedded_transport_samples from "../_embedded/transport/samples.js";
 import type * as _embedded_transport_spaces from "../_embedded/transport/spaces.js";
+import type * as auth from "../auth.js";
 import type * as blocks from "../blocks.js";
 import type * as comments from "../comments.js";
 import type * as embedded from "../embedded.js";
@@ -45,6 +48,7 @@ import type * as lib_saved from "../lib/saved.js";
 import type * as lib_tree from "../lib/tree.js";
 import type * as members from "../members.js";
 import type * as pages from "../pages.js";
+import type * as people from "../people.js";
 import type * as remote from "../remote.js";
 import type * as rev from "../rev.js";
 import type * as samples from "../samples.js";
@@ -71,6 +75,7 @@ const fullApi: ApiFromModules<{
   "_embedded/local": typeof _embedded_local;
   "_embedded/members": typeof _embedded_members;
   "_embedded/pages": typeof _embedded_pages;
+  "_embedded/people": typeof _embedded_people;
   "_embedded/rev": typeof _embedded_rev;
   "_embedded/samples": typeof _embedded_samples;
   "_embedded/spaces": typeof _embedded_spaces;
@@ -81,9 +86,11 @@ const fullApi: ApiFromModules<{
   "_embedded/transport/invites": typeof _embedded_transport_invites;
   "_embedded/transport/members": typeof _embedded_transport_members;
   "_embedded/transport/pages": typeof _embedded_transport_pages;
+  "_embedded/transport/people": typeof _embedded_transport_people;
   "_embedded/transport/rev": typeof _embedded_transport_rev;
   "_embedded/transport/samples": typeof _embedded_transport_samples;
   "_embedded/transport/spaces": typeof _embedded_transport_spaces;
+  auth: typeof auth;
   blocks: typeof blocks;
   comments: typeof comments;
   embedded: typeof embedded;
@@ -98,6 +105,7 @@ const fullApi: ApiFromModules<{
   "lib/tree": typeof lib_tree;
   members: typeof members;
   pages: typeof pages;
+  people: typeof people;
   remote: typeof remote;
   rev: typeof rev;
   samples: typeof samples;
@@ -136,4 +144,7 @@ export const internal: FilterApi<
 export const components = componentsGeneric() as unknown as {
   embedded: import("@estifanos-sh/convex-embedded/_generated/component.js").ComponentApi<"embedded">;
   staticHosting: import("@convex-dev/static-hosting/_generated/component.js").ComponentApi<"staticHosting">;
+  auth: import("@convex-dev/auth/_generated/component.js").ComponentApi<"auth">;
+  authPasskey: import("@convex-dev/auth/components/passkey/_generated/component.js").ComponentApi<"authPasskey">;
+  authUsername: import("@convex-dev/auth/components/username/_generated/component.js").ComponentApi<"authUsername">;
 };

@@ -29,6 +29,13 @@ export const spaceRow = v.object({
   ),
 });
 
+export const personRow = v.object({
+  _id: v.id("people"),
+  _creationTime: v.number(),
+  user: v.string(),
+  name: v.string(),
+});
+
 export const memberRow = v.object({
   _id: v.id("members"),
   _creationTime: v.number(),

@@ -1,3 +1,4 @@
+import { useConvexAuth, useQuery } from "convex/react";
 import {
   useCallback,
   useEffect,
@@ -8,13 +9,14 @@ import {
 } from "react";
 import { toast as notify } from "sonner";
 
-import type { Id } from "~convex/_generated/dataModel";
+import { api } from "~convex/_generated/api";
+import type { Doc, Id } from "~convex/_generated/dataModel";
 
 import { SidebarInset, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
-import { router, session, titles } from "./lib/client";
+import { router, titles } from "./lib/client";
 import type { Route } from "./lib/route";
 import { Viewport } from "./lib/viewport";
 import { NewSpace } from "./new-space";
@@ -25,15 +27,23 @@ import { Settings } from "./settings";
 import { ShareDialog } from "./share";
 import { ShellContext, type Inspector, type Shell, type Toast } from "./shell";
 import { Sidebar } from "./sidebar";
-import { SignIn, useSession } from "./sign-in";
+import { SignIn } from "./sign-in";
 import { Trash } from "./trash";
-import { decodeFailure, Region, said } from "./ui";
+import { decodeFailure, Loading, Region, said } from "./ui";
 
-/** The signed-out screen, or the workspace once a name is signed in. */
+/** The signed-out screen, or the workspace once a passkey signed someone in. */
 export function App(props: { viewport: Viewport }): ReactElement {
-  const state = useSession(session);
-  if (state.name === null) return <SignIn session={session} />;
-  return <Workspace key={state.name} name={state.name} viewport={props.viewport} />;
+  const { isLoading, isAuthenticated } = useConvexAuth();
+  if (isLoading) return <Loading />;
+  if (!isAuthenticated) return <SignIn />;
+  return <Named viewport={props.viewport} />;
+}
+
+/** The workspace of the signed-in person, once their name is on this device (`people.me`). */
+function Named(props: { viewport: Viewport }): ReactElement {
+  const me = useQuery(api.people.me, {});
+  if (me === undefined || me === null) return <Loading />;
+  return <Workspace key={me.user} me={me} viewport={props.viewport} />;
 }
 
 /** The one modal over the workspace. */
@@ -54,11 +64,11 @@ const screens = {
   join: "Invitation",
 } satisfies Record<Exclude<Route["kind"], "page">, string>;
 
-function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
+function Workspace(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
   return (
     <TooltipProvider>
       <SidebarProvider className="h-svh">
-        <Frame name={props.name} viewport={props.viewport} />
+        <Frame me={props.me} viewport={props.viewport} />
       </SidebarProvider>
       <Toaster position="bottom-right" />
     </TooltipProvider>
@@ -66,8 +76,8 @@ function Workspace(props: { name: string; viewport: Viewport }): ReactElement {
 }
 
 /** The sidebar, the screen the route names beside it, and the one modal over them. */
-function Frame(props: { name: string; viewport: Viewport }): ReactElement {
-  const { viewport } = props;
+function Frame(props: { me: Doc<"people">; viewport: Viewport }): ReactElement {
+  const { me, viewport } = props;
   const compact = useSyncExternalStore(viewport.subscribe, () => viewport.compact);
   const route = useSyncExternalStore(router.subscribe, () => router.route);
   const sidebar = useSidebar();
@@ -96,6 +106,7 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
   );
   const shell = useMemo<Shell>(
     () => ({
+      me,
       compact,
       sidebar: compact ? sidebar.openMobile : sidebar.open,
       toggleSidebar: sidebar.toggleSidebar,
@@ -108,7 +119,16 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
       report,
       toast,
     }),
-    [compact, sidebar.open, sidebar.openMobile, sidebar.toggleSidebar, inspector, report, toast],
+    [
+      me,
+      compact,
+      sidebar.open,
+      sidebar.openMobile,
+      sidebar.toggleSidebar,
+      inspector,
+      report,
+      toast,
+    ],
   );
   const { setOpenMobile } = sidebar;
 
@@ -134,7 +154,7 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
 
   return (
     <ShellContext.Provider value={shell}>
-      <Sidebar name={props.name} route={route} />
+      <Sidebar route={route} />
       <SidebarInset className="min-w-0 overflow-hidden">
         {route.kind === "page" ? (
           <PageView id={route.id} />
@@ -152,7 +172,7 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
               ) : route.kind === "trash" ? (
                 <Trash now={Date.now()} />
               ) : route.kind === "settings" ? (
-                <Settings name={props.name} />
+                <Settings name={me.name} />
               ) : (
                 <Home />
               )}
@@ -166,7 +186,7 @@ function Frame(props: { name: string; viewport: Viewport }): ReactElement {
       />
       <ShareDialog
         space={overlay.kind === "share" ? overlay.space : null}
-        me={props.name}
+        me={me.user}
         onClose={() => setOverlay(none)}
       />
       <NewSpace

@@ -39,6 +39,11 @@ import type { DataModel } from "./dataModel.js";
 type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
+  readonly ANDROID_CERT_SHA256: string | undefined;
+  readonly ANDROID_PACKAGE: string | undefined;
+  readonly APPLE_TEAM_ID: string | undefined;
+  readonly RP_ID: string | undefined;
+  readonly RP_ORIGINS: string | undefined;
 };
 
 /**

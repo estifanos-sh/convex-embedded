@@ -29,11 +29,10 @@ invariant (a gapless list of pages). Components own rendering, local interaction
 accessibility and event wiring; they do not own reusable workflows, transport error handling or
 record mapping.
 
-**Canonical: `Session`, `demos/notes/web/src/lib/session.ts`**: private `#fields`, one-word verbs
-(`open`, `signIn`, `signOut`), a `state` getter and a stable `subscribe` for
-`useSyncExternalStore`.
+**Canonical: `Peers`, `demos/notes/web/src/lib/peers.ts`**: private `#fields`, one-word verbs
+(`open`, `close`), a `state` getter and a stable `subscribe` for `useSyncExternalStore`.
 
-- One composition site: `demos/notes/web/src/lib/client.ts` builds the client and the session
+- One composition site: `demos/notes/web/src/lib/client.ts` builds the client and its owners
   once; components import the owners, never assemble clients themselves.
 - An owner's observable state reaches React through `useSyncExternalStore` with a `subscribe`
   whose identity is stable (a field, or `useCallback` over its true dependencies), and a snapshot

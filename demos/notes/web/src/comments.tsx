@@ -3,7 +3,6 @@ import { useState, type FormEvent, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
-import { principal } from "~convex/lib/access";
 
 import { Icon } from "./icon";
 import { Person } from "./mark";
@@ -88,7 +87,7 @@ export function Comments(props: {
                       <Icon name="reaction" size={16} />
                       {comment.reactions > 0 ? comment.reactions : null}
                     </button>
-                    {comment.author === principal(props.me) ? (
+                    {comment.author === props.me ? (
                       <button
                         className="button quiet small"
                         type="button"

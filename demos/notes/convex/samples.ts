@@ -3,7 +3,7 @@ import { type GenericId, v } from "convex/values";
 
 import { internal } from "./_generated/api";
 import { replicated, revisions, type DataModel, type MutationCtx } from "./_embedded/samples";
-import { principal, type Role } from "./lib/access";
+import type { Role } from "./lib/access";
 import { attachmentPath } from "./lib/attachments";
 import { written } from "./lib/blocks";
 import { save } from "./lib/saved";
@@ -13,7 +13,8 @@ import { defaults } from "../lib/kinds";
 // The workspace a person would have made, which the harnesses that drive the apps and take their
 // screenshots start from: two shared spaces with members, a tree three deep, a page with every
 // block kind, comments, a savepoint and a trashed page. It is written from the command line,
-// `convex run seed:run '{"name":"Robel"}'`, never from a screen. A private space's titles and
+// `convex run seed:run '{"name":"robel"}'` once `robel` signed up, never from a screen. Ada and
+// Grace are members no one signs in as. A private space's titles and
 // blocks are sealed by its members' devices, which the deployment cannot do: a device's harness
 // makes that space, and the refused edit History shows is a device's own (`lock`).
 
@@ -36,6 +37,9 @@ async function top(ctx: MutationCtx, page: PageId) {
 export const IMAGE = { width: 480, height: 270, name: "launch-timeline.png" };
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** The principal of a sample member, which no Convex Auth user ever is. */
+const sample = (name: string): string => `sample|${name.toLowerCase()}`;
 
 const PEOPLE = [
   { name: "Ada", role: "editor" },
@@ -234,10 +238,10 @@ class Writer {
 
   constructor(
     private readonly ctx: MutationCtx,
-    name: string,
+    owner: { user: string; name: string },
     private readonly image: { storageId: GenericId<"_storage">; size: number },
   ) {
-    this.owner = { user: principal(name), name };
+    this.owner = owner;
   }
 
   async space(seed: (typeof SPACES)[number], at: number): Promise<void> {
@@ -247,7 +251,7 @@ class Writer {
     for (const person of PEOPLE)
       await ctx.db.insert("members", {
         space,
-        user: principal(person.name),
+        user: sample(person.name),
         name: person.name,
         role: person.role,
       });
@@ -385,17 +389,18 @@ const marksValidator = v.array(
 
 export const workspace = replicated.internalMutation({
   args: {
+    user: v.string(),
     name: v.string(),
     image: v.object({ storageId: v.id("_storage"), size: v.number() }),
   },
   returns: v.union(v.object({ page: v.id("pages"), marked: marksValidator }), v.null()),
-  handler: async (ctx, { name, image }) => {
+  handler: async (ctx, { user, name, image }) => {
     const owned = await ctx.db
       .query("members")
-      .withIndex("by_user", (q) => q.eq("user", principal(name)))
+      .withIndex("by_user", (q) => q.eq("user", user))
       .first();
     if (owned !== null) return null;
-    const writer = new Writer(ctx, name, image);
+    const writer = new Writer(ctx, { user, name }, image);
     const now = readTime();
     for (const [index, seed] of SPACES.entries()) await writer.space(seed, now - index * DAY);
     if (writer.showcase === undefined) return null;
@@ -407,7 +412,7 @@ export const workspace = replicated.internalMutation({
         space: page.space,
         page: page._id,
         ...(index === 0 && first !== undefined ? { block: first } : {}),
-        author: principal(comment.by),
+        author: sample(comment.by),
         name: comment.by,
         body: comment.body,
         reactions: comment.reactions,

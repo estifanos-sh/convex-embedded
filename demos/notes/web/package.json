@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@base-ui/react": "catalog:",
+    "@convex-dev/auth": "catalog:",
     "@estifanos-sh/convex-embedded": "workspace:*",
     "@fontsource-variable/geist": "catalog:",
     "class-variance-authority": "catalog:",

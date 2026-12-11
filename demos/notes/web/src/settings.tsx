@@ -1,3 +1,4 @@
+import { useAuthActions } from "@convex-dev/auth/react";
 import { ChevronRight } from "lucide-react";
 import type { ReactElement } from "react";
 
@@ -6,7 +7,7 @@ import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/co
 
 import { Group } from "./group";
 import { Devices } from "./keys";
-import { router, session } from "./lib/client";
+import { router } from "./lib/client";
 import { phrase, sentences, useSync } from "./status";
 import { Region } from "./ui";
 
@@ -15,6 +16,7 @@ import { Region } from "./ui";
  * account's devices, and Trash, every row on one left edge.
  */
 export function Settings(props: { name: string }): ReactElement {
+  const { signOut } = useAuthActions();
   const sync = useSync();
   const said = sentences(sync);
   return (
@@ -36,7 +38,7 @@ export function Settings(props: { name: string }): ReactElement {
             key="out"
             size="sm"
             render={<button type="button" />}
-            onClick={() => session.signOut()}
+            onClick={() => void signOut()}
           >
             <ItemContent>
               <ItemTitle className="text-destructive">Sign out</ItemTitle>

@@ -206,6 +206,9 @@ importers:
 
   .:
     dependencies:
+      '@convex-dev/auth':
+        specifier: 'catalog:'
+        version: 2.1.0(convex@1.51.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)(zod@4.6.7)
       '@convex-dev/static-hosting':
         specifier: 'catalog:'
         version: 0.2.2(convex@1.51.0(react@19.3.0))(react@19.3.0)
@@ -319,6 +322,9 @@ importers:
       '@base-ui/react':
         specifier: 'catalog:'
         version: 1.9.0(@types/react@19.3.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+      '@convex-dev/auth':
+        specifier: 'catalog:'
+        version: 2.1.0(convex@1.51.0(react@19.3.0))(prettier@3.10.1)(react@19.3.0)(typescript@7.0.2)(zod@4.6.7)
       '@estifanos-sh/convex-embedded':
         specifier: workspace:*
         version: link:../../../packages/embedded

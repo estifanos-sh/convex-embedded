@@ -133,7 +133,7 @@ const PAGED: u32 = 5;
 
 /// A Convex Auth access token of `user`'s session, as the socket's deployment reads it: its
 /// subject the session, which Convex Auth's `getSession` answers is `user`'s.
-fn token(user: &str) -> String {
+pub(super) fn token(user: &str) -> String {
     signed(ISSUER, &format!("session-{user}"))
 }
 

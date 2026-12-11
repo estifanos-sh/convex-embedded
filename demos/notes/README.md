@@ -4,6 +4,26 @@ One notes app on every platform (`web/`, `native/`, `swift/`, `android/`), synci
 Convex deployment (`convex/`, the repository root's `convex.json`). The root's `.env.local` names
 the deployment (`VITE_CONVEX_URL`); every platform reads it.
 
+## Signing in
+
+The web app signs in with a username and a passkey, through Convex Auth (`convex/auth.ts`): a new
+username makes an account with a passkey on the device, a taken one asks for its passkey, and the
+browser offers its stored passkeys in the field. A passkey belongs to one domain for good, its
+relying party, which the deployment's environment names:
+
+| Variable              | Unset                   | Deployed                                                         |
+| --------------------- | ----------------------- | ---------------------------------------------------------------- |
+| `RP_ID`               | `localhost`             | `embedded.trestle.space`                                         |
+| `RP_ORIGINS`          | `http://localhost:5173` | `https://embedded.trestle.space`, comma-separated with the apps' |
+| `APPLE_TEAM_ID`       | no iOS app named        | the team that signs `TrestleInc.Embedded`                        |
+| `ANDROID_PACKAGE`     | no Android app named    | the Android app's package                                        |
+| `ANDROID_CERT_SHA256` | no Android app named    | its signing certificates' SHA-256, comma-separated               |
+
+The last three are what `convex/http.ts` serves at `/.well-known/apple-app-site-association` and
+`/.well-known/assetlinks.json`, so the passkey domain, pointed at the deployment as a custom
+domain, vouches for the apps with nothing else to host. `convex run seed:run '{"name":"robel"}'`
+seeds the sample workspace of a user who has signed up.
+
 ## Shared spaces are rooms
 
 A space is the audience of its pages: `readers` is its membership table (`e.readers("space")`),
@@ -104,7 +124,7 @@ the handler, arrives through a webhook log stream (Pro plan,
 
 1. Set `CONVEX_EMBEDDED_RELAYS` as above, then push the functions (`npx convex dev`).
 2. Run the web app (`cd demos/notes/web && vp dev`), open it in two browsers (or a browser and a
-   private window), and sign in as two different names.
+   private window), and sign up as two different usernames, each with a passkey.
 3. In the first, make a space with New space, open Share, and tap Share link. Open the link in
    the second browser and tap Join.
 4. Open the same page in both and edit: each browser sees the other's edits as they land, before

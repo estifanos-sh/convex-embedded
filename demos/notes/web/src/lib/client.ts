@@ -5,13 +5,9 @@ import { Held } from "./held";
 import { Paused } from "./paused";
 import { Peers } from "./peers";
 import { Router } from "./route";
-import { Session } from "./session";
 import { Titles } from "./titles";
 
 export const client = new ConvexEmbeddedClient(import.meta.env.VITE_CONVEX_URL, options);
-
-export const session = new Session(client);
-session.open();
 
 export const held = new Held(client);
 

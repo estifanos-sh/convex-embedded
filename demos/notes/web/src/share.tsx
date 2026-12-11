@@ -4,7 +4,6 @@ import { useState, type ReactElement } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Doc, Id } from "~convex/_generated/dataModel";
-import { principal } from "~convex/lib/access";
 import { invite as mint, state } from "~convex/_embedded/keys";
 
 import { Button } from "@/components/ui/button";
@@ -120,7 +119,7 @@ function Body(props: { space: Id<"spaces">; me: string }): ReactElement {
   const report = (error: unknown): void => setFailure(decodeFailure(error));
   if (space === undefined) return <Loading />;
   const sealed = space.space.kind === "private";
-  const mine = members.results.find((member) => member.user === principal(props.me));
+  const mine = members.results.find((member) => member.user === props.me);
   const owner = mine?.role === "owner";
   const unverified = new Set(keys?.unverified ?? []);
   if (verifying !== null)

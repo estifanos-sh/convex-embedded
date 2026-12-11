@@ -1,11 +1,11 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { IMAGE } from "./samples";
 
 /**
- * Seeds `name`'s workspace, once: the image the showcase page shows is stored first, then the
+ * Seeds the workspace of the user signed up as `name`, once: the image the showcase page shows is stored first, then the
  * spaces are written, then the marks, a later write than the blocks they mark
  * (docs/spec/fields/kinds.yaml, Rich), with the savepoint taken after them.
  */
@@ -13,9 +13,14 @@ export const run = internalAction({
   args: { name: v.string() },
   returns: v.null(),
   handler: async (ctx, { name }) => {
+    const user = await ctx.runQuery(components.authUsername.public.getUserIdByUsername, {
+      username: name,
+    });
+    if (user === null) throw new ConvexError({ code: "NOT_FOUND", id: name });
     const bytes = png();
     const storageId = await ctx.storage.store(new Blob([bytes], { type: "image/png" }));
     const made = await ctx.runMutation(internal.samples.workspace, {
+      user,
       name,
       image: { storageId, size: bytes.byteLength },
     });

@@ -68,7 +68,7 @@ import EditorPane, { type EditorPaneHandle } from "./editor-pane";
 import { History as HistoryPanel, reason } from "./history";
 import { AddNotice, useLock } from "./keys";
 import type { EditorStatus, Stroke, UploadNotice } from "./lib/body";
-import { held, router, session, titles } from "./lib/client";
+import { held, router, titles } from "./lib/client";
 import { Line } from "./line";
 import { FirstSpace } from "./new-space";
 import { SpaceList } from "./space-list";
@@ -288,7 +288,7 @@ function Opened(props: { id: Id<"pages">; page: Page; meta: Meta }): ReactElemen
           page={id}
           space={page.space}
           sealed={sealed}
-          me={session.state.name ?? ""}
+          me={shell.me.user}
           now={now}
           onClose={() => shell.inspect(null)}
         />

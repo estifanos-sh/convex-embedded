@@ -1,7 +1,6 @@
-import { AUDIENCE, ISSUER, JWKS } from "../lib/signin";
+import type { AuthConfig } from "convex/server";
+import { convexAuthProvider } from "@convex-dev/auth/server";
 
 export default {
-  providers: [
-    { type: "customJwt", applicationID: AUDIENCE, issuer: ISSUER, jwks: JWKS, algorithm: "ES256" },
-  ],
-};
+  providers: [convexAuthProvider()],
+} satisfies AuthConfig;

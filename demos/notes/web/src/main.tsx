@@ -1,8 +1,10 @@
 import "./index.css";
 import "./style.css";
 
-import { ConvexProvider } from "convex/react";
+import { ConvexAuthProvider } from "@convex-dev/auth/react";
 import { createRoot } from "react-dom/client";
+
+import { api } from "~convex/_generated/api";
 
 import { App } from "./app";
 import { client } from "./lib/client";
@@ -14,9 +16,17 @@ if (!app) throw new Error("Missing #app mount point.");
 
 createRoot(app).render(
   <DemoErrorBoundary>
-    <ConvexProvider client={client}>
+    <ConvexAuthProvider
+      client={client}
+      api={{
+        refreshSession: api.auth.refreshSession,
+        signOut: api.auth.signOut,
+        isAuthenticated: api.auth.isAuthenticated,
+      }}
+      ambientSignIns={[]}
+    >
       <App viewport={new Viewport()} />
-    </ConvexProvider>
+    </ConvexAuthProvider>
   </DemoErrorBoundary>,
 );
 

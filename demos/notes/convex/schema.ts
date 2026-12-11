@@ -49,8 +49,13 @@ const schema = defineEmbeddedSchema({
     home: v.optional(v.id("pages")),
     pages: e.tree(v.object({ page: v.id("pages") })),
   }),
+  // Convex Auth's users (`auth.ts`): one a passkey account, which the deployment alone reads.
+  users: defineTable({}),
+  // Each user's name, the username they signed up with (`people.ts`), held on their own device so
+  // a handler naming its caller runs offline.
+  people: replicatedTable({ user: v.string(), name: v.string() }).index("by_user", ["user"]),
   // Who may read and write a space, checked by every handler (principles.Authorization). `user` is
-  // the member's principal (`lib/access.ts`, `principal`), `name` how the member signed in.
+  // the member's principal (`lib/access.ts`, `caller`), `name` their username.
   members: replicatedTable({
     space: v.id("spaces"),
     user: v.string(),

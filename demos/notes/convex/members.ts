@@ -2,7 +2,7 @@ import { paginationOptsValidator, paginationResultValidator } from "convex/serve
 import { ConvexError, type GenericId, v } from "convex/values";
 
 import { replicated, type MutationCtx } from "./_embedded/members";
-import { caller, member, principal } from "./lib/access";
+import { caller, member } from "./lib/access";
 import { memberRow } from "./lib/rows";
 import { roleValidator } from "./schema";
 
@@ -20,19 +20,19 @@ export const list = replicated.query({
 });
 
 /**
- * Invites `name` into `space` as `role`, which only an owner may. The invite is also the keyring's
- * `Add` of the user: the inviter's device adds them only under a pin that fits the space, its own
- * act or a member's add, and lists them in `keys.state.unverified` until one does
- * (docs/spec/sync/keys.yaml, Trusted); an invite link (`invites.ts`) is that pin.
+ * Adds the user `user`, their principal, shown as `name`, into `space` as `role`, which only an
+ * owner may. The add is also the keyring's `Add` of the user: the inviter's device adds them only
+ * under a pin that fits the space, its own act or a member's add, and lists them in
+ * `keys.state.unverified` until one does (docs/spec/sync/keys.yaml, Trusted); an invite link
+ * (`invites.ts`) is that pin.
  */
 export const create = replicated.mutation({
-  args: { space: v.id("spaces"), name: v.string(), role: roleValidator },
+  args: { space: v.id("spaces"), user: v.string(), name: v.string(), role: roleValidator },
   returns: v.id("members"),
-  handler: async (ctx, { space, name, role }) => {
+  handler: async (ctx, { space, user, name, role }) => {
     await member(ctx, space, "owner");
     const shown = name.trim();
     if (shown === "") throw new ConvexError({ code: "INVALID_NAME" });
-    const user = principal(shown);
     const existing = await ctx.db
       .query("members")
       .withIndex("by_space_and_user", (q) => q.eq("space", space).eq("user", user))

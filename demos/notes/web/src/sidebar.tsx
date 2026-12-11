@@ -1,3 +1,4 @@
+import { useAuthActions } from "@convex-dev/auth/react";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import {
   ChevronRight,
@@ -67,7 +68,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 import { title, Tree, type Drop, type Page, type Space } from "../../lib/workspace";
-import { router, session } from "./lib/client";
+import { router } from "./lib/client";
 import type { Route } from "./lib/route";
 import { SpaceName } from "./space-name";
 import { Badge } from "./status";
@@ -88,13 +89,13 @@ const shown: ReadonlySet<Id<"pages">> = new Set();
  * places (Home, this device's favorites), the spaces with their trees, and the sync glyph at the
  * foot. Trash is in Settings, as on mobile.
  */
-export const Sidebar = memo(function Sidebar(props: { name: string; route: Route }): ReactElement {
+export const Sidebar = memo(function Sidebar(props: { route: Route }): ReactElement {
   const shell = useShell();
   const { route } = props;
   return (
     <Frame variant="inset" aria-label="Workspace">
       <SidebarHeader className="flex-row items-center gap-1">
-        <Account name={props.name} />
+        <Account />
         <Tooltip>
           <TooltipTrigger
             render={<Button variant="ghost" size="icon-sm" aria-label="Search" />}
@@ -135,14 +136,16 @@ export const Sidebar = memo(function Sidebar(props: { name: string; route: Route
 });
 
 /** Who is signed in, as Linear's workspace switcher: the avatar, the name, and its menu. */
-function Account(props: { name: string }): ReactElement {
+function Account(): ReactElement {
+  const { me } = useShell();
+  const { signOut } = useAuthActions();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger render={<SidebarMenuButton className="min-w-0 flex-1 font-medium" />}>
         <Avatar size="sm">
-          <AvatarFallback>{(Array.from(props.name.trim())[0] ?? "?").toUpperCase()}</AvatarFallback>
+          <AvatarFallback>{(Array.from(me.name.trim())[0] ?? "?").toUpperCase()}</AvatarFallback>
         </Avatar>
-        <span className="truncate">{props.name}</span>
+        <span className="truncate">{me.name}</span>
         <ChevronsUpDown className="ml-auto text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-48">
@@ -150,7 +153,7 @@ function Account(props: { name: string }): ReactElement {
           <DropdownMenuItem onClick={() => router.go({ kind: "settings" })}>
             Settings
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => session.signOut()}>Sign out</DropdownMenuItem>
+          <DropdownMenuItem onClick={() => void signOut()}>Sign out</DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
