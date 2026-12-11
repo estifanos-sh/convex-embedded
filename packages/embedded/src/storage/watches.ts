@@ -3,8 +3,10 @@ import type { Host } from "./host";
 import type { Performer } from "./performer";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { WatchHandler, WatchSurface } from "./types";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Watch } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The watched queries over a host's loop: each call one input, the answers its effects. */
+/** {@link Receivers} {@link Watch} */
 export class CoreWatches implements WatchSurface {
   constructor(
     private readonly loop: Performer,

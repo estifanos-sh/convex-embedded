@@ -4,8 +4,10 @@ import type { Fate } from "./call";
 import type { Host } from "./host";
 import type { Lifecycle } from "./lifecycle";
 import type { Performer } from "./performer";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Judge } from "../../../../docs/spec/runtime/tabs.yaml";
 
-/** The workers of the store's scope over a host's loop: the core judges each one. */
+/** {@link Receivers} {@link Judge} */
 export class CoreScope implements ScopeSurface {
   readonly fence: ScopeSurface["fence"];
 

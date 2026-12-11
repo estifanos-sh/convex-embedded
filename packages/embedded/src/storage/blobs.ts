@@ -8,24 +8,15 @@ import type {
   TransferSurface,
 } from "./types";
 import { ObjectUrls } from "./urls";
+import type { Chunked, Reused } from "../../../../docs/spec/runtime/port.yaml";
+import type { Served } from "../../../../docs/spec/fields/sealed.yaml";
 
-/**
- * Blobs as the File API gives them (the browser, Node, Bun): a stored Blob is read a slice at a
- * time, and a read builds one Blob a chunk, each read as its own store call, so no call and no
- * buffer holds more than a chunk; a Blob built of Blobs shares their bytes rather than copying
- * them.
- */
+/** {@link Chunked} */
 export class WebBlobs implements BlobSurface {
   readonly url: BlobUrlSurface;
-  /**
-   * The Blob a read last handed out for each content, by its digest, whose bytes never change: a
-   * read while it lives hands it out again, or a slice of it under another type, instead of
-   * reading the file again. It keeps no Blob alive; its holders, an object URL among them, do. A
-   * sealed file's Blob holds its opened bytes under the type its envelope holds, and no other
-   * file holds its envelope (docs/spec/fields/sealed.yaml, Served).
-   */
+  /** {@link Reused} {@link Served} */
   private readonly shared = new Map<string, { blob: WeakRef<Blob>; opened: boolean }>();
-  /** The read under way for each content, which every read of it awaits, so it is read once. */
+  /** {@link Reused} {@link Served} */
   private readonly reading = new Map<string, Promise<Body | undefined>>();
   private readonly collected = new FinalizationRegistry<string>((sha256) => {
     if (this.shared.get(sha256)?.blob.deref() === undefined) this.shared.delete(sha256);
@@ -72,10 +63,7 @@ export class WebBlobs implements BlobSurface {
     return blob;
   }
 
-  /**
-   * The bytes of the file `storageId` names, read a chunk a call, a sealed file's opened, or
-   * `undefined` once the store holds none.
-   */
+  /** {@link Chunked} */
   private async body(storageId: string): Promise<Body | undefined> {
     const body = await this.file.open(storageId);
     if (body === undefined) return undefined;
@@ -96,7 +84,7 @@ export class WebBlobs implements BlobSurface {
   }
 }
 
-/** A read's Blob, and whether it holds a sealed file's opened bytes. */
+/** {@link Chunked} */
 interface Body {
   blob: Blob | undefined;
   opened: boolean;

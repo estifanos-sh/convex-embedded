@@ -8,11 +8,9 @@ import { Performer } from "./performer";
 import type { Start } from "../../../../docs/spec/runtime/thread.yaml";
 import type { Slot } from "../../../../docs/spec/sync/keys.yaml";
 import type { Turns } from "../../../../docs/spec/storage/lifecycle.yaml";
+import type { Turned, Wiped } from "../../../../docs/spec/runtime/port.yaml";
 
-/**
- * A store artifact's core, reached synchronously on the one thread that opened it. `room`, when
- * the artifact has one, is where a turn's inputs are written, so `exchange` reads them in place.
- */
+/** {@link Turned} */
 export interface CoreAddon {
   readonly room?: Room;
   call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array;
@@ -27,7 +25,7 @@ interface Queue {
   close(): void;
 }
 
-/** {@link Start}: a Node or Bun thread's turn builds no `MessageEvent`. */
+/** {@link Turned} {@link Start} */
 class Immediate implements Queue {
   post(turn: () => void): void {
     setImmediate(turn);
@@ -36,11 +34,7 @@ class Immediate implements Queue {
   close(): void {}
 }
 
-/**
- * A browser's worker, whose one zero-delay task is a port's message. A started port is rooted by
- * the runtime, so its idle handler reaches the loop weakly: a strong one would pin the store past
- * its finalizer, which closes a store the application dropped.
- */
+/** {@link Turned} */
 class Channel implements Queue {
   private readonly channel = new MessageChannel();
   private readonly idle: () => void;
@@ -51,8 +45,7 @@ class Channel implements Queue {
   }
 
   post(turn: () => void): void {
-    // The queued message holds nothing, so a store whose open only awaits this turn would be
-    // collected with it: the handler holds the loop until the turn runs.
+    // docs/spec/runtime/port.yaml, Turned
     this.channel.port1.onmessage = () => {
       this.channel.port1.onmessage = this.idle;
       turn();
@@ -77,19 +70,13 @@ type Timer = ReturnType<typeof setTimeout> & { unref?(): void };
 
 type Turn = { kind: "idle" } | { kind: "queued" } | { kind: "armed"; wake: Timer };
 
-/**
- * A queued turn continues only after the open, an input, a store call, or a busy maintenance unit:
- * the open's turn asks for the device's key ({@link Slot}) with no call made.
- */
+/** {@link Turned} {@link Slot} */
 export class Loop implements Transport {
   readonly client: Performer;
-  /** The turn's inputs, one writer and its buffer kept across turns. */
+  /** {@link Turned} */
   private readonly inputs: Writer;
   private phase: Phase = { kind: "open", turn: { kind: "idle" } };
-  /**
-   * The inputs that carry a seed ({@link Slot}), written last in their turn so no later write moves
-   * the buffer and leaves a copy behind, and wiped with the buffer once the core read them.
-   */
+  /** {@link Wiped} {@link Slot} */
   private sealed: Extract<CoreInput, { kind: "slotted" }>[] = [];
   private readonly queue: Queue;
   private readonly peer: Peer;
@@ -118,10 +105,7 @@ export class Loop implements Transport {
     return reply;
   }
 
-  /**
-   * Asks the core to close, which answers once the store has closed, and then frees it. A core
-   * the client already failed is freed without the ask, and closes here to its end.
-   */
+  /** {@link Turned} */
   close(): Promise<void> {
     const { phase } = this;
     if (phase.kind === "fenced") return phase.done;
@@ -148,10 +132,7 @@ export class Loop implements Transport {
     this.schedule();
   }
 
-  /**
-   * Writes `input` after the turn's inputs, whole or not at all: a field that refuses to encode
-   * throws to the giver, and the bytes written before it would be read as the next input.
-   */
+  /** {@link Turned} */
   private write(input: CoreInput): void {
     const { length } = this.inputs;
     try {
@@ -162,7 +143,7 @@ export class Loop implements Transport {
     }
   }
 
-  /** Runs the turn an input queued now, in the caller's task, ahead of every task queued before. */
+  /** {@link Turned} */
   step(): void {
     this.turn();
   }
@@ -186,8 +167,7 @@ export class Loop implements Transport {
     try {
       this.client.exchanging();
       let reply: Uint8Array;
-      // The seeds are wiped once the core read them and before the reply's effects run: an
-      // effect gives the next turn's inputs into the same buffer, which a later wipe would zero.
+      // docs/spec/runtime/port.yaml, Wiped
       try {
         for (const input of sealed) this.write(input);
         reply = this.addon.exchange(getTimerTime(), getWallTime(), this.inputs.finish());
@@ -203,16 +183,13 @@ export class Loop implements Transport {
     }
   }
 
-  /** Zeroes the seeds `sealed` carried, and the buffer they were written to. */
+  /** {@link Wiped} */
   private wipe(sealed: readonly Extract<CoreInput, { kind: "slotted" }>[]): void {
     this.inputs.wipe();
     for (const input of sealed) input.secret?.fill(0);
   }
 
-  /**
-   * The host's one timer, at the monotonic instant the core named, the earliest of
-   * its clocks: it posts the turn that fires what came due, and each idle turn names the next.
-   */
+  /** {@link Turned} */
   private arm(at: number | undefined): void {
     const { phase } = this;
     if (at === undefined || phase.kind === "ended" || phase.kind === "closed") return;

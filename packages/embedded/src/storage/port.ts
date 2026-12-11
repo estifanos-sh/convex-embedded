@@ -18,20 +18,19 @@ import type {
 } from "./types";
 import type { Judge, Superseded } from "../../../../docs/spec/runtime/tabs.yaml";
 import type { Shown } from "../../../../docs/spec/sync/auth/claims.yaml";
+import type { Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
+import type { Providers, Session } from "../../../../docs/spec/runtime/calls.yaml";
+import type { Crossed, Receivers } from "../../../../docs/spec/runtime/port.yaml";
 import type { Signal } from "../lib/signal";
 import type { Peers, Shared } from "./peer";
-import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
-import type { Invited } from "../../../../docs/spec/sync/keys.yaml";
 import type { Decoder } from "./decoder";
 
-/**
- * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
- * the lexicon's storage verbs.
- */
+/** {@link Receivers} */
 export interface StorePort {
-  /** Deletes the active partition's data. */
+  /** {@link Receivers} */
   clear(): Promise<void>;
-  /** Answers once every commit before it is synced. */
+  /** {@link Receivers} */
   flush(): Promise<void>;
   close(): Promise<void>;
   readonly identity: IdentitySurface;
@@ -48,82 +47,65 @@ export interface StorePort {
   readonly functions: FunctionsSurface;
   readonly scope: ScopeSurface;
   readonly session: SessionSurface;
-  /** How the host turns what the store answers into JavaScript, the way its engine runs fastest. */
+  /** {@link Crossed} */
   readonly decoder: Decoder;
 }
 
-/**
- * The store's session (docs/spec/sync/peers.yaml, Members): open while any of its handles is.
- */
+/** {@link Session} {@link Members} */
 export interface SessionSurface {
-  /** Opens one handle, or closes one: answered once the core took it. */
+  /** {@link Session} {@link Members} */
   share(open: boolean): Promise<void>;
   readonly shared: Pick<Signal<Shared>, "get" | "subscribe">;
-  /** Asks the core for the `peers` and `keys` reports and its spans, each only while it is asked ({@link Observed}). */
+  /** {@link Observed} */
   observe(peers: boolean, keys: boolean, spans: boolean): void;
   readonly peers: Pick<Signal<Peers | undefined>, "get" | "subscribe">;
   readonly keys: Pick<Signal<KeysReport | undefined>, "get" | "subscribe">;
-  /** Each invite link the core hands the host's share ({@link Invited}). */
+  /** {@link Invited} */
   readonly invites: Pick<Signal<Invite | undefined>, "get" | "subscribe">;
 }
 
 export interface IdentitySurface {
   read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
-  /**
-   * A client of the store arrived: the number the core gives its provider, which its calls and
-   * watches are made as. `hosted`: it replicates, so a deployment can accept an identity the
-   * store does not hold.
-   */
+  /** {@link Providers} */
   arrive(hosted: boolean): Promise<number>;
-  /**
-   * Sets the token source of `provider` (Convex's `setAuth`, or `clearAuth` with none): the core
-   * reads its token, admits the identity it names and reports it through `source.change`.
-   * `fresh`: the application set it now, or the client held the replication session before its
-   * leader or worker was replaced. Answered once the core took it.
-   */
+  /** {@link Providers} */
   set(provider: number, source: AuthSource | undefined, fresh: boolean): Promise<void>;
-  /** Drops the provider of a client that left. */
+  /** {@link Providers} */
   retire(provider: number): void;
-  /** The page of `provider` was shown or hidden ({@link Shown}). */
+  /** {@link Shown} */
   show(provider: number, visible: boolean): void;
-  /** Calls `listener` with the provider the replication session takes its tokens from. */
+  /** {@link Providers} */
   held(listener: (provider: number | undefined) => void): () => void;
 }
 
-/**
- * The workers of the store's scope, as its leader's core judges them ({@link Judge}): the
- * host carries each worker's frames and tells the core what it observes; the core decides.
- */
+/** {@link Judge} */
 export interface ScopeSurface {
-  /** Writes the next fence of the store's leader `leader`, past `floor`, which opens its term. */
+  /** {@link Judge} */
   fence: { write(floor: string | undefined, leader: string): Promise<string> };
-  /**
-   * `worker` attaches to the term carrying `carried`, every request it has not settled: answers
-   * its provider and each request's fate, in order.
-   */
+  /** {@link Judge} */
   attach(worker: string, attach: Attach): Promise<{ provider: number; fates: Fate[] }>;
   ack(client: string, mutationIds: readonly string[]): void;
   keep(client: string, mutationIds: readonly string[]): void;
-  /** `worker` ended, after every request it made. */
+  /** {@link Judge} */
   gone(worker: string, provider: number | undefined): void;
   ended(client: string): void;
-  /** The leader heard the term `fence` of `leader`. */
+  /** {@link Judge} */
   heard(fence: string, leader: string): void;
   attended(listener: (client: string) => void): () => void;
-  /** Calls `listener` once a newer term or a second leader superseded this one. */
+  /** {@link Superseded} */
   deposed(listener: (error: Error) => void): () => void;
 }
 
-/** What a worker carries to the term it attaches to. */
+/** {@link Judge} */
 export interface Attach {
   client: string;
   /** {@link Superseded} */
   generation: number;
   hosted: boolean;
   carries: boolean;
-  /** Its provider held the replication session before. */
+  /** {@link Judge} */
   held: boolean;
-  /** Its last term ended by a reset. */
+  /** {@link Judge} */
   reset: boolean;
   carried: Carried[];
 }

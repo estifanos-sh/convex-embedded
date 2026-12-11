@@ -1,16 +1,18 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Performer } from "./performer";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Store } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The store's own calls over a host's loop: each one input, answered by the core. */
+/** {@link Receivers} {@link Store} */
 export class Lifecycle {
   constructor(private readonly loop: Performer) {}
 
-  /** Answers once every commit before it is synced. */
+  /** {@link Receivers} {@link Store} */
   async flush(): Promise<void> {
     await this.loop.ask({ kind: "flush" });
   }
 
-  /** Writes the next fence of `leader`'s term, past `floor` when the stored one is not. */
+  /** {@link Receivers} {@link Store} */
   async fence(floor: string | undefined, leader: string): Promise<string> {
     const answer = await this.loop.ask(
       floor === undefined ? { kind: "fence", leader } : { kind: "fence", floor, leader },
@@ -21,7 +23,7 @@ export class Lifecycle {
     return answer.fence;
   }
 
-  /** Deletes the active partition's data and mints it a new replica. */
+  /** {@link Receivers} {@link Store} */
   async reset(): Promise<void> {
     await this.loop.ask({ kind: "reset" });
   }

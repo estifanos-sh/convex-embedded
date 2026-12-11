@@ -1,8 +1,10 @@
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { ScheduleSurface } from "./types";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Scheduler } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The scheduler over a host's loop: the core runs the jobs, the host only says whether it may. */
+/** {@link Receivers} {@link Scheduler} */
 export class CoreSchedule implements ScheduleSurface {
   constructor(
     private readonly loop: Performer,

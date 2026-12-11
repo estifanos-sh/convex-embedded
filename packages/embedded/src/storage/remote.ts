@@ -1,7 +1,9 @@
 import type { RemoteOptions } from "./call";
 import type { Performer } from "./performer";
+import type { Receivers, Sockets } from "../../../../docs/spec/runtime/port.yaml";
+import type { Replication } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The replication client's receiver over a host's loop: each call one input, answered by the core. */
+/** {@link Receivers} {@link Replication} */
 export class CoreRemote {
   constructor(private readonly loop: Performer) {}
 
@@ -9,12 +11,12 @@ export class CoreRemote {
     await this.loop.ask({ kind: "start", options });
   }
 
-  /** Stops the client, answering once it has ended. */
+  /** {@link Receivers} {@link Replication} */
   async close(): Promise<void> {
     await this.loop.ask({ kind: "stop" });
   }
 
-  /** Answers `undefined` once the client took the frame, or the reason no core reads it. */
+  /** {@link Sockets} */
   frame(socket: number, text: string): Promise<string | undefined> {
     return this.loop.frame(socket, text);
   }

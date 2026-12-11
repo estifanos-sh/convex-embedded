@@ -5,6 +5,7 @@ import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 import type { NativeArtifactStore } from "./native";
 import type { NativeEndpoints } from "./peer";
 import type { Early } from "../../../../docs/spec/sync/driver.yaml";
+import type { Linked, Loaded } from "../../../../docs/spec/runtime/port.yaml";
 
 const PACKAGE = "@estifanos-sh/convex-embedded";
 
@@ -13,38 +14,38 @@ export interface ArtifactModule {
   contractId(): string;
   dial(deployment: string, header?: string): readonly string[] | null;
   Store: NativeArtifactStore;
-  /** What opens an endpoint over one of the artifact's stores: the addon's, or the browser module's, relayed only. */
+  /** {@link Linked} */
   Endpoint?: NativeEndpoints;
 }
 
-/** Where the core's replication client dials its deployment, and with which `Convex-Client` header. */
+/** {@link Early} */
 export interface Dialed {
   readonly url: string;
   readonly header: string;
 }
 
-/** The process loading a packaged addon: what names its target and how it requires a module. */
+/** {@link Loaded} */
 export interface ArtifactHost {
   platform: NodeJS.Platform;
   arch: NodeJS.Architecture;
-  /** An artifact the operator named, `CONVEX_EMBEDDED_NATIVE` by default. */
+  /** {@link Loaded} */
   explicit: string | undefined;
-  /** Created at the platform entry, so the platform package resolves from this package's installation. */
+  /** {@link Loaded} */
   require: NodeJS.Require;
   trace(line: string): void;
 }
 
-/** A loaded native or WASM artifact: the module both compiled-in contracts vouch for. */
+/** {@link Loaded} */
 export class Artifact {
   constructor(readonly module: ArtifactModule) {}
 
-  /** Where the core dials `deployment` under `header` ({@link Early}), or none for one it refuses. */
+  /** {@link Early} */
   dial(deployment: string, header?: string): Dialed | undefined {
     const [url, named] = this.module.dial(deployment, header) ?? [];
     return url === undefined || named === undefined ? undefined : { url, header: named };
   }
 
-  /** The artifact `value` loaded from `source`, or the first contract it fails to speak. */
+  /** {@link Loaded} */
   static decode(value: unknown, source: string): Artifact {
     const module = record(value);
     if (module === undefined)
@@ -85,18 +86,11 @@ export class Artifact {
         `storage artifact did not export Store.open: ${source}`,
       );
     }
-    // Both contract ids matched above, so `Store` is the binding those contracts describe.
+    // docs/spec/runtime/port.yaml, Loaded
     return new Artifact(value as ArtifactModule);
   }
 
-  /**
-   * The addon from the first candidate that speaks this package's contracts; an artifact the
-   * operator named is the only candidate.
-   *
-   * `require` loads the addon in place: the file macOS holds a code-signature validation for is
-   * the file every later process opens, so a loader that copies, renames, or otherwise moves the
-   * addon per open forfeits that and pays a near-second revalidation on a 21 MB artifact.
-   */
+  /** {@link Loaded} */
   static open(host: ArtifactHost): Artifact {
     const { explicit } = host;
     if (explicit !== undefined) {
@@ -111,8 +105,7 @@ export class Artifact {
       return loaded;
     }
     const { platform, arch } = host;
-    // glibc and musl share a platform and arch pair; the addon linked against the other libc
-    // fails to load, so a Linux host tries the gnu addon's package and then the musl one's.
+    // docs/spec/runtime/port.yaml, Loaded
     const packages = (
       platform === "linux" ? [`linux-${arch}-gnu`, `linux-${arch}-musl`] : [`${platform}-${arch}`]
     ).map((target) => `${PACKAGE}-${target}`);

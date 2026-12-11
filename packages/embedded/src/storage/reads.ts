@@ -1,14 +1,13 @@
 import { EmbeddedInvariantError, embeddedFailure } from "../lib/error";
 import type { NativePort, Read, ReadAnswer } from "./call";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Reads } from "../../../../docs/spec/runtime/calls.yaml";
 
-/**
- * The core's reads (`crates/kernel/src/reads.rs`): each crosses as one `read` call; a call of
- * several answers them in order, one failing alone.
- */
+/** {@link Receivers} {@link Reads} */
 export class StoreReads {
   constructor(private readonly native: Pick<NativePort, "read">) {}
 
-  /** The answers to `reads`, in order. */
+  /** {@link Receivers} {@link Reads} */
   async many(reads: readonly Read[]): Promise<ReadAnswer[]> {
     const answers = await this.native.read(reads);
     if (answers.length !== reads.length)
@@ -16,7 +15,7 @@ export class StoreReads {
     return answers;
   }
 
-  /** The answer to `read`, of the kind it asks for. */
+  /** {@link Receivers} {@link Reads} */
   async one<K extends ReadAnswer["kind"]>(
     read: Read,
     kind: K,
@@ -25,7 +24,7 @@ export class StoreReads {
     return StoreReads.kind(answer, kind);
   }
 
-  /** `answer` as the kind its read asks for; a failed read throws its typed error. */
+  /** {@link Receivers} {@link Reads} */
   static kind<K extends ReadAnswer["kind"]>(
     answer: ReadAnswer | undefined,
     kind: K,

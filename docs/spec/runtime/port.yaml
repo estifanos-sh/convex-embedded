@@ -1,0 +1,155 @@
+# Port: the package's JavaScript side of the store's call table: the receivers every artifact
+# adapts to, the loop that turns the core, and the host performing what each turn releases.
+
+Receivers:
+  rule: >-
+    The package reaches a store through one receiver tree, `StorePort`, its nouns receivers and its
+    verbs the lexicon's storage verbs, adapted once (`NativeStore`) over the generated call table
+    every artifact exports, never a command table kept by hand per transport. Each receiver over a
+    host's loop (calls, files, functions, identity, lifecycle, reads, remote, schedule, scope,
+    session, watches) makes each call one input the core answers, and what the core answers typed
+    is consumed typed: a read of several answers each in order, one failing alone with its typed
+    error.
+  from: [runtime/calls.Table, runtime/calls.Protocol, runtime/calls.Reads, principles.OnePath]
+
+Loaded:
+  rule: >-
+    An artifact is the addon or WASM module whose two compiled-in contract ids both match this
+    package's, and the first contract it fails to speak is what refuses it. A Node or Bun host loads
+    the first candidate that speaks them, the one artifact the operator named
+    (`CONVEX_EMBEDDED_NATIVE`) being the only candidate when named, and a Linux host tries the
+    glibc addon's package and then the musl one's, since the two share a platform and arch pair and
+    the addon linked against the other libc fails to load; the `require` doing it is created at the
+    platform entry, so the platform package resolves from this package's installation, and loads the
+    addon in place, since the file macOS validated the code signature of is the one every later
+    process opens and a moved copy pays that validation again on every open.
+  from: [sync/contracts.Identities, principles.NoCompat]
+
+Crossed:
+  rule: >-
+    What crosses to an artifact crosses as the call table declares it: an index value tagged, so a
+    bigint and a double stay distinct; a document as its JSON, since its values carry markers only
+    the runtime's codec revives; search indexes among the indexes, named apart; and the pending
+    commit timestamp as its one marker instance, so a document spelled like it is a document. A
+    host decodes what the store answers (a call's result, a watch's answer or puts) the one way its
+    engine runs fastest, spotting where it stands each string that begins `http` and holds the
+    file URL marker.
+  from: [runtime/calls.Types, runtime/calls.Walked, principles.Cost]
+
+Turned:
+  rule: >-
+    The core is reached synchronously on the one thread that opened it, one turn at a time: a turn
+    writes its queued inputs after one another into one buffer kept across turns, in the artifact's
+    room where it has one so `exchange` reads them in place, each input whole or not at all, a
+    field that refuses to encode throwing to its giver. A queued turn continues only after the
+    open, an input, a store call or a busy maintenance unit; on Node and Bun it runs at once and
+    builds no `MessageEvent`, and in a browser's worker its one zero-delay task is a port's message
+    whose handler holds the loop until the turn runs but reaches it weakly while idle, so a store
+    the application dropped is still finalized and closed. A host may run a queued turn in the
+    caller's task, ahead of every task queued before. The host's one timer is armed at the
+    monotonic instant the core named, the earliest of its clocks, and posts the turn that fires
+    what came due, each idle turn naming the next. Close asks the core, answered once the store
+    closed, and then frees it; a core the client already failed is freed without the ask.
+  from: [storage/lifecycle.Turns, runtime/calls.Exchange, runtime/thread.Start, principles.Events]
+
+Wiped:
+  rule: >-
+    The inputs that carry a device seed are written last in their turn, so no later write moves the
+    buffer and leaves a copy behind, and the seeds and the buffer they were written to are zeroed
+    once the core read them and before the reply's effects run, since an effect gives the next
+    turn's inputs into the same buffer, which a later wipe would zero.
+  from: [Turned, sync/keys.Slot]
+
+Performed:
+  rule: >-
+    The host performs the effects a turn released in order, and answers what the turn left owed:
+    more work now or, once idle, the instant to wake at. A watch's publication is handed to every
+    subscriber taken before any is handed it, so a callback closing another subscriber cannot shrink
+    the batch its publication counts; one delivered asynchronously answers a promise, and the
+    settlement of a call or a commit is told only once the publications of its turn are delivered,
+    as the core released it behind them, while the host's own calls, which a delivery may wait on,
+    are not held. Performing never throws: a turn whose effects fail ends the core after the
+    settlements it already released are told.
+  from:
+    [
+      queries/watches.Publish,
+      queries/watches.Landed,
+      queries/watches.Taken,
+      fields/base.Device,
+      storage/end.Turn,
+    ]
+
+Ended:
+  rule: >-
+    The core ends under its host when a turn throws, its reply does not read, or the module under it
+    traps, which the host also declares for what broke outside it: every waiting call is refused
+    with the end's typed error (`EMBEDDED_RUNTIME` for a failure carrying no code), a write whose
+    fate is unknown as indeterminate (storage/end.md, Unknown), the end's listeners are told, a
+    listener added later at once, and then every open watch is answered with the error, a worker's
+    supervisor first, so its pages answer their own watches and none hears the end twice.
+  from: [storage/end.Unknown, storage/end.Trap, Performed]
+
+Sourced:
+  rule: >-
+    The host keeps the token source each client's provider was last set to, a cleared one having
+    none, and answers the core's read of a provider from the source set now: a read asked of a
+    source since replaced is answered from the new one, which the core lets go of unread. Before a
+    start and after its client stops, a call on the replication transport answers as having
+    nothing. An action's `fetch` is the host's own and follows no redirect, since the action's
+    `fetch` follows them itself as Convex's runtime does; its response's body is read whole through
+    `Response.arrayBuffer`, which a `Response` answers on every host though React Native's `Blob`
+    has no `arrayBuffer`.
+  from: [runtime/calls.Providers, runtime/calls.Fetch, runtime/shim.Fetched]
+
+Slotted:
+  rule: >-
+    A host's secret slot, one a principal, reads what a slot holds or none, and fills or empties one
+    durably before it answers; a filled slot is never overwritten, a fill of one that holds a seed
+    refused, and an absent slot empties as already empty. Every slot is kept on its device, since no
+    host here has an end-to-end encrypted credential sync, so a `recovery` slot the core names
+    `synced` is kept as the others are. A store's key slot is named, as the core names it, by a
+    digest of its kind and the store's file name, and is read before the open reads a byte, a slot
+    that reads empty filled with a drawn key before the store opens; a host whose platform performs
+    the slot itself (React Native's module) is handed none.
+  from: [sync/keys.Slot, storage/cipher.Key]
+
+Chunked:
+  rule: >-
+    A file's bytes move between the store and a host one chunk at a time, each chunk its own store
+    call, so no call and no buffer holds the file: a stored file is read as one Blob of chunk Blobs,
+    which share their bytes and give a request a known length on every engine, a sealed file's bytes
+    opened under the type its envelope holds; an upload reads its POST's next chunk once the one
+    before it is taken, and ends when the core no longer holds the POST or the store let its content
+    go; a download appends each piece as the platform's reader gives it, the core cutting the
+    stage's chunks, and a failed response appends nothing. Each host streams with what its platform
+    has (`fetch` in the browser, `node:http` on Node and Bun, the Expo module on mobile, which moves
+    React Native's Blob's bytes natively), and a view is copied only when it lies in shared memory.
+  from: [files/storage.Transfer, files/upload.Answer, runtime/calls.Transfer, principles.Cost]
+
+Reused:
+  rule: >-
+    The Blob a read last handed out for a content is handed out again, or sliced under another type,
+    while it lives, keyed by the content's digest whose bytes never change, and a read under way is
+    awaited by every read of the same content, so it is read once; the table keeps no Blob alive,
+    its holders do, and no other file holds a sealed file's envelope. Where the platform has object
+    URLs, a file's local URL is a `blob:` URL over such a Blob, which it keeps until revoked.
+  from: [Chunked, files/reads.Local, fields/sealed.Served]
+
+Sockets:
+  rule: >-
+    A host opens the driver's sockets with `ws` on Node and Bun and the platform `WebSocket`
+    elsewhere, each numbered by the driver so an event of one it let go is told from its
+    successor's, and tells each event in the order it happened. A socket that can stop reading does
+    so until the core takes its frame, so TCP holds the rest back at the server; a close event's
+    code is the peer's only when a close frame carried it, 1006 and 1015 naming a connection that
+    failed (RFC 6455, 7.4.1).
+  from: [runtime/calls.Socket, sync/frames.Credit, principles.Events]
+
+Linked:
+  rule: >-
+    The host's peer endpoint opens on the session's `listen` under the device key the store's slot
+    holds, at the relay the core names, and closes on `unlisten`; each report of its thread (what
+    DNS-SD found, what each link did) is handed back to the core as an input, its counts read where
+    the host reads them and shown beside the `peers` report as they stood when it moved. A host
+    whose loop performs the endpoint itself (React Native's module) is handed none.
+  from: [runtime/calls.Listen, runtime/calls.Book, sync/peers.Members, sync/peers.Observed]

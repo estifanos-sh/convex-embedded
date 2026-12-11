@@ -2,8 +2,10 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { Host } from "./host";
 import type { Performer } from "./performer";
 import type { AuthSource } from "./types";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Providers } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The token providers of a store's clients over a host's loop: the core numbers each one. */
+/** {@link Receivers} {@link Providers} */
 export class CoreIdentity {
   constructor(
     private readonly loop: Performer,

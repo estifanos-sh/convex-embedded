@@ -23,6 +23,15 @@ import { WebBlobs } from "./blobs";
 import type { BlobSurface, RemoteStartOptions, RemoteTransportIngress } from "./types";
 import type { Edges } from "../../../../docs/spec/storage/durability.md";
 import type { Key } from "../../../../docs/spec/storage/cipher.md";
+import type {
+  Chunked,
+  Crossed,
+  Ended,
+  Receivers,
+  Slotted,
+  Turned,
+} from "../../../../docs/spec/runtime/port.yaml";
+import type { Remote } from "../../../../docs/spec/runtime/calls.yaml";
 
 export type * from "./call";
 
@@ -36,20 +45,20 @@ export interface NativeArtifactStore {
     selectorKey?: string,
     defaultIdentityKey?: string,
   ): Promise<CoreAddon> | CoreAddon;
-  /** Deletes the store at `name` through the core: in a browser, its worker holds the files. */
+  /** {@link Receivers} */
   delete?(name: string): Promise<void> | void;
 }
 
 const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 
-/** A store's loop, with the client that performs the effects each of its turns leaves. */
+/** {@link Turned} */
 export interface CoreTransport extends Transport {
   readonly client: Performer;
-  /** Runs a queued turn in the caller's task, where the loop runs on its thread. */
+  /** {@link Turned} */
   step?(): void;
 }
 
-/** The port over any artifact: the nested receiver tree composed once over the call table. */
+/** {@link Receivers} */
 export class NativeStore implements StorePort {
   readonly identity: StorePort["identity"];
   readonly doc: StorePort["doc"];
@@ -65,23 +74,14 @@ export class NativeStore implements StorePort {
   readonly functions: StorePort["functions"];
   readonly scope: StorePort["scope"];
   readonly session: StorePort["session"];
-  /**
-   * Where a host that drives the replication client's socket itself (a worker host's remote)
-   * hands it the socket's frames, closes and the clock's retries.
-   */
+  /** {@link Remote} */
   readonly remoteIngress: RemoteTransportIngress;
   private readonly native: CallPort;
   private readonly lifecycle: Lifecycle;
   private readonly client: Performer;
   private readonly transport: CoreTransport;
 
-  /**
-   * @param transport The store's loop, and the client that performs the effects of each of its
-   * turns.
-   * @param decoder How the host's engine turns a call's values into JavaScript.
-   * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
-   * local URL comes from: the File API's and object URLs, unless the host has its own.
-   */
+  /** {@link Receivers} {@link Crossed} {@link Chunked} */
   constructor(
     transport: CoreTransport,
     readonly host: Host,
@@ -203,7 +203,7 @@ export class NativeStore implements StorePort {
     };
   }
 
-  /** Opens the store `name`, its key and its device keys kept in `slot`, the device `label`led. */
+  /** {@link Receivers} */
   static async open(
     Store: NativeArtifactStore,
     name: string,
@@ -239,11 +239,7 @@ export class NativeStore implements StorePort {
     }
   }
 
-  /**
-   * The key of the store `name`, read from its slot before the open reads any byte ({@link Key}):
-   * a slot that reads empty is filled, durably, with a key drawn for it before the store opens. A
-   * slot the host cannot read refuses the open with the slot's typed code, and nothing is written.
-   */
+  /** {@link Slotted} {@link Key} */
   static async key(slot: Slot, name: string): Promise<Uint8Array> {
     const named = storeSlot(name);
     const held = await slot.read(named);
@@ -287,10 +283,7 @@ export class NativeStore implements StorePort {
     await this.lifecycle.flush();
   }
 
-  /**
-   * Fences in this task, for a host about to let go of the store's files without its close: the
-   * turn that serves the fence runs before any task queued behind it ({@link Edges}).
-   */
+  /** {@link Turned} {@link Edges} */
   fence(): void {
     this.flush().catch(() => undefined);
     this.transport.step?.();
@@ -300,7 +293,7 @@ export class NativeStore implements StorePort {
     await this.native.close();
   }
 
-  /** Ends the core under its host: what broke is outside it, as a trap of the module it runs in. */
+  /** {@link Ended} */
   fail(error: Error): void {
     this.client.fail(error);
   }

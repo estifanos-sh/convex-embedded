@@ -3,22 +3,24 @@ import { record } from "../lib/record";
 import type { CoreInput, PeersReport } from "./call";
 import type { Host } from "./host";
 import type { Admitted, Members, Observed } from "../../../../docs/spec/sync/peers.yaml";
+import type { Linked } from "../../../../docs/spec/runtime/port.yaml";
+import type { Session } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The addon's endpoint, open under the device key of the store it was opened over. */
+/** {@link Linked} */
 export interface NativeEndpoint {
   dial(key: Uint8Array, addresses: Uint8Array, relay: boolean): void;
   send(link: number, channel: number, bytes: Uint8Array): void;
-  /** Opens a room's stream on `link`, reported `channeled`. */
+  /** {@link Linked} */
   channel(link: number): void;
   closeLink(link: number): void;
   refuse(link: number, reason: string): void;
   browse(add: Uint8Array, drop: Uint8Array): void;
-  /** What the endpoint counted, where its host reads it on the thread that runs it. */
+  /** {@link Linked} */
   counts?(): EndpointCounts;
   close(): void;
 }
 
-/** What an endpoint counted (`endpoint::Counts`): links, datagrams and bytes, and paths. */
+/** {@link Linked} */
 export interface EndpointCounts {
   readonly opened: number;
   readonly ended: number;
@@ -33,15 +35,12 @@ export interface EndpointCounts {
   readonly reflexive: number;
 }
 
-/**
- * The `peers` report as its host shows it ({@link Observed}): the core's, with its endpoint's
- * counts as they stood when the report moved, where the host reads them.
- */
+/** {@link Linked} {@link Observed} */
 export interface Peers extends PeersReport {
   readonly counts?: EndpointCounts;
 }
 
-/** The artifact's `Endpoint`: what opens an endpoint over one of its stores. */
+/** {@link Linked} */
 export interface NativeEndpoints {
   open(
     store: unknown,
@@ -52,10 +51,7 @@ export interface NativeEndpoints {
   ): NativeEndpoint;
 }
 
-/**
- * Where the store's session stands, as the core last told its host: open with the member links
- * whose handshake completed and the reason the latest link was refused, or closed.
- */
+/** {@link Session} */
 export interface Shared {
   readonly open: boolean;
   readonly links: number;
@@ -74,10 +70,7 @@ const bytes = (field: unknown): Uint8Array | undefined =>
 const count = (field: unknown): number | undefined =>
   typeof field === "number" ? field : undefined;
 
-/**
- * The input one report of the endpoint's thread is for the core, or none: what DNS-SD found and
- * what each link did ({@link Members}).
- */
+/** {@link Linked} {@link Members} */
 function decodeHeard(value: unknown): CoreInput | undefined {
   const heard = record(value);
   const key = bytes(heard?.key);
@@ -132,12 +125,7 @@ function decodeHeard(value: unknown): CoreInput | undefined {
   }
 }
 
-/**
- * The host's endpoint as the core's session asks for it: opened on `listen` under the device key
- * the store's slot holds, closed on `unlisten`, and each of its reports handed back to the core as
- * an input, at the relay the core names ({@link Admitted}), none before the directory lists its key. A host whose
- * loop performs the endpoint itself (React Native's module) is handed none.
- */
+/** {@link Linked} {@link Admitted} */
 export class Peer {
   private state: PeerState = { kind: "closed" };
 
@@ -179,7 +167,7 @@ export class Peer {
     if (this.state.kind === "open") this.state.endpoint.send(link, channel, bytes);
   }
 
-  /** Opens a room's stream on `link`; a closed endpoint opens none. */
+  /** {@link Linked} */
   channel(link: number): void {
     if (this.state.kind === "open") this.state.endpoint.channel(link);
     else this.inputs.give({ kind: "channeled", link, opened: true });
@@ -195,7 +183,7 @@ export class Peer {
     if (this.state.kind === "open") this.state.endpoint.browse(add, drop);
   }
 
-  /** What the open endpoint counted, where the artifact reads it; none while it is closed. */
+  /** {@link Linked} */
   counts(): EndpointCounts | undefined {
     return this.state.kind === "open" ? this.state.endpoint.counts?.() : undefined;
   }

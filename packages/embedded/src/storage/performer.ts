@@ -23,6 +23,15 @@ import { decodeTick } from "./shape";
 import type { Turn, Unknown } from "../../../../docs/spec/storage/end.md";
 import type { Device } from "../../../../docs/spec/fields/base.yaml";
 import type { Landed, Taken } from "../../../../docs/spec/queries/watches.yaml";
+import type {
+  Ended,
+  Performed,
+  Slotted,
+  Sockets,
+  Sourced,
+  Turned,
+  Wiped,
+} from "../../../../docs/spec/runtime/port.yaml";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -43,10 +52,7 @@ type Request = {
   [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
 }[Asked["kind"]];
 
-/**
- * What a turn left owed: more work now, or, once idle, the monotonic instant (`getTimerTime`) the
- * core asks its host's one timer to wake it at, the earliest of its clocks.
- */
+/** {@link Performed} {@link Turned} */
 export interface Step {
   readonly busy: boolean;
   readonly wake?: number;
@@ -57,30 +63,18 @@ export class Performer {
   private readonly answers = new Map<number, Answer>();
   private calls = 0;
   private frames = new Map<number, Array<(unread: string | undefined) => void>>();
-  /**
-   * Ends once every publication the host is still delivering has. Each turn's transition ends
-   * behind it, and the settlement of a call or a commit with that transition, as the core released
-   * it behind the publications of the watches it reached; the host's own calls, which a delivery
-   * itself waits on, do not.
-   */
+  /** {@link Performed} */
   private delivering: Promise<void> | undefined;
-  /** {@link Taken}: each call's `taken`, in call order, until a turn that took it released. */
+  /** {@link Performed} {@link Taken} */
   private readonly taking = new Map<number, (transition: Transition) => void>();
-  /** The last call given before the turn whose reply comes next began. */
+  /** {@link Performed} {@link Taken} */
   private took = 0;
-  /**
-   * {@link Taken}: the mutation calls given that no turn is known to have taken, and the effects
-   * of every turn received while one is, held until a turn takes the last.
-   */
+  /** {@link Performed} {@link Taken} */
   private untaken = 0;
   private behind: CoreEffect[] = [];
-  /** The landing the core's last `landed` effect named. */
+  /** {@link Landed} */
   private stamp: number | undefined;
-  /**
-   * The landing of the last turn whose publications or call answers were told, which a call of
-   * this host's own client names ({@link Device}). Every client's releases write it, so it is that
-   * one client's only where the host has one: a worker's pages name their own (`worker/port.ts`).
-   */
+  /** {@link Device} */
   handed: number | undefined;
 
   constructor(
@@ -93,12 +87,7 @@ export class Performer {
     return this.open(request).answered;
   }
 
-  /**
-   * Gives the core `request` and answers its number with its answer. `told` hears the answer and
-   * the transition of the turn that tells it, as it is told, so before any later turn's
-   * publication ({@link Device}); `taken` hears the transition of a turn that took it, after that
-   * turn's publications ({@link Taken}).
-   */
+  /** {@link Device} {@link Taken} */
   open(
     request: Request,
     told?: (answer: CoreAnswer, transition: Transition) => void,
@@ -134,19 +123,13 @@ export class Performer {
     return { call, answered };
   }
 
-  /**
-   * {@link Taken}: a turn begins, taking every call given before it. A transport whose turn
-   * reads its inputs as it begins says so here; one that never does tells no call `taken`.
-   */
+  /** {@link Taken} */
   exchanging(): void {
     this.took = this.calls;
     this.untaken = 0;
   }
 
-  /**
-   * A socket that can stop reading waits until the core takes its frame, or lets it go: the
-   * core answers every frame with `taken`.
-   */
+  /** {@link Sockets} */
   frame(socket: number, text: string): Promise<string | undefined> {
     if (this.state.kind === "closed") return Promise.resolve(this.state.error.message);
     return new Promise((resolve) => {
@@ -161,13 +144,7 @@ export class Performer {
     if (this.state.kind === "open") this.inputs.give(input);
   }
 
-  /**
-   * Performs the effects a turn released and answers what it left owed. It never throws: a turn
-   * whose effects fail to perform ends the core ({@link Turn}), after the settlements it already
-   * released are told. A turn received while a mutation call given is untaken is held, and the
-   * turn that takes the last performs every one held with its own as one landing, at its own, so
-   * each watch hears only its last answer ({@link Taken}).
-   */
+  /** {@link Performed} {@link Turn} {@link Taken} */
   receive(bytes: Uint8Array): Step {
     if (this.state.kind === "closed") return { busy: false };
     let effects: CoreEffect[] = [];
@@ -212,11 +189,7 @@ export class Performer {
     return { busy: false };
   }
 
-  /**
-   * The core ended under its host (a turn threw, its reply did not read, or the module under it
-   * trapped): what waits on it is refused ({@link Unknown}), and the host tells its supervisor and
-   * every watch.
-   */
+  /** {@link Ended} {@link Unknown} */
   fail(error: unknown): void {
     if (this.state.kind === "closed") return;
     const failure = storageError(error);
@@ -230,7 +203,7 @@ export class Performer {
     this.host.end(ended);
   }
 
-  /** Refuses every waiting call `error`, a write `written` when its fate is unknown. */
+  /** {@link Ended} */
   close(error: Error, written: Error = error): void {
     if (this.state.kind === "closed") return;
     this.state = { kind: "closed", error };
@@ -244,10 +217,7 @@ export class Performer {
     for (const held of frames.values()) for (const unread of held) unread(error.message);
   }
 
-  /**
-   * {@link Taken}: the effects held and then `effects`, their publications under the last landing
-   * among them alone.
-   */
+  /** {@link Taken} */
   private release(effects: CoreEffect[]): CoreEffect[] {
     const held = [...this.behind, ...effects];
     this.behind = [];
@@ -260,7 +230,7 @@ export class Performer {
     return landed === undefined ? rest : [landed, ...rest];
   }
 
-  /** {@link Taken}: tells each call through `took` that a turn took it. */
+  /** {@link Taken} */
   private taken(took: number, transition: Transition): void {
     for (const [call, taken] of this.taking) {
       if (call > took) return;
@@ -269,17 +239,14 @@ export class Performer {
     }
   }
 
-  /** Tells the host's client the landing `transition` was released behind ({@link Landed}). */
+  /** {@link Landed} */
   private hand(transition: Transition): () => void {
     return () => {
       this.handed = transition.landed;
     };
   }
 
-  /**
-   * Performs one effect of the turn `transition` holds: the settlement of a call or a commit is
-   * told once the turn's publications are, as the core released it behind them.
-   */
+  /** {@link Performed} */
   private perform(effect: CoreEffect, transition: Transition, hand: () => void): void {
     switch (effect.kind) {
       case "landed":
@@ -445,10 +412,7 @@ export class Performer {
     }
   }
 
-  /**
-   * Reads the secret slot `name` for the core's `slot` effect `op`, answered `slotted`; the loop
-   * wipes the seed once the core read it.
-   */
+  /** {@link Slotted} {@link Wiped} */
   private async slot(op: number, name: string): Promise<void> {
     try {
       const secret = await this.held().read(name);
@@ -462,7 +426,7 @@ export class Performer {
     }
   }
 
-  /** Writes the core's `fill` effect `op` to the empty slot `name`, answered `filled`. */
+  /** {@link Slotted} */
   private async fill(op: number, name: string, secret: Uint8Array): Promise<void> {
     try {
       await this.held().fill(name, secret);
@@ -474,7 +438,7 @@ export class Performer {
     }
   }
 
-  /** Removes the slot `name` for the core's `empty` effect `op`, answered `emptied`. */
+  /** {@link Slotted} */
   private async empty(op: number, name: string): Promise<void> {
     try {
       await this.held().empty(name);
@@ -488,7 +452,7 @@ export class Performer {
     }
   }
 
-  /** The host's secret slot, which a host whose platform performs the slot never reaches. */
+  /** {@link Slotted} */
   private held(): Slot {
     const slot = this.host.slot;
     if (slot === undefined)
@@ -526,7 +490,7 @@ export class Performer {
     }
   }
 
-  /** Reads the provider's token for the core's `auth` effect `op` and hands it back as `token`. */
+  /** {@link Sourced} */
   async auth(op: number, provider: number, forceRefreshToken: boolean): Promise<void> {
     try {
       const token = await this.host.auth(forceRefreshToken, provider);

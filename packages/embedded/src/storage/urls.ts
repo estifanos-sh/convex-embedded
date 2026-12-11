@@ -1,10 +1,8 @@
 import type { BlobSurface, BlobUrlSurface, FileMetadata } from "./types";
+import type { Reused } from "../../../../docs/spec/runtime/port.yaml";
+import type { Local } from "../../../../docs/spec/files/reads.yaml";
 
-/**
- * A file's local URL where the platform has object URLs (the browser, Node, Bun): a `blob:` URL
- * over a Blob of the store's bytes, which keeps that Blob until it is revoked (File API,
- * `URL.revokeObjectURL`).
- */
+/** {@link Reused} {@link Local} */
 export class ObjectUrls implements BlobUrlSurface {
   constructor(private readonly blobs: Pick<BlobSurface, "read">) {}
 

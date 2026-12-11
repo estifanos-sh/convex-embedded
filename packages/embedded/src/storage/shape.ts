@@ -18,12 +18,9 @@ import type {
   StoreSchema,
 } from "./types";
 import { PENDING_COMMIT_TS, pendingColumn } from "./types";
+import type { Crossed } from "../../../../docs/spec/runtime/port.yaml";
 
-/*
- * What crosses to an artifact as the call table declares it (`./call`), and what comes back. An
- * index value crosses tagged so a bigint and a double stay distinct; a document crosses as its
- * JSON, since its values carry markers only the runtime's codec revives.
- */
+/** {@link Crossed} */
 
 const I64_MIN = -(1n << 63n);
 const I64_MAX = (1n << 63n) - 1n;
@@ -68,7 +65,7 @@ function bounds(
   });
 }
 
-/** The Convex user identity a store or deployment holds, `null` for none. */
+/** {@link Crossed} */
 export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | null {
   if (value === undefined || value === null) return null;
   const fields = RuntimeValue.convexJson(value);
@@ -84,7 +81,7 @@ export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | n
   return { ...fields, tokenIdentifier, subject, issuer };
 }
 
-/** A page's documents as the core answers them, one array, and the key past its last one. */
+/** {@link Crossed} */
 export function decodePage(docs: ConvexValue, next: Call.Scalar[] | undefined): DocPage {
   if (!Array.isArray(docs)) throw new EmbeddedInvariantError("a page answered no documents");
   return {
@@ -160,7 +157,7 @@ export function encodeSchema(schema: StoreSchema): Call.Schema {
         name: table.name,
         placement: table.placement,
         columns: table.columns,
-        // Search indexes travel among the indexes, named apart by `searchIndexes`.
+        // docs/spec/runtime/port.yaml, Crossed
         indexes: [...table.indexes, ...(table.searchIndexes ?? [])],
       };
       if (table.searchIndexes !== undefined && table.searchIndexes.length > 0)

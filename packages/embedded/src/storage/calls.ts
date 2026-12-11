@@ -6,12 +6,10 @@ import { decodeIdentity } from "./shape";
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { CallSurface, Grant } from "./types";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Call } from "../../../../docs/spec/runtime/calls.yaml";
 
-/**
- * The application's calls over a host's loop (`crates/kernel/src/dispatch.rs`): the core waits
- * until the store stands where each call needs it and runs its handler, and its answer is the
- * call's. A call the core refuses because the store began to close rejects with its typed error.
- */
+/** {@link Receivers} {@link Call} */
 export class CoreCalls implements CallSurface {
   constructor(
     private readonly loop: Performer,

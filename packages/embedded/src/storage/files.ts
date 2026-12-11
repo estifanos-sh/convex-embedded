@@ -1,11 +1,10 @@
 import { EmbeddedInvariantError } from "../lib/error";
 import type { CoreAnswer, FileMetadata, FileStoreInput, Transfer } from "./call";
 import type { Performer } from "./performer";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Files } from "../../../../docs/spec/runtime/calls.yaml";
 
-/**
- * The application's files over a host's loop (`crates/kernel/src/files.rs`): the core mints the
- * upload URLs and lends a transfer for each file's bytes, which the host moves by its operation.
- */
+/** {@link Receivers} {@link Files} */
 export class CoreFiles {
   constructor(private readonly loop: Performer) {}
 

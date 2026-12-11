@@ -2,8 +2,10 @@ import type { Host } from "./host";
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { FunctionsSurface, Placed } from "./types";
+import type { Receivers } from "../../../../docs/spec/runtime/port.yaml";
+import type { Install } from "../../../../docs/spec/runtime/calls.yaml";
 
-/** The application's functions in the core, over a host's loop. */
+/** {@link Receivers} {@link Install} */
 export class CoreFunctions implements FunctionsSurface {
   constructor(
     private readonly loop: Performer,

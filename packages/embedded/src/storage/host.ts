@@ -21,15 +21,30 @@ import type {
 } from "./types";
 import type { Slot } from "./slot";
 import type { Invited, Labeled } from "../../../../docs/spec/sync/keys.yaml";
-import type { NativeEndpoints, Peers, Shared } from "./peer";
 import type { Observed } from "../../../../docs/spec/sync/peers.yaml";
 import type { Urls } from "../../../../docs/spec/queries/watches.yaml";
+import type {
+  Ended,
+  Linked,
+  Performed,
+  Slotted,
+  Sourced,
+} from "../../../../docs/spec/runtime/port.yaml";
+import type {
+  Deposed,
+  Keys,
+  Migrated,
+  Moved,
+  Phase,
+  Providers,
+  Session,
+  Ticks,
+  Trace,
+  Watch,
+} from "../../../../docs/spec/runtime/calls.yaml";
+import type { NativeEndpoints, Peers, Shared } from "./peer";
 
-/**
- * What a store calls back on its host: the token source each client's provider was set to, the
- * transport of the remote client it was started with, and what replication reports. Before a
- * start, and after its client stops, a transport call answers as having nothing.
- */
+/** {@link Sourced} */
 export class Host {
   private options: RemoteStartOptions | undefined;
   private readonly watched = new Map<number, WatchHandler>();
@@ -47,38 +62,24 @@ export class Host {
   private readonly reports = new Set<(status: Status) => void>();
   private readonly turns = new Set<(tick: RemoteTick) => void>();
   private readonly migrations = new Set<(phase: string, records: number) => void>();
-  /** The source each client's provider was last set to; a cleared one has none. */
+  /** {@link Sourced} */
   private readonly sources = new Map<number, AuthSource | undefined>();
   private watches = 0;
-  /** What ended the core under its host, once a turn threw or the module under it trapped. */
+  /** {@link Ended} */
   private failure: Error | undefined;
   private readonly ends = new Set<(error: Error) => void>();
-  /**
-   * The device's Ed25519 public key for the partition the store stands in, as the core last named
-   * it: none before its secret slot answered, and none while the store stands in a partition whose
-   * key it does not hold yet.
-   */
+  /** {@link Slotted} {@link Keys} */
   readonly device = new Signal<Uint8Array | undefined>(undefined);
-  /** Where the store's session stands, as the core's `shared` effect last named it. */
+  /** {@link Session} */
   readonly shared = new Signal<Shared>({ open: false, links: 0 });
-  /** The observed reports, as the core's `peers` and `keys` effects last sent them ({@link Observed}). */
+  /** {@link Observed} */
   readonly peers = new Signal<Peers | undefined>(undefined);
   readonly keys = new Signal<KeysReport | undefined>(undefined);
-  /**
-   * The share the invite this device minted last owes, as the core's `share` effect named it
-   * ({@link Invited}).
-   */
+  /** {@link Invited} */
   readonly invites = new Signal<Invite | undefined>(undefined);
 
-  /**
-   * `slot` is where this host keeps the device's key, one slot a principal; none where the
-   * platform under it performs the slot itself (React Native's module). `endpoints` opens the
-   * endpoint a session links through; none where the artifact has no endpoint.
-   */
-  /**
-   * `label` is the host's name of this device, its model or its browser or runtime and platform
-   * and never a host name, which its account seals ({@link Labeled}).
-   */
+  /** {@link Slotted} {@link Linked} */
+  /** {@link Labeled} */
   constructor(
     readonly label: string,
     readonly slot?: Slot,
@@ -93,7 +94,7 @@ export class Host {
     this.options = undefined;
   }
 
-  /** Files a watch's handler under the id the core knows it by; one of an ended core is answered. */
+  /** {@link Watch} */
   watching(handler: WatchHandler): number {
     this.watches += 1;
     if (this.failure === undefined) this.watched.set(this.watches, handler);
@@ -105,13 +106,12 @@ export class Host {
     this.watched.delete(watch);
   }
 
-  /** Hands `released` to each of `subscribers`: one promise for those delivered asynchronously. */
+  /** {@link Performed} */
   publish(
     subscribers: readonly number[],
     { answer, edits, puts, transition, owed }: Omit<Released, "recipients" | "patched">,
   ): Promise<void> | undefined {
-    // Taken before any is handed it: a callback that closes another subscriber must not make
-    // the batch smaller than the count its publication holds.
+    // docs/spec/runtime/port.yaml, Performed
     const handlers = subscribers.flatMap((subscriber) => this.watched.get(subscriber) ?? []);
     const released: Released = {
       answer,
@@ -140,7 +140,7 @@ export class Host {
     for (const listener of this.leases) listener(held, released);
   }
 
-  /** Told once the core ends under its host; a core already ended tells it at once. */
+  /** {@link Ended} */
   ended(listener: (error: Error) => void): () => void {
     if (this.failure !== undefined) {
       listener(this.failure);
@@ -150,11 +150,7 @@ export class Host {
     return () => this.ends.delete(listener);
   }
 
-  /**
-   * The core ended under its host: its listeners are told, then every open watch is answered
-   * `error`. A worker's supervisor, told first, fails its pages, which answer their own watches,
-   * so the worker's answers that follow reach no page watch twice.
-   */
+  /** {@link Ended} */
   end(error: Error): void {
     if (this.failure !== undefined) return;
     this.failure = error;
@@ -192,7 +188,7 @@ export class Host {
     return () => this.deposals.delete(listener);
   }
 
-  /** A newer term, or a second leader of this one, superseded the term. */
+  /** {@link Deposed} */
   depose(error: Error): void {
     for (const listener of this.deposals) listener(error);
   }
@@ -202,7 +198,7 @@ export class Host {
     return () => this.faults.delete(listener);
   }
 
-  /** The core's own work failed in `span`. */
+  /** {@link Trace} */
   fault(span: string, error: string): void {
     for (const listener of this.faults) listener(span, error);
   }
@@ -222,7 +218,7 @@ export class Host {
     return () => this.logs.delete(listener);
   }
 
-  /** The console output of a deployment answer, for the client of `provider` that made the call. */
+  /** {@link Performed} */
   log(provider: number | undefined, logged: Logged): void {
     for (const listener of this.logs) listener(provider, logged);
   }
@@ -242,50 +238,47 @@ export class Host {
     return () => this.migrations.delete(listener);
   }
 
-  /** Where replication stands now. */
+  /** {@link Phase} */
   report(status: Status): void {
     for (const listener of this.reports) listener(status);
   }
 
-  /** What a replication turn did. */
+  /** {@link Ticks} */
   turn(tick: RemoteTick): void {
     for (const listener of this.turns) listener(tick);
   }
 
-  /** A unit of the store's migration to the installed schema ran. */
+  /** {@link Migrated} */
   migrate(phase: string, records: number): void {
     for (const listener of this.migrations) listener(phase, records);
   }
 
-  /** The store moved to the identity partition `key`. */
+  /** {@link Moved} */
   enter(key: string): void {
     for (const enter of this.enters) enter(key);
   }
 
-  /** The replication session takes its tokens from `provider` now, or from none. */
+  /** {@link Providers} */
   hold(provider: number | undefined): void {
     for (const listener of this.holders) listener(provider);
   }
 
-  /** Sets the source the token reads of `provider` are answered from. */
+  /** {@link Providers} */
   provide(provider: number, source: AuthSource | undefined): void {
     this.sources.set(provider, source);
   }
 
-  /** Drops the provider of a client that left. */
+  /** {@link Providers} */
   retire(provider: number): void {
     this.sources.delete(provider);
   }
 
-  /** The provider's `onChange`. */
+  /** {@link Providers} */
   change(provider: number, authenticated: boolean): void {
     this.sources.get(provider)?.change(authenticated);
   }
 
-  /**
-   * A token of the source `provider` is set to now: none for one cleared. A read the core asked
-   * of a source since replaced is answered from the new one, which the core lets go of unread.
-   */
+  /** {@link Sourced} */
   async auth(forceRefreshToken: boolean, provider: number): Promise<string | null> {
     return (await this.sources.get(provider)?.token(forceRefreshToken)) ?? null;
   }
@@ -302,10 +295,7 @@ export class Host {
     return this.transport().close({ socket });
   }
 
-  /**
-   * An action's `fetch`, performed by the host's own: redirects are not followed, since the
-   * action's `fetch` follows them itself, as Convex's runtime does.
-   */
+  /** {@link Sourced} */
   async fetch(request: FetchRequest): Promise<FetchReply> {
     const response = await globalThis.fetch(request.url, {
       method: request.method,
@@ -319,7 +309,7 @@ export class Host {
       status: response.status,
       statusText: response.statusText,
       headers,
-      // oxlint-disable-next-line eslint/no-restricted-properties -- a Response, unlike React Native's Blob, answers `arrayBuffer`; an Expo action's fetch is not measured on a device.
+      // oxlint-disable-next-line eslint/no-restricted-properties -- docs/spec/runtime/port.yaml, Sourced
       body: new Uint8Array(await response.arrayBuffer()),
       url: response.url,
     };
