@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -32,6 +33,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -200,34 +204,36 @@ fun SignInScreen(app: AppModel) {
     var name by remember { mutableStateOf("") }
     val submit = { if (name.isNotBlank()) scope.launch { app.signIn(name.trim(), activity) } }
     val failure = (app.auth as? AppModel.Auth.Failed)?.message
+    val entered = app.auth is AppModel.Auth.Entry
     Column(
         Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Column(Modifier.widthIn(max = 480.dp)) {
-            Text("Sign in", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onSurface)
-            Spacer(Modifier.height(12.dp))
+            Text("Sign in", style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.height(8.dp))
             Text("Your pages on every device, online or not.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(36.dp))
-            TextField(
+            Spacer(Modifier.height(32.dp))
+            OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Username") },
                 singleLine = true,
+                enabled = !entered,
                 isError = failure != null,
-                supportingText = failure?.let { failure -> { Text(failure) } },
+                supportingText = { Text(failure ?: "A new username creates an account. One you already have asks for its passkey.") },
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { submit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(24.dp))
-            Primary("Continue with passkey", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
             Spacer(Modifier.height(16.dp))
-            Text(
-                "A new username creates an account. One you already have asks for its passkey.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Button(onClick = { submit() }, enabled = name.isNotBlank() && !entered, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                if (entered) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(if (entered) "Waiting for your passkey…" else "Continue with passkey")
+            }
         }
     }
 }

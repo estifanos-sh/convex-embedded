@@ -34,45 +34,48 @@ private struct SignInScreen: View {
 
   var body: some View {
     let blank = name.trimmingCharacters(in: .whitespaces).isEmpty
-    VStack(alignment: .leading, spacing: 0) {
-      Spacer()
-      Text("Sign in")
-        .font(.largeTitle.bold())
-        .foregroundStyle(Theme.contentPrimary)
-      Text("Your pages on every device, online or not.")
-        .font(.body).foregroundStyle(Theme.contentSecondary)
-        .padding(.top, Theme.spaceXs)
-      TextField("Username", text: $name)
-        .font(.body)
-        .textContentType(.username)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .submitLabel(.go)
-        .focused($focused)
-        .onSubmit(submit)
-        .padding(.horizontal, Theme.spaceLg)
-        .frame(height: 50)
-        .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
-        .padding(.top, Theme.spaceXxl)
-      Button(action: submit) {
-        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue with passkey") }
+    NavigationStack {
+      Form {
+        Section {
+          TextField("Username", text: $name)
+            .textContentType(.username)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(.go)
+            .focused($focused)
+            .onSubmit(submit)
+            .disabled(entered)
+        } header: {
+          Text("Your pages on every device, online or not.")
+            .font(.body).textCase(nil)
+        } footer: {
+          VStack(alignment: .leading, spacing: Theme.spaceXs) {
+            if let failure = app.signInFailure {
+              Text(failure).foregroundStyle(.red)
+            }
+            Text("A new username creates an account. One you already have asks for its passkey.")
+          }
+        }
+        Section {
+          Button(action: submit) {
+            HStack(spacing: Theme.spaceSm) {
+              if entered { ProgressView() }
+              Text(entered ? "Waiting for your passkey…" : "Continue with passkey")
+            }
+            .foregroundStyle(blank || entered ? Color.secondary : Theme.contentOnAccent)
+            .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.borderedProminent)
+          .controlSize(.large)
+          .disabled(blank || entered)
+          .listRowInsets(EdgeInsets())
+          .listRowBackground(Color.clear)
+        }
       }
-      .buttonStyle(Ink())
-      .disabled(blank || entered)
-      .padding(.top, Theme.spaceMd)
-      if let failure = app.signInFailure {
-        Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
-      }
-      Text("A new username creates an account. One you already have asks for its passkey.")
-        .font(.footnote).foregroundStyle(Theme.contentSecondary)
-        .padding(.top, Theme.spaceMd)
-      Spacer()
-      Spacer()
+      .frame(maxWidth: 520)
+      .frame(maxWidth: .infinity)
+      .navigationTitle("Sign in")
     }
-    .frame(maxWidth: 420)
-    .padding(.horizontal, Theme.spaceXl)
-    .frame(maxWidth: .infinity)
-    .background(Theme.backgroundPrimary)
     .onAppear { focused = true }
   }
 

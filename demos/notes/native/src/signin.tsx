@@ -83,20 +83,23 @@ export function SignInScreen() {
             textContentType="username"
             value={name}
           />
+          <View>
+            {refused === null ? null : (
+              <Text accessibilityRole="alert" style={[text.footnote, styles.refused]}>
+                {refused}
+              </Text>
+            )}
+            <Text style={[text.footnote, styles.footnote]}>
+              A new username creates an account. One you already have asks for its passkey.
+            </Text>
+          </View>
           <Button
-            disabled={name.trim() === "" || pending}
+            busy={pending}
+            disabled={name.trim() === ""}
             label={pending ? "Waiting for your passkey…" : "Continue with passkey"}
             onPress={submit}
           />
         </View>
-        {refused === null ? null : (
-          <Text accessibilityRole="alert" style={[text.footnote, styles.refused]}>
-            {refused}
-          </Text>
-        )}
-        <Text style={[text.footnote, styles.footnote]}>
-          A new username creates an account. One you already have asks for its passkey.
-        </Text>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -119,8 +122,12 @@ function sheet(colors: Palette) {
     lede: { marginTop: space.sm, maxWidth: 320, color: colors.content.secondary },
     form: { marginTop: space.xxxl, maxWidth: 440, gap: space.md },
     field: ios ? { backgroundColor: colors.background.primary } : {},
-    footnote: { marginTop: space.md, maxWidth: 440, color: colors.content.secondary },
-    refused: { marginTop: space.md, maxWidth: 440, color: colors.content.error },
+    footnote: { paddingHorizontal: ios ? space.lg : 0, color: colors.content.secondary },
+    refused: {
+      paddingHorizontal: ios ? space.lg : 0,
+      marginBottom: space.xs,
+      color: colors.content.error,
+    },
   });
 }
 
