@@ -903,10 +903,13 @@ Hold:
     fold would flip rolls back the call's folds of every field, one transaction for them all, their
     rows logged for the settle to flip (Settled), and so does a hold that holds a record of the call
     in one held field of a row and leaves it in another, so a row's held fields hold a record all
-    or none (fields/merge.yaml, Cut), and so does a fold that throws or whose writes,
-    and the log's marks it writes first, would leave the transaction less than what the push writes
-    after it, each write counted as Convex counts it (runtime/limits/transactions.yaml, Replay): the settle folds them in
-    transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). While
+    or none (fields/merge.yaml, Cut): the settle folds them in
+    transactions of its own, which narrow, flip or wedge typed as any settle's fold (Wedged). A
+    fold that throws, or whose writes and the log's marks it writes first would leave the
+    transaction less than what the push writes after it, each write counted as Convex counts it
+    (runtime/limits/transactions.yaml, Replay), logs nothing: the call is refused typed, rolled
+    back whole, as Convex refuses a mutation past its limits, since a first state writes only what
+    its adoption changed (Named) and so fits wherever the call's records do. While
     the row's settle narrows a failed fold or has failed whole, its control says so, and a push
     folds none of its own records into a held field of that row, logging them for the settle, until
     a fold of the row passes. A record whose run renders a row of a held field it names, a row no
@@ -953,9 +956,9 @@ Hold:
     common case (a backlog within one slice and no narrowing) never takes. The device holds the
     wait in memory: a driver restarted sends the record at once and is answered `held` afresh. The
     trial holds back none of what the call writes after it (`keep` 0), so the hold at the call's
-    end, holding that back, can find less room than the trial did and log the call's rows for the
-    settle, which folds the same rows in the same order: room decides where a fold commits, never a
-    record's verdict (`lean/Embedded/Snapshot.lean`, `room_never_flips`). A record whose judge
+    end, holding that back, can find less room than the trial did and refuse the call typed, which
+    no record's verdict outlives: room decides whether the call commits, never a record's verdict
+    (`lean/Embedded/Snapshot.lean`, `room_never_flips`). A record whose judge
     corrects it folds at the end other ops than the trial folded, whose verdict does not carry over
     (`authored_apart`); its ops render, on the state the fold reaches before it, the value its run
     wrote (fields/merge.yaml, Merged, Head). A step's checks are those of the row it leaves, every

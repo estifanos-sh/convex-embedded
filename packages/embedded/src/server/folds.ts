@@ -24,7 +24,7 @@ import {
 } from "convex/values";
 
 import type { Owned } from "../component/chunked/fold";
-import { type Framed, Patched } from "../component/chunked/patched";
+import type { Framed } from "../component/chunked/patched";
 import type { Snap } from "../component/chunked/snapshot";
 import { type Version, digest, versionValidator } from "../component/chunked/version";
 import { ensureKind } from "../component/chunked/kind";
@@ -559,18 +559,7 @@ export class Folds {
     );
   }
 
-  /** {@link Hold}: a push that writes the rows of `fields` folds each in that write, its call's
-   * own row `own` after the slice, which it then never logs. A fold that throws rolls all of them
-   * back, leaving every row to the log and the settle the call wakes. Answers the chunks of each
-   * field it showed that `answer` asks, and the fields whose own rows it folded. A field of a row a
-   * record of the call inserted never reaches it: it is bare ({@link Born}). Each folds on `read`,
-   * the value the call's check judged its records on, never on what the call's own runs left in
-   * the row since ({@link Hold}). Each row is patched once, whatever fields of it the hold
-   * shows, since Convex counts every patch's write at the row's whole size (convex-backend
-   * `database/src/writes.rs` `Writes::update`), a seat's restore too, though it writes back what
-   * the row held before the run: a hold that rolled back measures its restores and the log of
-   * every field before it writes them, refusing the call typed where they would not fit
-   * ({@link Replay}). */
+  /** {@link Hold}, {@link Born}, {@link Replay} */
   static async hold(
     ctx: Mutation,
     installation: Pick<Installation, "component" | "roomed" | "room">,
@@ -588,44 +577,17 @@ export class Folds {
         marks,
         fields: Paged.encode(holding.map((each) => Folds.#asked(each, framed))),
       })
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (
           Folds.unread(error) ||
           Reflect.get(Object(error instanceof ConvexError ? error.data : null), Transport.REKEY) ===
             true
         )
           throw error;
-        Transport.why("hold", "rolled");
-        return undefined;
+        throw (await new Meter(ctx).refuse(error)) ?? error;
       });
-    out.marked = answers !== undefined;
-    if (answers === undefined) {
-      const restored = new Patched();
-      for (const each of holding)
-        if (each.restore !== undefined)
-          restored.add(
-            {
-              name: each.place.name,
-              kind: each.kind,
-              value: each.restore,
-              entry: entryOf(
-                each.entries === undefined ? null : { embedded: each.entries },
-                each.place.name,
-              ),
-              restored: true,
-              framed: framed(each),
-            },
-            { kind: "idle" },
-          );
-      Meter.held(await ctx.meta.getTransactionMetrics(), {
-        bytesWritten: holding.reduce(
-          (bytes, { logged }) => bytes + logged,
-          restored.bytes + kept.bytes,
-        ),
-        documentsWritten: restored.documents + kept.documents + holding.length,
-      });
-    }
-    const decoded = Paged.decode(answers ?? []);
+    out.marked = true;
+    const decoded = Paged.decode(answers);
     const patches = new Map<GenericId<string>, { table: string; patch: Record<string, Value> }>();
     const patchOf = (table: string, id: GenericId<string>): Record<string, Value> => {
       const held = patches.get(id) ?? { table, patch: {} };
@@ -643,7 +605,9 @@ export class Folds {
           answered.folded.kind,
           answered.folded.kind === "folded" && answered.folded.shown ? "shown" : "unshown",
         );
-      if (answered?.held === true) out.held.add(place.field);
+      if (answered?.held !== true)
+        throw hostedError("EMBEDDED_INVARIANT", "a standing held field its push did not hold");
+      out.held.add(place.field);
       if (folded?.kind === "folded" && folded.shown)
         Folds.#shown(patchOf(place.table, id), place, { present, kind }, each.entries, folded);
       else if (restore !== undefined) patchOf(place.table, id)[place.name] = restore;

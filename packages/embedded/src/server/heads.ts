@@ -1508,19 +1508,7 @@ export class Heads {
     return respelled ? "respelled" : "other";
   }
 
-  /** The call's rows, one a field it logged, and the markers its fence made durable. Every held
-   * field the call's records name folds in its transaction first ({@link Hold}), its rows applied
-   * there and never logged, and answers each its check read unstarted as it stays bare, on the
-   * call's own snapshot, but no field's chunks: a device lands those by its chunks read, at the
-   * transition that read answers, with the rest of the row ({@link Holds}); the log writes the
-   * fields the hold leaves, each naming the call's one wake of their rows ({@link Woken}), and
-   * counts the held fields' records as logged ({@link Behind}). A call that trusted its view and
-   * refused a held record logs with no row, so its view is checked again. A row whose view adopted
-   * an outside write names the control version it stood on and how many of the window's
-   * adoptions, and carries the one its view derived past the window's log, which the hold or the
-   * log writes ({@link Adopted}). The hold writes what the log writes whatever it folds, and
-   * leaves the transaction room for `after`, what the call writes past its log, or logs every
-   * field it would have held; a log past a limit then refuses the call typed ({@link Replay}). */
+  /** {@link Hold}, {@link Holds}, {@link Woken}, {@link Behind}, {@link Adopted}, {@link Replay} */
   async log(identity?: string, after: Partial<Usage> = {}): Promise<Landed[]> {
     const logged: { holding: Held; last: number; row: Omit<Line, "wake"> }[] = [];
     let deployed: number | undefined;

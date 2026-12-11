@@ -1591,13 +1591,12 @@ end Trial
 `fields/log.yaml, Hold` stated two gaps between a run's trial and the hold at the call's end.
 
 **Room.** The trial holds back none of what the call writes after it (`keep` 0), so the hold at
-the end, which does, can find less room and log the call's rows for the settle. Room decides only
-where a fold commits, never a record's verdict: a fold is a step a record (`foldOps`), answering the
-state it reaches or none where it flips that record, and the end hold commits that fold where its
-room holds it and leaves the rows to the settle otherwise (`endHold`), which folds the same rows
-in the same order in a transaction of its own (`settleOps`). So a fold that holds every record is
-committed by the hold or by the settle, and flips none (`room_never_flips`); a hold left for room
-is no tear.
+the end, which does, can find less room and refuse the call typed, rolled back whole. Room decides
+only whether the call commits, never a record's verdict: a fold is a step a record (`foldOps`),
+answering the state it reaches or none where it flips that record, and the end hold commits that
+fold where its room holds it and refuses the call otherwise (`endHold`). So a fold that holds every
+record is committed or its call refused, and flips none (`room_never_flips`); a call refused for
+room is no tear.
 
 **Corrections.** A record its judge corrects folds at the end other ops than the trial folded (its
 ops as authored), so the trial's verdict does not carry over by itself (`authored_apart`). What
@@ -1628,29 +1627,24 @@ def foldOps (step : St → Op → Option St) : St → List Op → Option St
   | s, o :: os => (step s o).bind (fun t => foldOps step t os)
 
 /-- What the hold at the call's end does with a row: folds it, flips a record, or, its room
-short, leaves the rows to the settle. -/
+short, refuses the call. -/
 inductive HoldEnd (St : Type) where
   | folded (t : St)
   | flipped
-  | left
+  | refused
 
 def endHold (room : Bool) (step : St → Op → Option St) (s : St) (ops : List Op) : HoldEnd St :=
   if room then
     match foldOps step s ops with
     | some t => .folded t
     | none => .flipped
-  else .left
-
-/-- The settle folds the rows the hold left, the same rows in the same order. -/
-def settleOps (step : St → Op → Option St) (s : St) (ops : List Op) : Option St :=
-  foldOps step s ops
+  else .refused
 
 theorem room_never_flips (room : Bool) (step : St → Op → Option St) (s t : St) (ops : List Op)
     (held : foldOps step s ops = some t) :
-    endHold room step s ops = .folded t ∨
-      (endHold room step s ops = .left ∧ settleOps step s ops = some t) := by
+    endHold room step s ops = .folded t ∨ endHold room step s ops = .refused := by
   cases room with
-  | false => exact Or.inr ⟨rfl, held⟩
+  | false => exact Or.inr rfl
   | true => left; simp [endHold, held]
 
 /-- The judge's law over a call's records of a row, every record writing any column of it: each

@@ -462,19 +462,7 @@ const holdArgs = () => ({
 });
 type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
 
-/** {@link Hold}: every field a push holds in its write, folded in one transaction, in order,
- * the fields of a row read together, each with the push's own rows of it, which its log writes
- * only where the fold did not apply them. It answers no chunks: a device lands its own write by its
- * field's chunks read, at the transition that read answers, with the rest of its row
- * ({@link Holds}). A field `unstarted` is one the push's check read holding
- * no control on the push's own snapshot, in its read set, which the fold starts without reading
- * the control again. It writes the call's log's `marks` first ({@link Log.mark}), whatever it
- * folds; before it answers it measures the push's patches of the rows it showed ({@link Patched})
- * and the log rows of the fields it did not hold, as their call logs them (`logged`, each), and
- * refuses, rolled back with every write it made, where they would leave the transaction less than
- * `keep` written or a patched row past a document's bytes, the push then logging every field for
- * the settle ({@link Replay}); so too where it held the call's records in one held field of a row
- * and not in another, so a row's held fields hold a record all or none (fields/merge.yaml, Cut). */
+/** {@link Hold}, {@link Holds}, {@link Patched}, {@link Replay} (docs/spec/fields/merge.yaml, Cut) */
 export const hold = mutation({
   get args() {
     return holdArgs();
