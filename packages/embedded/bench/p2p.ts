@@ -631,13 +631,7 @@ try {
       const linkedAt = Date.now();
       await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
       result.linkMs = Date.now() - linkedAt;
-      // The relay's traffic with both linked and nothing written, over the exchange's length: its
-      // keepalives and the endpoints' own probes, which the exchange's count also holds.
-      const idle = await relay.carried();
-      await new Promise((resolve) => setTimeout(resolve, writes * gap));
       const before = await relay.carried();
-      const baseline = before - idle;
-      result.baselineBytes = baseline;
       cut(true);
       const cutAt = Date.now();
       const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
@@ -651,13 +645,22 @@ try {
         one.status === "rejected" ? [String(one.reason)] : [],
       );
       if (stalled.length > 0) result.stalled = stalled;
-      result.exchangeMs = Date.now() - cutAt;
-      // A relayed write is at least one datagram of the writer's frame each way it crosses, so
-      // the writes relayed carry at least that much past the idle window's rate.
-      const relayBytes = (await relay.carried()) - before;
+      const exchangeMs = Date.now() - cutAt;
+      result.exchangeMs = exchangeMs;
+      const exchangeEnd = await relay.carried();
+      const relayBytes = exchangeEnd - before;
       result.relayBytes = relayBytes;
-      const excess = relayBytes - baseline * ((Date.now() - cutAt) / (writes * gap));
-      result.path = excess < 2 * writes * 64 ? "direct" : "relay";
+      // The relay's traffic still cut and linked with nothing written, over as long as the exchange
+      // took: the keepalives and probes the exchange's count also holds. A relayed write is at
+      // least one datagram of the writer's frame each way it crosses, so writes relayed carry at
+      // least 2 × writes × 64 bytes past it; the excess is reported so a run near that line shows.
+      if (stalled.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, exchangeMs));
+        const baseline = (await relay.carried()) - exchangeEnd;
+        result.baselineBytes = baseline;
+        result.excessBytes = relayBytes - baseline;
+        result.path = relayBytes - baseline > 2 * writes * 64 ? "relay" : "direct";
+      }
       cut(false);
       const restored = Date.now();
       await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
