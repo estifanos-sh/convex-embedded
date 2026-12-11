@@ -545,6 +545,8 @@ class Txn {
 }
 
 export interface Ctx {
+  /** The version the transaction reads, which a stale query reads no later than. */
+  readonly version: number;
   readonly db: Txn["db"];
   readonly meta: unknown;
   readonly runQuery: (reference: unknown, args: { writers: string[] }) => Promise<number[]>;
@@ -735,6 +737,7 @@ export class Versions implements HostedIds {
   #ctx(txn: Txn, version: number): Ctx {
     const snapshot = Versions.ts(version);
     return {
+      version,
       db: txn.db,
       meta: {
         getSnapshotTs: () => snapshot,
@@ -838,7 +841,9 @@ export class Versions implements HostedIds {
   #met(reads: readonly Read[], snapshot: number): Conflict[] {
     const out: Conflict[] = [];
     const rewritten = new Set(
-      reads.flatMap((read) => (read.rewrite === true ? [`${read.table}\0${read.id}`] : [])),
+      reads.flatMap((read) =>
+        read.rewrite === true && !("index" in read) ? [`${read.table}\0${read.id}`] : [],
+      ),
     );
     const rewrote = (read: Read): boolean =>
       !("index" in read) && rewritten.has(`${read.table}\0${read.id}`);

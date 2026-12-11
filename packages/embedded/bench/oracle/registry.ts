@@ -5,8 +5,8 @@
  * transports, its run and settle modules). A function's `ctx` answers `runQuery` and
  * `runMutation` in the caller's transaction, a nested mutation behind a savepoint its throw drops
  * (Convex's subtransaction), a query or mutation capped where its `transactionLimits` hand it
- * fewer index ranges than the transaction has left, and one asked `useStaleSnapshot` on the newest committed
- * version;
+ * fewer index ranges than the transaction has left, and one asked `useStaleSnapshot` on the
+ * caller's own snapshot, which a stale read is no later than (docs/spec/runtime/meta.yaml, Stale);
  * values cross every call as Convex's JSON carries them. `scheduler.runAfter` and `runAt` insert a
  * `_scheduled_functions` row in the caller's transaction, which {@link Registry.drain} runs, each
  * in a mutation of its own, as Convex's scheduler does once the caller commits.
@@ -264,7 +264,7 @@ export class Registry {
         // (convex-backend `run_udf`, `clone_for_snapshot_query`; docs/spec/runtime/meta.yaml, Uncharged).
         const reading = ctx.used.documentsRead;
         const answered = stale
-          ? await this.store.read(this.store.now, async (read) => {
+          ? await this.store.read(ctx.version, async (read) => {
               this.#start(read, called);
               return crossed(await run(this.ctx(read, called, false, job), given));
             })
