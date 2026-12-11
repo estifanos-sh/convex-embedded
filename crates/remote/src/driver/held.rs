@@ -154,9 +154,27 @@ type Versions = BTreeMap<String, Option<Version>>;
 // docs/spec/sync/driver.yaml, Follow
 enum Follow {
     Unasked,
-    Asked { query: QueryId, versions: Versions },
-    Current { query: QueryId, versions: Versions },
-    Refused { query: QueryId, versions: Versions },
+    Asked {
+        query: QueryId,
+        versions: Versions,
+    },
+    Current {
+        query: QueryId,
+        versions: Versions,
+    },
+    Refused {
+        query: QueryId,
+        versions: Versions,
+    },
+    /// docs/spec/fields/feeds.yaml, Reasked
+    Ungranted {
+        row: Row,
+        versions: Versions,
+    },
+    /// docs/spec/fields/feeds.yaml, Reasked
+    Unheld {
+        row: Row,
+    },
 }
 
 struct Open {
@@ -179,6 +197,8 @@ pub(crate) struct Watch {
     /// docs/spec/sync/remote.yaml, Transited
     rows: BTreeMap<String, Row>,
     follows: BTreeMap<Row, Follow>,
+    /// docs/spec/fields/feeds.yaml, Reasked
+    waiting: BTreeSet<Row>,
     /// docs/spec/sync/remote.yaml, Transited
     seen: u64,
     unread: BTreeSet<QueryId>,
@@ -233,7 +253,7 @@ impl Watch {
             Follow::Asked { query, versions }
             | Follow::Current { query, versions }
             | Follow::Refused { query, versions } => (query, versions),
-            Follow::Unasked => {
+            Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. } => {
                 return Err(RemoteError::protocol("a follow answer of a row not asked"));
             }
         };
@@ -489,7 +509,9 @@ impl Watch {
                             | Follow::Refused { query, versions } => {
                                 Follow::Refused { query, versions }
                             }
-                            Follow::Unasked => Follow::Unasked,
+                            unasked @ (Follow::Unasked
+                            | Follow::Ungranted { .. }
+                            | Follow::Unheld { .. }) => unasked,
                         };
                     }
                     transition.refused.push(name.clone());
@@ -520,9 +542,30 @@ impl Watch {
                 Want::Markers(_) => {}
             }
         }
+        moved |= self.unheld(session, &mut transition);
         transition.current = self.current(session, held, &answered);
         moved |= !transition.current.is_empty() && !transition.status.is_empty();
         Ok(moved.then_some((transition, ahead)))
+    }
+
+    /// docs/spec/fields/feeds.yaml, Reasked
+    fn unheld(&mut self, session: &Session, transition: &mut Transition) -> bool {
+        if !session.offline() || self.waiting.is_empty() {
+            return false;
+        }
+        for row in std::mem::take(&mut self.waiting) {
+            if let Some(follow) = self.follows.get_mut(&row)
+                && let Follow::Ungranted { row, versions } = follow
+            {
+                transition
+                    .refused
+                    .extend(std::mem::take(versions).into_keys());
+                *follow = Follow::Unheld {
+                    row: std::mem::take(row),
+                };
+            }
+        }
+        true
     }
 
     /// docs/spec/sync/remote.yaml, Transited
@@ -805,6 +848,18 @@ impl Watch {
         })
     }
 
+    /// docs/spec/fields/feeds.yaml, Reasked
+    fn ungranted(&mut self, row: Row, versions: Versions) {
+        if let Some(Follow::Unheld { row: unheld }) = self.follows.get(&row)
+            && *unheld == row
+        {
+            return;
+        }
+        self.waiting.insert(row.clone());
+        self.follows
+            .insert(row.clone(), Follow::Ungranted { row, versions });
+    }
+
     /// docs/spec/sync/driver.yaml, Follow
     fn refollow(
         &mut self,
@@ -838,7 +893,9 @@ impl Watch {
                 | Follow::Current { versions: held, .. }
                 | Follow::Refused { versions: held, .. },
             ) => *held == versions,
-            Some(Follow::Unasked) | None => false,
+            Some(Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. }) | None => {
+                false
+            }
         };
         if asked && wants.iter().all(|want| self.open.contains_key(want)) {
             return Ok(());
@@ -856,6 +913,7 @@ impl Watch {
         }
         if versions.is_empty() {
             self.follows.remove(&row);
+            self.waiting.remove(&row);
             return Ok(());
         }
         let mut fields = Vec::with_capacity(versions.len());
@@ -890,6 +948,11 @@ impl Watch {
             fields.push(asked.finish());
             grants.push(grant);
         }
+        if grants.iter().any(Option::is_none) {
+            self.ungranted(row, versions);
+            return Ok(());
+        }
+        self.waiting.remove(&row);
         let args = Object::default()
             .text("kind", "follow")
             .text("table", &row.0)

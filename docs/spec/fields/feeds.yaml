@@ -111,13 +111,19 @@ Unrevoked:
 
 Reasked:
   rule: >-
-    A held field's `chunks` read goes under the capability the store holds for its row, none before
-    a page handed one, and is refused `capabilityMissing` then, its records waiting on it no more
-    (fields/log.yaml, Unlanded). The page that hands the row a capability asks the refused read again
-    under it, once per capability handed, so its answer lands and names the device's writer its
-    index before a fresh writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good
-    leaves that writer's keys under its name, which no later writer of the device can write beside.
-  from: [CapabilityRefused, Unrevoked, principles.Events, principles.NoLoss]
+    A held field's `chunks` read goes under the capability the store holds for its row. Before a
+    page handed one, it is not asked: it waits on its row, and one of two events ends the wait. A
+    page answer carrying the row hands the capability, and the read goes under it. The device going
+    offline (the host reporting the network down, or the session ending) refuses the read unheld, as
+    a field held only as a manifest is refused offline (sync/pages.yaml, Held), and its records wait
+    on it no more (fields/log.yaml, Unlanded); a page later carrying the row asks it under the
+    capability that page handed. Online, the page answers or the session ends, so no third event is
+    waited for and no read goes without a capability. A read the deployment refuses
+    (`capabilityForeign`) is asked again under the capability the next page hands, once per
+    capability handed, so its answer lands and names the device's writer its index before a fresh
+    writer can succeed it (sync/reclaim.yaml, Owners): a read refused for good leaves that writer's
+    keys under its name, which no later writer of the device can write beside.
+  from: [CapabilityRefused, Unrevoked, sync/pages.Held, principles.Events, principles.NoLoss]
 
 Durable:
   rule: >-

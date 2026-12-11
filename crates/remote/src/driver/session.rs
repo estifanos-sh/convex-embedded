@@ -366,6 +366,11 @@ impl Session {
         matches!(self.link, Link::Open { .. } | Link::Dialed { .. })
     }
 
+    /// docs/spec/fields/feeds.yaml, Reasked
+    pub(crate) const fn offline(&self) -> bool {
+        matches!(self.link, Link::Down(Down::Unreachable) | Link::Ended)
+    }
+
     pub(crate) const fn drops(&self) -> u32 {
         self.drops
     }
