@@ -4,14 +4,19 @@ use storage::room::{DELETED, Fact, Keep, Order, Room};
 
 use super::types::{Deletion, Message};
 use super::wired::Wired;
-use super::{Deleted, Digest, Key, Out, Stream, Writer};
+use super::{Deleted, Digest, Key, Moved, Out, Stream, Writer};
 
 impl Stream {
     /// docs/spec/sync/keys.yaml, Added: this end's own run deleted the membership row of the
     /// account `root` at the audience log's length `at`: the delete, signed by `sign` (the device
     /// key's signature of a digest), withholds every frame from that account at once and rides
     /// every frame this end writes until the log orders the `Remove`.
-    pub fn deleted(&mut self, root: &Key, at: u32, sign: &mut dyn FnMut(&Digest) -> [u8; 64]) {
+    pub fn deleted(
+        &mut self,
+        root: &Key,
+        at: u32,
+        sign: &mut dyn FnMut(&Digest) -> [u8; 64],
+    ) -> Moved {
         self.lend(|stream, order| {
             let held = stream
                 .members
@@ -29,7 +34,8 @@ impl Stream {
                 signature: sign(&statement),
             };
             stream.deleting(order, &deletion);
-        });
+        })
+        .1
     }
 
     /// docs/spec/sync/peers.yaml, Room: a membership delete in its signed form, this end's own or
@@ -40,6 +46,7 @@ impl Stream {
     /// withhold an account by its word alone. One event, which keeps the delete.
     pub fn delete(&mut self, deletion: &Deletion) -> bool {
         self.lend(|stream, order| stream.deleting(order, deletion))
+            .0
             .unwrap_or_default()
     }
 
@@ -147,26 +154,25 @@ impl Stream {
     }
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of `account`.
-    pub fn removed(&mut self, account: u32) {
-        self.lend(|_, order| {
-            order.room.remove(account);
-            for statement in order.room.undelete(account) {
-                Self::delete_kept(order, statement);
-            }
-        });
+    pub fn removed(&mut self, account: u32) -> Moved {
+        let moved = self
+            .lend(|_, order| {
+                order.room.remove(account);
+                for statement in order.room.undelete(account) {
+                    Self::delete_kept(order, statement);
+                }
+            })
+            .1;
         self.silence(account);
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Room: the audience log ordered the `Remove` of the account
     /// `root`, which decides its devices' undecided frames at the place the logs seated it.
     /// Answers whether the logs ever seated it here.
-    pub fn removed_root(&mut self, root: &Key) -> bool {
-        match self.members.placed(root) {
-            Some(account) => {
-                self.removed(account);
-                true
-            }
-            None => false,
-        }
+    pub fn removed_root(&mut self, root: &Key) -> Option<Moved> {
+        self.members
+            .placed(root)
+            .map(|account| self.removed(account))
     }
 }

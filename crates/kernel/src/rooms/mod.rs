@@ -28,7 +28,7 @@ use binding::{
 use remote::Home;
 use remote::link::fingers::Route;
 use remote::link::room::{
-    Author, Device, Era, Member, Out, Principal, Room as Order, Stream, frames, units,
+    Author, Device, Era, Member, Moved, Out, Principal, Room as Order, Stream, frames, units,
 };
 use storage::{EmbeddedStore, StorageError};
 
@@ -235,10 +235,6 @@ pub(crate) struct Rooms {
     /// the first render of a process finds the lane down since its last, so every row a crash
     /// left so shows its frames again once the device is offline.
     offline: bool,
-    /// docs/spec/sync/peers.yaml, Released, Ranked: the room records the renders placed in held
-    /// fields and those they saw leave since the driver last took them.
-    pending: Vec<storage::PlacedHeld>,
-    left: Vec<storage::LeftHeld>,
     /// docs/spec/sync/peers.yaml, Observed: the report as the rooms stood when it was last built,
     /// none once an input moved them since.
     reported: Option<report::Reported>,
@@ -264,11 +260,6 @@ impl Rooms {
         self.seed.is_some() && !self.held.is_empty()
     }
 
-    /// docs/spec/sync/peers.yaml, Released
-    pub(crate) fn owes(&self) -> bool {
-        self.held.values().any(|room| room.stream.owes())
-    }
-
     /// The rooms the keys seat this device `key` in now: each opened with the frames the store
     /// kept of it taken again, its members followed as the logs move them, a delete it holds
     /// withholding at once and each ordered `Remove` deciding its account's frames; a room it is no
@@ -282,17 +273,18 @@ impl Rooms {
         key: &[u8; 32],
         secret: &[u8; 32],
         marker: Option<String>,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<Moved, StorageError> {
         self.reported = None;
         self.seed = seal::Seed::take(secret.to_vec()).filter(|seed| seed.key() == *key);
         self.marker.name(marker);
         self.restand();
         let mut kept = BTreeMap::new();
+        let mut moved = Moved::default();
         for mut seat in seated {
             let mut room = match self.held.remove(&seat.scope) {
                 Some(mut room) if room.root == seat.root => {
                     if room.members != seat.members || room.stream.me() != Some(seat.me) {
-                        room.stream.seat(seat.me, &seat.members);
+                        moved.join(room.stream.seat(seat.me, &seat.members));
                         room.members = seat.members;
                     }
                     room.users = seat.users;
@@ -313,7 +305,8 @@ impl Rooms {
                         )?;
                     }
                     self.told = None;
-                    let stream = self.opened(store, &mut seat, (key, secret))?;
+                    let (stream, opened) = self.opened(store, &mut seat, (key, secret))?;
+                    moved.join(opened);
                     Room {
                         root: seat.root,
                         members: seat.members,
@@ -322,19 +315,18 @@ impl Rooms {
                     }
                 }
             };
-            self.follow(
+            moved.join(self.follow(
                 &mut room,
                 &seat.log,
                 &seat.removed,
                 &seat.withheld,
                 &seat.deleted,
-            );
-            room.stream.order(|order, _| order.answer(seat.read));
+            ));
+            moved.join(room.stream.order(|order, _| order.answer(seat.read)).1);
             kept.insert(seat.scope, room);
         }
-        let mut moved = Vec::new();
         for mut room in std::mem::replace(&mut self.held, kept).into_values() {
-            moved.extend(self.unseat(store, &mut room)?);
+            moved.join(self.unseat(store, &mut room)?);
         }
         self.ask(key);
         self.moved = true;
@@ -348,7 +340,7 @@ impl Rooms {
         for handle in gone {
             self.uncarry(handle);
         }
-        self.unpark();
+        moved.join(self.unpark());
         Ok(moved)
     }
 
@@ -360,7 +352,7 @@ impl Rooms {
         store: &Arc<EmbeddedStore>,
         seat: &mut Seated,
         (key, secret): (&[u8; 32], &[u8; 32]),
-    ) -> Result<Stream, StorageError> {
+    ) -> Result<(Stream, Moved), StorageError> {
         let mut stream = Stream::new(
             (Arc::clone(store), seat.scope.ordered()),
             seat.root,
@@ -373,17 +365,17 @@ impl Rooms {
                 std::rc::Rc::clone(&seat.rule),
             ),
         );
-        Self::logged(&mut stream, &seat.before, &seat.log);
-        stream.restore()?;
+        let mut moved = Self::logged(&mut stream, &seat.before, &seat.log);
+        moved.join(stream.restore()?.1);
         for (handle, carried) in &self.carried {
             if carried.scope == seat.scope
                 && let Some(link) = self.links.get(&carried.link)
             {
-                stream.linked(*handle, &link.key);
+                moved.join(stream.linked(*handle, &link.key));
             }
         }
         stream.dial();
-        Ok(stream)
+        Ok((stream, moved))
     }
 
     /// docs/spec/sync/peers.yaml, Room, Released: a room the logs no longer seat this device in
@@ -392,11 +384,7 @@ impl Rooms {
     /// writes (a switched row's render, the room's writes held by no row) and the store lets go of
     /// all it kept of the room but this device's own last header, so a later seat resumes its
     /// chain.
-    fn unseat(
-        &mut self,
-        store: &EmbeddedStore,
-        room: &mut Room,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    fn unseat(&mut self, store: &EmbeddedStore, room: &mut Room) -> Result<Moved, StorageError> {
         Self::release(
             store,
             &mut room.stream,
@@ -405,28 +393,28 @@ impl Rooms {
             &mut self.unsent,
         )?;
         if self.seed.is_none() {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
         }
         let held = &mut self.held;
-        store.rooms().event(|event| {
-            let (again, me) = room
+        let moved = store.rooms().event(|event| {
+            let ((again, me), mut moved) = room
                 .stream
                 .lend_in(event, |_, order| (order.met(), order.room.me()))?;
-            room.stream.unseat_in(event)?;
+            moved.join(room.stream.unseat_in(event)?);
             let mut claimed = BTreeSet::new();
             if !again.is_empty() {
                 for other in held.values_mut() {
-                    claimed.extend(other.stream.lend_in(event, |_, order| order.met())?);
+                    let (met, shown) = other.stream.lend_in(event, |_, order| order.met())?;
+                    claimed.extend(met);
+                    moved.join(shown);
                 }
             }
             let unclaimed: Vec<(String, String)> = again.difference(&claimed).cloned().collect();
-            event.clear(room.stream.name(), me, &unclaimed)
+            event.clear(room.stream.name(), me, &unclaimed)?;
+            Ok(moved)
         })?;
         room.stream.fault()?;
-        let (rows, rendered) = room.stream.rendered();
-        self.pending.extend(rendered.placed);
-        self.left.extend(rendered.left);
-        Ok(rows)
+        Ok(moved)
     }
 
     /// docs/spec/storage/durability.md, Marker, Savepoint: the failure of an event of `stream`
@@ -500,8 +488,6 @@ impl Rooms {
         self.held.clear();
         self.asks.clear();
         unasked(&mut self.wanted, &|_| false);
-        self.pending.clear();
-        self.left.clear();
         self.told = None;
         self.reported = None;
         anchors
@@ -541,35 +527,46 @@ impl Rooms {
     /// `mutation_id`; rejected, each room's frame of it leaves the room's order in this turn, its
     /// rows rendering back over the deployment's last answer, the verdict kept beside the frame
     /// and, signed by the device key, sent round the room.
-    pub(crate) fn settled(&mut self, principal: Principal, mutation_id: &str, rejected: bool) {
+    pub(crate) fn settled(
+        &mut self,
+        principal: Principal,
+        mutation_id: &str,
+        rejected: bool,
+    ) -> Moved {
         self.reported = None;
+        let mut moved = Moved::default();
         for room in self.held.values_mut() {
-            room.stream.answered(principal);
-            room.stream.settled(mutation_id, rejected);
+            moved.join(room.stream.answered(principal));
+            moved.join(room.stream.settled(mutation_id, rejected));
         }
         if rejected {
-            self.refused(principal);
+            moved.join(self.refused(principal));
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Released, Carried: the deployment answered the record
     /// `principal` rejected, this device's own or one of its account's it carried: each room's
     /// frame of it leaves the room's order in this turn, the device key signing the verdict.
-    pub(crate) fn refused(&mut self, principal: Principal) {
+    pub(crate) fn refused(&mut self, principal: Principal) -> Moved {
         self.reported = None;
+        let mut moved = Moved::default();
         let Some(seed) = &self.seed else {
-            return;
+            return moved;
         };
         for room in self.held.values_mut() {
-            room.stream
-                .rejected(principal, &mut |statement| seed.said(statement));
+            moved.join(
+                room.stream
+                    .rejected(principal, &mut |statement| seed.said(statement)),
+            );
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Room: the streams the rooms seated now want on each link this
     /// end dialed, asked; and each parked stream whose room the logs now seat, the far key among
     /// its members, taken with the bytes it held.
-    fn unpark(&mut self) {
+    fn unpark(&mut self) -> Moved {
         let dialed: Vec<u32> = self
             .links
             .iter()
@@ -598,14 +595,16 @@ impl Rooms {
                 room.seats(&key).then(|| (link, stream, scope.clone()))
             })
             .collect();
+        let mut moved = Moved::default();
         for (link, stream, scope) in seated {
             if let Some(bytes) = self.unparked(link, stream) {
-                self.carry(link, stream, scope);
+                moved.join(self.carry(link, stream, scope));
                 if !bytes.is_empty() {
-                    self.received(link, stream, &bytes);
+                    moved.join(self.received(link, stream, &bytes));
                 }
             }
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Homes: each held room's ask, which the driver subscribes to

@@ -409,7 +409,7 @@ impl Core {
             commits,
         } = advanced;
         for mut commit in commits {
-            self.landed(&mut commit);
+            self.landed(now, &mut commit);
         }
         for wait in waits {
             self.wait(&wait);
@@ -419,7 +419,8 @@ impl Core {
         }
     }
 
-    fn landed(&mut self, commit: &mut Commit) -> u64 {
+    fn landed(&mut self, now: Time, commit: &mut Commit) -> u64 {
+        self.rendered(now, std::mem::take(&mut commit.rendered));
         self.outbox.sealer.committed(
             &self.store,
             commit.pushed.as_deref(),
@@ -447,7 +448,7 @@ impl Core {
     fn settled(&mut self, now: Time, call: u32, mut ran: Ran) {
         if call == JOB {
             if let Some(commit) = ran.commit.as_mut() {
-                self.landed(commit);
+                self.landed(now, commit);
             }
             self.job_ended(now, &ran);
             return;
@@ -461,7 +462,7 @@ impl Core {
         let answer = answer_of(done);
         match commit {
             Some(mut commit) => {
-                let at = self.landed(&mut commit);
+                let at = self.landed(now, &mut commit);
                 if let (Some(mut trace), Some(mutation)) =
                     (self.outbox.traced(), commit.pushed.as_deref())
                 {

@@ -2,7 +2,7 @@
 
 use super::{
     Approval, Author, BTreeMap, BTreeSet, CoreEffect, Digest, EmbeddedStore, Era, Home, Member,
-    Outbox, PeersRoom, Reach, Reader, Rooms, Scope, Seated, StorageError,
+    Moved, Outbox, PeersRoom, Reach, Reader, Rooms, Scope, Seated, StorageError,
 };
 use crate::sealer::Sealer;
 use std::sync::Arc;
@@ -18,6 +18,8 @@ type Logged<'a> = (Digest, &'a [([u8; 32], u32)], Vec<Digest>);
 pub struct Bench {
     rooms: Rooms,
     outbox: Outbox,
+    /// docs/spec/sync/peers.yaml, Released
+    moved: Moved,
 }
 
 #[cfg(feature = "counters")]
@@ -80,8 +82,12 @@ impl Bench {
             tables,
             rule,
         };
-        rooms.stand(store, vec![seated], key, secret, None)?;
-        Ok(Self { rooms, outbox })
+        let moved = rooms.stand(store, vec![seated], key, secret, None)?;
+        Ok(Self {
+            rooms,
+            outbox,
+            moved,
+        })
     }
 
     /// The room seated again on the logs' root `root` (a successor where it differs), `me` among
@@ -165,9 +171,9 @@ impl Bench {
             tables,
             rule,
         };
-        self.rooms
-            .stand(store, vec![seated], key, secret, None)
-            .map(drop)
+        let moved = self.rooms.stand(store, vec![seated], key, secret, None)?;
+        self.moved.join(moved);
+        Ok(())
     }
 
     /// docs/spec/sync/peers.yaml, Scope
@@ -185,6 +191,7 @@ impl Bench {
         let mut bench = Self {
             rooms: Rooms::default(),
             outbox,
+            moved: Moved::default(),
         };
         let awaited = bench.account(store, logged, (key, secret))?;
         Ok((bench, awaited))
@@ -209,11 +216,13 @@ impl Bench {
         );
         match approval {
             Approval::Approved(seated) => {
-                self.rooms.stand(store, vec![*seated], key, secret, None)?;
+                let moved = self.rooms.stand(store, vec![*seated], key, secret, None)?;
+                self.moved.join(moved);
                 Ok(None)
             }
             Approval::Awaited { length, .. } => {
-                self.rooms.stand(store, Vec::new(), key, secret, None)?;
+                let moved = self.rooms.stand(store, Vec::new(), key, secret, None)?;
+                self.moved.join(moved);
                 Ok(Some(length))
             }
         }
@@ -228,7 +237,9 @@ impl Bench {
         store: &Arc<EmbeddedStore>,
         (key, secret): (&[u8; 32], &[u8; 32]),
     ) -> Result<Vec<(String, String)>, StorageError> {
-        self.rooms.stand(store, Vec::new(), key, secret, None)
+        let moved = self.rooms.stand(store, Vec::new(), key, secret, None)?;
+        self.moved.join(moved);
+        Ok(std::mem::take(&mut self.moved.rows))
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear: `client.clear()`, as the core runs it: the rooms
@@ -244,7 +255,7 @@ impl Bench {
     /// Whether a render is owed, which the turn's end answers with another turn.
     #[must_use]
     pub fn owes(&self) -> bool {
-        self.rooms.owes()
+        !self.moved.is_empty()
     }
 
     /// The commit of `push`, whose run wrote `written`, written by the replica `replica`.
@@ -258,10 +269,11 @@ impl Bench {
         replica: [u8; 16],
     ) -> Result<(), StorageError> {
         let rooms = &mut self.rooms;
-        store
+        let moved = store
             .rooms()
-            .event(|event| rooms.projected(event, (push, written), replica))
-            .map(drop)
+            .event(|event| rooms.projected(event, (push, written), replica))?;
+        self.moved.join(moved);
+        Ok(())
     }
 
     /// The commit of `push` rolled back after its rooms' events lent their orders to it, as a
@@ -274,7 +286,7 @@ impl Bench {
     ) {
         let rooms = &mut self.rooms;
         let rolled = store.rooms().event(|event| {
-            rooms.projected(event, (push, written), replica)?;
+            drop(rooms.projected(event, (push, written), replica)?);
             Err::<(), _>(rolled())
         });
         drop(rolled);
@@ -288,7 +300,8 @@ impl Bench {
         mutation_id: &str,
         rejected: bool,
     ) {
-        self.rooms.settled(principal, mutation_id, rejected);
+        let moved = self.rooms.settled(principal, mutation_id, rejected);
+        self.moved.join(moved);
     }
 
     /// docs/spec/sync/peers.yaml, Released, Projected: each room's renders that moved, written
@@ -301,12 +314,15 @@ impl Bench {
         store: &EmbeddedStore,
         online: bool,
     ) -> Result<Vec<(String, String)>, StorageError> {
-        self.rooms.show(store, online)
+        let moved = self.rooms.show(store, online)?;
+        self.moved.join(moved);
+        Ok(std::mem::take(&mut self.moved).rows)
     }
 
     /// Bytes of the room stream `channel` on `link`.
     pub fn received(&mut self, link: u32, channel: u32, bytes: &[u8]) {
-        self.rooms.received(link, channel, bytes);
+        let moved = self.rooms.received(link, channel, bytes);
+        self.moved.join(moved);
     }
 
     /// An answer's room units (`Answer.rooms`), as the core lands them at a turn's end over the
@@ -315,8 +331,11 @@ impl Bench {
     /// # Errors
     /// The store's.
     pub fn land(&mut self, store: &EmbeddedStore, units: &[u8]) -> Result<(), StorageError> {
-        self.rooms
-            .land(units, &|table, row| super::stored(store, table, row))
+        let moved = self
+            .rooms
+            .land(units, &|table, row| super::stored(store, table, row))?;
+        self.moved.join(moved);
+        Ok(())
     }
 
     /// Whether a room shows a placed write standing at the cell `(table, row, field)`.
@@ -396,7 +415,8 @@ impl Bench {
 
     /// A room stream on `link` came up.
     pub fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
-        self.rooms.streamed(link, stream, opened);
+        let moved = self.rooms.streamed(link, stream, opened);
+        self.moved.join(moved);
     }
 
     /// The turn's end with the endpoint as `endpoint` stands: the effects
@@ -409,7 +429,8 @@ impl Bench {
         store: &EmbeddedStore,
         endpoint: Reach<'_>,
     ) -> Result<Vec<CoreEffect>, StorageError> {
-        self.rooms.drain(store, endpoint, &mut self.outbox)?;
+        let moved = self.rooms.drain(store, endpoint, &mut self.outbox)?;
+        self.moved.join(moved);
         let released = self.outbox.release();
         let mut input = Reader::new(&released);
         let mut effects = Vec::new();

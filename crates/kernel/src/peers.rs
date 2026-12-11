@@ -12,11 +12,14 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, PeersMember, PeersReport};
 use remote::Card;
+use remote::link::room::Moved;
 use storage::{EmbeddedStore, StorageError};
 
+use crate::client::Client;
 use crate::outbox::Outbox;
 use crate::rooms::{Approval, Reach, Rooms};
 use crate::slot::Slot;
+use crate::watches::Watches;
 
 /// The host's endpoint, or where the core asked it held, open at its home relay when it has one.
 #[derive(Default)]
@@ -150,7 +153,7 @@ impl Peers {
 
     /// One of the endpoint's link events, the rooms': a link to a key no seated scope names is
     /// refused `identity` (docs/spec/sync/peers.yaml, Dialed).
-    pub(crate) fn link(&mut self, input: CoreInput<'_>, outbox: &mut Outbox) {
+    pub(crate) fn link(&mut self, input: CoreInput<'_>, outbox: &mut Outbox) -> Moved {
         match input {
             CoreInput::Linked { link, key, dialed } => {
                 let Ok(key) = <[u8; 32]>::try_from(key.as_slice()) else {
@@ -158,7 +161,7 @@ impl Peers {
                         link,
                         refusal: Some("identity".to_owned()),
                     });
-                    return;
+                    return Moved::default();
                 };
                 self.rooms.linked(link, key, dialed);
             }
@@ -166,12 +169,12 @@ impl Peers {
                 link,
                 channel,
                 bytes,
-            } => self.rooms.received(link, channel, &bytes),
+            } => return self.rooms.received(link, channel, &bytes),
             CoreInput::Channeled {
                 link,
                 channel,
                 opened,
-            } => self.rooms.streamed(link, channel, opened),
+            } => return self.rooms.streamed(link, channel, opened),
             CoreInput::Unlinked { link, ended } => self.rooms.unlinked(link, &ended),
             CoreInput::Dialed { key, link } => {
                 if let Ok(key) = <[u8; 32]>::try_from(key.as_slice())
@@ -182,6 +185,7 @@ impl Peers {
             }
             _ => {}
         }
+        Moved::default()
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings, Room: the key records the rooms' streams brought and
@@ -190,24 +194,17 @@ impl Peers {
         &mut self,
         entropy: &mut seal::Entropy,
         outbox: &mut Outbox,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(bool, Moved), StorageError> {
         self.rooms.keyrings(entropy, outbox)
     }
 
-    /// The rows the rooms' renders moved since this was last asked, the rooms rendering offline
-    /// where the lane is down (docs/spec/sync/peers.yaml, Released).
+    /// The rooms rendering offline where the lane is down (docs/spec/sync/peers.yaml, Released).
     pub(crate) fn placed(
         &mut self,
         store: &EmbeddedStore,
         online: bool,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<Moved, StorageError> {
         self.rooms.show(store, online)
-    }
-
-    /// docs/spec/sync/peers.yaml, Released, Ranked: the room records the rooms' renders placed in
-    /// held fields and those they saw leave, since this was last asked.
-    pub(crate) fn pending(&mut self) -> (Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>) {
-        (self.rooms.pending(), self.rooms.left())
     }
 
     /// docs/spec/sync/peers.yaml, Carried: the deployment's answers to carried records heard, a
@@ -217,17 +214,19 @@ impl Peers {
         &mut self,
         now: value::Time,
         store: &EmbeddedStore,
-        client: &mut crate::client::Client,
-        (outbox, watches): (&mut Outbox, &mut crate::watches::Watches),
+        client: &mut Client,
+        (outbox, watches): (&mut Outbox, &mut Watches),
     ) -> Result<(), StorageError> {
+        let mut moved = Moved::default();
         for answer in client.carried() {
             if answer.rejected {
-                self.rooms.refused(remote::link::room::Principal::replica(
+                moved.join(self.rooms.refused(remote::link::room::Principal::replica(
                     &answer.replica,
                     answer.counter,
-                ));
+                )));
             }
         }
+        client.placed(now, moved, (outbox, watches));
         let carrying = self.rooms.custody(store, client.connected())?;
         if !carrying.is_empty() {
             client.carry(now, carrying, outbox, watches);
@@ -245,14 +244,15 @@ impl Peers {
     pub(crate) fn land(
         &mut self,
         store: &EmbeddedStore,
-        client: &mut crate::client::Client,
-    ) -> Result<(), StorageError> {
+        client: &mut Client,
+    ) -> Result<Moved, StorageError> {
+        let mut moved = Moved::default();
         for units in client.rooms() {
-            self.rooms.land(&units, &|table, row| {
+            moved.join(self.rooms.land(&units, &|table, row| {
                 crate::rooms::stored(store, table, row)
-            })?;
+            })?);
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// The deployment decided the record `mutation_id`: the rooms hear it.
@@ -260,11 +260,11 @@ impl Peers {
         &mut self,
         settlement: &remote::RemoteMutationSettlement,
         rejected: bool,
-    ) {
-        if let Some(principal) = settlement.framed {
+    ) -> Moved {
+        settlement.framed.map_or_default(|principal| {
             self.rooms
-                .settled(principal, settlement.mutation_id.as_str(), rejected);
-        }
+                .settled(principal, settlement.mutation_id.as_str(), rejected)
+        })
     }
 
     /// Takes the endpoint's relay and the slot as they stand at the end of the turn; answers
@@ -341,7 +341,7 @@ impl Peers {
         slot: &Slot,
         runtime: Option<(&str, &str)>,
         outbox: &mut Outbox,
-    ) -> Result<(bool, Vec<(String, String)>), StorageError> {
+    ) -> Result<(bool, Moved), StorageError> {
         let moved = self.list(slot);
         let derived = std::mem::take(&mut self.stale) || self.opened;
         if derived {
@@ -349,13 +349,13 @@ impl Peers {
             self.rooms.rehome(store)?;
         }
         self.stand(store, slot, runtime, outbox)?;
-        let unseated = self.seat(store, slot, outbox)?;
+        let mut rendered = self.seat(store, slot, outbox)?;
         self.browse(store, derived, outbox)?;
         let endpoint = match &self.endpoint {
             Endpoint::Open { relay } => Reach::Open(relay.as_deref()),
             Endpoint::Closed => Reach::Closed,
         };
-        self.rooms.drain(store, endpoint, outbox)?;
+        rendered.join(self.rooms.drain(store, endpoint, outbox)?);
         outbox
             .sealer
             .convicted(self.rooms.reported().convicted.clone());
@@ -379,7 +379,7 @@ impl Peers {
                 refused: told.refused.map(str::to_owned),
             });
         }
-        Ok((moved, unseated))
+        Ok((moved, rendered))
     }
 
     /// docs/spec/sync/auth/partitions.yaml, Clear: the store is about to let go of the partition:
@@ -399,7 +399,7 @@ impl Peers {
         store: &Arc<EmbeddedStore>,
         slot: &Slot,
         outbox: &Outbox,
-    ) -> Result<Vec<(String, String)>, StorageError> {
+    ) -> Result<Moved, StorageError> {
         let held = slot
             .listed()
             .map(|(_, key, _)| *key)
@@ -407,7 +407,7 @@ impl Peers {
         let open = self.shared != Shared::Closed;
         let at = held.map(|(key, _)| (key, outbox.sealer.moves(), open));
         if self.seated == at {
-            return Ok(Vec::new());
+            return Ok(Moved::default());
         }
         // docs/spec/sync/peers.yaml, Room: a stand that failed part way is stood again at the
         // next turn, so no room it took out of the held set is lost until the keys move.

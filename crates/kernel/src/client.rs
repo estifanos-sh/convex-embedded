@@ -219,10 +219,18 @@ impl Client {
     pub(crate) fn placed(
         &mut self,
         now: Time,
-        (held, left): (Vec<storage::PlacedHeld>, Vec<storage::LeftHeld>),
+        moved: remote::link::room::Moved,
+        (outbox, watches): (&mut Outbox, &mut Watches),
     ) {
-        self.driver.placed(now, held);
-        self.driver.left(now, left);
+        watches.placed(&moved.rows, outbox);
+        if moved.placed.is_empty() && moved.left.is_empty() {
+            return;
+        }
+        self.driver.placed(now, moved.placed);
+        self.driver.left(now, moved.left);
+        for effect in self.driver.effects() {
+            self.release(effect, outbox, watches);
+        }
     }
 
     /// docs/spec/fields/log.yaml, Followed

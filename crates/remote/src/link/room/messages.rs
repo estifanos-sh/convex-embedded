@@ -3,18 +3,19 @@
 use storage::room::{Keep, Order, Room};
 
 use super::types::{Message, Principal, statement};
-use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Out, Stream, unpacked};
+use super::{Author, BTreeMap, BTreeSet, Frame, Greeted, Header, Moved, Out, Stream, unpacked};
 
 impl Stream {
     /// A message over `link`; a fork it proves sent round (docs/spec/sync/peers.yaml, Forked).
-    pub fn received(&mut self, link: u32, message: Message) {
+    pub fn received(&mut self, link: u32, message: Message) -> Moved {
         if !self.links.contains_key(&link) {
-            return;
+            return Moved::default();
         }
         self.lend(|stream, order| {
             stream.message(order, link, message);
             stream.proving(order);
-        });
+        })
+        .1
     }
 
     pub(super) fn message(&mut self, order: &mut Order<'_, '_>, link: u32, message: Message) {
@@ -437,6 +438,7 @@ impl Stream {
         signature: [u8; 64],
     ) -> bool {
         self.lend(|stream, order| stream.deciding(order, from, (author, turn), signature))
+            .0
             .unwrap_or_default()
     }
 
@@ -501,7 +503,11 @@ impl Stream {
     /// `principal` rejected. The frame of it this end holds, which this device or its predecessor
     /// wrote under its account (docs/spec/sync/keys.yaml, Slot), is decided, the device key
     /// signing the verdict that goes round.
-    pub fn rejected(&mut self, principal: Principal, sign: &mut dyn FnMut(&[u8]) -> [u8; 64]) {
+    pub fn rejected(
+        &mut self,
+        principal: Principal,
+        sign: &mut dyn FnMut(&[u8]) -> [u8; 64],
+    ) -> Moved {
         self.lend(|stream, order| {
             let Some((header, _)) = order.room.principal(&principal.writer, principal.counter)
             else {
@@ -511,7 +517,8 @@ impl Stream {
             let signature = sign(&statement(&header.digest));
             stream.deciding(order, None, (author, turn), signature);
             order.room.answered(&principal.writer, principal.counter);
-        });
+        })
+        .1
     }
 
     /// A frame a link sent by its writes' names: keyed by this end's cells and taken.

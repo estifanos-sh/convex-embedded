@@ -5,8 +5,8 @@ use storage::room::{Order, Room};
 use super::types::Message;
 use super::wired::Told;
 use super::{
-    Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Out, Records, Route, Stream, Tip,
-    packed,
+    Author, BTreeMap, BTreeSet, Far, Greeted, Inbound, Key, Moved, Out, Records, Route, Stream,
+    Tip, packed,
 };
 
 impl Stream {
@@ -54,8 +54,9 @@ impl Stream {
     }
 
     /// A link to `key` opened: a member's, which hears this end's vector; any other key's refused.
-    pub fn linked(&mut self, link: u32, key: &Key) {
-        self.lend(|stream, order| stream.linking(order, link, key));
+    pub fn linked(&mut self, link: u32, key: &Key) -> Moved {
+        self.lend(|stream, order| stream.linking(order, link, key))
+            .1
     }
 
     fn linking(&mut self, order: &Order<'_, '_>, link: u32, key: &Key) {
@@ -133,14 +134,14 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Room, Keyrings: of `tips`, what this end holds of each keyring,
     /// the room's audience's, told to every link where it moved.
-    pub fn keyrings(&mut self, tips: &[Tip]) {
+    pub fn keyrings(&mut self, tips: &[Tip]) -> Moved {
         let tips: Vec<Tip> = tips
             .iter()
             .filter(|tip| tip.root == self.ring)
             .copied()
             .collect();
         if tips == self.tips {
-            return;
+            return Moved::default();
         }
         self.tips = tips;
         self.lend(|stream, order| {
@@ -148,14 +149,16 @@ impl Stream {
             for link in links {
                 stream.tell_in(order.room, link, false);
             }
-        });
+        })
+        .1
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings: this end's tips to `link`, `reply` when they answer
     /// the far end's, which answers them with records alone. A link to an account a delete or
     /// `Remove` this end holds removed hears nothing of the keyring.
-    pub fn tell(&mut self, link: u32, reply: bool) {
-        self.lend(|stream, order| stream.tell_in(order.room, link, reply));
+    pub fn tell(&mut self, link: u32, reply: bool) -> Moved {
+        self.lend(|stream, order| stream.tell_in(order.room, link, reply))
+            .1
     }
 
     /// docs/spec/sync/peers.yaml, Keyrings
@@ -193,6 +196,7 @@ impl Stream {
         if records.is_empty()
             || !self
                 .lend(|stream, order| stream.reaches(order.room, link))
+                .0
                 .unwrap_or_default()
         {
             return;

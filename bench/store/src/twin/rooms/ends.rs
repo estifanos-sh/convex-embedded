@@ -317,10 +317,10 @@ impl Product {
     fn log(room: &mut Stream, logged: Logged) {
         match logged {
             Logged::Succeed(digest) => {
-                room.order(|room, landings| room.succeed(digest, landings));
+                drop(room.order(|room, landings| room.succeed(digest, landings)));
             }
             Logged::Extend(era, digest) => {
-                room.order(|room, landings| room.extend(era, digest, landings));
+                drop(room.order(|room, landings| room.extend(era, digest, landings)));
             }
         }
     }
@@ -578,8 +578,11 @@ impl End for Product {
     }
 
     fn send(&mut self, frame: &Frame) {
-        self.room
-            .order(|room, _| room.send(Self::author(&self.principals, frame.author), frame.turn));
+        drop(
+            self.room.order(|room, _| {
+                room.send(Self::author(&self.principals, frame.author), frame.turn)
+            }),
+        );
     }
 
     fn land(&mut self, answer: &Answer<'_>) {
@@ -627,7 +630,7 @@ impl End for Product {
             if !self.removed.contains(principal) {
                 self.removed.push(*principal);
             }
-            self.room.order(|room, _| room.remove(*principal));
+            drop(self.room.order(|room, _| room.remove(*principal)));
         }
         let mut marks = Marks::default();
         for (author, mark) in answer.marks() {
@@ -649,7 +652,7 @@ impl End for Product {
                 .iter()
                 .map(|(table, row, units)| (table.as_str(), row.as_str(), units.as_slice()))
                 .collect();
-            self.room.land(&lands);
+            drop(self.room.land(&lands));
         }
         self.kept();
     }
@@ -672,14 +675,14 @@ impl End for Product {
             self.fault
                 .get_or_insert_with(|| format!("the store refused: {error}"));
         }
-        self.room.answered(principal);
+        drop(self.room.answered(principal));
         let mut said = None;
         if refused && let Some(seed) = &self.seed {
-            self.room.rejected(principal, &mut |statement| {
+            drop(self.room.rejected(principal, &mut |statement| {
                 let signature = seed.said(statement);
                 said = Some(signature);
                 signature
-            });
+            }));
         }
         self.kept();
         said
@@ -695,14 +698,14 @@ impl End for Product {
             return false;
         };
         let (before, forged) = (self.room.counts.verdicts, self.room.counts.forged);
-        self.room.linked(RELAYED, &Self::key(from));
+        drop(self.room.linked(RELAYED, &Self::key(from)));
         self.room.effects().for_each(drop);
         let bytes = self.room.encode(&Message::Rejected {
             author,
             turn,
             signature,
         });
-        self.room.bytes(RELAYED, &bytes);
+        drop(self.room.bytes(RELAYED, &bytes));
         let acknowledged = self.room.effects().any(|out| {
             matches!(out, Out::Send { link: RELAYED, message } if matches!(*message, Message::Holds { .. }))
         });
@@ -743,7 +746,7 @@ impl End for Product {
             self.fault = Some(format!("the store refused: {error}"));
         }
         for principal in &self.removed {
-            room.order(|room, _| room.remove(*principal));
+            drop(room.order(|room, _| room.remove(*principal)));
         }
         self.room = room;
         self.kept();
@@ -753,7 +756,7 @@ impl End for Product {
     fn restore(&mut self, author: u32) {
         self.me = Self::author(&self.principals, author);
         self.seed = Self::seed(author);
-        self.room.seat(self.me, &self.members);
+        drop(self.room.seat(self.me, &self.members));
         self.kept();
     }
 

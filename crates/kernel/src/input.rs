@@ -112,7 +112,7 @@ impl Core {
                 if let Some(mut trace) = self.outbox.traced() {
                     trace.peer(&input);
                 }
-                self.peer(input);
+                self.peer(now, input);
             }
             input @ (CoreInput::Slotted { .. }
             | CoreInput::Filled { .. }
@@ -124,11 +124,12 @@ impl Core {
     }
 
     /// A session handle's open or close, or one of the endpoint's link events.
-    pub(super) fn peer(&mut self, input: CoreInput<'_>) {
+    pub(super) fn peer(&mut self, now: Time, input: CoreInput<'_>) {
         if let CoreInput::Session { call, open } = input {
             self.peers.share(call, open);
         } else {
-            self.peers.link(input, &mut self.outbox);
+            let moved = self.peers.link(input, &mut self.outbox);
+            self.rendered(now, moved);
         }
     }
 

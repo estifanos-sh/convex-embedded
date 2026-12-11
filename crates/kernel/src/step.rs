@@ -5,6 +5,8 @@ use crate::handlers::Handlers;
 use binding::{CoreEffect, CoreInput, Reply};
 use value::Time;
 
+use remote::link::room::Moved;
+
 use super::{
     ClientState, Core, IDLE, Phase, Step, Stop, dispatch, failed, indeterminate, scheduled, sealer,
 };
@@ -37,14 +39,14 @@ impl Core {
         };
         // The turn that notices the end owes the next, which stops the instance.
         let step = if self.notice() { Step::Busy } else { step };
-        self.reply(step)
+        self.reply(now, step)
     }
 
     /// The turn's work before the client's: what the inputs placed, admitted, held and served.
     #[inline(never)]
     fn prepare(&mut self, now: Time) {
         let online = matches!(&self.client, ClientState::Active(client) if client.connected());
-        self.placed(online);
+        self.placed(now, online);
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
@@ -57,17 +59,31 @@ impl Core {
         if let Err(error) = self.outbox.sealer.keep() {
             self.failure.get_or_insert_with(|| error.into());
         }
-        self.linked_keys();
+        self.linked_keys(now);
     }
 
-    /// The rows the rooms rendered, which the watches reading them run again over.
-    fn placed(&mut self, online: bool) {
+    /// docs/spec/sync/peers.yaml, Released
+    fn placed(&mut self, now: Time, online: bool) {
         match self.peers.placed(&self.store, online) {
-            Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
+            Ok(moved) => {
+                self.rendered(now, moved);
+            }
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
             }
         }
+    }
+
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    pub(super) fn rendered(&mut self, now: Time, moved: Moved) -> bool {
+        let rendered = !moved.is_empty();
+        match &mut self.client {
+            ClientState::Active(client) => {
+                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+            }
+            ClientState::Idle(_) => self.watches.placed(&moved.rows, &mut self.outbox),
+        }
+        rendered
     }
 
     /// The turn with no client: the peers' lane, and the operations it holds settled.
@@ -105,7 +121,6 @@ impl Core {
                 None
             }
         };
-        client.placed(now, self.peers.pending());
         match self.store.fields().wanting() {
             Ok(true) => client.wanted(now),
             Ok(false) => {}
@@ -118,7 +133,9 @@ impl Core {
         client.run(now, &mut self.outbox, &mut self.watches, frames);
         self.peers.moved(client.listed());
         match self.peers.placed(&self.store, client.connected()) {
-            Ok(placed) => self.watches.placed(&placed, &mut self.outbox),
+            Ok(moved) => {
+                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+            }
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
             }
@@ -141,7 +158,8 @@ impl Core {
             }
         }
         let linked = turned.and_then(|turned| {
-            let linked = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
+            let (linked, moved) = self.peers.keyrings(&mut self.sealing, &mut self.outbox)?;
+            client.placed(now, moved, (&mut self.outbox, &mut self.watches));
             Ok(turned || linked)
         });
         match linked {
@@ -163,8 +181,13 @@ impl Core {
         let lens = dispatch::lens(self.handlers.as_ref(), &self.calls, Some(&*client));
         self.watches.took(&lens, &mut self.outbox);
         self.watches.report(&mut self.outbox);
-        if let Err(error) = self.peers.land(&self.store, client) {
-            self.failure.get_or_insert_with(|| error.into());
+        match self.peers.land(&self.store, client) {
+            Ok(moved) => {
+                client.placed(now, moved, (&mut self.outbox, &mut self.watches));
+            }
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
         }
         if let Err(error) = self.peers.carry(
             now,
@@ -175,7 +198,7 @@ impl Core {
             self.failure.get_or_insert_with(|| error.into());
         }
         let report = client.report();
-        self.reported(report);
+        self.reported(now, report);
     }
 
     /// The turn's work after the client's, and the step it owes.
@@ -213,17 +236,19 @@ impl Core {
     /// docs/spec/sync/peers.yaml, Keyrings: the key records the session's links brought, taken as
     /// the deployment's answers are, and the tips its links told answered; a key that moved
     /// delivers again every call and answer that waited on one.
-    fn linked_keys(&mut self) {
+    fn linked_keys(&mut self, now: Time) {
         match self.peers.keyrings(&mut self.sealing, &mut self.outbox) {
-            Ok(true) => {
-                self.outbox.unsealed();
-                self.calls.landed();
-                if self.outbox.sealer.file_waited() {
-                    let rereads = self.watches.reread(None, &mut self.outbox);
-                    self.tally.reread(rereads);
+            Ok((linked, moved)) => {
+                self.rendered(now, moved);
+                if linked {
+                    self.outbox.unsealed();
+                    self.calls.landed();
+                    if self.outbox.sealer.file_waited() {
+                        let rereads = self.watches.reread(None, &mut self.outbox);
+                        self.tally.reread(rereads);
+                    }
                 }
             }
-            Ok(false) => {}
             Err(error) => {
                 self.failure.get_or_insert_with(|| error.into());
             }
@@ -299,7 +324,7 @@ impl Core {
     /// The reply that ends a turn whose step is `step`: the effects the outbox released, the
     /// device key's slot asked or told last, and its owed `fill` after them.
     #[inline(never)]
-    pub(super) fn reply(&mut self, mut step: Step) -> Vec<u8> {
+    pub(super) fn reply(&mut self, now: Time, mut step: Step) -> Vec<u8> {
         // docs/spec/storage/close.md, Steps
         let closing = !self.is_open() && self.failure == Some(self.refused().into());
         if self.ending() || closing {
@@ -332,16 +357,11 @@ impl Core {
             {
                 self.failure.get_or_insert_with(|| error.into());
             }
-            if let Ok((_, unseated)) = &turned
-                && !unseated.is_empty()
-            {
-                self.watches.placed(unseated, &mut self.outbox);
-                step = Step::Busy;
-            }
+            let turned = turned.map(|(listed, moved)| (listed, self.rendered(now, moved)));
             match turned {
                 // The driver takes a moved listing in the turn this one owes.
                 Ok((true, _)) if matches!(self.client, ClientState::Active(_)) => step = Step::Busy,
-                Ok(_) if self.outbox.sealer.keyed() || self.peers.rooms.owes() => {
+                Ok((_, rendered)) if rendered || self.outbox.sealer.keyed() => {
                     step = Step::Busy;
                 }
                 Ok(_) => {}

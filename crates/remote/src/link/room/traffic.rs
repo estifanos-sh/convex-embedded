@@ -6,8 +6,8 @@ use storage::room::{Event, Order, Record};
 use super::types::{Message, Motion, Named, Principal};
 use super::wired::{body, digest, header_bytes};
 use super::{
-    BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Out, Presence, Push,
-    Sign, Stream, Taken, Value, Write, packed,
+    BTreeMap, BTreeSet, Digest, Effect, Frame, Greeted, Head, Header, Image, Moved, Out, Presence,
+    Push, Sign, Stream, Taken, Value, Write, packed,
 };
 
 /// Whether a row, given its image, is the room's at a place of [`frames`]' streams.
@@ -37,7 +37,8 @@ pub fn frames(
     (push, written, held): Record<'_>,
     ours: &Ours<'_>,
     frame: &mut Framer<'_>,
-) -> Result<(), storage::StorageError> {
+) -> Result<Moved, storage::StorageError> {
+    let mut shown = Moved::default();
     let mut departed: BTreeMap<(String, String), [u8; 32]> = BTreeMap::new();
     let mut framed: BTreeSet<usize> = BTreeSet::new();
     for leaving in [true, false] {
@@ -62,7 +63,8 @@ pub fn frames(
                 stream.arriving(order, &departed, &mut named);
                 Some(frame(at, stream, order, &named).map(|digest| (left, digest)))
             })?;
-            let Some(moved) = moved else {
+            shown.join(moved.1);
+            let Some(moved) = moved.0 else {
                 continue;
             };
             framed.insert(at);
@@ -73,7 +75,7 @@ pub fn frames(
             }
         }
     }
-    Ok(())
+    Ok(shown)
 }
 
 impl Stream {
@@ -103,14 +105,16 @@ impl Stream {
             stream.sent(order, &frame);
             Some(frame)
         })
+        .0
         .flatten()
     }
 
     /// docs/spec/sync/peers.yaml, Released: the deployment answered this device's own record
     /// `principal`, applied or rejected: its frame no longer waits on a verdict, as its record in
     /// the store stopped waiting in the settle's commit.
-    pub fn answered(&mut self, principal: Principal) {
-        self.order(|room, _| room.answered(&principal.writer, principal.counter));
+    pub fn answered(&mut self, principal: Principal) -> Moved {
+        self.order(|room, _| room.answered(&principal.writer, principal.counter))
+            .1
     }
 
     /// This end's own frame, written: kept, and crossed to every link.
@@ -126,6 +130,7 @@ impl Stream {
     /// `frame`'s writes by their cells' names, as the wire carries them.
     pub fn spell(&mut self, frame: &Frame) -> Vec<Named> {
         self.lend(|_, order| order.spoken(&frame.header, &frame.writes))
+            .0
             .unwrap_or_default()
     }
 
@@ -188,6 +193,7 @@ impl Stream {
             stream.proving(order);
             taken
         })
+        .0
         .unwrap_or(Taken::Held)
     }
 
@@ -315,6 +321,7 @@ impl Stream {
     /// its id alone, stating the epoch it leaves; none where the row is not here.
     pub fn departure(&mut self, table: &str, row: &str) -> Option<Named> {
         self.lend(|_, order| Self::departing(order, table, row))
+            .0
             .flatten()
     }
 
@@ -435,7 +442,7 @@ impl Stream {
 
     /// docs/spec/sync/peers.yaml, Departed
     pub fn lost(&mut self) -> Vec<[u8; 32]> {
-        self.lend(|_, order| order.lost()).unwrap_or_default()
+        self.lend(|_, order| order.lost()).0.unwrap_or_default()
     }
 
     /// [`Self::lost`] in the event under way.
@@ -445,7 +452,7 @@ impl Stream {
     pub fn lost_in(
         &mut self,
         event: &Event<'_, '_>,
-    ) -> Result<Vec<[u8; 32]>, storage::StorageError> {
+    ) -> Result<(Vec<[u8; 32]>, Moved), storage::StorageError> {
         self.lend_in(event, |_, order| order.lost())
     }
 
@@ -456,6 +463,7 @@ impl Stream {
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
         self.lend(|stream, order| stream.withdrawn(order, departure, sign))
+            .0
             .flatten()
     }
 
@@ -469,7 +477,7 @@ impl Stream {
         event: &Event<'_, '_>,
         departure: &[u8; 32],
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
-    ) -> Result<Option<Frame>, storage::StorageError> {
+    ) -> Result<(Option<Frame>, Moved), storage::StorageError> {
         self.lend_in(event, |stream, order| {
             stream.withdrawn(order, departure, sign)
         })
@@ -509,11 +517,11 @@ impl Stream {
     ///
     /// Every unit of `rows`, each row's table, id and units, lands in one event, so an answer
     /// costs one store transaction a room however many rows and units it carries.
-    pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) {
+    pub fn land(&mut self, rows: &[(&str, &str, &[super::wired::Unit])]) -> Moved {
         if rows.is_empty() {
-            return;
+            return Moved::default();
         }
-        self.lend(|_, order| order.land(rows));
+        self.lend(|_, order| order.land(rows)).1
     }
 
     /// `named` keyed as this end keys cells, a cell met first keyed now: a harness that writes and
@@ -535,6 +543,7 @@ impl Stream {
                 })
                 .collect()
         })
+        .0
         .unwrap_or_default()
     }
 
@@ -548,6 +557,7 @@ impl Stream {
         ours: &dyn Fn(&str, &str, Option<&Value>) -> bool,
     ) -> Vec<Named> {
         self.lend(|_, order| Self::projected(order, record, ours))
+            .0
             .unwrap_or_default()
     }
 
@@ -572,6 +582,7 @@ impl Stream {
         sign: &mut dyn FnMut(&Digest) -> [u8; 64],
     ) -> Option<Frame> {
         self.lend(|stream, order| stream.framing(order, named, principal, sign))
+            .0
             .flatten()
     }
 

@@ -170,10 +170,10 @@ impl World {
             key(u8::try_from(b + 1).unwrap_or(0)),
         );
         if let Some(end) = self.ends.get_mut(a) {
-            end.linked(at_a, &key_b);
+            drop(end.linked(at_a, &key_b));
         }
         if let Some(end) = self.ends.get_mut(b) {
-            end.linked(at_b, &key_a);
+            drop(end.linked(at_b, &key_a));
         }
     }
 
@@ -235,14 +235,14 @@ impl World {
             return false;
         };
         let before = stream.counts.verdicts;
-        stream.received(
+        drop(stream.received(
             at,
             Message::Rejected {
                 author: author(account),
                 turn,
                 signature: signer.said(&statement(&digest)),
             },
-        );
+        ));
         let taken = stream.counts.verdicts > before;
         self.collect(to);
         taken
@@ -267,7 +267,7 @@ impl World {
             *heard += 1;
         }
         if let Some(end) = self.ends.get_mut(to) {
-            end.received(at, message);
+            drop(end.received(at, message));
         }
         self.collect(to);
         true
@@ -321,11 +321,11 @@ fn withheld() -> Result<String, String> {
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
-        end.deleted(&[103; 32], 0, &mut |digest| {
+        drop(end.deleted(&[103; 32], 0, &mut |digest| {
             signer
                 .as_ref()
                 .map_or([0; 64], |signer| signer.roomed(digest))
-        });
+        }));
     }
     world.pump();
     world.write(0, 1);
@@ -456,11 +456,11 @@ fn silenced() -> Result<String, String> {
     world.step();
     if let Some(end) = world.ends.get_mut(0) {
         let signer = seal::Seed::take(vec![1; 32]);
-        end.deleted(&[103; 32], 0, &mut |digest| {
+        drop(end.deleted(&[103; 32], 0, &mut |digest| {
             signer
                 .as_ref()
                 .map_or([0; 64], |signer| signer.roomed(digest))
-        });
+        }));
     }
     world.collect(0);
     world.pump();
@@ -499,7 +499,7 @@ fn relayed() -> Result<String, String> {
     ));
     world.pump();
     if let Some(end) = world.ends.get_mut(0) {
-        end.order(|room, landings| room.extend(Era::default(), [1; 32], landings));
+        drop(end.order(|room, landings| room.extend(Era::default(), [1; 32], landings)));
     }
     world.write(0, 1);
     let held_back = world.got(1, author(1));
@@ -561,7 +561,7 @@ fn reseated() -> Result<String, String> {
         account: 1,
         device: 2,
     };
-    stream.seat(renamed, &members);
+    drop(stream.seat(renamed, &members));
     let Some(second) = write(&mut stream, 2) else {
         return Err("the re-seated device wrote no frame".to_owned());
     };
@@ -760,14 +760,14 @@ fn headed() -> Result<String, String> {
         .map(|((_, at), _)| *at)
         .ok_or("no link")?;
     if let Some(end) = world.ends.get_mut(1) {
-        end.received(
+        drop(end.received(
             at,
             Message::Frame {
                 header,
                 signature,
                 writes: None,
             },
-        );
+        ));
     }
     let writer = author(1);
     let reader = world.ends.get(1).ok_or("no reader")?;
@@ -882,13 +882,13 @@ fn claimed() -> Result<String, String> {
     let members = members(2);
     let mut ours = end(1, &members);
     let mut theirs = end(2, &members);
-    ours.linked(1, &key(2));
-    theirs.linked(2, &key(1));
+    drop(ours.linked(1, &key(2)));
+    drop(theirs.linked(2, &key(1)));
     let hello: Vec<Out> = ours.effects().collect();
     for out in hello {
         if let Out::Send { message, .. } = out {
             let bytes = ours.encode(&message);
-            theirs.bytes(2, &bytes);
+            drop(theirs.bytes(2, &bytes));
         }
     }
     let title = |row: &str| Named {
@@ -915,7 +915,7 @@ fn claimed() -> Result<String, String> {
             && matches!(*message, Message::Frame { .. })
         {
             let bytes = theirs.encode(&message);
-            ours.bytes(1, &bytes);
+            drop(ours.bytes(1, &bytes));
         }
     }
     let claims = ours.claims(&[title("n1"), title("n2")], "m1");

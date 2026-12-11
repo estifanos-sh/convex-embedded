@@ -2,7 +2,8 @@
 
 use super::{
     BTreeMap, BTreeSet, Carried, Channel, CoreEffect, Dial, Digest, EmbeddedStore, Era, Link,
-    Outbox, Reader, Room, Rooms, Scope, Side, StorageError, Stream, VecDeque, Writer, unasked,
+    Moved, Outbox, Reader, Room, Rooms, Scope, Side, StorageError, Stream, VecDeque, Writer,
+    unasked,
 };
 
 impl Rooms {
@@ -55,35 +56,44 @@ impl Rooms {
         stream: &mut Stream,
         before: &[Vec<(Digest, Era)>],
         log: &[(Digest, Era)],
-    ) {
+    ) -> Moved {
+        let mut moved = Moved::default();
         for (at, held) in before.iter().map(Vec::as_slice).chain([log]).enumerate() {
             if at == 0 {
                 let successions = held.first().map_or_default(|(_, era)| era.successions);
-                stream.order(|room, _| room.root(successions));
+                moved.join(stream.order(|room, _| room.root(successions)).1);
             } else {
                 let first = held.first().map_or([0; 32], |(digest, _)| *digest);
-                stream.order(|room, landings| room.succeed(first, landings));
+                moved.join(
+                    stream
+                        .order(|room, landings| room.succeed(first, landings))
+                        .1,
+                );
             }
-            Self::grow(stream, held);
+            moved.join(Self::grow(stream, held));
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Room: the audience log grew past what the room order holds: each
     /// entry's chain digest and era, the frames anchored there placing as it lands.
-    pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) {
+    pub(super) fn grow(stream: &mut Stream, log: &[(Digest, Era)]) -> Moved {
         let past =
             |length: u32| usize::try_from(length).map_or(log.len(), |held| held.saturating_add(1));
         let grown = match stream.room(super::Order::length) {
             Some(length) => past(length) < log.len(),
             None => true,
         };
-        if grown {
-            stream.order(|room, landings| {
+        if !grown {
+            return Moved::default();
+        }
+        stream
+            .order(|room, landings| {
                 for (digest, era) in log.iter().skip(past(room.length())) {
                     room.extend(*era, *digest, landings);
                 }
-            });
-        }
+            })
+            .1
     }
 
     /// Whether a room's members name `key`.
@@ -152,25 +162,25 @@ impl Rooms {
     /// A room stream on `link`: one this end's `channel` effect asked (`opened`), which names its
     /// room first, or one the far end opened, which waits for its first bytes to name its room; a
     /// link that took no more stream ends the ask.
-    pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) {
+    pub(crate) fn streamed(&mut self, link: u32, stream: Option<u32>, opened: bool) -> Moved {
         self.reported = None;
         let Some(at) = self.links.get_mut(&link) else {
-            return;
+            return Moved::default();
         };
         if !opened {
             if let Some(stream) = stream {
                 at.channels.insert(stream, Channel::Unnamed(Vec::new()));
             }
-            return;
+            return Moved::default();
         }
         let Side::Dialed(opening) = &mut at.side else {
-            return;
+            return Moved::default();
         };
         let (Some(scope), Some(stream)) = (opening.pop_front(), stream) else {
-            return;
+            return Moved::default();
         };
         let Some(room) = self.held.get(&scope) else {
-            return;
+            return Moved::default();
         };
         let mut named = Writer::new();
         named.str(room.stream.name());
@@ -179,12 +189,12 @@ impl Rooms {
             channel: stream,
             bytes: named.finish(),
         });
-        self.carry(link, stream, scope);
+        self.carry(link, stream, scope)
     }
 
-    pub(super) fn carry(&mut self, link: u32, stream: u32, scope: Scope) {
+    pub(super) fn carry(&mut self, link: u32, stream: u32, scope: Scope) -> Moved {
         let (Some(room), Some(at)) = (self.held.get_mut(&scope), self.links.get_mut(&link)) else {
-            return;
+            return Moved::default();
         };
         let handle = self.next;
         self.next = self.next.wrapping_add(1);
@@ -192,7 +202,7 @@ impl Rooms {
         if matches!(scope, Scope::Account { .. }) {
             self.refusal = None;
         }
-        room.stream.linked(handle, &at.key);
+        let moved = room.stream.linked(handle, &at.key);
         self.carried.insert(
             handle,
             Carried {
@@ -201,6 +211,7 @@ impl Rooms {
                 scope,
             },
         );
+        moved
     }
 
     /// The room stream `handle` let go, its stream left unread on its link.
@@ -247,30 +258,30 @@ impl Rooms {
     /// Bytes of a room stream: the room's id first on a stream the far end opened, then the
     /// room's messages. A stream naming a room this end does not hold is left unread; one whose
     /// name runs past the longest scope id refuses its link `limit`.
-    pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) {
+    pub(crate) fn received(&mut self, link: u32, stream: u32, bytes: &[u8]) -> Moved {
         self.reported = None;
         let Some(channel) = self
             .links
             .get_mut(&link)
             .and_then(|at| at.channels.get_mut(&stream))
         else {
-            return;
+            return Moved::default();
         };
         let naming = match channel {
             Channel::Unnamed(naming) => naming,
             Channel::Parked { bytes: parked, .. } => {
                 parked.extend_from_slice(bytes);
                 self.charge(link);
-                return;
+                return Moved::default();
             }
             Channel::Carried(handle) => {
                 let handle = *handle;
                 if let Some(carried) = self.carried.get(&handle)
                     && let Some(room) = self.held.get_mut(&carried.scope)
                 {
-                    room.stream.bytes(handle, bytes);
+                    return room.stream.bytes(handle, bytes);
                 }
-                return;
+                return Moved::default();
             }
         };
         naming.extend_from_slice(bytes);
@@ -278,7 +289,7 @@ impl Rooms {
         // docs/spec/sync/peers.yaml, Bounded
         let length = match reader.u64() {
             Ok(length) => usize::try_from(length).unwrap_or(usize::MAX),
-            Err(refusal) if refusal.fault == value::Fault::Truncated => return,
+            Err(refusal) if refusal.fault == value::Fault::Truncated => return Moved::default(),
             Err(_) => usize::MAX,
         };
         if length > remote::link::room::NAMED {
@@ -289,11 +300,11 @@ impl Rooms {
                 link,
                 refusal: Some("limit".to_owned()),
             });
-            return;
+            return Moved::default();
         }
         let start = reader.at();
         let Some(name) = naming.get(start..start + length) else {
-            return;
+            return Moved::default();
         };
         let name = String::from_utf8_lossy(name).into_owned();
         let rest = naming.get(start + length..).unwrap_or_default().to_vec();
@@ -305,12 +316,13 @@ impl Rooms {
         else {
             *channel = Channel::Parked { name, bytes: rest };
             self.charge(link);
-            return;
+            return Moved::default();
         };
-        self.carry(link, stream, scope);
+        let mut moved = self.carry(link, stream, scope);
         if !rest.is_empty() {
-            self.received(link, stream, &rest);
+            moved.join(self.received(link, stream, &rest));
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Dialed
@@ -393,17 +405,22 @@ impl Rooms {
         removed: &[Digest],
         withheld: &[u32],
         deleted: &[(Digest, u32)],
-    ) {
-        Self::grow(&mut room.stream, log);
+    ) -> Moved {
+        let mut moved = Self::grow(&mut room.stream, log);
         for root in removed {
-            room.stream.removed_root(root);
+            if let Some(removed) = room.stream.removed_root(root) {
+                moved.join(removed);
+            }
         }
         room.stream.withhold(withheld);
         if let Some(seed) = &self.seed {
             for (root, at) in deleted {
-                room.stream
-                    .deleted(root, *at, &mut |digest| seed.roomed(digest));
+                moved.join(
+                    room.stream
+                        .deleted(root, *at, &mut |digest| seed.roomed(digest)),
+                );
             }
         }
+        moved
     }
 }

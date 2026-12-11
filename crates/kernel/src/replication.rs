@@ -458,23 +458,30 @@ impl Core {
 
     /// The deployment decided a record the session may hold back (docs/spec/sync/peers.yaml,
     /// Return).
-    fn shared(&mut self, settlement: &RemoteMutationSettlement) {
+    fn shared(&mut self, now: Time, settlement: &RemoteMutationSettlement) {
         let rejected = matches!(settlement.outcome, RemoteMutationOutcome::Rejected(_));
-        self.peers.settled(settlement, rejected);
+        let moved = self.peers.settled(settlement, rejected);
+        self.rendered(now, moved);
     }
 
     /// A row the deployment.s answer landed: the keys see it. Only a whole row's landing switches it (Released): a
     /// feed's collaborative fields leave its plain fields as the room's render wrote them.
-    fn changed(&mut self, row: &remote::ChangedRow) {
+    fn changed(&mut self, now: Time, row: &remote::ChangedRow) {
         self.outbox.sealer.changed(&self.store, row);
-        if row.fields.is_empty()
-            && let Err(error) = self.peers.rooms.landed(&self.store, &row.table, &row.id)
-        {
-            self.failure.get_or_insert_with(|| error.into());
+        if !row.fields.is_empty() {
+            return;
+        }
+        match self.peers.rooms.landed(&self.store, &row.table, &row.id) {
+            Ok(moved) => {
+                self.rendered(now, moved);
+            }
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+            }
         }
     }
 
-    pub(crate) fn reported(&mut self, report: Report) {
+    pub(crate) fn reported(&mut self, now: Time, report: Report) {
         let Report {
             tick,
             connections,
@@ -496,11 +503,11 @@ impl Core {
                 match event {
                     TickEvent::Row(row) => {
                         self.hosted.mapped(&row.table, &row.id);
-                        self.changed(row);
+                        self.changed(now, row);
                         self.calls.landed();
                     }
                     TickEvent::Settlement(settlement) => {
-                        self.shared(settlement);
+                        self.shared(now, settlement);
                         self.authors.remove(&settlement.mutation_id);
                         self.hosted.settled();
                         for (table, id, _) in &settlement.mapped {

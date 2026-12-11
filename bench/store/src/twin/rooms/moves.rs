@@ -125,7 +125,7 @@ impl World {
                 );
                 for far in *accounts {
                     if far != account {
-                        stream.linked(1 + u32::from(*far), &key(*far));
+                        drop(stream.linked(1 + u32::from(*far), &key(*far)));
                     }
                 }
                 stream.effects().for_each(drop);
@@ -189,7 +189,7 @@ impl World {
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
-        stream.bytes(1 + u32::from(from), &bytes);
+        drop(stream.bytes(1 + u32::from(from), &bytes));
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -204,7 +204,7 @@ impl World {
         };
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
-        stream.bytes(1 + u32::from(from), &bytes);
+        drop(stream.bytes(1 + u32::from(from), &bytes));
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -221,7 +221,7 @@ impl World {
         let bytes = self.stream(from, room)?.encode(&message);
         let stream = self.stream(to, room)?;
         let before = stream.counts.verdicts;
-        stream.bytes(1 + u32::from(from), &bytes);
+        drop(stream.bytes(1 + u32::from(from), &bytes));
         stream.effects().for_each(drop);
         if stream.counts.verdicts == before {
             return Err(format!(
@@ -276,7 +276,7 @@ impl World {
         }
         let unit = (String::new(), marks, Vec::new(), epoch.map(opened));
         let stream = self.stream(account, room)?;
-        stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]);
+        drop(stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]));
         stream.effects().for_each(drop);
         Ok(())
     }
@@ -894,7 +894,7 @@ fn late() -> Result<String, String> {
                 digest: arrival.header.digest,
             }),
         );
-        stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]);
+        drop(stream.land(&[(TABLE, ROW, std::slice::from_ref(&unit))]));
         let pruned = stream
             .room(|room| !room.bodied(author(2), written.header.turn))
             .unwrap_or_default();
@@ -932,9 +932,10 @@ fn withheld() -> Result<String, String> {
     }
     let live = |world: &mut World, frame: &Frame| -> Result<bool, String> {
         let stream = world.stream(3, "sA")?;
-        stream.order(|room, _| room.prune(&mut |_, _| {}));
+        drop(stream.order(|room, _| room.prune(&mut |_, _| {})));
         Ok(stream
             .order(|room, _| room.live(frame.header.author, frame.header.turn))
+            .0
             .unwrap_or_default())
     };
     let held = [live(&mut world, &edit)?, live(&mut world, &departure)?];

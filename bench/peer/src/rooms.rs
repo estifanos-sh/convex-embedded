@@ -391,10 +391,10 @@ impl World {
         self.far.insert((a, at_a), (b, at_b));
         self.far.insert((b, at_b), (a, at_a));
         if let Some(end) = self.ends.get_mut(a) {
-            end.linked(at_a, key_b);
+            drop(end.linked(at_a, key_b));
         }
         if let Some(end) = self.ends.get_mut(b) {
-            end.linked(at_b, key_a);
+            drop(end.linked(at_b, key_a));
         }
     }
 
@@ -455,7 +455,7 @@ impl World {
                     if let Some((far, at)) = self.far.get(&(near, link)).copied()
                         && let Some(end) = self.ends.get_mut(far)
                     {
-                        end.bytes(at, &bytes);
+                        drop(end.bytes(at, &bytes));
                     }
                 }
             }
@@ -494,7 +494,7 @@ impl World {
                     if let Some((far, at)) = self.far.get(&(near, link)).copied()
                         && let Some(end) = self.ends.get_mut(far)
                     {
-                        end.bytes(at, &bytes);
+                        drop(end.bytes(at, &bytes));
                     }
                 }
             }
@@ -512,7 +512,7 @@ impl World {
             .find(|((near, _), (far, _))| *near == from && *far == to)
             .map(|(_, (_, at))| *at);
         if let (Some(link), Some(end)) = (link, self.ends.get_mut(to)) {
-            end.bytes(link, bytes);
+            drop(end.bytes(link, bytes));
         }
     }
 
@@ -629,7 +629,7 @@ fn chained() -> Result<String, String> {
     }) else {
         return Err("account 1 holds no turn 0".to_owned());
     };
-    copy.order(|room, _| room.take_header(&header, signature));
+    drop(copy.order(|room, _| room.take_header(&header, signature)));
     world.writes(0, 1, "n1");
     world.pump();
     for row in ["n1'", "n2'"] {
@@ -809,9 +809,9 @@ fn verdict(dir: &Path) -> Result<String, String> {
     world.cut(2, 1);
     let signer = seed(1).ok_or("no seed")?;
     if let Some(end) = world.ends.get_mut(0) {
-        end.rejected(Principal::default(), &mut |statement| {
+        drop(end.rejected(Principal::default(), &mut |statement| {
             signer.said(statement)
-        });
+        }));
     }
     world.pump();
     let applied = Principal {
@@ -826,7 +826,7 @@ fn verdict(dir: &Path) -> Result<String, String> {
         let mut marks = sequence::room::Marks::default();
         marks.take(&scope(), author(1), 1);
         if let Some(end) = world.ends.get_mut(at) {
-            end.land(&[(
+            drop(end.land(&[(
                 "notes",
                 "n1",
                 &[(
@@ -835,8 +835,8 @@ fn verdict(dir: &Path) -> Result<String, String> {
                     [("title".to_owned(), None)].to_vec(),
                     None,
                 )],
-            )]);
-            end.answered(applied);
+            )]));
+            drop(end.answered(applied));
             end.fault().map_err(|error| error.to_string())?;
         }
     }
@@ -889,9 +889,9 @@ fn relinked() -> Result<String, String> {
     world.pump();
     let signer = seed(1).ok_or("no seed")?;
     if let Some(end) = world.ends.get_mut(0) {
-        end.rejected(Principal::default(), &mut |statement| {
+        drop(end.rejected(Principal::default(), &mut |statement| {
             signer.said(statement)
-        });
+        }));
     }
     world.pump();
     let verdict = world.shows(1, "n0", "title");
@@ -1093,7 +1093,7 @@ fn restart(dir: &Path) -> Result<String, String> {
     drop(store);
     let store = open(&home).map_err(|error| error.to_string())?;
     let mut reopened = end_on(Arc::clone(&store), 2, 2);
-    let taken = reopened.restore().map_err(|error| error.to_string())?;
+    let taken = reopened.restore().map_err(|error| error.to_string())?.0;
     let after = reopened
         .room(storage::room::Room::vector)
         .unwrap_or_default();
@@ -1129,7 +1129,7 @@ fn removed() -> Result<String, String> {
     let ordered = world
         .ends
         .get_mut(1)
-        .is_some_and(|end| end.removed_root(&root(1)));
+        .is_some_and(|end| end.removed_root(&root(1)).is_some());
     if !ordered || world.shows(1, "n1", "title") {
         return Err(format!(
             "after the ordered Remove of account 1's root (seated {ordered}) its undecided write still shows"
@@ -1173,12 +1173,12 @@ fn deleted() -> Result<String, String> {
     }
     // Account 1's own delete of account 3, signed by its key, reaches account 2 as bytes.
     if let Some(end) = world.ends.get_mut(0) {
-        end.deleted(&root(3), 0, &mut sign(1));
+        drop(end.deleted(&root(3), 0, &mut sign(1)));
     }
     world.pump();
     // A second delete of account 3, by account 2, is the same account's: not held again.
     if let Some(end) = world.ends.get_mut(1) {
-        end.deleted(&root(3), 0, &mut sign(2));
+        drop(end.deleted(&root(3), 0, &mut sign(2)));
     }
     world.pump();
     if let Some(end) = world.ends.get_mut(1) {
@@ -1360,7 +1360,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
         .turn(&store, open)
         .map_err(|error| error.to_string())?;
     device.streamed(7, Some(4), true);
-    peer.linked(9, &key(1));
+    drop(peer.linked(9, &key(1)));
     let mut naming = true;
     let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
         loop {
@@ -1374,7 +1374,7 @@ fn claimed(dir: &Path) -> Result<String, String> {
                     if std::mem::take(&mut naming) {
                         continue;
                     }
-                    peer.bytes(9, &bytes);
+                    drop(peer.bytes(9, &bytes));
                     moved = true;
                 }
             }
@@ -1457,7 +1457,7 @@ fn early(dir: &Path) -> Result<String, String> {
         .turn(&store, open)
         .map_err(|error| error.to_string())?;
     device.streamed(7, Some(4), true);
-    peer.linked(9, &key(1));
+    drop(peer.linked(9, &key(1)));
     let mut naming = true;
     let mut pump = |device: &mut kernel::Rooms, peer: &mut Stream| -> Result<(), String> {
         loop {
@@ -1471,7 +1471,7 @@ fn early(dir: &Path) -> Result<String, String> {
                     if std::mem::take(&mut naming) {
                         continue;
                     }
-                    peer.bytes(9, &bytes);
+                    drop(peer.bytes(9, &bytes));
                     moved = true;
                 }
             }
@@ -1561,7 +1561,7 @@ fn anchored_at(
     device.user(root(2), "user 2");
     let mut peer = end(2, 2);
     for (digest, era) in ahead {
-        peer.order(|room, landings| room.extend(*era, *digest, landings));
+        drop(peer.order(|room, landings| room.extend(*era, *digest, landings)));
     }
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
@@ -1665,12 +1665,12 @@ fn lagged(_: &Path) -> Result<String, String> {
     let era = Era::default();
     let mut world = World::new(2);
     if let Some(device) = world.ends.get_mut(0) {
-        device.order(|room, landings| room.extend(era, [1; 32], landings));
-        device.order(|room, _| room.answer(true));
+        drop(device.order(|room, landings| room.extend(era, [1; 32], landings)));
+        drop(device.order(|room, _| room.answer(true)));
     }
     if let Some(peer) = world.ends.get_mut(1) {
-        peer.order(|room, landings| room.extend(era, [1; 32], landings));
-        peer.order(|room, landings| room.extend(era, [2; 32], landings));
+        drop(peer.order(|room, landings| room.extend(era, [1; 32], landings)));
+        drop(peer.order(|room, landings| room.extend(era, [2; 32], landings)));
     }
     world.link(0, 1);
     world.pump();
@@ -1686,12 +1686,12 @@ fn lagged(_: &Path) -> Result<String, String> {
         end.room(storage::room::Room::waits).unwrap_or_default()
     });
     if let Some(device) = world.ends.get_mut(0) {
-        device.order(|room, landings| room.extend(era, [2; 32], landings));
-        device.keyrings(&[Tip {
+        drop(device.order(|room, landings| room.extend(era, [2; 32], landings)));
+        drop(device.keyrings(&[Tip {
             length: 2,
             tip: [2; 32],
             ..tip(&[])
-        }]);
+        }]));
     }
     world.pump();
     let entry = world.shows(0, "n1", "title");
@@ -1740,7 +1740,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
             .flatten()
         })
         .ok_or("account 1 holds no turn 0")?;
-    copy.order(|room, _| room.take_header(&header, signature));
+    drop(copy.order(|room, _| room.take_header(&header, signature)));
     world.writes(0, 1, "n1");
     world.pump();
     let before = world.shows(2, "n1", "title");
@@ -1772,7 +1772,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
     }
     let end = world.ends.get_mut(2).ok_or("no account 3")?;
     end.fault().map_err(|error| error.to_string())?;
-    end.seat(author(3), &seated);
+    drop(end.seat(author(3), &seated));
     end.fault().map_err(|error| error.to_string())?;
     let memory = (
         end.room(|room| room.convicts(author(1)))
@@ -1795,7 +1795,7 @@ fn convicted(dir: &Path) -> Result<String, String> {
             std::rc::Rc::new(|_: &str, _: &str, _: Option<&value::Value>| false),
         ),
     );
-    let taken = reopened.restore().map_err(|error| error.to_string())?;
+    let taken = reopened.restore().map_err(|error| error.to_string())?.0;
     let after = (
         reopened
             .room(|room| room.convicts(author(1)))
@@ -1906,7 +1906,7 @@ fn restored() -> Result<String, String> {
         return Err("no second end".to_owned());
     };
     let foreign = end.carried(stated).is_some();
-    end.seat(device, &members(2));
+    drop(end.seat(device, &members(2)));
     let own = end.carried(stated).is_some();
     if foreign || !own {
         return Err(format!(
@@ -2061,7 +2061,7 @@ fn bounded(dir: &Path) -> Result<String, String> {
         {
             match effect {
                 CoreEffect::Transmit { link: 8, .. } => stranger += 1,
-                CoreEffect::Transmit { link: 7, bytes, .. } => peer.bytes(9, &bytes),
+                CoreEffect::Transmit { link: 7, bytes, .. } => drop(peer.bytes(9, &bytes)),
                 _ => {}
             }
         }
@@ -2123,7 +2123,7 @@ fn claimed_over(dir: &Path, k: u64, m: u64) -> Result<(usize, usize, usize, usiz
     let held = device.claimants();
     let signer = seed(2).ok_or("no seed")?;
     for counter in 1..=m {
-        peer.rejected(theirs(counter), &mut |statement| signer.said(statement));
+        drop(peer.rejected(theirs(counter), &mut |statement| signer.said(statement)));
     }
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
     Ok((made, first, held, device.claimants()))
@@ -2217,7 +2217,7 @@ fn joined(
         .turn(store, kernel::Reach::Open(None))
         .map_err(|error| error.to_string())?;
     device.streamed(7, Some(4), true);
-    peer.linked(9, &key(1));
+    drop(peer.linked(9, &key(1)));
     Ok(())
 }
 
@@ -2246,7 +2246,7 @@ fn carry(
                     continue;
                 }
                 sent.extend_from_slice(&bytes);
-                peer.bytes(9, &bytes);
+                drop(peer.bytes(9, &bytes));
                 moved = true;
             }
         }
@@ -2406,7 +2406,7 @@ fn keyed(world: &mut World, held: &mut [Vec<KeyringSender>], sent: &mut [u64; 2]
             }
         }
         if held.len() != before {
-            end.keyrings(&[tip(held)]);
+            drop(end.keyrings(&[tip(held)]));
         }
         let answers = told
             .into_iter()
@@ -2459,7 +2459,7 @@ fn reconciled(members: u64) -> (u64, u64, [u64; 2], [usize; 2]) {
         let at = usize::from(member % 2 == 1);
         if let (Some(end), Some(held)) = (world.ends.get_mut(at), held.get_mut(at)) {
             held.push(sender(member));
-            end.keyrings(&[tip(held)]);
+            drop(end.keyrings(&[tip(held)]));
         }
         settle(&mut world, &mut held, &mut answered);
     }
@@ -2509,7 +2509,7 @@ fn reused() -> Result<String, String> {
     let first = sender_under(1, [9; 16]);
     let mut held = vec![vec![first.clone()], vec![first]];
     for (end, held) in world.ends.iter_mut().zip(&held) {
-        end.keyrings(&[tip(held)]);
+        drop(end.keyrings(&[tip(held)]));
     }
     let mut sent = [0; 2];
     let settle = |world: &mut World, held: &mut [Vec<KeyringSender>], sent: &mut [u64; 2]| {
@@ -2523,7 +2523,7 @@ fn reused() -> Result<String, String> {
     settle(&mut world, &mut held, &mut sent);
     if let (Some(end), Some(at)) = (world.ends.first_mut(), held.first_mut()) {
         at.push(sender_under(1, [10; 16]));
-        end.keyrings(&[tip(at)]);
+        drop(end.keyrings(&[tip(at)]));
     }
     settle(&mut world, &mut held, &mut sent);
     let counts: Vec<usize> = held.iter().map(Vec::len).collect();
@@ -2634,7 +2634,7 @@ fn lost(_: &Path) -> Result<String, String> {
     let before = world.shows(1, "n0", "title");
     let signer = seed(1).ok_or("no seed")?;
     if let Some(end) = world.ends.get_mut(0) {
-        end.rejected(first, &mut |statement| signer.said(statement));
+        drop(end.rejected(first, &mut |statement| signer.said(statement)));
     }
     let lost = world.pump_dropping(0);
     world.cut(0, 1);
@@ -2642,7 +2642,7 @@ fn lost(_: &Path) -> Result<String, String> {
         end.frame(&[named("n1", "title")], applied, &mut sign(1));
         let mut marks = sequence::room::Marks::default();
         marks.take(&scope(), author(1), 1);
-        end.land(&[(
+        drop(end.land(&[(
             "notes",
             "n1",
             &[(
@@ -2651,8 +2651,8 @@ fn lost(_: &Path) -> Result<String, String> {
                 [("title".to_owned(), None)].to_vec(),
                 None,
             )],
-        )]);
-        end.answered(applied);
+        )]));
+        drop(end.answered(applied));
         end.fault().map_err(|error| error.to_string())?;
     }
     let kept = world.ends.first().map_or(usize::MAX, Stream::rejections);
@@ -2845,21 +2845,23 @@ fn spoke(reopened: &mut Stream) -> Result<(u64, u64), String> {
     let own = work() - before;
     reopened.effects().for_each(drop);
     let sent = reopened.counts.bodies + reopened.counts.headers;
-    reopened.linked(9, &key(1));
-    reopened.received(
-        9,
-        Message::Hello {
-            vector: Vec::new(),
-            log: (
-                reopened
-                    .room(storage::room::Room::successions)
-                    .unwrap_or_default(),
-                reopened
-                    .room(storage::room::Room::length)
-                    .unwrap_or_default(),
-            ),
-            first: 0,
-        },
+    drop(reopened.linked(9, &key(1)));
+    drop(
+        reopened.received(
+            9,
+            Message::Hello {
+                vector: Vec::new(),
+                log: (
+                    reopened
+                        .room(storage::room::Room::successions)
+                        .unwrap_or_default(),
+                    reopened
+                        .room(storage::room::Room::length)
+                        .unwrap_or_default(),
+                ),
+                first: 0,
+            },
+        ),
     );
     let hello = reopened.counts.bodies + reopened.counts.headers - sent;
     Ok((own, hello))
@@ -2900,7 +2902,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
         let [_, _, writes] = touched(&mut || {
             if at % 10 == 9 {
                 let before = work();
-                taker.land(&[(
+                drop(taker.land(&[(
                     "notes",
                     "n0",
                     &[(
@@ -2909,7 +2911,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
                         [("title".to_owned(), None)].to_vec(),
                         None,
                     )],
-                )]);
+                )]));
                 landed += work() - before;
             }
             taker.fault().map_err(|error| error.to_string())
@@ -2934,7 +2936,7 @@ fn reopened_at(dir: &Path, n: usize) -> Result<[u64; 11], String> {
     let before = work();
     let mut read = 0;
     let [points, scans, _] = touched(&mut || {
-        read = reopened.restore().map_err(|error| error.to_string())?;
+        read = reopened.restore().map_err(|error| error.to_string())?.0;
         Ok(())
     })?;
     let reopen = work() - before;
@@ -3042,21 +3044,21 @@ fn epoch(dir: &Path) -> Result<String, String> {
     let failed = |error: StorageError| error.to_string();
     let store = open(&home).map_err(failed)?;
     let (mut writer, mut taker) = (bodied(memory(), 1), bodied(Arc::clone(&store), 2));
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     let title = [("title".to_owned(), None)];
     let unmarked = sequence::room::Marks::default();
-    taker.land(&[(
+    drop(taker.land(&[(
         "notes",
         "m",
         &[(String::new(), unmarked.clone(), title.to_vec(), None)],
-    )]);
-    taker.land(&[(
+    )]));
+    drop(taker.land(&[(
         "notes",
         "m",
         &[("body".to_owned(), unmarked.clone(), [].to_vec(), None)],
-    )]);
+    )]));
     taker.fault().map_err(failed)?;
     let body = Named {
         own: true,
@@ -3084,16 +3086,16 @@ fn epoch(dir: &Path) -> Result<String, String> {
     carried(&mut writer, &mut taker);
     let mut marks = sequence::room::Marks::default();
     marks.take(&scope(), author(1), arrival.header.turn);
-    taker.land(&[(
+    drop(taker.land(&[(
         "notes",
         "m",
         &[(String::new(), marks, title.to_vec(), Some(opened))],
-    )]);
-    taker.land(&[(
+    )]));
+    drop(taker.land(&[(
         "notes",
         "m",
         &[("body".to_owned(), unmarked, [].to_vec(), Some(opened))],
-    )]);
+    )]));
     taker.fault().map_err(failed)?;
     let edit = [named("m", "title"), body];
     writer
@@ -3107,7 +3109,7 @@ fn epoch(dir: &Path) -> Result<String, String> {
     drop(store);
     let store = open(&home).map_err(failed)?;
     let mut reopened = bodied(Arc::clone(&store), 2);
-    reopened.restore().map_err(failed)?;
+    drop(reopened.restore().map_err(failed)?);
     let after = (
         reopened.presence("notes", "m"),
         world_shows(&mut reopened, "m"),
@@ -3126,8 +3128,8 @@ fn epoch(dir: &Path) -> Result<String, String> {
 /// undecided departures of it.
 fn stands_at(k: u8) -> Result<u64, String> {
     let (mut writer, mut taker) = (end(1, 2), end(2, 2));
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     for at in 0..k {
         let mut moved = vec![named("m", "title")];
@@ -3204,8 +3206,8 @@ fn judged_at(n: u32) -> Result<(u64, bool), String> {
     if !unbeaten.is_empty() {
         return Err(format!("a departure no one beat is lost at {n}"));
     }
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     taker
         .frame(&[departure("m")], Principal::default(), &mut sign(2))
@@ -3358,7 +3360,7 @@ fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
             .collect();
         let (usage, back) = bench_trace::HEAP.measure(|| {
             for bytes in &sends {
-                taker.bytes(2, bytes);
+                drop(taker.bytes(2, bytes));
             }
             taker
                 .effects()
@@ -3375,7 +3377,7 @@ fn carried(writer: &mut Stream, taker: &mut Stream) -> i64 {
             return live;
         }
         for bytes in back {
-            writer.bytes(1, &bytes);
+            drop(writer.bytes(1, &bytes));
         }
     }
 }
@@ -3404,8 +3406,8 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
     let (mut writer, mut taker) = (end(1, 2), end_on(Arc::clone(&store), 2, 2));
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     for at in 0..4 {
         writer.frame(
@@ -3435,7 +3437,7 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                         author(1),
                         u32::try_from(row + 5).unwrap_or(u32::MAX),
                     );
-                    taker.land(&[(
+                    drop(taker.land(&[(
                         "notes",
                         &format!("r{row}"),
                         &[(
@@ -3444,7 +3446,7 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
                             [("title".to_owned(), None)].to_vec(),
                             None,
                         )],
-                    )]);
+                    )]));
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
                 taker.fault()
@@ -3470,8 +3472,8 @@ fn resident_at(dir: &Path, n: usize) -> Result<(i64, usize), String> {
 fn undecided_at(n: usize) -> (i64, i64, Vec<(&'static str, i64)>) {
     let store = memory();
     let (mut writer, mut taker) = (end(1, 2), end_on(Arc::clone(&store), 2, 2));
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     let mut live = 0;
     let mut before = (0, Vec::new());
@@ -3563,8 +3565,8 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
     std::fs::remove_dir_all(&home).ok();
     let store = open(&home).map_err(|error| error.to_string())?;
     let (mut writer, mut taker) = (end(1, 2), end_on(Arc::clone(&store), 2, 2));
-    writer.linked(1, &key(2));
-    taker.linked(2, &key(1));
+    drop(writer.linked(1, &key(2)));
+    drop(taker.linked(2, &key(1)));
     carried(&mut writer, &mut taker);
     let arrival = |row: &str| {
         let mut moved = vec![named(row, "title")];
@@ -3609,7 +3611,7 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                         u32::try_from(row + 5).unwrap_or(u32::MAX),
                     );
                     let epoch = epochs.get(row).copied();
-                    taker.land(&[(
+                    drop(taker.land(&[(
                         "notes",
                         &id,
                         &[(
@@ -3618,7 +3620,7 @@ fn moved_at(dir: &Path, n: usize) -> Result<Moved, String> {
                             [("title".to_owned(), None)].to_vec(),
                             epoch,
                         )],
-                    )]);
+                    )]));
                 }
                 drop(taker.shown(&std::collections::BTreeSet::new(), &|_, _| false));
                 taker.fault()
@@ -4445,8 +4447,8 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         ),
     );
     let mut peer = end(2, 2);
-    peer.linked(1, &key(1));
-    device.linked(2, &key(2));
+    drop(peer.linked(1, &key(1)));
+    drop(device.linked(2, &key(2)));
     carried(&mut peer, &mut device);
     let mut title = named(&x, "title");
     title.value = Some(value::Value::String("p".to_owned()));
@@ -4459,14 +4461,15 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
         &mut sign(2),
     );
     carried(&mut peer, &mut device);
-    store
-        .rooms()
-        .event(|event| {
-            let again = event.unswitch()?.into_iter().collect();
-            device.again_in(event, &again)
-        })
-        .map_err(|error| error.to_string())?;
-    drop(device.rendered());
+    drop(
+        store
+            .rooms()
+            .event(|event| {
+                let again = event.unswitch()?.into_iter().collect();
+                device.again_in(event, &again)
+            })
+            .map_err(|error| error.to_string())?,
+    );
     if field(&store, &x, "title") != "Some(String(\"p\"))" {
         return Err(format!(
             "account 2's write renders x's title {}",
@@ -4478,23 +4481,24 @@ fn unrendered_at(dir: &Path, rolled: bool) -> Result<(usize, usize, String), Str
     let units: [storage::room::Unit; 1] = [(String::new(), marks, Vec::new(), None)];
     let rows: [(&str, &str, &[storage::room::Unit]); 1] = [("notes", &x, &units)];
     let undone = store.rooms().event(|event| {
-        device.lend_in(event, |_, order| {
+        drop(device.lend_in(event, |_, order| {
             order.land(&rows);
             if !rolled {
                 order
                     .facts
                     .fail(failed("the bench failed the landing's event"));
             }
-        })?;
-        Err::<(), _>(failed("the bench rolled the landing's commit back"))
+        })?);
+        Err::<remote::link::room::Moved, _>(failed("the bench rolled the landing's commit back"))
     });
-    drop(undone);
-    let reported = device.rendered().0.len();
-    store
+    let reported = undone.map_or(0, |moved| moved.rows.len());
+    let after = store
         .rooms()
         .event(|event| device.lend_in(event, |_, order| order.land(&rows)))
-        .map_err(|error| error.to_string())?;
-    let after = device.rendered().0.len();
+        .map_err(|error| error.to_string())?
+        .1
+        .rows
+        .len();
     Ok((reported, after, field(&store, &x, "title")))
 }
 
@@ -4517,7 +4521,7 @@ fn regrown_at(dir: &Path, rolled: bool) -> Result<(bool, usize), String> {
     .map_err(failed)?;
     device.user(root(2), "user 2");
     let mut peer = end(2, 2);
-    peer.order(|room, landings| room.extend(era, [1; 32], landings));
+    drop(peer.order(|room, landings| room.extend(era, [1; 32], landings)));
     joined(&store, &mut device, &mut peer)?;
     let (mut naming, mut sent) = (true, Vec::new());
     carry(&store, &mut device, &mut peer, &mut naming, &mut sent)?;
@@ -4533,7 +4537,7 @@ fn regrown_at(dir: &Path, rolled: bool) -> Result<(bool, usize), String> {
         .grown(&store, seat(), (&key(1), &[1; 32]), (Vec::new(), grown))
         .map_err(failed)?;
     drop(device.turn(&store, kernel::Reach::Open(None)));
-    peer.order(|room, landings| room.extend(era, [2; 32], landings));
+    drop(peer.order(|room, landings| room.extend(era, [2; 32], landings)));
     peer.frame(&[named("n1", "title")], Principal::default(), &mut sign(2));
     let frame = peer
         .room(|room| room.frame(author(2), 0))
@@ -4618,14 +4622,14 @@ fn spared(dir: &Path) -> Result<String, String> {
         if let Some((far, at)) = world.far.get(&(1, link)).copied()
             && let Some(end) = world.ends.get_mut(far)
         {
-            end.bytes(at, &bytes);
+            drop(end.bytes(at, &bytes));
         }
     }
     world.writes(0, 1, "n0");
     if let Some(end) = world.ends.get_mut(0) {
         end.fail();
         drop(end.fault());
-        end.order(|_, _| ());
+        drop(end.order(|_, _| ()));
     }
     world.pump();
     let (own, relayed) = (world.shows(2, "n0", "title"), world.shows(2, "n1", "title"));
@@ -4726,7 +4730,7 @@ fn claim() -> Result<String, String> {
     let mut marks = sequence::room::Marks::default();
     marks.take(&scope(), author(3), claimed.header.turn);
     for end in &mut world.ends {
-        end.land(&[(
+        drop(end.land(&[(
             "notes",
             "n0",
             &[(
@@ -4735,7 +4739,7 @@ fn claim() -> Result<String, String> {
                 [("title".to_owned(), None)].to_vec(),
                 None,
             )],
-        )]);
+        )]));
     }
     let landed: Vec<Option<Presence>> = world
         .ends

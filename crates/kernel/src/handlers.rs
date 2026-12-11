@@ -259,6 +259,8 @@ pub(crate) struct Commit {
     pub(crate) removed: Vec<(String, Value)>,
     /// [`crate::handlers::state::State::moved`].
     pub(crate) moved: Vec<(String, String, Value)>,
+    /// docs/spec/sync/peers.yaml, Released, Ranked
+    pub(crate) rendered: remote::link::room::Moved,
 }
 
 impl Ran {
@@ -1516,7 +1518,7 @@ impl Handlers {
         let systems = system_rows(&effects);
         let commit_ts = pending(&value);
         let (store, rooms) = (cx.store, &mut *cx.rooms);
-        let mut ranked = Vec::new();
+        let mut rendered = remote::link::room::Moved::default();
         let finished = store.run().projected(
             RunFinish::Returned {
                 result: recorded.then(|| value.clone()),
@@ -1525,7 +1527,7 @@ impl Handlers {
                 changes: true,
             },
             &mut |event, mutation, written| {
-                ranked.extend(rooms.committed(event, (mutation, written))?);
+                rendered.join(rooms.committed(event, (mutation, written))?);
                 Ok(())
             },
         );
@@ -1548,7 +1550,7 @@ impl Handlers {
             _ => bytes,
         };
         let mut change = watch_change(finished.changes, finished.changed_tables, systems);
-        if let Err(error) = reranked(store, &mut change, ranked) {
+        if let Err(error) = reranked(store, &mut change, std::mem::take(&mut rendered.rows)) {
             return Ran::failed(typed(error));
         }
         Ran {
@@ -1560,6 +1562,7 @@ impl Handlers {
                 pushed,
                 removed: std::mem::take(&mut state.removed),
                 moved: std::mem::take(&mut state.moved),
+                rendered,
             }),
             value: (!resolved).then_some(value),
             loading: false,
@@ -2196,6 +2199,7 @@ impl Handlers {
             pushed: None,
             removed: Vec::new(),
             moved: Vec::new(),
+            rendered: remote::link::room::Moved::default(),
         });
         Ok(Value::String(job.job_id))
     }
@@ -2223,6 +2227,7 @@ impl Handlers {
             pushed: None,
             removed: Vec::new(),
             moved: Vec::new(),
+            rendered: remote::link::room::Moved::default(),
         });
         Ok(Value::Null)
     }
@@ -2287,6 +2292,7 @@ impl Handlers {
             pushed: None,
             removed: Vec::new(),
             moved: Vec::new(),
+            rendered: remote::link::room::Moved::default(),
         });
         Ok(Value::String(written.storage_id))
     }

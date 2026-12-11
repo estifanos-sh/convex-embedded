@@ -4,7 +4,7 @@ use storage::room::Order;
 
 use super::types::{Message, Named};
 use super::wired::{Wired, body};
-use super::{BOUND, Next, Out, Stream};
+use super::{BOUND, Moved, Next, Out, Stream};
 
 impl Stream {
     /// `message` as the wire carries it: its length, then its body, a frame's writes named.
@@ -36,10 +36,10 @@ impl Stream {
     /// write naming a table the device's schema gives the room with its field's kind as that schema
     /// declares it, before [`Self::received`] takes it. A message past the bound, bytes that do not
     /// decode, a frame that does not verify or one malformed against the schema faults the link.
-    pub fn bytes(&mut self, link: u32, bytes: &[u8]) {
+    pub fn bytes(&mut self, link: u32, bytes: &[u8]) -> Moved {
         self.counts.bytes_in += bytes.len() as u64;
         let Some(far) = self.links.get_mut(&link) else {
-            return;
+            return Moved::default();
         };
         far.inbound.extend(bytes);
         let mut messages = Vec::new();
@@ -61,14 +61,17 @@ impl Stream {
             }
         }
         far.inbound.settle(&mut self.counts.copied);
+        let mut moved = Moved::default();
         if !messages.is_empty() {
-            fault = self
-                .lend(|stream, order| stream.wired(order, link, messages, fault))
-                .unwrap_or(fault);
+            let (wired, shown) =
+                self.lend(|stream, order| stream.wired(order, link, messages, fault));
+            fault = wired.unwrap_or(fault);
+            moved = shown;
         }
         if fault {
             self.part(link);
         }
+        moved
     }
 
     /// docs/spec/sync/peers.yaml, Signed, Bounded
