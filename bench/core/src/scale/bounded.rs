@@ -49,6 +49,7 @@ fn object(fields: Vec<(&str, Value)>) -> Value {
 }
 
 /// The process's `phys_footprint` and its peak, as `/usr/bin/footprint` reads them.
+#[cfg(target_vendor = "apple")]
 fn footprint() -> Result<(i64, i64), String> {
     let pid = std::process::id().to_string();
     let out = Command::new("/usr/bin/footprint")
@@ -88,6 +89,20 @@ fn malloced() -> usize {
 #[cfg(not(target_vendor = "apple"))]
 const fn malloced() -> usize {
     0
+}
+
+/// The process's resident set and its peak, as `/proc/self/status` states them.
+#[cfg(not(target_vendor = "apple"))]
+fn footprint() -> Result<(i64, i64), String> {
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|error| error.to_string())?;
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.trim().trim_end_matches(" kB").parse::<i64>().ok())
+            .map_or(-1, |kib| kib.saturating_mul(1024))
+    };
+    Ok((field("VmRSS:"), field("VmHWM:")))
 }
 
 /// One shape, in this process: prints its `bounded` line.
