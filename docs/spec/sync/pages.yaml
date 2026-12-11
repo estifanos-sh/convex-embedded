@@ -35,6 +35,8 @@ Watch:
     the deployment knows of what the device holds, and a digest in their place would answer one
     changed row with every row whole; a watch held again after one row changes costs its page's
     fingerprints, eight bytes a row, on the wire and in the turn that takes it up (principles.Cost).
+    Its followed fields' entries are rebuilt from the store for every member that has one, about
+    three reads each, for they move without the member's fingerprint moving: the same linear price.
     It answers every row's fingerprint in page order, a withheld row's only where its withheld rows
     are not those it names (Withholds), and the rows it returns that are not among those it names,
     with the part when its hash differs from the one it names; only that it holds
