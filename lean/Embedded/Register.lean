@@ -746,7 +746,7 @@ structure Replica where
 
 /-- A replica's frames reach the deployment in its own order and its stamps rise (R3), so each
 frame still to come is stamped past what it admitted. -/
-def Rising (rs : List Replica) : Prop := ∀ x ∈ rs, ∀ L ∈ x.later, x.admitted < L
+def Upward (rs : List Replica) : Prop := ∀ x ∈ rs, ∀ L ∈ x.later, x.admitted < L
 
 def lowest (m : Nat) (l : List Replica) : Nat := l.foldl (fun m x => min m x.admitted) m
 
@@ -775,7 +775,7 @@ theorem front_le : ∀ (rs : List Replica), ∀ x ∈ rs, front rs ≤ x.admitte
     · exact (lowest_le xs y.admitted).1
     · exact (lowest_le xs x.admitted).2 y hy
 
-theorem front_below (rs : List Replica) (hr : Rising rs) :
+theorem front_below (rs : List Replica) (hr : Upward rs) :
     ∀ x ∈ rs, ∀ L ∈ x.later, front rs < L :=
   fun x hx L hL => Nat.lt_of_le_of_lt (front_le rs x hx) (hr x hx L hL)
 
@@ -790,7 +790,7 @@ def Later (P : Nat) (rs : List Replica) (e : Eff V) : Prop :=
 replicas change no later result: every op still to come is above the front (`collect_fold`). A
 replica the deployment has not listed is outside `rs`, and its first frames are the stated limit
 (a reset that never saw the collected one, ordered by commit). -/
-theorem front_collects (P : Nat) (rs : List Replica) (hr : Rising rs) (l : List (Eff V))
+theorem front_collects (P : Nat) (rs : List Replica) (hr : Upward rs) (l : List (Eff V))
     (hl : ∀ e ∈ l, Later P rs e) (s : Slot V) :
     collect P (front rs) (fold l s) = collect P (front rs) (fold l (collect P (front rs) s)) := by
   refine collect_fold P (front rs) l s ?_
@@ -956,7 +956,7 @@ example : admissible (cap + 1) = false := by decide
 
 /-- **C4 Clock.** A device whose clock absorbed the front `F` its answer carries stamps its next
 frame past `F`, below the cap: every frame it sends after is `Above` the front, which is what
-`collect_fold` asks of the ops still to come (R3 `Rising` for this replica). -/
+`collect_fold` asks of the ops still to come (R3 `Upward` for this replica). -/
 theorem clock_absorbs_front (clock F : Nat) (hF : F < cap) : F < stamp (max clock F) := by
   unfold stamp; omega
 
@@ -1139,7 +1139,7 @@ def climbs (t : Tree) : Nat → Option Nat → Bool
     | some p => climbs t n p
     | none => false
 
-def standing (t : Tree) (x : Option Nat) : Bool := climbs t (t.length + 1) x
+def rooted (t : Tree) (x : Option Nat) : Bool := climbs t (t.length + 1) x
 
 /-- The entries the walk from `x` to its root reads, within `n` steps: each node's on the way,
 the first that holds none included, where the walk ends. -/
@@ -1156,10 +1156,10 @@ the parent stands; the walk from its node, then a move's from its new parent onc
 stands. A walk climbs from a node to its parent, so an op reads the entry of every node above the
 one it names (`docs/spec/sync/peers.yaml, Waited`: "its parent ... read"). -/
 def TOp.reads (t : Tree) : TOp → List Nat
-  | .put x p => climbed t (t.length + 1) p ++ if standing t p then [x] else []
+  | .put x p => climbed t (t.length + 1) p ++ if rooted t p then [x] else []
   | .drop x | .mark x => climbed t (t.length + 1) (some x)
   | .move x p _ => climbed t (t.length + 1) (some x) ++
-    if standing t (some x) then climbed t (t.length + 1) p else []
+    if rooted t (some x) then climbed t (t.length + 1) p else []
 
 /-- Whether the walk from `y` to its root meets `x`, within `n` steps. -/
 def meets (t : Tree) (x : Nat) : Nat → Option Nat → Bool
@@ -1172,14 +1172,14 @@ def meets (t : Tree) (x : Nat) : Nat → Option Nat → Bool
 /-- Whether a move of `x` under `p` moves its node: the node and its new parent stand, and the
 parent stands nowhere under the node. -/
 def tmoves (t : Tree) (x : Nat) (p : Option Nat) : Bool :=
-  standing t (some x) && standing t p && !meets t x (t.length + 1) p
+  rooted t (some x) && rooted t p && !meets t x (t.length + 1) p
 
 /-- The deployment's fold of one op: a put under a parent that does not stand, a drop of a
 node that does not, or a move of one that does not, under a parent that does not or that it
 would close a cycle with (`docs/spec/fields/conflicts.yaml, Cycle`), is no work. -/
 def tstep (t : Tree) : TOp → Tree
-  | .put x p => if standing t p && (t.lookup x).isNone then (x, p) :: t else t
-  | .drop x => if standing t (some x) then t.filter (·.1 != x) else t
+  | .put x p => if rooted t p && (t.lookup x).isNone then (x, p) :: t else t
+  | .drop x => if rooted t (some x) then t.filter (·.1 != x) else t
   | .move x p _ => if tmoves t x p then t.map fun (y, q) => if y == x then (y, p) else (y, q) else t
   | .mark _ => t
 
@@ -1189,8 +1189,8 @@ def tfold (l : List TOp) : Tree := l.foldl tstep []
 parent that stands, a dropped or changed node that stands, a moved node `tmoves` moves. A framed
 move or change a floor skips still writes its node's entry, whose floor its fold read. -/
 def TOp.writes (t : Tree) : TOp → List Nat
-  | .put x p => if standing t p then [x] else []
-  | .drop x | .mark x => if standing t (some x) then [x] else []
+  | .put x p => if rooted t p then [x] else []
+  | .drop x | .mark x => if rooted t (some x) then [x] else []
   | .move x p _ => if tmoves t x p then [x] else []
 
 /-- Each item's floor: the principal and rank of the framed move that stands at it. -/
@@ -1216,7 +1216,7 @@ def fstep (w : Who) (s : FTree) : TOp → FTree
     if !blocks (s.2.lookup x) w && tmoves s.1 x p then
       (tstep s.1 (.move x p was), s.2.set x (w.moves (s.2.lookup x)))
     else s
-  | .drop x => (tstep s.1 (.drop x), if standing s.1 (some x) then s.2.set x none else s.2)
+  | .drop x => (tstep s.1 (.drop x), if rooted s.1 (some x) then s.2.set x none else s.2)
   | .put x p => (tstep s.1 (.put x p), s.2)
   | .mark x => (tstep s.1 (.mark x), s.2)
 
@@ -1235,7 +1235,7 @@ theorem fstep_plain (s : FTree) (o : TOp) : (fstep .plain s o).1 = tstep s.1 o :
 def ffold (l : List (Who × TOp)) (s : FTree) : FTree := l.foldl (fun s (w, o) => fstep w s o) s
 
 /-- The nodes `1`, `2` and `3` the fold leaves standing. -/
-def shown (t : Tree) : List Nat := [1, 2, 3].filter fun x => standing t (some x)
+def shown (t : Tree) : List Nat := [1, 2, 3].filter fun x => rooted t (some x)
 
 /-- The entries ops `l` read, folded in order over the index `t`, each over the index the ops
 before it left. -/
@@ -1297,7 +1297,7 @@ def mbases : List Tree := [[(2, none), (1, none)], [(2, some 1), (1, none)], [(1
 
 /-- The nodes `1` and `2` the fold leaves standing, each beside its parent. -/
 def placedAt (t : Tree) : List (Nat × Option Nat) :=
-  [1, 2].filterMap fun x => if standing t (some x) then (t.lookup x).map (x, ·) else none
+  [1, 2].filterMap fun x => if rooted t (some x) then (t.lookup x).map (x, ·) else none
 
 /-- **The narrow wait is sound over moves.** Over both nodes standing, as roots or one under the
 other, every placed op `b` and own op `a` its author wrote after it, a move among them included,
@@ -1328,7 +1328,7 @@ def fbases : List FTree :=
 /-- The nodes `1` and `2` placed, and the floors of those that stand: a retracted node's floor
 stays with its entry, which no op reaches again. -/
 def flooredAt (s : FTree) : List (Nat × Option Nat) × List (Option (Nat × Rank)) :=
-  (placedAt s.1, [1, 2].map fun x => if standing s.1 (some x) then s.2.lookup x else none)
+  (placedAt s.1, [1, 2].map fun x => if rooted s.1 (some x) then s.2.lookup x else none)
 
 /-- **The narrow wait is sound under the floor.** Over every base and floor, a placed op `b` and
 an own op `a` its author wrote after it, both the principal's framed ops and `a` ranked above,

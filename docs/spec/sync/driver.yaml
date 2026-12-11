@@ -97,7 +97,7 @@ Modified:
 Reset:
   rule: >-
     Where the session's `reset` stands: clear while the identity read's last answer did not say
-    `resetting`, answered once it did; refused once the deployment refused the `reset` sent while
+    `reset`, answered once it did; refused once the deployment refused the `reset` sent while
     the read was clear, and contested once it refused one while the read had answered, each until
     the read's next answer or the next connection sends it again, which leaves it clear or answered
     as the read last said.

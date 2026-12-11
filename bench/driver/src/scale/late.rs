@@ -5,7 +5,7 @@
 //!   refuses the session (an `AuthError`, then a provider that answers the forced token with none).
 //!   The late token then authenticates nothing: no `Authenticate` names it, and the session reads
 //!   signed out (docs/spec/sync/auth/switch.yaml, Refused).
-//! - `reset`: the identity read answers `resetting`, the deployment refuses the `reset` the session
+//! - `reset`: the identity read answers `reset`, the deployment refuses the `reset` the session
 //!   sent, and the read's next answer says no reset runs: the refused `reset` goes again, once
 //!   (docs/spec/sync/reset.md, Begin).
 
@@ -167,14 +167,14 @@ fn reset(dir: &Path) -> Result<(usize, usize), String> {
     );
     let (query, set) = identity_read(&driver.effects()).ok_or("the session read no identity")?;
     let quiet = signed_out();
-    let running = quiet.replacen('{', r#"{"resetting":"running","#, 1);
+    let running = quiet.replacen('{', r#"{"reset":"running","#, 1);
     let mut feed = |text: &str| {
         driver.input(now, Input::Frame { socket, text });
         driver.effects()
     };
     let first = resets(&feed(&identified(query, (0, set), 0, &running)));
     let [request] = first[..] else {
-        return Err(format!("a resetting answer sent {} resets", first.len()));
+        return Err(format!("a reset answer sent {} resets", first.len()));
     };
     let refusal = format!(
         r#"{{"type":"MutationResponse","requestId":{request},"success":false,"result":"refused"}}"#

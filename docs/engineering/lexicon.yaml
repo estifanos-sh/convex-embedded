@@ -99,8 +99,9 @@ Nouns:
     a past participle (`Open`, `Fenced`, `Asked`, `Queued`), never an "-ing" word. The one
     exception is a name Convex itself spells, kept as Convex spells it: its sync protocol, its
     public client API, the convex-mobile SDK shape (`AuthLoading`, `Encoding.swift`,
-    `Decoding.swift`), and the states of its system tables (a scheduled function's `pending`). The
-    nouns the types took:
+    `Decoding.swift`), and the states of its system tables (a scheduled function's `pending`). A
+    spec file, a rule, and a Lean type, constructor or definition are held to it too. The nouns the
+    types took:
     `Abort`,
     `Absorption`,
     `Accepted`,

@@ -44,18 +44,18 @@ deriving Repr
 
 mutual
 /-- The levels of arrays and objects a value nests, as `Value::nesting`. -/
-def nesting : Value → Nat
+def depthOf : Value → Nat
   | .scalar => 0
   | .array xs => 1 + deepest xs
   | .object fs => 1 + deepestOf fs
 
 def deepest : List Value → Nat
   | [] => 0
-  | x :: xs => max (nesting x) (deepest xs)
+  | x :: xs => max (depthOf x) (deepest xs)
 
 def deepestOf : List (String × Value) → Nat
   | [] => 0
-  | (_, x) :: fs => max (nesting x) (deepestOf fs)
+  | (_, x) :: fs => max (depthOf x) (deepestOf fs)
 end
 
 /-- A field's kind: `scalar` a text or a count, `plain` a value placed whole, `map` an `e.object`
@@ -94,11 +94,11 @@ inductive Render : Kind → List Value → Value → Prop
       (∀ x ∈ xs, Render κ (items A) x) →
       Render (.list κ) A (.array xs)
 
-theorem le_deepest {x : Value} : ∀ {xs : List Value}, x ∈ xs → nesting x ≤ deepest xs
+theorem le_deepest {x : Value} : ∀ {xs : List Value}, x ∈ xs → depthOf x ≤ deepest xs
   | _ :: _, .head _ => by simp only [deepest]; omega
   | _ :: _, .tail _ h => by have := le_deepest h; simp only [deepest]; omega
 
-theorem deepest_le {m : Nat} : ∀ {xs : List Value}, (∀ x ∈ xs, nesting x ≤ m) → deepest xs ≤ m
+theorem deepest_le {m : Nat} : ∀ {xs : List Value}, (∀ x ∈ xs, depthOf x ≤ m) → deepest xs ≤ m
   | [], _ => by simp [deepest]
   | x :: xs, h => by
     have hx := h x (.head _)
@@ -106,12 +106,12 @@ theorem deepest_le {m : Nat} : ∀ {xs : List Value}, (∀ x ∈ xs, nesting x �
     simp only [deepest]; omega
 
 theorem le_deepestOf {k : String} {v : Value} :
-    ∀ {fs : List (String × Value)}, (k, v) ∈ fs → nesting v ≤ deepestOf fs
+    ∀ {fs : List (String × Value)}, (k, v) ∈ fs → depthOf v ≤ deepestOf fs
   | _ :: _, .head _ => by simp only [deepestOf]; omega
   | (_, _) :: _, .tail _ h => by have := le_deepestOf h; simp only [deepestOf]; omega
 
 theorem deepestOf_le {m : Nat} :
-    ∀ {fs : List (String × Value)}, (∀ k v, (k, v) ∈ fs → nesting v ≤ m) → deepestOf fs ≤ m
+    ∀ {fs : List (String × Value)}, (∀ k v, (k, v) ∈ fs → depthOf v ≤ m) → deepestOf fs ≤ m
   | [], _ => by simp [deepestOf]
   | (k, x) :: fs, h => by
     have hx := h k x (.head _)
@@ -120,7 +120,7 @@ theorem deepestOf_le {m : Nat} :
 
 /-- A value a written object held at a key nests a level inside the deepest written value. -/
 theorem under_inside {k : String} {w : Value} :
-    ∀ {A : List Value}, w ∈ under k A → nesting w + 1 ≤ deepest A
+    ∀ {A : List Value}, w ∈ under k A → depthOf w + 1 ≤ deepest A
   | [], h => by simp [under] at h
   | a :: as, h => by
     cases a with
@@ -134,12 +134,12 @@ theorem under_inside {k : String} {w : Value} :
       simp only [under, List.mem_append, List.mem_map, List.mem_filter] at h
       rcases h with ⟨⟨j, y⟩, ⟨hm, _⟩, rfl⟩ | h
       · have := le_deepestOf hm
-        simp only [deepest, nesting]; omega
+        simp only [deepest, depthOf]; omega
       · have := under_inside h
         simp only [deepest]; omega
 
 /-- An item a written array held nests a level inside the deepest written value. -/
-theorem items_inside {w : Value} : ∀ {A : List Value}, w ∈ items A → nesting w + 1 ≤ deepest A
+theorem items_inside {w : Value} : ∀ {A : List Value}, w ∈ items A → depthOf w + 1 ≤ deepest A
   | [], h => by simp [items] at h
   | a :: as, h => by
     cases a with
@@ -153,22 +153,22 @@ theorem items_inside {w : Value} : ∀ {A : List Value}, w ∈ items A → nesti
       simp only [items, List.mem_append] at h
       rcases h with h | h
       · have := le_deepest h
-        simp only [deepest, nesting]; omega
+        simp only [deepest, depthOf]; omega
       · have := items_inside h
         simp only [deepest]; omega
 
-theorem container_deep {A : List Value} {a : Value} (ha : a ∈ A) (h : 1 ≤ nesting a) :
+theorem container_deep {A : List Value} {a : Value} (ha : a ∈ A) (h : 1 ≤ depthOf a) :
     1 ≤ deepest A := Nat.le_trans h (le_deepest ha)
 
 /-- A render nests no deeper than the deepest value its rows wrote at its path. -/
 theorem bounded {κ : Kind} {A : List Value} {r : Value} (h : Render κ A r) :
-    nesting r ≤ deepest A := by
+    depthOf r ≤ deepest A := by
   induction h with
-  | scalar => simp [nesting]
+  | scalar => simp [depthOf]
   | plain hv => exact le_deepest hv
   | @map ds A fs held _ plain ih =>
     obtain ⟨a, ha, gs, rfl⟩ := held
-    have one := container_deep ha (by simp [nesting])
+    have one := container_deep ha (by simp [depthOf])
     have fields : deepestOf fs ≤ deepest A - 1 := by
       refine deepestOf_le (fun k v hkv => ?_)
       by_cases declared : ∃ κ, (k, κ) ∈ ds
@@ -178,19 +178,19 @@ theorem bounded {κ : Kind} {A : List Value} {r : Value} (h : Render κ A r) :
           (fun w hw => by have := under_inside hw; omega)
         omega
       · rcases plain k v hkv (fun κ hκ => declared ⟨κ, hκ⟩) with rfl | hv
-        · simp [nesting]
+        · simp [depthOf]
         · have := under_inside hv; omega
-    simp only [nesting]; omega
+    simp only [depthOf]; omega
   | @list κ A xs held _ ih =>
     obtain ⟨a, ha, ys, rfl⟩ := held
-    have one := container_deep ha (by simp [nesting])
+    have one := container_deep ha (by simp [depthOf])
     have each : deepest xs ≤ deepest A - 1 := by
       refine deepest_le (fun x hx => ?_)
       have inner := ih x hx
       have outer := deepest_le (m := deepest A - 1) (xs := items A)
         (fun w hw => by have := items_inside hw; omega)
       omega
-    simp only [nesting]; omega
+    simp only [depthOf]; omega
 
 theorem deepest_mono {A B : List Value} (h : ∀ a ∈ A, a ∈ B) : deepest A ≤ deepest B :=
   deepest_le (fun a ha => le_deepest (h a ha))
@@ -198,7 +198,7 @@ theorem deepest_mono {A B : List Value} (h : ∀ a ∈ A, a ∈ B) : deepest A �
 /-- A fold of any of the rows, in any order, a device's pending rows among them, nests no deeper
 than the deepest value all of them wrote. -/
 theorem subset {κ : Kind} {A B : List Value} {r : Value} (h : Render κ A r)
-    (sub : ∀ a ∈ A, a ∈ B) : nesting r ≤ deepest B :=
+    (sub : ∀ a ∈ A, a ∈ B) : depthOf r ≤ deepest B :=
   Nat.le_trans (bounded h) (deepest_mono sub)
 
 /-- Convex's 16 levels of document nesting (`value::Limits::DOCUMENT_NESTING`). -/
@@ -206,8 +206,8 @@ def bound : Nat := 16
 
 /-- Where every written value at a field's level fits Depth, every render of its rows does. -/
 theorem within {κ : Kind} {A B : List Value} {r b : Value} (level : Nat) (h : Render κ A r)
-    (sub : ∀ a ∈ A, a ∈ B) (written : b ∈ B) (fits : ∀ b ∈ B, level + nesting b ≤ bound) :
-    level + nesting r ≤ bound := by
+    (sub : ∀ a ∈ A, a ∈ B) (written : b ∈ B) (fits : ∀ b ∈ B, level + depthOf b ≤ bound) :
+    level + depthOf r ≤ bound := by
   have hr := subset h sub
   have hb : deepest B ≤ bound - level := deepest_le (fun b hb => by have := fits b hb; omega)
   have := fits b written
@@ -226,7 +226,7 @@ def nestedSecond : Value := .array [node [], node [node []]]
 def nestedMerged : Value := .array [node [node [node []]]]
 
 theorem nested_merges_deeper :
-    (nesting nestedFirst, nesting nestedSecond, nesting nestedMerged) = (5, 5, 7) := by decide
+    (depthOf nestedFirst, depthOf nestedSecond, depthOf nestedMerged) = (5, 5, 7) := by decide
 
 /-- A flat tree's node, `_id` and `parent` scalars beside its fields. -/
 def flat (parented : Bool) : Value :=
@@ -237,7 +237,7 @@ def flatSecond : Value := .array [flat false, flat false, flat true]
 def flatMerged : Value := .array [flat false, flat true, flat true]
 
 theorem flat_merges_level :
-    (nesting flatFirst, nesting flatSecond, nesting flatMerged) = (2, 2, 2) := by decide
+    (depthOf flatFirst, depthOf flatSecond, depthOf flatMerged) = (2, 2, 2) := by decide
 
 /-- The flat merge is a render of the flat tree's kind over the two writes, so `bounded` holds it. -/
 theorem flat_merged_renders :

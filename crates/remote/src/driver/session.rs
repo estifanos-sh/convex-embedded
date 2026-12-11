@@ -1142,13 +1142,13 @@ impl Session {
     /// contract's, or being reset to this one, its reset running or stalled
     /// (docs/spec/sync/reset.md, Identity).
     pub(crate) fn resetting(result: Option<&FunctionResult>) -> bool {
-        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("resetting").is_some_and(|resetting| *resetting != Value::Null)))
+        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("reset").is_some_and(|reset| *reset != Value::Null)))
     }
 
     /// Whether `embedded:pull identity` answered that the reset's slice ended without scheduling
     /// the next (docs/spec/sync/reset.md, Begin).
     pub(crate) fn stalled(result: Option<&FunctionResult>) -> bool {
-        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("resetting").and_then(Value::as_str) == Some("stalled")))
+        matches!(result, Some(FunctionResult::Value(value)) if value.value().is_ok_and(|value| value.get("reset").and_then(Value::as_str) == Some("stalled")))
     }
 
     /// Whether an identity read that says no reset runs names another epoch than the store
@@ -1264,7 +1264,7 @@ impl Session {
             .ok_or_else(|| RemoteError::protocol("the store has read no epoch"))
     }
 
-    /// Begins the reset an identity read answered `resetting`: a deployment whose reset runs, or
+    /// Begins the reset an identity read answered `reset`: a deployment whose reset runs, or
     /// whose state is current, does nothing.
     pub(crate) fn reset(&mut self) -> RemoteResult<()> {
         let args = Object::default()

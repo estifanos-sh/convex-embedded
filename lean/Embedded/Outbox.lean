@@ -356,7 +356,7 @@ def stood (fs : List Laid) (i : Nat) : List (Option Nat) :=
     | _ => none
 
 /-- Each live call and what it stands on, in order. -/
-def standing (fs : List Laid) : List (Nat × List (Option Nat)) :=
+def grounds (fs : List Laid) : List (Nat × List (Option Nat)) :=
   (List.range fs.length).filterMap fun i => match (fs[i]? : Option Laid) with
     | some (Laid.call c _) => if liveAt fs i then some (c, stood fs i) else none
     | _ => none
@@ -391,8 +391,8 @@ example :
     let b := [Laid.base 0 10, .call 0 [0], .base 1 11, .call 1 [1], .settled 0, .call 2 [0]]
     let c := [Laid.base 0 10, .call 0 [0], .settled 0, .base 0 12, .call 1 [0]]
     let d := [Laid.base 0 10, .call 0 [0], .call 5 [], .base 0 12, .call 1 [0], .settled 5]
-    standing (compact a) = standing a ∧ standing (compact b) = standing b ∧
-      standing (compact c) = standing c ∧ standing (compact d) = standing d ∧
+    grounds (compact a) = grounds a ∧ grounds (compact b) = grounds b ∧
+      grounds (compact c) = grounds c ∧ grounds (compact d) = grounds d ∧
       baseLive b 0 = true ∧ baseLive c 0 = false ∧ compact c = [.base 0 12, .call 1 [0]] ∧
       newest (compact d) (compact d).length 0 = some 2 := by
   decide

@@ -27,7 +27,7 @@ which no read but a write ends.
 ## Identity
 
 A refused call rolls back and so begins nothing: the identity read (`embedded:pull` `identity`)
-answers `resetting` while the state is not current or the deployment holds no secret, whose `reset`
+answers `reset` while the state is not current or the deployment holds no secret, whose `reset`
 stamps it (sync/pages.yaml, Sealed), and `stalled` once the job named beside the stamp (Job), a
 slice, a step, or the settle a waiting slice scheduled (Folded), has failed, been canceled, ended
 or gone, rerunning as that job's state moves. A device keeps the read
@@ -43,7 +43,7 @@ On its identity read's first such answer, the first after any that did not say s
 not yet of its contract, a failure, a state not reset), as a deploy rotating the contract answers a
 read that waited on it, and on each `stalled` one after, a device sends
 `embedded:push` `reset`, which begins the reset or reschedules its slice, and keeps its identity
-read subscribed until it answers otherwise, when the last slice moves the stamp: a `resetting`
+read subscribed until it answers otherwise, when the last slice moves the stamp: a `reset`
 answer after a `stalled` one is the slice its own call scheduled running. A `reset` the deployment
 refused wrote nothing, so no answer of the read follows from it: its refusal is reported once in the
 status, typed, and the device sends it again on the read's next answer, whatever it says, or on its

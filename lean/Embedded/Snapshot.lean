@@ -1309,7 +1309,7 @@ field or by a plain column, and a later one shrink it, and a record may flip on 
 left.
 
 A call runs records in runs. A run, after its records ran and before it ends, tries the hold of
-the rows of each record the call tries (`Pushed.judging`, the deployment's `Call.#judging`): its
+the rows of each record the call tries (`Pushed.weighed`, the deployment's `Call.#judging`): its
 held rows no record of the call inserts and the rows the call tried that it writes (`Run.tried`),
 each with the records the call committed to it and the run's own it commits, and ends only on a
 trial that holds; a record that renders a row untried throws, its run rolled back whole, and is
@@ -1322,7 +1322,7 @@ record's held rows are tried rows (`rendered_tried`): no record commits whose ho
 - `untried_torn`: a record of a row the call tried, run untried (candidate b, a trial only for a
   row the call has not judged), leaves the row's hold failing under a committed record. The
   record may write only a plain column of the row (lane wjudgeplain): a row its records write is
-  every row it writes any column of, so `judging` tries it.
+  every row it writes any column of, so `weighed` tries it.
 - `parted_torn`: a run that commits fewer records than its trial held leaves it failing too.
 - `per_record_applies`, `per_run_applies`: a trial for each record of a row re-folds the call's
   earlier records of it, `n (n + 1) / 2` applies for `n` (candidate a, 36 at 8 records, 3240 at
@@ -1365,7 +1365,7 @@ def Pushed.twoRows (p : Pushed Row) : Bool :=
 its run wrote a row the call tried (`#touched`); otherwise only where it has a held row no record
 of the call inserts, and its run rendered untried once (`#unjudged`), it inserts a row, one of
 those rows is one the call tried, or it names two rows' fields. -/
-def Pushed.judging (c : Call Row) (p : Pushed Row) : Bool :=
+def Pushed.weighed (c : Call Row) (p : Pushed Row) : Bool :=
   c.heads &&
     (p.rows.any (fun r => decide (r ∈ c.tried)) ||
       (!p.held.isEmpty &&
@@ -1376,12 +1376,12 @@ def Pushed.judging (c : Call Row) (p : Pushed Row) : Bool :=
 and the rows the call tried that it writes. -/
 def Run.tried (c : Call Row) (run : List (Pushed Row)) : List Row :=
   run.flatMap (fun p =>
-    if p.judging c then p.held ++ p.rows.filter (fun r => decide (r ∈ c.tried)) else [])
+    if p.weighed c then p.held ++ p.rows.filter (fun r => decide (r ∈ c.tried)) else [])
 
 /-- The records of `run` that render a row the call does not try with them: each throws, its run
 rolled back whole, and is tried when it runs again (`#unjudged`). -/
 def Run.unjudged (c : Call Row) (run : List (Pushed Row)) : List (Pushed Row) :=
-  run.filter (fun p => p.renders && !p.judging c)
+  run.filter (fun p => p.renders && !p.weighed c)
 
 /-- One run: thrown back where a record renders untried, else committed whole where its trial
 holds every row it folds, else not at all. -/
@@ -1401,20 +1401,20 @@ def Holds (hold : Row → List Nat → Bool) (c : Call Row) : Prop :=
 def Headless (c : Call Row) : Prop := c.heads = false → c.tried = []
 
 theorem judging_headless (c : Call Row) (p : Pushed Row) (h : c.heads = false) :
-    p.judging c = false := by
-  simp [Pushed.judging, h]
+    p.weighed c = false := by
+  simp [Pushed.weighed, h]
 
 /-- A record with no held row no record of the call inserts, and no row the call tried, is not
 tried. -/
 theorem judging_unborn (c : Call Row) (p : Pushed Row) (hu : p.held = [])
-    (ht : p.rows.any (fun r => decide (r ∈ c.tried)) = false) : p.judging c = false := by
-  simp [Pushed.judging, hu, ht]
+    (ht : p.rows.any (fun r => decide (r ∈ c.tried)) = false) : p.weighed c = false := by
+  simp [Pushed.weighed, hu, ht]
 
 theorem judging_touched (c : Call Row) (p : Pushed Row) (r : Row) (heads : c.heads = true)
-    (hr : r ∈ p.rows) (ht : r ∈ c.tried) : p.judging c = true := by
+    (hr : r ∈ p.rows) (ht : r ∈ c.tried) : p.weighed c = true := by
   have touched : p.rows.any (fun r => decide (r ∈ c.tried)) = true :=
     List.any_eq_true.mpr ⟨r, hr, decide_eq_true ht⟩
-  simp [Pushed.judging, heads, touched]
+  simp [Pushed.weighed, heads, touched]
 
 theorem tried_headless (c : Call Row) (run : List (Pushed Row)) (h : c.heads = false) :
     Run.tried c run = [] := by
@@ -1467,9 +1467,9 @@ theorem step_holds (hold : Row → List Nat → Bool) (c : Call Row) (run : List
             · rw [hh hc] at ht
               exact absurd ht List.not_mem_nil
             · rfl
-          have judging := judging_touched c p r heads hr' ht
+          have weighed := judging_touched c p r heads hr' ht
           have : r ∈ Run.tried c run :=
-            List.mem_flatMap.mpr ⟨p, hp, by simp [judging, hr', ht]⟩
+            List.mem_flatMap.mpr ⟨p, hp, by simp [weighed, hr', ht]⟩
           exact List.all_eq_true.mp trial r this
         · have untouched : ∀ p ∈ run, r ∉ p.rows := fun p hp hr' => touched ⟨p, hp, hr'⟩
           show hold r (logged (c.done ++ run) r) = true
@@ -1503,13 +1503,13 @@ theorem step_rendered (hold : Row → List Nat → Bool) (c : Call Row) (run : L
     · intro p hp hr r hrow
       rcases List.mem_append.mp hp with hd | hn
       · exact List.mem_append_right _ (h p hd hr r hrow)
-      · have judging : p.judging c = true := by
-          cases hj : p.judging c
+      · have weighed : p.weighed c = true := by
+          cases hj : p.weighed c
           · have hu : p ∈ Run.unjudged c run := List.mem_filter.mpr ⟨hn, by simp [hr, hj]⟩
             rw [List.isEmpty_iff.mp quiet] at hu
             exact absurd hu List.not_mem_nil
           · rfl
-        exact List.mem_append_left _ (List.mem_flatMap.mpr ⟨p, hn, by simp [judging, hrow]⟩)
+        exact List.mem_append_left _ (List.mem_flatMap.mpr ⟨p, hn, by simp [weighed, hrow]⟩)
     · exact h
   · exact h
 
@@ -1541,22 +1541,22 @@ def twin : Pushed Nat := ⟨4, [0, 1], [0, 1], [0], false, true⟩
 only once its run rendered untried; one naming two rows' fields, or a plain write of a tried row,
 is tried at once. -/
 theorem judging_cases :
-    lone.judging (⟨false, [], [], [3]⟩ : Call Nat) = false ∧
-      lone.judging (⟨true, [], [], []⟩ : Call Nat) = false ∧
-      lone.judging (⟨true, [], [], [3]⟩ : Call Nat) = true ∧
-      twin.judging (⟨true, [], [], []⟩ : Call Nat) = true ∧
-      plainer.judging (⟨true, [], [1], []⟩ : Call Nat) = false ∧
-      plainer.judging (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
+    lone.weighed (⟨false, [], [], [3]⟩ : Call Nat) = false ∧
+      lone.weighed (⟨true, [], [], []⟩ : Call Nat) = false ∧
+      lone.weighed (⟨true, [], [], [3]⟩ : Call Nat) = true ∧
+      twin.weighed (⟨true, [], [], []⟩ : Call Nat) = true ∧
+      plainer.weighed (⟨true, [], [1], []⟩ : Call Nat) = false ∧
+      plainer.weighed (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
   decide
 
 /-- A row whose hold holds one record and not two: the second grows it past a document's bytes. -/
 def grows : Nat → List Nat → Bool := fun _ ids => ids.length < 2
 
 /-- Candidate (b): the second record of a row the first one's trial judged runs untried, and the
-row's hold fails under both committed; `judging` tries it, a plain write of a tried row. -/
+row's hold fails under both committed; `weighed` tries it, a plain write of a tried row. -/
 theorem untried_torn :
     grows 0 [1] = true ∧ grows 0 (logged [renderer, plainer] 0) = false ∧
-      plainer.judging (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
+      plainer.weighed (⟨true, [renderer], [0], []⟩ : Call Nat) = true := by
   decide
 
 /-- A run that commits a prefix of what its trial held: the trial held both records, and the row
@@ -1742,7 +1742,7 @@ section Reopen
 def through (ls : List Nat) (s : Nat) (m : Nat) : Bool := (ls.take s).contains m
 
 /-- What the device holds of the field at `s`: the state through `s` with its own records. -/
-def holding (ls own : List Nat) (s : Nat) (m : Nat) : Bool := through ls s m || own.contains m
+def heldAt (ls own : List Nat) (s : Nat) (m : Nat) : Bool := through ls s m || own.contains m
 
 /-- A write of `w` diffed against `base`, applied to the view `v`: each member `w` holds and the
 base does not is added, each the base holds and `w` does not is taken out. -/
@@ -1750,7 +1750,7 @@ def applied (v base w : Nat → Bool) (m : Nat) : Bool :=
   (v m && !(base m && !w m)) || (w m && !base m)
 
 /-- The handler read the document, the state at `s`, and added `mine`. -/
-def wrote (ls own : List Nat) (s mine : Nat) (m : Nat) : Bool := holding ls own s m || m == mine
+def wrote (ls own : List Nat) (s mine : Nat) (m : Nat) : Bool := heldAt ls own s m || m == mine
 
 /-- A state through `s` is held through the head too: landings only add. -/
 theorem through_head (ls : List Nat) (s m : Nat) (h : through ls s m = true) :
@@ -1758,30 +1758,30 @@ theorem through_head (ls : List Nat) (s m : Nat) (h : through ls s m = true) :
   simp only [through, List.take_length, List.contains_iff_mem] at h ⊢
   exact List.mem_of_mem_take h
 
-theorem based_keeps (ls own : List Nat) (s mine m : Nat) (hv : holding ls own ls.length m = true) :
-    applied (holding ls own ls.length) (holding ls own s) (wrote ls own s mine) m = true ∧
-      applied (holding ls own ls.length) (holding ls own s) (wrote ls own s mine) mine = true := by
+theorem based_keeps (ls own : List Nat) (s mine m : Nat) (hv : heldAt ls own ls.length m = true) :
+    applied (heldAt ls own ls.length) (heldAt ls own s) (wrote ls own s mine) m = true ∧
+      applied (heldAt ls own ls.length) (heldAt ls own s) (wrote ls own s mine) mine = true := by
   constructor
-  · cases hb : holding ls own s m <;> simp [applied, wrote, hv, hb]
-  · cases hb : holding ls own s mine
+  · cases hb : heldAt ls own s m <;> simp [applied, wrote, hv, hb]
+  · cases hb : heldAt ls own s mine
     · simp [applied, wrote, hb]
-    · have hv : holding ls own ls.length mine = true := by
-        simp only [holding, Bool.or_eq_true] at hb ⊢
+    · have hv : heldAt ls own ls.length mine = true := by
+        simp only [heldAt, Bool.or_eq_true] at hb ⊢
         exact hb.imp (through_head ls s mine) id
       simp [applied, wrote, hb, hv]
 
 /-- The record pending adds 1, a filed landing adds 2 past `s = 0`, the write adds 3: diffed at the
 head, the write takes 2 out. -/
 theorem forgotten_drops :
-    applied (holding [2] [1] 1) (holding [2] [1] 1) (wrote [2] [1] 0 3) 2 = false ∧
-      applied (holding [2] [1] 1) (holding [2] [1] 0) (wrote [2] [1] 0 3) 2 = true := by decide
+    applied (heldAt [2] [1] 1) (heldAt [2] [1] 1) (wrote [2] [1] 0 3) 2 = false ∧
+      applied (heldAt [2] [1] 1) (heldAt [2] [1] 0) (wrote [2] [1] 0 3) 2 = true := by decide
 
 /-- The document after a write diffed at `s` shows the write: the state through `s`, the device's
 own records and its member, no landing past `s`. -/
 theorem written_one (ls own : List Nat) (s mine m : Nat)
     (shown : wrote ls own s mine m = true) : through ls s m = true ∨ own.contains m = true ∨
       m = mine := by
-  simp only [wrote, holding, Bool.or_eq_true, beq_iff_eq] at shown
+  simp only [wrote, heldAt, Bool.or_eq_true, beq_iff_eq] at shown
   rcases shown with (h | h) | h
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
@@ -1800,7 +1800,7 @@ structure Stored where
 
 /-- The base a write diffs at: the shown state while one is kept, else the head. -/
 def Stored.base (k : Stored) (own : List Nat) : Nat → Bool :=
-  holding k.ls own (k.shown.getD k.ls.length)
+  heldAt k.ls own (k.shown.getD k.ls.length)
 
 /-- A reopen reads back what the store kept: the same base. Forgetting `shown` is
 `forgotten_drops`. -/
@@ -1855,7 +1855,7 @@ theorem resolve_older (k s T : Nat) (h : T < k) : resolve k s T = none := by
 Read at the sequence the field reopened at, the write takes 2 out; the kept token refuses it. -/
 theorem reopened_drops :
     named [5] 3 = 0 ∧
-      applied (holding [2] [] 1) (holding [2] [] 1) (wrote [2] [] 0 3) 2 = false ∧
+      applied (heldAt [2] [] 1) (heldAt [2] [] 1) (wrote [2] [] 0 3) 2 = false ∧
       resolve 5 1 3 = none := by decide
 
 end Reopen

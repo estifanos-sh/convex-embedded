@@ -129,17 +129,17 @@ def index (m : Flat) : Std.HashMap String String :=
       | some held => if held.present then acc.insert (first t) t else acc
       | none => acc
 
-def standing (m : Flat) (idx : Std.HashMap String String) (s : String) : String :=
+def tokenAt (m : Flat) (idx : Std.HashMap String String) (s : String) : String :=
   if m.kind == .text then idx.getD s s else s
 
 /-- `op` as written over this state: each character it names, the token standing as it. -/
 def ids (m : Flat) (op : Op) : Op :=
   if m.kind != .text then op else
     let idx := m.index
-    let id : Option String → Option String := fun s => s.map (m.standing idx)
+    let id : Option String → Option String := fun s => s.map (m.tokenAt idx)
     match op with
     | .insert ts a b p v => .insert ts (id a) (id b) p v
-    | .delete t => .delete (m.standing idx t)
+    | .delete t => .delete (m.tokenAt idx t)
     | o => o
 
 def plainWrite (m : Flat) (text : String) (fresh : Array String) : Flat :=
@@ -149,7 +149,7 @@ def plainWrite (m : Flat) (text : String) (fresh : Array String) : Flat :=
 def base (m : Flat) (o : Seen) : Flat :=
   if m.kind != .text then m else
     let idx := m.index
-    { m with rendered := o.order.map (m.standing idx), adopted := none }
+    { m with rendered := o.order.map (m.tokenAt idx), adopted := none }
 
 def siblings (m : Flat) (a b : String) : Bool :=
   if m.kind != .tree then true else
@@ -271,14 +271,14 @@ def differs (m : Flat) (o : Seen) : Option String := Id.run do
   let mut pos : Std.HashMap String Nat := {}
   for i in [0:o.order.size] do
     let s := o.order.getD i ""
-    let t := m.standing idx s
+    let t := m.tokenAt idx s
     if pos.contains t then return some s!"token {quote s} shown twice"
     pos := pos.insert t i
   let mut missing := #[]
   for t in m.minted do
     if m.stands t && !pos.contains t then missing := missing.push (m.shown t)
   if missing.size > 0 then return some s!"lost {missing.size} token(s): {showAll missing}"
-  let extra := o.order.filter fun s => !m.stands (m.standing idx s)
+  let extra := o.order.filter fun s => !m.stands (m.tokenAt idx s)
   if extra.size > 0 then return some s!"{extra.size} token(s) shown that no write left: {showAll extra}"
   for (x, y) in m.before do
     if let (some ax, some ay) := (pos.get? x, pos.get? y) then

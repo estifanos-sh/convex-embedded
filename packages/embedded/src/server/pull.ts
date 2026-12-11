@@ -128,7 +128,7 @@ const pullRequestValidator = () =>
   );
 
 /**
- * What `embedded:pull` answers; an identity read answers `resetting` ({@link ResetIdentity}), the
+ * What `embedded:pull` answers; an identity read answers `reset` ({@link ResetIdentity}), the
  * state's epoch ({@link Epoch}), the asking writer's writes a reset denied ({@link Denied}), and the user the identity's Convex Auth session belongs to
  * ({@link PrincipalRule}).
  */
@@ -143,7 +143,7 @@ const pullReturnsValidator = () =>
        * The component's state is another contract's, or being reset to this one, or holds no secret
        * yet, `stalled` once the reset's slice ended without scheduling the next.
        */
-      resetting: v.optional(v.union(v.literal(true), v.literal("stalled"))),
+      reset: v.optional(v.union(v.literal(true), v.literal("stalled"))),
       /**
        * The component state's epoch, `first` while no reset began one; `null` before its first stamp
        * and while a reset runs.
@@ -279,7 +279,7 @@ export class Pull {
         ...(principal === undefined ? {} : { identityKey: principal.key }),
         ...(principal?.user === undefined ? {} : { userId: principal.user }),
         contractId,
-        ...(standing === "current" ? {} : { resetting: standing === "stalled" ? "stalled" : true }),
+        ...(standing === "current" ? {} : { reset: standing === "stalled" ? "stalled" : true }),
         epoch,
         ...(denied.length === 0 ? {} : { denied }),
         ...(diverged ? { diverged } : {}),

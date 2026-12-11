@@ -241,7 +241,7 @@ export class Mutation {
         ...(handles === undefined ? {} : { handles }),
       });
       const key = `${table}\u0000${rowId}`;
-      if (hosted === "resetting") renders.push({ table, rowId, field, value });
+      if (hosted === "reset") renders.push({ table, rowId, field, value });
       else if (typeof hosted === "object" && "reminting" in hosted)
         renders.push({
           table,

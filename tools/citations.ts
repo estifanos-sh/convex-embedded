@@ -212,8 +212,8 @@ const checks = new Set(
     .flatMap(([, list = ""]) => [...list.matchAll(/"([^"]+)"/g)])
     .map(([, name = ""]) => name),
 );
-// docs/engineering/lexicon.yaml, Nouns: a spec file, a rule, and a Lean type or constructor are
-// named for what holds, never by an "-ing" word.
+// docs/engineering/lexicon.yaml, Nouns: a spec file, a rule, and a Lean type, constructor or
+// definition are named for what holds, never by an "-ing" word.
 const gerund = (file: string, name: string, what: string): void => {
   if (Machine.GERUND.test(name.charAt(0).toUpperCase() + name.slice(1))) {
     found.push(
@@ -259,6 +259,8 @@ for (const file of all.filter((path) => path.startsWith("lean/") && path.endsWit
         declaration[1] === "inductive" || declaration[1] === "structure" ? name : undefined;
       if (/^(?:inductive|structure|class)$/.test(declaration[1] ?? "")) {
         gerund(file, name.split(".").at(-1) ?? "", "type");
+      } else if (/^(?:def|abbrev)$/.test(declaration[1] ?? "")) {
+        gerund(file, name.split(".").at(-1) ?? "", "definition");
       }
     } else if (constructor !== null && inductive !== undefined) {
       declared.add(`${inductive}.${constructor[1]}`);

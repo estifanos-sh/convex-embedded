@@ -40,7 +40,7 @@ pub(crate) enum Waiter {
     Action { call: u64 },
     /// The mutation the host's call `call` runs on the deployment.
     Mutation { call: u64 },
-    /// The reset an identity read answered `resetting` begins, whose answer moves nothing: the
+    /// The reset an identity read answered `reset` begins, whose answer moves nothing: the
     /// identity read answering again is what ends the wait.
     Reset,
     /// The `embedded:pull identity` read a refusal of a reset makes when no identity read is

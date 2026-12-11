@@ -405,15 +405,15 @@ enum Identity {
 /// docs/spec/sync/driver.yaml, Reset
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reset {
-    /// The identity read's last answer did not say `resetting`.
+    /// The identity read's last answer did not say `reset`.
     Clear,
-    /// It last answered `resetting`.
+    /// It last answered `reset`.
     Answered,
     /// The deployment refused the `reset` this session sent, which nothing it wrote can answer: it
     /// is sent again on the read's next answer, whatever it says, or on the next connect, whichever
-    /// comes first. The read's last answer did not say `resetting`.
+    /// comes first. The read's last answer did not say `reset`.
     Refused,
-    /// `Refused`, where the read's last answer said `resetting`.
+    /// `Refused`, where the read's last answer said `reset`.
     Contested,
 }
 
@@ -1873,7 +1873,7 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// docs/spec/sync/reset.md, Begin: the identity read answered `resetting`. Its first such
+    /// docs/spec/sync/reset.md, Begin: the identity read answered `reset`. Its first such
     /// answer, a `stalled` one, or any while a refused `reset` is owed sends one.
     fn resetting(&mut self, parked: bool, stalled: bool) -> RemoteResult<()> {
         let send = match self.reset {

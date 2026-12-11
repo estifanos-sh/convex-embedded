@@ -687,7 +687,7 @@ export const passed = query({
  * it writes what `S` renders. Its row is folded in this transaction by the field's fold, which
  * starts a field not started, as a push's hold folds its own ({@link Hold}), and answers the
  * folded value for the run to render; where that fold does not take it the row is logged for the
- * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `resetting` while a
+ * settle ({@link HostedLaw}). It reaches the state through the stamp alone: `reset` while a
  * reset runs, for the run to store what it wrote in its row ({@link HostedReset}), and once the
  * state is cleared the index the rows' items are minted again under, for the run to store its write
  * minted so (docs/spec/sync/reset.md, Minted). */
@@ -713,7 +713,7 @@ export const hosted = mutation({
   get returns() {
     return v.union(
       v.literal("unchanged"),
-      v.literal("resetting"),
+      v.literal("reset"),
       v.id("chunkRows"),
       v.object({ folded: heldValidator() }),
       v.object({ reminting: v.number() }),
@@ -723,11 +723,11 @@ export const hosted = mutation({
     ctx,
     { rest, handles, seq, ...args },
   ): Promise<
-    Id<"chunkRows"> | "unchanged" | "resetting" | { folded: Held } | { reminting: number }
+    Id<"chunkRows"> | "unchanged" | "reset" | { folded: Held } | { reminting: number }
   > => {
     if (!(await Stamp.stands(ctx, handles))) {
       const reminting = await Stamp.reminting(ctx.db);
-      return reminting === undefined ? "resetting" : { reminting: reminting.index ?? 0 };
+      return reminting === undefined ? "reset" : { reminting: reminting.index ?? 0 };
     }
     const snap: Snap = await ctx.runQuery(
       internal.chunks.hostedState,
