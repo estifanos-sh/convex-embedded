@@ -8,6 +8,12 @@
 // from a device. Each host is driven by the same step list
 // (`demos/notes/swift/Notes/Drill.swift`, `bench/p2p/device.ts`) and read by the same log lines.
 // One JSON line a run goes to stdout and `target/bench/p2p.jsonl`.
+//
+// Across two machines, one mode of the same run: the machine reachable from both (an orb behind
+// public portals) runs `--pair <a>,<b> --meet <port>,<url> --relay <port>,<url>`, which holds the
+// backend and relay and answers both devices' traffic at the meeting point (`bench/p2p/meet.ts`),
+// and each device's machine runs `--agent <url> --side a|b --pair <kind>`, its hop in front of
+// that point.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
@@ -21,7 +27,16 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, connect, type Server, type Socket } from "node:net";
+import {
+  createServer as createHttpServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type Server as HttpServer,
+  type ServerResponse,
+} from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect, type Socket } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
@@ -31,6 +46,7 @@ import { parseArgs } from "node:util";
 import { Backend } from "../../../tools/backend.ts";
 import { signingKey } from "./benchkey.ts";
 import { exec, Lines, type Host, type Line } from "./p2p/host.ts";
+import { Agent, Meet } from "./p2p/meet.ts";
 import { AndroidHost, Builds, kotlinDrill, nativeDrill } from "./p2p/mobile.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -202,35 +218,79 @@ class NodeHost implements Host {
   }
 }
 
-/** The loopback hop in front of the deployment every device dials: open, or cut for all at once. */
+/**
+ * The loopback hop in front of the deployment every device dials: open, or cut for all at once. It
+ * passes each request and WebSocket upgrade on to the deployment under the deployment's own host
+ * name, over TLS where the deployment is HTTPS, so one hop stands in front of a local backend or
+ * the orb's meeting point (`p2p/meet.ts`), whose routes it answers itself where it is that point.
+ */
 class Hop {
   private readonly live = new Set<Socket>();
   private cut = false;
-  private readonly server: Server;
+  private readonly server: HttpServer;
 
-  private readonly target: URL;
-
-  private constructor(target: URL) {
-    this.target = target;
-    this.server = createServer((inbound) => {
-      if (this.cut) return inbound.destroy();
-      const outbound = connect(Number(this.target.port), this.target.hostname);
-      for (const socket of [inbound, outbound]) {
-        this.live.add(socket);
-        socket.on("close", () => {
-          this.live.delete(socket);
-          inbound.destroy();
-          outbound.destroy();
-        });
-        socket.on("error", () => undefined);
-      }
+  private constructor(
+    target: URL,
+    route: (request: IncomingMessage, response: ServerResponse) => boolean,
+  ) {
+    const secure = target.protocol === "https:";
+    const port = Number(target.port || (secure ? 443 : 80));
+    const keep = (socket: Socket) => {
+      this.live.add(socket);
+      socket.on("close", () => this.live.delete(socket));
+      socket.on("error", () => undefined);
+    };
+    this.server = createHttpServer((request, response) => {
+      if (route(request, response)) return;
+      const outbound = (secure ? httpsRequest : httpRequest)(
+        {
+          host: target.hostname,
+          port,
+          method: request.method,
+          path: request.url,
+          headers: { ...request.headers, host: target.host },
+          agent: false,
+        },
+        (answer) => {
+          response.writeHead(answer.statusCode ?? 502, answer.headers);
+          answer.pipe(response);
+        },
+      );
+      outbound.on("socket", keep);
+      outbound.on("error", () => response.destroy());
+      request.pipe(outbound);
+    });
+    this.server.on("connection", (socket: Socket) => {
+      if (this.cut) return socket.destroy();
+      keep(socket);
+    });
+    this.server.on("upgrade", (request: IncomingMessage, inbound: Socket, head: Buffer) => {
+      const outbound = secure
+        ? tlsConnect({ host: target.hostname, port, servername: target.hostname })
+        : connect(port, target.hostname);
+      keep(outbound);
+      inbound.on("close", () => outbound.destroy());
+      outbound.on("close", () => inbound.destroy());
+      const headers = request.rawHeaders.flatMap((value, at, all) =>
+        at % 2 === 1
+          ? []
+          : [`${value}: ${value.toLowerCase() === "host" ? target.host : (all[at + 1] ?? "")}`],
+      );
+      outbound.write(
+        `${request.method ?? "GET"} ${request.url ?? "/"} HTTP/1.1\r\n${headers.join("\r\n")}\r\n\r\n`,
+      );
+      outbound.write(head);
       inbound.pipe(outbound);
       outbound.pipe(inbound);
     });
   }
 
-  static async open(target: string, port: number): Promise<Hop> {
-    const hop = new Hop(new URL(target));
+  static async open(
+    target: string,
+    port: number,
+    route: (request: IncomingMessage, response: ServerResponse) => boolean = () => false,
+  ): Promise<Hop> {
+    const hop = new Hop(new URL(target), route);
     await new Promise<void>((listening) => hop.server.listen(port, "127.0.0.1", listening));
     return hop;
   }
@@ -253,6 +313,13 @@ const { values } = parseArgs({
     writes: { type: "string", default: "20" },
     gap: { type: "string", default: "300" },
     logs: { type: "boolean", default: false },
+    /** `<port>,<url>`: run the run here as the meeting point at that port, reached at that URL. */
+    meet: { type: "string" },
+    /** `<port>,<url>`: the relay binds that port, its clients dial it at that URL. */
+    relay: { type: "string" },
+    /** `<url>`: run this machine's one device for the meeting point at that URL. */
+    agent: { type: "string" },
+    side: { type: "string", default: "a" },
   },
 });
 /** What a host is handed: what the run built once, and where it keeps scratch files. */
@@ -317,8 +384,13 @@ const HOSTS: Record<string, Kind> = {
 };
 
 const pair = values.pair.split(",");
-if (pair.length !== 2 || pair.some((kind) => HOSTS[kind] === undefined))
-  throw new Error(`--pair takes two of ${Object.keys(HOSTS).join(", ")}, such as ios,node`);
+if (
+  pair.length !== (values.agent === undefined ? 2 : 1) ||
+  pair.some((kind) => HOSTS[kind] === undefined)
+)
+  throw new Error(
+    `--pair takes two of ${Object.keys(HOSTS).join(", ")}, such as ios,node; with --agent, one`,
+  );
 /**
  * Refuses a mobile library built from another wire contract than this checkout's before anything
  * boots: the app would fail only at sign-in (docs/spec/sync/contracts.yaml, Admit).
@@ -328,7 +400,8 @@ const wire = /CURRENT_WIRE_CONTRACT_ID: &str =\s*"([^"]+)"/.exec(
 )?.[1];
 if (wire === undefined) throw new Error("crates/storage/src/contract.rs names no wire contract");
 const NATIVE = join(ROOT, "packages/platforms/react-native/native");
-for (const platform of new Set(pair.flatMap((kind) => HOSTS[kind]?.mobile ?? []))) {
+const local = values.meet === undefined ? pair : [];
+for (const platform of new Set(local.flatMap((kind) => HOSTS[kind]?.mobile ?? []))) {
   const directory =
     platform === "ios" ? join(NATIVE, "apple/ConvexEmbedded.xcframework") : join(NATIVE, "android");
   const libraries = existsSync(directory)
@@ -426,14 +499,18 @@ const nodeApplication = async (): Promise<string> => {
  * carried is read off its process by `nettop`, macOS's per-process socket counts, or on Linux off
  * its process's read and write counts, which a relay spends on its sockets alone.
  */
-const relayed = async (): Promise<{
+const relayed = async (
+  public_: string[] = [],
+): Promise<{
   url: string;
   carried: () => Promise<number>;
   end: () => void;
 }> => {
   const binary = join(ROOT, "target/trace/bench-peer");
   if (!existsSync(binary)) await exec("cargo", ["build", "-p", "bench-peer", "--profile", "trace"]);
-  const relay = spawn(binary, ["endpoint", "relay"], { stdio: ["pipe", "pipe", "inherit"] });
+  const relay = spawn(binary, ["endpoint", "relay", ...public_], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
   const line = await new Promise<string>((resolve, reject) => {
     relay.once("exit", (code) => reject(new Error(`the relay exited ${String(code)}`)));
     createInterface({ input: relay.stdout ?? process.stdin }).once("line", resolve);
@@ -442,10 +519,14 @@ const relayed = async (): Promise<{
   if (ready !== "ready" || url === undefined) throw new Error(`the relay said ${line}`);
   const carried = async (): Promise<number> => {
     if (process.platform === "linux") {
-      const io = readFileSync(`/proc/${String(relay.pid)}/io`, "utf8");
-      const count = (name: string) =>
-        Number(new RegExp(`^${name}: (\\d+)$`, "m").exec(io)?.[1] ?? 0);
-      return count("rchar") + count("wchar");
+      // The relay's TCP sockets' own counts: a socket's bytes pass no read or write the process's
+      // `/proc/<pid>/io` counts.
+      const port = public_[0] ?? new URL(url).port;
+      const sockets = await exec("ss", ["-tinH", `( sport = :${port} )`]);
+      return [...sockets.matchAll(/bytes_(?:sent|received):(\d+)/g)].reduce(
+        (sum, match) => sum + Number(match[1]),
+        0,
+      );
     }
     const csv = await exec("nettop", ["-P", "-L", "1", "-x", "-n"]);
     const row =
@@ -552,13 +633,41 @@ const deploy = async (backend: Backend, relays: string): Promise<void> => {
   rmSync(project, { recursive: true, force: true });
 };
 
-const relay = await relayed();
+if (values.agent !== undefined) {
+  const side = values.side === "b" ? "b" : "a";
+  const kind = HOSTS[pair[0] ?? ""];
+  if (kind === undefined) throw new Error("--agent runs one kind");
+  const hop = await Hop.open(values.agent, kind.port(side));
+  const built: Built = {
+    app: iosApp,
+    application: nodeApplication,
+    scratch,
+    builds: new Builds(keyFile, join(TARGET, "mobile")),
+    relay: "",
+  };
+  await new Agent(values.agent, side, {
+    open: (user) => kind.open(side, user, hopUrl(kind.port(side)), built),
+    cut: (closed) => hop.close(closed),
+  }).run(pair[0] ?? "");
+  hop.end();
+  process.exit(0);
+}
+
+const relay = await relayed(values.relay?.split(","));
 const backend = await Backend.open(`p2p-${process.pid}`, CONVEX, ROOT);
+const meet = values.meet === undefined ? undefined : new Meet();
 const ports = [
   ...new Set(pair.flatMap((kind) => [HOSTS[kind]?.port("a"), HOSTS[kind]?.port("b")])),
-].filter((port) => port !== undefined);
+].filter((port) => port !== undefined && meet === undefined);
 const hops = await Promise.all(ports.map((port) => Hop.open(backend.url, port)));
-const cut = (closed: boolean) => {
+if (meet !== undefined)
+  hops.push(
+    await Hop.open(backend.url, Number(values.meet?.split(",")[0]), (request, response) =>
+      meet.route(request, response),
+    ),
+  );
+const cut = async (closed: boolean): Promise<void> => {
+  if (meet !== undefined) return meet.cut(closed);
   for (const hop of hops) hop.close(closed);
 };
 try {
@@ -574,21 +683,27 @@ try {
     builds: new Builds(keyFile, join(TARGET, "mobile")),
     relay: relay.url,
   };
-  if (pair.includes("ios")) await built.app();
-  if (pair.includes("node")) await built.application();
+  if (local.includes("ios")) await built.app();
+  if (local.includes("node")) await built.application();
+  if (meet !== undefined) {
+    const kinds = await meet.kinds();
+    if (kinds.join(",") !== pair.join(","))
+      throw new Error(`the agents run ${kinds.join(",")}, not --pair ${pair.join(",")}`);
+  }
   const report = join(ROOT, "target/bench/p2p.jsonl");
   mkdirSync(join(ROOT, "target/bench"), { recursive: true });
   for (let at = 1; at <= runs; at++) {
     const user = `p2p${at}${randomBytes(3).toString("hex")}`;
     const [a, b] = await Promise.all(
       (["a", "b"] as const).map((name, index) => {
+        if (meet !== undefined) return meet.open(name, user);
         const kind = HOSTS[pair[index] ?? ""];
         return kind?.open(name, user, hopUrl(kind.port(name)), built);
       }),
     );
     if (a === undefined || b === undefined) throw new Error("two hosts");
     const result: Record<string, unknown> = { run: at, pair: pair.join(","), writes, gap };
-    cut(false);
+    await cut(false);
     try {
       const mine = { a: "A notes", b: "B notes" };
       const seed = [
@@ -634,7 +749,7 @@ try {
       result.linkMs = Date.now() - linkedAt;
       await Promise.all([a.clock?.(), b.clock?.()]);
       const before = await relay.carried();
-      cut(true);
+      await cut(true);
       const cutAt = Date.now();
       const steps = { a: exchange(mine.a, mine.b), b: exchange(mine.b, mine.a) };
       // A write still unshown when the guard ends is waited for after the return, so a run tells
@@ -663,7 +778,7 @@ try {
         result.excessBytes = relayBytes - baseline;
         result.path = relayBytes - baseline > 2 * writes * 64 ? "relay" : "direct";
       }
-      cut(false);
+      await cut(false);
       const restored = Date.now();
       await Promise.all([done(a, steps.a, marks.a), done(b, steps.b, marks.b)]);
       // The idle after the exchange, never the one before the cut: counted from the exchange's end.
@@ -735,6 +850,7 @@ try {
     appendFileSync(report, `${line}\n`);
   }
 } finally {
+  await meet?.end();
   for (const hop of hops) hop.end();
   relay.end();
   await backend.close();
