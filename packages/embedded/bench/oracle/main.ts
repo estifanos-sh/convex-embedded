@@ -728,7 +728,7 @@ const holds = async (): Promise<boolean> => {
       )
       .join(" | ");
     process.stdout.write(
-      `holds ${label}: ${ran.pushes.length} push(es), ${calls} calls (chunks:hold ${ran.crossed.get("chunks:hold") ?? 0}, chunks:log ${ran.crossed.get("chunks:log") ?? 0}, fields:push ${ran.crossed.get("fields:push") ?? 0}); wrote ${ran.written.documents} documents, ${ran.written.bytes} B in the pushes answered; ${answers}; settled, every row as plain Convex's run leaves it, ${ran.jobs} settle job(s) for ${ran.logged} logged row(s), the most one wrote ${ran.settled} B (${ran.settled <= LIMITS.bytesWritten ? "within" : "PAST"} Convex's ${LIMITS.bytesWritten})\n`,
+      `holds ${label}: ${ran.pushes.length} push(es), ${calls} calls (fields:push ${ran.crossed.get("fields:push") ?? 0}); wrote ${ran.written.documents} documents, ${ran.written.bytes} B in the pushes answered; ${answers}; settled, every row as plain Convex's run leaves it, ${ran.jobs} settle job(s) for ${ran.logged} logged row(s), the most one wrote ${ran.settled} B (${ran.settled <= LIMITS.bytesWritten ? "within" : "PAST"} Convex's ${LIMITS.bytesWritten})\n`,
     );
   };
   for (const same of [false, true])

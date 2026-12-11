@@ -74,7 +74,7 @@
   {
     "side": "deployment",
     "class": "calls cost touched | push read contracts",
-    "seed": 1,
+    "seed": 92,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },
@@ -102,7 +102,7 @@
   {
     "side": "deployment",
     "class": "calls cost touched | settle steps:retire written receipts",
-    "seed": 1,
+    "seed": 10,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   },
@@ -122,99 +122,8 @@
   },
   {
     "side": "deployment",
-    "class": "cost crossed | twin push crosses the component",
-    "seed": 1,
-    "owner": "wfollow",
-    "cause": "more than one app-to-component call per operation (owner 11-09)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run read contracts",
-    "seed": 2,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push written receipts",
-    "seed": 10,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
     "class": "calls cost touched | settle steps:pass written fieldFences",
-    "seed": 17,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkHeads",
-    "seed": 15,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkBodies",
-    "seed": 61,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkNames",
-    "seed": 15,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run read chunkRows",
-    "seed": 15,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push read receipts",
-    "seed": 117,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost crossed | settle _embedded/transport/_settle:run crosses the component",
-    "seed": 2,
-    "owner": "wfollow",
-    "cause": "more than one app-to-component call per operation (owner 11-09)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push read mints",
-    "seed": 3,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | push read chunkHeads",
-    "seed": 1,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run written chunkNames",
-    "seed": 98,
-    "owner": "wfollow",
-    "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
-  },
-  {
-    "side": "deployment",
-    "class": "calls cost touched | settle _embedded/transport/_settle:run written chunkHeads",
-    "seed": 98,
+    "seed": 208,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
   }

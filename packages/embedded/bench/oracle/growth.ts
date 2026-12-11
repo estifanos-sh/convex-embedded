@@ -567,7 +567,7 @@ export class Growth {
       for (const crossed of left.crossed.values()) calls += crossed.calls;
       const runs = left.crossed.get(ANSWER[1] ?? "")?.calls ?? 0;
       const trials = [...left.crossed].reduce(
-        (sum, [name, { calls }]) => (name.endsWith("chunks:hold") ? sum + calls : sum),
+        (sum, [name, { calls }]) => (name.endsWith("fields:push") ? sum + calls : sum),
         0,
       );
       return { failure: left.failure, applies: applies.count, calls, runs, trials };
@@ -590,7 +590,7 @@ export class Growth {
         [[big[counter], 10 * CHAINED + 1]],
       );
       print(
-        `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.trials} -> ${big.trials} committed hold call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
+        `growth: deployment labels, a jot then ${CHAINED} -> ${10 * CHAINED} labels of its row: ${small.runs} -> ${big.runs} run(s), ${small.trials} -> ${big.trials} committed fields:push call(s); ${counter} ${small[counter]} -> ${big[counter]}, ${(small[counter] / (CHAINED + 1)).toFixed(1)} -> ${(big[counter] / (10 * CHAINED + 1)).toFixed(1)} a record (${judged.growth.toFixed(2)}x)`,
       );
       if (!judged.red) continue;
       failed += 1;

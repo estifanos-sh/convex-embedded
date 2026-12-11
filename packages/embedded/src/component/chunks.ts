@@ -11,8 +11,7 @@ import { internal } from "./_generated/api";
 import { EmbeddedInvariantError, hostedError, inadmissible } from "../lib/error";
 import { DocumentSize } from "../lib/size";
 import type { Usage } from "../lib/limit";
-import { internalQuery, mutation, type MutationCtx, query, type QueryCtx } from "./server";
-import { judged } from "./chunked/trial";
+import { internalQuery, mutation, query, type QueryCtx } from "./server";
 import { Answers, type Chunks } from "./chunked/answer";
 import { keptValidator } from "./chunked/applied";
 import { Check } from "./chunked/check";
@@ -30,7 +29,7 @@ import { Records } from "./chunked/records";
 import { ensureKind, kindValidator } from "./chunked/kind";
 import { Folds } from "./chunked/folds";
 import { pairValidator, sameVersion, versionValidator } from "./chunked/version";
-import { bareValidator, errorValidator, judgedValidator } from "./sequenced/answers";
+import { bareValidator, judgedValidator } from "./sequenced/answers";
 import { Paged, pagedValidator } from "../server/paged";
 import { Patched } from "./chunked/patched";
 import { Ancestry } from "./sequenced/ancestry";
@@ -55,7 +54,6 @@ import type {
   Slice,
   Wedged,
 } from "../../../../docs/spec/fields/log.yaml";
-import type { Holds } from "../../../../docs/spec/fields/merge.yaml";
 import type { Patch } from "../../../../docs/spec/mutations/revisions.yaml";
 import type { Unnamed } from "../../../../docs/spec/fields/hosted.yaml";
 import { Room } from "./room";
@@ -63,7 +61,6 @@ import type { Indexed, Moved, Released } from "../../../../docs/spec/sync/peers.
 import type { Folded, Hosted as HostedReset } from "../../../../docs/spec/sync/reset.md";
 import type { Ahead, Wait } from "../../../../docs/spec/sync/reclaim.yaml";
 import type { Uncharged } from "../../../../docs/spec/runtime/meta.yaml";
-import type { Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
 
 export const experimental_reuseContext = true;
 
@@ -466,52 +463,6 @@ const holdArgs = () => ({
 });
 type HoldArgs = ObjectType<ReturnType<typeof holdArgs>>;
 
-/** {@link Hold}, {@link Holds}, {@link Patched}, {@link Replay} (docs/spec/fields/merge.yaml, Cut) */
-export const hold = mutation({
-  get args() {
-    return holdArgs();
-  },
-  get returns() {
-    return pagedValidator(
-      v.object({
-        folded: heldValidator(),
-        held: v.boolean(),
-      }),
-    );
-  },
-  handler: async (ctx, args) => await held(ctx, args),
-});
-
-/** {@link Hold} */
-export const tried = query({
-  get args() {
-    const { fields, keep } = holdArgs();
-    return { fields, keep, through: v.optional(v.number()), room: Meter.validator() };
-  },
-  get returns() {
-    return v.object({ held: v.boolean(), refused: v.optional(errorValidator()) });
-  },
-  handler: async (ctx, { fields, keep, through, room }) => {
-    const draft = new Draft(
-      ctx,
-      new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
-    );
-    return await folds(draft, new Frames(ctx.db), fields, through)
-      .then(async ({ answers, reserve }) => {
-        Meter.held(
-          Meter.drafted(room, await ctx.meta.getTransactionMetrics(), draft.written),
-          Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
-        );
-        return judged(answers.every(({ held }) => held));
-      })
-      .catch((error: unknown) => {
-        if (Reflect.get(Object(error instanceof ConvexError ? error.data : null), "embeddedUnread"))
-          throw error;
-        return judged(false, error);
-      });
-  },
-});
-
 const draftedValidator = () =>
   v.union(
     v.object({ kind: v.literal("insert"), table: v.string(), id: v.string(), doc: v.any() }),
@@ -558,28 +509,6 @@ export const drafted = internalQuery({
 });
 
 /** {@link hold}'s fold of every field it is handed, answered per field. */
-const held = async (
-  ctx: MutationCtx,
-  { fields, keep, marks: { verdicts, rows, forget, ...marks } }: HoldArgs,
-) => {
-  await new Receipts(ctx.db, marks.writer).hold(Paged.decode(verdicts));
-  const stood = marks.trusted === undefined || (await new Stamp(ctx.db).since(marks.trusted.stamp));
-  await new Log(new ConvexStore(ctx)).mark(
-    { ...marks, rows: Paged.decode(rows), forget: Paged.decode(forget) },
-    stood,
-  );
-  const store = new ConvexStore(
-    ctx,
-    new Map(Paged.decode(fields).map(({ field, rowId }) => [field, rowId])),
-  );
-  const rooms = new Room(ctx);
-  const { answers, reserve } = await folds(store, rooms, fields, undefined, rooms);
-  await new Meter(ctx).hold(
-    Meter.plus(reserve, { bytesWritten: keep.bytes, documentsWritten: keep.documents }),
-  );
-  return Paged.encode(answers);
-};
-
 /** {@link Hold}, fields/merge.yaml Cut */
 const folds = async (
   store: Store,

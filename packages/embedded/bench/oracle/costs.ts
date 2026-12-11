@@ -142,7 +142,7 @@ export class Costs {
     }
     if (!push && !op.job) return out;
     const carried = Math.max(1, records);
-    const holds = op.crossed.filter((name) => name === "chunks:hold").length;
+    const holds = op.crossed.filter((name) => name === "fields:push").length;
     for (const what of ["read", "written"] as const)
       for (const [table, n] of Object.entries(op.tabled[what])) {
         if (!COMPONENT.has(table)) continue;
