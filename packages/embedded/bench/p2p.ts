@@ -561,7 +561,7 @@ try {
       await b.launch(["request"]);
       const asked = await within(
         "b: request",
-        b.lines.next((line) => /^drill request /.test(line.message), 0),
+        b.lines.next((line) => line.message.startsWith("drill request "), 0),
       );
       const request = asked.message.slice("drill request ".length);
       result.requested = request !== "none";
@@ -580,7 +580,7 @@ try {
       await a.launch([`unlock:${request}`, ...tail(mine.a, mine.b)]);
       const unlocked = await within(
         "a: unlock",
-        a.lines.next((line) => /^drill unlock /.test(line.message), marks.a),
+        a.lines.next((line) => line.message.startsWith("drill unlock "), marks.a),
       );
       result.unlock = unlocked.message.slice("drill unlock ".length);
       const approved = Date.now();
