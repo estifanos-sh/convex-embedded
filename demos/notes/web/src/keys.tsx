@@ -18,6 +18,7 @@ import { ChevronRight, ShieldCheck } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
 import { Group } from "./group";
@@ -141,29 +142,31 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
   useEffect(() => () => scanner.close(), [scanner]);
   if (current.kind === "unsupported")
     return (
-      <div className="viewfinder idle">
+      <div className="grid aspect-4/3 place-items-center rounded-lg bg-muted p-6 text-center text-sm text-muted-foreground">
         <p>This browser can't read codes with its camera. Type the code instead.</p>
       </div>
     );
   return (
-    <div className="viewfinder" data-state={current.kind}>
-      <video ref={video} muted playsInline />
+    <div
+      className="relative aspect-4/3 overflow-hidden rounded-lg bg-black"
+      data-state={current.kind}
+    >
+      <video ref={video} className="size-full object-cover" muted playsInline />
       {current.kind === "live" ? null : (
-        <div className="viewfinderCover">
+        <div className="absolute inset-0 grid place-items-center p-6 text-center text-sm text-white">
           {current.kind === "denied" ? (
             <p>{current.message}</p>
           ) : current.kind === "asked" || props.busy ? (
-            <span className="spinner" />
+            <Spinner />
           ) : (
-            <button
-              className="button primary"
-              type="button"
+            <Button
+              variant="secondary"
               onClick={() => {
                 if (video.current !== null) void scanner.open(video.current);
               }}
             >
               Turn on camera
-            </button>
+            </Button>
           )}
         </div>
       )}

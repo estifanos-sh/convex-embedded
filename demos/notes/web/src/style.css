@@ -584,39 +584,6 @@
     gap: var(--space-sm);
   }
 
-  /* An invite link opened: who is in the space, its name, and one button. */
-
-  .join {
-    padding-top: 96px;
-  }
-
-  .join .faces {
-    display: flex;
-    min-height: 44px;
-  }
-
-  .join .faces .person + .person {
-    margin-left: -8px;
-    box-shadow: 0 0 0 2px var(--background-primary);
-  }
-
-  .join .largeTitle {
-    margin-top: var(--space-lg);
-  }
-
-  .joinActions {
-    display: grid;
-    justify-items: center;
-    gap: var(--space-sm);
-    max-width: 400px;
-    margin-top: 36px;
-  }
-
-  .join > .footnote {
-    max-width: 52ch;
-    margin-top: var(--space-xxl);
-  }
-
   .together {
     margin: var(--space-md) 0;
     border-radius: var(--corner-group);
@@ -646,14 +613,6 @@
     background: var(--background-secondary);
     padding: 0 8px 0 14px;
     color: var(--content-primary);
-  }
-
-  .choices .chosen {
-    visibility: hidden;
-  }
-
-  .choices [aria-checked="true"] .chosen {
-    visibility: visible;
   }
 
   /* Grouped screens: inset groups of rows under the bar that names the screen. */
@@ -853,37 +812,6 @@
 
   .sealedRow {
     color: var(--content-secondary);
-  }
-
-  .firstSpace {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-md);
-  }
-
-  .firstSpaceTitle {
-    font-size: var(--scale-title-size);
-    line-height: var(--scale-title-line);
-    font-weight: var(--scale-title-weight);
-  }
-
-  .firstSpace .lede {
-    margin: 0 0 var(--space-sm);
-  }
-
-  .firstSpaceForm {
-    display: flex;
-    gap: var(--space-sm);
-    width: 100%;
-  }
-
-  .firstSpaceForm .button {
-    height: 44px;
-  }
-
-  .firstSpace .plainButton {
-    justify-self: start;
-    margin-left: -10px;
   }
 
   /* The frame: a porcelain sidebar beside the page. */
@@ -2005,44 +1933,6 @@
   .input.code {
     font-variant-numeric: tabular-nums;
     letter-spacing: 0.04em;
-  }
-
-  .viewfinder {
-    position: relative;
-    overflow: hidden;
-    aspect-ratio: 4 / 3;
-    border-radius: var(--corner-group);
-    background: var(--content-primary);
-  }
-
-  .viewfinder video {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .viewfinderCover {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    padding: var(--space-xxl);
-    color: var(--background-primary);
-    text-align: center;
-  }
-
-  .viewfinderCover .button.primary {
-    background: var(--background-primary);
-    color: var(--content-primary);
-  }
-
-  .viewfinder.idle {
-    display: grid;
-    place-items: center;
-    background: var(--background-hover);
-    padding: var(--space-xxl);
-    color: var(--content-secondary);
-    text-align: center;
   }
 
   .approve {

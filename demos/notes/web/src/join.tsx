@@ -1,10 +1,29 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
-import { useState, type FormEvent, type ReactElement } from "react";
+import { useState, type FormEvent, type ReactElement, type ReactNode } from "react";
 
 import { api } from "~convex/_generated/api";
 import type { Id } from "~convex/_generated/dataModel";
 import { unlock } from "~convex/_embedded/keys";
+
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 
 import { Viewfinder } from "./keys";
 import { router } from "./lib/client";
@@ -69,24 +88,54 @@ export function Join(props: { text: string }): ReactElement {
     );
   };
   return (
-    <div className="grouped join">
-      <h1 className="largeTitle">You're invited to a space</h1>
-      <p className="lede">Opening the link keeps it for you: nobody else can join with it after.</p>
-      {opening.kind === "failed" ? <Banner failure={opening.failure} /> : null}
-      <div className="joinActions">
-        <button
-          className="button primary block"
-          type="button"
-          disabled={opening.kind === "asked"}
-          onClick={open}
-        >
-          {opening.kind === "asked" ? <span className="spinner" /> : "Open invite"}
-        </button>
-        <button className="plainButton" type="button" onClick={() => router.go({ kind: "home" })}>
-          Not now
-        </button>
-      </div>
+    <Invite
+      title="You're invited to a space"
+      lede="Opening the link keeps it for you: nobody else can join with it after."
+      failure={opening.kind === "failed" ? opening.failure : null}
+    >
+      <Button className="w-full" disabled={opening.kind === "asked"} onClick={open}>
+        {opening.kind === "asked" ? <Spinner /> : null}
+        Open invite
+      </Button>
+      <NotNow />
+    </Invite>
+  );
+}
+
+/** The centered card every step of an invite stands in, fading in once. */
+function Invite(props: {
+  title: string;
+  lede: string;
+  failure: Failure | null;
+  faces?: ReactNode;
+  foot?: string;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <div className="flex justify-center px-6 pt-16 pb-24 max-md:px-3 max-md:pt-8">
+      <Card className="w-full max-w-sm duration-300 animate-in fade-in-0 slide-in-from-bottom-2 motion-reduce:animate-none">
+        <CardHeader>
+          {props.faces}
+          <CardTitle className="text-lg">{props.title}</CardTitle>
+          <CardDescription>{props.lede}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          {props.failure === null ? null : <Banner failure={props.failure} />}
+          {props.children}
+        </CardContent>
+        {props.foot === undefined ? null : (
+          <CardFooter className="text-xs text-muted-foreground">{props.foot}</CardFooter>
+        )}
+      </Card>
     </div>
+  );
+}
+
+function NotNow(): ReactElement {
+  return (
+    <Button variant="ghost" className="w-full" onClick={() => router.go({ kind: "home" })}>
+      Not now
+    </Button>
   );
 }
 
@@ -103,9 +152,9 @@ function Invited(props: { token: string }): ReactElement {
         title="This link doesn't work anymore"
         body="Someone else joined with it, or it was turned off. Ask for a new one."
       >
-        <button className="button" type="button" onClick={() => router.go({ kind: "home" })}>
+        <Button variant="outline" onClick={() => router.go({ kind: "home" })}>
           Go to Home
-        </button>
+        </Button>
       </Empty>
     );
   return (
@@ -143,47 +192,43 @@ function Invitation(props: {
       setJoining({ kind: "failed", failure: refusal(error) }),
     );
   };
-  const named = props.title === null || props.title === "" ? "A private space" : props.title;
+  const named = props.title === null || props.title === "" ? "A sealed space" : props.title;
   const verb = props.role === "editor" ? "edit" : "read";
   const people = members.results.map((one) => one.name);
   return (
-    <div className="grouped join">
-      <div className="faces">
-        {members.results.map((one) => (
-          <Person key={one.user} user={one.user} name={one.name} size={44} />
-        ))}
-      </div>
-      <h1 className="largeTitle">{named}</h1>
-      <p className="lede">
-        {props.member
+    <Invite
+      title={named}
+      lede={
+        props.member
           ? "You're already in this space."
-          : `${props.inviter} invited you to ${verb}.${among(people, members.status === "Exhausted")}`}
-      </p>
-      {joining.kind === "failed" ? <Banner failure={joining.failure} /> : null}
+          : `${props.inviter} invited you to ${verb}.${among(people, members.status === "Exhausted")}`
+      }
+      failure={joining.kind === "failed" ? joining.failure : null}
+      faces={
+        members.results.length === 0 ? undefined : (
+          <div className="mb-2 flex -space-x-2 *:ring-2 *:ring-card">
+            {members.results.map((one) => (
+              <Person key={one.user} user={one.user} name={one.name} size={32} />
+            ))}
+          </div>
+        )
+      }
+      foot="Once you've joined, you and the others edit together directly, even with no internet when you're in the same place."
+    >
       {props.member ? (
-        <button className="button primary block" type="button" onClick={open}>
+        <Button className="w-full" onClick={open}>
           Open
-        </button>
+        </Button>
       ) : (
-        <div className="joinActions">
-          <button
-            className="button primary block"
-            type="button"
-            disabled={joining.kind === "asked"}
-            onClick={run}
-          >
-            {joining.kind === "asked" ? <span className="spinner" /> : "Join"}
-          </button>
-          <button className="plainButton" type="button" onClick={() => router.go({ kind: "home" })}>
-            Not now
-          </button>
-        </div>
+        <>
+          <Button className="w-full" disabled={joining.kind === "asked"} onClick={run}>
+            {joining.kind === "asked" ? <Spinner /> : null}
+            Join
+          </Button>
+          <NotNow />
+        </>
       )}
-      <p className="footnote">
-        Once you've joined, you and the others edit together directly, even with no internet when
-        you're in the same place.
-      </p>
-    </div>
+    </Invite>
   );
 }
 
@@ -211,14 +256,11 @@ function decodeInvite(link: string): string | undefined {
  */
 export function ScanJoin(props: { open: boolean; onClose: () => void }): ReactElement {
   return (
-    <Dialog.Root open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="backdrop" />
-        <Dialog.Popup className="sheet">
-          <ScanEntry onClose={props.onClose} />
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <Dialog open={props.open} onOpenChange={(open) => (open ? undefined : props.onClose())}>
+      <DialogContent className="sm:max-w-md">
+        <ScanEntry onClose={props.onClose} />
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -246,63 +288,59 @@ function ScanEntry(props: { onClose: () => void }): ReactElement {
   };
   return (
     <>
-      <header className="sheetHead">
-        <Dialog.Title className="sheetTitle">Scan to join</Dialog.Title>
-        <Dialog.Close className="plainButton">Cancel</Dialog.Close>
-      </header>
-      <p className="sheetLede">
-        {mode.kind === "scan"
-          ? "Scan the invite code a member of the space shows you."
-          : "Paste the invite link a member of the space sent you."}
-      </p>
-      <div className="codeEntry">
-        {mode.kind === "scan" ? (
-          <Viewfinder busy={false} onRead={read} />
-        ) : (
-          <form
-            className="codeForm"
-            onSubmit={(event: FormEvent) => {
-              event.preventDefault();
-              read(mode.draft);
-            }}
-          >
-            <input
-              className="input code"
-              aria-label="Invite link"
-              autoComplete="off"
-              autoFocus
-              spellCheck={false}
-              placeholder="Invite link"
-              value={mode.draft}
-              onChange={(event) => {
-                const draft = event.currentTarget.value;
-                setScan(
-                  scan.kind === "wrong"
-                    ? { kind: "wrong", mode: { kind: "type", draft } }
-                    : { kind: "type", draft },
-                );
-              }}
-            />
-            <button className="button primary" type="submit" disabled={mode.draft.trim() === ""}>
-              Open
-            </button>
-          </form>
-        )}
-        {scan.kind === "wrong" ? (
-          <p className="footnote refused">
-            That isn't an invite link. Scan the code a member shows from Share.
-          </p>
-        ) : null}
-        <button
-          className="plainButton"
-          type="button"
-          onClick={() =>
-            setScan(mode.kind === "scan" ? { kind: "type", draft: "" } : { kind: "scan" })
-          }
+      <DialogHeader>
+        <DialogTitle>Scan to join</DialogTitle>
+        <DialogDescription>
+          {mode.kind === "scan"
+            ? "Scan the invite code a member of the space shows you."
+            : "Paste the invite link a member of the space sent you."}
+        </DialogDescription>
+      </DialogHeader>
+      {mode.kind === "scan" ? (
+        <Viewfinder busy={false} onRead={read} />
+      ) : (
+        <form
+          className="flex gap-2"
+          onSubmit={(event: FormEvent) => {
+            event.preventDefault();
+            read(mode.draft);
+          }}
         >
-          {mode.kind === "scan" ? "Paste the link instead" : "Use the camera instead"}
-        </button>
-      </div>
+          <Input
+            aria-label="Invite link"
+            aria-invalid={scan.kind === "wrong"}
+            autoComplete="off"
+            autoFocus
+            spellCheck={false}
+            placeholder="Invite link"
+            value={mode.draft}
+            onChange={(event) => {
+              const draft = event.currentTarget.value;
+              setScan(
+                scan.kind === "wrong"
+                  ? { kind: "wrong", mode: { kind: "type", draft } }
+                  : { kind: "type", draft },
+              );
+            }}
+          />
+          <Button type="submit" disabled={mode.draft.trim() === ""}>
+            Open
+          </Button>
+        </form>
+      )}
+      {scan.kind === "wrong" ? (
+        <FieldError>That isn't an invite link. Scan the code a member shows from Share.</FieldError>
+      ) : null}
+      <Button
+        variant="link"
+        size="sm"
+        className="self-center text-muted-foreground"
+        onClick={() =>
+          setScan(mode.kind === "scan" ? { kind: "type", draft: "" } : { kind: "scan" })
+        }
+      >
+        {mode.kind === "scan" ? "Paste the link instead" : "Use the camera instead"}
+      </Button>
     </>
   );
 }
