@@ -6,35 +6,28 @@ import { record } from "../lib/record";
 import type { EmbeddedSchema } from "../schema/define";
 import { Evaluator } from "./evaluate";
 import { Project, type ProjectInput } from "./project";
+import type { Found } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** Where the application's sources live, as a bundler configuration names them. */
+/** {@link Found} */
 export type Layout = Omit<ProjectInput, "analysis" | "root">;
 
-/** What a bundler configuration may name of the application, each overriding what is found. */
+/** {@link Found} */
 export interface ApplicationInput extends Layout {
   root?: string;
-  /** The default export of the schema; evaluated from the functions directory when absent. */
+  /** {@link Found} */
   schema?: EmbeddedSchema;
 }
 
-/** Convex's CLI's functions directory without a `convex.json` (`DEFAULT_FUNCTIONS_PATH`). */
+/** {@link Found} */
 const FUNCTIONS = "convex/";
 const LOCAL = "local";
 
-/**
- * One application as every adapter finds it, the Swift and Gradle plugins too. Its functions
- * directory is the one Convex's CLI deploys from the root (`readProjectConfig` in convex's
- * `src/cli/lib/config.ts`): `convex.json`'s `functions` there, else `convex/`, or `src/convex/`
- * when `package.json` depends on `react-scripts`. Its schema is that directory's `schema.ts`, and
- * its device-only functions are `local/` beside that directory when it exists, so every host that
- * shares a `convex.json` finds the same application. Each option a configuration names overrides
- * what is found.
- */
+/** {@link Found} */
 export class Application {
   readonly root: string;
   readonly convexDir: string;
   readonly localDirs: readonly string[];
-  /** The files whose change can move what is found. */
+  /** {@link Found} */
   private readonly decisive: readonly string[];
 
   constructor(
@@ -53,17 +46,14 @@ export class Application {
     ];
   }
 
-  /**
-   * Whether a change to `file` can move what is found: `convex.json` or `package.json` at the
-   * root, or a file under a `local/` that did not exist when this was found.
-   */
+  /** {@link Found} */
   reads(file: string): boolean {
     return this.decisive.some(
       (decisive) => file === decisive || file.startsWith(decisive + path.sep),
     );
   }
 
-  /** Whether `file` lies in the application: under its root, its functions or device-only directories, outside `node_modules`. */
+  /** {@link Found} */
   holds(file: string): boolean {
     return [this.root, this.convexDir, ...this.localDirs].some((dir) => {
       const relative = path.relative(dir, file);
@@ -76,7 +66,7 @@ export class Application {
     });
   }
 
-  /** The project, its schema evaluated afresh unless the configuration hands it. */
+  /** {@link Found} */
   async project(): Promise<Project> {
     const { schema, ...layout } = this.input;
     const analysis =
@@ -113,7 +103,7 @@ export class Application {
   }
 }
 
-/** The JSON at `file`, `undefined` when there is none; a file that is not JSON is refused. */
+/** {@link Found} */
 function json(file: string): unknown {
   let source: string;
   try {

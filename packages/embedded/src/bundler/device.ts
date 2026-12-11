@@ -7,66 +7,38 @@ import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Wasm } from "../../../../docs/spec/runtime/globals.yaml";
+import type { Bundled, Counted, Entries } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Device as Trimmed, Pack } from "../../../../docs/engineering/size.yaml";
 
-/**
- * What the deployment holds that the pack names and never holds: its functions by Convex path
- * and kind, its tables, and the index ranges each module's reused context adds to a call
- * (`Contexts`).
- */
+/** {@link Bundled} {@link Counted} */
 export interface Hosted {
   functions: Record<string, "query" | "mutation" | "action">;
   tables: string[];
   contexts: Record<string, number>;
 }
 
-/** The pack's entry module, which the engine evaluates first. */
+/** {@link Bundled} */
 export const DEVICE_ENTRY = "entry.js";
-/**
- * Where in a pack the shim's bundle sits beside the application's: under `shim/`, which the pack
- * compiler places in its own section and compiles without its source (`crates/runtime`).
- */
+/** {@link Bundled} */
 const SHIM = "shim/root";
-/**
- * The shim's chunks, each in `chunks/` beside its root (`dist/runtime/chunks/<name>.mjs`) and
- * bundled apart from it: the engine evaluates one when the shim first reaches it
- * (`crates/runtime/src/native/shim.rs`).
- */
+/** {@link Bundled} */
 const CHUNKS = ["streams", "inspect"];
 const APP = "app";
 
-/**
- * The bundler's device output: an application's device functions and the shim
- * (`src/runtime`) as the ES modules a pack holds, which the pack compiler (`crates/runtime`,
- * `pack`) turns into QuickJS bytecode. The entry imports the shim, so the globals Convex's runtime
- * defines exist before any application module evaluates, and registers each function module
- * under its Convex module id by the pack module that holds it, which the engine evaluates at the
- * first call of one of its functions, as Convex loads only the called function's module.
- *
- * The application is bundled as Convex's CLI bundles it for its runtime (convex 1.47,
- * `src/bundler/index.ts` `entryPoints` and `bundle`, `debugBundle.ts` `innerEsbuild`, `wasm.ts`):
- * by the esbuild the convex package pins, its modules the entry points in the CLI's order, ES
- * modules split into `_deps` chunks, `esnext`, the `convex` and `module` conditions, minified
- * syntax and identifiers with names kept, `process.env.NODE_ENV` defined as `"production"`,
- * and `async_hooks` read from the globals. Its modules are then the bytes Convex deploys: a
- * function's text, a callee's printed name and every name an error carries are the same in both
- * runtimes. The shim is bundled apart, so it never changes them.
- *
- * A device runs no WebAssembly ({@link Wasm}).
- */
+/** {@link Bundled} {@link Pack} {@link Wasm} */
 export class Device {
-  /** The shim's root module (`dist/runtime/root.mjs`, built from `src/runtime`). */
+  /** {@link Bundled} */
   private readonly root: string;
-  /** The application's functions directory, the base of its module ids. */
+  /** {@link Bundled} */
   private readonly dir: string;
-  /** Each function module's Convex module id and its source file. */
+  /** {@link Bundled} */
   private readonly modules: Record<string, string>;
-  /** Further resolution the application's build needs (the embedded graph's server entry). */
+  /** {@link Bundled} {@link Trimmed} */
   private readonly plugins: Plugin[];
-  /** The deployment's own functions and tables, which the pack names and never holds. */
+  /** {@link Bundled} */
   private readonly hosted: Hosted;
 
-  // Plain fields, not parameter properties: the repository's scripts load this module with
-  // Node's type stripping, which erases types but transforms nothing.
+  // docs/spec/runtime/bundler.yaml, Stripped
   constructor(
     root: string,
     dir: string,
@@ -81,12 +53,7 @@ export class Device {
     this.hosted = hosted;
   }
 
-  /**
-   * The entry module's source: the shim, then each module registered by its id as the pack module
-   * that holds it, which the engine evaluates when a call first reaches one of its functions, and
-   * the deployment's own functions by path and tables by name, which the device never runs or
-   * holds.
-   */
+  /** {@link Bundled} */
   get entry(): string {
     const registry = Object.keys(this.modules)
       .sort()
@@ -112,7 +79,7 @@ export class Device {
     ].join("\n");
   }
 
-  /** Bundles the device output into `out`, one `.js` file a module, entered at `entry.js`. */
+  /** {@link Bundled} */
   async write(out: string): Promise<string[]> {
     await rm(out, { force: true, recursive: true });
     await mkdir(out, { recursive: true });
@@ -164,10 +131,7 @@ export class Device {
       logLevel: "warning",
     } satisfies BuildOptions;
     const shim = await build({ ...options, entryPoints: { [SHIM]: this.root } });
-    // Convex's runtime evaluates these packages as it starts, before its shim defines a global,
-    // and each probes a global once as it evaluates (`web-streams-polyfill` `AbortController`,
-    // `object-inspect` `WeakRef`, which the device's engine leaves to the shim): a chunk that
-    // evaluates later finds what the probe found then.
+    // docs/spec/runtime/bundler.yaml, Bundled
     const chunks = await build({
       ...options,
       define: { AbortController: "undefined", WeakRef: "undefined" },
@@ -189,7 +153,7 @@ export class Device {
   }
 }
 
-/** The order Convex's CLI walks a functions directory in (`fs.ts` `consistentPathSort`). */
+/** {@link Entries} */
 function convex(a: string, b: string): number {
   const left = a.split(path.sep);
   const right = b.split(path.sep);
@@ -205,7 +169,7 @@ function convex(a: string, b: string): number {
   return left.length - right.length;
 }
 
-/** `async_hooks` as Convex's runtime defines it: its globals (`debugBundle.ts` `nodeShimsPlugin`). */
+/** {@link Bundled} */
 const SHIMS: Plugin = {
   name: "convex-embedded-shims",
   setup(bundler) {
@@ -224,7 +188,7 @@ const SHIMS: Plugin = {
   },
 };
 
-/** Records each `.wasm` import, left unresolved, for `write` to refuse after the build. */
+/** {@link Bundled} {@link Wasm} */
 function refuseWasm(imports: string[]): Plugin {
   return {
     name: "convex-embedded-wasm",
@@ -237,11 +201,7 @@ function refuseWasm(imports: string[]): Plugin {
   };
 }
 
-/**
- * Whether a bundled module reads the `WebAssembly` global. Its identifiers are already minified,
- * so a binding of that name is a global's: every `WebAssembly` identifier but a property's name
- * is a read.
- */
+/** {@link Bundled} {@link Wasm} */
 function readsWebAssembly(file: string, source: string): boolean {
   if (!source.includes("WebAssembly")) return false;
   const pending: Array<[unknown, string]> = [[parseSync(file, source).program, ""]];

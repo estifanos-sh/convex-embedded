@@ -5,6 +5,7 @@ import { packaged } from "../lib/packaged";
 import type { Application } from "./application";
 import type { Bundle } from "./bundle";
 import { Packer } from "./packer";
+import type { Watched } from "../../../../docs/spec/runtime/bundler.yaml";
 
 const LOCKFILES = [
   "pnpm-lock.yaml",
@@ -17,14 +18,7 @@ const LOCKFILES = [
 
 const DECLARATION = /\.d\.[cm]?ts$/;
 
-/**
- * The files a build system watches to know the device pack is stale: every file the bundle's
- * module graph reaches, what decides how they bundle (the application's manifest, the lockfile
- * of the nearest directory above holding one, each `tsconfig.json`), and what compiles them (the
- * package's own `dist` but its declarations and `native`, and this platform's packer). Each is a
- * file that exists, never a directory, so a build system that tracks inputs by file sees an edit
- * to any of them.
- */
+/** {@link Watched} */
 export class Inputs {
   constructor(
     private readonly application: Application,

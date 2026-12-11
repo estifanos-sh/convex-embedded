@@ -8,7 +8,7 @@ import { record, text } from "../lib/record";
 import type { Packed } from "./packer";
 import type { Plugin } from "./plugin";
 
-/** What the embedding reads of `Bun.build`'s plugin builder and adds to it. */
+/** {@link Carried} */
 export interface BunBuild {
   readonly config: { entrypoints: string[]; root?: string; compile?: unknown };
   onLoad(
@@ -21,28 +21,21 @@ export interface BunBuild {
 }
 
 const SOURCE_EXTENSION = /\.[cm]?[jt]sx?$/;
-/** `new URL("./relative", import.meta.url)`: how a module names a file beside it. */
+/** {@link Carried} */
 const REFERENCE = /new URL\(\s*(["'])(\.\.?\/[^"'\n]+)\1\s*,\s*import\.meta\.url\s*,?\s*\)/g;
 
-/**
- * What a single-file executable carries beside the application's entry: the store's worker
- * thread, the generated application module the client names, and each device-only module that
- * module names by specifier. Each is an entrypoint of its own, at its source's place under the
- * build's root, and every `new URL(…, import.meta.url)` naming one of them is rewritten to where
- * the executable holds it, since inside it `import.meta.url` of a bundled module is the
- * executable's entry, not the module's file.
- */
+/** {@link Carried} */
 export class Executable {
   constructor(private readonly plugin: Plugin) {}
 
-  /** Adds the embedded entrypoints and their references to a `Bun.build` that compiles. */
+  /** {@link Carried} */
   async bun(build: BunBuild): Promise<void> {
     const { config } = build;
     const base = Executable.base(config.compile);
     if (base === undefined) return;
     const bundle = await this.plugin.open();
     const embedded = [
-      // Relative to the package's built `dist/`, where this module's code lands.
+      // docs/spec/runtime/bundler.yaml, Carried
       fileURLToPath(new URL("./bun/worker.mjs", import.meta.url)),
       bundle.project.generatedPath,
       ...Object.values(bundle.localModules).map(({ file }) => file),
@@ -81,11 +74,7 @@ export class Executable {
     });
   }
 
-  /**
-   * The export the generated module gains in an executable: the pack's sections and manifest and
-   * the package's ICU data as embedded files, by the names a host places them under
-   * (`node/carried.ts`).
-   */
+  /** {@link Carried} */
   private static carried(pack: Packed): string {
     const files = Object.entries(pack.files);
     const imports = files.map(
@@ -96,6 +85,7 @@ export class Executable {
     return `
 ${imports.join("\n")}
 import carriedIcu from ${JSON.stringify(pack.icu.file)} with { type: "file" };
+import type { Carried } from "../../../../docs/spec/runtime/bundler.yaml";
 export const embeddedExecutable = {
   digest: ${JSON.stringify(pack.digest)},
   root: ${JSON.stringify(pack.root)},
@@ -105,10 +95,7 @@ export const embeddedExecutable = {
 `;
   }
 
-  /**
-   * Where an executable compiled for `compile`'s target holds its embedded modules, or
-   * `undefined` when the build does not compile.
-   */
+  /** {@link Carried} */
   private static base(compile: unknown): string | undefined {
     if (compile === undefined || compile === false) return undefined;
     const target = text(compile) ?? text(record(compile)?.target);
@@ -118,7 +105,7 @@ export const embeddedExecutable = {
   }
 }
 
-/** The deepest directory holding every one of `files`. */
+/** {@link Carried} */
 function ancestor(files: readonly string[]): string {
   let root = path.dirname(files[0] ?? path.resolve());
   for (const file of files) {

@@ -1,15 +1,20 @@
-/**
- * Discovery of the Convex files an embedded application bundles.
- *
- * @remarks
- * Framework adapters open a bundle to render the virtual module consumed by the browser
- * runtime. Application code usually uses `@estifanos-sh/convex-embedded/vite` or
- * `@estifanos-sh/convex-embedded/unplugin` instead.
- *
- * @packageDocumentation
- */
+/** {@link Found} {@link Rendered} */
 import { compare } from "../lib/compare";
 import type { Named } from "../../../../docs/spec/mutations/scheduler.yaml";
+import type {
+  Compiled,
+  Entries,
+  Evaluated,
+  Found,
+  Hashed,
+  Reached,
+  Rendered,
+  Spelled,
+  Watched,
+  Written,
+} from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Signed } from "../../../../docs/spec/runtime/pack/signature.yaml";
+import type { Device } from "../../../../docs/spec/runtime/local.yaml";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { EmbeddedDefinitionError, EmbeddedInvariantError } from "../lib/error";
@@ -25,77 +30,54 @@ import { Project } from "./project";
 import { Resolver } from "./resolver";
 import { Virtual } from "./virtual";
 
-/** Convex function category recorded in an embedded manifest. */
+/** {@link Evaluated} */
 export type EmbeddedFunctionKind = "query" | "mutation" | "action";
-/** Convex visibility recorded in an embedded manifest. */
+/** {@link Evaluated} */
 export type EmbeddedFunctionVisibility = "public" | "internal";
 
-/** One callable function registration in an {@link EmbeddedFunctionManifest}. */
+/** {@link Evaluated} */
 export type EmbeddedFunctionManifestEntry = Registration;
 
-/** Canonical device-callable function registrations, keyed by module and export name. */
+/** {@link Evaluated} */
 export type EmbeddedFunctionManifest = Record<
   string,
   Record<string, EmbeddedFunctionManifestEntry>
 >;
 
-/** What scanning a project's sources found, before hashing. */
+/** {@link Evaluated} */
 interface Scan {
-  /** Namespaced device-only module IDs mapped to their source files. */
+  /** {@link Reached} {@link Device} */
   localModules: Record<string, { file: string }>;
   manifest: EmbeddedFunctionManifest;
-  /** Convex module IDs mapped to absolute source file paths. */
+  /** {@link Entries} */
   modules: Record<string, string>;
-  /** What each `"use node"` module exports, by its Convex module ID ({@link Named}). */
+  /** {@link Evaluated} {@link Named} */
   node: Record<string, readonly string[]>;
 }
 
 const LOCAL_ENTRYPOINT = "@estifanos-sh/convex-embedded/local";
 
-/**
- * The embedded bundle of one project: its schema and function modules, the device-only modules
- * beside them, and the module graph hash every runtime adapter stamps.
- *
- * @remarks
- * `modules` excludes the schema file and generated Convex files.
- *
- * @example
- * ```ts
- * const bundle = await Bundle.open(new Project({ analysis, root: process.cwd() }));
- * await bundle.generated.write();
- * ```
- *
- * @public
- */
+/** {@link Reached} {@link Hashed} {@link Written} */
 export class Bundle {
-  /** Convex module IDs mapped to absolute source file paths. */
+  /** {@link Entries} */
   readonly modules: Record<string, string>;
-  /** Namespaced device-only module IDs mapped to their source files. */
+  /** {@link Reached} {@link Device} */
   readonly localModules: Record<string, { file: string }>;
-  /** Canonical function registrations included in the device artifact. */
+  /** {@link Evaluated} */
   readonly manifest: EmbeddedFunctionManifest;
-  /**
-   * The file of each device-only module, under every path an import may name it by: the file
-   * itself, the file without its extension, and an index file's directory.
-   */
+  /** {@link Reached} */
   readonly localImports: ReadonlyMap<string, string>;
-  /** Named exports that the generated immutable facade replaces for each local module. */
+  /** {@link Reached} */
   readonly localExports: Record<string, string[]>;
-  /**
-   * Hash of the manifest plus every device source under its logical module id, used by the
-   * runtime identity: no checkout path, bundler root, timestamp, or package version enters it.
-   */
+  /** {@link Hashed} */
   readonly moduleGraphHash: string;
-  /**
-   * The function references each device-capable module's import closure spells, by its Convex
-   * module id (`ModuleGraph.reach`).
-   */
+  /** {@link Spelled} */
   readonly reach: Record<string, ReadonlyArray<readonly string[]>>;
-  /** The schema file plus every source a device entrypoint reaches, as a host watches them. */
+  /** {@link Watched} */
   readonly files: ReadonlySet<string>;
-  /** The checked-in generated files; `write()` writes them beside the schema. */
+  /** {@link Written} */
   readonly generated: Generated;
-  /** The virtual modules a platform entry imports. */
+  /** {@link Rendered} */
   readonly virtual: Virtual;
   readonly #node: Scan["node"];
   #pack: Packed | undefined;
@@ -134,13 +116,11 @@ export class Bundle {
         ...new Set(source.default ? [...source.exports, "default"] : source.exports),
       ];
     }
-    // Convex writes `_generated/` from the modules this hashes, after the bundler writes its own
-    // (the transports), so hashing it too would take a second pass to settle.
+    // docs/spec/runtime/bundler.yaml, Hashed
     const hashed = [...graph.files].filter((file) => !Project.codegen(file));
     const modules = hashed.sort().map((file) => {
       const localModuleId = this.local(file);
-      // Relative to the functions directory, never the root: each host roots the same
-      // application elsewhere (Vite its app, Metro the workspace) and must write the same file.
+      // docs/spec/runtime/bundler.yaml, Hashed; docs/spec/runtime/bundler.yaml, Entries
       const id =
         localModuleId ?? `app/${path.relative(project.convexDir, file).split(path.sep).join("/")}`;
       const exports = (
@@ -153,13 +133,7 @@ export class Bundle {
     this.virtual = new Virtual(this);
   }
 
-  /**
-   * Discovers the project's schema and function modules and evaluates their registrations.
-   *
-   * @throws `EMBEDDED_DEFINITION` if the schema or embedded entrypoint cannot be found, a module
-   * fails to evaluate, two source files produce the same module ID, or a device module reaches a
-   * remote or Node-only module.
-   */
+  /** {@link Evaluated} {@link Reached} {@link Entries} */
   static async open(project: Project): Promise<Bundle> {
     await exists(project.schemaPath, `Could not find Convex schema at ${project.schemaPath}`);
     await exists(
@@ -172,7 +146,7 @@ export class Bundle {
     await graph.read(project.schemaPath);
     const localModules = await localModulesUnder(project, graph);
 
-    // Set iteration visits what the loop adds: the Convex sources the deployed modules reach.
+    // docs/spec/runtime/bundler.yaml, Reached
     const deployed = new Set(convexFiles);
     for (const file of deployed) {
       for (const { specifier, type } of (await graph.read(file)).imports) {
@@ -268,21 +242,18 @@ export class Bundle {
     return new Bundle(project, graph, { localModules, manifest, modules, node });
   }
 
-  /** The device pack: the bundle's functions as the QuickJS bytecode the core runs. */
+  /** {@link Compiled} */
   get pack(): Packed | undefined {
     return this.#pack;
   }
 
-  /**
-   * Compiles the device pack into `dir`, by default beside the generated contract, which the
-   * registry carries, its manifest signed with `signingKey` when one is given.
-   */
+  /** {@link Compiled} {@link Signed} */
   async compile(signingKey?: string, dir: string = this.generated.pack): Promise<this> {
     this.#pack ??= await Packer.pack(this, this.#node, dir, signingKey);
     return this;
   }
 
-  /** The id of the discovered device-only module at `file`, or `undefined` for any other file. */
+  /** {@link Reached} */
   local(file: string): string | undefined {
     const checked = path.normalize(file);
     const moduleId = this.project.localModuleId(checked);
@@ -292,11 +263,7 @@ export class Bundle {
   }
 }
 
-/**
- * What a `"use node"` module exports, read unevaluated: its top level may need its deployment.
- * An `export *` is followed into packages too, which Convex bundles into the module, and a
- * CommonJS package's names are the ones Node's own interop reads (`cjs-module-lexer`).
- */
+/** {@link Evaluated} */
 async function exported(resolver: Resolver, graph: ModuleGraph, file: string): Promise<string[]> {
   const source = graph.source(file);
   const names = new Set(source.default ? [...source.exports, "default"] : source.exports);
@@ -322,7 +289,7 @@ async function exists(file: string, message: string): Promise<void> {
   throw new EmbeddedDefinitionError(message);
 }
 
-/** The one placement every registration shares, or `undefined` when they differ or are none. */
+/** {@link Evaluated} */
 function uniformPlacement(
   registrations: Record<string, Registration>,
 ): FunctionPlacement | undefined {

@@ -8,57 +8,38 @@ import type { Plugin } from "esbuild";
 import { WIRE_SURFACE } from "../contract/generated";
 import { compare } from "../lib/compare";
 import { EmbeddedDefinitionError } from "../lib/error";
-import type { Guarded, Replay } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type { Counted, Entries } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** The files Convex bundles an entry point from (convex `bundler/index.ts`, `ENTRY_POINT_EXTENSIONS`). */
+/** {@link Entries} */
 const EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".jsx"];
 
-/**
- * The index ranges a context's initialization reads besides its modules (convex-backend
- * `isolate/src/environment/udf/phase.rs`, `initialize`, and `udf/src/environment.rs`,
- * `PreloadedEnvVars::load`, at 3d1e62a): the `_udf_config` row; the scope of its environment
- * variables, the deployment's `_environment_variables` for the app and its own `_components` row
- * for a component, whose bindings name no variable of the app's; and `_canonical_urls`, which its
- * system variables read.
- */
+/** {@link Counted} */
 const INITIALIZED = 3;
 
-/** The component the package installs as, whose functions a device names `_component/embedded/`. */
+/** {@link Counted} */
 const COMPONENT = "_component/embedded";
 
-/** The push endpoint, the root of every replay's transaction, whose module's context Convex adds
- * to that transaction as the push starts; keyed by its name, which no module id spells. */
+/** {@link Counted} */
 const PUSH = WIRE_SURFACE.endpoints.push;
 
-/** One output file of a bundle: the entry point it is, if any, and the outputs it imports. */
+/** {@link Counted} */
 interface Output {
   readonly entry: string | undefined;
   readonly imports: readonly string[];
 }
 
-/**
- * {@link Guarded}: the index ranges each call of a module's function adds to its transaction as
- * Convex applies the reads that built the module's reused context, by the module a device names
- * the call by: an application module by its transport's, a component module by its own, and the
- * push endpoint's module, which starts every replay's transaction, by the endpoint ({@link Replay}). Each is
- * one `_modules` read for every module the entry's static imports reach in the bundle Convex
- * deploys, itself among them, plus what initialization reads; the bundle is built as the Convex
- * CLI builds it (`bundler/debugBundle.ts`, `innerEsbuild`), with the esbuild the CLI loads.
- */
+/** {@link Counted} {@link Guarded} */
 export class Contexts {
-  /** The index ranges each module's context adds to a call, by the module a device names it by. */
+  /** {@link Counted} */
   readonly reads: Readonly<Record<string, number>>;
 
-  // A plain field, not a parameter property: the packer runs under Node's type stripping.
+  // docs/spec/runtime/bundler.yaml, Stripped
   constructor(reads: Readonly<Record<string, number>>) {
     this.reads = reads;
   }
 
-  /**
-   * {@link reads} by the module a deployment's function reference names: an application module by
-   * its transport's, under `transports`, and a component module by its path under the component
-   * installed as `mount`, `_reference/childComponent/<mount>/<module>`.
-   */
+  /** {@link Counted} */
   deployed(transports: string, mount: string): Record<string, number> {
     const named: Record<string, number> = {};
     for (const [module, count] of Object.entries(this.reads))
@@ -72,10 +53,7 @@ export class Contexts {
     return named;
   }
 
-  /**
-   * The contexts of the application at `convexDir`, whose `"use node"` modules are `node` and
-   * whose transports are under `transports`, and of the embedded component it installs.
-   */
+  /** {@link Counted} */
   static async open(
     this: void,
     convexDir: string,
@@ -96,7 +74,7 @@ export class Contexts {
     return new Contexts(reads);
   }
 
-  /** The `build` of the esbuild the Convex CLI resolves, which decides its chunks. */
+  /** {@link Counted} */
   static async #esbuild(
     this: void,
     require: NodeJS.Require,
@@ -109,7 +87,7 @@ export class Contexts {
     return async (options) => await Promise.resolve(Reflect.apply(build, undefined, [options]));
   }
 
-  /** Each isolate entry point of `dir` by module id, with its context's reads. */
+  /** {@link Counted} */
   static async #bundled(
     this: void,
     build: (options: object) => Promise<unknown>,
@@ -161,7 +139,7 @@ export class Contexts {
     return counted;
   }
 
-  /** convex `bundler/serverOnly.ts`: `server-only` bundles as an empty module. */
+  /** {@link Counted} */
   static readonly #stubbed: Plugin = {
     name: "convex-server-only",
     setup(build) {
@@ -176,7 +154,7 @@ export class Contexts {
     },
   };
 
-  /** The outputs of an esbuild result's metafile, each with the outputs it imports statically. */
+  /** {@link Counted} */
   static #outputs(this: void, result: unknown): Map<string, Output> {
     const metafile: unknown = Reflect.get(Object(result), "metafile");
     const outputs: unknown = Reflect.get(Object(metafile), "outputs");
@@ -201,11 +179,7 @@ export class Contexts {
     return decoded;
   }
 
-  /**
-   * convex `bundler/index.ts`, `walkDir`, `entryPoints` and `entryPointsByEnvironment`: every file
-   * under `dir` Convex deploys as an isolate module, skipping a nested component's directory and
-   * the `"use node"` modules `node` names.
-   */
+  /** {@link Entries} {@link Counted} */
   static async #entries(
     this: void,
     root: string,

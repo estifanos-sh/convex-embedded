@@ -10,24 +10,25 @@ import { record } from "../lib/record";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { Project } from "./project";
 import { Resolver } from "./resolver";
+import type { Evaluated, Stripped } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** One Convex function: replicated when an embedded builder stamped it, hosted otherwise. */
+/** {@link Evaluated} */
 export interface Registration {
   kind: "query" | "mutation" | "action";
   placement: "replicated" | "remote";
   visibility: "public" | "internal";
 }
 
-/** One Convex module as evaluating it found it. */
+/** {@link Evaluated} */
 export interface EvaluatedModule {
   registrations: Record<string, Registration>;
-  /** The placement analysis of the module's default export, when it is an embedded schema. */
+  /** {@link Evaluated} */
   analysis?: EmbeddedSchemaAnalysis;
 }
 
 type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; failure: string };
 
-/** One bundled entry the worker imports, by the project file it was built from. */
+/** {@link Evaluated} */
 interface Entry {
   file: string;
   url: string;
@@ -63,7 +64,7 @@ interface Metafile {
   outputs: Record<string, { entryPoint?: string }>;
 }
 
-/** The part of esbuild's API the evaluation uses. */
+/** {@link Evaluated} */
 interface Esbuild {
   build(options: {
     absWorkingDir: string;
@@ -88,13 +89,10 @@ interface Esbuild {
 const CONTRACT = "convex-embedded-contract";
 const BUILDERS = "convex-embedded-builders";
 const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
-/** The checked-in contract, which the modules under evaluation may import before it exists. */
+/** {@link Evaluated} */
 const CONTRACT_STUB = "export const embeddedManifest = {}; export const local = undefined;";
 
-/**
- * What the worker runs: imports each bundled entry and reads what its exports were stamped
- * with. It runs this function's source text, so it names no import of this module.
- */
+/** {@link Stripped} */
 function workerMain(): void {
   const { parentPort, workerData } = process.getBuiltinModule("node:worker_threads");
   const entries: Entry[] = workerData;
@@ -119,8 +117,7 @@ function workerMain(): void {
       visibility: field("isInternal") === true ? "internal" : "public",
     };
   };
-  // The worker runs this function's own source; a test or build transform may rewrite a literal
-  // `import()` in it, so the native import is spelled where no transform reads it.
+  // docs/spec/runtime/bundler.yaml, Stripped
   const load = new Function("url", "return import(url);");
   const run = async (): Promise<void> => {
     const results: WorkerResult[] = [];
@@ -150,29 +147,17 @@ function workerMain(): void {
   void run();
 }
 
-/**
- * The registrations every Convex module exports, read as a deployment reads them: bundled by
- * Convex's own esbuild, so evaluation admits exactly the syntax a deployment admits, then
- * imported in a worker of their own. Project files and workspace packages are compiled into the
- * bundle and every installed package stays external at the file it resolves to; the generated
- * contract is a stub, and `process.env.NODE_ENV` is `"production"` as Convex defines it. Every
- * project file the modules reach is an entry too: a device module may import a helper that
- * registers a hosted function, and the host cannot see that placement from the outside. It needs
- * no loader hook of the host, so Node and Bun evaluate alike.
- */
+/** {@link Evaluated} */
 export class Evaluator {
   readonly modules = new Map<string, EvaluatedModule>();
-  /** The error message of each module that could not be imported. */
+  /** {@link Evaluated} */
   readonly failures = new Map<string, string>();
   private readonly esbuild: Esbuild;
   private readonly realRoot: string;
-  /** Marks a resolution the hook asks esbuild for itself, which the hook then passes on. */
+  /** {@link Evaluated} */
   private readonly nested = {};
 
-  /**
-   * @param project The project whose modules are evaluated, which names the generated contract
-   * and builders they import; none for the schema, which imports neither.
-   */
+  /** {@link Evaluated} */
   private constructor(
     private readonly root: string,
     private readonly resolver: Resolver,
@@ -188,13 +173,7 @@ export class Evaluator {
     return evaluator;
   }
 
-  /**
-   * The placement analysis of the schema at `file`, evaluated as the modules are, so it may import
-   * what a deployment's bundle of it may.
-   *
-   * @throws `EMBEDDED_DEFINITION` if it fails to evaluate or its default export is not a
-   * `defineEmbeddedSchema` schema.
-   */
+  /** {@link Evaluated} */
   static async schema(root: string, file: string): Promise<EmbeddedSchemaAnalysis> {
     const evaluator = new Evaluator(root, new Resolver());
     await evaluator.evaluate([file]);
@@ -209,10 +188,7 @@ export class Evaluator {
     return analysis;
   }
 
-  /**
-   * Convex bundles its functions with esbuild, which every project with `convex` installed
-   * carries; the project's copy, else the one beside this package.
-   */
+  /** {@link Evaluated} */
   private static esbuild(root: string): Esbuild {
     const { createRequire } = nodeModule();
     for (const from of [path.join(root, "package.json"), fileURLToPath(import.meta.url)]) {
@@ -271,10 +247,7 @@ export class Evaluator {
     });
   }
 
-  /**
-   * The code files under the project's root a bundle compiled in; esbuild reports a `format` for
-   * the modules it parsed as JavaScript alone, and inlines the rest (JSON, text) as data.
-   */
+  /** {@link Evaluated} */
   private reached({ inputs }: Metafile): string[] {
     return Object.entries(inputs)
       .filter(
@@ -287,7 +260,7 @@ export class Evaluator {
       .filter((file) => file.startsWith(this.root) && !file.includes(NODE_MODULES));
   }
 
-  /** Each entry a written bundle holds, by the project file it was built from. */
+  /** {@link Evaluated} */
   private entries({ outputs }: Metafile): Entry[] {
     const { root } = this;
     return Object.entries(outputs).flatMap(([output, { entryPoint }]) =>
@@ -333,9 +306,7 @@ export class Evaluator {
       contents: CONTRACT_STUB,
       loader: "js",
     }));
-    // A module's generated builders, which the bundler writes from what this evaluation finds:
-    // the builders over the schema's analysis alone, which register a function as the generated
-    // ones do.
+    // docs/spec/runtime/bundler.yaml, Evaluated; docs/spec/runtime/bundler.yaml, Written
     const { project } = this;
     if (project === undefined) return;
     build.onLoad({ filter: /.*/, namespace: BUILDERS }, () => ({
@@ -350,7 +321,7 @@ export const { replicated, revisions } = new Module({
     }));
   }
 
-  /** esbuild names a file by its real path; the project names it by the root it was given. */
+  /** {@link Evaluated} */
   private spelled(file: string): string {
     return file.startsWith(this.realRoot)
       ? `${this.root}${file.slice(this.realRoot.length)}`
@@ -358,7 +329,7 @@ export const { replicated, revisions } = new Module({
   }
 
   private static run(entries: readonly Entry[]): Promise<WorkerResult[]> {
-    // The worker runs these functions' own source, so a transpiler's `__name` helper is supplied.
+    // docs/spec/runtime/bundler.yaml, Stripped
     const script = ["const __name = (fn) => fn;", workerMain.toString()].join("\n");
     return new Promise<WorkerResult[]>((resolve, reject) => {
       const worker = new Worker(`${script}\nworkerMain();`, { eval: true, workerData: entries });
@@ -372,17 +343,14 @@ export const { replicated, revisions } = new Module({
   }
 }
 
-/** A project source is compiled in; one installed as a package is imported where it lies. */
+/** {@link Evaluated} */
 function source(file: string): ResolveResult {
   return file.includes(NODE_MODULES)
     ? { external: true, path: pathToFileURL(file).href }
     : { path: file };
 }
 
-/**
- * `node:module`, reached at run time: a static import of it lands in the package's shared runtime
- * chunk, which the deployment's bundle of the component would then import.
- */
+/** {@link Stripped} */
 function nodeModule(): typeof import("node:module") {
   return process.getBuiltinModule("node:module");
 }

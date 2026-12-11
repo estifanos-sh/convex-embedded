@@ -6,8 +6,18 @@ import { Executable, type BunBuild } from "./executable";
 import { Plugin, type Host } from "./plugin";
 import { Shell } from "../browser/shell";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+import type {
+  Carried,
+  Compiled,
+  Configured,
+  Found,
+  Precached,
+  Reopened,
+  Written,
+} from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Signed, Trusted, Unsigned } from "../../../../docs/spec/runtime/pack/signature.yaml";
 
-/** What Rollup or Rolldown hands `generateBundle`: every chunk and asset it will write. */
+/** {@link Precached} */
 type OutputBundle = Record<
   string,
   { fileName: string } & (
@@ -20,34 +30,18 @@ interface EmitContext {
   emitFile(file: { fileName: string; source: string; type: "asset" }): string;
 }
 
-/**
- * Build-tool settings for generating and serving the embedded application graph.
- *
- * @remarks
- * Each plugin instance scans the project once per configured root; the Vite adapter hands one
- * instance to both the application and worker graphs so they share that scan.
- */
+/** {@link Found} {@link Configured} */
 export interface ConvexEmbeddedPluginOptions extends Layout {
-  /**
-   * The default export of `convex/schema.ts`, from `defineEmbeddedSchema`.
-   *
-   * @defaultValue The schema the plugin evaluates from the functions directory's `schema.ts`,
-   * again whenever it changes.
-   */
+  /** {@link Found} {@link Reopened} */
   schema?: EmbeddedSchema;
-  /** How the device pack is built. */
+  /** {@link Compiled} */
   pack?: {
-    /**
-     * The developer's Ed25519 private key as PKCS #8 PEM, read from an environment variable in
-     * CI. The pack's manifest is signed with it, and its public half is written into the
-     * application's code: the key a device verifies every pack it installs under before any of
-     * it runs. An application built without one installs its pack unverified.
-     */
+    /** {@link Signed} {@link Trusted} {@link Unsigned} */
     signingKey?: string;
   };
 }
 
-/** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
+/** {@link Found} */
 export type ConvexEmbeddedUnplugin = Pick<
   UnpluginInstance<ConvexEmbeddedPluginOptions | undefined>,
   "bun" | "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
@@ -62,8 +56,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
   const open = () => {
     plugin.open().catch(() => {});
   };
-  // Post order: an HTML plugin writes its page in its own `generateBundle`, and the precache must
-  // name it.
+  // docs/spec/runtime/bundler.yaml, Precached
   const generateBundle = {
     order: "post" as const,
     handler(this: EmitContext, _options: unknown, bundle: OutputBundle) {
@@ -93,9 +86,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
       return plugin.resolve(id, importer);
     },
 
-    // Bun 1.4 panics compiling an executable when an `onLoad` filter matches a `.node` addon, and
-    // unplugin's Bun adapter registers this hook for every file; Bun's own hook below loads the
-    // plugin's modules alone.
+    // docs/spec/runtime/bundler.yaml, Carried
     load:
       meta.framework === "bun"
         ? undefined
@@ -110,7 +101,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
         if (dev) shell.off();
         else shell.configure(config.base);
       },
-      // Before any environment builds, so no bundle's close writes a shell the app's end writes.
+      // docs/spec/runtime/bundler.yaml, Precached
       buildApp: { order: "pre" as const, handler: async () => shell.start() },
       api: { shell },
       configureServer(server) {
@@ -132,8 +123,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
 
     webpack(compiler) {
       plugin.configure(compiler.context || plugin.application.root);
-      // webpack reads a `virtual:` request as a URI scheme before any resolver sees it: a source
-      // id names its real file, and every other id is read from the plugin.
+      // docs/spec/runtime/bundler.yaml, Configured
       compiler.hooks.compilation.tap(name, (compilation, { normalModuleFactory }) => {
         normalModuleFactory.hooks.resolveForScheme.for("virtual").tap(name, (resource) => {
           const file = Virtual.source.decode(resource.resource);
@@ -177,19 +167,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions | undefine
   };
 });
 
-/**
- * Bundler adapters that generate the embedded registry and identity modules, and write the
- * checked-in generated files in `convex/_embedded/`; commit them and never edit them. The
- * adapter finds the application as Convex's CLI does from the bundler's root: the functions
- * directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
- * functions under `local/` beside it when it exists; each option overrides what it finds. It reads
- * `convex/_generated`, so the first `convex dev --once` comes before the first build. A build of
- * an application it cannot compile for the device throws `EMBEDDED_DEFINITION`.
- *
- * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, esbuild, or `Bun.build`; a
- * `Bun.build` that compiles an executable also embeds the store's worker thread and the
- * application it loads.
- */
+/** {@link Found} {@link Written} {@link Carried} */
 export const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin = unplugin;
 
 export default convexEmbeddedUnplugin;

@@ -19,36 +19,25 @@ import {
   VIRTUAL_IDENTITY_MODULE_ID,
   VIRTUAL_MODULE_ID,
 } from "./virtual";
+import type {
+  Compiled,
+  Declared,
+  Found,
+  Reopened,
+  Shipped,
+} from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Embed, Served } from "../../../../docs/spec/runtime/pack/place.yaml";
+import type { Signed, Trusted, Unsigned } from "../../../../docs/spec/runtime/pack/signature.yaml";
 
-/**
- * Metro integration settings for an embedded Convex application.
- *
- * @remarks
- * The integration writes generated registry and identity modules under the
- * project's Metro cache and resolves only sources admitted to that graph.
- */
+/** {@link Shipped} {@link Found} */
 export interface ConvexEmbeddedMetroOptions extends Layout {
-  /**
-   * Application root used for source and cache resolution.
-   *
-   * @defaultValue The Metro configuration's `projectRoot`, else the working directory.
-   */
+  /** {@link Found} */
   root?: string;
-  /**
-   * Placement-aware Convex schema used to generate the device graph.
-   *
-   * @defaultValue The schema the adapter evaluates from the functions directory's `schema.ts`,
-   * again whenever it changes.
-   */
+  /** {@link Found} {@link Reopened} */
   schema?: EmbeddedSchema;
-  /** How the device pack is built. */
+  /** {@link Compiled} */
   pack?: {
-    /**
-     * The developer's Ed25519 private key as PKCS #8 PEM, read from an environment variable in
-     * CI. The pack's manifest is signed with it, and its public half is written into the
-     * application's code: the key a device verifies every pack it installs under before any of
-     * it runs. An application built without one installs its pack unverified.
-     */
+    /** {@link Signed} {@link Trusted} {@link Unsigned} */
     signingKey?: string;
   };
 }
@@ -76,8 +65,7 @@ type MetroMiddleware = (
 
 type MetroEnhance = (middleware: MetroMiddleware, server: unknown) => MetroMiddleware;
 
-// What this adapter reads from a Metro config. Metro's own types are not a dependency, so the
-// resolver it may already carry is only known to be a function here.
+// docs/spec/runtime/bundler.yaml, Declared
 interface MetroConfigShape {
   projectRoot?: string;
   watchFolders?: readonly string[];
@@ -85,13 +73,10 @@ interface MetroConfigShape {
   server?: { enhanceMiddleware?: unknown; [key: string]: unknown };
 }
 
-/**
- * Metro's view of one bundle: the generated modules materialized under its cache, and a
- * resolver that admits only the sources of the bundle's graph ahead of the one it replaces.
- */
+/** {@link Shipped} */
 class Metro {
   private readonly files: ReadonlySet<string>;
-  /** The device pack's files by the name each is served and shipped under, ICU's section among them. */
+  /** {@link Shipped} {@link Served} */
   private readonly served = new Map<string, string>();
   private readonly registryPath: string;
   private readonly identityPath: string;
@@ -131,8 +116,7 @@ class Metro {
           throw new EmbeddedInvariantError(`Missing local facade for ${moduleId}.`);
         await write(metro.shim(moduleId), facade);
       }),
-      // A facade left behind by a device-only module the project no longer has would still
-      // import a source outside the graph.
+      // docs/spec/runtime/bundler.yaml, Shipped
       ...(await readdir(shims)).flatMap((entry) => {
         const stale = path.join(shims, entry);
         return current.has(stale) ? [] : [rm(stale, { force: true })];
@@ -141,14 +125,7 @@ class Metro {
     return metro;
   }
 
-  /**
-   * Puts the device pack's files where a release build's app carries its resources and the library
-   * places them from: an iOS bundle's root, which Expo's and React Native's bundling commands name
-   * `--assets-dest` (their `--bundle-output` is a file Hermes compiles into the bundle from
-   * outside it), and an Android package's assets, the directory of the bundle `--bundle-output`
-   * names. Metro tells a configuration nothing of either, so the paths are the command's own.
-   * ICU's section is the package's own, which the app carries already.
-   */
+  /** {@link Shipped} {@link Embed} */
   private async ship(): Promise<void> {
     if (!bundling(process.argv)) return;
     const output = required(process.argv, "--bundle-output");
@@ -156,7 +133,7 @@ class Metro {
     const dir = ios ? required(process.argv, "--assets-dest") : path.dirname(output);
     await mkdir(dir, { recursive: true });
     const shipped = [...this.served].filter(([name]) => name !== ICU_DATA.file);
-    // A build's output directory outlives the build, so a file an earlier pack named goes.
+    // docs/spec/runtime/bundler.yaml, Shipped
     const stale = (await readdir(dir)).filter(
       (name) => /\.(sec|manifest)$/.test(name) && !this.served.has(name),
     );
@@ -166,7 +143,7 @@ class Metro {
     ]);
   }
 
-  /** Serves the device pack's files under `PACK_SERVED` to an app whose bundle this server serves. */
+  /** {@link Served} */
   serve(request: IncomingMessage, response: ServerResponse, next: () => void): void {
     const url = request.url ?? "";
     if (!url.startsWith(PACK_SERVED)) return next();
@@ -182,10 +159,7 @@ class Metro {
       .pipe(response);
   }
 
-  /**
-   * Replaces the registry with a module that throws `error`, so the app Metro reloads shows why the
-   * bundle could not reopen.
-   */
+  /** {@link Reopened} */
   async refuse(error: unknown): Promise<void> {
     const message = errorMessage(error);
     await write(this.registryPath, `throw new Error(${JSON.stringify(message)});\n`);
@@ -225,7 +199,7 @@ class Metro {
       : context.resolveRequest(context, moduleName, platform);
   }
 
-  /** Where the facade of the device-only module `moduleId` is materialized. */
+  /** {@link Shipped} */
   private shim(moduleId: string): string {
     return path.join(
       this.cache,
@@ -234,7 +208,7 @@ class Metro {
     );
   }
 
-  /** A `.js` relative import spelled for a TypeScript source in the graph. */
+  /** {@link Shipped} */
   private sourceImport(context: MetroResolverContext, moduleName: string): string | undefined {
     if (!moduleName.startsWith(".") || !moduleName.endsWith(".js")) return undefined;
     if (context.originModulePath === undefined) return undefined;
@@ -247,11 +221,7 @@ class Metro {
   }
 }
 
-/**
- * Metro's view of the application across one process: the bundle reopened, and the generated
- * modules rewritten, each time Metro's own watcher reports a change to one of its sources, the
- * schema among them. Metro sees the rewritten modules as changed files and reloads the app.
- */
+/** {@link Reopened} */
 class Live {
   private reopened: Promise<void> = Promise.resolve();
   private readonly servers = new Set<unknown>();
@@ -280,12 +250,7 @@ class Live {
     return this.metro.resolve(context, moduleName, platform);
   }
 
-  /**
-   * Follows the file changes of the development server `server` (Metro's `Server`), once however
-   * often Metro enhances its middleware.
-   *
-   * @throws `EMBEDDED_DEFINITION` when the server has no watcher of the shape Metro's carries.
-   */
+  /** {@link Reopened} */
   watch(server: unknown): void {
     if (this.servers.has(server)) return;
     const watcher = method(method(method(server, "getBundler"), "getBundler"), "getWatcher");
@@ -298,10 +263,7 @@ class Live {
     this.servers.add(server);
   }
 
-  /**
-   * Reopens the bundle after `event`, in order. A step that fails shows its error in the app; one
-   * that cannot even do that is a process warning, and the next change still reopens.
-   */
+  /** {@link Reopened} */
   private change(event: unknown): void {
     this.reopened = this.reopened
       .then(() => this.reopen(event))
@@ -325,27 +287,7 @@ class Live {
   }
 }
 
-/**
- * Adds embedded registry resolution to a Metro configuration: writes the generated files every
- * adapter writes (`convex/_embedded/`), compiles the device pack, and serves it from the
- * development server. It finds the application as Convex's CLI does from the project root: the
- * functions directory `convex.json` names (default `convex/`), its `schema.ts`, and the device-only
- * functions under `local/` beside it when it exists; each option overrides what it finds. A development
- * server reopens the bundle when one of its sources or the schema changes. `react-native bundle`
- * and `expo export:embed` must name where the app carries its resources (`--assets-dest` on iOS).
- * See `/platform/native`.
- *
- * @typeParam Config Concrete Metro configuration shape.
- * @param config Existing Metro configuration.
- * @param options Overrides of what the adapter finds.
- * @returns The configuration with its resolver extended for generated embedded modules.
- * @throws {@link EmbeddedError} `EMBEDDED_DEFINITION` when the application cannot be built for
- * the device, or a bundling command names no place for the pack.
- * @example
- * ```js
- * module.exports = withConvexEmbedded(getDefaultConfig(__dirname));
- * ```
- */
+/** {@link Found} {@link Shipped} {@link Embed} {@link Served} */
 export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,
   options: ConvexEmbeddedMetroOptions = {},
@@ -363,7 +305,7 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     return (request, response, next) =>
       live.serve(request, response, () => inner(request, response, next));
   };
-  // Metro resolves only files under its project root and watch folders.
+  // docs/spec/runtime/bundler.yaml, Shipped
   const watched = [config.projectRoot ?? process.cwd(), ...(config.watchFolders ?? [])].some(
     (folder) => within(path.resolve(folder), cache),
   );
@@ -375,17 +317,13 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
   };
 }
 
-/** The value `name` of `value` returns when it is a method, else `undefined`. */
+/** {@link Reopened} */
 function method(value: unknown, name: string): unknown {
   const found = record(value)?.[name];
   return typeof found === "function" ? found.call(value) : undefined;
 }
 
-/**
- * The files a Metro watcher's change event names: its `changes`' added, modified and removed
- * files, each a `[path, metadata]` pair whose path is relative to the event's `rootDir`;
- * `undefined` when the event is not of that shape.
- */
+/** {@link Reopened} */
 function changed(event: unknown): string[] | undefined {
   const fields = record(event);
   const changes = record(fields?.changes);
@@ -404,7 +342,7 @@ function changed(event: unknown): string[] | undefined {
   return files;
 }
 
-/** The items of `value` when it is iterable, else `undefined`. */
+/** {@link Reopened} */
 function items(value: unknown): Iterable<unknown> | undefined {
   if (typeof value !== "object" || value === null || !(Symbol.iterator in value)) return undefined;
   const iterate = value[Symbol.iterator];
@@ -413,15 +351,12 @@ function items(value: unknown): Iterable<unknown> | undefined {
     : undefined;
 }
 
-/**
- * Whether `argv` is a command that embeds the bundle in an application, not a development server
- * or a plain `expo export` (web builds, and updates, which carry no pack yet).
- */
+/** {@link Embed} */
 function bundling(argv: readonly string[]): boolean {
   return argv.some((arg) => arg === "bundle" || arg === "export:embed");
 }
 
-/** The value the command line `argv` gives the option `name`, as `--name value` or `--name=value`. */
+/** {@link Embed} */
 function flag(argv: readonly string[], name: string): string | undefined {
   for (const [at, arg] of argv.entries()) {
     if (arg === name) return argv[at + 1];
@@ -430,7 +365,7 @@ function flag(argv: readonly string[], name: string): string | undefined {
   return undefined;
 }
 
-/** `flag`, refused when a bundling command omits it: the app would open without its functions. */
+/** {@link Embed} */
 function required(argv: readonly string[], name: string): string {
   const value = flag(argv, name);
   if (value === undefined || value === "")
@@ -444,12 +379,12 @@ function within(folder: string, file: string): boolean {
   return file.startsWith(`${folder}${path.sep}`);
 }
 
-/** A middleware enhancer Metro already carries, typed by the contract Metro calls it with. */
+/** {@link Declared} */
 function installedEnhance(value: unknown): MetroEnhance | undefined {
   return typeof value === "function" ? (value as MetroEnhance) : undefined;
 }
 
-/** A resolver Metro already carries, typed by the contract every Metro resolver honors. */
+/** {@link Declared} */
 function installedResolver(value: unknown): MetroResolveRequest | undefined {
   return typeof value === "function" ? (value as MetroResolveRequest) : undefined;
 }

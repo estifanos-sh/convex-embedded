@@ -6,65 +6,42 @@ import path from "node:path";
 import type { EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
 import { Transport } from "../server/transport";
+import type {
+  Entries,
+  Evaluated,
+  Found,
+  Hashed,
+  Reached,
+  Rendered,
+  Written,
+} from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Device } from "../../../../docs/spec/runtime/local.yaml";
 
-/**
- * Where an application keeps its Convex sources, device-only modules, and generated contract.
- *
- * @example
- * ```ts
- * const bundle = await Bundle.open(
- *   new Project({ analysis: schema.analysis, root: process.cwd() }),
- * );
- * ```
- *
- * @public
- */
+/** {@link Found} */
 export interface ProjectInput {
-  /** Placement analysis of the live Convex schema the build is compiled against. */
+  /** {@link Evaluated} */
   analysis: EmbeddedSchemaAnalysis;
 
-  /**
-   * Project root used to resolve `convexDir`.
-   *
-   * @defaultValue `process.cwd()`
-   */
+  /** {@link Found} */
   root?: string;
 
-  /**
-   * Convex source directory, relative to `root` unless absolute.
-   *
-   * @defaultValue `"convex"`
-   */
+  /** {@link Found} */
   convexDir?: string;
 
-  /**
-   * Schema file path, relative to `convexDir` unless absolute.
-   *
-   * @defaultValue `"schema.ts"`
-   */
+  /** {@link Found} */
   schemaPath?: string;
 
-  /**
-   * Device-only function directories, relative to `root` unless absolute.
-   *
-   * Modules under these roots never reach the deployment: the device runtime
-   * imports them through the virtual registry, and application graphs import
-   * the same sources directly.
-   */
+  /** {@link Found} {@link Device} */
   local?: string | string[];
 }
 
-/** What the registry carries of the schema: the one part a host reads. */
+/** {@link Rendered} */
 export interface EmbeddedGeneratedSchema {
-  /** The device store layout the runtime opens: the application's tables and the component's. */
+  /** {@link Rendered} */
   runtimeStoreSchema: StoreSchema;
 }
 
-/**
- * The directory of each module's generated builders. Convex deploys it as modules that register
- * no function: its CLI skips only `_generated` (and refuses `_deps`), and a deployment takes `_`
- * in a module path.
- */
+/** {@link Written} */
 const BUILDERS = "_embedded";
 export const CONTRACT = "contract";
 export const LOCAL = "local";
@@ -85,12 +62,7 @@ const PROJECT_SOURCE_EXTENSIONS = [
   ".json",
 ];
 
-/**
- * One application's layout: its resolved roots, the schema it compiles against, and how a
- * file under those roots is named.
- *
- * @public
- */
+/** {@link Found} {@link Entries} */
 export class Project {
   readonly analysis: EmbeddedSchemaAnalysis;
   readonly root: string;
@@ -99,9 +71,9 @@ export class Project {
   readonly embeddedPath: string;
   readonly generatedPath: string;
   readonly localPath: string;
-  /** The generated Convex modules holding each replicated function's transport (`Transport`). */
+  /** {@link Written} */
   readonly transportDir: string;
-  /** The generated modules holding each replicated module's builders (`Module`). */
+  /** {@link Written} */
   readonly buildersDir: string;
   readonly localDirs: readonly string[];
 
@@ -133,18 +105,18 @@ export class Project {
     }
   }
 
-  /** The Convex module id of a file under `dir`: its path there without the extension. */
+  /** {@link Entries} */
   static moduleId(dir: string, file: string): string {
     return posix(path.relative(dir, file)).replace(/\.[^.]+$/, "");
   }
 
-  /** The device-only module id of a file under one of the local roots. */
+  /** {@link Reached} */
   localModuleId(file: string): string | undefined {
     const dir = this.localDirs.find((localDir) => inside(file, localDir));
     return dir === undefined ? undefined : `local/${Project.moduleId(dir, file)}`;
   }
 
-  /** Whether `file` is a TypeScript source under a Convex or local root outside `_generated`. */
+  /** {@link Reached} */
   source(file: string): boolean {
     const resolved = path.resolve(file);
     const dir = [this.convexDir, ...this.localDirs].find((root) => inside(resolved, root));
@@ -156,7 +128,7 @@ export class Project {
       .every((part) => part !== "_generated");
   }
 
-  /** Whether a relative or absolute `specifier` from `importer` names the generated contract or `local`. */
+  /** {@link Written} */
   generated(importer: string, specifier: string): boolean {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return false;
     const base = path.resolve(path.dirname(importer), specifier);
@@ -167,25 +139,22 @@ export class Project {
     });
   }
 
-  /**
-   * Whether `file` is one Convex's code generator writes (a `_generated/` directory, this
-   * application's or another it imports), from the modules beside it and Convex's own version.
-   */
+  /** {@link Hashed} */
   static codegen(this: void, file: string): boolean {
     return path.resolve(file).split(path.sep).includes("_generated");
   }
 
-  /** The Convex module id of `file`, or `undefined` for a file outside the Convex directory. */
+  /** {@link Entries} */
   convexModuleId(file: string): string | undefined {
     return inside(file, this.convexDir) ? Project.moduleId(this.convexDir, file) : undefined;
   }
 
-  /** The generated builders of the replicated module `moduleId`. */
+  /** {@link Written} */
   buildersPath(moduleId: string): string {
     return path.join(this.buildersDir, `${moduleId}.ts`);
   }
 
-  /** The module whose generated builders `specifier` names from `importer`, if it names any. */
+  /** {@link Reached} */
   builders(importer: string, specifier: string): string | undefined {
     if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return undefined;
     const base = path.resolve(path.dirname(importer), specifier).replace(/\.[cm]?[jt]sx?$/, "");
@@ -194,21 +163,18 @@ export class Project {
     return posix(path.relative(this.buildersDir, base));
   }
 
-  /**
-   * Whether `file` is a generated transport or builders module, which the bundler writes and
-   * never scans.
-   */
+  /** {@link Written} */
   generates(file: string): boolean {
     const resolved = path.resolve(file);
     return inside(resolved, this.transportDir) || inside(resolved, this.buildersDir);
   }
 
-  /** The path of `file` relative to the project root, in posix spelling. */
+  /** {@link Found} */
   relative(file: string): string {
     return posix(path.relative(this.root, file));
   }
 
-  /** Every source file under `dir`, sorted; a missing directory lists nothing. */
+  /** {@link Reached} */
   async list(dir: string): Promise<string[]> {
     let entries: Dirent[];
     try {
@@ -230,13 +196,7 @@ export class Project {
     return files.flat().sort();
   }
 
-  /**
-   * The Convex directory's function modules, sorted: exactly the files the Convex CLI's
-   * `entryPoints` (`convex/src/bundler/index.ts`) deploys. It skips a nested component's
-   * directory, top-level `_generated/`, dotfiles, `#` files, `schema.ts`, a name with more than
-   * one dot (`*.test.ts`, `*.d.ts`, `auth.config.ts`), a path with a space, and a TypeScript file
-   * with no `import` or `export`; a file under `_deps/` is refused as Convex refuses it.
-   */
+  /** {@link Entries} */
   async entries(): Promise<string[]> {
     const files = await walk(this.convexDir);
     const entries = await Promise.all(
@@ -266,7 +226,7 @@ export class Project {
   }
 }
 
-/** Every file under `dir`, skipping a directory that defines a nested component. */
+/** {@link Entries} */
 async function walk(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const files = await Promise.all(
@@ -293,10 +253,7 @@ function under(root: string, value: string): string {
   return real(path.resolve(path.isAbsolute(value) ? value : path.join(root, value)));
 }
 
-/**
- * `file` through every link on its way, as the resolver reports an importer, so a root under a
- * link (`/tmp`) still holds the files it reaches; a part not yet written keeps its name.
- */
+/** {@link Found} */
 function real(file: string): string {
   try {
     return realpathSync(file);

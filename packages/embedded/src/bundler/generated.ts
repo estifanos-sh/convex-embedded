@@ -12,53 +12,50 @@ import type { EmbeddedFunctionManifest, EmbeddedFunctionManifestEntry } from "./
 import { Contexts } from "./contexts";
 import { Mount } from "./mount";
 import { CONTRACT, LOCAL, type Project } from "./project";
-import type { Analysis } from "../../../../docs/engineering/size.yaml";
+import type { Analysis, Entry } from "../../../../docs/engineering/size.yaml";
 import type { Guarded } from "../../../../docs/spec/runtime/limits/transactions.yaml";
+import type {
+  Compiled,
+  Counted,
+  Evaluated,
+  Hashed,
+  Mounted,
+  Spelled,
+  Written,
+} from "../../../../docs/spec/runtime/bundler.yaml";
+import type { State } from "../../../../docs/engineering/shape.yaml";
+import type { Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
+import type { Appended, Unlocked } from "../../../../docs/spec/sync/keys.yaml";
 
 const SOURCE_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 const SETTLE = "_settle";
-/**
- * {@link Analysis}: the module id of `_embedded/schema.ts`, which only a `schema.tsx`, `.mjs`,
- * `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts` or `schema.js`.
- */
+/** {@link Written} {@link Analysis} */
 const ANALYSIS = "schema";
-/** The module of a keyring's appends and reads (docs/spec/sync/keys.yaml, Appended). */
+/** {@link Appended} */
 const KEYRINGS = "keyrings";
-/** The device-only module of the device's own keys (docs/spec/sync/keys.yaml, Unlocked). */
+/** {@link Unlocked} */
 const KEYS = "keys";
 
-/** What the generated contract names of one bundle: its manifest, device-only modules and hash. */
+/** {@link Written} {@link Hashed} */
 export interface GeneratedGraph {
   readonly manifest: EmbeddedFunctionManifest;
-  /** Convex module IDs of the device-capable modules mapped to their source files. */
+  /** {@link Written} */
   readonly modules: Record<string, string>;
-  /** Namespaced device-only module IDs mapped to their source files. */
+  /** {@link Written} */
   readonly localModules: Record<string, { file: string }>;
   readonly moduleGraphHash: string;
-  /** The function references each device-capable module's import closure spells. */
+  /** {@link Spelled} */
   readonly reach: Readonly<Record<string, ReadonlyArray<readonly string[]>>>;
-  /** The compiled device pack, once there is one: the public key a signed build's is signed with. */
+  /** {@link Compiled} {@link Trusted} */
   readonly pack?: { readonly key?: string };
 }
 
-/**
- * The checked-in modules the bundler generates for one bundle, beside the application entrypoint:
- * the Embedded contract, rendered from its manifest; each replicated function's transport, the
- * internal function a page of a query, or a device's record or nested call of a mutation, runs
- * (`Transport`), in a Convex module a module of them; and each such module's builders
- * (`Module`). The contract is also the application a Node or Bun worker imports: its schema, its
- * device-only modules and its module graph hash. The deployment bundles it too, so it names no
- * module a deployment would follow and runs nothing there: a device's functions come from its
- * pack.
- */
+/** {@link Written} {@link Entry} */
 export class Generated {
-  /**
-   * {@link Guarded}: the index ranges each module's context adds to a call, as the build counts
-   * them, by the module a deployment's reference names: none until {@link write} counts them.
-   */
+  /** {@link Counted} {@link Guarded} */
   #contexts: Readonly<Record<string, number>> = {};
 
-  /** `node`: the `"use node"` modules, which Convex bundles for Node, not an isolate. */
+  /** {@link Evaluated} */
   constructor(
     private readonly project: Pick<
       Project,
@@ -80,17 +77,12 @@ export class Generated {
     return this.project.generatedPath;
   }
 
-  /**
-   * The installed device pack's directory, which the generated contract's worker installs from:
-   * the generated contract's path with its own extension.
-   */
+  /** {@link Compiled} */
   get pack(): string {
     return this.path.replace(/\.[^./\\]+$/, ".pack");
   }
 
-  /**
-   * TypeScript source for the generated contract module.
-   */
+  /** {@link Written} */
   render(): string {
     const { graph } = this;
     const localModules = Object.entries(graph.localModules)
@@ -151,15 +143,12 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
     return new RuntimeSchema(this.project.analysis.storeSchema).hash;
   }
 
-  /** `file` as this module imports it: relative, and with the extension the build emits. */
+  /** {@link Written} */
   private specifier(file: string): string {
     return Generated.#specifier(this.project.generatedPath, file);
   }
 
-  /**
-   * {@link Analysis}: the analysis `_embedded/schema.ts` exports, in the shape the formatter leaves
-   * it, which keeps a string on its key's line when the key is narrower than five columns.
-   */
+  /** {@link Written} {@link Analysis} */
   static #analysis(this: void, analysis: SerializedAnalysis): string {
     const tables = Object.entries(analysis.tables)
       .map(([name, table]) => {
@@ -170,7 +159,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
     return `{\n  placements:\n    ${quoted(analysis.placements)},\n  tables: {\n${tables}  },\n}`;
   }
 
-  /** `file` as the module at `from` imports it. */
+  /** {@link Written} */
   static #specifier(this: void, from: string, file: string): string {
     const relative = path
       .relative(path.dirname(from), file)
@@ -180,11 +169,7 @@ export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal<
     return relative.startsWith(".") ? relative : `./${relative}`;
   }
 
-  /**
-   * TypeScript source of each transport module by its path: one a module of replicated queries and
-   * mutations, exporting under each one's name the transport its deployment registration carries
-   * (`docs/engineering/size.yaml`, Entry).
-   */
+  /** {@link Written} docs/engineering/size.yaml, Entry */
   transports(): Map<string, string> {
     const sources = new Map<string, string>();
     for (const moduleId of this.#replicated()) {
@@ -219,14 +204,7 @@ ${exported.join("\n\n")}
     return sources;
   }
 
-  /**
-   * TypeScript source of each replicated module's builders by its path: `replicated` and
-   * `revisions` over the embedded component `mount` names, with a manifest of the module's own
-   * functions and every function a reference its import closure spells can name (`placed`), so a
-   * function added to another module leaves this module's bundle as it was. `convex/embedded.ts`
-   * keeps the whole manifest, which a device's record or page names any function of. Beside them,
-   * `_settle`, the schema's analysis every one of them reads ({@link Analysis}), and `keyrings`.
-   */
+  /** {@link Spelled} {@link Mounted} {@link Analysis} */
   builders(mount: Mount): Map<string, string> {
     const sources = new Map<string, string>();
     const index = this.#index();
@@ -355,10 +333,7 @@ export const invite = makeFunctionReference<
     return sources;
   }
 
-  /**
-   * `_embedded/schema.ts`: the schema's analysis ({@link Analysis}), and the contexts
-   * ({@link Guarded}) every module's builders and the contract read, sorted by module.
-   */
+  /** {@link Counted} {@link Analysis} */
   #schema(): string {
     const contexts = Object.fromEntries(
       Object.entries(this.#contexts).sort(([left], [right]) => compare(left, right)),
@@ -370,10 +345,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
 `;
   }
 
-  /**
-   * `fresh`, `_embedded/schema.ts` before the counts are, with the counts `file` holds where it
-   * holds any, so the bundle counted is the one the counts are written into.
-   */
+  /** {@link Counted} */
   static async #carried(this: void, file: string, fresh: string): Promise<string> {
     let held: string;
     try {
@@ -386,7 +358,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     return at < 0 ? fresh : `${fresh.slice(0, fresh.indexOf(CONTEXTS))}${held.slice(at)}`;
   }
 
-  /** The modules of replicated queries and mutations, each of which has a transport and builders. */
+  /** {@link Written} */
   #replicated(): string[] {
     const modules = Object.entries(this.graph.manifest).flatMap(([moduleId, registrations]) =>
       this.graph.modules[moduleId] !== undefined && Object.values(registrations).some(replicated)
@@ -415,10 +387,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     return modules;
   }
 
-  /**
-   * Every manifest entry under each prefix of its path, its module id's segments then its name:
-   * the entries a reference's path names, found in one lookup.
-   */
+  /** {@link Spelled} */
   #index(): Map<string, Array<[string, string]>> {
     const index = new Map<string, Array<[string, string]>>();
     for (const [moduleId, registrations] of Object.entries(this.graph.manifest))
@@ -434,11 +403,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     return index;
   }
 
-  /**
-   * The manifest `moduleId`'s builders carry: its own entries and every one a path its closure
-   * spells names, in the manifest's order, each as `Placed` spells it. A path cut at a computed
-   * segment names every function under it, and an empty one every function.
-   */
+  /** {@link Spelled} */
   #placed(
     moduleId: string,
     index: ReadonlyMap<string, ReadonlyArray<readonly [string, string]>>,
@@ -464,14 +429,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     return placed;
   }
 
-  /**
-   * Leaves the builders directory holding the pack and exactly the files this bundle names, each
-   * replaced atomically, the rest removed before the contexts are counted over the Convex directory.
-   *
-   * @throws `EMBEDDED_DEFINITION` when a search index names a collaborative text and
-   * `convex/embedded.ts` exports none of the functions that keep its versions; if a generated file
-   * cannot be replaced.
-   */
+  /** {@link Written} */
   async write(): Promise<void> {
     const replicated = this.#replicated();
     const mount = replicated.length === 0 ? undefined : await Mount.open(this.project.embeddedPath);
@@ -484,8 +442,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     for (const file of await Generated.#files(this.project.buildersDir))
       if (!named.has(file) && path.relative(this.pack, file).split(path.sep)[0] === "..")
         await rm(file, { force: true });
-    // The counts are a literal in `_embedded/schema.ts`, which imports nothing, so the bundle they
-    // are counted from is the one written with them: the counts it held stand until counted again.
+    // docs/spec/runtime/bundler.yaml, Counted
     const counted = this.project.buildersPath(ANALYSIS);
     for (const [file, source] of named)
       await Generated.#replace(
@@ -502,7 +459,7 @@ ${CONTEXTS}${literal(contexts, 0, CONTEXTS.length)};
     }
   }
 
-  /** Every file under `dir`; a missing directory holds none. */
+  /** {@link Written} */
   static async #files(this: void, dir: string): Promise<string[]> {
     try {
       const entries = await readdir(dir, { recursive: true, withFileTypes: true });
@@ -534,22 +491,18 @@ const HEADER = `/* eslint-disable */
 // Generated by @estifanos-sh/convex-embedded. Do not edit.
 `;
 
-/** How `_embedded/schema.ts` opens the build's counts of each module's context. */
+/** {@link Counted} */
 const CONTEXTS = "export const contexts: Readonly<Record<string, number>> = ";
 
-/** docs/engineering/shape.yaml, State: a module Convex registers functions from keeps its evaluated context. */
+/** {@link State} */
 const REUSE = "export const experimental_reuseContext = true;";
 
-/** Whether `entry` is a replicated query or mutation, which has a transport. */
+/** {@link Written} */
 function replicated({ kind, placement }: EmbeddedFunctionManifestEntry): boolean {
   return placement === "replicated" && (kind === "query" || kind === "mutation");
 }
 
-/**
- * The declaration exporting each of `names` from `$transports`, in the shape the formatter leaves
- * it: on one line when it fits, else broken after `=` when its pattern fits a line, else one name
- * a line.
- */
+/** {@link Written} */
 function exports(names: readonly string[]): string {
   const pattern = `export const { ${names.join(", ")} } =`;
   if (pattern.length + " $transports;".length <= PRINT_WIDTH) return `${pattern} $transports;`;
@@ -557,10 +510,7 @@ function exports(names: readonly string[]): string {
   return `export const {\n${names.map((name) => `  ${name},`).join("\n")}\n} = $transports;`;
 }
 
-/**
- * `text` as a string literal in the quotes the formatter leaves it in: double, unless it holds
- * more double quotes than single ones.
- */
+/** {@link Written} */
 function quoted(text: string): string {
   const doubled = JSON.stringify(text);
   if (text.split('"').length <= text.split("'").length) return doubled;
@@ -571,11 +521,7 @@ function key(value: string): string {
   return /^[$A-Z_a-z][$\w]*$/.test(value) ? value : JSON.stringify(value);
 }
 
-/**
- * The manifest as a TypeScript literal in the shape the formatter leaves it: an object or array of
- * primitives on one line when it fits the print width from `column`, else one entry a line, so
- * the checked-in module is stable under `vp check --fix`.
- */
+/** {@link Written} */
 function literal(value: unknown, indentation = 0, column = indentation): string {
   if (Array.isArray(value)) {
     if (value.length === 0) return "[]";

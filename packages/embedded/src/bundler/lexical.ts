@@ -1,35 +1,25 @@
 import path from "node:path";
 
 import { parseSync, type ExportExportName, type ParseResult } from "oxc-parser";
+import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/**
- * What a module's text says about its shape, read without evaluating it: device-only modules
- * never run at build time, so their exports are read here.
- */
+/** {@link Reached} {@link Spelled} */
 export class Lexical {
-  /** Whether the module is ESM, by an `import`, an `export` or `import.meta`; else CommonJS. */
+  /** {@link Evaluated} */
   readonly esm: boolean;
-  /** Whether the module opens with a `"use node"` directive. */
+  /** {@link Evaluated} */
   readonly node: boolean;
-  /** Every static or dynamic import specifier, in source order. */
+  /** {@link Reached} */
   readonly imports: ReadonlyArray<{ specifier: string; type: boolean }>;
-  /** Every exported name, sorted. */
+  /** {@link Reached} */
   readonly exports: readonly string[];
-  /** Whether the module declares `export default`, which `exports` does not name. */
+  /** {@link Reached} */
   readonly default: boolean;
-  /** Whether the module re-exports another with `export *`. */
+  /** {@link Evaluated} */
   readonly star: boolean;
-  /** The specifiers of the modules `export * from` re-exports every name of but the default. */
+  /** {@link Evaluated} */
   readonly stars: readonly string[];
-  /**
-   * The function references the module spells through `api` or `internal` from Convex's generated
-   * `_generated/api`, each as the static path of its chain (`api.documents.read` is
-   * `["documents", "read"]`), cut at its first computed segment. An empty path names every
-   * function: a bare `api`, a namespace import of `_generated/api`, a re-export of it, or
-   * `makeFunctionReference` given anything but a string literal. `anyApi` from `convex/server`
-   * spells a chain as `api` does, and `makeFunctionReference("lib/notes:list")` names
-   * `["lib", "notes", "list"]`.
-   */
+  /** {@link Spelled} */
   readonly references: ReadonlyArray<readonly string[]>;
 
   private constructor(
@@ -93,10 +83,7 @@ export class Lexical {
     this.references = references(module, program);
   }
 
-  /**
-   * The module `source` describes, or `undefined` when it does not parse. A JSON file is data:
-   * a module with no imports or exports, which esbuild inlines where it is imported.
-   */
+  /** {@link Reached} */
   static decode(source: string, file: string): Lexical | undefined {
     if (path.extname(file) === ".json") return new Lexical(source, parseSync("data.js", ""));
     const parsed = parseSync(file, source);
@@ -105,7 +92,7 @@ export class Lexical {
 }
 
 const GENERATED_API = /(?:^|\/)_generated\/api(?:\.[cm]?[jt]s)?$/;
-/** Keys under which a node holds a type, never a value a reference is spelled in. */
+/** {@link Spelled} */
 const TYPE_KEYS = new Set([
   "returnType",
   "superTypeArguments",
@@ -191,8 +178,7 @@ function references(
       visit(child);
     }
   };
-  // A chain read from its root outward: a tracked root's static segments are its path, and the
-  // computed segments' own expressions are visited for the references they spell.
+  // docs/spec/runtime/bundler.yaml, Spelled
   const member = (outer: object): void => {
     const chain: object[] = [];
     let at: unknown = outer;

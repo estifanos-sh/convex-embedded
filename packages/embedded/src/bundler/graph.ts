@@ -4,25 +4,19 @@ import { readFile } from "node:fs/promises";
 import { Lexical } from "./lexical";
 import { Project } from "./project";
 import type { Resolver } from "./resolver";
+import type { Evaluated, Reached, Spelled } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** Placement at which an application function is available. */
+/** {@link Evaluated} */
 export type FunctionPlacement = "replicated" | "remote";
 
-/** Where a project file runs: a function placement, a device-only module, or Node only. */
+/** {@link Reached} */
 export type Placement = FunctionPlacement | "local" | "node";
 
-/**
- * The project sources a device entrypoint reaches: every file it imports, transitively, read
- * once and rejected when it leads to a remote or Node-only module, the deployment's endpoints
- * (`convex/embedded.ts`), or another module's generated builders.
- */
+/** {@link Reached} */
 export class ModuleGraph {
-  /** Every file a visited entrypoint reaches, itself included. */
+  /** {@link Reached} */
   readonly files = new Set<string>();
-  /**
-   * The function references each visited entrypoint's import closure spells (`Lexical`), by the
-   * entrypoint: what its generated builders' manifest places beside its own functions.
-   */
+  /** {@link Spelled} */
   readonly reach = new Map<string, ReadonlyArray<readonly string[]>>();
   private readonly placements = new Map<string, Placement>();
   private readonly sources = new Map<string, Lexical>();
@@ -40,7 +34,7 @@ export class ModuleGraph {
     return this.placements.get(file);
   }
 
-  /** The already-read source of `file`. */
+  /** {@link Reached} */
   source(file: string): Lexical {
     const source = this.sources.get(file);
     if (source === undefined)
@@ -48,7 +42,7 @@ export class ModuleGraph {
     return source;
   }
 
-  /** The source of `file`, read from disk the first time it is asked for. */
+  /** {@link Reached} */
   async read(file: string): Promise<Lexical> {
     const existing = this.sources.get(file);
     if (existing !== undefined) return existing;
@@ -59,12 +53,7 @@ export class ModuleGraph {
     return source;
   }
 
-  /**
-   * Adds every file the device entrypoint `entry` reaches, and the function references they spell
-   * as its reach: the application's own files'. A package linked into the workspace is walked as a
-   * project file but spells no reference to the application's functions, and Convex's own
-   * generated files spell none an application wrote.
-   */
+  /** {@link Reached} {@link Spelled} */
   async visit(entry: string): Promise<void> {
     const closure = new Map<string, boolean>();
     await this.walk(entry, entry, closure, true);
@@ -117,7 +106,7 @@ export class ModuleGraph {
     }
   }
 
-  /** Where the device entrypoint `entry` takes its builders from. */
+  /** {@link Spelled} */
   private own(entry: string): string {
     const moduleId = this.project.convexModuleId(entry);
     return moduleId === undefined

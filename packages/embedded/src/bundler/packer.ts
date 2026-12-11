@@ -22,12 +22,15 @@ import { DEVICE_ENTRY, Device } from "./device";
 import type { Registration } from "./evaluate";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 import type { Owned } from "../../../../docs/spec/runtime/handlers.yaml";
-import type { Signed } from "../../../../docs/spec/runtime/pack/signature.yaml";
+import type { Signed, Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
+import type { Bundled, Compiled, Evaluated } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Device as Trimmed } from "../../../../docs/engineering/size.yaml";
 import type { Signed as SignedSealed } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Digest, Pack } from "../../../../docs/spec/runtime/pack/manifest.yaml";
 
 const run = promisify(execFile);
 
-/** The target a platform package of this process's platform is named by. */
+/** {@link Compiled} */
 function target(): string {
   const { arch, platform } = process;
   if (platform !== "linux") return `${platform}-${arch}`;
@@ -35,7 +38,7 @@ function target(): string {
   return `linux-${arch}-${header?.glibcVersionRuntime ? "gnu" : "musl"}`;
 }
 
-/** The shim's root module, which the engine evaluates before any application module. */
+/** {@link Bundled} */
 function root(): string {
   const found = packaged("runtime/root.mjs");
   if (found === undefined)
@@ -45,7 +48,7 @@ function root(): string {
   return found;
 }
 
-/** The ICU data the package carries, which every pack's `icu` section is. */
+/** {@link Compiled} {@link Pack} */
 function icu(): string {
   const found = packaged("icu", "icu.dat");
   if (found === undefined)
@@ -55,7 +58,7 @@ function icu(): string {
   return found;
 }
 
-/** The embedded component's `rev` module the device runs in its own engine. */
+/** {@link Bundled} */
 function component(): string {
   const found = packaged("runtime/rev.mjs");
   if (found === undefined)
@@ -65,48 +68,24 @@ function component(): string {
   return found;
 }
 
-/**
- * A device's installed pack as the packer wrote it (`crates/pack`, `manifest.rs`): the directory
- * holding its `manifest` beside each section's `<digest>.sec` but ICU's, and the files a host places
- * where it cannot read that directory.
- */
+/** {@link Compiled} {@link Pack} */
 export interface Packed {
   readonly dir: string;
-  /** The SHA-256 of the manifest's bytes in hexadecimal, which names the pack. */
+  /** {@link Digest} */
   readonly digest: string;
-  /** The manifest's name among `files`: its own digest, so a placed manifest is never stale. */
+  /** {@link Compiled} {@link Digest} */
   readonly root: string;
-  /**
-   * Every section but ICU's, then the manifest, each by the name a host places it under, with its
-   * file in `dir` (the manifest's under its digest name beside it) and its length.
-   */
+  /** {@link Compiled} */
   readonly files: Record<string, { readonly file: string; readonly size: number }>;
-  /**
-   * ICU's section: the package's own data `file`, which a host places under `name` and which is
-   * never copied into `dir`, so no application's tree holds one.
-   */
+  /** {@link Compiled} */
   readonly icu: { readonly name: string; readonly file: string };
-  /**
-   * The public half of the key the manifest is signed with, 64 hexadecimal digits, which the build
-   * writes into the application's code for every pack it installs to be verified under; none for
-   * a pack built without a key.
-   */
+  /** {@link Trusted} */
   readonly key?: string;
 }
 
-/**
- * The device pack of one bundle: the application's device functions and the shim bundled as
- * Convex's runtime bundles them (`Device`), then compiled to QuickJS bytecode by the pack compiler
- * (`crates/runtime`, `pack`), which writes the installed pack: the `app` section (the functions and
- * the store's encoded schema), the `shim` section, and the manifest naming them and the `icu`
- * section (the package's ICU data, which the directory never holds) with the module graph and
- * schema hashes. The compiler ships beside the Node addon in the platform package
- * (`@estifanos-sh/convex-embedded-<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an absolute path,
- * names another build of it. The core runs every handler from the pack
- * ({@link Owned}).
- */
+/** {@link Compiled} {@link Owned} */
 export class Packer {
-  /** The pack compiler this platform's package carries, or the one the operator named. */
+  /** {@link Compiled} */
   static binary(): string {
     const named = process.env.CONVEX_EMBEDDED_PACKER;
     if (named !== undefined && named !== "") return named;
@@ -124,11 +103,7 @@ export class Packer {
     }
   }
 
-  /**
-   * The pack `bundle` compiles to, written to the directory `dir`, its manifest signed with
-   * `signingKey` when one is given ({@link Signed}), which a schema with a sealed field requires
-   * ({@link SignedSealed}).
-   */
+  /** {@link Compiled} {@link Signed} {@link SignedSealed} */
   static async pack(
     bundle: Bundle,
     node: Readonly<Record<string, readonly string[]>>,
@@ -209,10 +184,7 @@ export class Packer {
     };
   }
 
-  /**
-   * The 32-byte seed of the Ed25519 private key `signingKey` spells as PKCS #8 PEM, and its public
-   * half in hexadecimal.
-   */
+  /** {@link Compiled} {@link Signed} */
   static #signing(this: void, signingKey: string): { seed: Uint8Array; key: string } {
     const key = Packer.#key(signingKey);
     const { d, x } = key.export({ format: "jwk" });
@@ -238,10 +210,10 @@ export class Packer {
 }
 
 const REV_ID = "_component/embedded/rev";
-/** Where the component's module sits under the functions directory, so no install path names it. */
+/** {@link Bundled} */
 const REV_FILE = "_component/embedded/rev.js";
 
-/** Serves the component's `rev` module at `file`, a path the application's tree does not hold. */
+/** {@link Bundled} */
 function rev(file: string): Plugin {
   return {
     name: "convex-embedded-device-rev",
@@ -261,15 +233,12 @@ function rev(file: string): Plugin {
   };
 }
 
-/**
- * What a device's build reads for the package's server entry and for the entry a module's
- * generated builders import: the replicated builders alone.
- */
+/** {@link Bundled} {@link Trimmed} */
 function server(): Plugin {
   return {
     name: "convex-embedded-device-server",
     setup(build) {
-      // `SERVER_ENTRY` and `MODULE_ENTRY`.
+      // docs/spec/runtime/bundler.yaml, Bundled; docs/engineering/size.yaml, Device
       const filter = /^@estifanos-sh\/convex-embedded\/(?:server|internal\/replicated)$/;
       build.onResolve({ filter }, async (args) => {
         const resolved = await build.resolve(DEVICE_SERVER_ENTRY, {
@@ -282,7 +251,7 @@ function server(): Plugin {
   };
 }
 
-/** The deepest directory every file lies under. */
+/** {@link Bundled} */
 function common(files: readonly string[]): string {
   const [first = ".", ...rest] = files.map((file) => path.dirname(file));
   let held = first;
@@ -292,7 +261,7 @@ function common(files: readonly string[]): string {
   return held;
 }
 
-/** The deployment's functions by Convex path; a `"use node"` module defines actions alone. */
+/** {@link Bundled} {@link Evaluated} */
 function hosted(
   manifest: EmbeddedFunctionManifest,
   node: Readonly<Record<string, readonly string[]>>,

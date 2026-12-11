@@ -5,45 +5,34 @@ import type { Packed } from "./packer";
 import { VirtualId } from "./id";
 import type { Trusted } from "../../../../docs/spec/runtime/pack/signature.yaml";
 import type { Stranded } from "../../../../docs/spec/runtime/tabs.yaml";
+import type { Bundled, Rendered } from "../../../../docs/spec/runtime/bundler.yaml";
+import type { Device, Entry } from "../../../../docs/engineering/size.yaml";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
 export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
 export const VIRTUAL_SERVER_MODULE_ID = "virtual:convex-embedded/server";
-/** The package's server entry, as an application's Convex modules import it. */
+/** {@link Bundled} {@link Device} */
 export const SERVER_ENTRY = "@estifanos-sh/convex-embedded/server";
-/** The entry an application module's generated builders import (`server/module.ts`). */
+/** {@link Bundled} {@link Entry} */
 export const MODULE_ENTRY = "@estifanos-sh/convex-embedded/internal/replicated";
-/**
- * What a device's build reads for `SERVER_ENTRY` and `MODULE_ENTRY`: the replicated builders,
- * never the endpoints.
- */
+/** {@link Bundled} {@link Device} */
 export const DEVICE_SERVER_ENTRY = "@estifanos-sh/convex-embedded/internal/device";
 
-/** The virtual modules a host bundler serves for one bundle, rendered on demand. */
+/** {@link Rendered} */
 export class Virtual {
-  /** Ids that name one admitted project source. */
+  /** {@link Rendered} */
   static readonly source = new VirtualId(`${VIRTUAL_MODULE_ID}/source/`);
-  /** Ids that name the immutable facade of one device-only module. */
+  /** {@link Rendered} */
   static readonly facade = new VirtualId(`${VIRTUAL_MODULE_ID}/facade/`);
 
   constructor(private readonly bundle: Bundle) {}
 
-  /**
-   * The server entry a device's build reads: the deployment's run of a record, its pages and its
-   * endpoints are a third of the worker's code and never run on a device, so its build holds only
-   * what the device runtime calls.
-   */
+  /** {@link Bundled} {@link Device} */
   static server(): string {
     return `export * from ${JSON.stringify(DEVICE_SERVER_ENTRY)};\n`;
   }
 
-  /**
-   * The registry module: schema, manifest, pack, and device-only module thunks; a device runs its
-   * Convex modules from the pack, so the registry names none of them. A browser build names each
-   * file of the device pack by the URL its bundler serves it from (`files: "url"`); a Metro build
-   * names each by its name alone (`files: "name"`), which the app's build puts beside its
-   * JavaScript bundle and a development server serves under `PACK_SERVED`.
-   */
+  /** {@link Rendered} */
   registry(files: "url" | "name" = "url"): string {
     const { bundle } = this;
     const localEntries = Object.entries(bundle.localModules)
@@ -85,7 +74,7 @@ const embeddedLocalModule = (moduleId, load) => {
 `;
   }
 
-  /** The immutable facade of the device-only module at `file`, or `undefined` for other files. */
+  /** {@link Rendered} */
   facade(file: string): string | undefined {
     const moduleId = this.bundle.local(file);
     if (moduleId === undefined) return undefined;
@@ -109,11 +98,7 @@ ${named}
 `;
   }
 
-  /**
-   * The identity module: the hashes the runtime checks its store and artifact against, the
-   * device's functions ({@link Stranded}), and the app shell's service worker the browser client
-   * registers (`null` where the build emits none).
-   */
+  /** {@link Rendered} {@link Stranded} */
   identity(shell: string | null = null): string {
     const schemaHash = new RuntimeSchema(this.bundle.project.analysis.storeSchema).hash;
     if (schemaHash === undefined) {
@@ -138,11 +123,7 @@ export const embeddedShell = ${JSON.stringify(shell)};
   }
 }
 
-/**
- * The device pack as the registry module names it: `root`, and each file a host places by name
- * with its length and, for a browser, the URL the bundler serves it from; and the public `key` its
- * manifest is signed with, which the core verifies it under ({@link Trusted}).
- */
+/** {@link Rendered} {@link Trusted} */
 function packed(
   pack: Packed | undefined,
   files: "url" | "name",

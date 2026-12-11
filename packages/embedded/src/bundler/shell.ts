@@ -6,15 +6,22 @@ import type { UnpluginOptions } from "unplugin";
 import { Shell } from "../browser/shell";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
+import type {
+  Dev,
+  Emitted,
+  Esbuild,
+  Served,
+  Update,
+} from "../../../../docs/spec/runtime/shell.yaml";
+import type { Precached } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** One file a build wrote, named by its path under the output directory. */
+/** {@link Emitted} */
 export interface ShellFile {
   readonly path: string;
   readonly bytes: string | Uint8Array;
 }
 
-// Named through unplugin, which already depends on each bundler's types, so the package's own
-// declarations never bundle them.
+// docs/spec/runtime/bundler.yaml, Declared
 type WebpackCompiler = Parameters<NonNullable<UnpluginOptions["webpack"]>>[0];
 type RspackCompiler = Parameters<NonNullable<UnpluginOptions["rspack"]>>[0];
 type PluginBuild = Parameters<NonNullable<NonNullable<UnpluginOptions["esbuild"]>["setup"]>>[0];
@@ -23,35 +30,23 @@ type BuildApp = NonNullable<NonNullable<UnpluginOptions["vite"]>["buildApp"]>;
 export type ViteBuilder = Parameters<Extract<BuildApp, { handler: unknown }>["handler"]>[0];
 export type ViteEnvironmentConfig = ViteBuilder["environments"][string]["config"];
 
-/**
- * What writes a Vite build's shell: the app's end (`app`), or, in Vite's single-environment
- * `build()`, which runs no `buildApp`, the bundle's close once its output is on disk (`written`;
- * a failed bundle closes too, and writes nothing).
- */
+/** {@link Precached} */
 type Vite = "bundle" | "written" | "app";
 
 type State = { kind: "on"; base: string; vite: Vite } | { kind: "off" };
 
 const CACHE_PREFIX = "convex-embedded-shell-";
 
-/**
- * The app shell's service worker for one build: every file the build wrote, precached under one
- * cache named by their content, so a load with no network serves the same build whole.
- *
- * @remarks
- * A dev server or watch build turns it off: its modules change under one URL, and a precache
- * would serve them stale. While off, the identity module names no worker, and the client
- * unregisters one an earlier build left on the origin.
- */
+/** {@link Emitted} {@link Dev} */
 export class ShellWorker {
   private state: State = { kind: "on", base: "", vite: "bundle" };
 
-  /** Serves the shell under `base`: an absolute path, or empty for document-relative. */
+  /** {@link Emitted} */
   configure(base: string): void {
     this.state = { kind: "on", base: ShellWorker.base(base), vite: "bundle" };
   }
 
-  /** Emits no shell: the build is a dev server or watch build. */
+  /** {@link Dev} */
   off(): void {
     this.state = { kind: "off" };
   }
@@ -60,12 +55,12 @@ export class ShellWorker {
     return this.state.kind === "on";
   }
 
-  /** The worker's URL as the client registers it, or `null` while the shell is off. */
+  /** {@link Dev} */
   get url(): string | null {
     return this.state.kind === "on" ? `${this.state.base}${Shell.FILE}` : null;
   }
 
-  /** The service worker precaching `files`; its bytes change exactly when one of theirs does. */
+  /** {@link Update} */
   render(files: readonly ShellFile[]): string {
     const kept = files
       .map((file) => ({ bytes: file.bytes, path: file.path.split("\\").join("/") }))
@@ -82,41 +77,33 @@ export class ShellWorker {
     );
   }
 
-  /** Starts a Vite app build (`buildApp`), whose end writes the shell. */
+  /** {@link Precached} */
   start(): void {
     if (this.state.kind === "on") this.state = { ...this.state, vite: "app" };
   }
 
-  /** Notes a Vite bundle's output on disk. */
+  /** {@link Precached} */
   wrote(): void {
     if (this.state.kind === "on" && this.state.vite === "bundle")
       this.state = { ...this.state, vite: "written" };
   }
 
-  /** Writes the shell as a Vite bundle closes, when it wrote and no app build will. */
+  /** {@link Precached} */
   async close(config: ViteEnvironmentConfig): Promise<void> {
     if (this.state.kind === "on" && this.state.vite === "written") await this.environment(config);
   }
 
-  /**
-   * Writes the shell into each browser environment's output once a Vite app's build has ended,
-   * from the files on disk: HTML a later writer (a prerender, a `buildApp` plugin) leaves there
-   * is precached with the bundle, and so is the public directory Vite copies in.
-   */
+  /** {@link Precached} */
   async vite(builder: ViteBuilder): Promise<void> {
     if (!this.on) return;
     const environments = Object.values(builder.environments);
-    // Vite builds every environment after the last `buildApp` hook when none has built one, which
-    // is after this hook: it builds them here as Vite would.
+    // docs/spec/runtime/bundler.yaml, Precached
     if (environments.every((environment) => !environment.isBuilt))
       for (const environment of environments) await builder.build(environment);
     for (const { config } of environments) await this.environment(config);
   }
 
-  /**
-   * Writes the shell into `dir` over every file under it. A precompressed copy (`x.br`, `x.gz`
-   * beside `x`) is left out: the server answers `x` with it, and the browser never asks for it.
-   */
+  /** {@link Emitted} */
   private async write(dir: string): Promise<void> {
     const paths = (await readdir(dir, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile())
@@ -133,7 +120,7 @@ export class ShellWorker {
     await writeFile(path.join(dir, Shell.FILE), this.render(files));
   }
 
-  /** Emits the shell into a webpack compilation once every other asset, the HTML included, is in. */
+  /** {@link Precached} */
   webpack(compiler: WebpackCompiler): void {
     const { publicPath } = compiler.options.output;
     this.configure(typeof publicPath === "string" ? publicPath : "");
@@ -151,7 +138,7 @@ export class ShellWorker {
     });
   }
 
-  /** Emits the shell into an Rspack compilation, as {@link ShellWorker.webpack} does. */
+  /** {@link Precached} */
   rspack(compiler: RspackCompiler): void {
     const { publicPath } = compiler.options.output;
     this.configure(typeof publicPath === "string" ? publicPath : "");
@@ -169,11 +156,7 @@ export class ShellWorker {
     });
   }
 
-  /**
-   * Writes the shell beside an esbuild build's outputs. esbuild names them in the metafile,
-   * relative to the working directory, and has no HTML entry of its own: the page an app serves
-   * is the HTML it keeps in the output directory.
-   */
+  /** {@link Precached} {@link Esbuild} */
   async esbuild(build: PluginBuild, result: BuildResult): Promise<void> {
     const { metafile, outputFiles } = result;
     if (!this.on || result.errors.length > 0 || metafile === undefined) return;
@@ -224,14 +207,7 @@ export class ShellWorker {
   }
 }
 
-/**
- * Precached files are answered from the cache; a navigation goes to the network and, when that
- * fails, to the precached page at its URL or the entry; every other request is the network's.
- * Navigations reach the network first so a dev server on an origin a build once served replaces
- * its worker on the first load. A new build installs its whole cache beside the old one, then
- * takes over at once and deletes the old: a page already open keeps the code it loaded, and the
- * next load runs the new build.
- */
+/** {@link Served} {@link Update} */
 function worker(version: string, files: readonly string[]): string {
   return `const CACHE = ${JSON.stringify(`${CACHE_PREFIX}${version}`)};
 const FILES = ${JSON.stringify(files)};

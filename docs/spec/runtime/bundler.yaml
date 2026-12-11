@@ -1,0 +1,232 @@
+# Bundler: how the build turns an application into its deployment modules and device pack, alike
+# from Vite, Rollup, Rolldown, webpack, Rspack, esbuild, Bun, Metro, Swift and Gradle.
+
+Found:
+  rule: >-
+    Every adapter finds one application from its root as Convex's CLI finds its functions directory
+    (`readProjectConfig`, convex `src/cli/lib/config.ts`): `convex.json`'s `functions`, else
+    `convex/`, or `src/convex/` when `package.json` depends on `react-scripts`; its schema is that
+    directory's `schema.ts`, evaluated afresh at each open unless handed, and its device-only
+    functions are `local/` beside it when that exists. Each option a configuration names
+    (`convexDir`, `schemaPath`, `local`, `schema`, `pack.signingKey`) overrides what is found, so every host that
+    shares a `convex.json` builds the same application. A change to the root's `convex.json` or
+    `package.json`, or a new `local/`, can move what is found; a local directory inside the
+    functions directory, or two that overlap, is refused `EMBEDDED_DEFINITION`.
+  from: [principles.Convex, principles.OnePath]
+
+Entries:
+  rule: >-
+    The function modules are exactly the files Convex's CLI deploys as entry points (convex
+    `bundler/index.ts`, `walkDir` and `entryPoints`), in its order (`consistentPathSort`): its
+    entry extensions, skipping a nested component's directory (one holding `convex.config.ts`),
+    top-level `_generated/`, dotfiles, `#` files, `schema.ts` and `schema.js`, a name with more
+    than one dot, a path with a space, and a TypeScript file with no `import` or `export`; a file
+    under `_deps/` is refused as Convex refuses it. A module id is the path under the functions
+    directory without its extension, never under the root, so each host writes the same files;
+    two files of one id are refused `EMBEDDED_DEFINITION`.
+  from: [Found, principles.Convex]
+
+Evaluated:
+  rule: >-
+    Each module's registrations are read as a deployment reads them: bundled by the esbuild
+    Convex's CLI resolves (the project's, else the package's), so evaluation admits exactly the
+    syntax a deployment admits, resolved as that esbuild resolves (each file's `tsconfig.json`,
+    package `imports` and `exports`, a `.js` spelling of a TypeScript source), with
+    `process.env.NODE_ENV` `"production"`, then imported in a worker of their own, needing no
+    loader hook, so Node and Bun evaluate alike. Project files and packages linked into the
+    workspace are compiled in and every installed package stays external at the file it resolves
+    to; the generated contract is a stub, since modules import it before it exists; every project
+    file the modules reach is an entry too, since a helper may register a hosted function. A
+    registration is replicated when an embedded builder stamped it, hosted otherwise; a `"use
+    node"` module is never evaluated, its exports read from its text, an `export *` followed into
+    packages and a CommonJS package read as Node's interop reads it (`cjs-module-lexer`). A module
+    that fails to evaluate, or a schema whose default export is no `defineEmbeddedSchema` schema,
+    is refused `EMBEDDED_DEFINITION`.
+  from: [Entries, principles.Convex]
+
+Reached:
+  rule: >-
+    A device entrypoint (a replicated function's module or a device-only one) reaches every
+    project file it imports, transitively, each read once from disk, and is refused
+    `EMBEDDED_DEFINITION` when it reaches a remote or `"use node"` module, `convex/embedded.ts`, or
+    another module's generated builders. Device-only modules never run at build time: their
+    exports are read from their text, and each is served through an immutable facade.
+  from: [Evaluated, runtime/local.Device, principles.Typed]
+
+Spelled:
+  rule: >-
+    The function references a module's text spells through `api` or `internal` of Convex's
+    `_generated/api`, or `anyApi`, are each the static path of its chain, cut at its first computed
+    segment, `makeFunctionReference("a/b:c")` naming `["a", "b", "c"]`; an empty path, spelled by
+    a bare `api`, a namespace import or re-export of it or a computed `makeFunctionReference`,
+    names every function. A module's reach is what its own closure spells, never a linked
+    package's or a Convex-generated file's, and its generated builders carry its own functions and
+    every one its reach names, so a function added to another module leaves its bundle unchanged.
+  from: [Reached, principles.Cost]
+
+Hashed:
+  rule: >-
+    The module graph hash is the hash of the manifest and the content of every device source by its
+    logical id (`app/` and its path under the functions directory, or its device-only id): no
+    checkout path, bundler root, timestamp or package version enters it, and Convex's
+    `_generated/`, which Convex writes after the bundler, is left out so one pass settles it.
+  from: [Reached, principles.Deterministic]
+
+Written:
+  rule: >-
+    The bundler writes checked-in modules under the functions directory's `_embedded/` (a directory
+    Convex deploys as modules registering no function): the contract (manifest, schema, device-only
+    modules, module graph hash and, once compiled, the pack's public key), `local.ts`, each
+    replicated module's transports and builders, and `schema.ts`, whose module id only a
+    `schema.tsx`, `.mjs`, `.cjs` or `.jsx` takes, since the CLI deploys no `schema.ts`. A write
+    leaves the directory holding the pack and exactly the files the bundle names, each replaced
+    atomically, rendered in the shape the formatter leaves it so `vp check --fix` keeps it, and
+    every module exports `experimental_reuseContext`. The contract names no module a deployment
+    would follow and runs nothing there. A search index naming a collaborative text when
+    `convex/embedded.ts` exports none of the functions keeping its versions is refused
+    `EMBEDDED_DEFINITION`.
+  from: [Spelled, Mounted, principles.Convex]
+
+Mounted:
+  rule: >-
+    The builders install on the component `convex/embedded.ts` passes to `defineEmbedded` as
+    `component: components.<name>`, read from its text alone and imported from the same file, so
+    they install where the endpoints do; any other shape is refused `EMBEDDED_DEFINITION`.
+  from: [principles.Typed]
+
+Counted:
+  rule: >-
+    The index ranges each module's reused context adds to a call (runtime/limits/transactions.yaml,
+    Guarded) are counted after the other files are written, over the bundle Convex deploys, built as
+    the CLI builds it (`debugBundle.ts`, `innerEsbuild`, `server-only` empty) by the esbuild it
+    loads: one `_modules` read for every module an entry's static imports reach, itself among them,
+    plus the three ranges initialization reads (`_udf_config`, the scope's environment variables,
+    `_canonical_urls`). They are keyed by the module a device names a call by: an application
+    module by its transport's, a component module by its path under the component, the push
+    endpoint by its name, and written as a literal into `_embedded/schema.ts`, which imports
+    nothing, carrying the counts it held until counted again so the bundle counted is the one
+    written.
+  from: [Written, runtime/limits/transactions.Guarded, principles.Convex]
+
+Bundled:
+  rule: >-
+    The device output bundles the application as Convex's CLI bundles it for its runtime (convex
+    `bundler/index.ts`, `debugBundle.ts`, `wasm.ts`): the convex package's esbuild, entry points in
+    the CLI's order, ES modules split into `_deps` chunks, `esnext`, the `convex` and `module`
+    conditions, minified syntax and identifiers with names kept, `async_hooks` from the globals, so
+    a function's text and every name an error carries match the deployment's. The shim is bundled
+    apart, under `shim/`, its `streams` and `inspect` chunks apart from its root, since each probes
+    a global once as it evaluates; the device build reads the server entry as `internal/device`.
+    The entry imports the shim first, then registers each function module under its module id by
+    the pack module holding it, and names the deployment's own functions and tables, which a device
+    never runs or holds. A `.wasm` import or a read of `WebAssembly` is refused before anything is
+    written (runtime/globals.yaml, Wasm).
+  from: [Evaluated, runtime/modules.Lazy, runtime/globals.Wasm, principles.Convex]
+
+Compiled:
+  rule: >-
+    The pack compiler (`crates/runtime`, `pack`), shipped beside the Node addon in the platform
+    package or named by an absolute `CONVEX_EMBEDDED_PACKER`, compiles the device output into the
+    installed pack beside the contract: the `app` section (functions and the store's encoded
+    schema), the `shim` section and the manifest naming them and the `icu` section, the package's
+    own ICU data, which no pack directory or application tree ever holds. The manifest is named by
+    its digest, so a placed one is never stale; a signing key's seed is read from PKCS #8 PEM and
+    its public half written into the application's code (runtime/pack/signature.yaml, Signed).
+    The contract is written before compiling, since the device build imports it, and again after.
+  from: [Bundled, runtime/pack/manifest.Pack, runtime/pack/signature.Signed]
+
+Rendered:
+  rule: >-
+    A host bundler serves virtual modules for one bundle, rendered on demand: the registry
+    (schema, manifest, pack and device-only module thunks, no Convex module, since a device runs
+    those from the pack), naming each pack file by the URL its bundler serves for a browser or by
+    name for Metro; the identity (the hashes the runtime checks its store and artifact against, the
+    device's functions, and the shell's worker URL or `null`); and each device-only module's
+    immutable facade. A virtual id carries an absolute project path under its family's prefix.
+  from: [Compiled, Hashed, runtime/pack/signature.Trusted]
+
+Reopened:
+  rule: >-
+    A bundler process opens the bundle of its current root once and reuses it; opens run one at a
+    time, and an open that an invalidation or re-rooting overtook stops after its current step and
+    answers the newer one's bundle. A change to a source of the bundle, the schema among them, or
+    to what decides where the application is (Found) forgets it; the files the bundler writes
+    reopen nothing; a failed open keeps its error until such a change, after which every file of
+    the application but those is a possible source. Metro reopens on its own watcher's change
+    events, in order, a failure showing in the app through a registry that throws it.
+  from: [Found, principles.Events]
+
+Watched:
+  rule: >-
+    What a build system watches to know the pack is stale is files that exist, never directories:
+    every file the module graph reaches, the application's manifest, the nearest lockfile, each
+    `tsconfig.json`, the package's own `dist` but its declarations and `native`, and this
+    platform's packer.
+  from: [Reached, Compiled]
+
+Shipped:
+  rule: >-
+    Metro resolves the generated modules materialized under its cache and admits only the graph's
+    sources ahead of the resolver it replaces, removing a facade a device-only module no longer
+    has. A bundling command copies the pack's files, ICU's excepted, where the app carries its
+    resources, an iOS bundle's `--assets-dest` or an Android package's assets beside
+    `--bundle-output`, removing what an earlier pack named (runtime/pack/place.yaml, Embed).
+  from: [Rendered, runtime/pack/place.Embed, runtime/pack/place.Served]
+
+Carried:
+  rule: >-
+    A `Bun.build` that compiles an executable carries the store's worker thread, the generated
+    module and each device-only module it names, each an entrypoint at its source's place under
+    the build's root, and the pack's sections, manifest and ICU data as embedded files; every
+    `new URL(…, import.meta.url)` naming one is rewritten to where the executable holds it, since
+    there `import.meta.url` is the executable's entry. Bun's own load hook loads the plugin's
+    modules alone, since a filter matching a `.node` addon panics Bun 1.4.
+  from: [Compiled, Rendered]
+
+Configured:
+  rule: >-
+    The Vite plugins share one graph plugin between the app and worker graphs; the worker graph is
+    one chunk, since WebKit evaluates a module worker's entry again when a chunk split off it
+    imports it back; dependency optimization names Convex under the package so an app file named
+    like it is never served in its place; a server render bundles the package but keeps external
+    every entry that imports no virtual module, which Node cannot load. webpack reads a `virtual:`
+    request as a URI scheme before any resolver, so a source id names its real file and every
+    other id is read from the plugin.
+  from: [Rendered, principles.OnePath]
+
+Declared:
+  rule: >-
+    The package's declarations bundle no bundler's own types: Metro's config and resolver are
+    typed by the contract Metro calls them with, webpack's and Rspack's compilers are named through
+    unplugin, which depends on them already, and a Vite plugin is declared as a subset of Vite's
+    `Plugin`, so an application's config takes it whichever copy of Vite its types come from.
+  from: [principles.Cost]
+
+Precached:
+  rule: >-
+    The app shell (runtime/shell.yaml, Emitted) is written once every file the build writes is in
+    place: at a Vite app build's end (building the environments first when no hook did), moved
+    last among the `post` `buildApp` hooks so a prerender's pages are listed, or as the bundle
+    closes in Vite's single-environment `build()`; after every other asset in webpack and Rspack;
+    after an esbuild build beside its metafile's outputs; after Rollup's and Rolldown's other
+    `generateBundle` hooks.
+  from: [runtime/shell.Emitted, runtime/shell.Dev, runtime/shell.Update]
+
+Invoked:
+  rule: >-
+    The Swift and Gradle plugins run the package's `dist/internal/platform.mjs` with Node 22.12 or
+    later from the application's installation, finding it as the adapters do (Found):
+    `sources <root>` prints what a build watches (Watched), `generate <root>` writes the generated
+    files, and `pack <root> <out> <name>` compiles straight into `<out>/<name>.pack` (the only place
+    an Xcode build tool may write), copying ICU's data in, and, given the key's file path in
+    `CONVEX_EMBEDDED_SIGNING_KEY_FILE`, signs it and writes the public half to `<out>/<name>.key`.
+  from: [Found, Watched, Compiled, runtime/pack/signature.Secret]
+
+Stripped:
+  rule: >-
+    The bundler's modules load under Node's type stripping in the repository's scripts, so they
+    declare plain fields, never parameter properties, and reach `node:module` at run time, since a
+    static import would land in the package's shared runtime chunk the deployment's bundle of the
+    component imports; the evaluation worker runs functions' own source text, so it names no
+    import and spells its native `import()` where no transform rewrites it.
+  from: [principles.Cost, principles.OnePath]

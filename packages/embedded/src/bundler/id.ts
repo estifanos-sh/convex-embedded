@@ -1,6 +1,7 @@
 import path from "node:path";
+import type { Rendered } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** One family of virtual module ids that carry an absolute project path under a prefix. */
+/** {@link Rendered} */
 export class VirtualId {
   constructor(readonly prefix: string) {}
 
@@ -8,7 +9,7 @@ export class VirtualId {
     return `${this.prefix}${Buffer.from(path.resolve(file), "utf8").toString("base64url")}`;
   }
 
-  /** The absolute path an id of this family carries, or `undefined` for any other id. */
+  /** {@link Rendered} */
   decode(id: string): string | undefined {
     if (!id.startsWith(this.prefix)) return undefined;
     const encoded = id.slice(this.prefix.length);

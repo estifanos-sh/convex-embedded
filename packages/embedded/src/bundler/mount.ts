@@ -4,26 +4,19 @@ import path from "node:path";
 import { parseSync } from "oxc-parser";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import type { Mounted } from "../../../../docs/spec/runtime/bundler.yaml";
 
-/**
- * The embedded component as `convex/embedded.ts` passes it to `defineEmbedded`:
- * `components.<name>`, with `components` imported from Convex's generated api, which each module's
- * generated builders import from the same file, so they install on the component the endpoints do.
- */
+/** {@link Mounted} */
 export class Mount {
   private constructor(
-    /** Where `components` is imported from: an absolute path, or a package specifier. */
+    /** {@link Mounted} */
     private readonly from: string,
     readonly name: string,
-    /** The names `convex/embedded.ts` exports. */
+    /** {@link Mounted} */
     readonly exports: ReadonlySet<string>,
   ) {}
 
-  /**
-   * The component `file` passes as `component: components.<name>`, read from its text alone.
-   *
-   * @throws `EMBEDDED_DEFINITION` when it passes none in that shape.
-   */
+  /** {@link Mounted} */
   static async open(file: string): Promise<Mount> {
     const mount = Mount.decode(await readFile(file, "utf8"), file);
     if (mount === undefined)
@@ -86,14 +79,14 @@ export class Mount {
     return found;
   }
 
-  /** `components.<name>` as the generated builders spell it. */
+  /** {@link Mounted} */
   get reference(): string {
     return /^[$A-Z_a-z][$\w]*$/.test(this.name)
       ? `components.${this.name}`
       : `components[${JSON.stringify(this.name)}]`;
   }
 
-  /** The specifier the module at `file` imports `components` by. */
+  /** {@link Mounted} */
   specifier(file: string): string {
     if (!path.isAbsolute(this.from)) return this.from;
     const relative = path.relative(path.dirname(file), this.from).split(path.sep).join("/");
@@ -101,7 +94,7 @@ export class Mount {
   }
 }
 
-/** An identifier's name or a string literal's value. */
+/** {@link Mounted} */
 function name(node: unknown): string | undefined {
   const type = field(node, "type");
   const value =

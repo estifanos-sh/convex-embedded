@@ -12,13 +12,20 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_SERVER_MODULE_ID,
 } from "./virtual";
+import type {
+  Configured,
+  Found,
+  Rendered,
+  Reopened,
+  Watched,
+} from "../../../../docs/spec/runtime/bundler.yaml";
 
-/** What a host bundler hands a load hook: where to register watched files and report. */
+/** {@link Watched} */
 export interface Host {
   addWatchFile?(id: string): void;
 }
 
-/** What a host bundler asks of the embedded graph; each framework adapter maps its hooks onto it. */
+/** {@link Rendered} */
 export interface Bundler {
   resolve(id: string, importer?: string): Promise<string | null> | string | null;
   load(id: string, host?: Host): Promise<string | null> | string | null;
@@ -35,14 +42,10 @@ const RESOLVED_IDENTITY = `\0${VIRTUAL_IDENTITY_MODULE_ID}`;
 const RESOLVED_SERVER = `\0${VIRTUAL_SERVER_MODULE_ID}`;
 const RESOLVED_FACADE_PREFIX = `\0${Virtual.facade.prefix}`;
 
-/**
- * The embedded graph as one bundler process sees it: opened once per configured root, served
- * through the virtual registry, identity, and facade modules, and reopened when a source
- * under a watched root changes.
- */
+/** {@link Reopened} {@link Rendered} */
 export class Plugin implements Bundler {
   application: Application;
-  /** The project the last bundle opened, its schema evaluated as it opened. */
+  /** {@link Found} */
   project: Project | undefined;
   readonly shell = new ShellWorker();
   private state: State = { kind: "idle" };
@@ -56,18 +59,13 @@ export class Plugin implements Bundler {
     this.application = new Application(input, root);
   }
 
-  /** Re-roots the application when the host resolves a root other than the working directory. */
+  /** {@link Found} */
   configure(root: string): void {
     const application = new Application(this.input, root);
     if (application.root !== this.application.root) this.reset(application);
   }
 
-  /**
-   * The bundle of the current root, opened and its generated contract written once. Opens run one
-   * at a time: an open that an invalidation or a re-rooting overtook stops after the step it is in
-   * and answers the newer open's bundle, which starts once it has stopped. An open that fails
-   * keeps its error until a change to a source or to what decides where the application is.
-   */
+  /** {@link Reopened} */
   open(): Promise<Bundle> {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "asked") return this.state.bundle;
@@ -82,12 +80,7 @@ export class Plugin implements Bundler {
     return bundle;
   }
 
-  /**
-   * Forgets the open bundle when `file` is a source of it, the schema among them, or a file that
-   * decides where the application is (`Application.reads`); says whether it was. The files the
-   * bundle writes are none: writing them reopens nothing. After a failed open every file of the
-   * application but those is a possible source.
-   */
+  /** {@link Reopened} */
   invalidate(file: string): boolean {
     const resolved = path.resolve(file);
     if (this.application.reads(resolved)) {
@@ -185,7 +178,7 @@ export class Plugin implements Bundler {
       this.project = project;
       const opened = await Bundle.open(project);
       if (!current()) return undefined;
-      // The device bundle the compile builds imports the contract, which a fresh project lacks.
+      // docs/spec/runtime/bundler.yaml, Compiled
       await opened.generated.write();
       if (!current()) return undefined;
       await opened.compile(this.signingKey);
@@ -209,7 +202,7 @@ export class Plugin implements Bundler {
     return this.state.kind === "ready" ? read(this.state.bundle) : this.open().then(read);
   }
 
-  /** Vite's dev import analysis probes a directory import; a project root answers its schema. */
+  /** {@link Configured} */
   private probe(id: string): string | null {
     if (this.project === undefined) return null;
     const directory = path.resolve(id);
