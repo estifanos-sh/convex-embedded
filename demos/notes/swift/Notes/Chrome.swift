@@ -49,6 +49,56 @@ enum Phase: CaseIterable {
     let joined = [said, link].compactMap { $0 }.joined(separator: " ")
     return joined.isEmpty ? nil : joined
   }
+
+  /// The phase in a word or two.
+  var short: String {
+    switch self {
+    case .synced: "Up to date"
+    case .unsettled: "Sending"
+    case .dialed: "Connecting"
+    case .offline: "Offline"
+    case .outdated: "Needs an update"
+    case .stopped: "Stopped"
+    }
+  }
+}
+
+/// Sync in one short phrase and its symbol, always shown: whether this device is up to date,
+/// offline, or linked straight to another of its devices.
+struct SyncBadge: View {
+  let connection: Connection
+  let linked: Int
+
+  var body: some View {
+    HStack(spacing: Theme.spaceXs) {
+      Image(systemName: icon.symbol)
+      Text(text)
+    }
+    .font(.subheadline.weight(.medium))
+    .padding(.horizontal, Theme.spaceSm)
+    .foregroundStyle(connection.status == .synced && linked == 0 ? Theme.contentSecondary : Theme.contentPrimary)
+    .lineLimit(1)
+    .fixedSize()
+  }
+
+  private var text: String {
+    let unsent = connection.unsent
+    let phase =
+      connection.status == .unsettled ? (unsent == 1 ? "Sending 1 edit" : "Sending \(unsent) edits") : connection.status.short
+    guard linked > 0 else { return phase }
+    let devices = linked == 1 ? "1 device" : "\(linked) devices"
+    return connection.status == .synced ? "Linked to \(devices)" : "\(phase) · linked to \(devices)"
+  }
+
+  private var icon: Icon {
+    if linked > 0 { return .nearby }
+    switch connection.status {
+    case .synced: return .synced
+    case .unsettled, .dialed: return .unsettled
+    case .offline, .outdated: return .offline
+    case .stopped: return .refused
+    }
+  }
 }
 
 /// This device as the screens name it.

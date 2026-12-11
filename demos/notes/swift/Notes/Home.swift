@@ -17,10 +17,17 @@ struct HomeScreen: View {
         list
       }
     }
-    .navigationTitle("Notes")
-    .navigationSubtitle(Phase.words(app.connection, linked: links(app.session)) ?? "")
+    .navigationBarTitleDisplayMode(.inline)
     .searchable(text: Binding(get: { search?.query ?? "" }, set: { search?.query = $0 }), prompt: "Search")
     .toolbar {
+      ToolbarItem(placement: .topBarLeading) {
+        Button {
+          workspace.show(.settings)
+        } label: {
+          SyncBadge(connection: app.connection, linked: links(app.session))
+        }
+        .accessibilityHint(Phase.words(app.connection, linked: links(app.session)) ?? "")
+      }
       ToolbarItem(placement: .topBarTrailing) {
         Button {
           workspace.show(.settings)
@@ -43,11 +50,7 @@ struct HomeScreen: View {
   private var list: some View {
     List {
       notices
-      Section {
-        spaces
-      } header: {
-        Header("Spaces")
-      }
+      Section { spaces }
       if !workspace.pins.results.isEmpty {
         Section {
           ForEach(workspace.pins.results) { page in
@@ -57,27 +60,15 @@ struct HomeScreen: View {
           Header("Favorites")
         }
       }
-      if !workspace.recent.results.isEmpty {
+      let recent = workspace.recent.results.filter { workspace.space($0.page.space)?.home != $0.page.id }
+      if !recent.isEmpty {
         Section {
-          ForEach(workspace.recent.results) { visit in
+          ForEach(recent) { visit in
             PageLine(workspace: workspace, page: visit.page)
           }
         } header: {
           Header("Recent")
         }
-      }
-      Section {
-        Button {
-          workspace.show(.trash)
-        } label: {
-          HStack {
-            Text("Trash").foregroundStyle(Theme.contentPrimary)
-            Spacer()
-            Chevron()
-          }
-          .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
       }
     }
     .grouped()
@@ -129,8 +120,8 @@ struct HomeScreen: View {
       }
     } else if workspace.ordered.isEmpty {
       VStack(alignment: .leading, spacing: Theme.spaceSm) {
-        Text("No spaces yet").font(.body).foregroundStyle(Theme.contentPrimary)
-        Text("A space holds pages. Share it, or keep it to your own devices.")
+        Text("Make your first space").font(.title3.weight(.semibold)).foregroundStyle(Theme.contentPrimary)
+        Text("A space holds your pages. Seal it to your own devices, or share it with people you invite.")
           .font(.subheadline).foregroundStyle(Theme.contentSecondary)
         HStack(spacing: Theme.spaceSm) {
           Button("New space") { workspace.sheet = .newSpace }
@@ -150,20 +141,35 @@ struct HomeScreen: View {
   }
 }
 
-/// A space in Home's list: its name, and its page count once every page has arrived; until then
-/// the system's indicator, never a count that grows.
+/// A space in Home's list: whether it is sealed or shared, its name, and under it what kind it is,
+/// whether this account only reads it, and its pages in words once every page has arrived, never a
+/// count that grows.
 private struct SpaceLine: View {
   let workspace: Workspace
   let space: SpaceModel
+  @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
+  @Environment(\.dynamicTypeSize) private var type
 
   var body: some View {
+    let large = type.isAccessibilitySize
     Button {
       workspace.show(.space(space.id))
     } label: {
-      HStack(spacing: Theme.spaceSm) {
-        Text(space.name).foregroundStyle(Theme.contentPrimary).lineLimit(1)
+      HStack(spacing: Theme.spaceMd) {
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.spaceXs)) : AnyLayout(HStackLayout(spacing: Theme.spaceMd))
+        layout {
+          Image(systemName: (space.kind == .private ? Icon.sealed : Icon.shared).symbol)
+            .font(.body.weight(.medium))
+            .foregroundStyle(Theme.contentPrimary)
+            .frame(width: tile, height: tile)
+            .background(Theme.backgroundInset, in: RoundedRectangle(cornerRadius: tile / 4, style: .continuous))
+            .accessibilityHidden(true)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(space.name).foregroundStyle(Theme.contentPrimary).lineLimit(large ? nil : 1)
+            Text(detail).font(.subheadline).foregroundStyle(Theme.contentSecondary).lineLimit(large ? nil : 1)
+          }
+        }
         Spacer(minLength: Theme.spaceSm)
-        trailing
         Chevron()
       }
       .contentShape(.rect)
@@ -172,14 +178,16 @@ private struct SpaceLine: View {
     .paper()
   }
 
-  @ViewBuilder private var trailing: some View {
+  private var detail: String {
     if let failed = space.pages.failed, SealedState.of(failed, lock: workspace.lock) == .locked {
-      Text("Locked").foregroundStyle(Theme.contentSecondary)
-    } else if space.pages.status == .exhausted {
-      Text("\(space.count)").foregroundStyle(Theme.contentSecondary).monospacedDigit()
-    } else {
-      ProgressView().controlSize(.small)
+      return "Sealed · locked on this \(Device.model)"
     }
+    var parts = [space.kind == .private ? "Sealed" : "Shared"]
+    if !space.editable { parts.append("View only") }
+    if space.pages.status == .exhausted, space.count > 0 {
+      parts.append(space.count == 1 ? "1 page" : "\(space.count) pages")
+    }
+    return parts.joined(separator: " · ")
   }
 }
 
@@ -193,7 +201,8 @@ extension PageRow {
   var label: String { icon.map { $0.isEmpty ? shown : "\($0) \(shown)" } ?? shown }
 }
 
-/// A favorite or recent page: its name, and when it was last edited and where.
+/// A favorite or recent page: its name, and when it was last edited; where, once there is more than
+/// one space it could be in.
 private struct PageLine: View {
   let workspace: Workspace
   let page: PageRow
@@ -215,8 +224,8 @@ private struct PageLine: View {
 
   private var detail: String {
     let edited = "Edited \(relative(page.updatedAt))"
-    guard let space = workspace.space(page.space) else { return edited }
-    return "\(edited) in \(space.name)"
+    guard workspace.ordered.count > 1, let space = workspace.space(page.space) else { return edited }
+    return "\(space.name) · \(edited.lowercased())"
   }
 }
 

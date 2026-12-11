@@ -27,7 +27,7 @@ struct SettingsScreen: View {
       .paper()
       Section {
         LabeledContent("Sync") {
-          Text(connection.status == .synced ? "Up to date" : Self.short(connection.status))
+          Text(connection.status.short)
         }
         if case .EmbeddedError(_, let code, _)? = connection.failure {
           LabeledContent("Stopped by") { Text(code.rawValue).textSelection(.enabled) }
@@ -44,17 +44,6 @@ struct SettingsScreen: View {
     }
     .grouped()
     .navigationTitle("Settings")
-  }
-
-  private static func short(_ phase: Phase) -> String {
-    switch phase {
-    case .synced: "Up to date"
-    case .unsettled: "Sending"
-    case .dialed: "Connecting"
-    case .offline: "Offline"
-    case .outdated: "Needs an update"
-    case .stopped: "Stopped"
-    }
   }
 }
 
