@@ -378,9 +378,11 @@ fn stored_documents(
         .map_or(Ok(0), |search| search.documents(term))
 }
 
-/// Scores every stored row the `scored` terms' postings hold, document at a time: the terms'
-/// postings merged in row order, each row's head read once and its score summed over its terms in
-/// byte order, as Tantivy's sum adds it, and offered to `ranking`, which keeps its best.
+/// Scores every stored row the `scored` terms' postings hold and every `wanted` filter admits,
+/// document at a time: the terms' postings merged in row order and intersected with each filter
+/// value's, each skipping past the rows another refuses, so only an admitted row's head is read,
+/// once, and its score summed over its terms in byte order, as Tantivy's sum adds it, and offered
+/// to `ranking`, which keeps its best (docs/spec/search/cost.yaml, Search).
 fn merged(
     search: &mut search::Search<'_, '_>,
     scored: &[(String, Weight)],
@@ -396,7 +398,34 @@ fn merged(
     for cursor in &mut cursors {
         heads.push(search.next(cursor, excluded)?);
     }
+    let mut filters = Vec::with_capacity(wanted.len());
+    for (position, value) in wanted {
+        let mut postings = search.filtered(*position, value);
+        let front = search.next(&mut postings, excluded)?.map(|hit| hit.number);
+        filters.push((postings, front));
+    }
     while let Some(number) = heads.iter().flatten().map(|hit| hit.number).min() {
+        // docs/spec/search/rank.yaml, Match: the first row past `number` every filter admits.
+        let mut target = number;
+        for (postings, front) in &mut filters {
+            if front.is_some_and(|front| front < target) {
+                postings.seek(target);
+                *front = search.next(postings, excluded)?.map(|hit| hit.number);
+            }
+            match front {
+                Some(front) => target = target.max(*front),
+                None => return Ok(()),
+            }
+        }
+        if target > number {
+            for (cursor, head) in cursors.iter_mut().zip(&mut heads) {
+                if head.is_some_and(|hit| hit.number < target) {
+                    cursor.seek(target);
+                    *head = search.next(cursor, excluded)?;
+                }
+            }
+            continue;
+        }
         let mut frequencies = Vec::new();
         for (at, head) in heads.iter_mut().enumerate() {
             if let Some(hit) = head.take_if(|hit| hit.number == number) {
@@ -411,9 +440,6 @@ fn merged(
         let (head, id) = search
             .named(number)?
             .ok_or_else(|| broken("a posting has no head", &number.to_string()))?;
-        if !head.admits(wanted) {
-            continue;
-        }
         let mut score: Option<f32> = None;
         for (at, frequency) in frequencies {
             if let Some((_, weight)) = scored.get(at) {

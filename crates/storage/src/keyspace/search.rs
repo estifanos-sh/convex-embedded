@@ -9,7 +9,10 @@
 //!   a query reads for each row its postings name;
 //! - totals: `[TOTALS]` → how many rows the index holds and their tokens, BM25's `N` and length sum;
 //! - documents: `[DOCUMENTS][term]` → how many rows hold the term, its document frequency, so a
-//!   query weighs and chooses its terms a key each, never by their postings.
+//!   query weighs and chooses its terms a key each, never by their postings;
+//! - filters: `[FILTERS][position][value][number]` → nothing, the rows holding each filter
+//!   field's value by number, which a filtered query walks beside its terms' postings in the
+//!   numbers' order, reading the heads of only the rows every filter admits.
 //!
 //! Frequencies, counts, lengths and widths are LEB128 varints. The index is a set of engine keys,
 //! so the engine's own compaction merges its segments and nothing rebuilds it on open.
@@ -27,6 +30,7 @@ pub(crate) const POSTINGS: u8 = 0;
 const TOTALS: u8 = 1;
 const HEADS: u8 = 2;
 const DOCUMENTS: u8 = 3;
+pub(crate) const FILTERS: u8 = 4;
 
 /// A token of this many UTF-8 bytes or more is dropped (Tantivy's `RemoveLongFilter::limit(32)`
 /// keeps a token only while it is shorter than its limit).
@@ -494,20 +498,64 @@ impl<'i> Tiebreak<'i> {
     }
 }
 
-/// One search index of one partition of a table's documents.
-/// One term's postings, read a chunk at a time by [`Search::next`].
+/// One term's postings, or one filter value's, read a chunk at a time by [`Search::next`].
 pub(crate) struct Postings {
-    lower: Vec<u8>,
+    /// Every posting's key less its row's number.
+    prefix: Key,
     upper: Vec<u8>,
-    skip: usize,
-    /// The last key read, which the next chunk starts past; `spare` is the buffer the chunk
-    /// after reads its last key into, so a cursor allocates its keys once.
-    from: Option<Vec<u8>>,
+    /// Whether a posting holds its term's frequency; a filter value's hold nothing.
+    weighed: bool,
+    /// The last key read, which the next chunk starts past, and its row's number; `spare` is the
+    /// buffer the chunk after reads its last key into, so a cursor allocates its keys once.
+    from: Option<(Vec<u8>, u64)>,
     spare: Vec<u8>,
+    /// How many keys the next chunk reads: [`CHUNK`], or after a seek one, doubling back to it,
+    /// so a seek reads the posting it lands on and not a chunk past it.
+    chunk: usize,
     buffer: std::collections::VecDeque<Hit>,
     done: bool,
 }
 
+/// The keys one chunk of a cursor reads.
+const CHUNK: usize = 256;
+
+impl Postings {
+    fn new(prefix: Key, weighed: bool) -> Self {
+        Self {
+            upper: prefix.end(),
+            prefix,
+            weighed,
+            from: None,
+            spare: Vec::new(),
+            chunk: CHUNK,
+            buffer: std::collections::VecDeque::new(),
+            done: false,
+        }
+    }
+
+    /// Skips every posting of a row numbered below `number`: the next [`Search::next`] reads on
+    /// from `number`'s, unread past the chunk it holds.
+    pub(crate) fn seek(&mut self, number: u64) {
+        while self.buffer.front().is_some_and(|hit| hit.number < number) {
+            self.buffer.pop_front();
+        }
+        let Some(before) = number.checked_sub(1) else {
+            return;
+        };
+        if !self.buffer.is_empty()
+            || self.done
+            || self.from.as_ref().is_some_and(|(_, read)| *read >= before)
+        {
+            return;
+        }
+        // The key of row `before` bounds the next read: no number falls between it and `number`.
+        let key = self.prefix.clone().ordinal(before).into_bytes();
+        self.from = Some((key, before));
+        self.chunk = 1;
+    }
+}
+
+/// One search index of one partition of a table's documents.
 pub(crate) struct Search<'k, 't> {
     keys: &'k mut Keys<'t>,
     base: Key,
@@ -541,6 +589,14 @@ impl<'k, 't> Search<'k, 't> {
 
     fn posting_key(&self, term: &str, number: u64) -> Key {
         self.base.clone().tag(POSTINGS).text(term).ordinal(number)
+    }
+
+    fn filter_key(&self, position: usize, value: &[u8]) -> Key {
+        self.base
+            .clone()
+            .tag(FILTERS)
+            .ordinal(position as u64)
+            .bytes(value)
     }
 
     /// The head the index holds for the row `number`.
@@ -631,6 +687,24 @@ impl<'k, 't> Search<'k, 't> {
         if was == head {
             return Ok(());
         }
+        let (old, new) = (
+            was.map_or(&[][..], |was| was.filters.as_slice()),
+            head.map_or(&[][..], |head| head.filters.as_slice()),
+        );
+        for position in 0..old.len().max(new.len()) {
+            let (before, after) = (old.get(position), new.get(position));
+            if before == after {
+                continue;
+            }
+            if let Some(before) = before {
+                let key = self.filter_key(position, before).ordinal(number);
+                self.keys.delete(key.into_bytes());
+            }
+            if let Some(after) = after {
+                let key = self.filter_key(position, after).ordinal(number);
+                self.keys.write(key.into_bytes(), Vec::new());
+            }
+        }
         let mut totals = self.totals()?;
         if let Some(was) = was {
             totals.remove(was);
@@ -682,19 +756,13 @@ impl<'k, 't> Search<'k, 't> {
 
     /// `term`'s postings, to read in row order with [`Search::next`].
     pub(crate) fn cursor(&self, term: &str) -> Postings {
-        let key = self.base.clone().tag(POSTINGS).text(term);
-        let upper = key.end();
-        let lower = key.into_bytes();
-        let skip = lower.len();
-        Postings {
-            lower,
-            upper,
-            skip,
-            from: None,
-            spare: Vec::new(),
-            buffer: std::collections::VecDeque::new(),
-            done: false,
-        }
+        Postings::new(self.base.clone().tag(POSTINGS).text(term), true)
+    }
+
+    /// The rows whose filter field at `position` holds the value whose order key is `value`, to
+    /// read in row order with [`Search::next`].
+    pub(crate) fn filtered(&self, position: usize, value: &[u8]) -> Postings {
+        Postings::new(self.filter_key(position, value), false)
     }
 
     /// The next posting of `postings` whose row `excluded` does not name, in the order of the
@@ -705,33 +773,35 @@ impl<'k, 't> Search<'k, 't> {
         postings: &mut Postings,
         excluded: &dyn Fn(u64) -> bool,
     ) -> Result<Option<Hit>, StorageError> {
-        const CHUNK: usize = 256;
         while postings.buffer.is_empty() && !postings.done {
             let start = postings
                 .from
-                .as_deref()
-                .map_or(Bound::Included(postings.lower.as_slice()), Bound::Excluded);
-            let (mut seen, mut failed) = (0usize, None);
+                .as_ref()
+                .map_or(Bound::Included(postings.prefix.as_bytes()), |(key, _)| {
+                    Bound::Excluded(key.as_slice())
+                });
+            let (mut seen, mut failed, mut read) = (0usize, None, 0);
             let mut last = std::mem::take(&mut postings.spare);
-            let skip = postings.skip;
+            let (skip, weighed) = (postings.prefix.as_bytes().len(), postings.weighed);
             let buffer = &mut postings.buffer;
             self.keys.visit(
                 start,
                 Bound::Excluded(postings.upper.as_slice()),
                 lsm::Order::Asc,
-                CHUNK,
+                postings.chunk,
                 &mut |key, value| {
                     seen += 1;
                     last.clear();
                     last.extend_from_slice(key);
-                    let read = Fields::new(key, skip).ordinal().and_then(|number| {
+                    let parsed = Fields::new(key, skip).ordinal().and_then(|number| {
+                        read = number;
                         if !excluded(number) {
-                            let frequency = frequency(value)?;
+                            let frequency = if weighed { frequency(value)? } else { 0 };
                             buffer.push_back(Hit { number, frequency });
                         }
                         Ok(())
                     });
-                    match read {
+                    match parsed {
                         Ok(()) => ControlFlow::Continue(()),
                         Err(error) => {
                             failed = Some(error);
@@ -743,10 +813,11 @@ impl<'k, 't> Search<'k, 't> {
             if let Some(error) = failed {
                 return Err(error);
             }
-            postings.done = seen < CHUNK;
+            postings.done = seen < postings.chunk;
+            postings.chunk = (postings.chunk * 2).min(CHUNK);
             if seen == 0 {
                 postings.spare = last;
-            } else if let Some(before) = postings.from.replace(last) {
+            } else if let Some((before, _)) = postings.from.replace((last, read)) {
                 postings.spare = before;
             }
         }

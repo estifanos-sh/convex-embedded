@@ -697,8 +697,8 @@ impl Drop for Documents<'_, '_> {
 
 /// The prefix of `generation`'s documents.
 /// Whether the engine's Bloom filters hold `key`: every key but those of the documents' range
-/// keyspaces, the creation order, index entries and search postings, which reads scan and never
-/// look up one at a time but for an edit's postings of a searched collaborative text.
+/// keyspaces, the creation order, index entries and search and filter postings, which reads scan
+/// and never look up one at a time but for an edit's postings of a searched collaborative text.
 pub(crate) fn filtered(key: &[u8]) -> bool {
     let ranged = || -> Result<bool, StorageError> {
         let mut fields = Fields::new(key, 1);
@@ -709,7 +709,10 @@ pub(crate) fn filtered(key: &[u8]) -> bool {
             ORDER | INDEX => true,
             SEARCH => {
                 fields.ordinal()?;
-                fields.tag()? == super::search::POSTINGS
+                matches!(
+                    fields.tag()?,
+                    super::search::POSTINGS | super::search::FILTERS
+                )
             }
             _ => false,
         })

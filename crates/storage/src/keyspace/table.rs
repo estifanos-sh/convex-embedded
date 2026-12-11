@@ -265,8 +265,8 @@ impl Table {
         let mut manifest = Self::layout(&Self::GENERATION);
         manifest.push(
             concat!(
-                "documents=rows,order,index,search(postings,totals,heads,documents);",
-                "unfiltered=order,index,postings"
+                "documents=rows,order,index,search(postings,totals,heads,documents,filters);",
+                "unfiltered=order,index,postings,filters"
             )
             .to_owned(),
         );

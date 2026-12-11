@@ -2,8 +2,9 @@
 
 Search:
   rule: >-
-    A search reads its scored terms' statistics and postings and the rows it returns, never the
-    table; a mutation's also re-tokenizes the rows it staged over.
+    A search reads its scored terms' statistics and postings, each filter value's postings as far
+    as they meet the terms', the heads of the rows every filter admits and the rows it returns,
+    never the table; a mutation's also re-tokenizes the rows it staged over.
   from: [principles.Cost, search/rank.Chosen]
 
 Write:
