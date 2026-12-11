@@ -615,9 +615,15 @@ where S.Input: Decodable, S.Failure == ClientError {
     case ended
   }
 
+  /// docs/spec/queries/watches.yaml, Transition
+  private enum Flow {
+    case due(Subscribers.Demand)
+    case owed(S.Input, Subscribers.Demand)
+  }
+
   private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
   private var phase: Phase
-  private var demand = Subscribers.Demand.none
+  private var flow = Flow.due(.none)
 
   init(_ subscriber: S) {
     self.phase = .asked(subscriber)
@@ -637,9 +643,28 @@ where S.Input: Decodable, S.Failure == ClientError {
   }
 
   func request(_ more: Subscribers.Demand) {
+    guard more > 0 else { return }
     os_unfair_lock_lock(lock)
-    demand += more
+    switch flow {
+    case .due(let demand):
+      flow = .due(demand + more)
+      os_unfair_lock_unlock(lock)
+    case .owed(let value, let demand):
+      flow = .owed(value, demand + more)
+      os_unfair_lock_unlock(lock)
+      if demand == .none { DispatchQueue.main.async { self.release() } }
+    }
+  }
+
+  /// docs/spec/queries/watches.yaml, Transition
+  private func release() {
+    os_unfair_lock_lock(lock)
+    guard let current = subscriber, case .owed(let value, let demand) = flow, demand > 0 else {
+      return os_unfair_lock_unlock(lock)
+    }
+    flow = .due(demand - 1)
     os_unfair_lock_unlock(lock)
+    deliver(value, to: current)
   }
 
   func cancel() {
@@ -675,9 +700,19 @@ where S.Input: Decodable, S.Failure == ClientError {
 
   private func send(_ value: S.Input) {
     os_unfair_lock_lock(lock)
-    guard let current = subscriber, demand > 0 else { return os_unfair_lock_unlock(lock) }
-    demand -= 1
+    guard let current = subscriber else { return os_unfair_lock_unlock(lock) }
+    switch flow {
+    case .due(let demand) where demand > 0:
+      flow = .due(demand - 1)
+    case .due(let demand), .owed(_, let demand):
+      flow = .owed(value, demand)
+      return os_unfair_lock_unlock(lock)
+    }
     os_unfair_lock_unlock(lock)
+    deliver(value, to: current)
+  }
+
+  private func deliver(_ value: S.Input, to current: S) {
     let more = current.receive(value)
     guard more > 0 else { return }
     request(more)
