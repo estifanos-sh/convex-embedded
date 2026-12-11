@@ -1,10 +1,5 @@
-/**
- * The wire surface the hosted endpoints serve and the bounds the server owns: the one declaration
- * of them. `tools/generate.ts` evaluates this module, folds each value into its contract ID, and
- * generates both languages' constants from it. The endpoints' validators are not declared here:
- * `tools/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
- * change rotates the wire contract by itself.
- */
+import type { Wire } from "../../../../docs/spec/sync/contracts.yaml";
+/** {@link Wire} */
 export const WIRE_DECLARATION = {
   surface: {
     endpoints: {
@@ -82,10 +77,7 @@ export const WIRE_DECLARATION = {
       push: ["batch", "upload", "uploaded", "open", "close"],
     },
   },
-  /**
-   * What one request may carry or ask for, which the device and the deployment each enforce: rows
-   * per page and the characters of a settlement's reason.
-   */
+  // docs/spec/sync/contracts.yaml, Requests
   requests: {
     owner: "server",
     reasonChars: 512,

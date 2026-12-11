@@ -1,3 +1,4 @@
+import type { Unstamped, Offered } from "../../../../docs/spec/sync/contracts.yaml";
 import { ConvexError } from "convex/values";
 
 import {
@@ -8,7 +9,7 @@ import {
 
 export { CURRENT_WIRE_CONTRACT_ID, type WireContractId } from "./generated";
 
-/** The wire contract this build speaks; any other offered contract is a protocol mismatch. */
+/** {@link Offered} */
 export function wireContractId(value: string): WireContractId {
   if (value === CURRENT_WIRE_CONTRACT_ID) return CURRENT_WIRE_CONTRACT_ID;
   throw new ConvexError({
@@ -19,7 +20,7 @@ export function wireContractId(value: string): WireContractId {
   });
 }
 
-/** Selects an explicitly offered, exact contract. */
+/** {@link Offered} */
 export function selectWireContractId(
   offered: readonly string[] | undefined,
 ): WireContractId | undefined {
@@ -28,7 +29,7 @@ export function selectWireContractId(
 
 export const EMBEDDED_PROTOCOL_MISMATCH = WIRE_ERROR_PROTOCOL_MISMATCH;
 
-/** A call on a component state of another contract, or being reset to this one. */
+/** {@link Unstamped} */
 export function stateRefused(): ConvexError<{
   code: string;
   expected: string[];

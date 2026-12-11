@@ -292,3 +292,12 @@ Kept:
     never removed, a deleted row's are kept, and a `rejected` one, which its device alone holds, is
     carried across an emptying of a store its build reads (storage/outbox.md, Kept).
   from: [principles.NoLoss]
+
+Validators:
+  rule: >-
+    Why a revision was taken. Why the deployment refused the write a `rejected` revision keeps.
+    Whether a revision is the row's current one or a retained earlier one. One retained revision of
+    a replicated row, as the `rev` component returns it: what a hosted function that forwards a
+    revision declares as its `returns`. One page of revisions, as `rev.list` returns it. One
+    retained revision of a replicated row.
+  from: []

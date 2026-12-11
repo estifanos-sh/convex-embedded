@@ -1,11 +1,5 @@
-/**
- * Stable error codes for local runtime, storage, and replication failures.
- *
- * @remarks Applications may branch on these keys. The mapped strings are diagnostic defaults,
- * not stable display copy. `tools/generate.ts` evaluates this module and generates the Swift and
- * Kotlin `EmbeddedErrorCode` from its keys.
- * @public
- */
+import type { Stable } from "../../../../docs/spec/errors/codes.yaml";
+/** {@link Stable} */
 export const EMBEDDED_ERROR_CODES = {
   EMBEDDED_CLOSED: "method called after shutdown began",
   EMBEDDED_OFFLINE: "hosted-only work has no reachable deployment",

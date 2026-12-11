@@ -1,17 +1,5 @@
-/**
- * Every hash domain: the one declaration of them. `tools/generate.ts` evaluates this module,
- * folds it into the wire and storage contract IDs, and generates `Domain` and `Keyed` in both
- * languages (`src/lib/domain.ts`, `crates/value/src/domain.rs`), with each domain's fixture
- * (`crates/value/src/digests.txt`) that both languages must reproduce.
- *
- * A domain is spelled `convex-embedded/<path>\0` and written first into every hash under it, so no
- * two derivations share an input. Its `hash` is the algorithm:
- *
- * - `sha256`: SHA-256 over the domain and the framed parts.
- * - `content`: SHA-256 of raw bytes alone, a content address an outside party computes too (Convex
- *   names a file by it); the domain is a name and is never written.
- * - `hmac`: HMAC-SHA256 under a secret, over the domain and the framed parts.
- */
+import type { Domains } from "../../../../docs/spec/sync/contracts.yaml";
+/** {@link Domains} */
 export const DIGEST_DECLARATION = {
   deviceEntropy: {
     path: "device/entropy",

@@ -73,3 +73,43 @@ Sink:
       Sip: { holds: { feed: opaque } }
       Sum: { holds: { sum: opaque } }
       Fill: { holds: { out: opaque, at: u32, spilled: u32 } }
+
+Wire:
+  rule: >-
+    `WIRE_DECLARATION` is the one declaration of the wire surface the hosted endpoints serve and
+    the bounds the server owns. `tools/generate.ts` evaluates it, folds each value into its contract ID, and
+    generates both languages' constants from it. The endpoints' validators are not declared here:
+    `tools/generate.ts` digests what they export into the generated `WIRE_SURFACE`, so a transport
+    change rotates the wire contract by itself.
+  from: []
+
+Requests:
+  rule: >-
+    `requests`: What one request may carry or ask for, which the device and the deployment each
+    enforce: rows per page and the characters of a settlement's reason.
+  from: []
+
+Domains:
+  rule: >-
+    `DIGEST_DECLARATION` is the one declaration of every hash domain. `tools/generate.ts` evaluates
+    it, folds it into the wire and storage contract IDs, and generates `Domain` and `Keyed` in both languages
+    (`src/lib/domain.ts`, `crates/value/src/domain.rs`), with each domain's fixture
+    (`crates/value/src/digests.txt`) that both languages must reproduce. A domain is spelled
+    `convex-embedded/<path>\0` and written first into every hash under it, so no two derivations
+    share an input. Its `hash` is the algorithm: `sha256`, SHA-256 over the domain and the framed
+    parts; `content`, SHA-256 of raw bytes alone, a content address an outside party computes too
+    (Convex names a file by it); the domain is a name and is never written; or `hmac`, HMAC-SHA256
+    under a secret, over the domain and the framed parts.
+  from: []
+
+Offered:
+  rule: >-
+    A build speaks one wire contract, and a peer must offer it explicitly and exactly: any other
+    offered contract is a protocol mismatch.
+  from: []
+
+Unstamped:
+  rule: >-
+    A call on component state written under another contract, or being reset to this one, is
+    refused as that state.
+  from: [sync/reset.Begin]

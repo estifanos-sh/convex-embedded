@@ -1,6 +1,7 @@
+import type { Validators } from "../../../../docs/spec/mutations/revisions.yaml";
 import { type Infer, v } from "convex/values";
 
-/** Why a revision was taken. */
+/** {@link Validators} */
 export const revisionOriginValidator = v.union(
   v.literal("savepoint"),
   v.literal("rejected"),
@@ -8,20 +9,17 @@ export const revisionOriginValidator = v.union(
   v.literal("delete"),
 );
 
-/** Why the deployment refused the write a `rejected` revision keeps. */
+/** {@link Validators} */
 export const revisionCodeValidator = v.union(
   v.literal("EMBEDDED_REJECTED"),
   v.literal("EMBEDDED_INADMISSIBLE"),
   v.literal("EMBEDDED_REPLAY_RECLAIMED"),
 );
 
-/** Whether a revision is the row's current one or a retained earlier one. */
+/** {@link Validators} */
 export const revisionStatusValidator = v.union(v.literal("active"), v.literal("retained"));
 
-/**
- * One retained revision of a replicated row, as the `rev` component returns it: what a hosted
- * function that forwards a revision declares as its `returns`.
- */
+/** {@link Validators} */
 export const revisionValidator = v.object({
   revId: v.string(),
   mutationId: v.string(),
@@ -37,7 +35,7 @@ export const revisionValidator = v.object({
   data: v.any().optional(),
 });
 
-/** One page of revisions, as `rev.list` returns it. */
+/** {@link Validators} */
 export const revisionPageValidator = v.object({
   page: v.array(revisionValidator),
   isDone: v.boolean(),
@@ -48,5 +46,5 @@ export const revisionPageValidator = v.object({
   ),
 });
 
-/** One retained revision of a replicated row. */
+/** {@link Validators} */
 export type EmbeddedRevision = Infer<typeof revisionValidator>;

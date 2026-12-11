@@ -1,28 +1,7 @@
-import type { Frozen } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Frozen, Layouts } from "../../../../docs/spec/fields/sealed.yaml";
 import type { Keyring } from "../../../../docs/spec/sync/keys.yaml";
 
-/**
- * The sealed layouts, the one declaration of them: a keyring's log entries and their ops, a wrap,
- * a sender record, an envelope's header and what a value's envelope names beside it ({@link Keyring}). `tools/generate.ts` generates their
- * types and binary codecs (`crates/seal/src/layout.rs`) and folds them into the `storage` and
- * `host` identities.
- *
- * Every layout here is frozen ({@link Frozen}): a member's device wrote it under a key no later
- * version can re-seal, so a change is a new layout beside this one, never an edit of it, but
- * before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op`, `via` to
- * `Add`, `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
- * read at, `successions` and `generations` to `succeeds`, what the row's roots before it held,
- * and `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends
- * ({@link Frozen}). A
- * `Name`'s strings are bounded by Convex's own identifier and id lengths, and a longer one is
- * refused `limitExceeded`, never cut. A wrap's keyring, key, member and recipient, and a sender
- * record's keyring, generation and sender key, are the row's columns its signature or HPKE info
- * binds, so the layouts carry none of them twice. An audience's `Add` of an account after its first
- * `Key` names the account generation it is wrapped to, signed, so no wrap row decides who signs.
- * Every audience entry, and no account entry, carries its signer's `Anchor`: the length and tip of
- * its account's log as the signer held it when it signed, so a verifier tells an entry signed
- * before the signer's `Remove` from one signed after it.
- */
+/** {@link Layouts}, {@link Keyring}, {@link Frozen}, {@link Frozen} */
 export const SEAL_DECLARATION = {
   root: "Entry",
   types: {

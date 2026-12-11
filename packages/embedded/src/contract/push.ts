@@ -1,42 +1,8 @@
+import type { Queued } from "../../../../docs/spec/sync/push.yaml";
 import type { Framed } from "../../../../docs/spec/mutations/nested.yaml";
 import type { Named } from "../../../../docs/spec/mutations/revisions.yaml";
 
-/**
- * A local mutation as its device queues it for its push: everything the replay sends, and nothing
- * the store can derive. `tools/generate.ts` generates the types and binary codecs
- * from it (`crates/storage/src/types/push.rs` among them) and folds it into the
- * `storage` and `host` identities. The push endpoint's JSON is built from it only as the request is
- * sent.
- *
- * An insert's, schedule's, upload's and revision checkpoint's ordinal is its place in its list, and
- * each names the record's own mutation. `files` names, by the id the device minted, each file its
- * run stored and kept, which the device uploads before the record and the replay's `store` answers:
- * its ordinal counts every file the run stored, and its `frame`, like a checkpoint's, names the
- * nested call that made it ({@link Framed}).
- * A `create` or `retain` checkpoint names the revision by the content address its device gave it,
- * which the replay keeps. `counter`, `clock`, `minted` and `fields` are the record's rows, authored
- * in the commit that queues the push. A field row names the declared argument its write took as
- * the field's whole value, and once a row of another writer that its frontier names leaves the
- * device's fold unanswered as written, its frontier is lowered below that writer's held rows and
- * `expected` holds the argument as that view renders it (docs/spec/fields/log.yaml, Lowered).
- * `held` names, by its record counter in the held store, each
- * field of a kind the held store holds that the write wrote: the row its call sends is minted at
- * send, so the record carries no keys. An image's `collaborative` names the fields the write wrote,
- * and holds none of their values: the field log renders a refused write's after-image at its row
- * ({@link Named}), so a write's envelope costs what it changed, never the field.
- *
- * As the store holds a push, an image's `value` is what its write left in each field that differs
- * from the row's queued base, and `unset` names, by the image's place in `afterImages`, each field
- * the base holds that the write left absent. The base is the row's image in the first push the
- * queue held for it since the queue was last empty, kept once beside the queue until it empties
- * (`crates/storage/src/store/origin.rs`), so a queued keystroke costs what it changed, never the
- * row. An image of a row the push inserts is whole and stands on no base. Its `runtime` is held once beside the queue, among the partition's queued runtimes, which
- * `runtimeAt` names by its place, and its strings are empty. Its `mutationId` is empty, the key
- * the store holds it under naming it, and so is its `logicalFingerprint`, the hash of the push
- * whole but for its images and `runtimeAt`. Every read of a push rebuilds each image whole
- * against its base, names its runtime's strings and its mutation id again and hashes its
- * fingerprint, and `unset` is empty.
- */
+/** {@link Queued}, {@link Framed}, {@link Named} */
 export const PUSH_DECLARATION = {
   root: "Push",
   types: {

@@ -158,3 +158,11 @@ PeerRefused:
     `limitExceeded`: it refuses a link, which no write rides, so no run is refused and nothing is
     kept `rejected`.
   from: [Typed, principles.NoLoss]
+
+Stable:
+  rule: >-
+    `EMBEDDED_ERROR_CODES` holds the stable codes of local runtime, storage and replication
+    failures: applications may branch on its keys, and its mapped strings are diagnostic defaults,
+    not stable display copy. `tools/generate.ts` generates the Swift and Kotlin `EmbeddedErrorCode`
+    from its keys.
+  from: [Typed]

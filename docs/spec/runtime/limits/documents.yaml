@@ -34,3 +34,12 @@ Shortest:
     never refuses what the deployment accepts; a hosted insert reads its table's first row only
     when the bound depends on it.
   from: [Learned, principles.Convex]
+
+Bounds:
+  rule: >-
+    `documentBytes`: What one Convex document may hold (convex-backend `common/src/document.rs`
+    `MAX_USER_SIZE` and `MAX_DOCUMENT_NESTING`, `value/src/lib.rs` `MAX_NESTING`,
+    `MAX_OBJECT_FIELDS`, `MAX_ARRAY_LEN`, convex-js `validateObjectField`, `identifier.rs`
+    `MAX_IDENTIFIER_LEN`), and the lengths a hosted id takes (`lib/table.ts`). A merge field's
+    projection fits the same document bounds alone.
+  from: []
