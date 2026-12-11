@@ -66,7 +66,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
   init(deployment: String) { self.deployment = deployment }
 
   /// Whether this device holds a session, until it signs out.
-  static var remembered: Bool { Session.read() != nil }
+  static var remembered: Bool { Minted.read() != nil }
 
   func login(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
     let name = self.name
@@ -83,7 +83,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
       let response = try await Ceremony.authenticate(options)
       finished = try await call("auth:finishSignInWithUsernamePasskey", ["response": response])
     }
-    guard finished["status"] == .string("complete"), let session = Session(finished["tokens"], name: name)
+    guard finished["status"] == .string("complete"), let session = Minted(finished["tokens"], name: name)
     else { throw Failure(message: Self.said(finished["userError"])) }
     session.write()
     return session.account
@@ -93,16 +93,16 @@ final class SignIn: AuthProvider, @unchecked Sendable {
   /// deployment no longer has signs out, and a deployment out of reach keeps the one held, whose
   /// writes wait until a later refresh reaches it.
   func loginFromCache(onIdToken: @Sendable @escaping (String?) -> Void) async throws -> Account {
-    guard let held = Session.read() else { throw Failure(message: "Nobody is signed in on this device.") }
+    guard let held = Minted.read() else { throw Failure(message: "Nobody is signed in on this device.") }
     let answer: JSON
     do {
       answer = try await call("auth:refreshSession", ["refreshToken": .string(held.refreshToken)])
     } catch is URLError {
       return held.account
     }
-    guard answer["kind"] == .string("rotated"), let fresh = Session(answer["tokens"], name: held.name)
+    guard answer["kind"] == .string("rotated"), let fresh = Minted(answer["tokens"], name: held.name)
     else {
-      Session.clear()
+      Minted.clear()
       throw Failure(message: "This device's session ended. Sign in again.")
     }
     fresh.write()
@@ -110,10 +110,10 @@ final class SignIn: AuthProvider, @unchecked Sendable {
   }
 
   func logout() async throws {
-    if let held = Session.read() {
+    if let held = Minted.read() {
       _ = try? await call("auth:signOut", ["refreshToken": .string(held.refreshToken)])
     }
-    Session.clear()
+    Minted.clear()
   }
 
   func extractIdToken(from authResult: Account) -> String { authResult.token }
@@ -132,7 +132,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
     let (data, _) = try await URLSession.shared.data(for: request)
     let reply = try JSONDecoder().decode(JSON.self, from: data)
     guard reply["status"] == .string("success"), let value = reply["value"] else {
-      throw Failure(message: reply["errorMessage"]?.shown ?? "The deployment refused the sign-in.")
+      throw Failure(message: "The server refused the sign-in. Try again.")
     }
     return value
   }
@@ -150,7 +150,7 @@ final class SignIn: AuthProvider, @unchecked Sendable {
 }
 
 /// The session Convex Auth minted, as the Keychain holds it.
-private struct Session: Codable {
+private struct Minted: Codable {
   let user: String
   let name: String
   let accessToken: String
@@ -174,13 +174,13 @@ private struct Session: Codable {
 
   var account: Account { Account(user: user, name: name, token: accessToken) }
 
-  static func read() -> Session? {
+  static func read() -> Minted? {
     var asked = query
     asked[kSecReturnData as String] = true
     var found: AnyObject?
     guard SecItemCopyMatching(asked as CFDictionary, &found) == errSecSuccess, let data = found as? Data
     else { return nil }
-    return try? JSONDecoder().decode(Session.self, from: data)
+    return try? JSONDecoder().decode(Minted.self, from: data)
   }
 
   func write() {
@@ -409,7 +409,7 @@ final class AppModel {
     guard case .entry(entry) = auth else { return }
     switch result {
     case .success(let account): auth = .signedIn(Workspace(app: self, user: account.user, name: account.name))
-    case .failure(let error): auth = .failed(describe(error))
+    case .failure(let error): auth = .failed(Failure(error).message)
     }
   }
 

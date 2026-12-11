@@ -138,7 +138,7 @@ class SignIn(private val preferences: SharedPreferences, private val deployment:
             val stream = if (connection.responseCode < 400) connection.inputStream else connection.errorStream
             val reply = Json.parseToJsonElement(stream.bufferedReader().use { it.readText() }).jsonObject
             if (reply["status"]?.jsonPrimitive?.contentOrNull != "success") {
-                throw SignInRefused(reply["errorMessage"]?.jsonPrimitive?.contentOrNull ?: "The deployment refused the sign-in.")
+                throw SignInRefused("The server refused the sign-in. Try again.")
             }
             reply["value"] ?: throw SignInRefused("The deployment answered nothing.")
         } finally {
