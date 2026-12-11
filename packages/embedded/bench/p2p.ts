@@ -631,6 +631,7 @@ try {
       const linkedAt = Date.now();
       await Promise.all([done(a, "linked", marks.a), done(b, "linked", marks.b)]);
       result.linkMs = Date.now() - linkedAt;
+      await Promise.all([a.clock?.(), b.clock?.()]);
       const before = await relay.carried();
       cut(true);
       const cutAt = Date.now();

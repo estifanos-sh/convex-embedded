@@ -37,6 +37,8 @@ export interface Host {
   readonly name: string;
   readonly lines: Lines;
   launch(steps: string[]): Promise<void>;
+  /** Puts the times of the lines it logs next on this machine's clock, where its own drifts. */
+  clock?(): Promise<void>;
   close(): Promise<void>;
 }
 

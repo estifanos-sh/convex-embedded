@@ -182,6 +182,7 @@ export class AndroidHost implements Host {
   private readonly drill: Drill;
   private readonly emulator: ChildProcess;
   private readonly stream: ChildProcess;
+  private skew: number;
 
   /**
    * `skew` is how far the guest's clock runs ahead of this machine's, in ms: each line's time is
@@ -204,11 +205,17 @@ export class AndroidHost implements Host {
     this.drill = drill;
     this.emulator = emulator;
     this.stream = stream;
+    this.skew = skew;
     createInterface({ input: stream.stdout ?? process.stdin }).on("line", (raw) => {
       const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(raw);
       if (parts !== null)
-        this.lines.push({ at: Number(parts[1]) * 1000 - skew, message: parts[2] ?? "" });
+        this.lines.push({ at: Number(parts[1]) * 1000 - this.skew, message: parts[2] ?? "" });
     });
+  }
+
+  /** The guest's clock drifts from this machine's over a run: measured again for the lines next. */
+  async clock(): Promise<void> {
+    this.skew = await AndroidHost.skew(this.serial);
   }
 
   static async open(
