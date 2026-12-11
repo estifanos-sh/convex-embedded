@@ -10,6 +10,7 @@ import type { Doc, Id, QueryCtx } from "../server";
 import { Controls } from "../sequenced/controls";
 import type { Chunked, Reads } from "./store";
 import type { Cursor } from "./version";
+import type { Applied } from "../../../../../docs/spec/fields/log.yaml";
 
 /** A row range's documents by field, by the range's key. */
 type Ranges<T> = Map<string, Promise<Map<string, T[]>>>;
@@ -197,30 +198,37 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
+  /** {@link Applied} */
   async rows(
     field: string,
     cursor: Cursor,
     upto: bigint,
     limit: number,
   ): Promise<Doc<"chunkRows">[]> {
-    const out: Doc<"chunkRows">[] = [];
-    const query = this.ctx.db
+    if (cursor.ts > upto || limit <= 0) return [];
+    const same = await this.ctx.db
       .query("chunkRows")
-      .withIndex("by_cursor", (q) => q.eq("field", field).gte("ts", cursor.ts).lte("ts", upto));
-    for await (const row of query) {
-      if (row.ts === cursor.ts && row.seq <= cursor.seq) continue;
-      out.push(row);
-      if (out.length >= limit) break;
-    }
-    return out;
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", cursor.ts).gt("seq", cursor.seq))
+      .take(limit);
+    if (same.length >= limit) return same;
+    const later = await this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", cursor.ts).lte("ts", upto))
+      .take(limit - same.length);
+    return [...same, ...later];
   }
 
+  /** {@link Applied} */
   async oldest(field: string, cursor: Cursor): Promise<Doc<"chunkRows"> | null> {
-    const query = this.ctx.db
+    const same = await this.ctx.db
       .query("chunkRows")
-      .withIndex("by_cursor", (q) => q.eq("field", field).gte("ts", cursor.ts));
-    for await (const row of query) if (row.ts !== cursor.ts || row.seq > cursor.seq) return row;
-    return null;
+      .withIndex("by_cursor", (q) => q.eq("field", field).eq("ts", cursor.ts).gt("seq", cursor.seq))
+      .first();
+    if (same !== null) return same;
+    return await this.ctx.db
+      .query("chunkRows")
+      .withIndex("by_cursor", (q) => q.eq("field", field).gt("ts", cursor.ts))
+      .first();
   }
 
   /** The writer's unfolded rows of `field`, read with the row's where the caller named it. */
@@ -244,23 +252,35 @@ export class ConvexReads implements Reads {
       .collect();
   }
 
+  /** {@link Applied} */
   async status(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    const rowed = await this.#owned(field, writer);
-    if (rowed !== undefined) return rowed[0] ?? null;
+    const held = await this.#held(field, writer);
+    if (held !== undefined) return held[0] ?? null;
     return await this.ctx.db
       .query("chunkRows")
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .first();
   }
 
+  /** {@link Applied} */
   async newest(field: string, writer: string): Promise<Doc<"chunkRows"> | null> {
-    const rowed = await this.#owned(field, writer);
-    if (rowed !== undefined) return rowed[rowed.length - 1] ?? null;
+    const held = await this.#held(field, writer);
+    if (held !== undefined) return held[held.length - 1] ?? null;
     return await this.ctx.db
       .query("chunkRows")
       .withIndex("by_own", (q) => q.eq("field", field).eq("writer", writer))
       .order("desc")
       .first();
+  }
+
+  /** {@link Applied} */
+  async #held(field: string, writer: string): Promise<Doc<"chunkRows">[] | undefined> {
+    const rowId = this.rowIds.get(field);
+    const span = rowId === undefined ? undefined : this.#rows.get(rowId);
+    if (span === undefined || this.#written.has(`chunkRows\u0000${field}\u0000${writer}`))
+      return undefined;
+    const held = this.#own.get(`${writer}\u0000${span.rowId}`);
+    return held === undefined ? undefined : ((await held).get(field) ?? []);
   }
 
   row(id: Id<"chunkRows">): Promise<Doc<"chunkRows"> | null> {
