@@ -95,18 +95,15 @@ class IosHost implements Host {
     user: string,
     drill: Drilled = swift,
   ): Promise<IosHost> {
-    const types = JSON.parse(await simctl("list", "devicetypes", "-j")).devicetypes as Array<{
-      identifier: string;
-      name: string;
-    }>;
     const runtimes = JSON.parse(await simctl("list", "runtimes", "-j")).runtimes as Array<{
       identifier: string;
       isAvailable: boolean;
-      platform?: string;
       name: string;
+      supportedDeviceTypes?: Array<{ identifier: string; name: string }>;
     }>;
-    const type = types.find((one) => one.name.startsWith("iPhone"));
     const runtime = runtimes.filter((one) => one.isAvailable && one.name.startsWith("iOS")).at(-1);
+    // A runtime boots only the device types it lists, so the type comes from the chosen runtime.
+    const type = runtime?.supportedDeviceTypes?.find((one) => one.name.startsWith("iPhone"));
     if (type === undefined || runtime === undefined)
       throw new Error("no iPhone simulator type or iOS runtime");
     const udid = (
