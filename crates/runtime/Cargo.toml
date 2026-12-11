@@ -23,6 +23,9 @@ required-features = ["compile"]
 compile = []
 # The bench's counters; never in a shipped build, `tools/build.ts` refuses it.
 counters = []
+# The bench's interpreter tally (`src/tally.rs`), which instruments QuickJS's dispatch; never in a
+# shipped build, `tools/build.ts` refuses it.
+tally = ["counters"]
 
 [dependencies]
 aes = { workspace = true }

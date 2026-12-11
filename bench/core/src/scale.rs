@@ -88,6 +88,8 @@
 //!   1, 19 and 1,000: its component calls, documents and write conflicts (`pushed.rs`).
 //! - `queried <pack> <socket> [dir]`: the query-set frames an online keystroke into a held note
 //!   and a reconnect with 19 queued send (`queried.rs`).
+//! - `interpreted <pack> <socket> [rounds] [dir]`: five operations' work split between handler,
+//!   shim, crossings and store, for callgrind and the `tally` feature (`interpreted.rs`).
 //! - `resent <pack> <socket> [dir]`: the `blocks` check's typing offline, its push's answer lost
 //!   with its socket and the call sent again, each record answered from its receipt (`resent.rs`).
 //! - `child <pack> <socket> [dir]`: the `settled` check's `child minted` stage: a parent created,
@@ -180,6 +182,7 @@ mod held;
 mod host;
 mod idle;
 mod inserted;
+mod interpreted;
 mod joins;
 mod keeps;
 mod keysload;
@@ -379,6 +382,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some("resent") => resent::run(&args[1..]),
         Some("pushed") => pushed::run(&args[1..]),
         Some("queried") => queried::run(&args[1..]),
+        Some("interpreted") => interpreted::run(&args[1..]),
         Some("child") => child::run(&args[1..]),
         Some("unread") => unread::run(&args[1..]),
         Some("split") => split::run(&args[1..]),

@@ -71,6 +71,8 @@ impl Builder {
         bytes: &[u8],
         placeholder: JSValue,
     ) -> Result<JSValue, Refusal> {
+        #[cfg(feature = "tally")]
+        crate::tally::built(bytes.len());
         let mut input = Reader::new(bytes);
         let mut names = std::mem::take(&mut self.names);
         names.clear();
@@ -377,6 +379,8 @@ impl Encoder {
         for layout in self.layouts.drain(..).flatten() {
             layout.free(realm.ctx, &mut self.spare);
         }
+        #[cfg(feature = "tally")]
+        crate::tally::encoded(self.out.len());
         written
     }
 

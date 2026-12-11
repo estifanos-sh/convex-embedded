@@ -11,6 +11,8 @@ mod native;
 mod port;
 mod region;
 mod sys;
+#[cfg(feature = "tally")]
+pub mod tally;
 mod walk;
 
 #[cfg(feature = "compile")]
