@@ -54,6 +54,13 @@ const TARGET = join(ROOT, "target/p2p");
 const CONVEX = join(ROOT, "node_modules/.bin/convex");
 const SPACE = "P2P";
 const IOS_HOP = 39210;
+/**
+ * The relying party every device of a run signs in to, as the deployed demo's (`demos/notes/convex/auth.ts`):
+ * a simulator reaches it through its hosts file, and the Node host's software passkey
+ * (`bench/p2p/passkey.ts`) answers as a ceremony from its origin.
+ */
+const RP_ID = "embedded.trestle.space";
+const RP_ORIGIN = `https://${RP_ID}`;
 /** A hang guard for each phase, deciding no outcome but that the phase never ended. */
 const PHASE_MS = 180_000;
 
@@ -177,13 +184,23 @@ class NodeHost implements Host {
   private readonly store: string;
   private readonly url: string;
   private readonly user: string;
+  /** The run user's passkey file, which every device of the user signs in with. */
+  private readonly passkey: string;
 
-  constructor(name: string, application: string, store: string, url: string, user: string) {
+  constructor(
+    name: string,
+    application: string,
+    store: string,
+    url: string,
+    user: string,
+    passkey: string,
+  ) {
     this.name = name;
     this.application = application;
     this.store = store;
     this.url = url;
     this.user = user;
+    this.passkey = passkey;
   }
 
   async launch(steps: string[]): Promise<void> {
@@ -203,6 +220,8 @@ class NodeHost implements Host {
         this.store,
         this.url,
         this.user,
+        this.passkey,
+        RP_ORIGIN,
         steps.join(","),
       ],
       { stdio: ["pipe", "pipe", "inherit"] },
@@ -361,6 +380,7 @@ const HOSTS: Record<string, Kind> = {
         join(built.scratch, `${user}-${name}.store`),
         hop,
         user,
+        join(built.scratch, `${user}.passkey.json`),
       ),
   },
   "rn-ios": {
@@ -630,6 +650,8 @@ const deploy = async (backend: Backend, relays: string): Promise<void> => {
   const options = { cwd: project, env: backend.env };
   await exec(CONVEX, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], options);
   await exec(CONVEX, ["env", "set", "CONVEX_EMBEDDED_RELAYS", relays], options);
+  await exec(CONVEX, ["env", "set", "RP_ID", RP_ID], options);
+  await exec(CONVEX, ["env", "set", "RP_ORIGINS", RP_ORIGIN], options);
   rmSync(project, { recursive: true, force: true });
 };
 

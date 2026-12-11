@@ -221,10 +221,10 @@ fun SignInScreen(app: AppModel) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(24.dp))
-            Primary("Continue with a passkey", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
+            Primary("Continue with passkey", { submit() }, Modifier.fillMaxWidth(), enabled = name.isNotBlank() && app.auth !is AppModel.Auth.Entry)
             Spacer(Modifier.height(16.dp))
             Text(
-                "A new username makes an account with a passkey on this device; a taken one asks for its passkey.",
+                "A new username creates an account. One you already have asks for its passkey.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -55,7 +55,7 @@ private struct SignInScreen: View {
         .background(Theme.backgroundSecondary, in: RoundedRectangle(cornerRadius: Theme.cornerField, style: .continuous))
         .padding(.top, Theme.spaceXxl)
       Button(action: submit) {
-        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue with a passkey") }
+        if entered { ProgressView().tint(Theme.contentOnAccent) } else { Text("Continue with passkey") }
       }
       .buttonStyle(Ink())
       .disabled(blank || entered)
@@ -63,7 +63,7 @@ private struct SignInScreen: View {
       if let failure = app.signInFailure {
         Text(failure).font(.footnote).foregroundStyle(Theme.contentError).padding(.top, Theme.spaceMd)
       }
-      Text("A new username makes an account with a passkey on this device; a taken one asks for its passkey.")
+      Text("A new username creates an account. One you already have asks for its passkey.")
         .font(.footnote).foregroundStyle(Theme.contentSecondary)
         .padding(.top, Theme.spaceMd)
       Spacer()

@@ -32,7 +32,7 @@ export function SignIn(): ReactElement {
           });
         }}
       >
-        <h1 className="largeTitle">Embedded</h1>
+        <h1 className="largeTitle">Sign in</h1>
         <p className="lede">Your pages on every device, online or not.</p>
         <input
           className="input"
@@ -55,11 +55,10 @@ export function SignIn(): ReactElement {
           type="submit"
           disabled={pending || draft.trim() === ""}
         >
-          {pending ? "Waiting for your passkey…" : "Continue with a passkey"}
+          {pending ? "Waiting for your passkey…" : "Continue with passkey"}
         </button>
         <p className="footnote">
-          A new username makes an account with a passkey on this device; a taken one asks for its
-          passkey.
+          A new username creates an account. One you already have asks for its passkey.
         </p>
       </form>
     </main>

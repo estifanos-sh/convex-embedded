@@ -1,10 +1,11 @@
 // node --import ./packages/embedded/bench/p2p/hook.ts packages/embedded/bench/p2p/device.ts \
-//   <application> <store> <url> <name> <steps>
+//   <application> <store> <url> <name> <passkey> <origin> <steps>
 //
 // The notes demo on Node, driven as `demos/notes/swift/Notes/Drill.swift` drives the iOS app: each
 // step of `<steps>` (joined by `,`) runs in order and prints `<ms> drill <step> done`, with the
 // same lines the app logs between (`drill request`, `drill unlock`, `drill wrote`, `drill saw`,
-// `dump`), so `bench/p2p.ts` reads every host alike. The process stays open after the last step,
+// `dump`), so `bench/p2p.ts` reads every host alike. It signs in as `<name>` with the run user's
+// software passkey in the file `<passkey>` (`passkey.ts`), as a ceremony from `<origin>`. The process stays open after the last step,
 // its session linked, until the harness ends it.
 import { createInterface } from "node:readline";
 
@@ -13,8 +14,8 @@ import { Session } from "@estifanos-sh/convex-embedded/peer";
 import { makeFunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 
-import { SignIn } from "../../../../demos/notes/lib/signin.ts";
 import { record, text } from "../../src/lib/record.ts";
+import { Passkey, type Tokens } from "./passkey.ts";
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz";
 const ALL = { numItems: 200, cursor: null };
@@ -62,10 +63,24 @@ class Device {
     });
   }
 
-  static async open(application: string, path: string, url: string, name: string): Promise<Device> {
+  static async open(
+    application: string,
+    path: string,
+    url: string,
+    name: string,
+    passkey: Passkey,
+  ): Promise<Device> {
     const client = new ConvexEmbeddedClient(url, { application, path });
-    const signIn = new SignIn(name);
-    client.setAuth(() => signIn.token(Date.now()));
+    let tokens: Tokens = await passkey.signIn(url, name);
+    // A forced fetch rotates the session; a deployment out of reach keeps the token held, whose
+    // writes wait for a later refresh (docs/spec/sync/remote.yaml).
+    client.setAuth(async ({ forceRefreshToken }) => {
+      if (!forceRefreshToken) return tokens.access;
+      const fresh = await Passkey.refreshed(url, tokens.refresh).catch(() => tokens);
+      if (fresh === undefined) return null;
+      tokens = fresh;
+      return tokens.access;
+    });
     await client.open();
     return new Device(client, await Session.open(client));
   }
@@ -366,10 +381,17 @@ class Device {
   }
 }
 
-const [application, store, url, name, steps] = process.argv.slice(2);
-if (application === undefined || store === undefined || url === undefined || name === undefined)
-  throw new Error("usage: device.ts <application> <store> <url> <name> <steps>");
-const device = await Device.open(application, store, url, name);
+const [application, store, url, name, passkey, origin, steps] = process.argv.slice(2);
+if (
+  application === undefined ||
+  store === undefined ||
+  url === undefined ||
+  name === undefined ||
+  passkey === undefined ||
+  origin === undefined
+)
+  throw new Error("usage: device.ts <application> <store> <url> <name> <passkey> <origin> <steps>");
+const device = await Device.open(application, store, url, name, new Passkey(passkey, origin));
 const run = async (line: string): Promise<void> => {
   for (const step of line.split(",").filter((one) => one !== "")) await device.step(step);
 };

@@ -85,7 +85,7 @@ export function SignInScreen() {
           />
           <Button
             disabled={name.trim() === "" || pending}
-            label={pending ? "Waiting for your passkey…" : "Continue with a passkey"}
+            label={pending ? "Waiting for your passkey…" : "Continue with passkey"}
             onPress={submit}
           />
         </View>
@@ -95,8 +95,7 @@ export function SignInScreen() {
           </Text>
         )}
         <Text style={[text.footnote, styles.footnote]}>
-          A new username makes an account with a passkey on this device; a taken one asks for its
-          passkey.
+          A new username creates an account. One you already have asks for its passkey.
         </Text>
       </ScrollView>
     </KeyboardAvoidingView>
