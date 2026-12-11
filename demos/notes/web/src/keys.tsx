@@ -14,6 +14,13 @@ import { devices, remove, state, unlock } from "~convex/_embedded/keys";
 
 import { decodeLock, decodeScanned, ordered, type Keys, type Lock } from "../../lib/devices";
 import { Mark } from "../../lib/mark";
+import { ChevronRight, ShieldCheck } from "lucide-react";
+
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+
+import { Group } from "./group";
 import { Icon } from "./icon";
 import { Scanner } from "./lib/scanner";
 import { DeviceMark } from "./mark";
@@ -171,14 +178,16 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
 export function AddNotice(props: { text: string }): ReactElement {
   const [open, setOpen] = useState(false);
   return (
-    <div className="notice" role="status">
-      <Icon name="sealed" size={18} className="rowIcon" />
-      <span className="noticeText">{props.text}</span>
-      <button className="button small" type="button" onClick={() => setOpen(true)}>
-        Add this browser
-      </button>
+    <Alert>
+      <ShieldCheck />
+      <AlertDescription>{props.text}</AlertDescription>
+      <AlertAction>
+        <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+          Add this browser
+        </Button>
+      </AlertAction>
       <AddSheet open={open} onClose={() => setOpen(false)} />
-    </div>
+    </Alert>
   );
 }
 
@@ -247,25 +256,26 @@ function AddBrowser(props: { size: number }): ReactElement {
 function NotAdded(): ReactElement {
   const [open, setOpen] = useState(false);
   return (
-    <section>
-      <header className="groupHeader">
-        <h2>Devices</h2>
-      </header>
-      <div className="inset">
-        <div className="row">
-          <Icon name="sealed" size={20} className="rowIcon" />
-          <span className="rowName">This browser can't open sealed pages yet</span>
-          <button className="button small" type="button" onClick={() => setOpen(true)}>
-            Add
-          </button>
-        </div>
-      </div>
-      <p className="footnote groupFoot">
-        Shared spaces work as usual. Sealed ones open once a device that already has your notes adds
-        this browser.
-      </p>
+    <>
+      <Group
+        label="Devices"
+        foot="Shared spaces work as usual. Sealed ones open once a device that already has your notes adds this browser."
+        rows={[
+          <Item key="add" size="sm">
+            <ShieldCheck className="size-4 text-muted-foreground" />
+            <ItemContent>
+              <ItemTitle>This browser can't open sealed pages yet</ItemTitle>
+            </ItemContent>
+            <ItemActions>
+              <Button size="sm" onClick={() => setOpen(true)}>
+                Add
+              </Button>
+            </ItemActions>
+          </Item>,
+        ]}
+      />
       <AddSheet open={open} onClose={() => setOpen(false)} />
-    </section>
+    </>
   );
 }
 
@@ -296,56 +306,74 @@ export function Devices(props: { name: string }): ReactElement {
   if (lock.kind === "unloaded" || keys === undefined) return <Loading />;
   if (lock.kind === "locked") return <NotAdded />;
   return (
-    <section>
-      <header className="groupHeader">
-        <h2>Devices</h2>
-      </header>
+    <section className="flex flex-col gap-3">
       {listed === undefined ? (
         <Loading />
       ) : (
-        <ul className="inset">
-          {ordered(listed).map((device) => (
-            <li key={device.device} className="row device">
+        <Group
+          label="Devices"
+          rows={ordered(listed).map((device) => (
+            <Item key={device.device} size="sm">
               <DeviceMark device={device.device} size={32} />
-              <span className="rowText">
-                <span className="rowName">{device.name || "Unnamed device"}</span>
-                {device.current ? <span className="rowSub">This browser</span> : null}
-              </span>
+              <ItemContent>
+                <ItemTitle>{device.name || "Unnamed device"}</ItemTitle>
+                {device.current ? <ItemDescription>This browser</ItemDescription> : null}
+              </ItemContent>
               {device.current ? null : (
-                <button
-                  className="button quiet small"
-                  type="button"
-                  onClick={() => {
-                    setFailure(null);
-                    drop({ device: device.device }).catch((error: unknown) =>
-                      setFailure(decodeFailure(error)),
-                    );
-                  }}
-                >
-                  Remove
-                </button>
+                <ItemActions>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setFailure(null);
+                      drop({ device: device.device }).catch((error: unknown) =>
+                        setFailure(decodeFailure(error)),
+                      );
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </ItemActions>
               )}
-            </li>
+            </Item>
           ))}
-        </ul>
+        />
       )}
       {failure === null ? null : <Banner failure={failure} />}
-      <div className="inset">
-        <button className="row" type="button" onClick={() => setAdding(true)}>
-          <span className="rowName">Add a device</span>
-          <Icon name="disclosure" size={20} className="chevron" />
-        </button>
-        {lock.recovery === null ? null : (
-          <button className="row" type="button" onClick={() => setRecovering(true)}>
-            <span className="rowName">Recovery code</span>
-            <span className="rowValue">Not written down yet</span>
-            <Icon name="disclosure" size={20} className="chevron" />
-          </button>
-        )}
-      </div>
-      <p className="footnote groupFoot">
-        A device can open your sealed spaces only after one of these adds it.
-      </p>
+      <Group
+        foot="A device can open your sealed spaces only after one of these adds it."
+        rows={[
+          <Item
+            key="add"
+            size="sm"
+            render={<button type="button" />}
+            onClick={() => setAdding(true)}
+          >
+            <ItemContent>
+              <ItemTitle>Add a device</ItemTitle>
+            </ItemContent>
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </Item>,
+          ...(lock.recovery === null
+            ? []
+            : [
+                <Item
+                  key="recovery"
+                  size="sm"
+                  render={<button type="button" />}
+                  onClick={() => setRecovering(true)}
+                >
+                  <ItemContent>
+                    <ItemTitle>Recovery code</ItemTitle>
+                  </ItemContent>
+                  <ItemActions className="text-sm text-muted-foreground">
+                    Not written down yet
+                  </ItemActions>
+                  <ChevronRight className="size-4 text-muted-foreground" />
+                </Item>,
+              ]),
+        ]}
+      />
       <AddDevice
         open={adding}
         name={props.name}
@@ -489,7 +517,7 @@ function Approve(props: {
         {sealed === 0 ? null : (
           <div className="row two">
             <span className="rowText">
-              <span className="rowName">Opens private spaces</span>
+              <span className="rowName">Opens sealed spaces</span>
               <span className="rowSub">Their keys stay on your devices</span>
             </span>
           </div>

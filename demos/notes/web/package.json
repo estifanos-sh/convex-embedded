@@ -8,6 +8,7 @@
     "@estifanos-sh/convex-embedded": "workspace:*",
     "@fontsource-variable/geist": "catalog:",
     "class-variance-authority": "catalog:",
+    "cmdk": "catalog:",
     "cn": "catalog:",
     "convex": "catalog:",
     "lucide-react": "catalog:",

@@ -1,11 +1,12 @@
+import { ChevronRight } from "lucide-react";
 import type { ReactElement } from "react";
 
-import { principal } from "~convex/lib/access";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 
-import { Icon } from "./icon";
+import { Group } from "./group";
 import { Devices } from "./keys";
 import { router, session } from "./lib/client";
-import { Person } from "./mark";
 import { phrase, sentences, useSync } from "./status";
 import { Region } from "./ui";
 
@@ -17,47 +18,73 @@ export function Settings(props: { name: string }): ReactElement {
   const sync = useSync();
   const said = sentences(sync);
   return (
-    <div className="grouped settings">
-      <section>
-        <div className="inset">
-          <div className="row profile">
-            <Person user={principal(props.name)} name={props.name} size={44} />
-            <span className="rowText">
-              <span className="rowName">{props.name}</span>
-              <span className="rowSub">Signed in on this browser</span>
-            </span>
-          </div>
-          <button className="row" type="button" onClick={() => session.signOut()}>
-            <span className="rowName danger">Sign out</span>
-          </button>
-        </div>
-      </section>
-      <section>
-        <div className="inset">
-          <div className="row">
-            <span className="rowName">Sync</span>
-            <span className="rowValue">{phrase(sync)}</span>
-          </div>
-          {sync.link === "stopped" && sync.message !== null ? (
-            <div className="row">
-              <span className="rowName">Stopped by</span>
-              <span className="rowValue">{sync.message}</span>
-            </div>
-          ) : null}
-        </div>
-        {said === null ? null : <p className="footnote groupFoot">{said}</p>}
-      </section>
+    <div className="mx-auto flex max-w-2xl flex-col gap-6 px-6 pt-2 pb-24 max-md:px-3">
+      <Group
+        rows={[
+          <Item key="who" size="sm">
+            <Avatar>
+              <AvatarFallback>
+                {(Array.from(props.name.trim())[0] ?? "?").toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+            <ItemContent>
+              <ItemTitle>{props.name}</ItemTitle>
+              <ItemDescription>Signed in on this browser</ItemDescription>
+            </ItemContent>
+          </Item>,
+          <Item
+            key="out"
+            size="sm"
+            render={<button type="button" />}
+            onClick={() => session.signOut()}
+          >
+            <ItemContent>
+              <ItemTitle className="text-destructive">Sign out</ItemTitle>
+            </ItemContent>
+          </Item>,
+        ]}
+      />
+      <Group
+        {...(said === null ? {} : { foot: said })}
+        rows={[
+          <Item key="sync" size="sm">
+            <ItemContent>
+              <ItemTitle>Sync</ItemTitle>
+            </ItemContent>
+            <ItemActions className="text-sm text-muted-foreground">{phrase(sync)}</ItemActions>
+          </Item>,
+          ...(sync.link === "stopped" && sync.message !== null
+            ? [
+                <Item key="stopped" size="sm">
+                  <ItemContent>
+                    <ItemTitle>Stopped by</ItemTitle>
+                  </ItemContent>
+                  <ItemActions className="text-sm text-muted-foreground">
+                    {sync.message}
+                  </ItemActions>
+                </Item>,
+              ]
+            : []),
+        ]}
+      />
       <Region>
         <Devices name={props.name} />
       </Region>
-      <section>
-        <div className="inset">
-          <button className="row" type="button" onClick={() => router.go({ kind: "trash" })}>
-            <span className="rowName">Trash</span>
-            <Icon name="disclosure" size={20} className="chevron" />
-          </button>
-        </div>
-      </section>
+      <Group
+        rows={[
+          <Item
+            key="trash"
+            size="sm"
+            render={<button type="button" />}
+            onClick={() => router.go({ kind: "trash" })}
+          >
+            <ItemContent>
+              <ItemTitle>Trash</ItemTitle>
+            </ItemContent>
+            <ChevronRight className="size-4 text-muted-foreground" />
+          </Item>,
+        ]}
+      />
     </div>
   );
 }

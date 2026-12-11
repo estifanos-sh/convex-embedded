@@ -102,7 +102,7 @@
 .h1,
 .h2,
 .h3 {
-  font-family: var(--font-sans);
+  font-family: inherit;
   font-weight: var(--weight-semibold);
   letter-spacing: -0.2px;
   line-height: 1.25;
