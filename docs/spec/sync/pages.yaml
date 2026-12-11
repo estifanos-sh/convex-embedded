@@ -31,6 +31,10 @@ Watch:
     cursor, pinned end, bounds, fields and owed count the page's record holds, the fingerprints the
     store holds of the page and its part's hash, no replica and no page id, so devices holding the
     same rows of a span hold one subscription key and Convex runs it once for all of them (Caller).
+    Naming every fingerprint is the price of both: a query writes nothing, so its arguments are all
+    the deployment knows of what the device holds, and a digest in their place would answer one
+    changed row with every row whole; a watch held again after one row changes costs its page's
+    fingerprints, eight bytes a row, on the wire and in the turn that takes it up (principles.Cost).
     It answers every row's fingerprint in page order, a withheld row's only where its withheld rows
     are not those it names (Withholds), and the rows it returns that are not among those it names,
     with the part when its hash differs from the one it names; only that it holds
