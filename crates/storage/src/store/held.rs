@@ -16,7 +16,7 @@ use super::Txn;
 use super::batch::BatchRows;
 use crate::error::StorageError;
 use crate::fields::Kinds;
-use crate::held::{Field, Mutation, Phase, SHOWN};
+use crate::held::{Field, Mutation, Phase, Rendition, SHOWN};
 use crate::keyspace::fields::{FieldPlace, Place};
 use crate::push::HeldRow;
 use crate::store::codec::push_seq;
@@ -125,6 +125,9 @@ pub struct Holds {
     pub places: BTreeMap<String, HeldPlace>,
     /// docs/spec/storage/fields/cost.md, Resident: the fields the last local write touched.
     written: BTreeSet<String>,
+    /// docs/spec/storage/fields/cost.md, Rendered: each settled field's render as a read took it,
+    /// dropped once a change names the field, it leaves memory or a transaction rolls back.
+    renderings: BTreeMap<String, Rendition>,
     /// docs/spec/storage/fields/cost.md, Resident: the fields a transition took chunks into,
     /// until the driver's follows end.
     followed: BTreeSet<String>,
@@ -238,6 +241,7 @@ impl Holds {
 
     /// The field `name` may move in the transaction under way.
     fn touch(&mut self, name: &str) {
+        self.renderings.remove(name);
         let landings = self.landings.get(name).map_or_default(Vec::len);
         let trailing = self.trailing.contains(name);
         if let Some((_, undone)) = &mut self.journal {
@@ -262,6 +266,7 @@ impl Holds {
         let Some((begun, mut undone)) = self.journal.take() else {
             return;
         };
+        self.renderings.clear();
         let mark = to.unwrap_or(begun);
         let taken = undone.split_off(mark.undone.min(undone.len()));
         if to.is_some() {
@@ -374,6 +379,7 @@ impl Holds {
                 continue;
             }
             self.fields.remove(name);
+            self.renderings.remove(name);
             let landings = self.landings.remove(name).unwrap_or_default();
             self.note(Undo::Out {
                 name: name.clone(),
@@ -812,6 +818,7 @@ impl Txn<'_> {
                 held.write_as(replica)?;
             }
             let value = self.held_named(held, (&table, &document_id, &field), value)?;
+            let rendered_as_written = at.is_none() && held.writes_view(&value, version);
             let counter = held.write(
                 &value,
                 version,
@@ -830,10 +837,13 @@ impl Txn<'_> {
             let Some(held) = holds.fields.get_mut(&name) else {
                 return Err(unheld());
             };
-            let shown = held.view(at)?;
             held.moved(held.sequence())?;
-            if shown != value {
-                rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
+            // docs/spec/storage/fields/cost.md, Rendered
+            if !rendered_as_written {
+                let shown = held.view(at)?;
+                if shown != value {
+                    rendered.push(((table.clone(), document_id.clone(), field.clone()), shown));
+                }
             }
             if let (Some(counter), Some(_)) = (counter, mutation) {
                 rows.push(HeldRow {
@@ -1245,6 +1255,7 @@ impl Txn<'_> {
                 continue;
             }
             let from = super::reference(table, minted, &def.field);
+            held.renderings.remove(&from);
             let field = held.fields.remove(&from);
             let unread = held.unread.remove(&from);
             if field.is_none() && !unread {
@@ -1933,13 +1944,17 @@ impl Txn<'_> {
         let name = super::reference(table, row, field);
         let mut holds = self.holds()?;
         let opened = self.held_open(&mut holds, [&name])?;
+        let mut rendering = holds.renderings.remove(&name);
         let shows = match holds.fields.get_mut(&name) {
             Some(held) => {
                 let at = held.shown_at();
-                held.shows(value, at)?
+                held.shows(value, at, &mut rendering)?
             }
             None => None,
         };
+        if let Some(rendering) = rendering {
+            holds.renderings.insert(name, rendering);
+        }
         holds.put_out(&opened);
         Ok(shows)
     }

@@ -33,6 +33,14 @@ pub struct Recorded<'a> {
     pub emptied: bool,
 }
 
+/// docs/spec/storage/fields/cost.md, Rendered: a field's value as a read rendered it, under the
+/// sequence and filed state it rendered at.
+#[derive(Clone, Debug)]
+pub struct Rendition {
+    stamp: (u64, Option<u64>),
+    value: Value,
+}
+
 impl Field {
     /// The field `field` (its lineage key) of `kind` as its seed, the row's `value` before any
     /// answer (none for a row without it): a text's one incarnation, every other kind's
@@ -647,10 +655,15 @@ impl Field {
     /// which the head trails until its chunks land, or where it holds none: the row's value
     /// stands. `at` is the sequence its document shows while its view waits filed unrendered
     /// ([`Self::view`]).
+    ///
+    /// A field holding no record of any writer keeps the render it took in `rendering`, stamped
+    /// with its sequence and `at`, which the next read under the same stamp takes in place of
+    /// rendering again (docs/spec/storage/fields/cost.md, Rendered).
     pub fn shows(
         &mut self,
         row: Option<&Value>,
         at: Option<u64>,
+        rendering: &mut Option<Rendition>,
     ) -> Result<Option<Value>, StorageError> {
         if self.pending() {
             let view = self.view(at)?;
@@ -660,7 +673,18 @@ impl Field {
         let (Some(row), Self::Kinds(_), None) = (row, &*self, self.origin()) else {
             return Ok(None);
         };
-        let view = self.view(at)?;
+        let stamp = (self.sequence(), at);
+        let view = match rendering {
+            Some(kept) if kept.stamp == stamp && !self.holding() => kept.value.clone(),
+            _ => {
+                let view = self.view(at)?;
+                *rendering = (!self.holding()).then(|| Rendition {
+                    stamp,
+                    value: view.clone(),
+                });
+                view
+            }
+        };
         Ok((view != *row && alike(&view, row)).then_some(view))
     }
 
@@ -797,6 +821,19 @@ impl Field {
         match self {
             Self::Text(chars) => chars.window(version, client),
             Self::Kinds(containers) => containers.window(version, client),
+        }
+    }
+
+    /// docs/spec/storage/fields/cost.md, Rendered: whether a write of the text `written` at
+    /// `version` leaves the view rendering as `written` itself, so its commit renders nothing
+    /// again: a text not raw, its base the view, and a value no key state maps to `null`.
+    #[must_use]
+    pub fn writes_view(&self, written: &Value, version: u64) -> bool {
+        match (self, written) {
+            (Self::Text(chars), Value::String(text)) => {
+                !text.is_empty() && chars.raw.is_none() && chars.sees_view(version, 0)
+            }
+            _ => false,
         }
     }
 

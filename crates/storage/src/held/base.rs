@@ -232,6 +232,13 @@ impl Chars {
         }
     }
 
+    /// Whether B(`version`, `client`) is the view, so a write's edit of it leaves the view
+    /// rendering as the value written.
+    #[must_use]
+    pub fn sees_view(&self, version: u64, client: u32) -> bool {
+        self.unseen(version, client).none()
+    }
+
     /// render(B(`version`, `client`)).
     #[must_use]
     pub fn base(&self, version: u64, client: u32) -> String {
