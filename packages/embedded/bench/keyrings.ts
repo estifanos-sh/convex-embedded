@@ -12,7 +12,7 @@ import { record, text } from "../src/lib/record";
 import type { Member, Op } from "../src/lib/sealed";
 import { Calls } from "./linear/convex/calls";
 import { Marks } from "./marks";
-import { Ring, WRAPPED, type Wrapped } from "./ring";
+import { Ring, WRAPPED, type Wrapped, published, wrapping } from "./ring";
 import { Signer } from "./signer";
 import type { Venue } from "./search";
 import { Verdict, type Row } from "./verdict";
@@ -345,7 +345,7 @@ export class KeyringsCheck {
       const [one] = first;
       if (one !== undefined)
         await refused("a staged wrap sent again with other bytes", () =>
-          call({ wraps: [{ ...one, bytes: buffer(random(WRAPPED)) }], stage: stage() }),
+          call({ wraps: [{ ...one, bytes: wrapping() }], stage: stage() }),
         );
       await staged([], named.slice(PAGE, -1));
       await refused("a Key whose staging lacks a member's wrap", async () =>
@@ -822,7 +822,7 @@ export class KeyringsCheck {
           const before = ring.length;
           ring.signer = signer;
           const resetting = await ring.chain(
-            { op: "reset", keep: keep.key },
+            { op: "reset", keep: keep.key, public: published() },
             { op: "remove", member: { kind: "recovery", key: signer.key } },
           );
           ring.signer = keep;
@@ -900,7 +900,7 @@ export class KeyringsCheck {
         await send([
           ...(await signedBy(
             rec,
-            { op: "reset", keep: keep?.key ?? ZERO },
+            { op: "reset", keep: keep?.key ?? ZERO, public: published() },
             device(mid),
             { op: "remove", member: { kind: "device", key: mid?.key ?? ZERO } },
             device(mid),
@@ -1039,7 +1039,7 @@ export class KeyringsCheck {
           entries: [
             await KeyringsCheck.entry(
               audience.tip,
-              { op: "reset", keep: forger.device },
+              { op: "reset", keep: forger.device, public: published() },
               forger.signer,
             ),
           ],

@@ -884,6 +884,7 @@ impl Keys {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(self.device.holder().published().clone()),
             },
         )?;
         let mut bytes = vec![encoded(&added, Entry::encode)];
@@ -902,7 +903,7 @@ impl Keys {
         }
         bytes.extend(self.signed(&mut entries, None, ops)?);
         let recipient = *self.device.holder().public();
-        let own = seal::wrap(entropy, root, &recipient, &key)?;
+        let own = seal::wrap(entropy, root, self.device.holder().published(), &key)?;
         self.counted.wrapped += 1;
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),
@@ -935,11 +936,20 @@ impl Keys {
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let member = *request.key();
         let proof = request.proof(root)?;
-        let recipient = seal::agreement(&member)?;
-        let wrap = seal::wrap(entropy, root, &recipient, &key)?;
+        let public = request.public().clone();
+        let recipient = seal::named(&public);
+        let wrap = seal::wrap(entropy, root, &public, &key)?;
         self.counted.wrapped += 1;
         let row = Self::wrap_row(key.id(), Kind::Device, &member, &recipient, &wrap);
-        self.propose(root, vec![Op::Approved { member, proof }], vec![row])
+        self.propose(
+            root,
+            vec![Op::Approved {
+                member,
+                proof,
+                public,
+            }],
+            vec![row],
+        )
     }
 
     /// docs/spec/sync/keys.yaml, Labeled, Approved
@@ -1014,7 +1024,15 @@ impl Keys {
             kind: Kind::Recovery,
             key: rescue.key(),
         };
-        let reset = Entry::signed(rescue, prev, None, Op::Reset { keep: device })?;
+        let reset = Entry::signed(
+            rescue,
+            prev,
+            None,
+            Op::Reset {
+                keep: device,
+                public: self.device.holder().published().clone(),
+            },
+        )?;
         let removed = Entry::signed(rescue, reset.digest()?, None, Op::Remove { member: gone })?;
         let mut bytes = vec![
             encoded(&reset, Entry::encode),
@@ -1050,10 +1068,11 @@ impl Keys {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(next.holder().published().clone()),
             },
             Op::Key {
                 id: *key.id(),
-                recipient: *holder.public(),
+                recipient: holder.published().clone(),
                 members: seal::committed(&committed)?,
                 prev: Some(seal::link(entropy, root, &key, &older)?),
             },
@@ -1065,8 +1084,8 @@ impl Keys {
             ops.push(Op::Labeled { nonce, sealed });
         }
         bytes.extend(self.signed(&mut entries, None, ops)?);
-        let own = seal::wrap(entropy, root, &recipient, &key)?;
-        let rescued = seal::wrap(entropy, root, next.holder().public(), &key)?;
+        let own = seal::wrap(entropy, root, self.device.holder().published(), &key)?;
+        let rescued = seal::wrap(entropy, root, next.holder().published(), &key)?;
         self.counted.wrapped += 2;
         let wraps = vec![
             Self::wrap_row(key.id(), Kind::Device, &device, &recipient, &own),

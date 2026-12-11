@@ -1,11 +1,10 @@
 use hkdf::Hkdf;
-use hpke::Deserializable as _;
 use sha2::Sha256;
 use value::{Digest, Hex};
 use zeroize::Zeroize as _;
 
 use crate::key::Holder;
-use crate::{Device, Entropy, Kem, Message, SealError};
+use crate::{Device, Entropy, Message, SealError};
 
 /// docs/spec/sync/seal.yaml, Invitations; docs/spec/sync/keys.yaml, Invited, Separated
 const KEY: &[u8] = b"convex-embedded/seal/invite\0";
@@ -61,11 +60,10 @@ impl Invitation {
 
     /// docs/spec/sync/seal.yaml, Invitations
     pub fn holder(&self) -> Result<Holder, SealError> {
-        let mut scalar = self.expand(WRAP)?;
-        let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(&scalar)
-            .map_err(|_| SealError::malformed("an invite's scalar"));
-        scalar.zeroize();
-        Holder::new(private?)
+        let mut seed = self.expand(WRAP)?;
+        let holder = Holder::derive(&seed);
+        seed.zeroize();
+        holder
     }
 
     /// docs/spec/sync/seal.yaml, Invitations

@@ -10,19 +10,23 @@ export interface Member {
 export type Name =
   | { kind: "account"; user: string }
   | { kind: "audience"; table: string; row: string };
+export interface Public {
+  suite: number;
+  key: Uint8Array;
+}
 export interface Link {
   nonce: Uint8Array;
   sealed: Uint8Array;
 }
 export type Op =
-  | { op: "root"; name: Name; member: Member }
-  | { op: "add"; member: Member; recipient?: Uint8Array; via: Uint8Array[] }
+  | { op: "root"; name: Name; member: Member; public?: Public }
+  | { op: "add"; member: Member; recipient?: Uint8Array; via: Uint8Array[]; public?: Public }
   | { op: "remove"; member: Member }
-  | { op: "key"; id: Uint8Array; recipient: Uint8Array; members: Uint8Array; prev?: Link }
+  | { op: "key"; id: Uint8Array; recipient: Public; members: Uint8Array; prev?: Link }
   | { op: "pin"; root: Uint8Array }
-  | { op: "reset"; keep: Uint8Array }
+  | { op: "reset"; keep: Uint8Array; public: Public }
   | { op: "named"; row: string }
-  | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array }
+  | { op: "linked"; key: Uint8Array; nonce: Uint8Array; sealed: Uint8Array; public: Public }
   | { op: "labeled"; nonce: Uint8Array; sealed: Uint8Array }
   | {
       op: "succeeds";
@@ -32,8 +36,8 @@ export type Op =
       successions: number;
       generations: number;
     }
-  | { op: "approved"; member: Uint8Array; proof: Uint8Array }
-  | { op: "invite"; key: Uint8Array; recipient: Uint8Array }
+  | { op: "approved"; member: Uint8Array; proof: Uint8Array; public: Public }
+  | { op: "invite"; key: Uint8Array; recipient: Public }
   | {
       op: "invited";
       member: Uint8Array;
@@ -59,17 +63,18 @@ export interface Entry {
   signature: Uint8Array;
 }
 export interface Wrap {
+  suite: number;
   enc: Uint8Array;
   sealed: Uint8Array;
 }
 export interface Sender {
+  wrap: Wrap;
   signer: Uint8Array;
   writer: Uint8Array;
-  wrap: Wrap;
   signature: Uint8Array;
 }
 export interface Header {
-  version: number;
+  suite: number;
   generation: number;
 }
 export interface Named {
@@ -152,6 +157,16 @@ export function readName(input: Reader): Name {
     }
   }
 }
+export function writePublic(out: Writer, value: Public): void {
+  out.u32(value.suite);
+  out.bytes(value.key);
+}
+export function readPublic(input: Reader): Public {
+  const $suite = input.u32();
+  const $key = input.bytes();
+  const result: Public = { suite: $suite, key: $key };
+  return result;
+}
 export function writeLink(out: Writer, value: Link): void {
   out.raw(value.nonce);
   out.raw(value.sealed);
@@ -168,6 +183,11 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(0);
       writeName(out, value.name);
       writeMember(out, value.member);
+      if (value.public === undefined || value.public === null) out.byte(0);
+      else {
+        out.byte(1);
+        writePublic(out, value.public);
+      }
       return;
     case "add":
       out.u32(1);
@@ -181,6 +201,11 @@ export function writeOp(out: Writer, value: Op): void {
       for (const v0 of value.via) {
         out.raw(v0);
       }
+      if (value.public === undefined || value.public === null) out.byte(0);
+      else {
+        out.byte(1);
+        writePublic(out, value.public);
+      }
       return;
     case "remove":
       out.u32(2);
@@ -189,7 +214,7 @@ export function writeOp(out: Writer, value: Op): void {
     case "key":
       out.u32(3);
       out.raw(value.id);
-      out.raw(value.recipient);
+      writePublic(out, value.recipient);
       out.raw(value.members);
       if (value.prev === undefined || value.prev === null) out.byte(0);
       else {
@@ -204,6 +229,7 @@ export function writeOp(out: Writer, value: Op): void {
     case "reset":
       out.u32(5);
       out.raw(value.keep);
+      writePublic(out, value.public);
       return;
     case "named":
       out.u32(6);
@@ -214,6 +240,7 @@ export function writeOp(out: Writer, value: Op): void {
       out.raw(value.key);
       out.raw(value.nonce);
       out.raw(value.sealed);
+      writePublic(out, value.public);
       return;
     case "labeled":
       out.u32(8);
@@ -232,11 +259,12 @@ export function writeOp(out: Writer, value: Op): void {
       out.u32(10);
       out.raw(value.member);
       out.raw(value.proof);
+      writePublic(out, value.public);
       return;
     case "invite":
       out.u32(11);
       out.raw(value.key);
-      out.raw(value.recipient);
+      writePublic(out, value.recipient);
       return;
     case "invited":
       out.u32(12);
@@ -257,15 +285,19 @@ export function readOp(input: Reader): Op {
     case 0: {
       const $name = readName(input);
       const $member = readMember(input);
+      const $public = input.bool() ? readPublic(input) : undefined;
       const result: Extract<Op, { op: "root" }> = { op: "root", name: $name, member: $member };
+      if ($public !== undefined) result.public = $public;
       return result;
     }
     case 1: {
       const $member = readMember(input);
       const $recipient = input.bool() ? input.take(32) : undefined;
       const $via = input.list(() => input.take(32));
+      const $public = input.bool() ? readPublic(input) : undefined;
       const result: Extract<Op, { op: "add" }> = { op: "add", member: $member, via: $via };
       if ($recipient !== undefined) result.recipient = $recipient;
+      if ($public !== undefined) result.public = $public;
       return result;
     }
     case 2: {
@@ -275,7 +307,7 @@ export function readOp(input: Reader): Op {
     }
     case 3: {
       const $id = input.take(16);
-      const $recipient = input.take(32);
+      const $recipient = readPublic(input);
       const $members = input.take(32);
       const $prev = input.bool() ? readLink(input) : undefined;
       const result: Extract<Op, { op: "key" }> = {
@@ -294,7 +326,8 @@ export function readOp(input: Reader): Op {
     }
     case 5: {
       const $keep = input.take(32);
-      const result: Extract<Op, { op: "reset" }> = { op: "reset", keep: $keep };
+      const $public = readPublic(input);
+      const result: Extract<Op, { op: "reset" }> = { op: "reset", keep: $keep, public: $public };
       return result;
     }
     case 6: {
@@ -306,11 +339,13 @@ export function readOp(input: Reader): Op {
       const $key = input.take(32);
       const $nonce = input.take(12);
       const $sealed = input.take(32);
+      const $public = readPublic(input);
       const result: Extract<Op, { op: "linked" }> = {
         op: "linked",
         key: $key,
         nonce: $nonce,
         sealed: $sealed,
+        public: $public,
       };
       return result;
     }
@@ -343,16 +378,18 @@ export function readOp(input: Reader): Op {
     case 10: {
       const $member = input.take(32);
       const $proof = input.take(32);
+      const $public = readPublic(input);
       const result: Extract<Op, { op: "approved" }> = {
         op: "approved",
         member: $member,
         proof: $proof,
+        public: $public,
       };
       return result;
     }
     case 11: {
       const $key = input.take(32);
-      const $recipient = input.take(32);
+      const $recipient = readPublic(input);
       const result: Extract<Op, { op: "invite" }> = {
         op: "invite",
         key: $key,
@@ -429,37 +466,39 @@ export function readEntry(input: Reader): Entry {
   return result;
 }
 export function writeWrap(out: Writer, value: Wrap): void {
-  out.raw(value.enc);
-  out.raw(value.sealed);
+  out.u32(value.suite);
+  out.bytes(value.enc);
+  out.bytes(value.sealed);
 }
 export function readWrap(input: Reader): Wrap {
-  const $enc = input.take(32);
-  const $sealed = input.take(48);
-  const result: Wrap = { enc: $enc, sealed: $sealed };
+  const $suite = input.u32();
+  const $enc = input.bytes();
+  const $sealed = input.bytes();
+  const result: Wrap = { suite: $suite, enc: $enc, sealed: $sealed };
   return result;
 }
 export function writeSender(out: Writer, value: Sender): void {
+  writeWrap(out, value.wrap);
   out.raw(value.signer);
   out.raw(value.writer);
-  writeWrap(out, value.wrap);
   out.raw(value.signature);
 }
 export function readSender(input: Reader): Sender {
+  const $wrap = readWrap(input);
   const $signer = input.take(32);
   const $writer = input.take(16);
-  const $wrap = readWrap(input);
   const $signature = input.take(64);
-  const result: Sender = { signer: $signer, writer: $writer, wrap: $wrap, signature: $signature };
+  const result: Sender = { wrap: $wrap, signer: $signer, writer: $writer, signature: $signature };
   return result;
 }
 export function writeHeader(out: Writer, value: Header): void {
-  out.u32(value.version);
+  out.u32(value.suite);
   out.u32(value.generation);
 }
 export function readHeader(input: Reader): Header {
-  const $version = input.u32();
+  const $suite = input.u32();
   const $generation = input.u32();
-  const result: Header = { version: $version, generation: $generation };
+  const result: Header = { suite: $suite, generation: $generation };
   return result;
 }
 export function writeNamed(out: Writer, value: Named): void {

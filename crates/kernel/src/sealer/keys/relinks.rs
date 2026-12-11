@@ -37,7 +37,7 @@ impl Keys {
         let link = code.member(root, Kind::Link)?;
         let (nonce, sealed) = code.seal(entropy, root, key, &link.key())?;
         let recipient = *link.holder().public();
-        let wrap = seal::wrap(entropy, root, &recipient, key)?;
+        let wrap = seal::wrap(entropy, root, link.holder().published(), key)?;
         self.counted.wrapped += 1;
         let row = Self::wrap_row(key.id(), Kind::Link, &link.key(), &recipient, &wrap);
         Ok((
@@ -45,6 +45,7 @@ impl Keys {
                 key: link.key(),
                 nonce,
                 sealed,
+                public: link.holder().published().clone(),
             },
             row,
         ))
@@ -227,6 +228,7 @@ impl Keys {
                 kind: Kind::Account,
                 key: own,
             },
+            public: None,
         }];
         ops.extend(succeeds);
         for root in joined.keys().filter(|root| **root != own) {
@@ -237,6 +239,7 @@ impl Keys {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: None,
             });
         }
         let recipients: Vec<Recipient> = joined
@@ -263,7 +266,7 @@ impl Keys {
             Some(&anchor),
             vec![Op::Key {
                 id: *key.id(),
-                recipient: *holder.public(),
+                recipient: holder.published().clone(),
                 members: seal::committed(&recipients)?,
                 prev: None,
             }],
@@ -271,7 +274,10 @@ impl Keys {
         let mut wraps = Vec::with_capacity(recipients.len());
         let mut own_wrap = None;
         for recipient in &recipients {
-            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &key)?;
+            let public = self
+                .holdings
+                .public(&recipient.member.key, &recipient.recipient)?;
+            let wrap = seal::wrap(entropy, &root, &public, &key)?;
             self.counted.wrapped += 1;
             if recipient.member.key == own {
                 own_wrap = Some(KeyringWrap {

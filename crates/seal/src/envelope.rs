@@ -4,10 +4,9 @@ use zeroize::Zeroize as _;
 
 use crate::key::KEY_ID;
 use crate::layout::{Header, Link, Named};
+use crate::suite::Suite;
 use crate::{Entropy, Key, Message, SealError};
 
-/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Frozen
-pub const VERSION: u32 = 1;
 pub const NONCE: usize = 12;
 pub const TAG: usize = 16;
 /// docs/spec/sync/seal.yaml, Identified
@@ -104,7 +103,7 @@ impl Bound {
         let mut spelled = [0; HEADER];
         let mut writer = Writer::filling(&mut spelled);
         Header {
-            version: VERSION,
+            suite: Suite::NEWEST.number(),
             generation,
         }
         .encode(&mut writer);
@@ -163,8 +162,8 @@ impl Bound {
     ) -> Result<&'o [u8], SealError> {
         let mut input = Reader::new(envelope);
         let header = Header::decode(&mut input).map_err(SealError::layout)?;
-        if header.version != VERSION {
-            return Err(SealError::malformed("an envelope of another version"));
+        match Suite::decode(header.suite)? {
+            Suite::Hybrid => {}
         }
         let nonce = match place {
             Place::Value => {
@@ -205,20 +204,24 @@ impl Bound {
     }
 }
 
-/// docs/spec/sync/seal.yaml, Enveloped
-#[must_use]
-pub fn sealed_under(envelope: &[u8]) -> Option<(u32, [u8; HANDLE])> {
+/// docs/spec/sync/seal.yaml, Enveloped; docs/spec/fields/sealed.yaml, Suited
+pub fn sealed_under(envelope: &[u8]) -> Result<(u32, [u8; HANDLE]), SealError> {
     let mut input = Reader::new(envelope);
-    let header = Header::decode(&mut input).ok()?;
-    let named = Named::decode(&mut input).ok()?;
-    (header.version == VERSION).then_some((header.generation, named.sender))
+    let header = Header::decode(&mut input).map_err(SealError::layout)?;
+    match Suite::decode(header.suite)? {
+        Suite::Hybrid => {}
+    }
+    let named = Named::decode(&mut input).map_err(SealError::layout)?;
+    Ok((header.generation, named.sender))
 }
 
 /// docs/spec/sync/seal.yaml, Enveloped
 #[must_use]
 pub fn generation(envelope: &[u8]) -> Option<u32> {
     let header = Header::decode(&mut Reader::new(envelope)).ok()?;
-    (header.version == VERSION).then_some(header.generation)
+    Suite::decode(header.suite)
+        .is_ok()
+        .then_some(header.generation)
 }
 
 pub(crate) fn handle(key: &Key) -> [u8; HANDLE] {

@@ -147,7 +147,7 @@ pub(super) fn sealed(device: &mut Sealing, row: &str) -> Option<u32> {
     device
         .seal((TABLE, row), FIELD, &Value::Null.encode())
         .ok()
-        .and_then(|envelope| seal::sealed_under(&envelope))
+        .and_then(|envelope| seal::sealed_under(&envelope).ok())
         .map(|(at, _)| at)
 }
 
@@ -183,7 +183,7 @@ fn invitation(seed: Digest, n: usize, creator: bool, known: bool) -> Result<bool
         .map_err(fail)?;
     held.logs
         .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
-    let wrap = seal::wrap(&mut entropy, &root, &alice.public, &key).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &alice.published, &key).map_err(fail)?;
     held.wraps.push(KeyringWrap {
         root,
         key: *key.id(),
@@ -344,7 +344,7 @@ fn invitee(seed: Digest, n: usize, dir: &Path) -> Result<Invitee, String> {
     deployment
         .logs
         .extend(theirs.logs.into_iter().filter(|(held, _)| *held == root));
-    let wrap = seal::wrap(&mut entropy, &root, &alice.public, &key).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &alice.published, &key).map_err(fail)?;
     let member = alice.root().map_err(fail)?;
     deployment.wraps.insert(
         (root, member),
@@ -512,6 +512,7 @@ fn unreadable(vault: &mut Vault) -> Result<KeyringEntry, String> {
             },
             recipient: Some(bogus.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -547,7 +548,7 @@ fn misnamed(seed: Digest, n: usize) -> Result<u64, String> {
         Some(signer.anchor().map_err(fail)?),
         Op::Key {
             id: *key.id(),
-            recipient: *key.holder().map_err(fail)?.public(),
+            recipient: key.holder().map_err(fail)?.published().clone(),
             members: [0; 32],
             prev: None,
         },
@@ -738,6 +739,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
                 kind: Kind::Device,
                 key: device.key(),
             },
+            public: Some(device.holder().published().clone()),
         },
     )?];
     let mut admitted = Vec::new();
@@ -758,6 +760,7 @@ fn recovery(seed: Digest) -> Result<(u64, u64), SealError> {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(recovery.holder().published().clone()),
             },
         )?);
         admitted.push(u64::from(Log::verify(&log, &Alone).is_ok()));

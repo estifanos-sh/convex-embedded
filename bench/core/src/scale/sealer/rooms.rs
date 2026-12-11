@@ -116,6 +116,7 @@ fn keyed(
                 row: row.to_owned(),
             },
             member: account_member(own),
+            public: None,
         },
     )?;
     let mut recipients = vec![Recipient {
@@ -132,6 +133,7 @@ fn keyed(
                 member: account_member(root),
                 recipient: None,
                 via: Vec::new(),
+                public: None,
             },
         )?;
         recipients.push(Recipient {
@@ -147,7 +149,7 @@ fn keyed(
         owner.anchor()?,
         Op::Key {
             id: *key.id(),
-            recipient: *key.holder()?.public(),
+            recipient: key.holder()?.published().clone(),
             members: seal::committed(&recipients)?,
             prev: None,
         },
@@ -213,7 +215,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         alice.anchor()?,
         Op::Invite {
             key: invitation.key()?,
-            recipient: *invitation.holder()?.public(),
+            recipient: invitation.holder()?.published().clone(),
         },
     )?;
     let audience_root = room
@@ -223,7 +225,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
     let escrow = seal::wrap(
         &mut entropy,
         &audience_root,
-        invitation.holder()?.public(),
+        invitation.holder()?.published(),
         &key,
     )?;
     let (text, inviter) = {
@@ -318,7 +320,7 @@ fn joins(seed: Digest) -> Result<Joined, SealError> {
         mallory.anchor()?,
         Op::Invite {
             key: invitation.key()?,
-            recipient: *invitation.holder()?.public(),
+            recipient: invitation.holder()?.published().clone(),
         },
     )?;
     let held = Log::verify(&forged, &logs)?;
@@ -367,6 +369,7 @@ fn stolen(seed: Digest) -> Result<Anchored, SealError> {
                 row: "keyless".to_owned(),
             },
             member: account_member(alice.root()?),
+            public: None,
         },
     )?;
     append(
@@ -377,6 +380,7 @@ fn stolen(seed: Digest) -> Result<Anchored, SealError> {
             member: account_member(bob_root),
             recipient: Some(bob.public),
             via: Vec::new(),
+            public: None,
         },
     )?;
     append(
@@ -387,6 +391,7 @@ fn stolen(seed: Digest) -> Result<Anchored, SealError> {
             member: account_member(mallory_root),
             recipient: Some(mallory.public),
             via: Vec::new(),
+            public: None,
         },
     )?;
     let member = |log: &Log, root: Digest| log.members().any(|each| each == account_member(root));
@@ -435,7 +440,7 @@ fn offline(seed: Digest) -> Result<(u64, u64), String> {
         .ok_or("an audience with no root")?
         .digest()
         .map_err(fail)?;
-    let wrap = seal::wrap(&mut entropy, &root, &gone.public, &key).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &gone.published, &key).map_err(fail)?;
     let mut held_gone = KeyringsHeld::default();
     gone.held(&mut entropy, true, &mut held_gone)
         .map_err(fail)?;
@@ -460,7 +465,7 @@ fn offline(seed: Digest) -> Result<(u64, u64), String> {
     let ordered = sealed
         .as_ref()
         .ok()
-        .and_then(|envelope| seal::sealed_under(envelope))
+        .and_then(|envelope| seal::sealed_under(envelope).ok())
         .is_some_and(|(at, _)| at == 0);
     let mut gone_device = Sealing::load(&gone.seed, "member0", held_gone)?;
     let opened = sealed.as_ref().is_ok_and(|envelope| {
@@ -506,7 +511,7 @@ fn anchored_void(seed: Digest) -> Result<Voided, SealError> {
         before.clone(),
         Op::Invite {
             key: invitation.key()?,
-            recipient: *invitation.holder()?.public(),
+            recipient: invitation.holder()?.published().clone(),
         },
     )?;
     let (_, other) = alice

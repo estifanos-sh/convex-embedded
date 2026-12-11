@@ -211,7 +211,7 @@ fn unsealed_of(unsealed: &Unopened, table: &str, row: &str) -> Unsealed {
     let (what, loading) = match *unsealed {
         Unopened::Unloaded => ("answer", true),
         Unopened::Unheld(what) => (what, false),
-        Unopened::Forged => ("verified keyring", false),
+        Unopened::Forged | Unopened::Unsuited(_) => ("verified keyring", false),
     };
     Unsealed {
         failure: Box::new(unheld(&format!(
@@ -1011,6 +1011,15 @@ impl Sealer {
                         &format!("{table}.{} does not authenticate", field.name),
                     ));
                 }
+                Err(Unopened::Unsuited(suite)) => {
+                    return Err(sealed(
+                        "unsuited",
+                        &format!(
+                            "{table}.{} is sealed under suite {suite}, which this version does not read",
+                            field.name
+                        ),
+                    ));
+                }
             };
             let mut input = value::Reader::new(&plain);
             let Ok(opened) = Value::read(&mut input) else {
@@ -1143,7 +1152,7 @@ impl Sealer {
                 )
                 .map_err(|unopened| match unopened {
                     Unopened::Unloaded => unsealed_of(&unopened, &audience, &to),
-                    Unopened::Unheld(_) | Unopened::Forged => Unsealed::from(refused(
+                    Unopened::Unheld(_) | Unopened::Forged | Unopened::Unsuited(_) => Unsealed::from(refused(
                         "EMBEDDED_INVALID_ARGUMENT",
                         &format!(
                             "a move of {table}.{field} to audience {audience}.{to}, which this device holds no generation of to seal it again under"

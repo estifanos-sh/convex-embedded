@@ -4,10 +4,10 @@ use value::{Digest, Domain, Hasher, Limits, Writer};
 
 use crate::invite::proves;
 use crate::key::{KEY_ID, authored, strong, verify};
-use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use crate::layout::{Anchor, Body, Entry, Kind, Link, Member, Name, Op, Public, Sender, Wrap};
+use crate::suite::{self, named};
 use crate::text::Fingerprint;
-use crate::wrap::wrappable;
-use crate::{Device, Entropy, Holder, Key, Message, SealError, agreement, unwrap, wrap};
+use crate::{Device, Entropy, Holder, Key, Message, SealError, unwrap, wrap};
 
 /// docs/spec/sync/seal.yaml, Domains, Entries; docs/spec/sync/keys.yaml, Keyring
 const SIGNED_ENTRY: &[u8] = b"convex-embedded/seal/signed-entry\0";
@@ -209,6 +209,10 @@ pub struct Log {
     /// docs/spec/sync/seal.yaml, Verifier
     ids: BTreeMap<[u8; KEY_ID], usize>,
     publics: BTreeMap<[u8; 32], usize>,
+    /// docs/spec/sync/seal.yaml, Published
+    published: BTreeMap<[u8; 32], Public>,
+    /// docs/spec/sync/seal.yaml, Published
+    recipients: BTreeMap<[u8; 32], [u8; 32]>,
     spent: BTreeSet<[u8; 32]>,
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Generation, Recipient
     wraps: BTreeMap<(Digest, usize), Span>,
@@ -307,7 +311,12 @@ impl Log {
 
     /// docs/spec/sync/seal.yaml, Verifier
     pub fn open(first: &Entry) -> Result<Self, SealError> {
-        let Op::Root { name, member } = &first.body.op else {
+        let Op::Root {
+            name,
+            member,
+            public,
+        } = &first.body.op
+        else {
             return Err(SealError::unadmitted(
                 "a log whose first entry is not its root",
             ));
@@ -320,11 +329,13 @@ impl Log {
         let mut pending = Vec::new();
         let mut joining = Vec::new();
         let mut tenure = BTreeMap::new();
-        match (name, member.kind, &first.body.anchor) {
-            (Name::Account { .. }, Kind::Device, None) if first.body.signer == member.key => {
+        match (name, member.kind, &first.body.anchor, public) {
+            (Name::Account { .. }, Kind::Device, None, Some(_))
+                if first.body.signer == member.key =>
+            {
                 tenure.insert(member.key, vec![(0, u64::MAX)]);
             }
-            (Name::Audience { .. }, Kind::Account, Some(anchor)) => {
+            (Name::Audience { .. }, Kind::Account, Some(anchor), None) => {
                 pending.push((first.body.signer, anchor.clone()));
                 joining.push((member.key, first.body.signer, 0, Vec::new()));
             }
@@ -335,7 +346,7 @@ impl Log {
         }
         let root = first.digest()?;
         let tips = vec![root];
-        Ok(Self {
+        let mut log = Self {
             root,
             name: name.clone(),
             tip: root,
@@ -344,6 +355,8 @@ impl Log {
             generations: Vec::new(),
             ids: BTreeMap::new(),
             publics: BTreeMap::new(),
+            published: BTreeMap::new(),
+            recipients: BTreeMap::new(),
             spent: BTreeSet::new(),
             wraps: BTreeMap::new(),
             signed: BTreeMap::new(),
@@ -368,7 +381,11 @@ impl Log {
             bases: BTreeMap::new(),
             named: BTreeMap::new(),
             entered: BTreeMap::new(),
-        })
+        };
+        if let Some(public) = public {
+            log.publish(member.key, public)?;
+        }
+        Ok(log)
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Split
@@ -414,6 +431,10 @@ impl Log {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Keyring, Linked, Labeled, Approved
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per op an account's log holds"
+    )]
     fn own(&mut self, entry: &Entry) -> Result<(), SealError> {
         let signer = entry.body.signer;
         let refused = || SealError::unadmitted("an account entry");
@@ -424,6 +445,7 @@ impl Log {
                     member,
                     recipient: None,
                     via,
+                    public: Some(public),
                 },
                 Kind::Device,
             ) if via.is_empty()
@@ -431,14 +453,22 @@ impl Log {
                     || (member.kind == Kind::Recovery && !self.holds(Kind::Recovery))) =>
             {
                 self.add(member)?;
+                self.publish(member.key, public)?;
             }
-            (Op::Linked { key, nonce, sealed }, Kind::Device)
-                if !self.holds(Kind::Link) && self.keys.keyed() =>
-            {
+            (
+                Op::Linked {
+                    key,
+                    nonce,
+                    sealed,
+                    public,
+                },
+                Kind::Device,
+            ) if !self.holds(Kind::Link) && self.keys.keyed() => {
                 self.add(&Member {
                     kind: Kind::Link,
                     key: *key,
                 })?;
+                self.publish(*key, public)?;
                 self.keys = Keys::Keyed(Some(Coded {
                     generation: self.newest().unwrap_or_default(),
                     key: *key,
@@ -446,11 +476,19 @@ impl Log {
                     sealed: *sealed,
                 }));
             }
-            (Op::Approved { member, proof }, Kind::Device) if self.keys.keyed() => {
+            (
+                Op::Approved {
+                    member,
+                    proof,
+                    public,
+                },
+                Kind::Device,
+            ) if self.keys.keyed() => {
                 self.add(&Member {
                     kind: Kind::Device,
                     key: *member,
                 })?;
+                self.publish(*member, public)?;
                 self.approvals.insert(*member, *proof);
             }
             (Op::Labeled { nonce, sealed }, Kind::Device)
@@ -470,10 +508,12 @@ impl Log {
                     member,
                     recipient: None,
                     via,
+                    public: Some(public),
                 },
                 Kind::Link,
             ) if via.is_empty() && member.kind == Kind::Device && !self.spent.contains(&signer) => {
                 self.add(member)?;
+                self.publish(member.key, public)?;
                 self.spent.insert(signer);
             }
             (Op::Remove { member }, Kind::Device)
@@ -486,7 +526,10 @@ impl Log {
             {
                 self.remove(member)?;
             }
-            (Op::Reset { keep }, Kind::Recovery) => self.reset(&signer, keep)?,
+            (Op::Reset { keep, public }, Kind::Recovery) => {
+                self.reset(&signer, keep)?;
+                self.publish(*keep, public)?;
+            }
             (
                 Op::Key {
                     id,
@@ -531,12 +574,12 @@ impl Log {
     fn rotate(
         &mut self,
         id: &[u8; KEY_ID],
-        recipient: &[u8; 32],
+        recipient: &Public,
         members: &Digest,
         prev: Option<&Link>,
     ) -> Result<(), SealError> {
         self.linked(prev)?;
-        self.fresh(id, recipient)?;
+        let name = self.fresh(id, recipient)?;
         let mut commitment = Hasher::new(Domain::SEAL_MEMBERS);
         for (key, kind) in &self.members {
             commit(
@@ -546,7 +589,10 @@ impl Log {
                         kind: *kind,
                         key: *key,
                     },
-                    recipient: agreement(key)?,
+                    recipient: *self
+                        .recipients
+                        .get(key)
+                        .ok_or_else(|| SealError::unadmitted("a member with no public"))?,
                 },
             );
         }
@@ -556,12 +602,15 @@ impl Log {
         if !self.keys.keyed() {
             self.keys = Keys::Keyed(None);
         }
-        self.push(Generation {
-            id: *id,
-            recipient: *recipient,
-            at: self.length + 1,
-            link: prev.cloned(),
-        });
+        self.push(
+            Generation {
+                id: *id,
+                recipient: name,
+                at: self.length + 1,
+                link: prev.cloned(),
+            },
+            recipient,
+        );
         Ok(())
     }
 
@@ -681,6 +730,7 @@ impl Log {
                 member,
                 recipient,
                 via,
+                public: None,
             } if member.kind == Kind::Account => {
                 let joining = !self.generations.is_empty();
                 if joining != recipient.is_some() && !keyless {
@@ -716,15 +766,17 @@ impl Log {
             // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Invited
             Op::Invite { key, recipient } => {
                 let by = account.ok_or_else(|| SealError::unadmitted("an invite of no member"))?;
-                if !strong(key) || !wrappable(recipient) {
+                if !strong(key) {
                     return Err(SealError::unadmitted("an invite's keys"));
                 }
+                let name = reaches(recipient)?;
+                self.published.insert(name, recipient.clone());
                 // docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Reappended
                 self.invites.insert(
                     entry.body.from.as_ref().map_or(*tip, |from| from.tip),
                     Invite {
                         key: *key,
-                        recipient: *recipient,
+                        recipient: name,
                         at: self.length,
                         by,
                         signer,
@@ -755,6 +807,7 @@ impl Log {
             Op::Add {
                 member,
                 recipient: Some(recipient),
+                public: None,
                 ..
             } if member.kind == Kind::Sealer => {
                 let (Some(newest), Some(by)) = (newest, account) else {
@@ -1006,12 +1059,12 @@ impl Log {
         &mut self,
         held: &dyn Held,
         signed: (&[u8; 32], &Anchor, Option<&Digest>),
-        key: (&[u8; KEY_ID], &[u8; 32], &Digest),
+        key: (&[u8; KEY_ID], &Public, &Digest),
         prev: Option<&Link>,
     ) -> Result<(), SealError> {
         let (id, recipient, members) = key;
         self.linked(prev)?;
-        self.fresh(id, recipient)?;
+        let name = self.fresh(id, recipient)?;
         let filed = held.recipients(id).ok_or_else(|| SealError::unread(*id))?;
         let before = self
             .generations
@@ -1095,12 +1148,15 @@ impl Log {
         for row in fresh.iter().filter(|row| row.named) {
             self.wrap_to(at, row.account, row.recipient);
         }
-        self.push(Generation {
-            id: *id,
-            recipient: *recipient,
-            at: 0,
-            link: prev.cloned(),
-        });
+        self.push(
+            Generation {
+                id: *id,
+                recipient: name,
+                at: 0,
+                link: prev.cloned(),
+            },
+            recipient,
+        );
         Ok(())
     }
 
@@ -1258,23 +1314,44 @@ impl Log {
     }
 
     /// docs/spec/sync/seal.yaml, Verifier; docs/spec/sync/keys.yaml, Strict
-    fn fresh(&self, id: &[u8; KEY_ID], recipient: &[u8; 32]) -> Result<(), SealError> {
-        if self.ids.contains_key(id) || self.publics.contains_key(recipient) {
+    fn fresh(&self, id: &[u8; KEY_ID], recipient: &Public) -> Result<[u8; 32], SealError> {
+        let name = reaches(recipient)?;
+        if self.ids.contains_key(id) || self.publics.contains_key(&name) {
             return Err(SealError::unadmitted("a key an earlier generation named"));
         }
-        if !wrappable(recipient) {
-            return Err(SealError::unadmitted(
-                "a key whose public half no wrap reaches",
-            ));
-        }
+        Ok(name)
+    }
+
+    /// docs/spec/sync/seal.yaml, Published
+    fn publish(&mut self, member: [u8; 32], public: &Public) -> Result<(), SealError> {
+        let name = reaches(public)?;
+        self.published.insert(name, public.clone());
+        self.recipients.insert(member, name);
         Ok(())
     }
 
-    fn push(&mut self, generation: Generation) {
+    /// docs/spec/sync/seal.yaml, Published
+    fn push(&mut self, generation: Generation, public: &Public) {
+        if let Some(older) = self.generations.last() {
+            self.published.remove(&older.recipient);
+        }
         let at = self.generations.len();
         self.ids.insert(generation.id, at);
         self.publics.insert(generation.recipient, at);
+        self.published.insert(generation.recipient, public.clone());
         self.generations.push(generation);
+    }
+
+    /// docs/spec/sync/seal.yaml, Published
+    #[must_use]
+    pub fn public(&self, name: &[u8; 32]) -> Option<&Public> {
+        self.published.get(name)
+    }
+
+    /// docs/spec/sync/seal.yaml, Published
+    #[must_use]
+    pub fn recipient_of(&self, member: &[u8; 32]) -> Option<&[u8; 32]> {
+        self.recipients.get(member)
     }
 
     fn add(&mut self, member: &Member) -> Result<(), SealError> {
@@ -1752,6 +1829,18 @@ pub fn committed(recipients: &[Recipient]) -> Result<Digest, SealError> {
 }
 
 /// docs/spec/sync/seal.yaml, Entries; docs/spec/sync/keys.yaml, Rooted
+/// docs/spec/sync/seal.yaml, Published; docs/spec/sync/keys.yaml, Strict;
+/// docs/spec/fields/sealed.yaml, Suited
+fn reaches(recipient: &Public) -> Result<[u8; 32], SealError> {
+    match suite::public(recipient) {
+        Ok(_) => Ok(named(recipient)),
+        Err(SealError::Unsuited(suite)) => Err(SealError::unsuited(suite)),
+        Err(_) => Err(SealError::unadmitted(
+            "a key whose public half no wrap reaches",
+        )),
+    }
+}
+
 fn bounded(op: &Op) -> Result<(), SealError> {
     let fits = match op {
         Op::Root {
@@ -1855,7 +1944,7 @@ impl Sender {
         device: &Device,
         entropy: &mut Entropy,
         root: &Digest,
-        generation: (&[u8; KEY_ID], &[u8; 32]),
+        generation: (&[u8; KEY_ID], &Public),
         writer: &[u8; 16],
         sender: &Key,
     ) -> Result<Self, SealError> {

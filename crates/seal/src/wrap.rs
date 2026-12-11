@@ -4,8 +4,9 @@ use zeroize::Zeroize as _;
 
 use crate::entropy::Drawn;
 use crate::key::KEY_ID;
-use crate::layout::Wrap;
-use crate::{Entropy, Holder, Kdf, Kem, Key, Message, SealError, WrapAead};
+use crate::layout::{Public, Wrap};
+use crate::suite::{self, ENCAPSULATED, Suite, named};
+use crate::{Entropy, Holder, Kdf, Kem, Key, Message, SealError, TAG, WrapAead};
 
 /// docs/spec/sync/seal.yaml, Wrapped
 const WRAPPED: &[u8] = b"convex-embedded/seal/wrapped\0";
@@ -52,17 +53,16 @@ pub(crate) fn wrappable(recipient: &[u8; 32]) -> bool {
     !SMALL.contains(&masked)
 }
 
-/// docs/spec/sync/seal.yaml, Wrapped
+/// docs/spec/sync/seal.yaml, Wrapped; docs/spec/fields/sealed.yaml, Suited
 pub fn wrap(
     entropy: &mut Entropy,
     root: &Digest,
-    recipient: &[u8; 32],
+    recipient: &Public,
     key: &Key,
 ) -> Result<Wrap, SealError> {
-    let public = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient)
-        .map_err(|_| SealError::malformed("a recipient"))?;
-    let info = info(root, key.id(), recipient)?;
-    let mut sealed = [0; 48];
+    let public = suite::public(recipient)?;
+    let info = info(root, key.id(), &named(recipient))?;
+    let mut sealed = vec![0; 32 + TAG];
     sealed[..32].copy_from_slice(key.secret());
     let (enc, tag) = hpke::single_shot_seal_inout_detached_with_rng::<WrapAead, Kdf, Kem>(
         &OpModeS::Base,
@@ -78,22 +78,25 @@ pub fn wrap(
     })?;
     sealed[32..].copy_from_slice(&tag.to_bytes());
     Ok(Wrap {
-        enc: enc
-            .to_bytes()
-            .as_slice()
-            .try_into()
-            .map_err(|_| SealError::malformed("an encapsulated key"))?,
+        suite: Suite::NEWEST.number(),
+        enc: enc.to_bytes().to_vec(),
         sealed,
     })
 }
 
-/// docs/spec/sync/seal.yaml, Wrapped
+/// docs/spec/sync/seal.yaml, Wrapped; docs/spec/fields/sealed.yaml, Suited
 pub fn unwrap(
     holder: &Holder,
     root: &Digest,
     id: &[u8; KEY_ID],
     wrap: &Wrap,
 ) -> Result<Key, SealError> {
+    match Suite::decode(wrap.suite)? {
+        Suite::Hybrid => {}
+    }
+    if wrap.enc.len() != ENCAPSULATED || wrap.sealed.len() != 32 + TAG {
+        return Err(SealError::malformed("a wrap"));
+    }
     let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&wrap.enc)
         .map_err(|_| SealError::malformed("an encapsulated key"))?;
     let tag = hpke::aead::AeadTag::<WrapAead>::from_bytes(&wrap.sealed[32..])

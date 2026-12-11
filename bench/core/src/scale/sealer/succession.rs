@@ -74,7 +74,7 @@ impl Chain {
         key: &seal::Key,
         account: &Account,
     ) -> Result<(), String> {
-        let wrap = seal::wrap(entropy, &root, &account.public, key).map_err(fail)?;
+        let wrap = seal::wrap(entropy, &root, &account.published, key).map_err(fail)?;
         let mut answer = value::Object::with_capacity(3);
         answer.insert("key", Value::String(Hex::encode(key.id())));
         answer.insert("recipient", Value::Bytes(account.public.to_vec()));
@@ -331,6 +331,7 @@ fn split(device: &mut Sealing, vault: &Vault, chain: &[Signed<'_>]) -> Result<()
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: None,
             },
         )
         .map_err(fail)?;

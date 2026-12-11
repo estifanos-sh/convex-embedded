@@ -91,6 +91,7 @@ impl Bench {
                 Unopened::Unloaded => "loading".to_owned(),
                 Unopened::Unheld(what) => what.to_owned(),
                 Unopened::Forged => "forged".to_owned(),
+                Unopened::Unsuited(_) => "unsuited".to_owned(),
             })
     }
 
@@ -108,7 +109,7 @@ impl Bench {
     /// docs/spec/sync/sealer.yaml, Counted
     #[must_use]
     pub fn own(&mut self, envelope: &[u8]) -> Option<(String, String)> {
-        let (at, handle) = seal::sealed_under(envelope)?;
+        let (at, handle) = seal::sealed_under(envelope).ok()?;
         self.keys.own(at, handle)
     }
 
@@ -132,6 +133,7 @@ impl Bench {
                 Unopened::Unloaded => "loading".to_owned(),
                 Unopened::Unheld(what) => format!("pending {what}"),
                 Unopened::Forged => "forged".to_owned(),
+                Unopened::Unsuited(_) => "unsuited".to_owned(),
             })
     }
 
@@ -148,6 +150,7 @@ impl Bench {
                 Unopened::Unloaded => "loading".to_owned(),
                 Unopened::Unheld(what) => format!("pending {what}"),
                 Unopened::Forged => "forged".to_owned(),
+                Unopened::Unsuited(_) => "unsuited".to_owned(),
             })
     }
 

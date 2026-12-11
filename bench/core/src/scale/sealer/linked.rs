@@ -171,7 +171,9 @@ fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let account = Account::new(entropy, "owner").map_err(fail)?;
     let root = account.root().map_err(fail)?;
     linked.owed = owed(entropy, &account, &[])?;
-    let other = Device::new(&entropy.draw()).map_err(fail)?.key();
+    let other = Device::new(&entropy.draw()).map_err(fail)?;
+    let other_public = other.holder().published().clone();
+    let other = other.key();
     let (nonce, sealed) = Code::fresh(entropy)
         .seal(entropy, &root, &account.key, &other)
         .map_err(fail)?;
@@ -189,6 +191,7 @@ fn owing(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
             key: other,
             nonce,
             sealed,
+            public: other_public,
         },
     )
     .map_err(fail)?;
@@ -211,7 +214,9 @@ fn tip(log: &[Entry]) -> Result<Digest, String> {
 fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
     let account = Account::new(entropy, "owner").map_err(fail)?;
     let root = account.root().map_err(fail)?;
-    let Some(Op::Linked { key, nonce, sealed }) = account.log.last().map(|entry| &entry.body.op)
+    let Some(Op::Linked {
+        key, nonce, sealed, ..
+    }) = account.log.last().map(|entry| &entry.body.op)
     else {
         return Err("an account with no link".to_owned());
     };
@@ -229,6 +234,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(added.holder().published().clone()),
         },
     )
     .map_err(fail)?;
@@ -253,6 +259,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(recovery.holder().published().clone()),
         },
     )
     .map_err(fail)?;
@@ -263,13 +270,16 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
         None,
         Op::Reset {
             keep: account.device.key(),
+            public: account.device.holder().published().clone(),
         },
     )
     .map_err(fail)?;
     log.push(reset);
     let held = account.log.len() - 1;
     linked.unkeyed = owed(entropy, &account, log.get(held..).unwrap_or_default())?;
-    let fresh = Device::new(&entropy.draw()).map_err(fail)?.key();
+    let fresh = Device::new(&entropy.draw()).map_err(fail)?;
+    let fresh_public = fresh.holder().published().clone();
+    let fresh = fresh.key();
     let (nonce, sealed) = Code::fresh(entropy)
         .seal(entropy, &root, &account.key, &fresh)
         .map_err(fail)?;
@@ -282,6 +292,7 @@ fn spent(entropy: &mut Entropy, linked: &mut Linked) -> Result<(), String> {
                 key: fresh,
                 nonce,
                 sealed,
+                public: fresh_public,
             },
         )
         .map_err(fail)?,

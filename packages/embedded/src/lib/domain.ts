@@ -118,6 +118,8 @@ export class Domain {
   static readonly SEAL_WRAP = new Domain("convex-embedded/seal/wrap");
   /** What a sealed value is bound to: its keyring, table and field. */
   static readonly SEAL_BOUND = new Domain("convex-embedded/seal/bound");
+  /** A published public key's name: its suite and its bytes. */
+  static readonly SEAL_RECIPIENT = new Domain("convex-embedded/seal/recipient");
   /** The frontier a sealed log row's writer authored it at, which its envelope binds. */
   static readonly SEAL_FRONTIER = new Domain("convex-embedded/seal/frontier");
   /** The name of the host's secret slot a partition's device key lives in. */
@@ -178,6 +180,7 @@ export class Domain {
     ["SEAL_MEMBERS", Domain.SEAL_MEMBERS],
     ["SEAL_WRAP", Domain.SEAL_WRAP],
     ["SEAL_BOUND", Domain.SEAL_BOUND],
+    ["SEAL_RECIPIENT", Domain.SEAL_RECIPIENT],
     ["SEAL_FRONTIER", Domain.SEAL_FRONTIER],
     ["SEAL_SLOT", Domain.SEAL_SLOT],
   ];

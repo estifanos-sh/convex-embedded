@@ -251,7 +251,7 @@ x25519-dalek = { version = "3", default-features = false, features = ["static_se
 # AES-256-GCM-SIV (RFC 8452) over the store cipher's aes and polyval, the one AEAD of sealed values
 # (docs/spec/fields/sealed.yaml, Envelope).
 aes-gcm-siv = { version = "0.12.1", default-features = false, features = ["aes", "zeroize"] }
-hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha"] }
+hpke = { version = "0.15.1", default-features = false, features = ["x25519", "chacha", "mlkem"] }
 zeroize = { version = "1.9", default-features = false }
 
 # Stock iroh and its relay, the endpoint gate's other side (`bench/peer` alone);

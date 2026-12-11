@@ -12,28 +12,31 @@ mod log;
 mod message;
 mod request;
 mod seed;
+mod suite;
 mod text;
 mod wrap;
 
 pub use code::{CODE, Code, label, labelable, unlabel};
 pub use entropy::Entropy;
 pub use envelope::{
-    Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, VERSION, generation, link, sealed_under, unlink,
+    Bound, HANDLE, NONCE, OVERHEAD, Place, TAG, generation, link, sealed_under, unlink,
 };
 pub use error::SealError;
 pub use file::Stream;
 pub use invite::{INVITE, Invitation, proves};
-pub use key::{Device, Holder, KEY_ID, Key, agreement};
+pub use key::{Device, Holder, KEY_ID, Key};
 pub use log::{Coded, Held, Labeled, Log, Recipient, Succession, carries, committed};
 use message::Message;
 pub use request::Request;
 pub use seed::{Seed, roomed_by, said_by};
+pub use suite::{ENCAPSULATED, PUBLIC, Suite, named};
 pub use text::Fingerprint;
 pub use wrap::{unwrap, wrap};
 
-type Kem = hpke::kem::X25519HkdfSha256;
+/// docs/spec/sync/seal.yaml, Wrapped; docs/spec/fields/sealed.yaml, Suited
+type Kem = hpke::kem::XWing;
 type Kdf = hpke::kdf::HkdfSha256;
 type WrapAead = hpke::aead::ChaCha20Poly1305;
 
 /// docs/spec/sync/seal.yaml, Wrapped
-pub const WRAPPED: usize = 32 + 32 + TAG;
+pub const WRAPPED: usize = 1 + 2 + ENCAPSULATED + 1 + 32 + TAG;

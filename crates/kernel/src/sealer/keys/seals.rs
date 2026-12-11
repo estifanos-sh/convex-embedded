@@ -161,7 +161,12 @@ impl Keys {
         let (Some(newest), Some((id, public))) = (log.newest(), log.key()) else {
             return Err(wait("verified keyring"));
         };
-        let (id, public) = (*id, *public);
+        let (id, public) = (
+            *id,
+            log.public(public)
+                .cloned()
+                .ok_or(Unopened::Unheld("verified keyring"))?,
+        );
         let root = held
             .ring
             .root()

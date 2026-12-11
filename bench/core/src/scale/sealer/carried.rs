@@ -218,6 +218,7 @@ fn reanchored(seed: Digest, dir: &Path) -> Result<u64, String> {
                 kind: Kind::Account,
                 key: owner.root().map_err(fail)?,
             },
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -233,6 +234,7 @@ fn reanchored(seed: Digest, dir: &Path) -> Result<u64, String> {
             },
             recipient: Some(bob.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;

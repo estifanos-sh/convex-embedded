@@ -3,11 +3,11 @@
 
 Envelope:
   rule: >-
-    A sealed value is one envelope, `version ‖ generation ‖ sender ‖ nonce ‖ AES-256-GCM-SIV(padded
+    A sealed value is one envelope, `suite ‖ generation ‖ sender ‖ nonce ‖ AES-256-GCM-SIV(padded
     codec value) ‖ tag`, 38 bytes over its padded plaintext below a keyring's 128th generation: the
     value in the binary codec, sealed under the sender key its keyring's generation (the ordinal of
     its `Key` entry, from 0) and the first 8 bytes of its id name, with a 12-byte nonce from the
-    sealing stream (sync/keys.yaml, Entropy). A row of a sealed field's log is `version ‖ generation
+    sealing stream (sync/keys.yaml, Entropy). A row of a sealed field's log is `suite ‖ generation
     ‖ AES-256-GCM-SIV(padded ops) ‖ tag`, 18 bytes over its padded ops: its sender is the one its
     writer's sender record names under that generation, and its nonce is its counter, 8 bytes
     little-endian and 4 zero bytes, never carried. AES-256-GCM-SIV is the one AEAD of values, rows, links, codes and labels: a nonce repeated
@@ -54,7 +54,7 @@ File:
   rule: >-
     An `e.sealed(v.id("_storage"), audience)` field holds its id plain, so `getUrl`, `delete`, the
     reserve protocol and a page's disclosure of it work unchanged (files/hosted.yaml, Rows), and
-    seals the bytes the id names: one envelope, `version ‖ generation ‖ sender ‖ nonce ‖ chunk₀ ‖ … ‖
+    seals the bytes the id names: one envelope, `suite ‖ generation ‖ sender ‖ nonce ‖ chunk₀ ‖ … ‖
     chunkₙ₋₁ ‖ last`, its header a value's (Envelope), 22 bytes below a keyring's 128th generation.
     Each chunk is `AES-256-GCM-SIV(64 KiB of the file) ‖ tag`, the final one padded with zeros to
     64 KiB; `last` is `AES-256-GCM-SIV(padded codec value { size, contentType }) ‖ tag`, padded to
@@ -114,8 +114,8 @@ Frozen:
     Envelopes, wraps, sender records and keyring entries are frozen layouts, declared once
     (`packages/embedded/src/contract/seal.ts`) and generated, with their signature, HPKE, HKDF and
     additional data labels: only members' devices can write them, under keys no later version can
-    re-seal, so a later algorithm or layout is a new version beside this one, every later version
-    reads each version, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
+    re-seal, so a later algorithm or layout is a new suite beside this one (Suited), every later
+    version reads each suite it declares, and no contract rotation makes one unreadable; beside storage/outbox.md's Frozen, the second of
     Principle 9's two exceptions. The keyring entry's layout changed once before any store held
     one, its body taking the anchor between its signer and its op (sync/keys.yaml, Anchored), and
     again before release, its member `Kind` gaining `sealer` after `account` (sync/keys.yaml,
@@ -136,8 +136,31 @@ Frozen:
     of the earlier shape; and once more before release (2026-12-07), the entry's body gaining
     `from` after its op, the length and digest of the succeeded log's entry it re-appends
     (sync/keys.yaml, Reappended), every entry's bytes gaining its absent tag, no store holding an
-    entry of the earlier shape; it is frozen again from there.
+    entry of the earlier shape; and once more before release (owner, 2026-12-11), every envelope,
+    wrap, sender record and published key naming its suite first where an envelope named a
+    version, the wrap moving to X-Wing (Suited), `Root`, `Add`, `Reset`, `Linked` and `Approved`
+    gaining `public`, and a `Key`'s and an `Invite`'s `recipient` becoming a public, no released
+    store holding a sealed value; it is frozen again from there.
   from: [principles.NoCompat, principles.NoLoss]
+
+Suited:
+  rule: >-
+    Every envelope, wrap, sender record and published public key names its suite first, a number
+    each version declares as one variant of its one `Suite` sum type, and everything after the
+    number is that suite's shape: suite 2, `hybrid`, wraps by HPKE with X-Wing (ML-KEM-768 and
+    X25519, sync/seal.yaml, Wrapped), seals by AES-256-GCM-SIV (Envelope) and signs by Ed25519
+    (sync/seal.yaml, Devices). A reader reads the number before anything it shapes and opens every
+    suite it declares; a suite it does not declare is refused `EMBEDDED_SEALED` `unsuited`, never
+    malformed or forged: written by a later version, it says only that this one cannot read it. A
+    writer writes the newest suite alone. A later suite is additive: a new variant, its own shape
+    after the number and its own labels, every earlier one still read; keys move to it through the
+    keyring's own path, the next `Key` of each keyring naming a public of it and wrapped by it, the
+    generations before reached through `prev` as ever (sync/keys.yaml, Keyring), and a device
+    through its slot's, a fresh device publishing a public of it as it is added
+    (sync/keys.yaml, Slot; sync/seal.yaml, Published). Suite 1, HPKE over X25519 alone, was retired before
+    release, when no released store held a sealed value (sealing shipped in no published
+    package), and no version reads it: a number 1 is refused as any undeclared one.
+  from: [Frozen, principles.NoCompat, principles.Typed, principles.Explicit]
 
 Audience:
   rule: >-
@@ -283,7 +306,8 @@ Layouts:
     before release, which added `approved`, then `invite`, `invited` and `anchor` to `Op`, `via` to
     `Add`, `inviter` to `invited`, the `Anchor` in the inviter's account log an invite's void is
     read at, `successions` and `generations` to `succeeds`, what the row's roots before it held, and
-    `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends
+    `from` to `Body`, the place and digest of the entry of the succeeded log an entry re-appends,
+    then named the suite first in every envelope, wrap, sender record and public (Suited)
     (fields/sealed.yaml, Frozen). A `Name`'s strings are bounded by Convex's own identifier and id
     lengths, and a longer one is refused `limitExceeded`, never cut. A wrap's keyring, key, member
     and recipient, and a sender record's keyring, generation and sender key, are the row's columns

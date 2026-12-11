@@ -198,7 +198,7 @@ impl Keys {
             .collect();
         let (generation_key, generation_id, generation_public) = {
             let (key, holder) = Self::generation(audience, at).ok_or("newest generation")?;
-            (key.clone(), *key.id(), *holder.public())
+            (key.clone(), *key.id(), holder.published().clone())
         };
         let generation_holder = generation_key.holder().map_err(|_| "generation")?;
         let log = audience.ring.log.as_ref().ok_or("verified keyring")?;
@@ -244,7 +244,10 @@ impl Keys {
         envelope: &[u8],
         asking: bool,
     ) -> Result<Vec<u8>, Unopened> {
-        let (at, handle) = seal::sealed_under(envelope).ok_or(Unopened::Forged)?;
+        let (at, handle) = seal::sealed_under(envelope).map_err(|error| match error {
+            seal::SealError::Unsuited(suite) => Unopened::Unsuited(suite),
+            _ => Unopened::Forged,
+        })?;
         let mut out = Vec::new();
         self.sender(audience, at, handle, asking, &mut |root, key| {
             out.clear();

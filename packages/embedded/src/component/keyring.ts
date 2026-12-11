@@ -662,7 +662,8 @@ export class Keyrings {
       (op.op === "invite" &&
         was.op === "invite" &&
         same(was.key, op.key) &&
-        same(was.recipient, op.recipient));
+        was.recipient.suite === op.recipient.suite &&
+        same(was.recipient.key, op.recipient.key));
     if (!carried)
       throw refused(`a re-append of entry ${from.length} of ${old.root} as another \`${op.op}\``);
     return from.length;

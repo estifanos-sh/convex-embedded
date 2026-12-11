@@ -6,15 +6,16 @@ Keyring:
     A keyring is a hash-chain log of entries, each `prev ‖ signer ‖ anchor ‖ op ‖ from` signed by
     a member's device, an audience's entries carrying their signer's anchor and an account's none
     (Anchored), and only a successor's re-append a `from` (Reappended),
-    over the ops `Root{name, member}`, `Add{member, recipient, via}`, `Remove`, `Key{id, recipient, members, prev}`,
-    `Pin{root}`, `Reset{keep}`, `Named{row}`, `Linked{key, nonce, sealed}`, `Labeled{nonce, sealed}`,
-    `Succeeds{root, length, tip}`, `Approved{member, proof}`, the add of a device a device of
-    the account approved by its request (Approved), `Invite{key, recipient}` and
+    over the ops `Root{name, member, public}`, `Add{member, recipient, via, public}`, `Remove`, `Key{id, recipient, members, prev}`,
+    `Pin{root}`, `Reset{keep, public}`, `Named{row}`, `Linked{key, nonce, sealed, public}`, `Labeled{nonce, sealed}`,
+    `Succeeds{root, length, tip}`, `Approved{member, proof, public}`, the add of a device a device of
+    the account approved by its request (Approved), each `public`, and a `Key`'s and an
+    `Invite`'s `recipient`, the public its entry publishes, every other recipient its 32-byte name (sync/seal.yaml, Published), `Invite{key, recipient}` and
     `Invited{member, recipient, invite, proof}`, an audience's invite and the joining account's own
     add under it (Invited), and `Anchor{}`, a keyless audience's re-anchor (Anchored),
     each member tagged `device`, `link`, `recovery`,
-    `account` or `sealer` (Sealer); a `Key` names a new X25519 generation by an id committing to its secret,
-    its public half, a commitment to the (member, recipient) pairs it is wrapped to and, past the
+    `account` or `sealer` (Sealer); a `Key` names a new generation by an id committing to its secret,
+    its public, of the newest suite (fields/sealed.yaml, Suited; sync/seal.yaml, Published), a commitment to the (member, recipient) pairs it is wrapped to and, past the
     first, `prev`, the previous generation's secret sealed under it, so one wrap of the newest opens
     the whole history (`lean/Embedded/RoomRemove.lean`, `newest_opens`); an `Add`'s `via` names the
     accounts whose entries gave its signer the pin it
@@ -39,7 +40,7 @@ Keyring:
       what: group keys in generations, rotated on removal by a signed commit of a member
       url: https://www.rfc-editor.org/rfc/rfc9420
     - name: Hybrid Public Key Encryption (RFC 9180)
-      what: each generation wrapped to a member's X25519 key, base mode, its info binding keyring, key and recipient
+      what: each generation wrapped to a member's X-Wing public, base mode, its info binding keyring, key and recipient
       url: https://www.rfc-editor.org/rfc/rfc9180
 
 Rooted:
@@ -99,7 +100,7 @@ Trusted:
 
 Separated:
   rule: >-
-    A key's 32-byte secret is never used directly: its X25519 scalar, its AEAD key and its id input
+    A key's 32-byte secret is never used directly: its recipient's seed, its AEAD key and its id input
     are each expanded from it with HKDF under their own label, and a code's member seed is expanded
     from the code under its kind's label, salted by its account's root (Codes).
   from: [Keyring]
@@ -293,8 +294,9 @@ Strict:
     The component verifies each entry's signature as it appends it, over the same signed-entry
     prefix and body, refusing a signer or an `R` among the encodings of the points of small order
     as `verify_strict` does, so an entry it stores carries the signature every verifier admits.
-    A `Key` whose public half no wrap reaches, an X25519 key of small order whose agreement is all
-    zero, is refused, so no recipient a log names stops a wrap to it.
+    A public no wrap reaches, one not of its suite's length or whose X25519 half is of small order
+    (sync/seal.yaml, Verified), is refused wherever an entry publishes it (`Key`, `Root`, `Add`,
+    `Reset`, `Linked`, `Approved`, `Invite`), so no recipient a log names stops a wrap to it.
   from: [Keyring]
   source:
     - name: Edwards-Curve Digital Signature Algorithm (RFC 8032)
@@ -431,18 +433,19 @@ Texts:
     verified log roots and a secret (16 bytes), the first 16 bytes HKDF-SHA256 expands from the
     device's seed, salted by that root, under `convex-embedded/seal/request\0` (Separated), so it is
     stable across restarts with nothing stored, fresh with a fresh seed, and another for every
-    root; its text is the spare bits `000` then those 512 bits as 103 Crockford base32 symbols in
-    one run, decoded as a code's is. An invite is an audience's: the first 16 bytes of the
+    root, then the device's public after its suite (sync/seal.yaml, Requested), 1,216 bytes in
+    suite 2; its text is the spare bits `000` then those 10,248 bits as 2,051 Crockford base32
+    symbols in one run, decoded as a code's is. An invite is an audience's: the first 16 bytes of the
     inviter's account root and the invite's seed (16 bytes, Invited); its text is the spare bits
     `001` then those 256 bits as 52 Crockford base32 symbols in one run. A code's text holds a
-    letter and a fingerprint's none, a request's is 103 symbols and an invite's 52, so a value
+    letter and a fingerprint's none, a request's is 2,051 symbols and an invite's 52, so a value
     decodes as one of them alone, and one with another length, a lead
     other than `10`, `000` or `001`, nonzero padding, digits past 128 bits or any prefix decodes
     as none.
   from: [Codes]
 Linked:
   rule: >-
-    An account's link code lives in its own log: a `Linked{key, nonce, sealed}` entry names the link
+    An account's link code lives in its own log: a `Linked{key, nonce, sealed, public}` entry names the link
     member's key and seals its code, AES-256-GCM-SIV under the generation newest at its place, the
     nonce drawn, the additional data its label `convex-embedded/seal/coded\0`, the root, that
     generation's id and `key`; one before the log's first `Key` is refused, as is one after a
@@ -465,9 +468,9 @@ Approved:
     or that names its own key, is refused `EMBEDDED_INVALID_ARGUMENT`, never quoting it, as is one
     whose key is not a point of large order (Strict); one naming a key its verified log already
     names a device ends the call appending nothing (Ordered). Otherwise it appends, once, its
-    `Approved{member, proof}`, `proof` HMAC-SHA256 under the request's secret of
-    `convex-embedded/seal/approved\0`, the root and `member`, with one wrap of the account's newest
-    generation to `member`'s X25519 key, and the call waits until the log orders and this device
+    `Approved{member, proof, public}`, `proof` HMAC-SHA256 under the request's secret of
+    `convex-embedded/seal/approved\0`, the root, `member` and the name of the public the request
+    carries, `public` that public, with one wrap of the account's newest generation to it, and the call waits until the log orders and this device
     verifies it, refused `EMBEDDED_UNHELD` offline. A locked device's request is refused
     `EMBEDDED_INVALID_ARGUMENT`. Every verifier admits an `Approved` only signed by a current
     device of the account, of a member it does not name and of large order, after the account's
@@ -486,7 +489,7 @@ Invited:
     `keys.invite({ audience, url })` on a device of a member account of the keyring rooting the
     audience row draws an invite seed of 16 bytes from the sealing stream (Entropy) and appends `Invite{key,
     recipient}`, `key` the Ed25519 public half of the seed HKDF-SHA256 expands under
-    `convex-embedded/seal/invite\0` and `recipient` the X25519 public half it expands under
+    `convex-embedded/seal/invite\0` and `recipient` the public of the newest suite it expands under
     `convex-embedded/seal/invite-wrap\0` (Separated), with, in a keyed audience, one wrap of the
     newest generation to `recipient`, the escrow, and registers beside it the token, the hex of the
     first 16 bytes the seed expands under `convex-embedded/seal/invite-token\0`. The token, the

@@ -2,8 +2,9 @@ use aes_gcm_siv::{AeadInOut as _, Aes256GcmSiv};
 use value::{Object, Reader, Value, Writer};
 use zeroize::Zeroize as _;
 
-use crate::envelope::{HEADER, NONCE, TAG, VERSION, handle, padded};
+use crate::envelope::{HEADER, NONCE, TAG, handle, padded};
 use crate::layout::{Header, Named};
+use crate::suite::Suite;
 use crate::{Bound, Entropy, Key, Message, SealError};
 
 /// docs/spec/sync/seal.yaml, Domains, Streamed
@@ -38,7 +39,7 @@ impl Stream {
         let mut header = [0; HEADER];
         let mut writer = Writer::filling(&mut header);
         Header {
-            version: VERSION,
+            suite: Suite::NEWEST.number(),
             generation,
         }
         .encode(&mut writer);
@@ -53,8 +54,8 @@ impl Stream {
     pub fn open(bound: &Bound, key: &Key, prefix: &[u8]) -> Result<Self, SealError> {
         let mut input = Reader::new(prefix);
         let read = Header::decode(&mut input).map_err(SealError::layout)?;
-        if read.version != VERSION {
-            return Err(SealError::malformed("a file of another version"));
+        match Suite::decode(read.suite)? {
+            Suite::Hybrid => {}
         }
         let named = Named::decode(&mut input).map_err(SealError::layout)?;
         if named.sender != handle(key) {

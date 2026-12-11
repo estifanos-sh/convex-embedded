@@ -6,9 +6,10 @@ Domains:
     Every signature, digest, HPKE info and AEAD additional data the crate makes covers one message:
     its own NUL-terminated label (`convex-embedded/seal/value\0`, `row\0`, `linked\0`, `file\0`,
     `wrapped\0`, `coded\0`, `labeled\0`, `invited\0`, `signed-entry\0`, `signed-sender\0`) then the
-    layout written after it, built on the stack with no allocation and at most 512 bytes, the bound
-    an audience root naming Convex's longest identifier and ids fits within and the one bound a
-    signed entry holds an account's principal to (sync/keys.yaml, Rooted); a longer message is
+    layout written after it, built on the stack with no allocation and at most 512 bytes beside the
+    one public an entry may publish (Published), its suite and length at most 8 bytes more, the
+    bound an audience root naming Convex's longest identifier and ids fits within and the one bound
+    a signed entry holds an account's principal to (sync/keys.yaml, Rooted); a longer message is
     refused `limitExceeded`. A device signs only such a message, never unprefixed bytes, so no
     signature, envelope or wrap made under one label opens or verifies in another's place.
   from: [sync/keys.Separated, sync/keys.Rooted, fields/sealed.Frozen, principles.OnePath]
@@ -37,8 +38,8 @@ Identified:
     A key, a keyring's generation or a sender key, is 32 secret bytes and a 16-byte id, the first 16
     bytes of the `SEAL_KEY` digest of the input HKDF-SHA256 expands from the secret under `id\0`,
     so the id commits to the secret and a key the deployment substitutes never matches an id a
-    member signed; its AEAD key and its X25519 scalar are expanded under `aead\0` and `scalar\0`
-    (sync/keys.yaml, Separated), and its holder computes the public half once. The id is what an
+    member signed; its AEAD key and its recipient's seed are expanded under `aead\0` and `scalar\0`
+    (sync/keys.yaml, Separated), and its holder derives its public once (Published). The id is what an
     envelope, a wrap's info and a `Key` entry name it by; a value's envelope names its first 8
     bytes, a lookup and never an authenticator, since only the key's own tag opens it.
   from: [sync/keys.Separated, sync/keys.Keyring, fields/sealed.Envelope]
@@ -51,16 +52,17 @@ Devices:
   rule: >-
     A device is its replica's Ed25519 seed, the one its host's slot holds (sync/keys.yaml, Slot),
     from which a `Seed` is drawn for a slot that held none or taken from 32 bytes a slot answered:
-    its Ed25519 key, the endpoint's, signs, and its X25519 key is the same clamped scalar, whose
-    public half anyone derives from the Ed25519 public key by RFC 7748's birational map, so a
-    member's one published key both signs and receives wraps. A key that is not a point has no
-    agreement. The seed also signs its principal's directory digest (sync/peers.yaml, Members),
+    its Ed25519 key, the endpoint's, signs, and its recipient is the X-Wing key HKDF-SHA256 expands
+    from the seed under `convex-embedded/seal/recipient\0` (sync/keys.yaml, Separated), derived once
+    as the device opens, whose public the entry adding the device publishes (Published), so a
+    member's signing key and the public that receives its wraps are two keys of one seed. The seed
+    also signs its principal's directory digest (sync/peers.yaml, Members),
     a verdict beside its frames (sync/peers.yaml, Released) and a room frame's digest
     (sync/peers.yaml, Room), each verified strictly (Verified).
   from: [sync/keys.Slot, sync/peers.Members, sync/peers.Released, sync/peers.Room]
   source:
     - name: Elliptic Curves for Security (RFC 7748)
-      what: X25519, and the birational map between edwards25519 and curve25519
+      what: X25519, the half of X-Wing whose points of small order a public is refused for
       url: https://www.rfc-editor.org/rfc/rfc7748
     - name: Edwards-Curve Digital Signature Algorithm (RFC 8032)
       what: Ed25519, the device's signing key
@@ -72,9 +74,9 @@ Verified:
     what holds a refused entry against it (sync/keys.yaml, Split), when the signer's key is of
     large order and the signature holds by Ed25519's plain equation, which only that key's holder
     satisfies, though a strict verifier may still refuse its `R`. A member, or a request's key, is
-    strong when it is a point on the curve not of small order. A wrap reaches an X25519 key unless
-    that key, its top bit masked as RFC 7748 masks it, is one of the seven of small order
-    libsodium's `has_small_order` lists, whose agreement is all zero.
+    strong when it is a point on the curve not of small order. A wrap reaches a public unless its
+    X25519 half, its top bit masked as RFC 7748 masks it, is one of the seven of small order
+    libsodium's `has_small_order` lists, whose shared secret is all zero.
   from: [sync/keys.Strict, sync/keys.Split]
   source:
     - name: libsodium, has_small_order
@@ -83,21 +85,59 @@ Verified:
 
 Wrapped:
   rule: >-
-    A wrap seals a key's 32-byte secret to an X25519 recipient by HPKE base mode, single shot,
-    DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, its ephemeral key drawn from the
-    sealing stream (Drawn) and its info the `wrapped\0` message of the keyring's root, the key's id
-    and the recipient, so a wrap moved to another keyring, key or member does not open: 80 bytes,
-    the encapsulated key, the sealed secret and its tag. A recipient that is not a key is refused;
+    A wrap is its suite then that suite's shape (fields/sealed.yaml, Suited). Suite 2, `hybrid`,
+    seals a key's 32-byte secret to a recipient's public by HPKE base mode, single shot, X-Wing
+    (ML-KEM-768 and X25519 under one SHA3-256 combiner, draft-connolly-cfrg-xwing-kem as
+    draft-ietf-hpke-pq-03 registers it, KEM 0x647a), HKDF-SHA256 and ChaCha20-Poly1305, its
+    encapsulation's 64 random bytes drawn from the sealing stream (Drawn) and its info the
+    `wrapped\0` message of the keyring's root, the key's id and the recipient's name (Published),
+    so a wrap moved to another keyring, key or member does not open: 1,172 bytes, the suite, the
+    1,120-byte encapsulation and the sealed secret with its tag, each byte string after its
+    length. The X25519 half keeps a wrap as hard to open as suite 1's was, and the ML-KEM half
+    keeps one recorded today closed to a later quantum computer. A recipient that is not a public
+    of its suite's length, or whose X25519 half is of small order (Verified), is refused;
     an opened wrap is admitted only when its secret's id is the one its log names
     (sync/keys.yaml, Recipient).
   from: [Domains, Drawn, Identified, sync/keys.Keyring, sync/keys.Recipient]
   source:
     - name: Hybrid Public Key Encryption (RFC 9180)
-      what: base mode, single shot, X25519 with HKDF-SHA256
+      what: base mode, single shot, with HKDF-SHA256
+    - name: X-Wing, the Hybrid KEM (draft-connolly-cfrg-xwing-kem)
+      what: ML-KEM-768 and X25519 under one SHA3-256 combiner, the KEM each wrap encapsulates by
+      url: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+    - name: Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE (draft-ietf-hpke-pq)
+      what: X-Wing's HPKE KEM id 0x647a and its DeriveKeyPair
+      url: https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/
+    - name: Module-Lattice-Based Key-Encapsulation Mechanism Standard (FIPS 203)
+      what: ML-KEM-768
+      url: https://csrc.nist.gov/pubs/fips/203/final
       url: https://www.rfc-editor.org/rfc/rfc9180
     - name: ChaCha20 and Poly1305 for IETF Protocols (RFC 8439)
       what: the AEAD each wrap seals under
       url: https://www.rfc-editor.org/rfc/rfc8439
+
+Published:
+  rule: >-
+    A public is its suite and the key a wrap of that suite reaches (fields/sealed.yaml, Suited),
+    for suite 2 X-Wing's 1,216-byte encapsulation key, its last 32 bytes the X25519 half; its name
+    is the `SEAL_RECIPIENT` digest of the suite's four bytes little-endian and the key, the 32 bytes
+    a wrap's info, a `Key`'s members, a recipient and every wrap row name it by. A log publishes
+    each public it names once, in the entry that names it: a `Key`'s generation in the `Key`, a
+    device's, link's or recovery member's in the account entry adding it (`Root`, `Add`, `Linked`,
+    `Reset`, `Approved`), an invite's escrow in its `Invite`; an audience entry publishes none, its
+    members' recipients the generations their own logs published. A verifier keeps every public its
+    log published by its name, and a writer wraps to the public a verified log published under the
+    name a row or a commitment names, never to bytes a row carries. A device's recipient is the
+    X-Wing key its seed expands to (Devices), a generation's the one its secret expands to
+    (Identified), each derived as HPKE's X-Wing `DeriveKeyPair` derives one from its 32 bytes.
+  from: [Wrapped, Identified, Devices, fields/sealed.Suited, sync/keys.Keyring]
+  source:
+    - name: X-Wing, the general-purpose hybrid post-quantum KEM (draft-connolly-cfrg-xwing-kem)
+      what: ML-KEM-768 and X25519 under one SHA3-256 combiner, a 32-byte seed its private key
+      url: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+    - name: Post-Quantum and Post-Quantum/Traditional Hybrid Algorithms for HPKE (draft-ietf-hpke-pq)
+      what: X-Wing registered as an HPKE KEM, 0x647a
+      url: https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/
 
 Generational:
   rule: >-
@@ -127,11 +167,11 @@ Generational:
 
 Enveloped:
   rule: >-
-    An envelope is version 1 (fields/sealed.yaml, Frozen) and its header a version and a
-    generation of at most five varint bytes each, then, for a value, its sender's handle and nonce:
+    An envelope's header is its suite (fields/sealed.yaml, Suited), 2 for every envelope this
+    version seals, and a generation, of at most five varint bytes each, then, for a value, its sender's handle and nonce:
     sealing adds 38 bytes to a padded value below the 128th generation and 18 to a row. A value's
     additional data is the `value\0` message of its Bound digest, one zero byte and its header,
-    the byte frozen with version 1 though a value binds no row (fields/sealed.yaml, Bound);
+    the byte frozen with the envelope though a value binds no row (fields/sealed.yaml, Bound);
     a row's the `row\0` message of the Bound digest, its row id, writer, counter, the
     `SEAL_FRONTIER` digest of its frontier's canonical spelling (fields/merge.yaml, Named) and its
     header, each name past Convex's bound refused `limitExceeded` (fields/sealed.yaml, Bound). A
@@ -139,8 +179,9 @@ Enveloped:
     cannot overflow since a slice is at most `isize::MAX` bytes, and appends the whole envelope or
     nothing; opening appends the padded plaintext, the self-delimiting codec value read before the
     padding. The generation and handle are read before any key is looked up, the opener trying
-    each admitted sender of that generation whose id begins with the handle; an envelope of
-    another version or sender is malformed, and one that does not authenticate forged.
+    each admitted sender of that generation whose id begins with the handle; an envelope of a
+    suite this version does not read is unsuited, one of another sender malformed, and one that
+    does not authenticate forged.
   from:
     [
       Domains,
@@ -172,7 +213,7 @@ Streamed:
 Invitations:
   rule: >-
     An invite is a 16-byte seed drawn from the sealing stream (sync/keys.yaml, Invited), wiped as
-    it drops, which HKDF-SHA256 expands, unsalted, into its Ed25519 signing key, the X25519 key its
+    it drops, which HKDF-SHA256 expands, unsalted, into its Ed25519 signing key, the public its
     escrow is wrapped to and its token, the hex of 16 bytes, no credential, each under its own
     label (sync/keys.yaml, Separated). A join's proof is the invite key's signature of the
     `invited\0` message of the `Invite` entry's digest, which covers the log's prefix and so its row
@@ -182,11 +223,14 @@ Invitations:
 
 Requested:
   rule: >-
-    A request (sync/keys.yaml, Texts) is a device key, the first 16 bytes of a root and a secret
-    HKDF-SHA256 expands from the device's seed salted by that root, so it is stable across restarts
-    with nothing stored and another for every root, its secret wiped as it drops; it names an
-    account whose root begins with its prefix. An `Approved` proof is HMAC-SHA256 under the secret
-    (sync/keys.yaml, Approved), checked in constant time.
+    A request (sync/keys.yaml, Texts) is a device key, the first 16 bytes of a root, a secret
+    HKDF-SHA256 expands from the device's seed salted by that root, and the device's public
+    (Published) after its suite as one byte, so it is stable across restarts with nothing stored
+    and another for every root, its secret wiped as it drops; it names an account whose root begins
+    with its prefix, and one naming a suite this version does not declare decodes as none. An
+    `Approved` proof is HMAC-SHA256 under the secret of the root, the device key and its public's
+    name (sync/keys.yaml, Approved), checked in constant time, so a public no camera read is never
+    taken for the device's.
   from: [Wiped, Verified, sync/keys.Texts, sync/keys.Approved]
   source:
     - name: HMAC, Keyed-Hashing for Message Authentication (RFC 2104)
@@ -237,7 +281,7 @@ Entries:
     the `SEAL_WRAP` digest of its wrap of the sender key to the generation's public half
     (sync/keys.yaml, Sender). A `Key`'s `members` is the `SEAL_MEMBERS` digest of its (member,
     recipient) pairs in strictly ascending member order, an account's every member at its place
-    with the agreement of its key.
+    with the name of its public (Published).
   from:
     [
       Domains,

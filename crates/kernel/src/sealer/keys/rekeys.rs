@@ -2,8 +2,8 @@
 
 use super::{
     Account, Anchor, BTreeMap, BTreeSet, Digest, Draft, Entropy, Entry, KEY_ID, Key, KeyringEntry,
-    KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Recipient,
-    Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
+    KeyringRecipient, KeyringWrap, Keys, Kind, Log, Member, Name, Op, Owed, Proposed, Public,
+    Recipient, Value, Wrap, encoded, keyed, kind_byte, marked, ordinal, owing, unvouched,
 };
 
 impl Keys {
@@ -56,7 +56,8 @@ impl Keys {
             None
         } else {
             self.counted.wrapped += 1;
-            Some(seal::wrap(entropy, &root, &member.1, key)?)
+            let public = self.holdings.public(&member.0, &member.1)?;
+            Some(seal::wrap(entropy, &root, &public, key)?)
         };
         let mut entries: Vec<Entry> = audience.ring.entries.last().cloned().into_iter().collect();
         let bytes = self.signed(
@@ -69,6 +70,7 @@ impl Keys {
                 },
                 recipient: Some(member.1),
                 via,
+                public: None,
             }],
         )?;
         let stored: Vec<KeyringEntry> = bytes
@@ -396,8 +398,12 @@ impl Keys {
             Some((key, holder, link))
         };
         let (id, public, link) = match (&fresh, kept) {
-            (Some((key, holder, link)), _) => (*key.id(), *holder.public(), link.clone()),
-            (None, Some(kept)) => (*kept.key.id(), *kept.holder.public(), kept.link.clone()),
+            (Some((key, holder, link)), _) => (*key.id(), holder.published().clone(), link.clone()),
+            (None, Some(kept)) => (
+                *kept.key.id(),
+                kept.holder.published().clone(),
+                kept.link.clone(),
+            ),
             (None, None) => return Err(seal::SealError::Malformed("a staging")),
         };
         let mut ops: Vec<Op> = removed
@@ -416,9 +422,9 @@ impl Keys {
             .collect();
         let leaving = ops.len();
         // docs/spec/sync/keys.yaml, Invited
-        let escrowed: Vec<(Digest, [u8; 32])> = if leaving == 0 {
+        let escrowed: Vec<(Digest, Public)> = if leaving == 0 {
             log.escrows(&self.holdings)
-                .map(|(invite, recipient)| (*invite, *recipient))
+                .filter_map(|(invite, recipient)| Some((*invite, log.public(recipient)?.clone())))
                 .collect()
         } else {
             Vec::new()
@@ -434,6 +440,7 @@ impl Keys {
                 member: member.clone(),
                 recipient: Some(*public),
                 via: Vec::new(),
+                public: None,
             });
         }
         let mut ops: Vec<(Op, Option<Anchor>)> = ops.into_iter().map(|op| (op, None)).collect();
@@ -471,7 +478,8 @@ impl Keys {
                 wraps.push((member, row.clone()));
                 continue;
             }
-            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &staging.key)?;
+            let public = self.holdings.public(&member, &recipient.recipient)?;
+            let wrap = seal::wrap(entropy, &root, &public, &staging.key)?;
             self.counted.wrapped += 1;
             if member == own {
                 staging.own = Some(KeyringWrap {
@@ -673,14 +681,19 @@ impl Keys {
             return Ok(false);
         }
         let mut recipients = Vec::new();
+        let mut publics = Vec::new();
         let mut known = None;
         for member in log.members().filter(|member| member.key != *device) {
             if member.kind == Kind::Link {
                 known = Some(member);
                 continue;
             }
-            let recipient = seal::agreement(&member.key)?;
+            let (recipient, public) = log
+                .recipient_of(&member.key)
+                .and_then(|name| Some((*name, log.public(name)?.clone())))
+                .ok_or(seal::SealError::Malformed("a member with no public"))?;
             recipients.push(Recipient { member, recipient });
+            publics.push(public);
         }
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
@@ -693,7 +706,7 @@ impl Keys {
         let at = ops.len();
         ops.push(Op::Key {
             id: *key.id(),
-            recipient: *holder.public(),
+            recipient: holder.published().clone(),
             members: seal::committed(&recipients)?,
             prev: Some(link),
         });
@@ -706,8 +719,8 @@ impl Keys {
             .digest()?;
         let mut wraps = Vec::with_capacity(recipients.len());
         let mut own_wrap = None;
-        for recipient in &recipients {
-            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &key)?;
+        for (recipient, public) in recipients.iter().zip(&publics) {
+            let wrap = seal::wrap(entropy, &root, public, &key)?;
             self.counted.wrapped += 1;
             if recipient.member.key == own {
                 own_wrap = Some(KeyringWrap {

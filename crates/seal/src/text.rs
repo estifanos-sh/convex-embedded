@@ -14,7 +14,7 @@ const CODE_GROUPS: [usize; 4] = [7, 7, 6, 6];
 const SPARE: u32 = 0b10;
 const DIGITS: usize = 40;
 /// docs/spec/sync/seal.yaml, Spelled
-const REQUEST_SYMBOLS: usize = 103;
+const REQUEST_SYMBOLS: usize = 2051;
 const REQUEST_SPARE: u32 = 0b000;
 /// docs/spec/sync/seal.yaml, Spelled
 const INVITE_SYMBOLS: usize = 52;
@@ -151,7 +151,7 @@ impl Request {
             .then(|| decode::<REQUEST>(&symbols, REQUEST_SPARE, 3))
             .flatten();
         symbols.zeroize();
-        let request = decoded.as_ref().map(Self::from_bytes);
+        let request = decoded.as_ref().and_then(Self::from_bytes);
         decoded.zeroize();
         request
     }

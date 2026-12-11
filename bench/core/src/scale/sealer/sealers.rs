@@ -145,6 +145,7 @@ fn sealed() -> Result<Sealed, String> {
             member: sealer(&kiosk).map_err(fail)?,
             recipient: Some(kiosk.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -157,6 +158,7 @@ fn sealed() -> Result<Sealed, String> {
             member: sealer(&stray).map_err(fail)?,
             recipient: Some(stray.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -228,7 +230,7 @@ fn sealed() -> Result<Sealed, String> {
         &added,
         Op::Key {
             id: *fresh.id(),
-            recipient: *holder.public(),
+            recipient: holder.published().clone(),
             members: seal::committed(&[Recipient {
                 member: Member {
                     kind: Kind::Account,
@@ -243,7 +245,7 @@ fn sealed() -> Result<Sealed, String> {
     .map_err(fail)?;
     let mut removed_held = copied(&enrolled_held);
     extended(&mut removed_held, &root, &[remove.clone(), rekey.clone()]);
-    let wrap = seal::wrap(&mut entropy, &root, &staff.public, &fresh).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &staff.published, &fresh).map_err(fail)?;
     removed_held.wraps.push(KeyringWrap {
         root,
         key: *fresh.id(),
@@ -258,7 +260,7 @@ fn sealed() -> Result<Sealed, String> {
         &kiosk.device,
         &mut entropy,
         &root,
-        (fresh.id(), holder.public()),
+        (fresh.id(), holder.published()),
         &writer,
         &later,
     )

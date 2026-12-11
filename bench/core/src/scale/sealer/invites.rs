@@ -84,7 +84,7 @@ pub(super) fn member_wrap(
     member: &Account,
     key: &seal::Key,
 ) -> Result<KeyringWrap, SealError> {
-    let wrap = seal::wrap(entropy, &root, &member.public, key)?;
+    let wrap = seal::wrap(entropy, &root, &member.published, key)?;
     Ok(KeyringWrap {
         root,
         key: *key.id(),
@@ -407,7 +407,7 @@ fn reminted(seed: Digest) -> Result<u64, String> {
         Some(owner.anchor().map_err(fail)?),
         Op::Invite {
             key: other.key().map_err(fail)?,
-            recipient: *other.holder().map_err(fail)?.public(),
+            recipient: other.holder().map_err(fail)?.published().clone(),
         },
     )
     .map_err(fail)?;
@@ -610,6 +610,7 @@ fn escalated(seed: Digest) -> Result<(u64, u64), String> {
             },
             recipient: Some(stranger.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -731,7 +732,7 @@ fn unheld(seed: Digest) -> Result<u64, String> {
         Some(owner.anchor().map_err(fail)?),
         Op::Invite {
             key: invitation.key().map_err(fail)?,
-            recipient: *invitation.holder().map_err(fail)?.public(),
+            recipient: invitation.holder().map_err(fail)?.published().clone(),
         },
     )
     .map_err(fail)?;

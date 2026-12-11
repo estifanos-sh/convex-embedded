@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use seal::layout::{Anchor, Entry, Kind, Link, Member, Op, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Link, Member, Op, Public, Wrap};
 use seal::{Entropy, Key, Recipient};
 use storage::{KeyringEntry, KeyringRecipient, KeyringWrap, KeyringsHeld};
 use value::Digest;
@@ -33,14 +33,14 @@ fn wrapped(
     entropy: &mut Entropy,
     root: Digest,
     key: &Key,
-    (account, public): (Digest, [u8; 32]),
+    (account, public): (Digest, Public),
 ) -> Result<KeyringWrap, String> {
     let wrap = seal::wrap(entropy, &root, &public, key).map_err(fail)?;
     Ok(KeyringWrap {
         root,
         key: *key.id(),
         member: account,
-        recipient: public,
+        recipient: seal::named(&public),
         bytes: encoded(&wrap, Wrap::encode),
     })
 }
@@ -54,7 +54,7 @@ fn newest_public(held: &KeyringsHeld, root: &Digest) -> Result<[u8; 32], String>
         }
         for held in entries {
             if let Op::Key { recipient, .. } = decoded(&held.bytes)?.body.op {
-                newest = Some(recipient);
+                newest = Some(seal::named(&recipient));
             }
         }
     }
@@ -152,7 +152,7 @@ fn moved(seed: Digest, k: usize, dir: &Path) -> Result<Moved, String> {
                 &mut entropy,
                 root,
                 &key,
-                (shared_root, shared.public),
+                (shared_root, shared.published.clone()),
             )?);
             roots.push(root);
         }
@@ -229,7 +229,7 @@ fn moved(seed: Digest, k: usize, dir: &Path) -> Result<Moved, String> {
         &mut entropy,
         shared_root,
         &shared.key,
-        (gone.key(), *gone.holder().public()),
+        (gone.key(), gone.holder().published().clone()),
     )?);
     gone_held.logs.extend(
         roots
@@ -330,7 +330,7 @@ fn forged<'a>(
     let key = Key::fresh(entropy).map_err(fail)?;
     let op = Op::Key {
         id: *key.id(),
-        recipient: *key.holder().map_err(fail)?.public(),
+        recipient: key.holder().map_err(fail)?.published().clone(),
         members: seal::committed(&recipients).map_err(fail)?,
         prev: Some(Link {
             nonce: [0; 12],
@@ -414,14 +414,17 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
         &mut entropy,
         b_root,
         &b.key,
-        (d.key(), *d.holder().public()),
+        (d.key(), d.holder().published().clone()),
     )?);
     d_held
         .logs
         .extend(held.logs.iter().filter(|(each, _)| *each == root).cloned());
-    d_held
-        .wraps
-        .push(wrapped(&mut entropy, root, &key, (b_root, b.public))?);
+    d_held.wraps.push(wrapped(
+        &mut entropy,
+        root,
+        &key,
+        (b_root, b.published.clone()),
+    )?);
     let mut device_d = Sealing::load(d_seed, "member0", d_held)?;
     let before = b.anchor().map_err(fail)?;
     device_d.add(
@@ -461,6 +464,7 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
             },
             recipient: Some(account.public),
             via: Vec::new(),
+            public: None,
         })
     };
     (counted.late, counted.fresh_verified) = afresh(
@@ -482,7 +486,7 @@ fn window(seed: Digest, k: usize, dir: &Path, held_row: bool) -> Result<Window, 
     let mut b_public = None;
     for entry in &rotated.logs.get(&b_root).ok_or("B's log")?.entries {
         if let Op::Key { recipient, .. } = decoded(&entry.bytes)?.body.op {
-            b_public = Some(recipient);
+            b_public = Some(seal::named(&recipient));
         }
     }
     let rekey = forged(

@@ -628,6 +628,7 @@ fn logged() -> Result<String, String> {
                 kind: Kind::Account,
                 key: [5; 32],
             },
+            public: None,
         },
     )
     .map_err(|error| refused("a root", error))?;

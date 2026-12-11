@@ -173,6 +173,7 @@ impl Keys {
                     member,
                     recipient: Some(recipient),
                     via,
+                    public: None,
                 } if matches!(member.kind, Kind::Account | Kind::Sealer) => {
                     if held(&moved, &member.key) {
                         Err(Some(Dropped::Applied))
@@ -186,6 +187,7 @@ impl Keys {
                                 member: member.clone(),
                                 recipient: Some(*recipient),
                                 via: via.clone(),
+                                public: None,
                             },
                             (member.kind == Kind::Account).then_some((member.key, *recipient)),
                         ))
@@ -214,6 +216,7 @@ impl Keys {
                                 },
                                 recipient: Some(*recipient),
                                 via: inviter.into_iter().collect(),
+                                public: None,
                             },
                             Some((*member, *recipient)),
                         ))
@@ -241,7 +244,7 @@ impl Keys {
                         Ok((
                             Op::Invite {
                                 key: *key,
-                                recipient: *recipient,
+                                recipient: recipient.clone(),
                             },
                             None,
                         ))
@@ -292,7 +295,8 @@ impl Keys {
         let id = *key.id();
         let mut wraps = Vec::with_capacity(wrapped.len());
         for (member, recipient) in &wrapped {
-            let wrap = seal::wrap(entropy, &root, recipient, key)?;
+            let public = self.holdings.public(member, recipient)?;
+            let wrap = seal::wrap(entropy, &root, &public, key)?;
             self.counted.wrapped += 1;
             wraps.push(Self::wrap_row(&id, Kind::Account, member, recipient, &wrap));
         }

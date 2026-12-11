@@ -157,9 +157,19 @@ fn forged_chunk() -> StorageError {
     StorageError::Unsatisfiable("a sealed file's chunk does not authenticate".to_owned())
 }
 
-/// docs/spec/sync/sealer.yaml, Streamed
-fn header(bytes: &[u8]) -> Option<(u32, [u8; HANDLE])> {
-    seal::sealed_under(bytes)
+/// docs/spec/sync/sealer.yaml, Streamed; docs/spec/fields/sealed.yaml, Suited
+fn header(bytes: &[u8], metadata: &FileMetadata) -> Result<Option<(u32, [u8; HANDLE])>, Unread> {
+    match seal::sealed_under(bytes) {
+        Ok(under) => Ok(Some(under)),
+        Err(seal::SealError::Unsuited(suite)) => Err(Unread::Refused(sealed(
+            "unsuited",
+            &format!(
+                "file {} is sealed under suite {suite}, which this version does not read",
+                metadata.storage_id
+            ),
+        ))),
+        Err(_) => Ok(None),
+    }
 }
 
 impl Sealer {
@@ -388,7 +398,7 @@ impl Sealer {
         let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
-        let Some((at, handle)) = header(&prefix) else {
+        let Some((at, handle)) = header(&prefix, metadata)? else {
             return Ok(None);
         };
         let audiences = self.audiences(store, metadata, at, handle)?;
@@ -417,7 +427,7 @@ impl Sealer {
         let Some((mut envelope, prefix)) = self.envelope(store, metadata)? else {
             return Ok(None);
         };
-        let Some((at, handle)) = header(&prefix) else {
+        let Some((at, handle)) = header(&prefix, metadata)? else {
             return Ok(None);
         };
         let audiences = vec![(
@@ -629,7 +639,7 @@ impl Sealer {
                         ));
                     }
                 }
-                Err(Unopened::Forged) => {}
+                Err(Unopened::Forged | Unopened::Unsuited(_)) => {}
             }
         }
         if loading {

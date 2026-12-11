@@ -5,6 +5,8 @@ use value::Digest;
 use zeroize::Zeroize as _;
 
 use crate::key::strong;
+use crate::layout::Public;
+use crate::suite::{PUBLIC, Suite, named};
 use crate::{Device, SealError};
 
 /// docs/spec/sync/seal.yaml, Requested; docs/spec/sync/keys.yaml, Texts, Approved
@@ -15,13 +17,15 @@ const APPROVED: &[u8] = b"convex-embedded/seal/approved\0";
 const PREFIX: usize = 16;
 const SECRET_WIDTH: usize = 16;
 /// docs/spec/sync/seal.yaml, Requested
-pub(crate) const REQUEST: usize = 32 + PREFIX + SECRET_WIDTH;
+pub(crate) const REQUEST: usize = 32 + PREFIX + SECRET_WIDTH + 1 + PUBLIC;
+const SUITE_AT: usize = 32 + PREFIX + SECRET_WIDTH;
 
 /// docs/spec/sync/seal.yaml, Requested; docs/spec/sync/keys.yaml, Texts
 pub struct Request {
     key: [u8; 32],
     prefix: [u8; PREFIX],
     secret: [u8; SECRET_WIDTH],
+    public: Public,
 }
 
 impl Request {
@@ -38,29 +42,46 @@ impl Request {
             key: device.key(),
             prefix,
             secret,
+            public: device.holder().published().clone(),
         })
     }
 
-    pub(crate) fn from_bytes(bytes: &[u8; REQUEST]) -> Self {
+    /// docs/spec/sync/keys.yaml, Texts; docs/spec/fields/sealed.yaml, Suited
+    pub(crate) fn from_bytes(bytes: &[u8; REQUEST]) -> Option<Self> {
+        let suite = Suite::decode(u32::from(bytes[SUITE_AT])).ok()?;
         let mut key = [0; 32];
         let mut prefix = [0; PREFIX];
         let mut secret = [0; SECRET_WIDTH];
         key.copy_from_slice(&bytes[..32]);
         prefix.copy_from_slice(&bytes[32..32 + PREFIX]);
-        secret.copy_from_slice(&bytes[32 + PREFIX..]);
-        Self {
+        secret.copy_from_slice(&bytes[32 + PREFIX..SUITE_AT]);
+        Some(Self {
             key,
             prefix,
             secret,
-        }
+            public: Public {
+                suite: suite.number(),
+                key: bytes[SUITE_AT + 1..].to_vec(),
+            },
+        })
     }
 
     pub(crate) fn bytes(&self) -> [u8; REQUEST] {
         let mut out = [0; REQUEST];
         out[..32].copy_from_slice(&self.key);
         out[32..32 + PREFIX].copy_from_slice(&self.prefix);
-        out[32 + PREFIX..].copy_from_slice(&self.secret);
+        out[32 + PREFIX..SUITE_AT].copy_from_slice(&self.secret);
+        out[SUITE_AT] = u8::try_from(self.public.suite).unwrap_or_default();
+        if let Some(public) = out.get_mut(SUITE_AT + 1..SUITE_AT + 1 + self.public.key.len()) {
+            public.copy_from_slice(&self.public.key);
+        }
         out
+    }
+
+    /// docs/spec/sync/seal.yaml, Requested
+    #[must_use]
+    pub const fn public(&self) -> &Public {
+        &self.public
     }
 
     /// docs/spec/sync/seal.yaml, Requested
@@ -100,6 +121,7 @@ impl Request {
         mac.update(APPROVED);
         mac.update(root);
         mac.update(&self.key);
+        mac.update(&named(&self.public));
         Ok(mac)
     }
 }

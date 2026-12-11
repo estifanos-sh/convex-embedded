@@ -1,6 +1,6 @@
 //! docs/spec/sync/keys.yaml, Invited, Trusted, Join
 
-use seal::layout::{Entry, Kind, Op, Wrap};
+use seal::layout::{Entry, Kind, Op, Public, Wrap};
 use seal::{Entropy, Fingerprint, Invitation};
 use storage::{KeyringAudience, KeyringEntry, KeyringJoin, KeyringLink, KeyringMint};
 use value::{Digest, Hex, Object, Value};
@@ -460,7 +460,7 @@ impl Keys {
             .ring
             .root()
             .ok_or(seal::SealError::Malformed("a root"))?;
-        let recipient = *invitation.holder()?.public();
+        let recipient = invitation.holder()?.published().clone();
         let escrow = match (log.key(), audience.opened.last_key_value()) {
             (Some((id, _)), Some((_, (newest, _)))) if newest.id() == id => {
                 self.counted.wrapped += 1;
@@ -948,6 +948,10 @@ impl Keys {
             .key()
             .ok_or(seal::SealError::Malformed("an account key"))?;
         let public = *public;
+        let published = account
+            .public(&public)
+            .cloned()
+            .ok_or(seal::SealError::Malformed("an account key"))?;
         let anchor = self.position(own)?;
         // docs/spec/sync/keys.yaml, Invited
         let inviter = log
@@ -967,7 +971,7 @@ impl Keys {
                 let id = *id;
                 let (key, _) = log.unwrap(&entering.invitation.holder()?, escrow)?;
                 self.counted.unwrapped += 1;
-                let wrap = seal::wrap(entropy, &root, &public, &key)?;
+                let wrap = seal::wrap(entropy, &root, &published, &key)?;
                 self.counted.wrapped += 1;
                 vec![Self::wrap_row(&id, Kind::Account, own, &public, &wrap)]
             }
@@ -1034,7 +1038,7 @@ impl Keys {
         &mut self,
         entropy: &mut Entropy,
         root: &Digest,
-        escrowed: &[(Digest, [u8; 32])],
+        escrowed: &[(Digest, Public)],
         key: &seal::Key,
     ) -> Result<Vec<Value>, seal::SealError> {
         let mut escrows = Vec::with_capacity(escrowed.len());

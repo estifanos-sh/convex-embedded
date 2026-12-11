@@ -25,6 +25,7 @@ import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
 import type { Anchor, Op } from "../../src/lib/sealed";
 import { Signer } from "../signer";
+import { wrapping } from "../ring";
 import { Registry } from "./registry";
 import { Versions } from "./store";
 import type { Reappended, Succeeded } from "../../../../docs/spec/sync/keys.yaml";
@@ -226,7 +227,7 @@ export class Successors {
     const key = (fill: number): Op => ({
       op: "key",
       id: new Uint8Array(16).fill(fill),
-      recipient: new Uint8Array(32).fill(fill),
+      recipient: { suite: 2, key: new Uint8Array(1216).fill(fill) },
       members: new Uint8Array(32).fill(fill),
     });
     const ops: Array<{ op: Op; member?: string; key?: string }> = [
@@ -359,7 +360,7 @@ export class Successors {
     const key = (fill: number): Op => ({
       op: "key",
       id: new Uint8Array(16).fill(fill),
-      recipient: new Uint8Array(32).fill(fill),
+      recipient: { suite: 2, key: new Uint8Array(1216).fill(fill) },
       members: new Uint8Array(32).fill(fill),
     });
     const member = (key: Uint8Array) => ({ kind: "account" as const, key });
@@ -429,7 +430,7 @@ export class Successors {
       kind: "account" as const,
       member: Hex.encode(each),
       recipient: new Uint8Array(32).fill(7).buffer,
-      bytes: new Uint8Array(80).buffer,
+      bytes: wrapping(),
     }));
     let seen: string;
     try {
@@ -470,7 +471,7 @@ export class Successors {
     const key = (fill: number): Op => ({
       op: "key",
       id: new Uint8Array(16).fill(fill),
-      recipient: new Uint8Array(32).fill(fill),
+      recipient: { suite: 2, key: new Uint8Array(1216).fill(fill) },
       members: new Uint8Array(32).fill(fill),
     });
     const member = (key: Uint8Array) => ({ kind: "account" as const, key });

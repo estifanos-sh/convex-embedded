@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use binding::{Failure, KeysRing};
 use remote::link::room;
+pub(crate) use seal::layout::Public;
 use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
 use seal::{
     Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
@@ -56,6 +57,8 @@ pub(crate) enum Unopened {
     /// docs/spec/fields/sealed.yaml, Unkeyed
     Unheld(&'static str),
     Forged,
+    /// docs/spec/fields/sealed.yaml, Suited
+    Unsuited(u32),
 }
 
 /// docs/spec/sync/sealer.yaml, Holdings
@@ -70,6 +73,17 @@ struct Holdings {
 }
 
 impl Holdings {
+    /// docs/spec/sync/seal.yaml, Published
+    fn public(&self, account: &Digest, name: &[u8; 32]) -> Result<Public, seal::SealError> {
+        self.accounts
+            .get(account)
+            .and_then(|log| log.public(name))
+            .cloned()
+            .ok_or(seal::SealError::Malformed(
+                "a recipient no held log publishes",
+            ))
+    }
+
     /// docs/spec/sync/keys.yaml, Anchored; docs/spec/sync/sealer.yaml, Holdings
     fn index(&mut self, root: &Digest, from: u64) {
         let Some(log) = self.accounts.get(root) else {
@@ -1265,15 +1279,18 @@ fn roots_of(value: &Value) -> Vec<Digest> {
 }
 
 /// docs/spec/sync/keys.yaml, Recovery
-fn rescuer(code: &Code, root: &Digest) -> Result<Recipient, seal::SealError> {
+fn rescuer(code: &Code, root: &Digest) -> Result<(Recipient, Public), seal::SealError> {
     let rescuer = code.member(root, Kind::Recovery)?;
-    Ok(Recipient {
-        member: Member {
-            kind: Kind::Recovery,
-            key: rescuer.key(),
+    Ok((
+        Recipient {
+            member: Member {
+                kind: Kind::Recovery,
+                key: rescuer.key(),
+            },
+            recipient: *rescuer.holder().public(),
         },
-        recipient: *rescuer.holder().public(),
-    })
+        rescuer.holder().published().clone(),
+    ))
 }
 
 /// docs/spec/sync/keys.yaml, Staged, Paged

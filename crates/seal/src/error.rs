@@ -19,6 +19,9 @@ pub enum SealError {
     Behind(Digest),
     #[error("a key's recipients are not yet read whole")]
     Unread([u8; KEY_ID]),
+    /// docs/spec/fields/sealed.yaml, Suited
+    #[error("suite {0} is not one this version reads")]
+    Unsuited(u32),
 }
 
 impl SealError {
@@ -76,6 +79,15 @@ impl SealError {
     #[must_use]
     pub const fn unread(key: [u8; KEY_ID]) -> Self {
         Self::Unread(key)
+    }
+
+    /// docs/spec/fields/sealed.yaml, Suited
+    #[cold]
+    #[optimize(size)]
+    #[inline(never)]
+    #[must_use]
+    pub const fn unsuited(suite: u32) -> Self {
+        Self::Unsuited(suite)
     }
 
     /// docs/spec/sync/seal.yaml, Refused

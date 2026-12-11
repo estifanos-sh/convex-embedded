@@ -121,6 +121,26 @@ impl Name {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Public {
+    pub suite: u32,
+    pub key: Vec<u8>,
+}
+
+impl Public {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.suite);
+        out.bytes(&self.key);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            suite: input.u32()?,
+            key: input.bytes()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Link {
     pub nonce: [u8; 12],
     pub sealed: [u8; 48],
@@ -145,18 +165,20 @@ pub enum Op {
     Root {
         name: Name,
         member: Member,
+        public: Option<Public>,
     },
     Add {
         member: Member,
         recipient: Option<[u8; 32]>,
         via: Vec<[u8; 32]>,
+        public: Option<Public>,
     },
     Remove {
         member: Member,
     },
     Key {
         id: [u8; 16],
-        recipient: [u8; 32],
+        recipient: Public,
         members: [u8; 32],
         prev: Option<Link>,
     },
@@ -165,6 +187,7 @@ pub enum Op {
     },
     Reset {
         keep: [u8; 32],
+        public: Public,
     },
     Named {
         row: String,
@@ -173,6 +196,7 @@ pub enum Op {
         key: [u8; 32],
         nonce: [u8; 12],
         sealed: [u8; 32],
+        public: Public,
     },
     Labeled {
         nonce: [u8; 12],
@@ -188,10 +212,11 @@ pub enum Op {
     Approved {
         member: [u8; 32],
         proof: [u8; 32],
+        public: Public,
     },
     Invite {
         key: [u8; 32],
-        recipient: [u8; 32],
+        recipient: Public,
     },
     Invited {
         member: [u8; 32],
@@ -225,12 +250,20 @@ impl Op {
 
     #[inline(never)]
     fn encode_root(&self, out: &mut Writer) {
-        let Self::Root { name, member } = self else {
+        let Self::Root {
+            name,
+            member,
+            public,
+        } = self
+        else {
             return;
         };
         out.u64(0);
         name.encode(out);
         member.encode(out);
+        out.option(public.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
     }
 
     #[inline(never)]
@@ -239,6 +272,7 @@ impl Op {
             member,
             recipient,
             via,
+            public,
         } = self
         else {
             return;
@@ -250,6 +284,9 @@ impl Op {
         });
         out.list(via, &mut |out, v0| {
             out.raw(v0);
+        });
+        out.option(public.as_ref(), &mut |out, v0| {
+            v0.encode(out);
         });
     }
 
@@ -275,7 +312,7 @@ impl Op {
         };
         out.u64(3);
         out.raw(id);
-        out.raw(recipient);
+        recipient.encode(out);
         out.raw(members);
         out.option(prev.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -293,11 +330,12 @@ impl Op {
 
     #[inline(never)]
     fn encode_reset(&self, out: &mut Writer) {
-        let Self::Reset { keep } = self else {
+        let Self::Reset { keep, public } = self else {
             return;
         };
         out.u64(5);
         out.raw(keep);
+        public.encode(out);
     }
 
     #[inline(never)]
@@ -311,13 +349,20 @@ impl Op {
 
     #[inline(never)]
     fn encode_linked(&self, out: &mut Writer) {
-        let Self::Linked { key, nonce, sealed } = self else {
+        let Self::Linked {
+            key,
+            nonce,
+            sealed,
+            public,
+        } = self
+        else {
             return;
         };
         out.u64(7);
         out.raw(key);
         out.raw(nonce);
         out.raw(sealed);
+        public.encode(out);
     }
 
     #[inline(never)]
@@ -352,12 +397,18 @@ impl Op {
 
     #[inline(never)]
     fn encode_approved(&self, out: &mut Writer) {
-        let Self::Approved { member, proof } = self else {
+        let Self::Approved {
+            member,
+            proof,
+            public,
+        } = self
+        else {
             return;
         };
         out.u64(10);
         out.raw(member);
         out.raw(proof);
+        public.encode(out);
     }
 
     #[inline(never)]
@@ -367,7 +418,7 @@ impl Op {
         };
         out.u64(11);
         out.raw(key);
-        out.raw(recipient);
+        recipient.encode(out);
     }
 
     #[inline(never)]
@@ -414,6 +465,7 @@ impl Op {
         Ok(Self::Root {
             name: Name::decode(input)?,
             member: Member::decode(input)?,
+            public: input.option(&mut |input| Public::decode(input))?,
         })
     }
 
@@ -423,6 +475,7 @@ impl Op {
             member: Member::decode(input)?,
             recipient: input.option(&mut |input| input.array::<32>())?,
             via: input.list(&mut |input| input.array::<32>())?,
+            public: input.option(&mut |input| Public::decode(input))?,
         })
     }
 
@@ -437,7 +490,7 @@ impl Op {
     fn decode_key(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Key {
             id: input.array::<16>()?,
-            recipient: input.array::<32>()?,
+            recipient: Public::decode(input)?,
             members: input.array::<32>()?,
             prev: input.option(&mut |input| Link::decode(input))?,
         })
@@ -454,6 +507,7 @@ impl Op {
     fn decode_reset(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Reset {
             keep: input.array::<32>()?,
+            public: Public::decode(input)?,
         })
     }
 
@@ -468,6 +522,7 @@ impl Op {
             key: input.array::<32>()?,
             nonce: input.array::<12>()?,
             sealed: input.array::<32>()?,
+            public: Public::decode(input)?,
         })
     }
 
@@ -495,6 +550,7 @@ impl Op {
         Ok(Self::Approved {
             member: input.array::<32>()?,
             proof: input.array::<32>()?,
+            public: Public::decode(input)?,
         })
     }
 
@@ -502,7 +558,7 @@ impl Op {
     fn decode_invite(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self::Invite {
             key: input.array::<32>()?,
-            recipient: input.array::<32>()?,
+            recipient: Public::decode(input)?,
         })
     }
 
@@ -593,45 +649,48 @@ impl Entry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wrap {
-    pub enc: [u8; 32],
-    pub sealed: [u8; 48],
+    pub suite: u32,
+    pub enc: Vec<u8>,
+    pub sealed: Vec<u8>,
 }
 
 impl Wrap {
     pub fn encode(&self, out: &mut Writer) {
-        out.raw(&self.enc);
-        out.raw(&self.sealed);
+        out.u32(self.suite);
+        out.bytes(&self.enc);
+        out.bytes(&self.sealed);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            enc: input.array::<32>()?,
-            sealed: input.array::<48>()?,
+            suite: input.u32()?,
+            enc: input.bytes()?,
+            sealed: input.bytes()?,
         })
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sender {
+    pub wrap: Wrap,
     pub signer: [u8; 32],
     pub writer: [u8; 16],
-    pub wrap: Wrap,
     pub signature: [u8; 64],
 }
 
 impl Sender {
     pub fn encode(&self, out: &mut Writer) {
+        self.wrap.encode(out);
         out.raw(&self.signer);
         out.raw(&self.writer);
-        self.wrap.encode(out);
         out.raw(&self.signature);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
+            wrap: Wrap::decode(input)?,
             signer: input.array::<32>()?,
             writer: input.array::<16>()?,
-            wrap: Wrap::decode(input)?,
             signature: input.array::<64>()?,
         })
     }
@@ -639,19 +698,19 @@ impl Sender {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Header {
-    pub version: u32,
+    pub suite: u32,
     pub generation: u32,
 }
 
 impl Header {
     pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.version);
+        out.u32(self.suite);
         out.u32(self.generation);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            version: input.u32()?,
+            suite: input.u32()?,
             generation: input.u32()?,
         })
     }

@@ -173,7 +173,9 @@ fn rooted(append: &remote::KeyringAppend) -> Result<Deployment, String> {
 fn join(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     let account = Account::with(entropy, "owner", others).map_err(fail)?;
     let root = account.root().map_err(fail)?;
-    let Some(Op::Linked { key, nonce, sealed }) = account
+    let Some(Op::Linked {
+        key, nonce, sealed, ..
+    }) = account
         .log
         .iter()
         .rev()
@@ -184,7 +186,7 @@ fn join(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
     };
     let code = Code::open(&root, &account.key, key, nonce, sealed).map_err(fail)?;
     let link = code.member(&root, Kind::Link).map_err(fail)?;
-    let wrap = seal::wrap(entropy, &root, link.holder().public(), &account.key).map_err(fail)?;
+    let wrap = seal::wrap(entropy, &root, link.holder().published(), &account.key).map_err(fail)?;
     let mut deployment = deployed(entropy, &account)?;
     let mut held = KeyringsHeld::default();
     account.held(entropy, false, &mut held).map_err(fail)?;
@@ -268,6 +270,13 @@ fn reset(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(
+                    Device::new(&entropy.draw())
+                        .map_err(fail)?
+                        .holder()
+                        .published()
+                        .clone(),
+                ),
             },
         )
         .map_err(fail)?;
@@ -632,6 +641,7 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         Op::Approved {
             member: device.key(),
             proof,
+            public: request.public().clone(),
         },
     )
     .map_err(fail)?;
@@ -639,8 +649,8 @@ fn forged(entropy: &mut Entropy, others: usize) -> Result<Acted, String> {
         bytes: encoded(&approved, Entry::encode),
         recipients: Vec::new(),
     });
-    let recipient = seal::agreement(&device.key()).map_err(fail)?;
-    let wrap = seal::wrap(entropy, &root, &recipient, &account.key).map_err(fail)?;
+    let recipient = *device.holder().public();
+    let wrap = seal::wrap(entropy, &root, request.public(), &account.key).map_err(fail)?;
     let mut held = KeyringsHeld::default();
     account.held(entropy, false, &mut held).map_err(fail)?;
     let mut fresh = Sealing::load(&seed, "owner", held)?;
@@ -775,7 +785,9 @@ fn predecessors(kept: Vec<storage::KeyringPredecessor>) -> Vec<storage::KeyringP
 pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<Restored, String> {
     let account = Account::with(entropy, "owner", 1).map_err(fail)?;
     let root = account.root().map_err(fail)?;
-    let Some(Op::Linked { key, nonce, sealed }) = account
+    let Some(Op::Linked {
+        key, nonce, sealed, ..
+    }) = account
         .log
         .iter()
         .rev()
@@ -786,7 +798,7 @@ pub(super) fn restored(entropy: &mut Entropy, dir: &std::path::Path) -> Result<R
     };
     let code = Code::open(&root, &account.key, key, nonce, sealed).map_err(fail)?;
     let link = code.member(&root, Kind::Link).map_err(fail)?;
-    let wrap = seal::wrap(entropy, &root, link.holder().public(), &account.key).map_err(fail)?;
+    let wrap = seal::wrap(entropy, &root, link.holder().published(), &account.key).map_err(fail)?;
     let mut deployment = deployed(entropy, &account)?;
     let mut held = KeyringsHeld::default();
     account.held(entropy, false, &mut held).map_err(fail)?;

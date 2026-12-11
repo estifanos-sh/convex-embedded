@@ -110,6 +110,7 @@ impl Keys {
                 kind: Kind::Device,
                 key: self.device.key(),
             },
+            public: Some(self.device.holder().published().clone()),
         }
     }
 
@@ -156,7 +157,7 @@ impl Keys {
             .first()
             .ok_or(seal::SealError::Malformed("an account with no root"))?
             .digest()?;
-        let rescue = rescuer(code, &root)?;
+        let (rescue, rescue_public) = rescuer(code, &root)?;
         let key = Key::fresh(entropy)?;
         let holder = key.holder()?;
         let recipient = *self.device.holder().public();
@@ -182,10 +183,11 @@ impl Keys {
                     member: rescue.member.clone(),
                     recipient: None,
                     via: Vec::new(),
+                    public: Some(rescue_public.clone()),
                 },
                 Op::Key {
                     id: *key.id(),
-                    recipient: *holder.public(),
+                    recipient: holder.published().clone(),
                     members,
                     prev: None,
                 },
@@ -196,8 +198,8 @@ impl Keys {
                 },
             ],
         )?);
-        let wrap = seal::wrap(entropy, &root, &recipient, &key)?;
-        let rescue_wrap = seal::wrap(entropy, &root, &rescue.recipient, &key)?;
+        let wrap = seal::wrap(entropy, &root, self.device.holder().published(), &key)?;
+        let rescue_wrap = seal::wrap(entropy, &root, &rescue_public, &key)?;
         self.counted.wrapped += 2;
         let recipients: Vec<KeyringRecipient> = committed
             .iter()

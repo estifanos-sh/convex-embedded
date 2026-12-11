@@ -4,16 +4,18 @@
 //! of two devices each, `n / 2.5` writers and `100n` notes of 300 bytes; Relay's two organisations
 //! of `n / 2` shared devices and `n` exchanges an organisation.
 //!
-//! Each primitive's work is fixed by its construction, so a call adds it: an HPKE wrap is two
-//! scalar multiplications (the ephemeral key and the agreement) and one AEAD, an unwrap one and
-//! one, a generation's public half one more (docs/spec/sync/keys.yaml, Recipient), a log verified
-//! one verify an entry, a sender record one sign or one verify.
+//! Each primitive's work is fixed by its construction, so a call adds it: an X-Wing HPKE wrap is
+//! two X25519 scalar multiplications (the ephemeral key and the shared secret) beside one ML-KEM-768
+//! encapsulation, and one AEAD, an unwrap one and one beside one decapsulation, a generation's
+//! public one more beside one ML-KEM key derivation (docs/spec/sync/keys.yaml, Recipient), a log
+//! verified one verify an entry, a sender record one sign or one verify.
 
 use std::collections::BTreeMap;
 
-use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Link, Member, Name, Op, Public, Sender, Wrap};
 use seal::{
-    Bound, Code, Device, Entropy, HANDLE, Held, KEY_ID, Key, Log, Place, Recipient, SealError,
+    Bound, Code, Device, Entropy, HANDLE, Held, Holder, KEY_ID, Key, Log, Place, Recipient,
+    SealError,
 };
 use value::{Digest, Value};
 
@@ -89,6 +91,9 @@ impl Held for Holdings {
 struct Acts {
     entropy: Entropy,
     count: Count,
+    /// Every public an entry published, by its name, which a wrap reaches it by
+    /// (docs/spec/sync/seal.yaml, Published).
+    published: BTreeMap<[u8; 32], Public>,
 }
 
 impl Acts {
@@ -130,8 +135,23 @@ impl Acts {
         Ok(())
     }
 
+    /// The public `holder` publishes, known from here by its name.
+    fn publish(&mut self, holder: &Holder) -> Public {
+        self.published
+            .insert(*holder.public(), holder.published().clone());
+        holder.published().clone()
+    }
+
+    fn public(&self, name: &[u8; 32]) -> Result<Public, SealError> {
+        self.published
+            .get(name)
+            .cloned()
+            .ok_or_else(|| SealError::malformed("a recipient no entry published"))
+    }
+
     fn wrap(&mut self, root: &Digest, recipient: &[u8; 32], key: &Key) -> Result<Wrap, SealError> {
-        let wrap = seal::wrap(&mut self.entropy, root, recipient, key)?;
+        let public = self.public(recipient)?;
+        let wrap = seal::wrap(&mut self.entropy, root, &public, key)?;
         self.count.scalar += 2;
         self.count.aead += 1;
         self.count.bytes(seal::WRAPPED);
@@ -157,7 +177,7 @@ impl Acts {
         };
         let op = Op::Key {
             id: *key.id(),
-            recipient: *holder.public(),
+            recipient: self.publish(&holder),
             members: seal::committed(recipients)?,
             prev,
         };
@@ -177,6 +197,7 @@ impl Acts {
         let link = code.member(root, Kind::Link)?;
         let (nonce, sealed) = code.seal(&mut self.entropy, root, key, &link.key())?;
         self.count.aead += 1;
+        let public = self.publish(link.holder());
         self.entry(
             device,
             log,
@@ -184,6 +205,7 @@ impl Acts {
                 key: link.key(),
                 nonce,
                 sealed,
+                public,
             },
         )?;
         Ok((code, link))
@@ -211,7 +233,15 @@ impl Acts {
     ) -> Result<(Key, Sender), SealError> {
         let key = Key::fresh(&mut self.entropy)?;
         let writer: [u8; 16] = self.entropy.bytes();
-        let record = Sender::signed(device, &mut self.entropy, root, generation, &writer, &key)?;
+        let public = self.public(generation.1)?;
+        let record = Sender::signed(
+            device,
+            &mut self.entropy,
+            root,
+            (generation.0, &public),
+            &writer,
+            &key,
+        )?;
         self.count.sign += 1;
         self.count.scalar += 2;
         self.count.aead += 1;
@@ -305,6 +335,7 @@ impl Account {
     fn new(acts: &mut Acts, user: &str, devices: usize) -> Result<Self, SealError> {
         let first = acts.device()?;
         let mut log = Vec::new();
+        let public1 = acts.publish(first.holder());
         acts.entry(
             &first,
             &mut log,
@@ -316,11 +347,13 @@ impl Account {
                     kind: Kind::Device,
                     key: first.key(),
                 },
+                public: Some(public1),
             },
         )?;
         let root = log[0].digest()?;
         let recovering = Code::fresh(&mut acts.entropy);
         let recovery = recovering.member(&root, Kind::Recovery)?;
+        let public2 = acts.publish(recovery.holder());
         acts.entry(
             &first,
             &mut log,
@@ -331,6 +364,7 @@ impl Account {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(public2),
             },
         )?;
         let devices_held = vec![first];
@@ -363,6 +397,7 @@ impl Account {
     fn linked(&mut self, acts: &mut Acts) -> Result<(), SealError> {
         let root = self.root()?;
         let device = acts.device()?;
+        let public3 = acts.publish(device.holder());
         acts.entry(
             &self.link,
             &mut self.log,
@@ -373,6 +408,7 @@ impl Account {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(public3),
             },
         )?;
         acts.entry(
@@ -405,10 +441,14 @@ impl Account {
     fn recover(&mut self, acts: &mut Acts) -> Result<(), SealError> {
         let root = self.root()?;
         let phone = acts.device()?;
+        let public4 = acts.publish(phone.holder());
         acts.entry(
             &self.recovery,
             &mut self.log,
-            Op::Reset { keep: phone.key() },
+            Op::Reset {
+                keep: phone.key(),
+                public: public4,
+            },
         )?;
         acts.entry(
             &self.recovery,
@@ -432,6 +472,7 @@ impl Account {
         acts.count.aead += 1;
         let recovering = Code::fresh(&mut acts.entropy);
         let recovery = recovering.member(&root, Kind::Recovery)?;
+        let public5 = acts.publish(recovery.holder());
         acts.entry(
             &phone,
             &mut self.log,
@@ -442,6 +483,7 @@ impl Account {
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(public5),
             },
         )?;
         self.devices = vec![phone];
@@ -554,6 +596,7 @@ impl Audience {
                     kind: Kind::Account,
                     key: members[0].root()?,
                 },
+                public: None,
             },
         )?;
         for member in &members[1..] {
@@ -568,6 +611,7 @@ impl Audience {
                     },
                     recipient: None,
                     via: Vec::new(),
+                    public: None,
                 },
             )?;
         }
@@ -649,6 +693,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let mut acts = Acts {
         entropy: Entropy::new(seed),
         count: Count::default(),
+        published: BTreeMap::new(),
     };
     let mut out = Vec::new();
     let accounts = (0..members)
@@ -738,8 +783,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     }
     let mut plain = Vec::with_capacity(BODY + seal::OVERHEAD);
     for envelope in &envelopes {
-        let (generation, under) = seal::sealed_under(envelope)
-            .ok_or_else(|| SealError::malformed("an envelope's header"))?;
+        let (generation, under) = seal::sealed_under(envelope)?;
         if team_log.generation(generation).map(|(id, _)| id) != Some(team_key.id()) {
             return Err(SealError::unadmitted("a value under no held generation"));
         }
@@ -758,14 +802,13 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let mut kept = team_log;
     let creator = &accounts[0].devices[0];
     acts.count = Count::default();
-    let joiner = Account::new(
-        &mut Acts {
-            entropy: Entropy::new(acts.entropy.draw()),
-            count: Count::default(),
-        },
-        &format!("user{:0>27}", "joiner"),
-        1,
-    )?;
+    let mut apart = Acts {
+        entropy: Entropy::new(acts.entropy.draw()),
+        count: Count::default(),
+        published: BTreeMap::new(),
+    };
+    let joiner = Account::new(&mut apart, &format!("user{:0>27}", "joiner"), 1)?;
+    acts.published.append(&mut apart.published);
     let mut log = team.log.clone();
     acts.audience(
         creator,
@@ -778,6 +821,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             },
             recipient: Some(joiner.public),
             via: Vec::new(),
+            public: None,
         },
     )?;
     acts.wrap(&root, &joiner.public, &team.key)?;
@@ -799,6 +843,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
             },
             recipient: None,
             via: Vec::new(),
+            public: None,
         },
     )?;
     let bare = Log::verify(&bare, &held);
@@ -826,10 +871,14 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let stripping = account.extend(&stripped, &Holdings::default());
     let mut reset = linking.log.clone();
     let keep = acts.device()?;
+    let public6 = acts.publish(keep.holder());
     acts.entry(
         &linking.recovery,
         &mut reset,
-        Op::Reset { keep: keep.key() },
+        Op::Reset {
+            keep: keep.key(),
+            public: public6,
+        },
     )?;
     refusals.push((
         "a device's removal of the recovery member refused, the recovery member kept",
@@ -838,6 +887,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
     let mut reused = linking.log.clone();
     for _ in 0..2 {
         let device = acts.device()?;
+        let public7 = acts.publish(device.holder());
         acts.entry(
             &linking.link,
             &mut reused,
@@ -848,6 +898,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
                 },
                 recipient: None,
                 via: Vec::new(),
+                public: Some(public7),
             },
         )?;
     }
@@ -1033,7 +1084,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
         &mut again,
         Op::Key {
             id: reused_key.0,
-            recipient: reused_key.1,
+            recipient: acts.public(&reused_key.1)?,
             members: seal::committed(&reused)?,
             prev: Some(Link {
                 nonce: [0; 12],
@@ -1066,6 +1117,7 @@ fn team(seed: Digest, members: usize, writers: usize, notes: usize) -> Result<Si
                 kind: Kind::Account,
                 key: reader_root,
             },
+            public: None,
         },
     )?;
     let forged_root = puppet[0].digest()?;
@@ -1203,6 +1255,7 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
 
     let mut thief = account.log.clone();
     let stolen = acts.device()?;
+    let public8 = acts.publish(stolen.holder());
     acts.entry(
         second,
         &mut thief,
@@ -1213,12 +1266,14 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(public8),
         },
     )?;
     refusals.push(("a thief's second recovery member", unadmitted(&thief)));
 
     let mut used = account.log.clone();
     let joining = acts.device()?;
+    let public9 = acts.publish(joining.holder());
     acts.entry(
         &spent.member(&root, Kind::Link)?,
         &mut used,
@@ -1229,12 +1284,15 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(public9),
         },
     )?;
     refusals.push(("a used link code's add of a device", unadmitted(&used)));
 
     let mut added = account.log.clone();
-    let extra = acts.device()?.key();
+    let extra = acts.device()?;
+    let public10 = acts.publish(extra.holder());
+    let extra = extra.key();
     acts.entry(
         first,
         &mut added,
@@ -1245,6 +1303,7 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(public10),
         },
     )?;
     refusals.push(("a link member added but by `Linked`", unadmitted(&added)));
@@ -1312,10 +1371,14 @@ fn codes(acts: &mut Acts) -> Result<Vec<(&'static str, bool)>, SealError> {
 
     let mut reset = account.log.clone();
     let kept = acts.device()?;
+    let public10 = acts.publish(kept.holder());
     acts.entry(
         &account.recovery,
         &mut reset,
-        Op::Reset { keep: kept.key() },
+        Op::Reset {
+            keep: kept.key(),
+            public: public10,
+        },
     )?;
     let mut labeled = reset.clone();
     acts.label(&kept, &mut labeled, &root, &account.key)?;
@@ -1340,6 +1403,7 @@ fn relay(seed: Digest, devices: usize, exchanges: usize) -> Result<Sized, SealEr
     let mut acts = Acts {
         entropy: Entropy::new(seed),
         count: Count::default(),
+        published: BTreeMap::new(),
     };
     let mut a = Account::new(&mut acts, &format!("org{:0>28}", "a"), devices)?;
     let b = Account::new(&mut acts, &format!("org{:0>28}", "b"), devices)?;
@@ -1552,8 +1616,24 @@ fn envelopes(seed: Digest) -> Result<Envelopes, SealError> {
     bound.seal(&mut entropy, &Place::Value, 200, &key, &first, &mut later)?;
     refusals.push((
         "a value's generation named in its envelope",
-        seal::sealed_under(&later) == Some((200, handle(&key)))
+        seal::sealed_under(&later).ok() == Some((200, handle(&key)))
             && seal::generation(&before) == Some(0),
+    ));
+    // docs/spec/fields/sealed.yaml, Suited: the retired suite and one a later version declares
+    // are each refused as a suite this version does not read, never as malformed or forged.
+    let mut out = Vec::new();
+    let unsuited = [1u8, 3].iter().all(|suite| {
+        let mut other = later.clone();
+        other[0] = *suite;
+        matches!(seal::sealed_under(&other), Err(SealError::Unsuited(read)) if read == u32::from(*suite))
+            && matches!(
+                bound.open(&Place::Value, &key, &other, &mut out),
+                Err(SealError::Unsuited(_))
+            )
+    });
+    refusals.push((
+        "an envelope of a suite this version does not read",
+        unsuited,
     ));
     Ok(Envelopes {
         sizes,
@@ -1633,6 +1713,7 @@ fn resident(seed: Digest, members: usize, generations: usize) -> Result<heap::Us
     let mut acts = Acts {
         entropy: Entropy::new(seed),
         count: Count::default(),
+        published: BTreeMap::new(),
     };
     let accounts = (0..members)
         .map(|index| Account::new(&mut acts, &format!("user{index:0>27}"), 1))

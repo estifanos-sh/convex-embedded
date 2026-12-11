@@ -4,10 +4,10 @@ import { EmbeddedError, hostedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { readHeader, readNamed } from "../lib/sealed";
 import { sealedArguments } from "../schema/meta";
-import type { Redacted } from "../../../../docs/spec/fields/sealed.yaml";
+import type { Redacted, Suited } from "../../../../docs/spec/fields/sealed.yaml";
 
-/** The one envelope layout every reader reads (docs/spec/fields/sealed.yaml, Frozen). */
-const VERSION = 1;
+/** {@link Suited}: the suites this version reads, every one of them a `hybrid` envelope's shape. */
+const SUITES: ReadonlySet<number> = new Set([2]);
 const TAG = 16;
 
 /**
@@ -42,7 +42,7 @@ export class SealedArgs {
     if (!(value instanceof ArrayBuffer)) return false;
     try {
       const input = new Reader(new Uint8Array(value));
-      if (readHeader(input).version !== VERSION) return false;
+      if (!SUITES.has(readHeader(input).suite)) return false;
       readNamed(input);
       input.take(TAG);
       return true;

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kernel::Sealing;
-use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Sender, Wrap};
+use seal::layout::{Anchor, Entry, Kind, Member, Name, Op, Public, Sender, Wrap};
 use seal::{Device, Entropy, Key, Recipient, SealError};
 use storage::{
     AuthoritativeRow, EmbeddedStore, KeyringEntry, KeyringRecipient, KeyringSender, KeyringWrap,
@@ -69,6 +69,8 @@ struct Account {
     log: Vec<Entry>,
     key: Key,
     public: [u8; 32],
+    /// docs/spec/sync/seal.yaml, Published: what `public` names, which a wrap reaches.
+    published: Public,
 }
 
 impl Account {
@@ -98,6 +100,7 @@ impl Account {
                     kind: Kind::Device,
                     key: device.key(),
                 },
+                public: Some(device.holder().published().clone()),
             },
         )?];
         for (_, other) in &added {
@@ -116,11 +119,13 @@ impl Account {
                     },
                     recipient: None,
                     via: Vec::new(),
+                    public: Some(other.holder().published().clone()),
                 },
             )?);
         }
         let key = Key::fresh(entropy)?;
-        let public = *key.holder()?.public();
+        let published = key.holder()?.published().clone();
+        let public = seal::named(&published);
         let mut recipients: Vec<Recipient> = std::iter::once(&device)
             .chain(added.iter().map(|(_, other)| other))
             .map(Self::recipient)
@@ -136,7 +141,7 @@ impl Account {
             None,
             Op::Key {
                 id: *key.id(),
-                recipient: public,
+                recipient: published.clone(),
                 members: seal::committed(&recipients)?,
                 prev: None,
             },
@@ -160,6 +165,7 @@ impl Account {
                 key: link.key(),
                 nonce,
                 sealed,
+                public: link.holder().published().clone(),
             },
         )?);
         Ok(Self {
@@ -169,6 +175,7 @@ impl Account {
             log,
             key,
             public,
+            published,
         })
     }
 
@@ -269,7 +276,7 @@ impl Account {
             .collect();
         held.logs.push((root, entries));
         if own {
-            let wrap = seal::wrap(entropy, &root, &recipient.recipient, &self.key)?;
+            let wrap = seal::wrap(entropy, &root, self.device.holder().published(), &self.key)?;
             held.wraps.push(KeyringWrap {
                 root,
                 key: *self.key.id(),
@@ -317,6 +324,7 @@ fn audience_with(
             kind: Kind::Account,
             key: own,
         },
+        public: None,
     }];
     ops.extend(succeeds);
     let mut recipients = vec![Recipient {
@@ -335,6 +343,7 @@ fn audience_with(
             },
             recipient: None,
             via: Vec::new(),
+            public: None,
         });
         recipients.push(Recipient {
             member: Member {
@@ -349,7 +358,7 @@ fn audience_with(
     let holder = key.holder()?;
     ops.push(Op::Key {
         id: *key.id(),
-        recipient: *holder.public(),
+        recipient: holder.published().clone(),
         members: seal::committed(&recipients)?,
         prev: None,
     });
@@ -393,7 +402,7 @@ fn audience_with(
             })
             .collect(),
     ));
-    let wrap = seal::wrap(entropy, &root, &owner.public, &key)?;
+    let wrap = seal::wrap(entropy, &root, &owner.published, &key)?;
     held.wraps.push(KeyringWrap {
         root,
         key: *key.id(),
@@ -407,7 +416,7 @@ fn audience_with(
         &owner.device,
         entropy,
         &root,
-        (key.id(), holder.public()),
+        (key.id(), holder.published()),
         &writer,
         &sender,
     )?;
@@ -518,6 +527,7 @@ fn size(seed: Digest, n: usize) -> Result<Counted, String> {
             },
             recipient: Some(joining.public),
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -586,7 +596,7 @@ impl Deployment {
             match entry.body.op {
                 Op::Add { member: added, .. } if added.key == *member => joined = true,
                 Op::Remove { member: removed } if removed.key == *member => joined = false,
-                Op::Reset { keep } => {
+                Op::Reset { keep, .. } => {
                     joined = keep == *member || (joined && entry.body.signer == *member);
                 }
                 _ => {}
@@ -910,7 +920,7 @@ fn race(seed: Digest, n: usize) -> Result<Raced, String> {
         .map(|(_, entries)| entries.clone())
         .ok_or("the audience's log")?;
     held_b.logs.push((root, entries.clone()));
-    let wrap = seal::wrap(&mut entropy, &root, &b.public, &key).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &b.published, &key).map_err(fail)?;
     held_b.wraps.push(KeyringWrap {
         root,
         key: *key.id(),
@@ -1093,6 +1103,7 @@ fn forged(seed: Digest) -> Result<Forged, String> {
             },
             recipient: None,
             via: Vec::new(),
+            public: None,
         },
     )
     .map_err(fail)?;
@@ -1297,7 +1308,7 @@ fn removal(seed: Digest, n: usize) -> Result<Removal, String> {
         .map(|(_, entries)| entries.clone())
         .ok_or("the audience's log")?;
     held_gone.logs.push((root, entries.clone()));
-    let wrap = seal::wrap(&mut entropy, &root, &gone.public, &key).map_err(fail)?;
+    let wrap = seal::wrap(&mut entropy, &root, &gone.published, &key).map_err(fail)?;
     held_gone.wraps.push(KeyringWrap {
         root,
         key: *key.id(),
@@ -1326,7 +1337,11 @@ fn removal(seed: Digest, n: usize) -> Result<Removal, String> {
         }]);
     }
     let envelope = device.seal((TABLE, "removal"), FIELD, &Value::Null.encode())?;
-    removal.stale = u64::from(seal::sealed_under(&envelope).is_none_or(|(at, _)| at != 1));
+    removal.stale = u64::from(
+        seal::sealed_under(&envelope)
+            .ok()
+            .is_none_or(|(at, _)| at != 1),
+    );
     deployment.served(&mut device_gone);
     removal.opened = u64::from(
         device_gone
@@ -2002,7 +2017,7 @@ fn member(
         )
         .map_err(fail)?;
     }
-    let wrap = seal::wrap(entropy, &audience.0, &account.public, audience.1).map_err(fail)?;
+    let wrap = seal::wrap(entropy, &audience.0, &account.published, audience.1).map_err(fail)?;
     held.wraps.push(KeyringWrap {
         root: audience.0,
         key: *audience.1.id(),
@@ -2396,6 +2411,7 @@ fn covered(seed: Digest, n: usize) -> Result<(u64, u64, u64), String> {
             },
             recipient: None,
             via: Vec::new(),
+            public: Some(added.holder().published().clone()),
         },
     )
     .map_err(fail)?;
@@ -2420,7 +2436,13 @@ fn covered(seed: Digest, n: usize) -> Result<(u64, u64, u64), String> {
         recipients: Vec::new(),
     });
     let public = *added.holder().public();
-    let wrap = seal::wrap(&mut entropy, &account, &public, &first.key).map_err(fail)?;
+    let wrap = seal::wrap(
+        &mut entropy,
+        &account,
+        added.holder().published(),
+        &first.key,
+    )
+    .map_err(fail)?;
     own.wraps.push(KeyringWrap {
         root: account,
         key: *first.key.id(),
@@ -2937,7 +2959,7 @@ fn rotation(seed: Digest, k: usize) -> Result<Rotation, String> {
     };
     let wrapped = |entropy: &mut Entropy, device: &Device| -> Result<KeyringWrap, SealError> {
         let recipient = *device.holder().public();
-        let wrap = seal::wrap(entropy, &own, &recipient, &owner.key)?;
+        let wrap = seal::wrap(entropy, &own, device.holder().published(), &owner.key)?;
         Ok(KeyringWrap {
             root: own,
             key: *owner.key.id(),
@@ -3150,7 +3172,8 @@ fn followed(seed: Digest) -> Result<Followed, String> {
     };
 
     let fresh = Key::fresh(&mut entropy).map_err(fail)?;
-    let public = *fresh.holder().map_err(fail)?.public();
+    let public = fresh.holder().map_err(fail)?.published().clone();
+    let named = seal::named(&public);
     let link = seal::link(&mut entropy, &root, &fresh, &member.key).map_err(fail)?;
     let tip = member
         .log
@@ -3210,7 +3233,7 @@ fn followed(seed: Digest) -> Result<Followed, String> {
     }]);
     keys.add((TABLE, "second"), "member", root, false)?;
     let second = wrapped_to(&keys.appends());
-    followed.stale = u64::from(!second.iter().any(|each| each.as_slice() == public));
+    followed.stale = u64::from(!second.iter().any(|each| each.as_slice() == named));
     keys.add(
         (TABLE, "third"),
         "member",

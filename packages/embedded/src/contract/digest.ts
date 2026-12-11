@@ -236,6 +236,11 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "What a sealed value is bound to: its keyring, table and field.",
   },
+  sealRecipient: {
+    path: "seal/recipient",
+    hash: "sha256",
+    about: "A published public key's name: its suite and its bytes.",
+  },
   sealFrontier: {
     path: "seal/frontier",
     hash: "sha256",

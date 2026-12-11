@@ -109,6 +109,8 @@ impl Domain {
     pub const SEAL_WRAP: Self = Self::new(b"convex-embedded/seal/wrap\0");
     /// What a sealed value is bound to: its keyring, table and field.
     pub const SEAL_BOUND: Self = Self::new(b"convex-embedded/seal/bound\0");
+    /// A published public key's name: its suite and its bytes.
+    pub const SEAL_RECIPIENT: Self = Self::new(b"convex-embedded/seal/recipient\0");
     /// The frontier a sealed log row's writer authored it at, which its envelope binds.
     pub const SEAL_FRONTIER: Self = Self::new(b"convex-embedded/seal/frontier\0");
     /// The name of the host's secret slot a partition's device key lives in.
@@ -169,6 +171,7 @@ impl Domain {
         ("SEAL_MEMBERS", Self::SEAL_MEMBERS),
         ("SEAL_WRAP", Self::SEAL_WRAP),
         ("SEAL_BOUND", Self::SEAL_BOUND),
+        ("SEAL_RECIPIENT", Self::SEAL_RECIPIENT),
         ("SEAL_FRONTIER", Self::SEAL_FRONTIER),
         ("SEAL_SLOT", Self::SEAL_SLOT),
     ];

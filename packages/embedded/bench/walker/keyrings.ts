@@ -14,7 +14,7 @@ import type { Op } from "../../src/lib/sealed";
 import { append, entries, escrow, join } from "../../src/component/keyrings";
 import { Keyrings } from "../../src/component/keyring";
 import { Versions, type Ctx } from "../oracle/store";
-import { Ring, type Wrapped } from "../ring";
+import { Ring, type Wrapped, published, wrapping } from "../ring";
 import { Signer } from "../signer";
 import type { Appended, Attributed, Invited, Paged } from "../../../../docs/spec/sync/keys.yaml";
 
@@ -241,7 +241,7 @@ export class KeyringAppends {
     );
     const invitation = await Invitation.open();
     const token = Hex.encode(random(16));
-    const escrowed = { key: Hex.encode(audience.key ?? ZERO), bytes: random(80).slice().buffer };
+    const escrowed = { key: Hex.encode(audience.key ?? ZERO), bytes: wrapping() };
     const unordered = await this.#call(escrow, { principal: bob.user, token });
     this.#expect(
       "a join asked before its Invite is ordered: the escrow read answers null, held to wait",
@@ -252,7 +252,11 @@ export class KeyringAppends {
       "an Invite registering its token and escrow",
       await this.#append(alice.user, {
         root: audience.root,
-        entries: await audience.chain({ op: "invite", key: invitation.key, recipient: random(32) }),
+        entries: await audience.chain({
+          op: "invite",
+          key: invitation.key,
+          recipient: published(),
+        }),
         invite: { token, escrow: escrowed },
       }),
       true,
@@ -294,7 +298,7 @@ export class KeyringAppends {
           {
             invite: Hex.encode(invite),
             key: Hex.encode(audience.key ?? ZERO),
-            bytes: random(80).slice().buffer,
+            bytes: wrapping(),
           },
         ],
       }),
@@ -309,7 +313,7 @@ export class KeyringAppends {
           {
             invite: Hex.encode(invite),
             key: Hex.encode(escrowedKey ?? ZERO),
-            bytes: random(80).slice().buffer,
+            bytes: wrapping(),
           },
         ],
       }),
@@ -840,7 +844,7 @@ export class KeyringAppends {
     const reset = [
       ...(await signed(
         recovery,
-        { op: "reset", keep: keep.key },
+        { op: "reset", keep: keep.key, public: published() },
         device(mid),
         { op: "remove", member: { kind: "device", key: mid.key } },
         device(mid),

@@ -1,10 +1,12 @@
 use aes_gcm_siv::{Aes256GcmSiv, KeyInit as _};
 use hkdf::Hkdf;
-use hpke::{Deserializable as _, Serializable as _};
+use hpke::Deserializable as _;
 use sha2::Sha256;
 use value::Domain;
 use zeroize::Zeroize as _;
 
+use crate::layout::Public;
+use crate::suite::{named, published};
 use crate::{Entropy, Kem, SealError};
 
 /// docs/spec/sync/seal.yaml, Identified
@@ -12,6 +14,8 @@ pub const KEY_ID: usize = 16;
 
 /// docs/spec/sync/seal.yaml, Identified; docs/spec/sync/keys.yaml, Separated
 const SCALAR: &[u8] = b"convex-embedded/seal/scalar\0";
+/// docs/spec/sync/seal.yaml, Devices, Published
+const RECIPIENT: &[u8] = b"convex-embedded/seal/recipient\0";
 const AEAD: &[u8] = b"convex-embedded/seal/aead\0";
 const ID: &[u8] = b"convex-embedded/seal/id\0";
 
@@ -47,11 +51,10 @@ impl Key {
 
     /// docs/spec/sync/seal.yaml, Identified
     pub fn holder(&self) -> Result<Holder, SealError> {
-        let mut scalar = Self::expand(&self.secret, SCALAR)?;
-        let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(&scalar)
-            .map_err(|_| SealError::malformed("a generation's scalar"));
-        scalar.zeroize();
-        Holder::new(private?)
+        let mut seed = Self::expand(&self.secret, SCALAR)?;
+        let holder = Holder::derive(&seed);
+        seed.zeroize();
+        holder
     }
 
     pub(crate) fn aead(&self) -> Result<Aes256GcmSiv, SealError> {
@@ -61,7 +64,7 @@ impl Key {
         Ok(cipher)
     }
 
-    fn expand(secret: &[u8; 32], label: &[u8]) -> Result<[u8; 32], SealError> {
+    pub(crate) fn expand(secret: &[u8; 32], label: &[u8]) -> Result<[u8; 32], SealError> {
         let mut out = [0; 32];
         Hkdf::<Sha256>::new(None, secret)
             .expand(label, &mut out)
@@ -85,27 +88,36 @@ impl Drop for Key {
     }
 }
 
-/// docs/spec/sync/seal.yaml, Identified
+/// docs/spec/sync/seal.yaml, Identified, Published
 pub struct Holder {
     private: <Kem as hpke::Kem>::PrivateKey,
-    public: [u8; 32],
+    published: Public,
+    name: [u8; 32],
 }
 
 impl Holder {
-    pub(crate) fn new(private: <Kem as hpke::Kem>::PrivateKey) -> Result<Self, SealError> {
-        let public = <Kem as hpke::Kem>::sk_to_pk(&private).to_bytes();
+    /// docs/spec/sync/seal.yaml, Identified, Published
+    pub(crate) fn derive(seed: &[u8; 32]) -> Result<Self, SealError> {
+        let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(seed)
+            .map_err(|_| SealError::malformed("a recipient's seed"))?;
+        let published = published(&<Kem as hpke::Kem>::sk_to_pk(&private));
         Ok(Self {
-            public: public
-                .as_slice()
-                .try_into()
-                .map_err(|_| SealError::malformed("an X25519 key"))?,
+            name: named(&published),
+            published,
             private,
         })
     }
 
+    /// docs/spec/sync/seal.yaml, Published
     #[must_use]
     pub const fn public(&self) -> &[u8; 32] {
-        &self.public
+        &self.name
+    }
+
+    /// docs/spec/sync/seal.yaml, Published
+    #[must_use]
+    pub const fn published(&self) -> &Public {
+        &self.published
     }
 
     pub(crate) const fn private(&self) -> &<Kem as hpke::Kem>::PrivateKey {
@@ -120,20 +132,14 @@ pub struct Device {
 }
 
 impl Device {
-    /// docs/spec/sync/seal.yaml, Devices
+    /// docs/spec/sync/seal.yaml, Devices, Published
     pub fn new(seed: &[u8; 32]) -> Result<Self, SealError> {
-        let signing = ed25519_dalek::SigningKey::from_bytes(seed);
-        let mut scalar = signing.to_scalar_bytes();
-        let private = <Kem as hpke::Kem>::PrivateKey::from_bytes(&scalar)
-            .map_err(|_| SealError::malformed("a device's scalar"));
-        scalar.zeroize();
-        let public = signing.verifying_key().to_montgomery().to_bytes();
+        let mut expanded = Key::expand(seed, RECIPIENT)?;
+        let holder = Holder::derive(&expanded);
+        expanded.zeroize();
         Ok(Self {
-            holder: Holder {
-                private: private?,
-                public,
-            },
-            signing,
+            signing: ed25519_dalek::SigningKey::from_bytes(seed),
+            holder: holder?,
         })
     }
 
@@ -157,13 +163,6 @@ impl Device {
         use ed25519_dalek::Signer as _;
         self.signing.sign(message.bytes()).to_bytes()
     }
-}
-
-/// docs/spec/sync/seal.yaml, Devices
-pub fn agreement(device: &[u8; 32]) -> Result<[u8; 32], SealError> {
-    let point = ed25519_dalek::VerifyingKey::from_bytes(device)
-        .map_err(|_| SealError::malformed("a device key"))?;
-    Ok(point.to_montgomery().to_bytes())
 }
 
 /// docs/spec/sync/seal.yaml, Verified; docs/spec/sync/keys.yaml, Strict
