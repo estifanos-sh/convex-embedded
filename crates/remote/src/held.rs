@@ -460,8 +460,6 @@ struct Hold {
     row: Option<(u128, Value, Option<Respelled>)>,
     /// docs/spec/fields/log.yaml, Reseeded, Rekeyed
     seeded: Seeded,
-    /// docs/spec/sync/reclaim.yaml, Wait
-    deferred: Option<(Chunks, u64)>,
     /// docs/spec/sync/peers.yaml, Released
     statused: Vec<(Writer, Option<Status>, Admission)>,
     /// docs/spec/fields/log.yaml, Flipped
@@ -618,15 +616,6 @@ fn mark(dirty: &mut Option<BTreeSet<String>>, name: &str) {
     }
 }
 
-/// docs/spec/sync/link.yaml, Folded
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Wanted {
-    /// docs/spec/sync/link.yaml, Folded
-    pub chunks: Vec<(String, Option<Version>)>,
-    pub status: Vec<(Writer, String, Option<u64>)>,
-    pub markers: Vec<Writer>,
-}
-
 /// docs/spec/sync/link.yaml, Counted
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
@@ -694,8 +683,14 @@ pub struct Held {
     pub heard: Option<(Writer, u64)>,
     /// docs/spec/sync/reclaim.yaml, Owners
     admitted: BTreeMap<Writer, u64>,
-    /// docs/spec/sync/pages.yaml, Applied
-    retracting: Vec<(String, i64, u64)>,
+    /// docs/spec/sync/pages.yaml, Applied: by the ts each retraction was answered at, so a
+    /// release takes only those due.
+    retracting: BTreeSet<(u64, String, i64)>,
+    /// docs/spec/sync/reclaim.yaml, Wait: each held field's chunk answer waiting on its writer's
+    /// admission, with the ts it was read at.
+    deferred: BTreeMap<String, (Chunks, u64)>,
+    /// docs/spec/fields/log.yaml, Flipped: how many held records each marker still flips.
+    flipping: BTreeMap<u64, usize>,
     pub lines: Lines,
     pub counts: Counts,
 }
@@ -724,7 +719,9 @@ impl Held {
             behind: None,
             heard: None,
             admitted: BTreeMap::new(),
-            retracting: Vec::new(),
+            retracting: BTreeSet::new(),
+            deferred: BTreeMap::new(),
+            flipping: BTreeMap::new(),
             lines: Lines::default(),
             counts: Counts::default(),
         }
@@ -755,7 +752,7 @@ impl Held {
             );
             if record.retracted {
                 held.retracting
-                    .push((record.name.clone(), record.counter, 0));
+                    .insert((0, record.name.clone(), record.counter));
             }
         }
         held
@@ -780,7 +777,6 @@ impl Held {
                 ask: false,
                 row: None,
                 seeded: Seeded::Landed(None),
-                deferred: None,
                 statused: Vec::new(),
                 flips: BTreeMap::new(),
                 naming: BTreeSet::new(),
@@ -825,9 +821,9 @@ impl Held {
             .fields
             .get_mut(name)
             .ok_or_else(|| broken("a held field"))?;
-        let decided = holding
+        let decided = self
             .deferred
-            .as_ref()
+            .get(name)
             .is_some_and(|(chunks, _)| match self.heard {
                 Some((front, _)) if front != self.writer => true,
                 _ => matches!(chunks, Chunks::Started { writer, admitted: Some(admitted), .. }
@@ -873,10 +869,16 @@ impl Held {
             mark(&mut self.dirty, &from);
             mark(&mut self.dirty, &to);
             if let Some(holding) = self.fields.remove(&from) {
-                match self.fields.get_mut(&to) {
-                    Some(into) => into.pending.extend(holding.pending),
-                    None => {
-                        self.fields.insert(to.clone(), holding);
+                let deferred = self.deferred.remove(&from);
+                if let Some(into) = self.fields.get_mut(&to) {
+                    into.pending.extend(holding.pending);
+                    for (_, id) in holding.flips.values() {
+                        self.unflip(*id);
+                    }
+                } else {
+                    self.fields.insert(to.clone(), holding);
+                    if let Some(deferred) = deferred {
+                        self.deferred.insert(to.clone(), deferred);
                     }
                 }
             }
@@ -906,11 +908,12 @@ impl Held {
             if self.lagged.remove(&from) {
                 self.lagged.insert(to.clone());
             }
-            for (name, _, _) in &mut self.retracting {
-                if *name == from {
-                    to.clone_into(name);
-                }
-            }
+            self.retracting = std::mem::take(&mut self.retracting)
+                .into_iter()
+                .map(|(ts, name, counter)| {
+                    (ts, if name == from { to.clone() } else { name }, counter)
+                })
+                .collect();
         }
     }
 
@@ -941,12 +944,8 @@ impl Held {
     /// docs/spec/sync/reclaim.yaml, Wait
     #[must_use]
     pub fn deferring(&self) -> Vec<String> {
-        self.fields
-            .iter()
-            .inspect(|_| crate::visit(1))
-            .filter(|(_, holding)| holding.deferred.is_some())
-            .map(|(name, _)| name.clone())
-            .collect()
+        crate::visit(self.deferred.len());
+        self.deferred.keys().cloned().collect()
     }
 
     /// docs/spec/sync/reclaim.yaml, Wait
@@ -1064,6 +1063,14 @@ impl Held {
         self.flight.is_some()
     }
 
+    /// docs/spec/sync/pages.yaml, Applied: whether a retraction is due through `through`.
+    #[must_use]
+    pub fn retracts(&self, through: u64) -> bool {
+        self.retracting
+            .first()
+            .is_some_and(|(ts, _, _)| *ts <= through)
+    }
+
     /// docs/spec/sync/link.yaml, Folded
     #[must_use]
     pub fn retracted(&self, through: u64) -> Vec<String> {
@@ -1071,20 +1078,20 @@ impl Held {
             .retracting
             .iter()
             .inspect(|_| crate::visit(1))
-            .filter(|(_, _, ts)| *ts <= through)
-            .map(|(name, _, _)| name)
+            .take_while(|(ts, _, _)| *ts <= through)
+            .map(|(_, name, _)| name)
             .collect();
         names.into_iter().cloned().collect()
     }
 
     /// docs/spec/fields/log.yaml, Unlanded
     pub fn retract(&mut self, fields: &mut Fields, through: u64) -> Out<()> {
-        let (due, kept) = std::mem::take(&mut self.retracting)
-            .into_iter()
-            .partition(|(_, _, ts)| *ts <= through);
-        self.retracting = kept;
+        let kept = self
+            .retracting
+            .split_off(&(through.saturating_add(1), String::new(), i64::MIN));
+        let due = std::mem::replace(&mut self.retracting, kept);
         let mut by: BTreeMap<String, Vec<i64>> = BTreeMap::new();
-        for (name, counter, _) in due {
+        for (_, name, counter) in due {
             by.entry(name).or_default().push(counter);
         }
         for (name, counters) in by {
@@ -1102,17 +1109,6 @@ impl Held {
             mark(&mut self.dirty, &name);
         }
         Ok(())
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    #[must_use]
-    pub fn unsettled(&self) -> usize {
-        self.order.len()
-            + self
-                .fields
-                .values()
-                .map(|holding| holding.pending.len())
-                .sum::<usize>()
     }
 
     /// docs/spec/sync/link.yaml, Called
@@ -1537,7 +1533,7 @@ impl Held {
                         ..Tracked::own(writer, ts, None)
                     },
                 );
-                self.retracting.push((name.clone(), *counter, ts));
+                self.retracting.insert((ts, name.clone(), *counter));
             }
             Verdict::Refused(code) => {
                 self.order.remove(seq);
@@ -1715,10 +1711,12 @@ impl Held {
         };
         if admits == Admits::Wait {
             self.counts.deferred += 1;
-            holding.deferred = Some((chunks, ts));
+            self.deferred.insert(name.to_owned(), (chunks, ts));
             return Ok(Vec::new());
         }
-        holding.deferred.take_if(|(_, read)| *read <= ts);
+        if self.deferred.get(name).is_some_and(|(_, read)| *read <= ts) {
+            self.deferred.remove(name);
+        }
         statused(holding, field(fields, name)?, (at, ts))?;
         let unkeyed = landing(holding, field(fields, name)?, chunks, current, (ts, at))?;
         Ok(self.unkeyed(name, unkeyed))
@@ -1726,33 +1724,20 @@ impl Held {
 
     /// docs/spec/sync/reclaim.yaml, Wait
     fn release(&mut self, fields: &mut Fields) -> Out<Vec<Settled>> {
-        let deferred: Vec<String> = self
-            .fields
-            .iter()
-            .inspect(|_| crate::visit(1))
-            .filter(|(_, holding)| holding.deferred.is_some())
-            .map(|(name, _)| name.clone())
-            .collect();
         let mut settled = Vec::new();
-        if deferred.is_empty() {
+        if self.deferred.is_empty() {
             return Ok(settled);
         }
+        crate::visit(self.deferred.len());
         self.seen += 1;
         let at = self.seen;
-        for name in deferred {
-            let Some((chunks, ts)) = self
-                .fields
-                .get_mut(&name)
-                .and_then(|holding| holding.deferred.take())
-            else {
-                continue;
-            };
+        for (name, (chunks, ts)) in std::mem::take(&mut self.deferred) {
             mark(&mut self.dirty, &name);
             settled.extend(self.arrive(fields, (&name, chunks), (ts, at))?);
             let Some(holding) = self.fields.get_mut(&name) else {
                 continue;
             };
-            if holding.deferred.is_none() {
+            if !self.deferred.contains_key(&name) {
                 rebirth(holding, field(fields, &name)?, &name)?;
                 settled.extend(forget_folded(&name, holding, field(fields, &name)?)?);
             }
@@ -1798,7 +1783,13 @@ impl Held {
                     Some(self.flown),
                     (ts, at),
                 )?;
-                holding.deferred.take_if(|(_, read)| *read <= ts);
+                if self
+                    .deferred
+                    .get(&name)
+                    .is_some_and(|(_, read)| *read <= ts)
+                {
+                    self.deferred.remove(&name);
+                }
                 settled.extend(self.unkeyed(&name, unkeyed));
             }
             if let Some(holding) = self.fields.get_mut(&name) {
@@ -1885,7 +1876,10 @@ impl Held {
                     && (marker.writer == self.writer
                         || field(fields, &marker.field)?.writer_of(*counter) == Some(marker.writer))
                 {
-                    holding.flips.insert(*counter, (*code, marker.id));
+                    if let Some((_, was)) = holding.flips.insert(*counter, (*code, marker.id)) {
+                        unflip(&mut self.flipping, was);
+                    }
+                    *self.flipping.entry(marker.id).or_default() += 1;
                 }
             }
             if !self.flipping(marker.id) {
@@ -1898,6 +1892,7 @@ impl Held {
     /// docs/spec/fields/log.yaml, Flipped
     fn flip(&mut self, name: &str, counter: i64) -> Option<Code> {
         let (code, id) = self.fields.get_mut(name)?.flips.remove(&counter)?;
+        self.unflip(id);
         if !self.flipping(id) {
             self.revised.insert(id);
         }
@@ -1906,10 +1901,12 @@ impl Held {
 
     /// docs/spec/sync/link.yaml, Folded
     fn flipping(&self, id: u64) -> bool {
-        self.fields
-            .values()
-            .inspect(|_| crate::visit(1))
-            .any(|holding| holding.flips.values().any(|(_, marker)| *marker == id))
+        self.flipping.contains_key(&id)
+    }
+
+    /// docs/spec/fields/log.yaml, Flipped
+    fn unflip(&mut self, id: u64) {
+        unflip(&mut self.flipping, id);
     }
 
     fn holding(&mut self, name: &str) -> Out<&mut Hold> {
@@ -1946,7 +1943,7 @@ impl Held {
                 let unnamed: BTreeSet<Writer> = held.owners().unnamed_writers().collect();
                 holding.naming.retain(|writer| unnamed.contains(writer));
             }
-            if chunked || holding.deferred.is_some() {
+            if chunked || self.deferred.contains_key(name) {
                 holding.statused.push((*writer, *status, *admission));
                 continue;
             }
@@ -1992,7 +1989,7 @@ impl Held {
         for name in &transition.current {
             if let Some(holding) = self.fields.get_mut(name)
                 && holding.answered.is_some()
-                && holding.deferred.is_none()
+                && !self.deferred.contains_key(name)
                 && !holding.ask
                 && holding.chunked != at
             {
@@ -2013,28 +2010,6 @@ impl Held {
             }
         }
         Ok(settled)
-    }
-
-    /// docs/spec/sync/link.yaml, Folded
-    #[must_use]
-    pub fn wanted(&self) -> Wanted {
-        let mut wanted = Wanted::default();
-        let mut writers = BTreeSet::new();
-        if self.occupied() {
-            writers.insert(self.writer);
-        }
-        for name in self.fields.keys() {
-            let wants = self.wants(name);
-            if let Some(version) = wants.chunks {
-                wanted.chunks.push((name.clone(), version));
-            }
-            for (writer, record) in wants.status {
-                writers.insert(writer);
-                wanted.status.push((writer, name.clone(), record));
-            }
-        }
-        wanted.markers = writers.into_iter().collect();
-        wanted
     }
 
     /// docs/spec/sync/driver.yaml, Follow
@@ -2166,6 +2141,16 @@ impl Held {
         self.retired.push(self.writer);
         self.writer = fresh;
         self.dirty = None;
+    }
+}
+
+/// docs/spec/fields/log.yaml, Flipped
+fn unflip(flipping: &mut BTreeMap<u64, usize>, id: u64) {
+    if let Some(count) = flipping.get_mut(&id) {
+        *count -= 1;
+        if *count == 0 {
+            flipping.remove(&id);
+        }
     }
 }
 

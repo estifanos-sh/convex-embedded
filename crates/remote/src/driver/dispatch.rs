@@ -1064,7 +1064,7 @@ impl PushLane {
         let Some(held) = self.held.as_mut() else {
             return Ok(Taken::default());
         };
-        if held.retracted(through).is_empty() {
+        if !held.retracts(through) {
             return Ok(Taken::default());
         }
         Self::refiled(held, &mut self.watch, session)?;
