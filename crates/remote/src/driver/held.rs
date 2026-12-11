@@ -330,30 +330,83 @@ impl Watch {
         matches!(self.follow(name), Follow::Refused { .. })
     }
 
-    /// docs/spec/sync/driver.yaml, Follow
-    fn answered<'v>(&mut self, name: &str, value: &'v [u8]) -> RemoteResult<&'v [u8]> {
+    /// docs/spec/sync/driver.yaml, Follow: `name`'s row's follow answered.
+    fn answered(&mut self, name: &str) -> RemoteResult<()> {
         let follow = self
             .rows
             .get(name)
             .and_then(|row| self.follows.get_mut(row))
             .map(|followed| &mut followed.follow)
             .ok_or_else(|| RemoteError::protocol("a follow answer of a row not asked"))?;
-        let (query, versions) = match std::mem::replace(follow, Follow::Unasked) {
+        *follow = match std::mem::replace(follow, Follow::Unasked) {
             Follow::Asked { query, versions }
             | Follow::Current { query, versions }
-            | Follow::Refused { query, versions } => (query, versions),
+            | Follow::Refused { query, versions } => Follow::Current { query, versions },
             Follow::Unasked | Follow::Ungranted { .. } | Follow::Unheld { .. } => {
                 return Err(RemoteError::protocol("a follow answer of a row not asked"));
             }
         };
-        let at = versions.keys().position(|held| held == name);
-        crate::visit(at.map_or(versions.len(), |at| 2 * (at + 1)));
-        *follow = Follow::Current { query, versions };
-        let at = at.ok_or_else(|| undecoded("follow"))?;
-        let wire = Spans::exact(value, "follow answer", &["follow"])?;
-        wire.array("follow")?
-            .nth(at)
-            .ok_or_else(|| undecoded("follow"))
+        Ok(())
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: each answered read's result, lifted once, for a row's
+    /// fields share its one follow.
+    fn lift(
+        session: &mut Session,
+        answered: &BTreeMap<Want, SubscriberId>,
+    ) -> BTreeMap<SubscriberId, FunctionResult> {
+        let mut lifted = BTreeMap::new();
+        for (want, subscriber) in answered {
+            if !matches!(want, Want::Markers(_))
+                && !lifted.contains_key(subscriber)
+                && let Some(result) = session.base.lift(*subscriber)
+            {
+                lifted.insert(*subscriber, result);
+            }
+        }
+        lifted
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: each answered row's follow answer taken apart once,
+    /// its items zipped with the fields it asked in order, by field.
+    fn zipped<'v>(
+        &self,
+        answered: &BTreeMap<Want, SubscriberId>,
+        lifted: &'v BTreeMap<SubscriberId, FunctionResult>,
+    ) -> RemoteResult<BTreeMap<String, &'v [u8]>> {
+        let mut rows: BTreeMap<&Row, SubscriberId> = BTreeMap::new();
+        for (want, subscriber) in answered {
+            if let Want::Chunks(name, ..) = want
+                && let Some(row) = self.rows.get(name)
+            {
+                rows.entry(row).or_insert(*subscriber);
+            }
+        }
+        let mut zipped = BTreeMap::new();
+        for (row, subscriber) in rows {
+            let (
+                Some(FunctionResult::Value(value)),
+                Some(
+                    Follow::Asked { versions, .. }
+                    | Follow::Current { versions, .. }
+                    | Follow::Refused { versions, .. },
+                ),
+            ) = (
+                lifted.get(&subscriber),
+                self.follows.get(row).map(|followed| &followed.follow),
+            )
+            else {
+                continue;
+            };
+            let wire = Spans::exact(value.bytes(), "follow answer", &["follow"])?;
+            let mut items = wire.array("follow")?;
+            for name in versions.keys() {
+                crate::visit(1);
+                let item = items.next().ok_or_else(|| undecoded("follow"))?;
+                zipped.insert(name.clone(), item);
+            }
+        }
+        Ok(zipped)
     }
 
     /// docs/spec/storage/ids.md, Settled
@@ -522,8 +575,9 @@ impl Watch {
             if !held.placing(name) || self.withheld.contains(name) {
                 continue;
             }
+            let results = session.base.latest_results();
             let stands = self.chunks_of(name).any(|(want, open)| {
-                !answered.contains_key(want) && session.base.lift(open.subscriber).is_some()
+                !answered.contains_key(want) && results.stamp(&open.subscriber).is_some()
             });
             if stands {
                 current.push(name.clone());
@@ -590,6 +644,8 @@ impl Watch {
         self.withhold(session, &mut answered, ts)?;
         let (markers_moved, ahead) = self.admit(session, held, &mut answered, &mut transition)?;
         let mut moved = !transition.pages.is_empty() || markers_moved;
+        let lifted = Self::lift(session, &answered);
+        let zipped = self.zipped(&answered, &lifted)?;
         for (want, subscriber) in &answered {
             let writer = match want {
                 Want::Chunks(_, _, writer) | Want::Status(writer, _, Some(_)) => Some(writer),
@@ -606,7 +662,7 @@ impl Watch {
                 },
                 None => None,
             };
-            let value = match (session.base.lift(*subscriber), want) {
+            let value = match (lifted.get(subscriber), want) {
                 (Some(FunctionResult::Value(value)), _) => value,
                 (Some(_), Want::Chunks(name, ..)) => {
                     moved = true;
@@ -636,7 +692,8 @@ impl Watch {
             match want {
                 Want::Chunks(name, _, writer) => {
                     moved = true;
-                    let answer = self.answered(name, value)?;
+                    self.answered(name)?;
+                    let answer = zipped.get(name).ok_or_else(|| undecoded("follow"))?;
                     transition
                         .chunks
                         .push((name.clone(), chunks(answer, Writer(*writer), admission)?));
@@ -930,14 +987,16 @@ impl Watch {
         }
         if let Some(open) = self.open.remove(want) {
             let query = open.subscriber.query();
-            if let Some(wants) = self.queries.get_mut(&query) {
+            let last = self.queries.get_mut(&query).is_none_or(|wants| {
                 wants.remove(want);
-                if wants.is_empty() {
-                    self.queries.remove(&query);
-                    self.back.remove(&query);
-                }
+                wants.is_empty()
+            });
+            // docs/spec/sync/driver.yaml, Follow: a row's fields share its one subscription.
+            if last {
+                self.queries.remove(&query);
+                self.back.remove(&query);
+                session.base.unsubscribe(open.subscriber);
             }
-            session.base.unsubscribe(open.subscriber);
         }
     }
 
@@ -948,13 +1007,26 @@ impl Watch {
         args: Object,
         grant: Option<Grant>,
     ) -> RemoteResult<QueryId> {
+        self.subscribe_all(session, vec![(want, grant)], args)
+    }
+
+    /// docs/spec/sync/driver.yaml, Follow: `wants` read by one subscription of `args`.
+    fn subscribe_all(
+        &mut self,
+        session: &mut Session,
+        wants: Vec<(Want, Option<Grant>)>,
+        args: Object,
+    ) -> RemoteResult<QueryId> {
         let subscriber = session.pull(args.request())?;
         let query = subscriber.query();
         if session.base.latest_results().stamp(&subscriber).is_some() {
             self.unread.insert(query);
         }
-        self.queries.entry(query).or_default().insert(want.clone());
-        self.open.insert(want, Open { subscriber, grant });
+        let reads = self.queries.entry(query).or_default();
+        for (want, grant) in wants {
+            reads.insert(want.clone());
+            self.open.insert(want, Open { subscriber, grant });
+        }
         Ok(query)
     }
 
@@ -1092,13 +1164,8 @@ impl Watch {
             .text("rowId", &row.1)
             .text("writer", &Hex::encode(&writer.0))
             .value("fields", Value::Array(fields));
-        let mut query = None;
-        for (want, grant) in wants.into_iter().zip(grants) {
-            query = Some(self.subscribe(session, want, args.clone(), grant)?);
-        }
-        if let Some(query) = query {
-            self.follows.entry(row).or_default().follow = Follow::Asked { query, versions };
-        }
+        let query = self.subscribe_all(session, wants.into_iter().zip(grants).collect(), args)?;
+        self.follows.entry(row).or_default().follow = Follow::Asked { query, versions };
         Ok(())
     }
 }

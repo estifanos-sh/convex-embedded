@@ -592,8 +592,8 @@ fn visits(dir: &Path, n: usize) -> Result<bool, String> {
         f,
         count(small),
         count(large),
-        "<= 20x",
-        large <= 20 * small.max(1),
+        "<= 12x",
+        large <= 12 * small.max(1),
     );
     held &= report(
         "held: a follow answer of one row's fields",
