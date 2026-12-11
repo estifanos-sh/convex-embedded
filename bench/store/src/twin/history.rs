@@ -18,7 +18,9 @@
 //! synced, the deployment having admitted what it sent since, then a write of that device under
 //! the fresh writer its store takes, and its push (docs/spec/sync/reclaim.yaml, Fresh). An eighth
 //! turns a write now and then into a `flip`: its record is answered applied while the fold
-//! refuses it, which a marker tells the device (docs/spec/fields/log.yaml, Flipped).
+//! refuses it, which a marker tells the device (docs/spec/fields/log.yaml, Flipped). A ninth
+//! draws a restore after a device's push: its store goes back to its last clean copy, then it
+//! writes and pushes (docs/spec/sync/reclaim.yaml, Copies, Taken).
 
 use serde_json::{Value as Json, json};
 
@@ -117,6 +119,10 @@ pub(super) enum Step {
     Fly {
         d: usize,
     },
+    /// docs/spec/sync/reclaim.yaml, Copies
+    Restore {
+        d: usize,
+    },
     /// A write whose record the deployment answers applied and its fold refuses, marked so
     /// (docs/spec/fields/log.yaml, Flipped).
     Flip {
@@ -140,6 +146,7 @@ impl Step {
             | Self::Cut { d }
             | Self::Reconnect { d }
             | Self::Fly { d }
+            | Self::Restore { d }
             | Self::Flip { d, .. } => Some(*d),
             Self::Hosted { .. } | Self::Plain { .. } | Self::Move { .. } | Self::Settle => None,
         }
@@ -158,6 +165,7 @@ impl Step {
             Self::Cut { .. } => Self::Cut { d },
             Self::Reconnect { .. } => Self::Reconnect { d },
             Self::Fly { .. } => Self::Fly { d },
+            Self::Restore { .. } => Self::Restore { d },
             Self::Flip { pick, at, .. } => Self::Flip { d, pick, at },
             Self::Hosted { pick, at, stale } => Self::Hosted { pick, at, stale },
             Self::Plain { pick, at } => Self::Plain { pick, at },
@@ -200,6 +208,7 @@ impl Step {
             Self::Cut { d } => format!("cut d{}", d + 1),
             Self::Reconnect { d } => format!("reconnect d{}", d + 1),
             Self::Fly { d } => format!("fly d{}", d + 1),
+            Self::Restore { d } => format!("restore d{}", d + 1),
             Self::Flip { d, pick, at } => {
                 format!("flip d{} pick={} at={}", d + 1, f(*pick), f(*at))
             }
@@ -227,6 +236,7 @@ impl Step {
             Self::Cut { d } => json!({"t": "cut", "d": d}),
             Self::Reconnect { d } => json!({"t": "reconnect", "d": d}),
             Self::Fly { d } => json!({"t": "fly", "d": d}),
+            Self::Restore { d } => json!({"t": "restore", "d": d}),
             Self::Flip { d, pick, at } => json!({"t": "flip", "d": d, "pick": pick, "at": at}),
         }
     }
@@ -261,6 +271,7 @@ impl Step {
             "cut" => Self::Cut { d },
             "reconnect" => Self::Reconnect { d },
             "fly" => Self::Fly { d },
+            "restore" => Self::Restore { d },
             "flip" => Self::Flip { d, pick, at },
             _ => return None,
         })
@@ -341,6 +352,8 @@ const CUT: f64 = 0.2;
 const WRONGED: f64 = 0.5;
 /// A write's `run` its handler takes as writing more than its ops (`Handler::More`).
 const REPLACED: f64 = 0.8;
+/// A restore after a device's push this often.
+const RESTORE: f64 = 0.08;
 /// A drawn write turned a `flip` this often.
 const FLIP: f64 = 0.1;
 
@@ -425,6 +438,7 @@ impl History {
             steps = prefix;
         }
         steps = Self::cut(seed, steps);
+        steps = Self::restored(seed, steps);
         let mut eighth = Random::new(seed ^ 0x666c_6970);
         for step in &mut steps {
             if let Step::Write { d, pick, at, .. } = *step
@@ -536,6 +550,33 @@ impl History {
             }
         }
         cut
+    }
+
+    /// `steps` with a restore after a device's push this often, and a write and a push of that
+    /// device at once (docs/spec/sync/reclaim.yaml, Copies, Taken).
+    fn restored(seed: u32, steps: Vec<Step>) -> Vec<Step> {
+        let ninth = &mut Random::new(seed ^ 0x7265_7374);
+        let mut restored = Vec::with_capacity(steps.len() + steps.len() / 4);
+        for step in steps {
+            let pushed = match step {
+                Step::Push { d, .. } => Some(d),
+                _ => None,
+            };
+            restored.push(step);
+            if let Some(d) = pushed
+                && ninth.next() < RESTORE
+            {
+                restored.push(Step::Restore { d });
+                restored.push(Step::Write {
+                    d,
+                    pick: ninth.next(),
+                    at: ninth.next(),
+                    run: 0.0,
+                });
+                restored.push(Step::Push { d, stale: 0 });
+            }
+        }
+        restored
     }
 
     /// The call inserting a born row: device 1's writes, its call on the wire, and the writes it

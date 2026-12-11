@@ -224,5 +224,12 @@
     "seed": 98,
     "owner": "wfollow",
     "cause": "reads or writes more documents of the table than the operation touches, the bound named in bench/oracle/costs.ts TOUCHED (principles.Cost)"
+  },
+  {
+    "side": "device",
+    "class": "read | d2's view after its push | order: _ was written before _, shown after",
+    "seed": 279,
+    "owner": "wtwintaken",
+    "cause": "docs/spec/sync/reclaim.yaml, Taken: a restore to an older copy makes a record answered taken; its rotation re-mints it under the fresh writer and a push applies it; a power cut takes that landing back and the store, its marker set, draws another fresh writer; a write anchored on the re-minted record then shows ahead of it after the resent record lands (shrunk: 8 steps, d2 alone acting). Each of: no cut, a crash in place of the cut, no second push, or the write before the cut, turns it green. Undetermined whether the twin's hand rotation (UNTAKEN, retake and rotate on its in-memory field) or the held re-mint orders it; no write is lost (Principle 5 holds); the red is Principle 4, reads deterministic"
   }
 ]
