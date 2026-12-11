@@ -25,6 +25,7 @@ import type {
   Suspended,
 } from "../../../../docs/spec/runtime/tabs.yaml";
 import { Signal } from "../../src/lib/signal";
+import { Trace } from "../../src/client/trace";
 import type { WorkerPage } from "../../src/worker/runtime";
 
 const BUNDLE = new BundleIdentity("m", "s");
@@ -317,6 +318,7 @@ class Core {
     const runtime: Worker = Object.create(Worker.prototype);
     Object.assign(runtime, {
       pages: new Signal<WorkerPage | undefined>(undefined),
+      trace: new Trace("walker"),
       state: "open",
       abandon: () => this.die(),
       drop: () => this.die(),
