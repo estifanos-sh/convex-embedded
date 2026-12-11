@@ -6,11 +6,11 @@ final class Node {
     case null
     case bool(Bool)
     case number(Double)
-    /// Spelled with neither fraction nor exponent within 64 bits: exact, as `JSONDecoder` reads it.
+    /// docs/spec/runtime/swift.yaml, Tree
     case integer(UInt64, negative: Bool)
     case string(String)
     case array([Node])
-    /// Sorted by key: a dictionary's buckets would hold each object half empty.
+    /// docs/spec/runtime/swift.yaml, Tree
     case object([Field])
   }
 
@@ -19,8 +19,7 @@ final class Node {
   struct Unlanded: Error {}
 
   fileprivate(set) var kind: Kind
-  /// What each type decoded it to, which a later decode of that type reaches again while it
-  /// stays held; or, on an array until a decode reads it, the decoded node an edit made it for.
+  /// docs/spec/runtime/swift.yaml, Decoded
   fileprivate var decoded: Decodes?
 
   init(_ kind: Kind) {
@@ -34,8 +33,7 @@ final class Node {
     decoded = held.made.isEmpty ? held : Decodes(replacing: old)
   }
 
-  /// The value `encoded` encodes, read straight from the value encoding into the tree of its Convex
-  /// JSON, with no JSON written or parsed between.
+  /// docs/spec/runtime/swift.yaml, Tree
   static func read(_ encoded: [UInt8]) throws -> Node {
     try encoded.withUnsafeBufferPointer { bytes in
       var values = Values(bytes)
@@ -43,7 +41,7 @@ final class Node {
     }
   }
 
-  /// Its Convex JSON as `storage::json::write` spells it.
+  /// docs/spec/runtime/swift.yaml, Tree
   func json(capacity: Int) -> String {
     var out: [UInt8] = []
     out.reserveCapacity(capacity)
@@ -83,7 +81,7 @@ final class Node {
     out.append(UInt8(ascii: "\""))
   }
 
-  /// A bridged string's bytes read once through its contiguous storage, not per byte.
+  /// docs/spec/runtime/swift.yaml, Tree
   private static func quoted(_ text: some Sequence<UInt8>, _ out: inout [UInt8]) {
     for byte in text {
       let escaped: UInt8? =
@@ -172,8 +170,7 @@ final class Node {
     }
   }
 
-  /// `self` with `edits` landed over it, `puts` the values they put, copying a container the first
-  /// time one of them touches it and writing it in place after (docs/spec/queries/watches.yaml, Shared).
+  /// docs/spec/queries/watches.yaml, Shared; docs/spec/runtime/swift.yaml, Copied
   func landing(_ edits: [Wire.WatchEdit], _ puts: Node, in landing: inout Applied) throws -> Node {
     guard case .array(let puts) = puts.kind else { throw Unlanded() }
     var next = 0
@@ -259,7 +256,7 @@ final class Node {
     return items[index]
   }
 
-  /// Writes through a copy of the buffer only when something else still holds it, so the case's own reference goes first.
+  /// docs/spec/runtime/swift.yaml, Copied
   private func put(_ at: Int, _ key: String, _ node: Node?, replacing found: Bool) {
     guard case .object(var fields) = kind else { return }
     kind = .null
@@ -299,10 +296,7 @@ final class Node {
   }
 }
 
-/// What one landing wrote: a container is copied the first time an edit touches it, keyed by
-/// identity, and written in place after; an array it splices is built once, left to right, across
-/// every splice the core addresses to it, each in the positions the ones before it leave
-/// (docs/spec/queries/watches.yaml, Shared).
+/// docs/spec/queries/watches.yaml, Shared; docs/spec/runtime/swift.yaml, Copied
 struct Applied {
   private final class Text {
     let node: Node
@@ -323,15 +317,15 @@ struct Applied {
     }
   }
 
-  /// Held so a written container's identity stays its own until the landing ends.
+  /// docs/spec/runtime/swift.yaml, Copied
   private var written: [ObjectIdentifier: Node] = [:]
   private var cursors: [ObjectIdentifier: Cursor] = [:]
-  /// The work counted: containers made, and references placed in them.
+  /// docs/spec/runtime/swift.yaml, Copied
   private(set) var containers = 0
   fileprivate(set) var references = 0
-  /// UTF-16 units a text edit converted or built, apart from the ones it addresses.
+  /// docs/spec/runtime/swift.yaml, Copied
   fileprivate(set) var units = 0
-  /// A string a landing edits is held as UTF-16, the core's addressing, and made a `String` once when the landing ends.
+  /// docs/spec/runtime/swift.yaml, Copied
   private var texts: [ObjectIdentifier: Text] = [:]
 
   fileprivate mutating func writable(_ node: Node) -> Node {
@@ -457,7 +451,7 @@ extension Array: Spliced where Element: Decodable {
     try elements(items, items.indices, decoder.path.link, decoder) { _ in nil }
   }
 
-  /// A loop, not `map`: unspecialized, `map`'s throwing closure boxes each item it returns.
+  /// docs/spec/runtime/swift.yaml, Decoded
   private static func elements(
     _ items: [Node], _ range: Range<Int>, _ link: Link, _ decoder: TreeDecoder, _ held: (Node) -> Element?
   ) throws -> [Element] {
@@ -488,7 +482,7 @@ extension Array: Spliced where Element: Decodable {
 }
 
 extension Array {
-  /// Writing into a shared buffer copies it to one of twice its capacity.
+  /// docs/spec/runtime/swift.yaml, Copied
   fileprivate func spliced(_ at: Int, _ end: Int, _ put: some Collection<Element>) -> [Element] {
     var made: [Element] = []
     made.reserveCapacity(count - (end - at) + put.count)
@@ -499,11 +493,7 @@ extension Array {
   }
 }
 
-/// The value encoding (`Value` in `crates/value`) read straight into nodes, each the node of the
-/// Convex JSON `storage::json::write` spells of it: an `Int64`, bytes, a float JSON
-/// has no number for and a pending commit timestamp as their tagged objects, a minted id as the
-/// text it spells, and a float an integer wherever that JSON spells it with neither fraction nor
-/// exponent within 64 bits. A run of records (`Tag::RECORDS`) is refused, as that JSON refuses it.
+/// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/swift.yaml, Tree
 private struct Values {
   private enum Tag {
     static let null: UInt8 = 0
@@ -530,7 +520,7 @@ private struct Values {
     self.bytes = bytes
   }
 
-  /// What `JSONSerialization` throws for text it cannot read.
+  /// docs/spec/runtime/swift.yaml, Tree
   private static var corrupt: CocoaError { CocoaError(.propertyListReadCorrupt) }
 
   mutating func document() throws -> Node {
@@ -557,7 +547,7 @@ private struct Values {
     }
   }
 
-  /// A length, which counts bytes still to come.
+  /// docs/spec/runtime/swift.yaml, Tree
   private mutating func count() throws -> Int {
     let count = try varint()
     guard count <= UInt64(bytes.count - at) else { throw Values.corrupt }
@@ -622,9 +612,7 @@ private struct Values {
     Node(.object([(key: tag, node: Node(.string(bytes.base64EncodedString())))]))
   }
 
-  /// `value` as the node of the number `storage::json::number` spells, or its `$float` where
-  /// JSON has none: an integral double below 2^53 is that integer, and one up to 2^64 the integer
-  /// its shortest round-tripping digits spell, as JavaScript writes it and `JSONDecoder` reads it.
+  /// docs/spec/runtime/swift.yaml, Tree
   private static func number(_ value: Double, _ raw: UnsafeBufferPointer<UInt8>) -> Node {
     if value == 0, value.sign == .plus { return Node(.integer(0, negative: false)) }
     guard value.isFinite, value != 0 else { return tagged("$float", Data(raw)) }
@@ -645,8 +633,7 @@ private struct Values {
     return Node(.integer(whole, negative: value < 0))
   }
 
-  /// The text of the id of `table` whose sixteen bytes are `bits` (`Minted` in `crates/value`):
-  /// the table, `|`, the bytes' digits, then a Fletcher-16 of the table and the bytes, low first.
+  /// docs/spec/runtime/swift.yaml, Tree
   private static func minted(_ table: UnsafeBufferPointer<UInt8>, _ bits: UnsafeBufferPointer<UInt8>) -> String {
     var (low, high): (UInt8, UInt8) = (0, 0)
     var text: [UInt8] = []
@@ -688,7 +675,7 @@ private final class Decoded<T> {
   }
 }
 
-/// A coding path as parent links, its keys built only when asked for, as `JSONDecoder` keeps its own.
+/// docs/spec/runtime/swift.yaml, Decoded
 private final class Link {
   static let root = Link(nil, nil)
 
@@ -701,7 +688,7 @@ private final class Link {
   }
 }
 
-/// Two words: a `TreeDecoder` fits an existential's inline buffer, so passing it as a `Decoder` boxes nothing.
+/// docs/spec/runtime/swift.yaml, Decoded
 private enum Path {
   case keys(Link)
   case item(Link, Int)
@@ -732,8 +719,7 @@ private enum Path {
   }
 }
 
-/// Reads as `JSONDecoder` with its default strategies. Three words, an existential's inline buffer: a
-/// fourth boxes every decoder passed as a `Decoder` (asserted in `Node.decode`).
+/// docs/spec/runtime/swift.yaml, Decoded
 private struct TreeDecoder: Decoder {
   let node: Node
   let path: Path

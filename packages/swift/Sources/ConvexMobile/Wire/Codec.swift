@@ -1,33 +1,31 @@
 import Foundation
 
-/// The binding's types and codec (`crates/binding`), generated into `Wire.swift` beside this
-/// runtime, which reads and writes the encoding's primitives.
+/// docs/spec/runtime/swift.yaml, Codec
 enum Wire {}
 
 extension Wire {
-  /// Bytes that are not the canonical encoding of what they were read as.
+  /// docs/spec/runtime/swift.yaml, Codec
   struct Malformed: Error {
     let message: String
   }
 
-  /// The failure a core reply reports.
+  /// docs/spec/runtime/swift.yaml, Codec
   struct Refused: Error {
     let failure: Failure
   }
 
-  /// A Convex value as its encoding (`crates/value`): the core reads the arguments' Convex JSON
-  /// (`cem_json_read`), and the host reads the encoding straight into its tree (`Node.read`).
+  /// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/swift.yaml, Codec
   struct Value {
     var encoded: [UInt8]
   }
 
-  /// How a call reaches the core: its encoded request, answered by its encoded reply.
+  /// docs/spec/runtime/calls.yaml, Protocol
   protocol Transport {
     func call(_ request: [UInt8]) async throws -> [UInt8]
   }
 
   enum Reply {
-    /// The answer a reply carries, read by `read`, or the failure it reports thrown.
+    /// docs/spec/runtime/swift.yaml, Codec
     static func read<T>(_ bytes: [UInt8], _ read: (Reader) throws -> T) throws -> T {
       let input = Reader(bytes)
       if try input.tag(2) == 1 { throw Refused(failure: try Wire.readFailure(input)) }
@@ -37,7 +35,7 @@ extension Wire {
     }
   }
 
-  /// The value encoding's tags, as `crates/value/src/tag.rs` declares them.
+  /// docs/spec/runtime/value.yaml, Encoded; docs/spec/runtime/swift.yaml, Codec
   fileprivate enum Tag {
     static let null: UInt8 = 0
     static let int64: UInt8 = 1
@@ -52,10 +50,9 @@ extension Wire {
     static let id: UInt8 = 10
   }
 
-  /// The encoder of the call protocol: one growing buffer every value appends to.
+  /// docs/spec/runtime/swift.yaml, Codec
   final class Writer {
-    /// Room for the inputs a host gives one at a time, so the one that carries a seed is written
-    /// without the buffer moving and leaving a copy of it behind.
+    /// docs/spec/runtime/swift.yaml, Codec
     private var buffer: [UInt8] = []
 
     init() { buffer.reserveCapacity(64) }
@@ -64,7 +61,7 @@ extension Wire {
 
     func bool(_ value: Bool) { buffer.append(value ? 1 : 0) }
 
-    /// An unsigned varint: minimal LEB128.
+    /// docs/spec/runtime/value.yaml, Integers
     private func varint(_ value: UInt64) {
       var rest = value
       while rest >= 0x80 {
@@ -76,7 +73,7 @@ extension Wire {
 
     func u32(_ value: UInt32) { varint(UInt64(value)) }
 
-    /// A signed 64-bit integer, zigzag encoded.
+    /// docs/spec/runtime/value.yaml, Integers
     func i64(_ value: Int64) { varint(UInt64(bitPattern: (value << 1) ^ (value >> 63))) }
 
     func f64(_ value: Double) {
@@ -100,7 +97,7 @@ extension Wire {
       for item in items { try write(item) }
     }
 
-    /// A map's entries in ascending order of their keys' UTF-8 bytes.
+    /// docs/spec/runtime/value.yaml, Encoded
     func map<T>(_ values: [String: T], _ write: (T) throws -> Void) throws {
       varint(UInt64(values.count))
       for key in values.keys.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
@@ -116,7 +113,7 @@ extension Wire {
     }
   }
 
-  /// The strict decoder of the call protocol: bytes that are not the canonical encoding are refused.
+  /// docs/spec/runtime/swift.yaml, Codec
   final class Reader {
     private let message: [UInt8]
     private var at = 0
@@ -147,7 +144,7 @@ extension Wire {
       return byte == 1
     }
 
-    /// An unsigned varint as `crates/value` reads one: minimal LEB128 within 64 bits.
+    /// docs/spec/runtime/value.yaml, Integers
     private func varint() throws -> UInt64 {
       var value: UInt64 = 0
       for group in 0..<10 {
@@ -217,7 +214,7 @@ extension Wire {
       return values
     }
 
-    /// A map whose keys stand in ascending order of their UTF-8 bytes.
+    /// docs/spec/runtime/value.yaml, Encoded
     func map<T>(_ read: () throws -> T) throws -> [String: T] {
       let count = try count()
       var values: [String: T] = [:]
@@ -237,7 +234,7 @@ extension Wire {
       try bool() ? try read() : nil
     }
 
-    /// One value's encoding, its extent read by its tags; the core validates what it holds.
+    /// docs/spec/runtime/swift.yaml, Codec
     func value() throws -> Value {
       let start = at
       try skip(depth: 0)

@@ -1,18 +1,10 @@
-//
-//  Encoding.swift
-//  ConvexMobile
-//
-//  Created by Christian Wyglendowski on 10/1/24.
-//
+// docs/spec/runtime/swift.yaml, Shape
 
 import Foundation
 
-/// A value a client call takes as an argument, written as Convex JSON.
-///
-/// An integer is a Convex `Int64` (`{"$integer": ...}`), a `Float` or `Double` a Convex `Float64`
-/// (NaN and the infinities as `{"$float": ...}`), and dictionaries and arrays nest.
+/// docs/spec/runtime/swift.yaml, Encodable
 public protocol ConvexEncodable {
-  /// The value's Convex JSON text.
+  /// docs/spec/runtime/swift.yaml, Encodable
   func convexEncode() throws -> String
 }
 

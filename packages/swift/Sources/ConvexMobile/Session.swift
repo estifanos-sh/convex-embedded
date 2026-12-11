@@ -1,8 +1,7 @@
 import Combine
 import Foundation
 
-/// Why the latest link of a session was refused: an `EMBEDDED_PEER_REFUSED` reason
-/// (docs/spec/sync/peers.yaml, Gated).
+/// docs/spec/sync/peers.yaml, Gated
 public enum PeerRefusal: String, Equatable, Hashable, Sendable {
   case contract
   case schema
@@ -10,20 +9,15 @@ public enum PeerRefusal: String, Equatable, Hashable, Sendable {
   case limit
 }
 
-/// Where a ``Session`` stands: open, with the member links whose handshake completed and the
-/// reason the latest link was refused until a link opens, nil for none; or closed.
+/// docs/spec/runtime/swift.yaml, Session
 public enum SessionState: Equatable, Hashable, Sendable {
   case open(links: Int, refused: PeerRefusal?)
   case closed
 }
 
-/// A room this device is seated in (docs/spec/sync/peers.yaml, Observed): its audience row's id,
-/// and each member account but this device alone, by the user id its verified keyring log names,
-/// never the deployment's word; `deepest`, the device the room's unheld reference of greatest
-/// depth blames (Checked), evidence and never proof, nil while none is held; and `convicted`, each
-/// device a fork proof this device holds convicts (Forked).
+/// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
 public struct PeerRoom: Equatable, Hashable, Sendable {
-  /// A device the report names: its user and its key, as `keys.devices()` lists it.
+  /// docs/spec/runtime/swift.yaml, Rooms
   public struct Device: Equatable, Hashable, Sendable {
     public let user: String
     public let device: String
@@ -47,9 +41,7 @@ public struct PeerRoom: Equatable, Hashable, Sendable {
   }
 }
 
-/// How far a member's edits have reached this device: the turns of its devices this device holds
-/// and those it has heard of, and `via`, the user whose device carries them to this one (the
-/// member itself when linked directly), nil while no link does.
+/// docs/spec/sync/peers.yaml, Fingers; docs/spec/runtime/swift.yaml, Rooms
 public struct PeerMember: Equatable, Hashable, Sendable {
   public let user: String
   public let held: Int
@@ -64,25 +56,15 @@ public struct PeerMember: Equatable, Hashable, Sendable {
   }
 }
 
-/// A session this device shares with its principal's other signed-in devices, the devices its
-/// account's keyring names (docs/spec/sync/peers.yaml, Scope): while any session of the
-/// store is open, each write of this device reaches the members it links to as it lands, and
-/// theirs reach it, before the deployment answers; every link is found and dialed by the device
-/// itself, and nothing a member does changes what the deployment decides.
-///
-/// Not in convex-swift; the TypeScript client's `Session` from `@estifanos-sh/convex-embedded/peer`.
-/// Its links reach members on the local network through Bonjour, which needs the app's
-/// `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in `NSBonjourServices`.
+/// docs/spec/sync/peers.yaml, Scope; docs/spec/runtime/swift.yaml, Session
 public final class Session: @unchecked Sendable {
   private let client: MobileConvexClient
   private let current: CurrentValueSubject<SessionState, Never>
-  /// Guards `phase` and every send to `current`, so the state a handle reports moves with its phase;
-  /// recursive because a subscriber may close the handle from the send it hears.
+  /// docs/spec/runtime/swift.yaml, Session
   private let lock = NSRecursiveLock()
   private var phase = Phase.asked
 
-  /// Where this handle stands: open before its subscription to the store's `shared` is made, open
-  /// following it, or closed.
+  /// docs/spec/runtime/swift.yaml, Session
   private enum Phase {
     case asked
     case open(AnyCancellable)
@@ -98,37 +80,29 @@ public final class Session: @unchecked Sendable {
     }
   }
 
-  /// The state of this open handle as the store's `shared` names it: open while it is, whatever
-  /// the core last told, since only the last handle's close closes the store's session.
+  /// docs/spec/runtime/swift.yaml, Session
   private static func opened(_ shared: SessionState) -> SessionState {
     guard case .open = shared else { return .open(links: 0, refused: nil) }
     return shared
   }
 
-  /// Opens a session of `client`'s store, returned once its core holds the handle; it never waits
-  /// on a peer, the network or sign-in. From then on, once its account's keyring names this
-  /// device, each write it makes is shared.
-  ///
-  /// - Throws: ``ClientError/EmbeddedError(msg:code:refusal:)`` `EMBEDDED_CLOSED` for a client
-  ///   already closed.
+  /// docs/spec/runtime/swift.yaml, Session
   public static func open(_ client: ConvexClient) async throws -> Session {
     let embedded = client.ffiClient
     return Session(client: embedded, device: try await embedded.share(true))
   }
 
-  /// Where the session stands now.
+  /// docs/spec/runtime/swift.yaml, Session
   public func state() -> SessionState {
     current.value
   }
 
-  /// Publishes the session's state: the current one first, then each move.
+  /// docs/spec/runtime/swift.yaml, Session
   public func watchState() -> AnyPublisher<SessionState, Never> {
     current.eraseToAnyPublisher()
   }
 
-  /// Closes this handle of the session, returned once its core let it go; the last one's close
-  /// unseats its account scope, so another device's write the deployment has not answered shows
-  /// no more (docs/spec/sync/peers.yaml, Scope). A second close returns at once.
+  /// docs/spec/sync/peers.yaml, Scope; docs/spec/runtime/swift.yaml, Session
   public func close() async {
     let was = lock.withLock { () -> Phase in
       let was = phase

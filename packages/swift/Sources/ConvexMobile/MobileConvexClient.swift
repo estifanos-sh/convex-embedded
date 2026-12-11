@@ -1,24 +1,13 @@
 import Combine
 import Foundation
 
-/// The client ``ConvexClient`` marshals to, over this device's store: queries, mutations and
-/// actions run in the core on the device against its durable store, and replicate with the
-/// deployment `deploymentUrl` names. An empty `deploymentUrl` is a device with no deployment, which
-/// runs only its device-only functions.
-///
-/// The store opens on the first call, as the deployment's client connects on its first.
+/// docs/spec/runtime/swift.yaml, Routed, Started
 public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Sendable {
   private let opening: Opener
-  /// The landing this client was last handed, which its mutations name
-  /// (docs/spec/fields/base.yaml, Device).
+  /// docs/spec/fields/base.yaml, Device
   private let taken = Taken()
 
-  /// A client of the store `store` names, replicating with `deploymentUrl`.
-  ///
-  /// - Parameters:
-  ///   - clientId: The `Convex-Client` header the replication socket sends.
-  ///   - webSocketStateSubscriber: Told of each change of the replication socket's state, from the
-  ///     first call on.
+  /// docs/spec/runtime/swift.yaml, Shape, Connection
   public init(
     deploymentUrl: String, clientId: String, webSocketStateSubscriber: WebSocketStateSubscriber?,
     store: EmbeddedStore = .default, exporter: (any SpanExporter)? = nil
@@ -28,25 +17,22 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
       subscriber: webSocketStateSubscriber, store: store, taken: taken, exporter: exporter)
   }
 
-  /// Runs the query `name` once, on the device or the deployment where it is placed.
+  /// docs/spec/runtime/swift.yaml, Routed
   public func query(name: String, args: [String: String]) async throws -> String {
     try await run(.query, name, args).json(capacity: 256)
   }
 
-  /// Runs the mutation `name`: a replicated or device-only one answers once committed to the
-  /// store's file, online or offline; a plain Convex one once the deployment answers.
+  /// docs/spec/runtime/swift.yaml, Routed
   public func mutation(name: String, args: [String: String]) async throws -> String {
     try await run(.mutation, name, args).json(capacity: 256)
   }
 
-  /// Runs the action `name`: a device-only one on the device, a Convex one on the deployment, once,
-  /// failing `EMBEDDED_OFFLINE` when it cannot be reached.
+  /// docs/spec/runtime/swift.yaml, Routed
   public func action(name: String, args: [String: String]) async throws -> String {
     try await run(.action, name, args).json(capacity: 256)
   }
 
-  /// Holds the query `name` for `subscriber`: online, its first result is the deployment's copy, and
-  /// nothing is delivered until it lands; offline, results come from the store.
+  /// docs/spec/runtime/swift.yaml, Published
   public func subscribe(name: String, args: [String: String], subscriber: QuerySubscriber)
     async throws -> SubscriptionHandle
   {
@@ -67,19 +53,17 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// Authenticates every call made after it with `token`, or as no one when it is nil; the device
-  /// keeps each identity's rows and writes apart.
+  /// docs/spec/runtime/swift.yaml, Authed
   public func setAuth(token: String?) async throws {
     try await install(token.map { held in { _ in held } })
   }
 
-  /// Authenticates every call made after it with the tokens `provider` fetches, asked again with
-  /// `forceRefresh` when the deployment needs a fresh one, or as no one when it is nil.
+  /// docs/spec/runtime/swift.yaml, Authed
   public func setAuthCallback(provider: AuthTokenProvider?) async throws {
     try await install(provider.map { held in { refresh in try await held.fetchToken(forceRefresh: refresh) } })
   }
 
-  /// Returns once every write committed before it is durable on the device, surviving a power cut.
+  /// docs/spec/runtime/swift.yaml, Flushed
   public func flush() async throws {
     let device = try await opening.device()
     do {
@@ -89,9 +73,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// Drops the stored rows of the signed-in user, or of the signed-out partition when no one is
-  /// signed in: their tables, field copies and ids. Writes not yet sent stay in the outbox and sync
-  /// when the deployment is reachable; nothing is lost. Other users' partitions are untouched.
+  /// docs/spec/runtime/swift.yaml, Cleared
   public func clear() async throws {
     let device = try await opening.device()
     do {
@@ -101,8 +83,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// Closes the store once every write is durable and ends replication; the store settles every
-  /// call in flight as it closes, and a later call fails `EMBEDDED_CLOSED`.
+  /// docs/spec/runtime/swift.yaml, Closed
   public func close() async throws {
     do {
       try await opening.close()
@@ -111,8 +92,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// Opens one handle of the store's session, or closes one, returned once the core took it with
-  /// the device the store runs on (docs/spec/sync/peers.yaml, Members).
+  /// docs/spec/sync/peers.yaml, Members; docs/spec/runtime/swift.yaml, Session
   func share(_ open: Bool) async throws -> Host {
     let device = try await opening.device()
     do {
@@ -123,8 +103,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     return device
   }
 
-  /// The rooms of the core's `peers` report, each one it sends while subscribed: the core walks
-  /// the report only while a subscriber observes it (docs/spec/sync/peers.yaml, Observed).
+  /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   func peers() -> AnyPublisher<[PeerRoom], Never> {
     let opening = opening
     return Deferred {
@@ -153,8 +132,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// The tree of what the call `name` returned, which ``ConvexClient`` decodes as it decodes a
-  /// subscription's, with no JSON written or parsed between.
+  /// docs/spec/runtime/swift.yaml, Tree, Decoded
   func run(_ kind: Wire.CallKind, _ name: String, _ args: [String: String]) async throws -> Node {
     let landed = kind == .mutation ? taken.make() : nil
     let device: Host
@@ -173,7 +151,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// The arguments' value encoding: one object of the JSON text of each, read by the core.
+  /// docs/spec/runtime/swift.yaml, Codec
   private static func encode(_ args: [String: String]) throws -> [UInt8] {
     var text = "{"
     for (name, json) in args {
@@ -187,7 +165,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// The Convex JSON of the value `encoded` encodes, as `storage::json::write` spells it.
+  /// docs/spec/runtime/swift.yaml, Tree
   private static func json(_ node: Node, _ encoded: [UInt8]) -> String {
     node.json(capacity: encoded.count + encoded.count / 2)
   }
@@ -204,7 +182,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     }
   }
 
-  /// What a handler threw: a `ConvexError` with its data, or a typed error with its message.
+  /// docs/spec/runtime/swift.yaml, Thrown
   fileprivate static func thrown(_ failure: Wire.Failure) throws -> ClientError {
     guard let data = failure.data else {
       if let code = failure.code { return coded(code, failure.message, failure.refusal) }
@@ -214,7 +192,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     return .ConvexError(data: json(node, data.encoded))
   }
 
-  /// The message and data a subscriber's `onError` takes for what a handler threw.
+  /// docs/spec/runtime/swift.yaml, Thrown
   fileprivate static func held(_ failure: Wire.Failure) throws -> (String, String?) {
     guard let data = failure.data else { return (failure.message, nil) }
     let node = try Node.read(data.encoded)
@@ -227,8 +205,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
     .EmbeddedError(msg: message, code: EmbeddedErrorCode(rawValue: code) ?? .invariant, refusal: refusal)
   }
 
-  /// What a subscriber hears for a watch's failed answer: Convex's server error, or a typed error
-  /// with its code and refusal.
+  /// docs/spec/runtime/swift.yaml, Thrown
   fileprivate static func serverError(_ failure: Wire.Failure) -> ClientError {
     failure.code.map { coded($0, failure.message, failure.refusal) } ?? .ServerError(msg: failure.message)
   }
@@ -247,7 +224,7 @@ public final class MobileConvexClient: MobileConvexClientProtocol, @unchecked Se
   }
 }
 
-/// The client's device, opened once by its first call and let go of by `close`.
+/// docs/spec/runtime/swift.yaml, Started, Closed
 private actor Opener {
   private let deployment: Deployment?
   private let subscriber: WebSocketStateSubscriber?
@@ -256,9 +233,7 @@ private actor Opener {
   private let exporter: (any SpanExporter)?
   private var phase = Phase.idle
 
-  /// Where the client's device stands, on this actor: not opened yet, its open asked, open, or
-  /// fenced by the close that `done` ends, which every later close awaits
-  /// (docs/spec/storage/close.md, Settled).
+  /// docs/spec/storage/close.md, Settled; docs/spec/runtime/swift.yaml, Started, Closed
   private enum Phase {
     case idle
     case asked(Task<Host, Error>)
@@ -342,8 +317,7 @@ private actor Opener {
     }
   }
 
-  /// Closes the device once, whether it is open or its open is still asked; a second close awaits
-  /// the first and answers as it did.
+  /// docs/spec/runtime/swift.yaml, Closed
   func close() async throws {
     let done: Task<Void, Error>
     switch phase {
@@ -364,16 +338,14 @@ private actor Opener {
   }
 }
 
-/// A subscriber that hears a typed failure whole, rather than as the message and data
-/// `QuerySubscriber.onError` takes, which drop its code.
+/// docs/spec/runtime/swift.yaml, Thrown
 protocol TypedSubscriber: QuerySubscriber {
   func onError(_ error: ClientError)
-  /// Decodes `node` now, off the main thread, reusing what its held parts decoded to, and answers
-  /// what sends it.
+  /// docs/spec/runtime/swift.yaml, Decoded
   func decoded(node: Node) -> () -> Void
 }
 
-/// A subscription's handler: a typed subscriber decodes the tree, any other reads Convex JSON.
+/// docs/spec/runtime/swift.yaml, Followed
 private final class Watcher: Follower {
   /// docs/spec/queries/watches.yaml, Unheld
   private enum Hold {
@@ -448,7 +420,7 @@ private final class Watcher: Follower {
 }
 
 extension ConnectionState {
-  /// The core's report, less what Convex's `ConnectionState` does not carry.
+  /// docs/spec/runtime/swift.yaml, Connection
   init(_ status: Wire.Status) {
     self.init(
       hasInflightRequests: status.hasInflightRequests,

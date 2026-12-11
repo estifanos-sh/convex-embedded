@@ -39,7 +39,7 @@
     "packages/platforms/react-native/android": 73,
     "packages/platforms/react-native/cpp": 0,
     "packages/platforms/react-native/ios": 0,
-    "packages/swift": 792
+    "packages/swift": 0
   },
   "dead": [
     "engineering/lexicon.yaml#Client",

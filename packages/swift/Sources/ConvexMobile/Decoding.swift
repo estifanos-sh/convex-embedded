@@ -1,13 +1,8 @@
-//
-//  Decoding.swift
-//  ConvexMobile
-//
-//  Created by Christian Wyglendowski on 10/1/24.
-//
+// docs/spec/runtime/swift.yaml, Shape
 
 import Foundation
 
-/// Decodes a Convex `Int64` (`{"$integer": ...}`) into a Swift integer.
+/// docs/spec/runtime/swift.yaml, Encodable
 @propertyWrapper
 public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   public var wrappedValue: IntegerType
@@ -30,7 +25,7 @@ public struct ConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   }
 }
 
-/// Decodes an optional Convex `Int64`, nil when its key is absent or null.
+/// docs/spec/runtime/swift.yaml, Encodable
 @propertyWrapper
 public struct OptionalConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equatable {
   public var wrappedValue: IntegerType?
@@ -54,8 +49,7 @@ public struct OptionalConvexInt<IntegerType: FixedWidthInteger>: Decodable, Equa
   }
 }
 
-/// Decodes a Convex `Float64`, including NaN and the infinities Convex JSON writes as
-/// `{"$float": ...}`.
+/// docs/spec/runtime/swift.yaml, Encodable
 @propertyWrapper
 public struct ConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: Decodable, Equatable
 {
@@ -83,7 +77,7 @@ public struct ConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: D
   }
 }
 
-/// Decodes an optional Convex `Float64`, nil when its key is absent or null.
+/// docs/spec/runtime/swift.yaml, Encodable
 @propertyWrapper
 public struct OptionalConvexFloat<FloatingPointType: BinaryFloatingPoint & Decodable>: Decodable,
   Equatable
@@ -114,7 +108,7 @@ public struct OptionalConvexFloat<FloatingPointType: BinaryFloatingPoint & Decod
   }
 }
 
-// This allows for decoding OptionalConvex[Int|Float] when the associated key isn't present in the payload.
+// docs/spec/runtime/swift.yaml, Encodable
 extension KeyedDecodingContainer {
   public func decode<T>(_ type: OptionalConvexInt<T>.Type, forKey key: Self.Key) throws
     -> OptionalConvexInt<T>

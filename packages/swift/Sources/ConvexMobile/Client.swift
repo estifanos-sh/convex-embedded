@@ -1,21 +1,16 @@
 import Foundation
 
-// The types convex-swift takes from its UniFFI module (`Sources/UniFFI/convexmobile.swift`),
-// declared here with the same names and shapes, so code written against convex-swift compiles
-// against this package unchanged.
+// docs/spec/runtime/swift.yaml, Shape
 
-/// The error a client call or subscription fails with.
+/// docs/spec/runtime/swift.yaml, Thrown
 public enum ClientError {
-  /// A failure of the client itself, such as a subscription that could not start or a value that
-  /// could not be decoded.
+  /// docs/spec/runtime/swift.yaml, Thrown
   case InternalError(msg: String)
-  /// A `ConvexError` a function's handler threw, on the device or the deployment; `data` is the
-  /// JSON text of its data.
+  /// docs/spec/runtime/swift.yaml, Thrown
   case ConvexError(data: String)
-  /// Any other error a function's handler threw, with its message.
+  /// docs/spec/runtime/swift.yaml, Thrown
   case ServerError(msg: String)
-  /// A failure that carries one of Convex Embedded's error codes, and the refusal it names when
-  /// it names one. Not in convex-swift; switch on `code`, never on `msg`.
+  /// docs/spec/runtime/swift.yaml, Thrown
   case EmbeddedError(msg: String, code: EmbeddedErrorCode, refusal: String?)
 }
 
@@ -27,60 +22,55 @@ extension ClientError: Foundation.LocalizedError {
   }
 }
 
-/// The state of the WebSocket connection to the deployment.
+/// docs/spec/runtime/swift.yaml, Connection
 public enum WebSocketState {
-  /// The replication session's socket is open.
+  /// docs/spec/runtime/swift.yaml, Connection
   case connected
-  /// The socket is not open: connecting, waiting on the reconnect backoff, or offline.
-  // convex-swift's own `WebSocketState`, spelled as the SDK spells it.
-  // ast-grep-ignore: no-ing-name-swift
+  /// docs/spec/runtime/swift.yaml, Connection
+  // ast-grep-ignore: no-ing-name-swift -- docs/spec/runtime/swift.yaml, Shape
   case connecting
 }
 
 extension WebSocketState: Equatable, Hashable {}
 
-/// Convex's `ConnectionState`: the replication session's socket, and the requests in flight on it.
-///
-/// Every write the device committed and the deployment has not yet settled is a mutation in
-/// flight from its commit, online or offline. `timeOfOldestInflightRequest` is the wall time the
-/// oldest of them was requested at, as a report only (`docs/spec/sync/status.yaml, Hosts`).
+/// docs/spec/sync/status.yaml, Hosts; docs/spec/runtime/swift.yaml, Connection
 public struct ConnectionState: Equatable, Hashable, Sendable {
-  /// A mutation or action is in flight.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let hasInflightRequests: Bool
-  /// The replication session's socket is open.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let isWebSocketConnected: Bool
-  /// When the oldest mutation or action in flight was requested, or nil with none in flight.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let timeOfOldestInflightRequest: Date?
-  /// The socket has opened at least once.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let hasEverConnected: Bool
-  /// How many times the socket has opened.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let connectionCount: Int
-  /// How many attempts in a row have failed to open the socket.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let connectionRetries: Int
-  /// The mutations in flight, the device's unsettled writes among them.
+  /// docs/spec/sync/status.yaml, Own; docs/spec/runtime/swift.yaml, Connection
   public let inflightMutations: Int
-  /// The actions in flight.
+  /// docs/spec/runtime/swift.yaml, Connection
   public let inflightActions: Int
 }
 
-/// Whether the deployment speaks this build's wire contract (`docs/spec/sync/status.yaml, Protocol`).
+/// docs/spec/sync/status.yaml, Protocol
 public enum ProtocolState: Equatable, Hashable, Sendable {
   case current
   case mismatched
 }
 
-/// A source of ID tokens, asked whenever the client needs one (and again with `forceRefresh`).
+/// docs/spec/runtime/swift.yaml, Authed
 public protocol AuthTokenProvider: AnyObject {
-  /// The current ID token, or nil for none; a fresh one when `forceRefresh` is true.
+  /// docs/spec/runtime/swift.yaml, Authed
   func fetchToken(forceRefresh: Bool) async throws -> String?
 }
 
-/// What ``MobileConvexClientProtocol/subscribe(name:args:subscriber:)`` delivers a query's results to.
+/// docs/spec/runtime/swift.yaml, Published
 public protocol QuerySubscriber: AnyObject {
-  /// The query failed: `value` is the JSON text of a `ConvexError`'s data, nil for any other error.
+  /// docs/spec/runtime/swift.yaml, Thrown
   func onError(message: String, value: String?)
 
-  /// The query's result, as Convex JSON text.
+  /// docs/spec/runtime/swift.yaml, Shape
   func onUpdate(value: String)
 }
 
@@ -88,7 +78,7 @@ public protocol SubscriptionHandleProtocol: AnyObject {
   func cancel()
 }
 
-/// A subscription's handle: `cancel` ends it, after which its subscriber hears nothing more.
+/// docs/spec/runtime/swift.yaml, Published
 open class SubscriptionHandle: SubscriptionHandleProtocol {
   private let canceled: () -> Void
 
@@ -96,28 +86,26 @@ open class SubscriptionHandle: SubscriptionHandleProtocol {
     self.canceled = canceled
   }
 
-  /// Ends the subscription; its query is no longer held for it.
+  /// docs/spec/runtime/swift.yaml, Published
   open func cancel() {
     canceled()
   }
 }
 
-/// What ``MobileConvexClient`` reports the replication socket's state to.
+/// docs/spec/runtime/swift.yaml, Connection
 public protocol WebSocketStateSubscriber: AnyObject {
-  /// The socket's state changed; called only on a change.
+  /// docs/spec/runtime/swift.yaml, Connection
   func onStateChange(state: WebSocketState)
 }
 
-/// A ``WebSocketStateSubscriber`` that also hears each change of the client's ``ConnectionState``.
+/// docs/spec/runtime/swift.yaml, Connection
 protocol ConnectionStateSubscriber: WebSocketStateSubscriber {
   func onConnectionStateChange(state: ConnectionState)
   func onProtocolChange(state: ProtocolState)
   func onFailureChange(failure: ClientError?)
 }
 
-/// The client ``ConvexClient`` marshals its calls to: JSON text in, JSON text out.
-///
-/// Each `args` value is the Convex JSON text of one argument.
+/// docs/spec/runtime/swift.yaml, Shape
 public protocol MobileConvexClientProtocol: AnyObject {
   func action(name: String, args: [String: String]) async throws -> String
 
@@ -125,33 +113,33 @@ public protocol MobileConvexClientProtocol: AnyObject {
 
   func query(name: String, args: [String: String]) async throws -> String
 
-  /// Authenticates later calls with `token`, or as no one when it is nil.
+  /// docs/spec/runtime/swift.yaml, Authed
   func setAuth(token: String?) async throws
 
-  /// Authenticates later calls with the tokens `provider` fetches, or as no one when it is nil.
+  /// docs/spec/runtime/swift.yaml, Authed
   func setAuthCallback(provider: AuthTokenProvider?) async throws
 
-  /// Delivers the query `name`'s results to `subscriber` until the handle is cancelled.
+  /// docs/spec/runtime/swift.yaml, Published
   func subscribe(name: String, args: [String: String], subscriber: QuerySubscriber) async throws
     -> SubscriptionHandle
 
-  /// Returns once every write committed before it is durable on the device.
+  /// docs/spec/runtime/swift.yaml, Flushed
   func flush() async throws
 
-  /// Drops the signed-in user's stored rows; writes not yet sent stay and sync.
+  /// docs/spec/runtime/swift.yaml, Cleared
   func clear() async throws
 
-  /// Closes the client's store and ends its replication.
+  /// docs/spec/runtime/swift.yaml, Closed
   func close() async throws
 }
 
 extension MobileConvexClientProtocol {
-  /// Does nothing: a client with no store of its own has nothing to make durable.
+  /// docs/spec/runtime/swift.yaml, Storeless
   public func flush() async throws {}
 
-  /// Does nothing: a client with no store of its own has nothing to clear.
+  /// docs/spec/runtime/swift.yaml, Storeless
   public func clear() async throws {}
 
-  /// Does nothing: a client with no store of its own has nothing to close.
+  /// docs/spec/runtime/swift.yaml, Storeless
   public func close() async throws {}
 }

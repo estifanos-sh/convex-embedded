@@ -4,34 +4,24 @@ import Security
 import UIKit
 import os
 
-/// The deployment a device replicates with, when it has one.
+/// docs/spec/runtime/swift.yaml, Routed
 struct Deployment {
   let url: String
   let clientId: String
 }
 
-/// One subscriber of a watch the core shares among every subscription of its query: each answer
-/// the core releases to it, whole or as edits, as Convex's SDK hands it on; neither while it loads.
+/// docs/spec/runtime/swift.yaml, Followed
 protocol Follower: AnyObject {
-  /// Reads `answer` or `edits` on the host's queue and answers what hands it to the subscriber,
-  /// which runs on the main thread with the rest of its turn's answers; nil hands nothing.
-  /// `unheld` tells the core it holds no answer to land edits over
-  /// (docs/spec/queries/watches.yaml, Unheld).
+  /// docs/spec/queries/watches.yaml, Unheld; docs/spec/runtime/swift.yaml, Followed, Handed
   func publish(_ publication: Publication, unheld: () -> Void) -> (() -> Void)?
 }
 
-/// A token source: the ID token the application's provider holds, fresh when `refresh` asks.
+/// docs/spec/runtime/swift.yaml, Authed
 typealias TokenSource = (_ refresh: Bool) async throws -> String?
 
-/// A store opened on this device: its core, which runs on a thread the library owns and hands this
-/// class each turn's effects, and the one serial queue of this class's host code, which performs
-/// them and takes every event that reaches it (sockets, transfers, the application's calls). No
-/// state of the class is touched off that queue.
+/// docs/spec/runtime/swift.yaml, Queued
 final class Host: CorePerformer, Owner, @unchecked Sendable {
-  /// The host's label of this device, which its account seals (docs/spec/sync/keys.yaml,
-  /// Labeled): the family its model identifier names ("iPhone", "iPad"), a simulator's the one it
-  /// simulates, and "Mac" where the identifier names none. Read through `uname`, which no actor
-  /// isolates.
+  /// docs/spec/sync/keys.yaml, Labeled; docs/spec/runtime/swift.yaml, Sheet
   static var label: String {
     var info = utsname()
     uname(&info)
@@ -43,10 +33,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return family.isEmpty || family == "arm" || family == "x" ? "Mac" : family
   }
 
-  /// Where the host stands, changed on its queue alone. `asked` waits on the core's open, and
-  /// `fenced` holds the close under way, which a second `close` awaits. A failure keeps the core,
-  /// nil when the open had not answered yet, and the activity holding its lease, for `close` to
-  /// free (docs/spec/storage/close.md, Settled, Drained).
+  /// docs/spec/storage/lifecycle.yaml, Host; docs/spec/storage/close.md, Settled, Drained
   // docs/spec/storage/lifecycle.yaml, Host
   enum State {
     case asked
@@ -56,8 +43,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     case closed(Error?)
   }
 
-  /// An open store's lease: kept, under the expiring activity that holds background time for it,
-  /// or let go for the process's suspension (docs/spec/storage/owner.yaml, Suspended).
+  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased
   enum Hold {
     case kept(DispatchSemaphore)
     case suspended
@@ -75,38 +61,33 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private var writes: Set<UInt32> = []
   private var edges: [NSObjectProtocol] = []
   private var watches: [UInt32: Follower] = [:]
-  /// Whether the state left `open`, published with that move to the main thread, which a turn's
-  /// block reads before it hands anything.
+  /// docs/spec/runtime/swift.yaml, Handed
   private let shut = Shut()
-  /// The landing the core's last `landed` effect named, on the core's thread.
+  /// docs/spec/runtime/swift.yaml, Handed
   private var stamp: Int64?
-  /// The landing of the last turn whose block the main thread ran, which a mutation names
-  /// (docs/spec/fields/base.yaml, Device); the client's, shared with it.
+  /// docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   let taken: Taken
-  /// What the application's token provider reads from, nil before it set one or once it cleared it.
+  /// docs/spec/runtime/swift.yaml, Authed
   private var source: TokenSource?
-  /// The public key the build signed the pack with, nil for an unsigned build.
+  /// docs/spec/runtime/calls.yaml, Install
   private var key: String?
   private var cache: String?
-  /// The provider the core numbered for this client, which its calls and watches are made as.
+  /// docs/spec/runtime/swift.yaml, Authed
   private(set) var provider: UInt32 = 0
   private let group: String?
   private let store: String
   private lazy var platform = Platform(owner: self, group: group, store: store)
-  /// Where replication stands, as the core last reported it.
+  /// docs/spec/sync/status.yaml, Derived
   private var status: Wire.Status?
-  /// Where replication stands, each time the core reports it moved; one set hears the last report
-  /// first, so none made before it is lost.
+  /// docs/spec/sync/status.yaml, Hosts
   var onStatus: ((Wire.Status) -> Void)? {
     didSet { if let status { onStatus?(status) } }
   }
-  /// Where the store's session stands, as the core's `shared` effect last named it, each move
-  /// sent on the core's queue.
+  /// docs/spec/runtime/swift.yaml, Session
   let shared = CurrentValueSubject<SessionState, Never>(.closed)
-  /// The rooms of the core's `peers` report, nil until it first sent one; the core sends it only
-  /// while a reader observes it (docs/spec/sync/peers.yaml, Observed).
+  /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   let rooms = CurrentValueSubject<[PeerRoom]?, Never>(nil)
-  /// How many readers observe the rooms, on the core's queue.
+  /// docs/spec/runtime/swift.yaml, Rooms
   private var observers = 0
 
   /// docs/spec/sync/status.yaml, Exported
@@ -120,8 +101,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     self.spans = spans
   }
 
-  /// Opens the store `store` names and installs the application's functions in its core, its pack
-  /// read while the store opens.
+  /// docs/spec/runtime/swift.yaml, Queued
   static func open(
     store: EmbeddedStore, deployment: Deployment?, taken: Taken, exporter: (any SpanExporter)?
   ) async throws -> Host {
@@ -173,10 +153,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return device
   }
 
-  /// Lets the store's lease go as the application, or an extension's host, enters the background,
-  /// its suspension fencing it, for as long as it stays there, so the process holds no file lock
-  /// while suspended; it is taken again as it returns (docs/spec/storage/owner.yaml, Suspended). As
-  /// it terminates, the store is fenced before `applicationWillTerminate` returns.
+  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased
   private func observe() {
     let center = NotificationCenter.default
     let background: (Notification) -> Void = { [weak self] _ in
@@ -203,8 +180,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     ]
   }
 
-  /// On the queue: the core's open answered `core`, which a host that failed meanwhile keeps for
-  /// `close` to free.
+  /// docs/spec/runtime/swift.yaml, Failed
   private func opened(_ core: Core) {
     if case .ended(_, let refused, let held) = state {
       state = .ended(core, refused, held)
@@ -213,12 +189,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// On the queue: holds background time under a fresh activity for as long as the store holds
-  /// its lease, so the process is never suspended holding it: the activity's expiry, which comes
-  /// before every suspension, lets the lease go even when no background edge came first, as after
-  /// a background launch (docs/spec/storage/owner.yaml, Suspended). An expiry that comes late
-  /// finds its activity no longer the state's, so a lease is never held under an activity whose
-  /// time was called in.
+  /// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/swift.yaml, Leased
   private func activity() -> DispatchSemaphore {
     let held = DispatchSemaphore(value: 0)
     ProcessInfo.processInfo.performExpiringActivity(withReason: "Convex Embedded holds its store") {
@@ -230,7 +201,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return held
   }
 
-  /// On the queue: the activity `held` expired; the lease it held goes with it.
+  /// docs/spec/runtime/swift.yaml, Leased
   private func expire(_ held: DispatchSemaphore) {
     switch state {
     case .open(_, .kept(let kept)) where kept === held:
@@ -243,7 +214,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Fences the store; a suspended one wrote nothing since the fence before its suspension.
+  /// docs/spec/runtime/swift.yaml, Leased
   private func fence(_ fenced: @escaping () -> Void) {
     run {
       if case .open(_, .suspended) = self.state { return fenced() }
@@ -251,8 +222,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// On the queue: lets the store's lease go, its suspension fencing it first, then the activity
-  /// that held it.
+  /// docs/spec/runtime/swift.yaml, Leased
   private func leave() {
     guard case .open(let core, .kept(let held)) = state else { return }
     state = .open(core, .suspended)
@@ -262,8 +232,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// On the queue: an open store holds background time under a fresh activity, its lease taken
-  /// again if it was let go; a store no longer open holds nothing again.
+  /// docs/spec/runtime/swift.yaml, Leased
   private func resume() {
     guard case .open(let core, let hold) = state else { return }
     state = .open(core, .kept(activity()))
@@ -289,7 +258,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   private func start() async throws {
     guard let placed else { return }
     let hosted = deployment != nil
-    // Given in one turn, in this order and unawaited: the core holds the dial until the install lands.
+    // docs/spec/runtime/swift.yaml, Queued
     let results: [Result<Wire.CoreAnswer, Error>] = await withCheckedContinuation { continuation in
       queue.async {
         var results: [Result<Wire.CoreAnswer, Error>?] = [nil, nil, nil]
@@ -335,15 +304,14 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Runs `work` on the queue and answers what it returned.
+  /// docs/spec/runtime/swift.yaml, Queued
   func on<T>(_ work: @escaping () throws -> T) async throws -> T {
     try await withCheckedThrowingContinuation { continuation in
       queue.async { continuation.resume(with: Result(catching: work)) }
     }
   }
 
-  /// One reader of the rooms begins, or ends, observing them: the core is told when they gain
-  /// their first reader and lose their last.
+  /// docs/spec/sync/peers.yaml, Observed; docs/spec/runtime/swift.yaml, Rooms
   func report(_ on: Bool) {
     run {
       let was = self.observers > 0
@@ -352,13 +320,12 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Queues `input` for the core's next turn.
+  /// docs/spec/runtime/swift.yaml, Queued
   func give(_ input: Wire.CoreInput) {
     numbered(input)
   }
 
-  /// Queues `input` for the core's next turn; the number the core gave it when it opens a call or
-  /// a watch, none once the store stopped taking inputs.
+  /// docs/spec/runtime/swift.yaml, Abandoned
   @discardableResult
   private func numbered(_ input: Wire.CoreInput) -> UInt32? {
     guard let core else { return nil }
@@ -370,20 +337,19 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// The core while the store takes inputs; read on the queue.
+  /// docs/spec/runtime/swift.yaml, Queued
   var core: Core? {
     guard case .open(let core, _) = state else { return nil }
     return core
   }
 
-  /// What a call made once the store stopped taking inputs fails with, read off the state:
-  /// `EMBEDDED_CLOSED` once a close began, the failure that ended it before that.
+  /// docs/spec/runtime/swift.yaml, Abandoned
   private var refusal: Error {
     if case .ended(_, let refused, _) = state { return refused }
     return Wire.Refused(failure: Self.ended)
   }
 
-  /// Makes the call `build` makes with the id 0, which the core numbers, `answered` settling once.
+  /// docs/spec/runtime/swift.yaml, Abandoned
   @discardableResult
   func open(
     _ build: (UInt32) -> Wire.CoreInput,
@@ -406,8 +372,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return call
   }
 
-  /// The answer to the call `build` makes; a caller that is cancelled abandons it, and a call not
-  /// yet granted never runs.
+  /// docs/spec/runtime/swift.yaml, Abandoned
   func ask(_ build: @escaping (UInt32) -> Wire.CoreInput) async throws -> Wire.CoreAnswer {
     let call = Handle()
     return try await withTaskCancellationHandler {
@@ -429,8 +394,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Opens the watch `build` makes with the id 0, which the core numbers, `handler` hearing its
-  /// answers.
+  /// docs/spec/runtime/swift.yaml, Abandoned, Followed
   func watch(_ handler: Follower, _ build: (UInt32) -> Wire.CoreInput) throws -> UInt32 {
     guard let watch = numbered(build(0)) else { throw refusal }
     watches[watch] = handler
@@ -442,8 +406,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     give(.unwatch(watch: watch))
   }
 
-  /// A call's request: its name, its arguments' encoding, what the store must stand as, and for a
-  /// mutation the landing its client was handed when it made it.
+  /// docs/spec/runtime/calls.yaml, Request
   func request(
     _ kind: Wire.CallKind, _ name: String, _ args: [UInt8], landed: Int64?
   ) -> Wire.CallRequest {
@@ -454,8 +417,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
 
   var stand: Wire.Stand { provider == 0 ? .any : .provider(provider: provider) }
 
-  /// Sets the application's token source, none once it cleared it, its identity then the
-  /// unauthenticated one: the core admits the identity it names before any call made after it.
+  /// docs/spec/runtime/swift.yaml, Authed
   func install(_ source: TokenSource?) async throws {
     _ = try await ask { call in
       self.source = source
@@ -471,8 +433,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     _ = try await ask { .reset(call: $0) }
   }
 
-  /// The core or this host failed: everything waiting on the core is refused with `error`, typed,
-  /// and a write `EMBEDDED_COMMIT_INDETERMINATE` (docs/spec/storage/end.md, Unknown).
+  /// docs/spec/storage/end.md, Unknown; docs/spec/runtime/swift.yaml, Failed
   func fail(_ error: Error) {
     let core: Core?
     let held: DispatchSemaphore?
@@ -506,11 +467,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     for (call, answered) in waiting { answered(.failure(written.contains(call) ? unknown : ended)) }
   }
 
-  /// Closes the store once every write is durable and releases everything the host holds, a
-  /// failed store's core included. The core settles every call in flight as it closes; one still
-  /// unanswered once it closed fails `EMBEDDED_CLOSED`. Throws the failure of the store's last
-  /// sync, after releasing everything; a second close awaits the first and answers as it did
-  /// (docs/spec/storage/close.md, Settled).
+  /// docs/spec/storage/close.md, Settled; docs/spec/runtime/swift.yaml, Closed
   func close() async throws {
     let done: Task<Void, Error> = await withCheckedContinuation { continuation in
       queue.async { continuation.resume(returning: self.fenced()) }
@@ -518,7 +475,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     try await done.value
   }
 
-  /// On the queue: the close under way, begun here unless one already was.
+  /// docs/spec/runtime/swift.yaml, Closed
   private func fenced() -> Task<Void, Error> {
     let core: Core?
     let held: DispatchSemaphore?
@@ -567,7 +524,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     return done
   }
 
-  // MARK: CorePerformer, called on the core's thread
+  // docs/spec/runtime/swift.yaml, Reached
 
   func perform(_ reply: [UInt8]) {
     run {
@@ -587,14 +544,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Hands a turn's answers to their subscribers in one block on the main thread, so every watch
-  /// holds its answer before any later main-thread work reads one (docs/spec/queries/watches.yaml,
-  /// Transition), unless a mutation the client made is still untaken (Taken): `taken` holds it
-  /// then. A block still queued once `close` began hands nothing. The landing the turn stood at is
-  /// the one a call names once the block handed it, whether or not it handed an answer. Its
-  /// settlements are told once it is queued, so a caller resumed on the main actor runs after it,
-  /// and a main thread blocked on one is not needed to settle it (docs/spec/fields/base.yaml,
-  /// Device).
+  /// docs/spec/queries/watches.yaml, Transition, Taken; docs/spec/fields/base.yaml, Device; docs/spec/runtime/swift.yaml, Handed
   private func land(_ turn: Turn, moved: Bool) {
     guard !turn.landing.isEmpty || moved || turn.took > 0 else { return }
     let shut = self.shut
@@ -605,7 +555,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Performs one effect of `turn`: a settlement is told once the turn's block is queued.
+  /// docs/spec/runtime/swift.yaml, Handed
   private func perform(_ effect: Wire.CoreEffect, _ turn: inout Turn) {
     switch effect {
     case .settle(let call, let answer):
@@ -661,11 +611,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     platform.perform(effect)
   }
 
-  /// The key of the store at `path`, read from its slot before the open reads any byte
-  /// (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
-  /// before the store opens, and one the Keychain does not answer (the device not yet unlocked
-  /// since it started) refuses the open `EMBEDDED_STORAGE`, writing nothing; an access group the
-  /// entitlements do not grant refuses it `EMBEDDED_INVALID_ARGUMENT`, which no retry clears.
+  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/swift.yaml, Keychain
   private static func key(_ path: String, group: String?) throws -> [UInt8] {
     do {
       return try Platform.key(path, group: group)
@@ -676,10 +622,7 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     }
   }
 
-  /// Presents the platform's share sheet carrying the invite link `link` (docs/spec/sync/keys.yaml,
-  /// Invited) over the foreground scene's top-most view controller, anchored at its view's centre
-  /// where the sheet is a popover (iPad). With no foreground scene it presents nothing and logs
-  /// that, never the link, which is a secret as the codes are.
+  /// docs/spec/sync/keys.yaml, Invited; docs/spec/runtime/swift.yaml, Sheet
   private static func share(_ link: String) {
     DispatchQueue.main.async {
       let scene = UIApplication.shared.connectedScenes
@@ -715,16 +658,14 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   }
 }
 
-/// What one turn released: each subscriber's answer, the settlements told once its block is
-/// queued, and the mutation calls it took.
+/// docs/spec/runtime/swift.yaml, Handed
 private struct Turn {
   var landing: [Hand] = []
   var settled: [() -> Void] = []
   var took: UInt32 = 0
 }
 
-/// Whether a device's state left `open`, failed or closing: set on its queue with that move, read
-/// on the main thread.
+/// docs/spec/runtime/swift.yaml, Handed
 private final class Shut: @unchecked Sendable {
   private let lock = NSLock()
   private var began = false
@@ -742,8 +683,7 @@ private final class Shut: @unchecked Sendable {
   }
 }
 
-/// A call as its cancellation finds it, on the host's queue: not yet made, abandoned by a caller
-/// cancelled before it was, refused, or numbered by the core.
+/// docs/spec/runtime/swift.yaml, Abandoned
 private final class Handle: @unchecked Sendable {
   // docs/spec/storage/lifecycle.yaml, Call
   enum State {

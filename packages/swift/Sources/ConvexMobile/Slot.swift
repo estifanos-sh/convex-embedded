@@ -1,19 +1,7 @@
 import Foundation
 import Security
 
-/// The Apple host's secret slot (docs/spec/sync/keys.yaml, Slot): one Keychain item a principal,
-/// a generic password under this package's service and the slot's name, readable after the
-/// device's first unlock, never synchronized and never migrated to another device. A slot that
-/// holds a seed is never written again: its fill is refused as a duplicate. Only
-/// `errSecItemNotFound` reads a slot empty: every other answer, `errSecInteractionNotAllowed` before
-/// the first unlock among them, is thrown. Forensic tools read an item in the after-first-unlock
-/// state; that is the protection, no more. A `group` names the Keychain access group every query
-/// and add is made in, so an app extension sharing the store reads the app's items; the Keychain
-/// answers `errSecMissingEntitlement` for a group the entitlements do not grant, which is thrown,
-/// never read as empty. A `synced` slot, the `recovery` slot alone, is a synchronizable item
-/// instead, which iCloud Keychain carries end to end encrypted to the user's other devices, so a
-/// new device finds it; it is readable after the first unlock, as a synchronizable item cannot be
-/// this device's only (docs/spec/sync/keys.yaml, Slot, Recovery).
+/// docs/spec/sync/keys.yaml, Slot, Recovery; docs/spec/runtime/swift.yaml, Keychain
 struct Slot {
   private static let service = "dev.convex.embedded.slot"
   let group: String?
@@ -30,8 +18,7 @@ struct Slot {
     (group.map { [kSecAttrAccessGroup: $0] } ?? [:]).merging([kSecAttrSynchronizable: synced]) { $1 }
   }
 
-  /// What the slot `name` holds, nil when it is empty: copied out of the Keychain's answer, whose
-  /// own buffer is the Security framework's to free.
+  /// docs/spec/runtime/swift.yaml, Keychain
   func read(_ name: String) throws -> [UInt8]? {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
@@ -62,8 +49,7 @@ struct Slot {
     return nil
   }
 
-  /// Writes `secret` to the empty slot `name`, through a buffer of the Keychain's value that is
-  /// wiped once it answered.
+  /// docs/spec/runtime/swift.yaml, Keychain
   func fill(_ name: String, _ secret: [UInt8], count: UInt32? = nil) throws {
     if let count { try mark(name, count) }
     guard let value = CFDataCreateMutable(nil, secret.count) else { throw Refused(status: errSecAllocate) }
@@ -81,8 +67,7 @@ struct Slot {
     guard status == errSecSuccess else { throw Refused(status: status) }
   }
 
-  /// Removes the slot `name`, as a reset of its store or the core's `empty` asks; an absent slot is
-  /// empty already.
+  /// docs/spec/runtime/swift.yaml, Keychain
   func empty(_ name: String) throws {
     let query: [CFString: Any] = [
       kSecClass: kSecClassGenericPassword,
@@ -134,8 +119,7 @@ struct Slot {
     return URL(fileURLWithPath: "\(store)-marker-\(name)")
   }
 
-  /// Zeroes `secret` where its bytes lie, so every copy sharing its storage is wiped with it
-  /// rather than a copy of its own that a write through the array would make.
+  /// docs/spec/runtime/swift.yaml, Keychain
   static func wipe(_ secret: [UInt8]) {
     secret.withUnsafeBufferPointer { bytes in
       guard let base = bytes.baseAddress else { return }
@@ -149,7 +133,7 @@ struct Slot {
     var description: String { "the slot's marker failed: \(String(cString: strerror(errno)))" }
   }
 
-  /// What the Keychain answered, as its status's words.
+  /// docs/spec/runtime/swift.yaml, Keychain
   struct Refused: Error, CustomStringConvertible {
     let status: OSStatus
 

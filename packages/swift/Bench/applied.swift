@@ -1,8 +1,6 @@
 import Foundation
 
-/// The gate rows of how a landing writes (docs/spec/queries/watches.yaml, Shared): references a
-/// landing of k edits places in the containers it writes, and landings a publish runs for S
-/// subscribers. Counted work, no clock.
+/// docs/spec/runtime/swift.yaml, Counted
 @main
 struct AppliedBench {
   static func main() throws {
@@ -41,7 +39,7 @@ struct AppliedBench {
     try Input.object([("rows", .array((0..<rows).map { .object([("id", .number(Double($0))), ("title", .string("t\($0)"))]) }))]).node()
   }
 
-  /// One `set` per hundred rows, each at its own row's title.
+  /// docs/spec/runtime/swift.yaml, Counted
   static func sets(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.set(path: ["rows", String($0 * 100), "title"]) }
@@ -58,7 +56,7 @@ struct AppliedBench {
     if !held { throw Wrong() }
   }
 
-  /// One inserted row per hundred, each addressed in the positions the ones before it leave.
+  /// docs/spec/runtime/swift.yaml, Counted
   static func inserts(_ rows: Int) throws -> (Applied, Int) {
     let count = rows / 100
     let edits = (0..<count).map { Wire.WatchEdit.splice(path: ["rows"], at: UInt32($0 * 101), cut: 0, put: 1) }
@@ -79,7 +77,7 @@ struct AppliedBench {
     return (landing, count)
   }
 
-  /// One hundred one-character edits to one string, each inserting at the middle of the string as the earlier ones leave it.
+  /// docs/spec/runtime/swift.yaml, Counted
   static func typing(_ length: Int) throws -> (Applied, Int) {
     let count = 100
     let edits = (0..<count).map { Wire.WatchEdit.text(path: ["note"], at: UInt32(length / 2 + $0), cut: 0, put: "x") }
@@ -92,7 +90,7 @@ struct AppliedBench {
     return (landing, count)
   }
 
-  /// Subscribers of two types over one held tree, decoding in turn: each type decodes the tree once.
+  /// docs/spec/runtime/swift.yaml, Counted
   static func typed(_ subscribers: Int) throws -> Int {
     let held = try list(1_000)
     Counted.made = 0
@@ -102,7 +100,7 @@ struct AppliedBench {
     return Counted.made
   }
 
-  /// One publish of one edit to `subscribers` subscribers that all hold the same node.
+  /// docs/spec/runtime/swift.yaml, Counted
   static func shared(_ subscribers: Int) throws -> (Int, Int) {
     let held = try list(1_000)
     var reads = 0
@@ -115,8 +113,7 @@ struct AppliedBench {
   }
 }
 
-/// An input in the value encoding (`Value` in `crates/value`) the core answers in, each object's
-/// keys ascending.
+/// docs/spec/runtime/swift.yaml, Counted
 indirect enum Input {
   case number(Double)
   case string(String)

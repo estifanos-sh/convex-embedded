@@ -1,0 +1,420 @@
+# Swift: the iOS library over the core (`packages/swift`, `ConvexMobile`), in the convex-swift
+# shape.
+
+Shape:
+  rule: >-
+    The library is convex-swift's `ConvexMobile`: `ConvexClient`, `ConvexClientWithAuth`,
+    `AuthProvider`, `AuthState`, `ConvexEncodable` and the decoding wrappers keep the SDK's names,
+    signatures and documentation (`ConvexMobile.swift`, `Encoding.swift` and `Decoding.swift` are
+    the SDK's, Apache License 2.0, per `NOTICE`), and the types the SDK takes from its UniFFI module
+    (`MobileConvexClientProtocol`, `ClientError`, `WebSocketState`, `QuerySubscriber`,
+    `SubscriptionHandle`, `AuthTokenProvider`) are declared in `Client.swift` with the same names
+    and shapes, spelled as the SDK spells them, so code written against convex-swift compiles
+    against this package unchanged. It adds only what the device needs: a `store` parameter
+    (`EmbeddedStore`), `ClientError.EmbeddedError`, `flush`, `clear`, `close`,
+    `watchConnectionState`, `watchProtocol`, `watchFailure`, `watchPeers` and `Session`, each
+    marked "Not in convex-swift" where it is public. Its `Convex-Client` header reports
+    `convexMobileVersion`. `MobileConvexClientProtocol` marshals JSON text: each argument is the
+    Convex JSON text of one value, and each result is Convex JSON text.
+  from: [principles.Convex]
+
+Routed:
+  rule: >-
+    A replicated query or mutation and a device-only function run on the device against its store,
+    online or offline; every other function runs on the deployment over the one replication socket
+    (sync/hosted.yaml, Session). A replicated or device-only mutation returns once its rows are
+    committed to the store's file, durable once a later `flush` or `close` returns, and a
+    replicated one runs again on the deployment as it syncs; a plain Convex mutation waits in
+    memory for the deployment's answer and is not kept across a restart; a Convex action runs on the
+    deployment once, never queued, and fails `EMBEDDED_OFFLINE` while the deployment cannot be
+    reached. An empty `deploymentUrl` is a device with no deployment: only its device-only
+    functions run, and every other call fails `EMBEDDED_OFFLINE`.
+  from: [Shape, sync/hosted.Session, principles.Convex, principles.NoLoss]
+
+Thrown:
+  rule: >-
+    A call or subscription fails with `ClientError`: `ConvexError(data:)` for a handler's
+    `ConvexError`, its data as JSON text; `EmbeddedError(msg:code:refusal:)` for a failure carrying
+    one of the store's codes, and the refusal it names when it names one, which an application
+    switches on by `code`, never `msg`; `ServerError(msg:)` for any other error a handler threw; and
+    `InternalError(msg:)` for a failure of the client itself (a subscription that could not start,
+    a subscription value that is not its type). A returning call whose result is not its type
+    throws the `DecodingError`. A `QuerySubscriber`'s `onError` takes the message and the data's
+    JSON text (nil for any other error), which drop the code, so the library's own subscribers hear
+    the typed failure whole.
+  from: [Shape, errors/codes.Typed, principles.Typed]
+
+Started:
+  rule: >-
+    A client's store opens, and its replication starts, on its first call, as the deployment's
+    client connects on its first: a client is not opened yet, its open asked, open, or fenced by
+    its close (storage/lifecycle.yaml, Client), on one actor. `flush`, `clear`, `watchPeers` and
+    `Session.open` open the store too; `watchWebSocketState` and `watchConnectionState` publish
+    nothing connected and nothing in flight until it opens.
+  from: [storage/lifecycle.Client, principles.Explicit]
+
+Closed:
+  rule: >-
+    `close` closes the store once every write is durable and ends its replication. The store
+    settles every call in flight as it closes (a hosted call a socket already took fails
+    `EMBEDDED_HOSTED_INDETERMINATE`, and one still unanswered once it closed `EMBEDDED_CLOSED`),
+    and every subscription stops publishing without completing. It throws the failure of the
+    store's last sync after releasing everything the host holds, a failed store's core included,
+    the store closed all the same; a second close awaits the first and answers as it did, whether
+    the first found the store open or its open still asked, and a call made after it fails
+    `EMBEDDED_CLOSED` (storage/close.md, Settled).
+  from: [Started, storage/close.Settled, storage/lifecycle.Host]
+
+Flushed:
+  rule: >-
+    `flush` returns once every write committed before it is durable on the device, surviving a
+    power cut (storage/durability.md, Fence).
+  from: [Started, storage/durability.Fence, principles.NoLoss]
+
+Cleared:
+  rule: >-
+    `clear` drops the stored rows of the signed-in user, or of the signed-out partition when no one
+    is signed in: their tables, field copies and ids. Writes not yet sent stay in the outbox and
+    sync when the deployment is reachable, other partitions are untouched, and watches read the
+    emptied partition again; called once `watchConnectionState` shows no mutation in flight, before
+    `logout`, it leaves nothing of the user on the device. The TypeScript client's `reset`, which
+    erases the whole store and its outbox, has no counterpart.
+  from: [Started, principles.NoLoss, sync/status.Inflight]
+
+Storeless:
+  rule: >-
+    A `MobileConvexClientProtocol` with no store of its own (convex-swift's own client) answers
+    `flush`, `clear` and `close` at once, doing nothing: it has nothing to make durable, clear or
+    close.
+  from: [Shape]
+
+Published:
+  rule: >-
+    `subscribe` holds the query for its publisher until the publisher's last subscriber stops
+    listening, or the `SubscriptionHandle` is cancelled, after which its subscriber hears nothing
+    more and the query is no longer held for it. Online its first value is the deployment's copy
+    and nothing is published until it lands; offline values come from the store
+    (queries/watches.yaml, Online). Values and failures are published on the main thread, every
+    subscription's value of one turn in one block (queries/watches.yaml, Transition), so work the
+    main queue runs after a value sees every subscription's value of it and a sink needs no
+    `receive(on:)` of its own.
+  from: [queries/watches.Online, queries/watches.Transition, Thrown]
+
+Connection:
+  rule: >-
+    `watchWebSocketState` publishes `connected` while the replication session's socket is open and
+    `connecting` otherwise (connecting, waiting on the reconnect backoff, or offline), each change
+    once, a new subscriber hearing only changes after it subscribes, and a client with no deployment
+    never connecting. `watchConnectionState` publishes Convex's `ConnectionState`, the current one
+    first, as a Kotlin `StateFlow` replays it, then each one whose facts moved: the socket's facts
+    from any client's `WebSocketStateSubscriber`, the in-flight facts and the oldest request's time
+    from the store's own client alone, each write the device committed and the deployment has not
+    settled a mutation in flight from its commit, so a client is synced only while its socket is
+    open and nothing is in flight; the core's status less what Convex's `ConnectionState` does not
+    carry (sync/status.yaml, Hosts). `watchProtocol` and `watchFailure` publish the deployment's
+    wire contract and the failure replication ended by, the current value first (sync/status.yaml,
+    Protocol, Failed).
+  from: [Started, sync/status.Hosts, sync/status.Inflight, sync/status.Protocol, sync/status.Failed]
+
+Authed:
+  rule: >-
+    `setAuth` and `setAuthCallback` authenticate every call made after them, `nil` as no one, the
+    provider asked again with `forceRefresh` when the deployment needs a fresh token; the host
+    installs the token source and the core admits the identity it names before any later call, so
+    a call runs as the identity set before it, and the device keeps each identity's rows and writes
+    apart. `ConvexClientWithAuth` adapts its `AuthProvider`'s pushed tokens to that pulled source
+    through an immutable bridge answering the token last pushed, or a fresh one when the core
+    forces a refresh; a pushed token installs a new bridge. Its login, logout and token pushes may
+    come concurrently, so they queue synchronously in call order and one loop runs them one at a
+    time, the core call included, so the bridge, the source the core holds and the published
+    `AuthState` never disagree; the token handler holds the session weakly, since the bridge it
+    reaches is held by that loop.
+  from: [Shape, sync/auth/switch.InPlace, principles.Explicit]
+
+Located:
+  rule: >-
+    An `EmbeddedStore` names the store's path (under Application Support's `convex-embedded`
+    directory, or itself when absolute; `embedded.store` by default), the application the bundle
+    holds as `<name>.pack/` (`convex-embedded` by default), mapped where it lies, its signing key
+    `<name>.key` beside it, a cache directory per store under Caches for the files behind local
+    file URLs (files/reads.yaml, Local), and the Keychain access group both the store's key and the device
+    key are kept in, nil for the app's own; an app extension sharing the store names the app's
+    group, and a group the entitlements do not grant refuses the open `EMBEDDED_INVALID_ARGUMENT`
+    (sync/keys.yaml, Slot). Naming one touches no file: the client creates the directories as it
+    opens the store.
+  from: [runtime/pack/place.Origin, files/reads.Local, sync/keys.Slot, storage/cipher.Key]
+
+Encodable:
+  rule: >-
+    A call's argument is a `ConvexEncodable` written as Convex JSON: an integer a Convex `Int64`
+    (`{"$integer": ...}`), a `Float` or `Double` a `Float64`, NaN and the infinities as
+    `{"$float": ...}`, dictionaries and arrays nested. `ConvexInt` and `ConvexFloat` decode those
+    spellings back, and their optional forms read nil where the key is absent or null.
+  from: [Shape, principles.Convex]
+
+Reached:
+  rule: >-
+    `Core` is the one file that reaches the host library's C ABI (`crates/host/src/abi/c`), which
+    is admitted first for this package's contracts (one built from another package throws its
+    `EMBEDDED_RUNTIME` failure). Each store's core runs on a thread the library owns: every call
+    returns at once or answers through its completion on that thread, its turn's effects handed to
+    the host's performer copied out, the platform's first and every other after, in order (a failed
+    reply once the store failed); only `frame` and `chunk` wait on that thread, called from threads
+    that serve nothing else. The key is copied before `open` returns and the performer held until
+    the store closed. A context handed the library is taken back exactly once by the callback it
+    reaches, a buffer the library hands over is freed as it is read, a slice it lends is copied
+    out, and a call that answered no record fails with the JSON of its code, refusal and message
+    (`binding::Failure::bridge`).
+  from: [runtime/calls.Exchange, runtime/calls.Performed, runtime/native.Owned, runtime/native.Once]
+
+Queued:
+  rule: >-
+    A store opened on the device is one `Host`: its core, and one serial queue on which its host
+    code performs the core's effects and takes every event that reaches it (sockets, transfers,
+    reachability, the application's calls), each platform completion handed back on it while the
+    core takes inputs, so none of its state is touched off that queue. Its state is one value
+    (storage/lifecycle.yaml, Host): asked until the core's open answers, open with the core and
+    its lease, ended by a failure, fenced by the close a second `close` awaits, or closed. The
+    pack is read while the store opens, and the install and the dial are given in one turn, so
+    the core holds the dial until the install lands.
+  from: [storage/lifecycle.Host, principles.Explicit, principles.Events]
+
+Handed:
+  rule: >-
+    A turn's answers reach their subscribers in one block on the main thread (queries/watches.yaml,
+    Transition), unless a mutation the client made is still untaken (queries/watches.yaml, Taken),
+    when the client holds them until it is; a block still queued once `close` began hands nothing,
+    read off a flag set on the host's queue with the state's move. The landing the turn stood at
+    is the one the client's next mutation names once its block ran, whether or not it handed an
+    answer (fields/base.yaml, Device). The turn's settlements are told once its block is queued,
+    so a caller resumed on the main actor runs after it and a main thread blocked on one does not
+    hold it.
+  from: [queries/watches.Transition, queries/watches.Taken, fields/base.Device, Queued]
+
+Abandoned:
+  rule: >-
+    A call is not yet made, abandoned, refused or numbered by the core, as its cancellation finds
+    it on the host's queue: a caller cancelled before it was made abandons it, so it never runs;
+    one cancelled once numbered is abandoned in the core. A call or watch given with the id 0 is
+    numbered by the core, and one made once the store stopped taking inputs fails with the state's
+    refusal: `EMBEDDED_CLOSED` once a close began, the failure that ended it before that.
+  from: [Queued, principles.Explicit, Closed]
+
+Failed:
+  rule: >-
+    When the core or its host fails, everything waiting on the core is refused with that failure,
+    typed, and a write still waiting `EMBEDDED_COMMIT_INDETERMINATE` (storage/end.md, Unknown); the
+    host keeps the core, nil when its open had not answered, and the lease still held, for `close`
+    to free.
+  from: [Queued, storage/end.Unknown, principles.Typed]
+
+Leased:
+  rule: >-
+    The host lets the store's lease go at the application's or an extension host's background
+    edge, and at the expiry of the expiring activity of background time it holds under each lease,
+    and takes it again at the foreground edge under a fresh activity (storage/owner.yaml,
+    Suspended); an expiry that comes once its activity is no longer the state's is ignored, so no
+    lease is held under an activity whose time was called in. Each host holds an activity of its
+    own. As the application terminates, the store is fenced before `applicationWillTerminate`
+    returns; a suspended store wrote nothing since the fence before its suspension.
+  from: [storage/owner.Suspended, storage/durability.Edges, Queued]
+
+Platform:
+  rule: >-
+    `Platform` performs the effects a store's core asks of iOS (`BINDING_DECLARATION.performer`,
+    runtime/calls.yaml, Performed): the replication socket, transfers and fetches, the secret slots
+    and the device's reachability, each completion handed to its owner on the owner's queue, and
+    any other effect is not its; React Native's module performs a store's effects through it too
+    (runtime/native.yaml, Platform). It hands the core the device's reachability until the store
+    closes, while the path is down the core letting go of the socket and holding its reconnect
+    clock (sync/driver.yaml, Backoff); once the store closes no completion reaches the core again.
+  from: [runtime/calls.Performed, runtime/native.Platform, sync/driver.Backoff]
+
+Keychain:
+  rule: >-
+    A secret slot (sync/keys.yaml, Slot, Recovery) is one Keychain generic password under this
+    package's service and the slot's name, in the store's access group when it names one, readable
+    after the device's first unlock, never synchronized nor migrated, but for the `recovery` slot,
+    a synchronizable item iCloud Keychain carries end to end encrypted to the user's other devices.
+    Only `errSecItemNotFound` reads a slot empty; every other answer (`errSecInteractionNotAllowed`
+    before the first unlock, `errSecMissingEntitlement` for a group the entitlements do not grant)
+    is thrown in its status's words, never read as empty. A slot holding a seed is never written
+    again: its fill is refused as a duplicate, so a store key that reads other than 32 bytes is
+    refused. A read is copied out of the Keychain's answer, a seed is wiped where its bytes lie once
+    the core or the Keychain took it, and a slot an owner gone meanwhile read is held nowhere. An
+    absent slot is empty already. The store's key is read, or drawn and filled, before the open
+    reads any byte (storage/cipher.md, Key): a Keychain not yet unlocked refuses the open
+    `EMBEDDED_STORAGE`, and an ungranted group `EMBEDDED_INVALID_ARGUMENT`, which no retry clears.
+  from: [sync/keys.Slot, sync/keys.Recovery, storage/cipher.Key, runtime/native.Failure]
+
+Socket:
+  rule: >-
+    The replication socket is one `URLSessionWebSocketTask` at a time on a session and delegate
+    queue of its own, read one message at a time: the next `receive` is made only once the core
+    took the frame before it, so a slow core leaves frames in the TCP connection, and a frame is as
+    large as the deployment makes it. A line is primed before the core dials (sync/driver.yaml,
+    Early), dialed as the core's numbered socket, told to the core as connected, or let go of; a
+    line's end is reported to the core once, a close once it was open and a failed connect before,
+    and a line let go of reports nothing again; one still connecting is cancelled, so a handshake
+    that never answers keeps no connection. The core keeps every clock of the socket, its
+    reconnect backoff and its silence close (sync/driver.yaml, Clocks), and closes it when one
+    fires.
+  from: [sync/driver.Early, sync/driver.Clocks, principles.Events, principles.Cost]
+
+Unbounded:
+  rule: >-
+    URLSession cannot switch its request and resource timeouts off, so both are the largest
+    interval it converts to milliseconds, and a transfer or a socket ends on its own event; every
+    session is ephemeral, uncached and cookieless, as OkHttp's default and Convex's own `fetch`,
+    since a default session opens the URL cache and HTTP service databases first.
+  from: [principles.Events, principles.Convex]
+
+Transferred:
+  rule: >-
+    Each transfer and fetch is its own URLSession task on a session that ends with it. An upload
+    writes its chunks into the stream URLSession reads as it has room (runtime/calls.yaml, Upload),
+    starting from chunk 0 each time URLSession asks for a body again (after a redirect or an auth
+    challenge), and a download appends its body in the pieces it receives, so no file's bytes pass
+    through memory larger than a chunk. A download ends by its answer or the core's cancel, whose
+    answer still follows, and an upload by its answer alone; a closing owner cancels every download.
+    An action's `fetch` follows no redirect, answering the response that redirects, as Convex's
+    runtime leaves them to the action (runtime/calls.yaml, Fetch).
+  from: [runtime/calls.Upload, runtime/calls.Download, runtime/calls.Fetch, principles.Cost]
+
+Tree:
+  rule: >-
+    An answer is read once, straight from the value encoding into the tree of its Convex JSON as
+    `storage::json::write` spells it, no JSON written or parsed between: an `Int64`, bytes, a float
+    JSON has no number for and a pending commit timestamp as their tagged objects; a minted id as
+    the text it spells (`Minted` in `crates/value`: the table, `|`, the sixteen bytes' digits, then
+    a Fletcher-16 of the table and the bytes, low byte first); an integral double below 2^53 as that
+    integer and one up to 2^64 as the integer its shortest round-tripping digits spell, as
+    JavaScript writes it; a number spelled with neither fraction nor exponent within 64 bits kept as
+    an exact integer, as `JSONDecoder` reads it; and an object's fields sorted by key. A run of
+    records is refused, as that JSON refuses it, and bytes that do not read refuse as
+    `JSONSerialization` refuses text it cannot read. The tree's JSON is written once, its strings
+    read through their contiguous storage.
+  from: [runtime/value.Encoded, runtime/value.Integers, principles.Cost, principles.Convex]
+
+Decoded:
+  rule: >-
+    A typed subscription and a returning call decode the tree as `JSONDecoder` with its default
+    strategies would decode its JSON, off the main thread. A node keeps what each type decoded it to
+    while it stays held, so a later decode of that type, after an edit elsewhere, reuses it
+    (queries/watches.yaml, Shared). The decoder is three words, its coding path parent links whose
+    keys are built only when asked for, so passing it as a `Decoder` boxes nothing, and its loops
+    allocate no closure's box per item.
+  from: [Tree, queries/watches.Shared, principles.Cost]
+
+Copied:
+  rule: >-
+    A publication's edits land over the node a subscriber holds (queries/watches.yaml, Shared): a
+    container is copied, keyed by identity and held until the landing ends, the first time an edit
+    touches it and written in place after; an array spliced is built once, left to right, across
+    every splice addressed to it, each in the positions the ones before it leave, a shared buffer
+    copied to twice its capacity; a string edited is held as UTF-16, the core's addressing, and made
+    a `String` once as the landing ends. The landing counts its work: containers made, references
+    placed, and UTF-16 units converted beyond the ones it addresses.
+  from: [queries/watches.Shared, principles.Cost]
+
+Followed:
+  rule: >-
+    A watch the core shares among the subscriptions of one query hands each publication to every
+    subscriber once it is read and landed once for all of them, each subscriber holding the same
+    node getting the same landed node (queries/watches.yaml, Fan, Shared), and none while it loads;
+    a subscriber that cannot land the edits tells the core it holds no answer (queries/watches.yaml,
+    Unheld). A typed subscriber decodes the tree, any other reads its Convex JSON, each on the
+    host's queue, and the result is handed on the main thread with the rest of its turn's answers.
+  from: [queries/watches.Fan, queries/watches.Shared, queries/watches.Unheld, Handed]
+
+Codec:
+  rule: >-
+    The binding's types and codec (`crates/binding`) are generated into `Wire.swift` over a runtime
+    of the encoding's primitives: a writer appends to one growing buffer, keeping room for the
+    inputs a host gives one at a time so the one that carries a seed is written without the buffer
+    moving and leaving a copy behind; unsigned varints are minimal LEB128 within 64 bits, signed
+    ones zigzag, a map's entries ascend by their keys' UTF-8 bytes, and a value is carried as its
+    encoding (`crates/value`), its extent read by its tags as `crates/value/src/tag.rs` declares
+    them, the core validating what it holds. The reader is strict: bytes that are not the
+    canonical encoding of what they are read as are refused, and a reply's failure is thrown.
+  from:
+    [runtime/value.Encoded, runtime/value.Integers, runtime/native.Codec, runtime/calls.Protocol]
+
+Rooms:
+  rule: >-
+    `watchPeers` publishes the rooms the device is seated in, each time the core's `peers` report
+    moves; the host tells the core when the rooms gain their first reader and lose their last, the
+    core reporting only while one observes them (sync/peers.yaml, Observed), so nothing is
+    published before the first report and a client whose calls reach no store of the device
+    publishes nothing. A `PeerRoom` is the audience row's id, each member account but the device
+    alone by the user id its verified keyring log names, `deepest` (sync/peers.yaml, Checked) and
+    `convicted` (sync/peers.yaml, Forked); a `PeerMember` the turns of its devices held and heard
+    of, and the user whose device carries them (sync/peers.yaml, Fingers).
+  from: [sync/peers.Observed, sync/peers.Checked, sync/peers.Forked, sync/peers.Fingers]
+
+Session:
+  rule: >-
+    `Session.open` opens one handle of the store's session, returned once the core holds it, never
+    waiting on a peer, the network or sign-in (sync/peers.yaml, Scope, Members); a closed client
+    refuses it `EMBEDDED_CLOSED`. A handle reports open while it is, whatever the core last said,
+    since only the last handle's close closes the store's session, with its completed member links
+    and the `EMBEDDED_PEER_REFUSED` reason (sync/peers.yaml, Gated) the latest link was refused for,
+    until a link opens; one lock guards its phase and every send of its state, recursive since a
+    subscriber may close the handle from the send it hears. `close` returns once the core let the
+    handle go, a second at once. Links reach members on the local network through Bonjour, which
+    needs the app's `NSLocalNetworkUsageDescription` and `_convex-embedded._udp` in
+    `NSBonjourServices`.
+  from: [sync/peers.Scope, sync/peers.Members, sync/peers.Gated, Started]
+
+Sheet:
+  rule: >-
+    The host's label is the family its model identifier names ("iPhone", "iPad"), a simulator's the
+    one it simulates, and "Mac" where it names none, read through `uname` (sync/keys.yaml,
+    Labeled). An invite's link is presented in the platform's share sheet (sync/keys.yaml,
+    Invited) over the foreground scene's top-most view controller, anchored at its view's centre
+    where the sheet is a popover; with no foreground scene nothing is presented and that is logged,
+    never the link, a secret as the codes are.
+  from: [sync/keys.Labeled, sync/keys.Invited]
+
+Plugins:
+  rule: >-
+    The `PackConvexEmbedded` build tool plugin packs the application's Convex functions into the
+    app's bundle as `<name>.pack/` (`CONVEX_EMBEDDED_PACK_NAME`, `convex-embedded` by default), and
+    the `GenerateConvexEmbedded` command plugin writes the files the bundler generates beside them
+    (`_embedded/`), each by running the installed package's `platform.mjs` with `node` 22.12 or
+    later, as the Vite and Metro adapters do; a failure carries what it wrote to its error stream.
+    The application's root is the nearest directory upward of the package's or Xcode project's
+    whose `node_modules` holds `@estifanos-sh/convex-embedded`, and the rest is `platform.mjs`'s;
+    a relative path the environment names is read from that directory. The pack is rebuilt from
+    `platform.mjs sources`. With `CONVEX_EMBEDDED_SIGNING_KEY_FILE` naming an Ed25519 PKCS #8 PEM
+    the pack is signed and the public half bundled as `<name>.key` (runtime/pack/signature.yaml,
+    Secret). A command plugin writes the package directory alone unless
+    `--allow-writing-to-directory` grants the functions' directory too.
+  from: [runtime/pack/signature.Signed, runtime/pack/signature.Secret, runtime/pack/place.Origin]
+
+Node:
+  rule: >-
+    Xcode's tools inherit launchd's `PATH`, which holds none of the directories a version manager or
+    an installer puts `node` in, so a plugin finds it, in order, at the file `CONVEX_EMBEDDED_NODE`
+    names, on `PATH`, in Homebrew's and the installer's directories, Volta's, fnm's default
+    version, and the newest version nvm installed.
+  from: [Plugins]
+
+Linked:
+  rule: >-
+    In a checkout the package's `ConvexEmbedded.xcframework` links to the one
+    `node tools/build.ts mobile ios` writes under `packages/platforms/react-native/native/apple`;
+    the released package, which `node tools/build.ts mobile ios --release <version> <dir>` writes,
+    names it zipped by its URL and checksum.
+  from: [Reached]
+
+Counted:
+  rule: >-
+    The applied bench's gate rows count, with no clock, the work a landing does
+    (queries/watches.yaml, Shared): the references a landing of edits places in the containers it
+    writes, one `set` per hundred rows at its row's title, one inserted row per hundred addressed in
+    the positions the ones before leave, one hundred one-character edits at a string's middle; the
+    decodes subscribers of two types over one held tree make, each type decoding it once; and the
+    landings one publish of one edit runs for subscribers holding the same node. Its inputs are in
+    the value encoding the core answers in, each object's keys ascending.
+  from: [Copied, Decoded, Followed, principles.Typed]

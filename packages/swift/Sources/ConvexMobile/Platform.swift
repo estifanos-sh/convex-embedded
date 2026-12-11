@@ -3,7 +3,7 @@ import Network
 import Security
 import os
 
-/// What a store's platform hands its completions to, on `queue`: the core while it takes inputs.
+/// docs/spec/runtime/swift.yaml, Queued, Platform
 protocol Owner: AnyObject {
   var queue: DispatchQueue { get }
   var core: Core? { get }
@@ -16,10 +16,7 @@ extension Owner {
   }
 }
 
-/// The IO ends a store's core asks of iOS (`BINDING_DECLARATION.performer`): the replication
-/// socket, transfers and fetches, the secret slots and their markers, and the device's
-/// reachability, each completion handed to its owner on the owner's queue. The library's `Host`
-/// and React Native's module each perform a store's effects through one.
+/// docs/spec/runtime/calls.yaml, Performed; docs/spec/runtime/native.yaml, Platform; docs/spec/runtime/swift.yaml, Platform
 final class Platform {
   private unowned let owner: any Owner
   private let group: String?
@@ -42,8 +39,7 @@ final class Platform {
     launch.debug("launch \(name, privacy: .public)")
   }
 
-  /// Hands the core the device's reachability until `close`: while the path is down it lets go of
-  /// the socket and holds its reconnect clock.
+  /// docs/spec/runtime/swift.yaml, Platform
   func watch() {
     reachability.pathUpdateHandler = { [weak owner] path in
       guard let owner else { return }
@@ -52,7 +48,7 @@ final class Platform {
     reachability.start(queue: owner.queue)
   }
 
-  /// On the queue: performs one effect the core asks of the platform; any other is not its.
+  /// docs/spec/runtime/swift.yaml, Platform
   func perform(_ effect: Wire.CoreEffect) {
     switch effect {
     case .connect(let socket, let url, let client):
@@ -73,16 +69,14 @@ final class Platform {
     }
   }
 
-  /// On the queue: the store closes, so no completion reaches the core again.
+  /// docs/spec/runtime/swift.yaml, Platform
   func close() {
     reachability.cancel()
     transfers.abort()
     sockets.closeAll()
   }
 
-  /// Reads the secret slot `name` on `slots`, answered `slotted` (docs/spec/sync/keys.yaml,
-  /// Slot); the seed read is wiped once the core was given it, and an owner gone meanwhile holds
-  /// nothing of it.
+  /// docs/spec/sync/keys.yaml, Slot; docs/spec/runtime/swift.yaml, Keychain
   private func slot(op: UInt32, name: String, synced: Bool, count: UInt32?) {
     let (group, store) = (group, store)
     slots.async { [weak owner] in
@@ -101,8 +95,7 @@ final class Platform {
     }
   }
 
-  /// Writes `secret` to the empty slot `name` on `slots`, answered `filled`; the seed is wiped
-  /// once written.
+  /// docs/spec/runtime/swift.yaml, Keychain
   private func fill(op: UInt32, name: String, secret: [UInt8], synced: Bool, count: UInt32?) {
     let (group, store) = (group, store)
     slots.async { [weak owner] in
@@ -118,7 +111,7 @@ final class Platform {
     }
   }
 
-  /// Removes the slot `name` on `slots`, answered `emptied`.
+  /// docs/spec/runtime/swift.yaml, Keychain
   private func empty(op: UInt32, name: String, synced: Bool) {
     let (group, store) = (group, store)
     slots.async { [weak owner] in
@@ -148,13 +141,12 @@ final class Platform {
     }
   }
 
-  /// Zeroes the seed `input` carries, if any, where it lies.
+  /// docs/spec/runtime/swift.yaml, Keychain
   private static func wipe(_ input: Wire.CoreInput) {
     if case .slotted(_, let secret?, _) = input { Slot.wipe(secret) }
   }
 
-  /// The effects a turn released, behind the byte that says whether more is owed and the instant
-  /// the core next wakes at.
+  /// docs/spec/runtime/calls.yaml, Exchange
   static func effects(_ reply: [UInt8]) throws -> [Wire.CoreEffect] {
     try Wire.Reply.read(reply) { input in
       _ = try input.bool()
@@ -165,14 +157,11 @@ final class Platform {
     }
   }
 
-  /// The key of the store at `path`, read from its slot in `group` before the open reads any byte
-  /// (docs/spec/storage/cipher.md, Key): a slot that reads empty is filled with a key drawn for it
-  /// before the store opens. Throws the Keychain's refusal, writing nothing.
+  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/swift.yaml, Keychain
   static func key(_ path: String, group: String?) throws -> [UInt8] {
     let name = Core.storeSlot(path)
     if let held = try Slot(group: group).read(name) {
-      // `cem_open_path` reads 32 bytes from the key, and a Keychain item no fill wrote whole
-      // cannot be filled again: its add is a duplicate.
+      // docs/spec/runtime/swift.yaml, Keychain
       guard held.count == 32 else {
         Slot.wipe(held)
         throw Slot.Refused(status: errSecDecode)

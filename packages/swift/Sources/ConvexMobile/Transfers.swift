@@ -1,10 +1,6 @@
 import Foundation
 
-/// The transfers and fetches the core asks of its host, each its own URLSession task: an upload
-/// reads its bytes a chunk at a time as URLSession takes the body, and a download appends its body
-/// in the pieces it receives, so no file's bytes pass through memory larger than a chunk. A
-/// download ends by its answer or the core's cancel; an upload ends by its answer alone. Every
-/// method runs on the owner's queue; each completion reaches the core as its input.
+/// docs/spec/runtime/swift.yaml, Transferred
 final class Transfers {
   private unowned let owner: any Owner
   private var downloads: [UInt32: URLSessionTask] = [:]
@@ -60,19 +56,18 @@ final class Transfers {
     downloads[op] = transfer.start { $0.dataTask(with: request) }
   }
 
-  /// Cancels the download the core abandoned; its answer still follows.
+  /// docs/spec/runtime/swift.yaml, Transferred
   func cancel(op: UInt32) {
     downloads[op]?.cancel()
   }
 
-  /// Cancels every download: the owner closes, so the core no longer asks.
+  /// docs/spec/runtime/swift.yaml, Transferred
   func abort() {
     for task in downloads.values { task.cancel() }
     downloads = [:]
   }
 
-  /// An action's `fetch`, redirects not followed: the action follows them itself, as Convex's
-  /// runtime does.
+  /// docs/spec/runtime/calls.yaml, Fetch; docs/spec/runtime/swift.yaml, Transferred
   func fetch(op: UInt32, request: Wire.FetchRequest) {
     guard let target = URL(string: request.url) else {
       return owner.give(.fetched(op: op, failure: Self.failed("The fetch URL is invalid.")))
@@ -111,7 +106,7 @@ final class Transfers {
     configuration: unboundedConfiguration(), delegate: Unredirected(), delegateQueue: nil)
 }
 
-/// Answers each redirect with none, so the response that redirects is the one a fetch answers.
+/// docs/spec/runtime/swift.yaml, Transferred
 private final class Unredirected: NSObject, URLSessionTaskDelegate {
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
@@ -122,8 +117,7 @@ private final class Unredirected: NSObject, URLSessionTaskDelegate {
   }
 }
 
-/// One task's session and delegate: it hands URLSession a stream of an upload's chunks, sinks a
-/// download's bytes as they arrive, and answers once the task ends.
+/// docs/spec/runtime/swift.yaml, Transferred
 private final class Transfer: NSObject, URLSessionDataDelegate {
   private enum Kind {
     case upload(body: (UInt32) throws -> Data?)
@@ -151,7 +145,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     self.done = done
   }
 
-  /// Starts the task `make` makes on a session of its own, which ends with it.
+  /// docs/spec/runtime/swift.yaml, Transferred
   @discardableResult
   func start(_ make: (URLSession) -> URLSessionTask) -> URLSessionTask {
     let queue = OperationQueue()
@@ -169,8 +163,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     task.cancel()
   }
 
-  // URLSession asks again for a body after a redirect or an auth challenge, so each stream
-  // starts from chunk 0.
+  // docs/spec/runtime/swift.yaml, Transferred
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
     needNewBodyStream completionHandler: @escaping (InputStream?) -> Void
@@ -199,7 +192,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     }
   }
 
-  // Each piece URLSession sent was read from the stream, which so has room for the next.
+  // docs/spec/runtime/swift.yaml, Transferred
   func urlSession(
     _ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
     totalBytesSent: Int64, totalBytesExpectedToSend: Int64
@@ -211,8 +204,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
     }
   }
 
-  /// Writes the upload's chunks into the stream URLSession reads, as far as it has room, and
-  /// closes it after the last.
+  /// docs/spec/runtime/swift.yaml, Transferred
   private func feed() throws {
     guard case .fed(let body, var held) = kind else { return }
     defer { kind = held.output.streamStatus == .closed ? .upload(body: body) : .fed(body: body, held) }
@@ -268,7 +260,7 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   }
 }
 
-/// The stream an upload's body is written into, and the chunk it writes from.
+/// docs/spec/runtime/swift.yaml, Transferred
 private struct Feed {
   let output: OutputStream
   let pending: Data

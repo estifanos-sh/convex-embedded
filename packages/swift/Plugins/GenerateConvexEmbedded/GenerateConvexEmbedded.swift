@@ -1,13 +1,7 @@
 import Foundation
 import PackagePlugin
 
-/// Writes the files the bundler generates beside the application's Convex functions
-/// (`_embedded/`), as the Vite and Metro
-/// adapters do, by running the installed package's `platform.mjs` with `node` (22.12 or later). Run it
-/// after changing the functions, then push them with `npx convex dev`. ``Application`` says which
-/// application. The plugin may write the package directory alone (the Xcode project's, in Xcode);
-/// where the functions lie elsewhere, `swift package --allow-writing-to-directory <functions
-/// directory> generate-convex-embedded` allows that directory too.
+/// docs/spec/runtime/swift.yaml, Plugins
 @main
 struct GenerateConvexEmbedded: CommandPlugin {
   func performCommand(context: PluginContext, arguments: [String]) async throws {

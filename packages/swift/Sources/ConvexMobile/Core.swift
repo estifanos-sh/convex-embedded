@@ -1,27 +1,19 @@
 import ConvexEmbeddedHost
 import Foundation
 
-/// What performs a store's effects, called on the core's own thread with each turn's reply copied
-/// out of the library: the effects a platform performs, then every other effect of the turn, each
-/// in order behind the turn's header (a failed reply once the store failed). It starts its IO and
-/// returns.
+/// docs/spec/runtime/calls.yaml, Exchange, Performed; docs/spec/runtime/swift.yaml, Reached
 protocol CorePerformer: AnyObject {
   func perform(_ reply: [UInt8])
 }
 
-/// The application's pack, placed on the device: its manifest's path (the root the core runs
-/// every handler from, and whose schema its install sets the store up for) and the hashes of its
-/// module graph and schema.
+/// docs/spec/runtime/calls.yaml, Install
 struct Placed {
   let root: String
   let graph: String
   let schema: String
 }
 
-/// One store's core, reached through the library's C ABI (`crates/host/src/abi/c`): the only file of this
-/// package that does. Its core runs on a thread the library owns; every call here returns at once
-/// or answers through its completion on that thread, but `frame` and `chunk`, which wait on it and
-/// are called only from threads that serve nothing else.
+/// docs/spec/runtime/swift.yaml, Reached
 final class Core: Wire.Transport, Sendable {
   let handle: UInt64
 
@@ -29,8 +21,7 @@ final class Core: Wire.Transport, Sendable {
     self.handle = handle
   }
 
-  /// Admits the library for this package's contracts; one built from another package throws its
-  /// `EMBEDDED_RUNTIME` failure.
+  /// docs/spec/runtime/swift.yaml, Reached
   static func admit() throws {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     if !cem_admit(Wire.Contract.bridge, Wire.Contract.wire, Wire.Contract.storage, &error) {
@@ -38,8 +29,7 @@ final class Core: Wire.Transport, Sendable {
     }
   }
 
-  /// Opens the store at `path` under `key`, read from its slot, copied before this returns; its
-  /// effects reach `performer`, which the library holds until the store has closed.
+  /// docs/spec/runtime/swift.yaml, Reached
   static func open(
     path: String, identity: String, key: [UInt8], performer: CorePerformer,
     opened: @escaping (Result<Core, Error>) -> Void
@@ -62,7 +52,7 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// Reads the application's pack whose manifest is `root` where the build put it, nothing copied.
+  /// docs/spec/runtime/calls.yaml, Install; docs/spec/runtime/swift.yaml, Located
   static func map(root: String, placed: @escaping (Result<Placed, Error>) -> Void) {
     cem_map(
       root, retained(Placer(root: root, placed: placed)),
@@ -78,8 +68,7 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// The name of the secret slot the store at `path` keeps its key in, read or filled before
-  /// `open` (docs/spec/storage/cipher.md, Key).
+  /// docs/spec/storage/cipher.md, Key; docs/spec/sync/keys.yaml, Slot
   static func storeSlot(_ path: String) -> String {
     String(decoding: owned(cem_store_slot(path)), as: UTF8.self)
   }
@@ -94,7 +83,7 @@ final class Core: Wire.Transport, Sendable {
     )
   }
 
-  /// Posts one encoded call to the core's thread; the reply settles on that thread.
+  /// docs/spec/runtime/swift.yaml, Reached
   func call(_ request: [UInt8]) async throws -> [UInt8] {
     await withCheckedContinuation { continuation in
       post(request) { continuation.resume(returning: $0) }
@@ -112,8 +101,7 @@ final class Core: Wire.Transport, Sendable {
     }
   }
 
-  /// Queues `inputs`, each a `CoreInput` in turn, for the core's next turn; the number the core
-  /// gave the last call or watch among them whose id was 0.
+  /// docs/spec/runtime/calls.yaml, Inputs; docs/spec/runtime/swift.yaml, Abandoned
   @discardableResult
   func give(_ inputs: [Wire.CoreInput]) throws -> UInt32 {
     let out = Wire.Writer()
@@ -130,13 +118,12 @@ final class Core: Wire.Transport, Sendable {
     return number
   }
 
-  /// Hands the replication client the device's reachability.
+  /// docs/spec/runtime/swift.yaml, Platform
   func network(online: Bool) {
     cem_network(handle, online)
   }
 
-  /// Hands the replication driver one frame of `socket`, waiting until it took it; nil while it
-  /// still reads, else the core's reason it reads no more.
+  /// docs/spec/runtime/swift.yaml, Reached, Socket
   func frame(socket: UInt32, text: String) throws -> String? {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var reason = CemBuffer(ptr: nil, len: 0, capacity: 0)
@@ -149,8 +136,7 @@ final class Core: Wire.Transport, Sendable {
     return taken ? nil : String(decoding: unread, as: UTF8.self)
   }
 
-  /// The `index`th chunk the POST `op` sends, held in place where the store read it, or nil past
-  /// the last.
+  /// docs/spec/runtime/calls.yaml, Upload; docs/spec/runtime/swift.yaml, Reached
   func chunk(op: UInt32, index: UInt32) throws -> Data? {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var start: UInt = 0
@@ -165,7 +151,7 @@ final class Core: Wire.Transport, Sendable {
       deallocator: .custom { _, _ in cem_buffer_free(buffer) })
   }
 
-  /// Appends one piece a download received to the stage the read `op` fills.
+  /// docs/spec/runtime/swift.yaml, Transferred
   func append(op: UInt32, piece: Data) throws {
     let error = piece.withUnsafeBytes { raw in
       cem_transfer_append(handle, op, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
@@ -173,7 +159,7 @@ final class Core: Wire.Transport, Sendable {
     if error.len > 0 { throw failure(error) }
   }
 
-  /// Closes the store; `closed` is called once it has released its files.
+  /// docs/spec/runtime/swift.yaml, Closed
   func close(_ closed: @escaping (Error?) -> Void) {
     cem_close(
       handle, retained(closed),
@@ -183,8 +169,7 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// Lets the store's lease go at the process's suspension, once what was given before ran: the
-  /// core holds everything after it until `resume` (docs/spec/storage/owner.yaml, Suspended).
+  /// docs/spec/storage/owner.yaml, Suspended
   func suspend(_ suspended: @escaping (Error?) -> Void) {
     cem_suspend(
       handle, retained(suspended),
@@ -194,7 +179,7 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// Takes the store's lease again, the core's thread waiting for any other process holding it.
+  /// docs/spec/storage/owner.yaml, Suspended
   func resume(_ resumed: @escaping (Error?) -> Void) {
     cem_resume(
       handle, retained(resumed),
@@ -204,7 +189,7 @@ final class Core: Wire.Transport, Sendable {
       })
   }
 
-  /// The value encoding of the Convex value the Convex JSON `json` spells.
+  /// docs/spec/runtime/swift.yaml, Codec
   static func value(json: String) throws -> [UInt8] {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var text = json
@@ -215,8 +200,7 @@ final class Core: Wire.Transport, Sendable {
 }
 
 extension Wire {
-  /// The failure of a native call that answered no record: the JSON text of its code, refusal and
-  /// message (`binding::Failure::bridge`).
+  /// docs/spec/runtime/swift.yaml, Reached
   fileprivate struct Bridged: Decodable {
     let code: String?
     let refusal: String?
@@ -237,13 +221,13 @@ private final class Box<T> {
   }
 }
 
-/// `value` held for a callback the library calls once, which takes it back with `taken`.
+/// docs/spec/runtime/swift.yaml, Reached
 private func retained<T>(_ value: T) -> UnsafeMutableRawPointer {
   Unmanaged.passRetained(Box(value)).toOpaque()
 }
 
 private func taken<T>(_ context: UnsafeMutableRawPointer?) -> T {
-  // The library hands back the context it was given, which `retained` made from a `Box<T>`.
+  // docs/spec/runtime/swift.yaml, Reached
   Unmanaged<Box<T>>.fromOpaque(context.unsafelyUnwrapped).takeRetainedValue().value
 }
 
@@ -311,20 +295,20 @@ final class Hand {
   }
 }
 
-/// The bytes the library lent in `slice` for the call, copied out.
+/// docs/spec/runtime/swift.yaml, Reached
 private func copied(_ slice: CemSlice) -> [UInt8] {
   guard let pointer = slice.ptr else { return [] }
   return Array(UnsafeBufferPointer(start: pointer, count: Int(slice.len)))
 }
 
-/// The bytes of a buffer the library handed over, which is freed here.
+/// docs/spec/runtime/swift.yaml, Reached
 private func owned(_ buffer: CemBuffer) -> [UInt8] {
   defer { cem_buffer_free(buffer) }
   guard let pointer = buffer.ptr else { return [] }
   return Array(UnsafeBufferPointer(start: pointer, count: Int(buffer.len)))
 }
 
-/// The failure the library wrote into `buffer`, which is freed here.
+/// docs/spec/runtime/swift.yaml, Reached
 private func failure(_ buffer: CemBuffer) -> Error {
   let text = owned(buffer)
   guard let bridged = try? JSONDecoder().decode(Wire.Bridged.self, from: Data(text)) else {

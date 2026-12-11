@@ -1,3 +1,3 @@
-// The version this package reports in its `Convex-Client` header.
+// docs/spec/runtime/swift.yaml, Shape
 
 let convexMobileVersion = "0.0.0"

@@ -5,18 +5,14 @@ struct ApplicationError: Error, CustomStringConvertible {
   let description: String
 }
 
-/// The application a plugin packs or generates for. Its root is the nearest directory from `start`
-/// upward whose `node_modules` holds `@estifanos-sh/convex-embedded`, as Node resolves the package;
-/// the rest (the functions directory, the device-only functions) is the package's own rule, which
-/// `platform.mjs` in that installation applies, the one the Vite and Metro adapters follow.
+/// docs/spec/runtime/swift.yaml, Plugins
 struct Application {
   static let package = "node_modules/@estifanos-sh/convex-embedded"
   static let setting = "CONVEX_EMBEDDED_NODE"
   static let signing = "CONVEX_EMBEDDED_SIGNING_KEY_FILE"
   static let naming = "CONVEX_EMBEDDED_PACK_NAME"
 
-  /// The package's or Xcode project's directory the plugin runs for, which a relative path the
-  /// environment names is read from.
+  /// docs/spec/runtime/swift.yaml, Plugins
   let start: Path
   let root: Path
   let program: Path
@@ -38,8 +34,7 @@ struct Application {
     program = root.appending(Application.package, "dist", "internal", "platform.mjs")
   }
 
-  /// Runs `platform.mjs` with `arguments` after the command and the root, answering its output.
-  /// A failure carries what the program wrote to its error stream.
+  /// docs/spec/runtime/swift.yaml, Plugins
   @discardableResult
   func run(_ command: String, _ arguments: [String] = []) throws -> String {
     let node = try Application.node()
@@ -76,16 +71,12 @@ struct Application {
     return String(decoding: data, as: UTF8.self)
   }
 
-  /// Every file the pack is built from (`platform.mjs sources`): the functions' module graph and
-  /// what the pack depends on.
+  /// docs/spec/runtime/swift.yaml, Plugins
   func sources() throws -> [Path] {
     try run("sources").split(separator: "\n").map { Path(String($0)) }
   }
 
-  /// The `node` an Xcode build runs. Xcode's tools inherit launchd's `PATH`, which holds none of
-  /// the directories a version manager or an installer puts it in, so the search is, in order: the
-  /// file `CONVEX_EMBEDDED_NODE` names, `PATH`, Homebrew's and the installer's directories, Volta,
-  /// fnm's default version, and the newest version nvm installed.
+  /// docs/spec/runtime/swift.yaml, Node
   static func node() throws -> Path {
     let environment = ProcessInfo.processInfo.environment
     let home = environment["HOME"] ?? NSHomeDirectory()

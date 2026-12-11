@@ -2,14 +2,7 @@
 
 import PackageDescription
 
-// In a checkout `ConvexEmbedded.xcframework` links to the one `node tools/build.ts mobile ios`
-// writes under `packages/platforms/react-native/native/apple`; the released package, which
-// `node tools/build.ts mobile ios --release <version> <dir>` writes, names it zipped by its URL
-// and checksum.
-//
-// The `PackConvexEmbedded` build tool plugin packs the application's Convex functions into the
-// app's bundle as `convex-embedded.pack/`, the pack `EmbeddedStore.open(name:)` names; the
-// `GenerateConvexEmbedded` command plugin writes the files the bundler generates beside them.
+// docs/spec/runtime/swift.yaml, Linked, Plugins
 let package = Package(
   name: "ConvexMobile",
   platforms: [.iOS(.v15)],

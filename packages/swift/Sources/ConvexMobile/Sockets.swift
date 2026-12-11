@@ -1,11 +1,9 @@
 import Foundation
 
-/// URLSession has no way to switch its request and resource timeouts off: the largest value the
-/// framework converts to milliseconds stands for none, so a transfer or a socket ends on its event.
+/// docs/spec/runtime/swift.yaml, Unbounded
 let unbounded = TimeInterval(Int32.max)
 
-/// Ephemeral, uncached and cookieless, as OkHttp's default and Convex's own `fetch`: a default
-/// session opens the URL cache and HTTP service databases first.
+/// docs/spec/runtime/swift.yaml, Unbounded
 func unboundedConfiguration() -> URLSessionConfiguration {
   let configuration = URLSessionConfiguration.ephemeral
   configuration.urlCache = nil
@@ -17,15 +15,9 @@ func unboundedConfiguration() -> URLSessionConfiguration {
   return configuration
 }
 
-/// The replication client's socket, one `URLSessionWebSocketTask` at a time, read one message at a
-/// time: the next `receive` is made only once the core took the frame before it, so a slow core
-/// leaves frames in the TCP connection rather than queued here. The core keeps every clock of a
-/// socket, its reconnect backoff and its silence close, and closes the socket through `close`
-/// when one fires. Every method runs on the owner's queue.
+/// docs/spec/runtime/swift.yaml, Socket
 final class Sockets {
-  /// The line the host holds, changed on the owner's queue alone: none yet, one primed before the
-  /// core dialed (docs/spec/sync/driver.yaml, Early), the one the core dialed, or none since the
-  /// core dialed, until it dials again.
+  /// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/swift.yaml, Socket
   private enum State {
     case idle
     case primed(Line)
@@ -93,14 +85,13 @@ final class Sockets {
     return request
   }
 
-  /// The line the core dialed as `socket`, while the host holds it.
+  /// docs/spec/runtime/swift.yaml, Socket
   private func held(_ socket: UInt32) -> Line? {
     guard case .held(let line) = state, line.link.socket == socket else { return nil }
     return line
   }
 
-  /// Sends `message` on `socket`. A socket that cannot take it is let go of and its end reported,
-  /// once; a socket the host no longer holds had its end reported when it was let go of.
+  /// docs/spec/runtime/swift.yaml, Socket
   func send(socket: UInt32, message: String) {
     guard let held = self.held(socket) else { return }
     guard case .open = held.link else {
@@ -139,7 +130,7 @@ final class Sockets {
     }
   }
 
-  /// Tells the core `held` is connected and starts reading it into the core that holds it now.
+  /// docs/spec/runtime/swift.yaml, Socket
   private func open(_ held: Line) {
     guard let core = owner.core, case .dialed(let socket) = held.link else { return }
     Platform.mark("connected")
@@ -148,8 +139,7 @@ final class Sockets {
     held.receive(into: core, socket: socket, first: true)
   }
 
-  /// Hands `core` one frame of `socket`, waiting until it took it; whether the line reads on.
-  /// Called on the line's own delegate queue, never the owner's.
+  /// docs/spec/runtime/swift.yaml, Socket
   fileprivate func frame(_ held: Line, _ text: String, into core: Core, socket: UInt32, first: Bool) -> Bool {
     if first { Platform.mark("frame") }
     do {
@@ -170,7 +160,7 @@ final class Sockets {
     owner.run { self.ended(held, reason, code) }
   }
 
-  /// `line` ended by its own event: its end is reported once, if the host still holds it.
+  /// docs/spec/runtime/swift.yaml, Socket
   private func ended(_ line: Line, _ reason: String, _ code: UInt32?) {
     line.session.finishTasksAndInvalidate()
     switch state {
@@ -186,7 +176,7 @@ final class Sockets {
     }
   }
 
-  /// Reports the end of `held` to the core: a close once it was open, else a failed connect.
+  /// docs/spec/runtime/swift.yaml, Socket
   private func gone(_ held: Line, _ reason: String, code: UInt32? = nil) {
     switch held.link {
     case .open(let socket):
@@ -198,8 +188,7 @@ final class Sockets {
     }
   }
 
-  /// Lets go of `line`: none of its events reaches the host again. One still connecting has no
-  /// close to send and is cancelled, so a handshake that never answers keeps no connection.
+  /// docs/spec/runtime/swift.yaml, Socket
   private func drop(_ line: Line, code: URLSessionWebSocketTask.CloseCode, reason: String?) {
     switch state {
     case .primed(let held), .held(let held):
@@ -218,12 +207,9 @@ final class Sockets {
   }
 }
 
-/// One socket's session and its delegate, on a delegate queue of its own: its receive handler
-/// waits until the core takes each frame.
+/// docs/spec/runtime/swift.yaml, Socket
 private final class Line: NSObject, URLSessionWebSocketDelegate {
-  /// Where the socket stands, on the owner's queue alone: dialed before the core asked for it
-  /// (docs/spec/sync/driver.yaml, Early), and opened so; dialed as the core's numbered socket;
-  /// told to the core as connected; or let go of.
+  /// docs/spec/sync/driver.yaml, Early; docs/spec/runtime/swift.yaml, Socket
   enum Link {
     case primed
     case accepted
@@ -254,7 +240,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     queue.maxConcurrentOperationCount = 1
     session = URLSession(configuration: unboundedConfiguration(), delegate: self, delegateQueue: queue)
     task = session.webSocketTask(with: request)
-    // A frame is as large as the deployment makes it; only one is held at a time.
+    // docs/spec/runtime/swift.yaml, Socket
     task.maximumMessageSize = Int.max
   }
 
@@ -278,9 +264,7 @@ private final class Line: NSObject, URLSessionWebSocketDelegate {
     finish(error.map { "websocket error: \($0.localizedDescription)" } ?? "websocket closed")
   }
 
-  /// Reads the next message into `core` as the frame of `socket`, both fixed when the core was
-  /// told the socket connected, so this queue reads nothing the owner's queue writes; `first`
-  /// until a frame was read.
+  /// docs/spec/runtime/swift.yaml, Socket
   func receive(into core: Core, socket: UInt32, first: Bool) {
     task.receive { [weak self] result in
       guard let self, let sockets = self.sockets else { return }
