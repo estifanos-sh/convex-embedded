@@ -4,9 +4,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// Registers the C++ TurboModule `NativeConvexEmbedded` (`codegenConfig.ios.modulesProvider`). It
-/// is an Objective-C module too, so the turbo module manager hands it the module registry, which
-/// reaches React Native's blob module in both architectures.
+/// docs/spec/runtime/native.yaml, Provider
 @interface ConvexEmbeddedProvider : NSObject <RCTBridgeModule, RCTTurboModule>
 
 @end

@@ -3,11 +3,7 @@ import Dispatch
 import Foundation
 import UniformTypeIdentifiers
 
-/// What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): each
-/// store's effects through the Swift library's `Platform`, as the library's own stores perform
-/// theirs, and the ends only React Native has: the key read before the open, files and React
-/// Native's blob module, over the store the library opened under each handle. Every completion is
-/// called exactly once, from whichever queue finished.
+/// docs/spec/runtime/native.yaml, Platform, Once
 @objc(ConvexEmbeddedApple)
 public final class ConvexEmbeddedApple: NSObject {
   private static let storeQueue = DispatchQueue(
@@ -21,9 +17,7 @@ public final class ConvexEmbeddedApple: NSObject {
   private let blobs: () -> NSObject?
   private let files = Result { try Files.sweep() }
 
-  /// `blobs` answers React Native's blob module (`RCTBlobManager`), which holds the bytes of every
-  /// `Blob` JavaScript sees. It is reached by the module's name, since this pod links no React
-  /// headers into Swift.
+  /// docs/spec/runtime/native.yaml, Provider
   @objc public init(blobs: @escaping () -> NSObject?) {
     self.blobs = blobs
     super.init()
@@ -48,8 +42,7 @@ public final class ConvexEmbeddedApple: NSObject {
     return url.path
   }
 
-  /// The application bundle's resources, where the pod put the ICU data the module places beside
-  /// a device pack.
+  /// docs/spec/runtime/native.yaml, Origin
   @objc public func resources() throws -> String {
     guard let path = Bundle.main.resourcePath else {
       throw NativeStoreException("The application bundle has no resources.")
@@ -57,10 +50,7 @@ public final class ConvexEmbeddedApple: NSObject {
     return path
   }
 
-  /// The key of the store at `store`, read from its slot in `group`, or drawn and filled there,
-  /// before the library reads any byte of the store (docs/spec/storage/cipher.md, Key). The key is
-  /// lent to `done` for the call, then wiped; a refusal is the typed failure record the open
-  /// rejects with.
+  /// docs/spec/storage/cipher.md, Key; docs/spec/sync/keys.yaml, Slot; docs/spec/runtime/native.yaml, Failure
   @objc public func key(_ store: String, group: String?, done: @escaping (String?, NSMutableData?) -> Void) {
     Self.storeQueue.async {
       do {
@@ -75,10 +65,7 @@ public final class ConvexEmbeddedApple: NSObject {
     }
   }
 
-  /// A slot read's refusal as the typed failure record the store's open rejects with: the
-  /// Keychain's every answer but `errSecItemNotFound` is `EMBEDDED_STORAGE`, which a retry may
-  /// clear, but `errSecMissingEntitlement`, a group the entitlements do not grant, which is the
-  /// client's `keychainAccessGroup` refused, `EMBEDDED_INVALID_ARGUMENT`.
+  /// docs/spec/runtime/native.yaml, Failure
   private static func refused(_ error: Error) -> String {
     let entitled = (error as? Slot.Refused)?.status != errSecMissingEntitlement
     let record = [
@@ -89,8 +76,7 @@ public final class ConvexEmbeddedApple: NSObject {
     return String(decoding: data, as: UTF8.self)
   }
 
-  /// The store `handle` opened at `store`, its slots in `group`: the library's platform performs
-  /// its effects from here on.
+  /// docs/spec/runtime/native.yaml, Platform
   @objc public func opened(_ handle: UInt64, store: String, group: String?) throws {
     let opened = Store(handle: handle, files: Files.open(try files.get()), group: group, path: store)
     lock.lock()
@@ -99,9 +85,7 @@ public final class ConvexEmbeddedApple: NSObject {
     opened.watch()
   }
 
-  /// The effects of a turn of the store `handle` that the platform performs, lent for the call;
-  /// throws where they do not read as a turn's, which ends the store. A store already closing
-  /// performs nothing.
+  /// docs/spec/runtime/native.yaml, Turn, Closed
   @objc public func perform(_ handle: UInt64, effects: NSData) throws {
     try (try? find(handle))?.perform(
       [UInt8](UnsafeRawBufferPointer(start: effects.bytes, count: effects.length)))
@@ -150,7 +134,7 @@ public final class ConvexEmbeddedApple: NSObject {
     }
   }
 
-  /// Answers the blob's id and size, or no id when the store no longer holds the file's bytes.
+  /// docs/spec/runtime/native.yaml, Exported
   @objc public func exportBlob(
     _ handle: UInt64, key: String, op: Int, size: Int,
     done: @escaping (String?, String?, Double) -> Void
@@ -168,8 +152,7 @@ public final class ConvexEmbeddedApple: NSObject {
     }
   }
 
-  /// Removes the key's slot `name` of the store at `store` in the access group `group` when one is
-  /// given, for a reset of the store; an absent slot is empty already.
+  /// docs/spec/runtime/native.yaml, Cleared
   @objc public func slotClear(
     _ store: String, name: String, group: String?, done: @escaping (String?) -> Void
   ) {
@@ -184,8 +167,7 @@ public final class ConvexEmbeddedApple: NSObject {
   }
 
   #if CONVEX_EMBEDDED_DIAGNOSTICS
-  /// `task_info(TASK_VM_INFO)`'s `phys_footprint` and `ledger_phys_footprint_peak`, in bytes, or
-  /// nothing when the call fails. They are what the system's memory limit acts on.
+  /// docs/spec/runtime/native.yaml, Memory
   @objc public func memory() -> [Double] {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
@@ -231,9 +213,7 @@ struct NativeStoreException: Error {
   }
 }
 
-/// One store the library opened under `handle`: the Swift library's `Platform` performs the
-/// effects its core asks of iOS on the store's own queue, and `Files` holds what `getUrl` and a
-/// read's Blob handed out.
+/// docs/spec/runtime/native.yaml, Platform, Exported
 final class Store: Owner {
   let queue = DispatchQueue(label: "dev.convex.embedded.platform", qos: .userInitiated)
   let files: Files
@@ -251,7 +231,7 @@ final class Store: Owner {
     self.path = path
   }
 
-  /// The core until the store closes.
+  /// docs/spec/runtime/native.yaml, Closed
   var core: Core? {
     lock.lock()
     defer { lock.unlock() }
@@ -262,22 +242,19 @@ final class Store: Owner {
     _ = try? core?.give([input])
   }
 
-  /// Hands the replication client the device's reachability until `release`.
+  /// docs/spec/runtime/native.yaml, Platform
   func watch() {
     run { self.platform.watch() }
   }
 
-  /// Starts each effect of `reply`, the turn's effects the platform performs, in order; a reply
-  /// that carried a seed is wiped once read (docs/spec/sync/keys.yaml, Slot).
+  /// docs/spec/sync/keys.yaml, Slot; docs/spec/runtime/native.yaml, Turn
   func perform(_ reply: [UInt8]) throws {
     let effects = try Platform.effects(reply)
     if effects.contains(where: { if case .fill = $0 { true } else { false } }) { Slot.wipe(reply) }
     run { for effect in effects { self.platform.perform(effect) } }
   }
 
-  /// Appends the `size` bytes at `offset` of React Native's blob `blobId` to the stage the
-  /// transfer `op` fills, each piece of `chunk` bytes (the last one shorter) read in place from the
-  /// bytes `blobs` holds.
+  /// docs/spec/runtime/native.yaml, Blobs
   func importBlob(_ blobs: NSObject, blobId: String, offset: Int, size: Int, op: Int, chunk: Int) throws {
     let handle = try openHandle()
     guard let op = UInt32(exactly: op) else {
@@ -287,16 +264,14 @@ final class Store: Owner {
     guard blobs.responds(to: resolve) else {
       throw NativeStoreException("React Native's blob module cannot resolve a Blob.")
     }
-    // `new Blob(parts)` writes its bytes by a call the blob module runs later on its own queue,
-    // which nothing orders before this one; a read queued behind it finds them written.
+    // docs/spec/runtime/native.yaml, Blobs
     let queue = NSSelectorFromString("methodQueue")
     if blobs.responds(to: queue),
       let methods = blobs.perform(queue)?.takeUnretainedValue() as? DispatchQueue
     {
       methods.sync {}
     }
-    // The blob is resolved whole, which answers the module's own data: `createFromParts:` holds
-    // it as `NSMutableData`, whose every subrange Foundation takes from a copy of all of it.
+    // docs/spec/runtime/native.yaml, Blobs
     try autoreleasepool {
       let whole: NSDictionary = ["blobId": blobId]
       guard
@@ -319,12 +294,7 @@ final class Store: Owner {
     }
   }
 
-  /// Hands React Native's blob module the `size` bytes the transfer `op` reads, the file `key`
-  /// names, answering the blob's id and size, or nil when the store no longer holds them all. The blob module holds them mapped
-  /// from the file the store's export of `key` wrote (`Files`), which a URL of the same file
-  /// shares: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
-  /// costs the app no memory of its own, where a copy would hold the whole file until Hermes
-  /// collects the Blob.
+  /// docs/spec/runtime/native.yaml, Exported
   func exportBlob(_ blobs: NSObject, key: String, op: Int, size: Int) throws -> (blobId: String, size: Double)? {
     let store = NSSelectorFromString("store:")
     guard blobs.responds(to: store) else {
@@ -356,8 +326,7 @@ final class Store: Owner {
     cem_buffer_free(failure)
   }
 
-  /// A `file://` URL of the file `key` names, whose `size` bytes the transfer `op` reads, or nil
-  /// when the store no longer holds them all.
+  /// docs/spec/runtime/native.yaml, Exported
   func exportFile(_ key: String, op: Int, size: Int, contentType: String?) throws -> String? {
     let handle = try openHandle()
     guard let op = UInt32(exactly: op), let size = UInt64(exactly: size) else {
@@ -368,8 +337,7 @@ final class Store: Owner {
     })?.absoluteString
   }
 
-  /// Writes the `size` bytes the transfer `op` reads to `path`, answering whether the store held
-  /// them all.
+  /// docs/spec/runtime/native.yaml, Exported
   private static func export(_ handle: UInt64, op: UInt32, size: UInt64, path: String) throws -> Bool {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     let exported = path.withCString { pathPointer in
@@ -385,7 +353,7 @@ final class Store: Owner {
     return exported
   }
 
-  /// Ends what the platform holds for the store; the library closes the store itself.
+  /// docs/spec/runtime/native.yaml, Closed
   func release() {
     lock.lock()
     let was = closed
@@ -402,19 +370,15 @@ final class Store: Owner {
   }
 }
 
-/// The files `getUrl` handed out for one store, in a cache directory of its own. A file's bytes are
-/// written out once and shared: each URL handed out is a link of its own to that one export, and
-/// each Blob a read hands out maps it. A URL lives until the runtime releases it (no watch names
-/// it, its file was deleted, or the partition moved) or the store closes, and the export until
-/// nothing links or maps it; the platform starts by removing what an earlier one left.
+/// docs/spec/runtime/native.yaml, Exported
 final class Files {
   private let directory: URL
   private let lock = NSLock()
-  /// Each file's export, by the file's key, and the key each URL handed out links, by its path.
+  /// docs/spec/runtime/native.yaml, Exported
   private var exports: [String: Export] = [:]
   private var links: [String: String] = [:]
 
-  /// One file's bytes as written out, and how many URLs and Blobs hold them.
+  /// docs/spec/runtime/native.yaml, Exported
   private struct Export {
     let file: URL
     var holders: Int
@@ -439,8 +403,7 @@ final class Files {
     Files(directory: root.appendingPathComponent(UUID().uuidString, isDirectory: true))
   }
 
-  /// A new link to the export of `key`, named with `contentType`'s extension, or nil when `write`
-  /// finds no bytes to write it from.
+  /// docs/spec/runtime/native.yaml, Exported
   func link(_ key: String, contentType: String?, write: (String) throws -> Bool) throws -> URL? {
     guard let export = try hold(key, write: write) else { return nil }
     let link = try next(contentType: contentType)
@@ -456,8 +419,7 @@ final class Files {
     return link
   }
 
-  /// The bytes of the export of `key`, mapped, holding it until they are released, or nil when
-  /// `write` finds no bytes to write it from.
+  /// docs/spec/runtime/native.yaml, Exported
   func map(_ key: String, write: (String) throws -> Bool) throws -> NSData? {
     guard let export = try hold(key, write: write) else { return nil }
     do {
@@ -486,7 +448,7 @@ final class Files {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  /// The export of `key`, written by `write` when none is held, with one more holder.
+  /// docs/spec/runtime/native.yaml, Exported
   private func hold(_ key: String, write: (String) throws -> Bool) throws -> URL? {
     lock.lock()
     if var export = exports[key] {
@@ -510,7 +472,7 @@ final class Files {
     return file
   }
 
-  /// Lets go of one holder of the export of `key`, removing it once none is left.
+  /// docs/spec/runtime/native.yaml, Exported
   private func letGo(_ key: String) {
     lock.lock()
     guard var export = exports[key] else { return lock.unlock() }
@@ -535,7 +497,7 @@ final class Files {
     return file.appendingPathExtension(fileExtension)
   }
 
-  /// The bytes of `file`, mapped read-only, calling `released` once they are unmapped.
+  /// docs/spec/runtime/native.yaml, Exported
   private static func mapped(_ file: URL, released: @escaping () -> Void) throws -> NSData {
     let descriptor = Darwin.open(file.path, O_RDONLY)
     guard descriptor >= 0 else {

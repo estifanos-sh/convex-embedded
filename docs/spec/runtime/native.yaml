@@ -138,3 +138,38 @@ Memory:
     `ledger_phys_footprint_peak`, what the system's memory limit acts on, or nothing when that call
     fails.
   from: [Module]
+
+Provider:
+  rule: >-
+    On iOS the C++ TurboModule is an Objective-C module too (`codegenConfig.ios.modulesProvider`),
+    so the turbo module manager hands it the module registry, which reaches React Native's blob
+    module (`RCTBlobManager`) in both architectures; Swift reaches that module by name, since the
+    pod links no React headers into Swift.
+  from: [Module]
+
+Blobs:
+  rule: >-
+    A blob's bytes are read on the blob module's own queue, behind the call that `new Blob(parts)`
+    queued there to write them; the blob is resolved whole, since every subrange of the module's
+    `NSMutableData` copies all of it, and its bytes are appended to the transfer's stage a chunk at
+    a time, read in place.
+  from: [Provider, principles.Events, principles.Cost]
+
+Exported:
+  rule: >-
+    The files `getUrl` and a read's Blob hand out for a store share one export of each file, in a
+    cache directory of the store's own: each URL is a link of its own to it and each Blob maps it
+    read-only, so its pages are the kernel's to drop and read again and a Blob costs the app no
+    memory of its own. A URL lives until the runtime releases it or the store closes, the export
+    until nothing links or maps it, and a platform starts by removing what an earlier one left; a
+    file whose bytes the store no longer holds whole answers no URL or Blob.
+  from: [Platform, principles.Cost]
+
+Background:
+  rule: >-
+    The open stores share one expiring activity of background time: it ends once no share is left,
+    so a suspension or a close keeps a share until the library answered it, and at its expiry
+    every store lets its lease go at once, since the system has called the time in. Suspensions and
+    resumptions are handed over under one lock, so the library takes them in the order the edges
+    came.
+  from: [Closed, storage/owner.Suspended]

@@ -35,15 +35,13 @@ std::string text(NSString *value) {
 
 void discarded(void *, CemBuffer buffer) noexcept { cem_buffer_free(buffer); }
 
-/// Runs the body of a block Swift calls: an exception unwinding into Swift is undefined, so one
-/// that escapes ends the process here.
+/// docs/spec/runtime/native.yaml, Boundary
 template <typename Body>
 void answering(Body body) noexcept {
   body();
 }
 
-/// A share of the background time the stores hold: the activity holding it ends once no share is
-/// left, so a suspension or a close keeps it until the library answered.
+/// docs/spec/runtime/native.yaml, Background
 class Latch {
  public:
   explicit Latch(dispatch_semaphore_t semaphore) : semaphore_(semaphore) {}
@@ -57,11 +55,7 @@ class Latch {
   dispatch_semaphore_t semaphore_;
 };
 
-/// docs/spec/storage/owner.yaml, Suspended: an expiring activity is held while an open store holds
-/// its lease, and each store lets its lease go at the background edge or at the activity's expiry,
-/// whichever comes first, its suspension fencing it; the next active notification takes every
-/// lease again under a fresh activity. Suspensions and resumptions are given under the lock, so the
-/// library's inbox takes them in the order the edges came.
+/// docs/spec/storage/owner.yaml, Suspended; docs/spec/runtime/native.yaml, Background
 struct Leases : std::enable_shared_from_this<Leases> {
   std::mutex mutex;
   std::set<uint64_t> open;
@@ -86,8 +80,7 @@ struct Leases : std::enable_shared_from_this<Leases> {
     if (!open.empty()) hold();
   }
 
-  /// What the close of `handle` keeps until the library closed the store; a store suspended in the
-  /// background takes its lease again to close.
+  /// docs/spec/runtime/native.yaml, Closed, Background
   std::shared_ptr<Latch> forget(uint64_t handle) noexcept {
     std::lock_guard<std::mutex> guard(mutex);
     open.erase(handle);
@@ -108,9 +101,7 @@ struct Leases : std::enable_shared_from_this<Leases> {
     cem_buffer_free(error);
   }
 
-  /// Under the lock: a fresh activity, the one before it ending with its last share. Its expiry
-  /// lets the leases go and returns: the system has called the activity's time in by then, so
-  /// waiting there would buy none.
+  /// docs/spec/runtime/native.yaml, Background
   void hold() {
     dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
     held = std::make_shared<Latch>(semaphore);
@@ -131,8 +122,7 @@ struct Leases : std::enable_shared_from_this<Leases> {
     if (held && held->holds(semaphore)) leave();
   }
 
-  /// Under the lock: every store still holding its lease lets it go, each suspension keeping a
-  /// share of the activity until the library answered it.
+  /// docs/spec/runtime/native.yaml, Background
   void leave() {
     for (uint64_t handle : open) {
       if (!suspended.insert(handle).second) continue;
@@ -142,8 +132,7 @@ struct Leases : std::enable_shared_from_this<Leases> {
   }
 };
 
-/// The platform of iOS, written in Swift (`ConvexEmbeddedApple.swift`) over the Swift library's
-/// `Platform`, which this wraps for the C++ module.
+/// docs/spec/runtime/native.yaml, Platform
 class ApplePlatform final : public Platform {
  public:
   explicit ApplePlatform(NSObject *(^blobs)(void))
