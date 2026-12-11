@@ -176,15 +176,22 @@ impl Chars {
                 unseen.excluded.extend(*first..first + len);
             }
         }
-        for (handle, removals) in &self.dead {
+        for (handle, removals) in self.dead.past(version) {
             let hidden = removals
                 .iter()
                 .all(|(sequence, of)| !sees(writer, version, client, *of, *sequence));
             if hidden {
-                *unseen.shown.entry(*handle).or_default() += 1;
+                *unseen.shown.entry(handle).or_default() += 1;
             }
         }
-        for record in self.records.values() {
+        // Records commit in counter order at rising sequences, so those a base at `version` may
+        // not see are a suffix of them ([`Chars::window`]).
+        for record in self
+            .records
+            .values()
+            .rev()
+            .take_while(|record| record.sequence > version)
+        {
             if sees(
                 writer,
                 version,

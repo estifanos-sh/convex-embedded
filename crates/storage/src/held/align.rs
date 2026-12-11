@@ -365,7 +365,7 @@ impl Chars {
         if let Some((at, len)) = first {
             self.view.remove(at, len)?;
         }
-        self.dead.retain(|cell, _| !gone.contains(cell));
+        self.dead.retain(&mut |cell| !gone.contains(cell));
         for landed in self.retained.values_mut() {
             landed
                 .inserted

@@ -103,8 +103,9 @@ pub struct Written {
     pub kept: Vec<RetainedRevision>,
 }
 
-/// docs/spec/storage/durability.md, Cached: whether the fields the store keeps were read in:
-/// once, at the first touch after open.
+/// docs/spec/storage/durability.md, Cached: whether the places of the fields the store keeps
+/// were read in, and the fields holding a pending record opened: once, at the first touch after
+/// open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Cache {
     #[default]
@@ -115,8 +116,18 @@ enum Cache {
 /// The store's held fields, by reference.
 #[derive(Default)]
 pub struct Holds {
+    /// The fields in memory (docs/spec/storage/fields/cost.md, Resident): each holding a pending
+    /// record, each the last local write touched, each a transition took chunks into while the
+    /// driver follows it, and each a change under way named; any other the store holds is opened
+    /// when a change first names it.
     pub fields: BTreeMap<String, Field>,
+    /// Where each field the store holds renders, opened or not.
     pub places: BTreeMap<String, HeldPlace>,
+    /// docs/spec/storage/fields/cost.md, Resident: the fields the last local write touched.
+    written: BTreeSet<String>,
+    /// docs/spec/storage/fields/cost.md, Resident: the fields a transition took chunks into,
+    /// until the driver's follows end.
+    followed: BTreeSet<String>,
     /// Each field's landings as (the store's landing token, the field's own sequence), in order,
     /// a field read in from the store first at token 0 with the sequence it reopened at
     /// (docs/spec/fields/base.yaml, Restart).
@@ -163,6 +174,11 @@ enum Undo {
         from: String,
         to: String,
         row: String,
+    },
+    /// It put the field `name` out of memory, which held `landings`.
+    Out {
+        name: String,
+        landings: Vec<(u64, u64)>,
     },
     /// It noted the field fell.
     Fell(String),
@@ -297,6 +313,12 @@ impl Holds {
                         unread.insert(from);
                     }
                 }
+                Undo::Out { name, landings } => {
+                    if !landings.is_empty() {
+                        self.landings.insert(name.clone(), landings);
+                    }
+                    unread.insert(name);
+                }
                 Undo::Fell(name) => {
                     self.fallen.remove(&name);
                 }
@@ -312,6 +334,61 @@ impl Holds {
             self.fields.remove(&name);
             self.unread.insert(name);
         }
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident: each of the fields `names` nothing keeps in
+    /// memory leaves it, its store holding it as it stands: it holds no pending record of any
+    /// writer (all of which are opened at the first touch), keeps no
+    /// landing or gap for a client behind the floor, waits filed unrendered under no sequence,
+    /// and it is neither the last local write's nor followed. Its next touch opens it again
+    /// (Reopen), which renders its view at the next pass that names it, so a view its row may
+    /// not show yet leaves as safely as one it shows.
+    fn put_out<'n>(&mut self, names: impl IntoIterator<Item = &'n String>) {
+        for name in names {
+            if self.written.contains(name)
+                || self.followed.contains(name)
+                || self.trailing.contains(name)
+                || self.unread.contains(name)
+            {
+                continue;
+            }
+            let Some(field) = self.fields.get(name) else {
+                continue;
+            };
+            if field.holding()
+                || field.trailing() != 0
+                || field.shown_at().is_some()
+                || !field.flushed()
+            {
+                continue;
+            }
+            self.fields.remove(name);
+            let landings = self.landings.remove(name).unwrap_or_default();
+            self.note(Undo::Out {
+                name: name.clone(),
+                landings,
+            });
+        }
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident: a transition took chunks into the fields
+    /// `names`, which stay in memory until the driver's follows end.
+    fn follow(&mut self, names: &[String]) {
+        for name in names {
+            if self.fields.contains_key(name) {
+                self.followed.insert(name.clone());
+            }
+        }
+    }
+
+    /// docs/spec/storage/fields/cost.md, Resident: the driver follows the field `name` no more,
+    /// or none with no name, and each leaves memory unless something else keeps it.
+    pub(super) fn unfollow(&mut self, name: Option<&String>) {
+        let followed = match name {
+            Some(name) => self.followed.take(name).into_iter().collect(),
+            None => std::mem::take(&mut self.followed),
+        };
+        self.put_out(&followed);
     }
 
     /// The refused record `rejected` is kept by the transaction under way.
@@ -674,6 +751,7 @@ impl Txn<'_> {
                 continue;
             }
             let name = super::reference(&table, &document_id, &field);
+            self.held_open(&mut holds, [&name])?;
             if !holds.fields.contains_key(&name) {
                 self.held_seeded(&mut holds, &name, (&table, &document_id, &field))?;
             }
@@ -742,6 +820,9 @@ impl Txn<'_> {
         self.held_landed(&mut holds, &before, mutation.is_none())?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
         self.held_flush(&mut holds, before.keys())?;
+        // docs/spec/storage/fields/cost.md, Resident
+        let left = std::mem::replace(&mut holds.written, before.into_keys().collect());
+        holds.put_out(&left);
         drop(holds);
         Self::fields_rendered(batch, &rendered)?;
         Ok(rows)
@@ -765,6 +846,19 @@ fn argument<'a>(
 /// The held fields whose views a pass's work moved, where it knows them; none where any field it
 /// names may have moved.
 type Shown = Option<Vec<String>>;
+
+/// Of the fields `before` names, those a pass's work answered it moved, every one where it
+/// knows none.
+fn answering(before: &BTreeMap<String, u64>, shown: Shown) -> BTreeMap<String, u64> {
+    match shown {
+        Some(shown) => before
+            .iter()
+            .filter(|(name, _)| shown.contains(name))
+            .map(|(name, sequence)| (name.clone(), *sequence))
+            .collect(),
+        None => before.clone(),
+    }
+}
 
 /// What [`Txn::held_retake`] answers: each field's released records, by name, and what it wrote.
 pub(crate) type Retaken = (Vec<(String, i64)>, Written);
@@ -816,6 +910,7 @@ impl Txn<'_> {
         work: &mut dyn FnMut(&mut Holds) -> Result<Shown, StorageError>,
     ) -> Result<Written, StorageError> {
         let mut holds = self.holds()?;
+        self.held_open(&mut holds, names)?;
         for name in names {
             holds.touch(name);
         }
@@ -825,16 +920,11 @@ impl Txn<'_> {
         let shown = work(&mut holds)?;
         self.held_landed(&mut holds, &before, true)?;
         holds.collect(&before.keys().collect::<Vec<_>>())?;
-        let moved = match shown {
-            Some(shown) => holds.moved(
-                &before
-                    .iter()
-                    .filter(|(name, _)| shown.contains(name))
-                    .map(|(name, sequence)| (name.clone(), *sequence))
-                    .collect(),
-            )?,
-            None => holds.moved(&before)?,
-        };
+        let answered = answering(&before, shown);
+        let moved = holds.moved(&answered)?;
+        if at.is_some() {
+            holds.follow(names);
+        }
         let rejected = std::mem::take(&mut holds.rejected);
         #[cfg(feature = "counters")]
         let refused = rejected.iter().any(|rejected| rejected.rejection.is_some());
@@ -908,6 +998,7 @@ impl Txn<'_> {
             )?);
         }
         self.held_filed(names, &before, &filed, &rendered)?;
+        self.store().held.lock().put_out(answered.keys());
         #[cfg(feature = "counters")]
         if refused && crate::FAIL.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Err(crate::keyspace::engine(lsm::Error::Withdrawn));
@@ -1293,10 +1384,11 @@ impl Txn<'_> {
         Ok(waiting)
     }
 
-    /// The held fields, read in from the store at the first touch after it opened: a reopen
-    /// reads each field's chunks and pending records as they were flushed, and folds nothing. A
-    /// field a rollback took back is read again so at its next touch
-    /// (docs/spec/storage/durability.md, Cached).
+    /// The held fields, read in from the store at the first touch after it opened: the place of
+    /// each, and each holding a pending record opened, as it was flushed, folding nothing; any
+    /// other is opened by [`Self::held_open`] when a change first names it
+    /// (docs/spec/storage/fields/cost.md, Resident). A field a rollback took back is read again
+    /// so at its next touch (docs/spec/storage/durability.md, Cached).
     fn holds(&self) -> Result<MutexGuard<'_, Holds>, StorageError> {
         let mut holds = self.store().held.lock();
         if holds.cache == Cache::Loaded {
@@ -1308,20 +1400,50 @@ impl Txn<'_> {
         let identity = self.identity_key.read();
         let places = self.driver.keys(&mut |keys| keys.held_places(&identity))?;
         for (table, row, name) in places {
-            let place = HeldPlace { table, row, name };
-            let Some(field) = self.held_opened(&identity, &place)? else {
-                continue;
-            };
-            let reference = super::reference(&place.table, &place.row, &place.name);
+            let reference = super::reference(&table, &row, &name);
             holds
-                .landings
-                .insert(reference.clone(), vec![(0, field.sequence())]);
-            holds.fields.insert(reference.clone(), field);
-            holds.places.insert(reference, place);
+                .places
+                .insert(reference, HeldPlace { table, row, name });
         }
+        let mut recorded = Vec::new();
+        self.driver.keys(&mut |keys| {
+            keys.held_recorded(&identity, &mut |(table, row, name), _| {
+                recorded.push(super::reference(&table, &row, &name));
+            })
+        })?;
+        drop(identity);
         holds.cache = Cache::Loaded;
         holds.note(Undo::Loaded);
+        self.held_open(&mut holds, &recorded)?;
         Ok(holds)
+    }
+
+    /// docs/spec/storage/fields/cost.md, Reopen: each of the fields `names` its store holds that
+    /// memory does not, opened as it was flushed; answers those it opened.
+    fn held_open<'n>(
+        &self,
+        holds: &mut Holds,
+        names: impl IntoIterator<Item = &'n String>,
+    ) -> Result<Vec<String>, StorageError> {
+        let mut opened = Vec::new();
+        let identity = self.identity_key.read();
+        for name in names {
+            if holds.fields.contains_key(name) {
+                continue;
+            }
+            let Some(place) = holds.places.get(name) else {
+                continue;
+            };
+            let Some(field) = self.held_opened(&identity, place)? else {
+                continue;
+            };
+            holds
+                .landings
+                .insert(name.clone(), vec![(0, field.sequence())]);
+            holds.fields.insert(name.clone(), field);
+            opened.push(name.clone());
+        }
+        Ok(opened)
     }
 
     /// Each field a rollback took back, as the store holds it; one it holds none of is gone.
@@ -1335,6 +1457,10 @@ impl Txn<'_> {
             holds.unread.remove(&name);
             if let Some(field) = field {
                 field.stale();
+                holds
+                    .landings
+                    .entry(name.clone())
+                    .or_insert_with(|| vec![(0, field.sequence())]);
                 holds.fields.insert(name, field);
             } else {
                 holds.places.remove(&name);
@@ -1393,11 +1519,19 @@ impl Txn<'_> {
             // docs/spec/sync/reclaim.yaml, Rotate: a field still writing under a writer a
             // rotation retired is taken over by `held_retake`, never succeeded here.
             let sealed = match field.owners().writer {
-                Some(writer) if writer != own => self.held_sealed()?.binary_search(&writer).is_ok(),
-                _ => false,
+                Some(writer) if writer != own => {
+                    Some(self.held_sealed()?).filter(|sealed| sealed.binary_search(&writer).is_ok())
+                }
+                _ => None,
             };
-            if !sealed {
-                field.write_as(own)?;
+            match sealed {
+                // A field holding no record is opened when first named, so a take-over that ran
+                // while it was out of memory takes it over here, moving nothing.
+                Some(sealed) if !field.pending() => {
+                    field.retaken(own, &sealed, &|_| false)?;
+                }
+                Some(_) => {}
+                None => field.write_as(own)?,
             }
         }
         Ok(Some(field))
@@ -1500,6 +1634,7 @@ impl Txn<'_> {
     /// text's, which no frame carries (docs/spec/sync/peers.yaml, Ranked).
     pub(super) fn held_framed(&self, rows: &[HeldRow]) -> Result<Vec<Vec<u8>>, StorageError> {
         let mut holds = self.holds()?;
+        self.held_open(&mut holds, rows.iter().map(|row| &row.field))?;
         for row in rows {
             holds.touch(&row.field);
         }
@@ -1589,6 +1724,7 @@ impl Txn<'_> {
         let name = super::reference(table, id, field);
         {
             let mut holds = self.holds()?;
+            self.held_open(&mut holds, [&name])?;
             holds.touch(&name);
             if !holds.fields.contains_key(&name) {
                 if placed.is_empty() {
@@ -1680,6 +1816,7 @@ impl Txn<'_> {
         work: impl FnOnce(&mut Holds) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let mut holds = self.holds()?;
+        self.held_open(&mut holds, [name])?;
         holds.touch(name);
         let out = work(&mut holds)?;
         self.held_flush(&mut holds, [name])?;
@@ -1757,17 +1894,18 @@ impl Txn<'_> {
         (table, row, field): (&str, &str, &str),
         value: Option<&Value>,
     ) -> Result<Option<Value>, StorageError> {
-        match self
-            .holds()?
-            .fields
-            .get_mut(&super::reference(table, row, field))
-        {
+        let name = super::reference(table, row, field);
+        let mut holds = self.holds()?;
+        let opened = self.held_open(&mut holds, [&name])?;
+        let shows = match holds.fields.get_mut(&name) {
             Some(held) => {
                 let at = held.shown_at();
-                held.shows(value, at)
+                held.shows(value, at)?
             }
-            None => Ok(None),
-        }
+            None => None,
+        };
+        holds.put_out(&opened);
+        Ok(shows)
     }
 
     pub(crate) fn held_floor(&self, floor: Option<u64>) -> Result<(), StorageError> {

@@ -719,6 +719,17 @@ impl Field {
         }
     }
 
+    /// Whether it holds any pending record, its own or another writer's a session or a room
+    /// placed: what its store keeps under its records.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.pending()
+            || match self {
+                Self::Text(_) => false,
+                Self::Kinds(containers) => !containers.foreign.is_empty(),
+            }
+    }
+
     /// Its pending records, in counter order.
     pub fn recorded(&self) -> Box<dyn Iterator<Item = Recorded<'_>> + '_> {
         match self {

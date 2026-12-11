@@ -474,9 +474,8 @@ impl Containers {
             .count();
         self.windowed.set(self.windowed.get() + stepped);
         let placed = self
-            .foreign
-            .values()
-            .filter(|record| record.sequence > version)
+            .placed_at
+            .range((version.saturating_add(1), Dot::own(i64::MIN))..)
             .count();
         self.retained.range(version + 1..).count() + committed + placed
     }

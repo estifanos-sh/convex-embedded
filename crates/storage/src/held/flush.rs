@@ -501,7 +501,7 @@ impl Chars {
             flush.docs.push((0, Doc::Map, map.inc, Some(mapped(&map)?)));
         }
         for sequence in std::mem::take(&mut self.unsaved.arrived) {
-            let bytes = match self.arrived.get(&sequence) {
+            let bytes = match self.arrived.get(sequence) {
                 Some(arrived) => Some(self.landing(sequence, arrived).encode()?),
                 None => None,
             };

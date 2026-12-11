@@ -664,7 +664,10 @@ impl Containers {
             field.hold_edits(&record)?;
             field.ranks.insert(record.rank(), record.dot());
             match record.author {
-                Some(_) => drop(field.foreign.insert(record.dot(), record)),
+                Some(_) => {
+                    field.placed_at.insert((record.sequence, record.dot()));
+                    drop(field.foreign.insert(record.dot(), record));
+                }
                 None => drop(field.records.insert(record.counter, record)),
             }
         }

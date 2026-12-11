@@ -145,8 +145,23 @@ impl Keys<'_> {
 
     /// docs/spec/fields/log.yaml, Unlanded
     pub(crate) fn held_owned(&self, identity: &str) -> Result<Vec<FieldPlace>, StorageError> {
-        let prefix = self.scoped(Table::FieldHeldRecords, identity)?;
         let mut own = Vec::new();
+        self.held_recorded(identity, &mut |at, owned| {
+            if owned {
+                own.push(at);
+            }
+        })?;
+        Ok(own)
+    }
+
+    /// Each held field of `identity` that holds a pending record, by its place, and whether one
+    /// of them is its own: one seek a field, past the records of the one before.
+    pub(crate) fn held_recorded(
+        &self,
+        identity: &str,
+        each: &mut dyn FnMut(FieldPlace, bool),
+    ) -> Result<(), StorageError> {
+        let prefix = self.scoped(Table::FieldHeldRecords, identity)?;
         let mut floor = prefix.as_bytes().to_vec();
         loop {
             let mut first = None;
@@ -173,11 +188,9 @@ impl Keys<'_> {
                 },
             )?;
             let Some((place, owned, at)) = first else {
-                return Ok(own);
+                return Ok(());
             };
-            if owned {
-                own.push(at);
-            }
+            each(at, owned);
             floor = super::key::Key::past(prefix.clone().fixed(&place).as_bytes());
         }
     }

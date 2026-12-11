@@ -10,6 +10,7 @@ mod align;
 mod base;
 mod call;
 mod containers;
+mod dead;
 mod field;
 mod fine;
 mod flush;
@@ -29,7 +30,7 @@ mod view;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use sequence::Writer;
 use sequence::chunk::ChosenSet;
 use sequence::chunk::codec::Chunk;
@@ -152,13 +153,13 @@ pub struct Chars {
     /// The cells landings took out, kept in the view as gaps, each with every landing that
     /// deleted it (sequence, own client): a base restores one only when it sees none of them, and
     /// the floor collects one once it passes any.
-    pub dead: FxHashMap<Handle, Vec<(u64, Option<u32>)>>,
+    pub dead: dead::Dead,
     /// Each live client's acknowledged transition; the floor is their least, the head with none.
     pub acks: BTreeMap<u32, u64>,
     /// docs/spec/mutations/revisions.yaml, Shown: the landings after the first pending record's
     /// commit, or after the state its document shows ([`Chars::keeps`]), by the sequence each
     /// took.
-    pub arrived: BTreeMap<u64, Arrived>,
+    pub arrived: dead::Arrivals,
     /// docs/spec/fields/log.yaml, Unrendered: the sequence its document shows while its view waits
     /// filed unrendered, kept in its store (docs/spec/fields/base.yaml, Restart).
     pub shown_at: Option<u64>,
@@ -241,9 +242,9 @@ impl Chars {
             work: Work::default(),
             sequence: 0,
             retained: BTreeMap::new(),
-            dead: FxHashMap::default(),
+            dead: dead::Dead::default(),
             acks: BTreeMap::new(),
-            arrived: BTreeMap::new(),
+            arrived: dead::Arrivals::default(),
             shown_at: None,
             token: 0,
             opened: 0,
@@ -886,22 +887,13 @@ impl Chars {
         let floor = self.floor();
         self.retained = self.retained.split_off(&(floor + 1));
         self.unarrive();
-        let pinned: FxHashSet<Handle> = self
-            .arrived
-            .values()
-            .flat_map(|arrived| arrived.hid.iter())
-            .flat_map(|(handle, len)| *handle..handle + len)
-            .collect();
         let passed: Vec<Handle> = self
             .dead
-            .iter()
-            .filter(|(handle, removals)| {
-                !pinned.contains(handle) && removals.iter().any(|(sequence, _)| *sequence <= floor)
-            })
-            .map(|(handle, _)| *handle)
+            .through(floor)
+            .filter(|handle| !self.arrived.pinned(*handle))
             .collect();
         for handle in passed {
-            self.dead.remove(&handle);
+            self.dead.remove(handle);
             let Ok((piece, _)) = self.view.piece(handle) else {
                 continue;
             };
@@ -918,11 +910,7 @@ impl Chars {
 
     /// Drops the landings its store keeps no more ([`Chars::keeps`]).
     fn unarrive(&mut self) {
-        let kept = match self.keeps() {
-            Some(first) => self.arrived.split_off(&(first + 1)),
-            None => BTreeMap::new(),
-        };
-        for sequence in std::mem::replace(&mut self.arrived, kept).into_keys() {
+        for sequence in self.arrived.leave(self.keeps()) {
             self.unsaved.unarrived(sequence);
         }
     }
@@ -967,9 +955,7 @@ impl Chars {
             let n32 = u32::try_from(n).map_err(|_| lost("length"))?;
             if keyed.state == State::Gap {
                 for handle in keyed.handle..keyed.handle + n32 {
-                    if let Some(removals) = self.dead.get_mut(&handle) {
-                        removals.push((sequence, client));
-                    }
+                    self.dead.push(handle, (sequence, client));
                 }
             } else {
                 if keyed.state == State::Own {
@@ -1166,9 +1152,8 @@ impl Chars {
         self.unsaved.left(counter);
         for delete in record.deletes() {
             for handle in delete.handle..delete.handle + delete.len {
-                if let Some(removals) = self.dead.get_mut(&handle) {
-                    removals.push((record.sequence, Some(record.client)));
-                }
+                self.dead
+                    .push(handle, (record.sequence, Some(record.client)));
             }
         }
         self.unhide(&record)
@@ -1205,7 +1190,7 @@ impl Chars {
         let last = handle + len - 1;
         let follows = self.view.local_follows(last)?;
         let gone = |each: Handle| {
-            hidden <= 2 && !self.dead.contains_key(&each) && !(each == last && follows)
+            hidden <= 2 && !self.dead.contains_key(each) && !(each == last && follows)
         };
         let mut stretches: Vec<(Handle, u32, bool)> = Vec::new();
         for each in handle..=last {

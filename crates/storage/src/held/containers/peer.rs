@@ -43,6 +43,7 @@ impl Containers {
         }) else {
             return false;
         };
+        self.placed_at.remove(&(record.sequence, dot));
         self.unsaved_records.push(dot);
         self.unkeep();
         self.leave_items(&record);
@@ -256,7 +257,11 @@ impl Containers {
         drop(keeping);
         #[cfg(feature = "counters")]
         let foreign = crate::Phase::enter("enter: foreign");
-        self.foreign.insert(dot, record);
+        let sequence = record.sequence;
+        if let Some(was) = self.foreign.insert(dot, record) {
+            self.placed_at.remove(&(was.sequence, dot));
+        }
+        self.placed_at.insert((sequence, dot));
         #[cfg(feature = "counters")]
         drop(foreign);
         #[cfg(feature = "counters")]

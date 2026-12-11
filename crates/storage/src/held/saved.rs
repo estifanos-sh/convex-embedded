@@ -260,9 +260,7 @@ impl Chars {
                             cell.set_text(shown);
                             cell.hidden = cell.hidden.max(1);
                         })?;
-                        self.dead
-                            .entry(handle)
-                            .or_insert_with(|| vec![(landing.sequence, None)]);
+                        self.dead.first(handle, (landing.sequence, None));
                     }
                 }
             }
