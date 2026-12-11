@@ -14,9 +14,11 @@ import {
   type Answer,
   type Code,
   type Effect,
+  type Entry,
   type Event,
   Outcome,
   type Ran,
+  type Refusal,
   type State,
   type Verdict,
 } from "../../src/component/outcome";
@@ -50,6 +52,9 @@ const decodeVerdict = (name: string): Verdict | undefined =>
 
 const decodeSettled = (name: string): Settled | undefined =>
   decodeVerdict(name) ?? (name === "rejected" || name === "limitExceeded" ? name : undefined);
+
+const decodeRefusal = (name: string): Refusal =>
+  name === "rejected" || name === "limitExceeded" ? name : broken(`no refusal ${name}`);
 
 const decodeAdmit = (name: string): Admit => {
   const outcome = decodeSettled(name);
@@ -95,6 +100,8 @@ const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
     case "fail":
     case "close":
       return { kind, alone: flag(op[2]) };
+    case "refused":
+      return { kind, refusal: decodeRefusal(text(op[2])) };
     case "send":
     case "ask":
     case "past":
@@ -110,6 +117,9 @@ const decodeEvent = (op: readonly Json[], plain: boolean): Event => {
 };
 
 const codeJson = (code: Code): Json => code;
+
+const entryJson = (entry: Entry): Json =>
+  entry.kind === "stub" ? ["stub", entry.refusal] : entry.kind;
 
 /** An answer as the model spells it. */
 const answerJson = (answer: Answer): Json => {
@@ -139,8 +149,9 @@ const answerJson = (answer: Answer): Json => {
 
 const stateJson = (state: State): Json => {
   switch (state.kind) {
-    case "queued":
     case "stub":
+      return ["stub", state.refusal];
+    case "queued":
     case "forgotten":
     case "ended":
     case "parked":
@@ -149,9 +160,9 @@ const stateJson = (state: State): Json => {
       switch (state.wire.kind) {
         case "sent":
         case "live":
-          return [state.wire.kind, state.entry];
+          return [state.wire.kind, entryJson(state.entry)];
         case "answered":
-          return ["answered", state.entry, answerJson(state.wire.answer)];
+          return ["answered", entryJson(state.entry), answerJson(state.wire.answer)];
         default:
           return broken("a wire the model has no name for");
       }

@@ -10,7 +10,14 @@ import type {
   Verdict as VerdictLaw,
 } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Oversized } from "../../../../docs/spec/mutations/settlement.yaml";
-import type { Closed, Lost, Settles, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
+import type {
+  Closed,
+  Lost,
+  Refused as RefusedLaw,
+  Settles,
+  Stub,
+  Untyped,
+} from "../../../../docs/spec/sync/push.yaml";
 import type {
   Reclaimed,
   Rotate,
@@ -86,10 +93,15 @@ export type Event<R extends Receipted = Receipted> =
   | { readonly kind: "admit"; readonly admit: Admit<R> }
   | { readonly kind: "ran"; readonly ran: Ran }
   | { readonly kind: "deliver"; readonly gap: boolean }
-  | { readonly kind: "fail" | "close"; readonly alone: boolean };
+  | { readonly kind: "fail" | "close"; readonly alone: boolean }
+  | { readonly kind: "refused"; readonly refusal: Refusal };
 
-/** What a record goes as ({@link Stub}, {@link Untyped}, {@link Asked}). */
-export type Entry = "pushed" | "asked" | "stub" | "oversize";
+/** {@link Stub}, {@link Untyped}, {@link RefusedLaw}, {@link Asked} */
+export type Entry =
+  | { readonly kind: "pushed" }
+  | { readonly kind: "asked" }
+  | { readonly kind: "oversize" }
+  | { readonly kind: "stub"; readonly refusal: Refusal };
 
 export type Wire =
   | { readonly kind: "sent" | "live" }
@@ -97,7 +109,8 @@ export type Wire =
 
 /** `parked`: held unsent, and every record after it, on its row's owed key ({@link Hold}). */
 export type State =
-  | { readonly kind: "queued" | "stub" | "forgotten" | "ended" | "parked" }
+  | { readonly kind: "queued" | "forgotten" | "ended" | "parked" }
+  | { readonly kind: "stub"; readonly refusal: Refusal }
   | { readonly kind: "wire"; readonly entry: Entry; readonly wire: Wire }
   | { readonly kind: "applied"; readonly verdict: Verdict }
   | { readonly kind: "refused"; readonly code: Code };
@@ -146,7 +159,8 @@ export interface Stepped<R extends Receipted = Receipted> {
 type Bare = Exclude<Effect["kind"], "answer" | "receipted" | "refuse" | "apply" | "archive">;
 
 const QUEUED: State = { kind: "queued" };
-const STUB: State = { kind: "stub" };
+const PUSHED: Entry = { kind: "pushed" };
+const ASKED: Entry = { kind: "asked" };
 
 /**
  * A record's outcome, from the moment it is sent until it is applied, refused typed and kept, or
@@ -172,7 +186,7 @@ export class Outcome {
 
   /** The answer the deployment gives unrun on `admit`, a fact that runs nothing. */
   static told(this: void, admit: Admit<never>): Answer {
-    const admitted = Outcome.admit<never>("pushed", admit);
+    const admitted = Outcome.admit<never>(PUSHED, admit);
     switch (admitted.kind) {
       case "answer":
         return admitted.answer;
@@ -181,8 +195,8 @@ export class Outcome {
     }
   }
 
-  /** {@link Stub}, {@link Untyped}: the outcome a record sent as `entry` is refused unrun with. */
-  static refusal(this: void, entry: "stub" | "oversize"): Refusal {
+  /** {@link Stub}, {@link Untyped}, {@link RefusedLaw} */
+  static refusal(this: void, entry: Exclude<Entry, { kind: "pushed" | "asked" }>): Refusal {
     const admitted = Outcome.admit(entry, { kind: "next" });
     switch (admitted.kind) {
       case "refuse":
@@ -235,9 +249,9 @@ export class Outcome {
       case "queued":
         switch (event.kind) {
           case "send":
-            return Outcome.#to({ kind: "wire", entry: "pushed", wire: { kind: "sent" } }, "push");
+            return Outcome.#to({ kind: "wire", entry: PUSHED, wire: { kind: "sent" } }, "push");
           case "ask":
-            return Outcome.#to({ kind: "wire", entry: "asked", wire: { kind: "sent" } }, "ask");
+            return Outcome.#to({ kind: "wire", entry: ASKED, wire: { kind: "sent" } }, "ask");
           default:
             return this.#rest(event);
         }
@@ -245,7 +259,14 @@ export class Outcome {
         switch (event.kind) {
           case "send":
           case "ask":
-            return Outcome.#to({ kind: "wire", entry: "stub", wire: { kind: "sent" } }, "stub");
+            return Outcome.#to(
+              {
+                kind: "wire",
+                entry: { kind: "stub", refusal: state.refusal },
+                wire: { kind: "sent" },
+              },
+              "stub",
+            );
           default:
             return this.#rest(event);
         }
@@ -289,7 +310,9 @@ export class Outcome {
   #wire<R extends Receipted>(entry: Entry, wire: Wire, event: Event<R>): Stepped<R> {
     switch (event.kind) {
       case "fail":
-        return Outcome.#failed(entry, event.alone);
+        return Outcome.#failed(entry, event.alone ? "rejected" : undefined);
+      case "refused":
+        return Outcome.#failed(entry, event.refusal);
       case "close":
         return Outcome.#closed(entry, event.alone);
       case "replay":
@@ -304,8 +327,8 @@ export class Outcome {
       case "sent":
         switch (event.kind) {
           case "past":
-            return entry === "pushed"
-              ? Outcome.#to({ kind: "wire", entry: "oversize", wire }, "oversize")
+            return entry.kind === "pushed"
+              ? Outcome.#to({ kind: "wire", entry: { kind: "oversize" }, wire }, "oversize")
               : this.#same();
           case "admit": {
             const { state, effect } = Outcome.#admitted(entry, event.admit);
@@ -343,23 +366,28 @@ export class Outcome {
     }
   }
 
-  /** {@link Untyped}: a stub's failure ends replication; another's alone owes its stub, and
-   * with others halves the calls. */
-  static #failed<R extends Receipted>(this: void, entry: Entry, alone: boolean): Stepped<R> {
-    switch (entry) {
+  /** {@link Untyped}, {@link RefusedLaw} */
+  static #failed<R extends Receipted>(
+    this: void,
+    entry: Entry,
+    refusal: Refusal | undefined,
+  ): Stepped<R> {
+    switch (entry.kind) {
       case "stub":
         return Outcome.#to({ kind: "ended" }, "end");
       default:
-        return alone ? Outcome.#to(STUB, "stub") : Outcome.#to(QUEUED, "halve");
+        return refusal === undefined
+          ? Outcome.#to(QUEUED, "halve")
+          : Outcome.#to({ kind: "stub", refusal }, "stub");
     }
   }
 
   /** {@link Closed}: a stub stays owed; a call of one record goes again as it was, a call of
    * more halves. */
   static #closed<R extends Receipted>(this: void, entry: Entry, alone: boolean): Stepped<R> {
-    switch (entry) {
+    switch (entry.kind) {
       case "stub":
-        return { state: STUB, effects: [] };
+        return { state: { kind: "stub", refusal: entry.refusal }, effects: [] };
       default:
         return alone ? { state: QUEUED, effects: [] } : Outcome.#to(QUEUED, "halve");
     }
@@ -391,7 +419,7 @@ export class Outcome {
           receipt: admit.receipt,
         });
       default:
-        switch (entry) {
+        switch (entry.kind) {
           case "asked":
             return Outcome.#told(entry, "out-of-order");
           default:
@@ -403,7 +431,7 @@ export class Outcome {
   /** A record at its replica's next counter, not an ask. */
   static #fresh<R extends Receipted>(
     this: void,
-    entry: Exclude<Entry, "asked">,
+    entry: Exclude<Entry, { kind: "asked" }>,
     fact: "behind" | "sealed" | "next",
   ): { readonly state: State; readonly effect: Admitted<R> } {
     switch (fact) {
@@ -412,14 +440,17 @@ export class Outcome {
       case "sealed":
         return Outcome.#told(entry, "reclaimed");
       case "next":
-        switch (entry) {
+        switch (entry.kind) {
           case "pushed":
             return {
               state: { kind: "wire", entry, wire: { kind: "live" } },
               effect: { kind: "admitted" },
             };
           case "stub":
-            return Outcome.#answered(entry, "rejected", { kind: "refuse", outcome: "rejected" });
+            return Outcome.#answered(entry, entry.refusal, {
+              kind: "refuse",
+              outcome: entry.refusal,
+            });
           case "oversize":
             return Outcome.#answered(entry, "limitExceeded", {
               kind: "refuse",
@@ -460,7 +491,7 @@ export class Outcome {
     answer: Answer,
     gap: boolean,
   ): Stepped<R> {
-    const asked = entry === "asked";
+    const asked = entry.kind === "asked";
     const registered = (effect: Effect<R>): Effect<R>[] =>
       asked ? [effect] : [{ kind: "register" }, effect];
     const again = (kind: "reclock" | "unbind"): Stepped<R> => ({

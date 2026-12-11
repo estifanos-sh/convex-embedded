@@ -478,11 +478,9 @@ impl PushEnvelope {
         ))
     }
 
-    /// The entry of a record a call carrying it alone the deployment failed untyped with `reason`:
-    /// the deployment answers it `EMBEDDED_REJECTED` with that reason, as Convex's client rejects
-    /// a mutation its deployment failed rather than send it again.
-    pub(crate) fn failed<'a>(&'a self, reason: &'a str) -> Json<'a> {
-        self.stub(("x", Json::Text(reason)))
+    /// docs/spec/sync/push.yaml, Untyped, Refused
+    pub(crate) fn failed<'a>(&'a self, failed: Json<'a>) -> Json<'a> {
+        self.stub(("x", failed))
     }
 
     /// A stub of the record: its dot and the mutation, with no edits, arguments or effects, and

@@ -163,6 +163,24 @@ Stub:
     `limitExceeded`, spending its counter, and archived as any refusal.
   from: [Batch, principles.OnePath, principles.NoLoss]
 
+Refused:
+  rule: >-
+    A record refused after its handler ran commits nothing in the transaction that ran it, as Convex
+    commits nothing for a mutation that throws: the call fails with `ConvexError` data
+    `embeddedRefused` naming the record's counter, its refusal (`EMBEDDED_REJECTED` with the
+    error's reason and data, or `EMBEDDED_INADMISSIBLE` `limitExceeded`) and the rows of its fields
+    its push found gone, and every record of the call before it goes again in a call that ends
+    before it. The device sends it next as its stub carrying that refusal, which the deployment
+    refuses unrun with it, spending its counter and filing its receipt in a call that runs no handler
+    and reads of its rows only the gone ones its stub names, which it collects (fields/log.yaml,
+    Collected); so a refusal's receipt holds none of its handler's reads, and no other writer's run
+    conflicts with it where plain Convex's failed mutation conflicts none. A refusal decided before
+    any handler of the record ran (its admission, a stub, a stray row, the trial of a held record's
+    rows on the stale snapshot that refused one of its own) is filed in the call that decided it. A
+    stub's refusal is the device's word, as an untyped failure's reason is (Untyped): a device that
+    alters it refuses only its own record.
+  from: [Stub, Untyped, principles.Convex, principles.NoLoss, principles.Typed]
+
 Settles:
   rule: >-
     Each answer settles its mutation then its record in one store transaction: a record leaves only
@@ -209,7 +227,8 @@ Untyped:
     at that bound failing so halves it again for the rest of the drain. After a refusal, and once
     the queue drains, calls carry batches again. A record that fails alone goes as its stub naming
     the failure, which the deployment refuses `EMBEDDED_REJECTED` unrun, the device keeping a
-    `rejected` revision. A failure answering the stub, typed or not (Convex answers a mutation
+    `rejected` revision; a call naming its record refused (Refused) is no untyped failure, halves
+    nothing, and sends that record as its stub with the refusal named. A failure answering the stub, typed or not (Convex answers a mutation
     untyped only for a deterministic error, closing the socket on any other and on a limit a
     nested call crossed as it started (Closed)), or a call of no
     record, blames none: the device authored a push the deployment cannot take as it stands, a

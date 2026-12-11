@@ -37,7 +37,9 @@ import type {
   Carried,
   Envelope as EnvelopeLaw,
   Forward as ForwardLaw,
+  Refused as RefusedLaw,
   Sent,
+  Untyped,
 } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Born,
@@ -225,6 +227,15 @@ export const swapValidator = () =>
   });
 export type Swap = Infer<ReturnType<typeof swapValidator>>;
 
+/** {@link Untyped}, {@link RefusedLaw} */
+export const failedValidator = () =>
+  v.object({
+    error: errorValidator(),
+    gone: v.optional(v.array(v.object({ table: v.string(), rowId: v.string() }))),
+    claims: v.optional(v.array(roomClaimValidator())),
+  });
+export type Failed = Infer<ReturnType<typeof failedValidator>>;
+
 /** {@link Run}, {@link Files}, {@link Signed}, {@link Answered}, {@link Ranked}, {@link SupersededLaw}, {@link Departed} */
 export const pushedValidator = () =>
   v.object({
@@ -264,13 +275,8 @@ export const pushedValidator = () =>
     /** {@link Carried}: each held field of those rows that holds a record of its device no fold
      * folded, which the call's check reads `S` of. */
     unfolded: v.optional(v.array(unfoldedValidator())),
-    /**
-     * Set on a record a call carrying it alone the deployment failed untyped: why, as Convex
-     * answered its device. It travels as the same stub and is refused `EMBEDDED_REJECTED` with that
-     * reason, as Convex's client rejects a mutation its deployment failed, which spends its counter
-     * so the records behind it run.
-     */
-    failed: v.optional(v.string()),
+    /** {@link Untyped}, {@link RefusedLaw} */
+    failed: v.optional(failedValidator()),
     /** {@link Ranked}: its room frames, one a room it wrote rows of. */
     frames: v.optional(v.array(roomFrameValidator())),
     /** {@link SupersededLaw}: the foreign room records it overwrote blindly. */

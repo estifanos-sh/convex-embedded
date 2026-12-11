@@ -7,6 +7,7 @@ import {
 
 import { WIRE_SURFACE } from "../contract/generated";
 import type { Transport as TransportLaw } from "../../../../docs/spec/sync/pages.yaml";
+import type { Refused } from "../../../../docs/spec/sync/push.yaml";
 import type {
   Transport as ReplayTransport,
   Runs,
@@ -33,6 +34,8 @@ export class Transport {
   static readonly FIELD = "embeddedTransport";
   /** {@link Runs} */
   static readonly RUN = "embeddedRun";
+  /** {@link Refused} */
+  static readonly REFUSED = "embeddedRefused";
 
   /** Read once as the module loads: `process.env` is a host call in Convex's isolate. */
   static readonly BENCH_WHY = Transport.flag("EMBEDDED_BENCH_WHY");

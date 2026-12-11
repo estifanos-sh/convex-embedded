@@ -8,7 +8,7 @@ device's port (`crates/remote/src/driver/outcome.rs`) and the deployment's
 admission (`docs/spec/mutations/admission.yaml`: Bound, Counter, Clock, Resend, Asked; the
 call's cut after a reclaimed record, `docs/spec/sync/reclaim.yaml, Settled`) and its run (Verdict;
 `docs/spec/mutations/settlement.yaml`, Outcomes, Oversized); the device takes the answer
-(`docs/spec/sync/push.yaml`: Settles, Untyped, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
+(`docs/spec/sync/push.yaml`: Settles, Untyped, Refused, Closed, Stub; Unbound; `docs/spec/sync/reset.md`,
 Forgotten; `docs/spec/storage/outbox.md`, Reconcile; `docs/spec/sync/reclaim.yaml`, Rotate,
 Reclaimed, Taken).
 
@@ -41,6 +41,17 @@ inductive Code where
   | inadmissible
   | reclaimed
 deriving DecidableEq, Repr
+
+/-- What a run is refused with (mutations/settlement.yaml, Outcomes): `EMBEDDED_REJECTED` or
+`EMBEDDED_INADMISSIBLE` `limitExceeded`. -/
+inductive Refusal where
+  | rejected
+  | limitExceeded
+deriving DecidableEq, Repr
+
+def Refusal.code : Refusal → Code
+  | .rejected => .rejected
+  | .limitExceeded => .inadmissible
 
 /-- What the deployment answers a record. -/
 inductive Answer where
@@ -116,6 +127,8 @@ inductive Event where
   | lose
   /-- Its call failed untyped: whether it was the call's only record. -/
   | fail (alone : Bool)
+  /-- Its call failed naming it refused `r` after its run (sync/push.yaml, Refused). -/
+  | refused (r : Refusal)
   /-- Its socket closed before the answer: whether it was the call's only record. -/
   | close (alone : Bool)
   /-- Its store was emptied and the outbox queues it again. -/
@@ -124,12 +137,13 @@ inductive Event where
   | rotate
 deriving DecidableEq, Repr
 
-/-- What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped; admission.yaml, Asked):
-itself, its ask, its stub naming its call's failure, or its stub past the argument bound. -/
+/-- What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped, Refused; admission.yaml,
+Asked): itself, its ask, its stub naming its call's failure and the refusal it is refused with, or
+its stub past the argument bound. -/
 inductive Entry where
   | pushed
   | asked
-  | stub
+  | stub (r : Refusal)
   | oversize
 deriving DecidableEq, Repr
 
@@ -142,8 +156,8 @@ deriving DecidableEq, Repr
 
 inductive State where
   | queued
-  /-- To go alone as its stub naming its call's failure. -/
-  | stub
+  /-- To go as its stub naming its call's failure, refused `r`. -/
+  | stub (r : Refusal)
   /-- On the wire as `entry`. -/
   | wire (entry : Entry) (w : Wire)
   | applied (v : Verdict)
@@ -226,7 +240,7 @@ def admitted : Entry → Admit → State × List Effect
   | e, .behind => (.wire e (.answered .clock), [.clocked])
   | e, .sealed => (.wire e (.answered (.refused .reclaimed)), [.answer (.refused .reclaimed)])
   | .pushed, .next => (.wire .pushed .live, [.admitted])
-  | .stub, .next => (.wire .stub (.answered (.refused .rejected)), [.refuse .rejected])
+  | .stub r, .next => (.wire (.stub r) (.answered (.refused r.code)), [.refuse r.code])
   | .oversize, .next =>
     (.wire .oversize (.answered (.refused .inadmissible)), [.refuse .inadmissible])
 
@@ -257,23 +271,24 @@ def delivered (gap : Bool) : Entry → Answer → State × List Effect
 def step : State → Event → State × List Effect
   | .queued, .send => (.wire .pushed .sent, [.push])
   | .queued, .ask => (.wire .asked .sent, [.asks])
-  | .stub, .send | .stub, .ask => (.wire .stub .sent, [.stubbed])
+  | .stub r, .send | .stub r, .ask => (.wire (.stub r) .sent, [.stubbed])
   | .wire .pushed .sent, .past => (.wire .oversize .sent, [.oversize])
   | .wire entry .sent, .admit a => admitted entry a
   | .wire entry .live, .ran r => (.wire entry (.answered r.answer), [.receipt])
   | .wire entry .live, .hold => (.wire entry (.answered .held), [.answer .held])
   | .wire entry (.answered a), .deliver gap => delivered gap entry a
   | .wire entry (.answered _), .lose => (.wire entry .sent, [])
-  | .wire .stub _, .fail _ => (.ended, [.end_])
-  | .wire _ _, .fail true => (.stub, [.stubbed])
+  | .wire (.stub _) _, .fail _ | .wire (.stub _) _, .refused _ => (.ended, [.end_])
+  | .wire _ _, .fail true => (.stub .rejected, [.stubbed])
+  | .wire _ _, .refused r => (.stub r, [.stubbed])
   | .wire _ _, .fail false => (.queued, [.halve])
-  | .wire .stub _, .close _ => (.stub, [])
+  | .wire (.stub r) _, .close _ => (.stub r, [])
   | .wire _ _, .close false => (.queued, [.halve])
   | .wire _ _, .close true => (.queued, [])
   | .parked, .pass => (.queued, [.resend])
-  | .queued, .replay | .stub, .replay | .wire _ _, .replay | .forgotten, .replay
+  | .queued, .replay | .stub _, .replay | .wire _ _, .replay | .forgotten, .replay
   | .ended, .replay | .parked, .replay => (.queued, [.replayed])
-  | .queued, .rotate | .stub, .rotate | .ended, .rotate | .parked, .rotate =>
+  | .queued, .rotate | .stub _, .rotate | .ended, .rotate | .parked, .rotate =>
     (.queued, [.renamed])
   | s, _ => (s, [])
 
@@ -299,7 +314,7 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
     ∃ entry a gap, s = .wire entry (.answered a) ∧ e = .deliver gap := by
   cases s with
   | applied _ | refused _ => simp [State.final] at h
-  | queued | stub | forgotten | ended | parked =>
+  | queued | stub _ | forgotten | ended | parked =>
     cases e <;> (try rename_i b; cases b) <;> simp_all [step, State.final]
   | wire entry w =>
     cases w with
@@ -310,18 +325,21 @@ theorem settles_by_delivery (s : State) (e : Event) (h : s.final = false)
         simp only [step, hw, State.final] at h'
         cases h'
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | past => cases entry <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | live =>
       cases e with
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
     | answered a =>
       cases e with
       | deliver gap => exact ⟨entry, a, gap, rfl, rfl⟩
       | fail alone => cases entry <;> cases alone <;> simp_all [step, State.final]
+      | refused r => cases entry <;> simp_all [step, State.final]
       | close alone => cases entry <;> cases alone <;> simp_all [step, State.final]
       | _ => simp_all [step, State.final]
 
@@ -374,11 +392,13 @@ theorem resend_answers_first (r : Ran) (entry : Entry) :
   cases entry <;> cases r <;> rfl
 
 /-- A record fails alone at most twice before its replication ends typed: once as itself, its
-stub taking its place, once as its stub. -/
-theorem fail_bounded (w w' : Wire) (alone : Bool) :
-    step (.wire .pushed w) (.fail true) = (.stub, [.stubbed]) ∧
-      step (.wire .stub w') (.fail alone) = (.ended, [.end_]) := by
-  constructor <;> cases w <;> cases w' <;> cases alone <;> rfl
+stub taking its place, once as its stub; a refusal its call names goes as its stub with its
+code. -/
+theorem fail_bounded (w w' : Wire) (alone : Bool) (r r' : Refusal) :
+    step (.wire .pushed w) (.fail true) = (.stub .rejected, [.stubbed]) ∧
+      step (.wire .pushed w) (.refused r) = (.stub r, [.stubbed]) ∧
+      step (.wire (.stub r') w') (.fail alone) = (.ended, [.end_]) := by
+  refine ⟨?_, ?_, ?_⟩ <;> cases w <;> cases w' <;> cases alone <;> rfl
 
 /-- An ended record goes again only when its store replays it or its replica rotates. -/
 theorem ended_rests (e : Event) (h : e ≠ .replay) (h' : e ≠ .rotate) : step .ended e = (.ended, []) := by

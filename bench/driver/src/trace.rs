@@ -8,7 +8,7 @@
 use std::process::ExitCode;
 
 use remote::driver::outcome::{
-    Admit, Answer, Effect, Entry, Event, Ran, Receipt, State, Verdict, Wire,
+    Admit, Answer, Effect, Entry, Event, Ran, Receipt, Refusal, State, Verdict, Wire,
 };
 use remote::push::RejectionCode;
 use serde_json::{Value as Json, json};
@@ -69,6 +69,7 @@ fn event_of(op: &[Json], plain: bool) -> Option<Event> {
         "deliver" => Event::Deliver { gap: flag(2)? },
         "lose" => Event::Lose,
         "fail" => Event::Fail { alone: flag(2)? },
+        "refused" => Event::Refused(refusal_of(text(2)?)?),
         "close" => Event::Close { alone: flag(2)? },
         "replay" => Event::Replay,
         "rotate" => Event::Rotate,
@@ -81,6 +82,21 @@ const fn verdict_json(verdict: Verdict) -> &'static str {
         Verdict::Merge => "merge",
         Verdict::Head => "head",
         Verdict::None => "none",
+    }
+}
+
+fn refusal_of(refusal: &str) -> Option<Refusal> {
+    Some(match refusal {
+        "rejected" => Refusal::Rejected,
+        "limitExceeded" => Refusal::LimitExceeded,
+        _ => return None,
+    })
+}
+
+const fn refusal_json(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::Rejected => "rejected",
+        Refusal::LimitExceeded => "limitExceeded",
     }
 }
 
@@ -105,19 +121,19 @@ fn answer_json(answer: Answer) -> Json {
     }
 }
 
-const fn entry_json(entry: Entry) -> &'static str {
+fn entry_json(entry: Entry) -> Json {
     match entry {
-        Entry::Pushed => "pushed",
-        Entry::Asked => "asked",
-        Entry::Stub => "stub",
-        Entry::Oversize => "oversize",
+        Entry::Pushed => json!("pushed"),
+        Entry::Asked => json!("asked"),
+        Entry::Stub(refusal) => json!(["stub", refusal_json(refusal)]),
+        Entry::Oversize => json!("oversize"),
     }
 }
 
 fn state_json(state: State) -> Json {
     match state {
         State::Queued => json!("queued"),
-        State::Stub => json!("stub"),
+        State::Stub(refusal) => json!(["stub", refusal_json(refusal)]),
         State::Wire(entry, Wire::Sent) => json!(["sent", entry_json(entry)]),
         State::Wire(entry, Wire::Live) => json!(["live", entry_json(entry)]),
         State::Wire(entry, Wire::Answered(answer)) => {

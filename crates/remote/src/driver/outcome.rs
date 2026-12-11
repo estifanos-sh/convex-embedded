@@ -4,7 +4,7 @@
 //! `node packages/embedded/bench/run.ts --race trace --domain outcome`.
 //!
 //! The device takes the entry a record goes as (`Send`, `Ask`, `Past`), the answer (`Deliver`), and
-//! its call's untyped failure or close (`Fail`, `Close`); the deployment's admission and run
+//! its call's failure or close (`Fail`, `Refused`, `Close`); the deployment's admission and run
 //! (`Admit`, `Ran`) and the store's replay and rotation are the model's, held here so the trace
 //! replays the whole machine. A caller performs the effects a step returns and decides nothing
 //! the step decided. An event a state does not take changes nothing and does nothing.
@@ -38,6 +38,23 @@ pub enum Answer {
     /// Its row's backlog does not fold in a fresh call: it waits unsent, and every record after
     /// it, until the row's settle passes the answer's bound (docs/spec/fields/log.yaml, Hold).
     Held,
+}
+
+/// docs/spec/mutations/settlement.yaml, Outcomes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Rejected,
+    LimitExceeded,
+}
+
+impl Refusal {
+    #[must_use]
+    pub const fn code(self) -> RejectionCode {
+        match self {
+            Self::Rejected => RejectionCode::Rejected,
+            Self::LimitExceeded => LIMIT,
+        }
+    }
 }
 
 /// What a receipt holds as a settled record's outcome.
@@ -109,6 +126,8 @@ pub enum Event {
     Fail {
         alone: bool,
     },
+    /// docs/spec/sync/push.yaml, Refused
+    Refused(Refusal),
     Close {
         alone: bool,
     },
@@ -116,14 +135,14 @@ pub enum Event {
     Rotate,
 }
 
-/// What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped;
+/// What a record goes as (docs/spec/sync/push.yaml, Stub, Untyped, Refused;
 /// docs/spec/mutations/admission.yaml, Asked).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Entry {
     #[default]
     Pushed,
     Asked,
-    Stub,
+    Stub(Refusal),
     Oversize,
 }
 
@@ -137,7 +156,7 @@ pub enum Wire {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Queued,
-    Stub,
+    Stub(Refusal),
     Wire(Entry, Wire),
     Applied(Verdict),
     Refused(RejectionCode),
@@ -236,7 +255,7 @@ impl State {
         match self {
             Self::Wire(entry, _) => Some(entry),
             Self::Queued
-            | Self::Stub
+            | Self::Stub(_)
             | Self::Applied(_)
             | Self::Refused(_)
             | Self::Forgotten
@@ -256,8 +275,8 @@ impl State {
                 Self::Wire(Entry::Asked, Wire::Sent),
                 Effects::one(Effect::Asks),
             ),
-            (Self::Stub, Event::Send | Event::Ask) => (
-                Self::Wire(Entry::Stub, Wire::Sent),
+            (Self::Stub(refusal), Event::Send | Event::Ask) => (
+                Self::Wire(Entry::Stub(refusal), Wire::Sent),
                 Effects::one(Effect::Stubbed),
             ),
             (Self::Wire(Entry::Pushed, Wire::Sent), Event::Past) => (
@@ -279,13 +298,18 @@ impl State {
             (Self::Wire(entry, Wire::Answered(_)), Event::Lose) => {
                 (Self::Wire(entry, Wire::Sent), Effects::default())
             }
-            (Self::Wire(Entry::Stub, _), Event::Fail { .. }) => {
+            (Self::Wire(Entry::Stub(_), _), Event::Fail { .. } | Event::Refused(_)) => {
                 (Self::Ended, Effects::one(Effect::End))
             }
             (Self::Wire(_, _), Event::Fail { alone: true }) => {
-                (Self::Stub, Effects::one(Effect::Stubbed))
+                (Self::Stub(Refusal::Rejected), Effects::one(Effect::Stubbed))
             }
-            (Self::Wire(Entry::Stub, _), Event::Close { .. }) => (Self::Stub, Effects::default()),
+            (Self::Wire(_, _), Event::Refused(refusal)) => {
+                (Self::Stub(refusal), Effects::one(Effect::Stubbed))
+            }
+            (Self::Wire(Entry::Stub(refusal), _), Event::Close { .. }) => {
+                (Self::Stub(refusal), Effects::default())
+            }
             (Self::Wire(_, _), Event::Fail { alone: false } | Event::Close { alone: false }) => {
                 (Self::Queued, Effects::one(Effect::Halve))
             }
@@ -293,19 +317,19 @@ impl State {
             (Self::Parked, Event::Pass) => (Self::Queued, Effects::one(Effect::Resend)),
             (
                 Self::Queued
-                | Self::Stub
+                | Self::Stub(_)
                 | Self::Wire(..)
                 | Self::Forgotten
                 | Self::Ended
                 | Self::Parked,
                 Event::Replay,
             ) => (Self::Queued, Effects::one(Effect::Replayed)),
-            (Self::Queued | Self::Stub | Self::Ended | Self::Parked, Event::Rotate) => {
+            (Self::Queued | Self::Stub(_) | Self::Ended | Self::Parked, Event::Rotate) => {
                 (Self::Queued, Effects::one(Effect::Renamed))
             }
             (
                 Self::Queued
-                | Self::Stub
+                | Self::Stub(_)
                 | Self::Wire(..)
                 | Self::Applied(_)
                 | Self::Refused(_)
@@ -322,6 +346,7 @@ impl State {
                 | Event::Deliver { .. }
                 | Event::Lose
                 | Event::Fail { .. }
+                | Event::Refused(_)
                 | Event::Close { .. }
                 | Event::Replay
                 | Event::Rotate,
@@ -331,8 +356,8 @@ impl State {
 }
 
 /// docs/spec/mutations/admission.yaml, Bound, Counter, Clock, Resend, Asked;
-/// docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped: an ask runs nothing and is answered past the counters
-/// admitted; a stub is refused unrun, spending its counter.
+/// docs/spec/sync/reclaim.yaml, Settled, Sealed; docs/spec/sync/push.yaml, Stub, Untyped, Refused: an ask runs nothing and is answered past the counters
+/// admitted; a stub is refused unrun with its code, spending its counter.
 fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
     let told = |answer| {
         (
@@ -365,7 +390,7 @@ fn admitted(entry: Entry, admit: Admit) -> (State, Effects) {
             State::Wire(entry, Wire::Live),
             Effects::one(Effect::Admitted),
         ),
-        (Entry::Stub, Admit::Next) => refused(RejectionCode::Rejected),
+        (Entry::Stub(refusal), Admit::Next) => refused(refusal.code()),
         (Entry::Oversize, Admit::Next) => refused(LIMIT),
     }
 }

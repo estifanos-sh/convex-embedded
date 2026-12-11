@@ -3,12 +3,17 @@ import type { GenericDataModel, GenericDocument, GenericMutationCtx } from "conv
 
 import { ReplicaWriter } from "../component/replicawriter";
 import { type Bodied, type Counted, Meter, type Opened } from "../component/meter";
-import { Outcome } from "../component/outcome";
+import { type Entry as OutcomeEntry, Outcome } from "../component/outcome";
 import type { Dropped } from "../component/sequenced/collect";
 import { Lineage } from "../component/sequenced/lineage";
 import { Handed } from "../component/sequenced/handed";
 import type { Refused } from "../component/sequenced/answers";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY, type WireContractId } from "../contract/wire";
+import {
+  CURRENT_WIRE_CONTRACT_ID,
+  EMBEDDED_PROTOCOL_MISMATCH,
+  EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+  type WireContractId,
+} from "../contract/wire";
 import { Hex } from "../lib/digest";
 import { hostedError } from "../lib/error";
 import { Digests } from "./digests";
@@ -30,6 +35,7 @@ import {
   type Landed,
   encodeAnswer,
   Envelopes,
+  type Failed,
   mutationTransportValidator,
   type Ran,
   ranValidator,
@@ -80,7 +86,12 @@ import type {
   Run,
   Runs as RunsLaw,
 } from "../../../../docs/spec/mutations/replay.yaml";
-import type { Carried, Stub, Untyped } from "../../../../docs/spec/sync/push.yaml";
+import type {
+  Carried,
+  Refused as RefusedLaw,
+  Stub,
+  Untyped,
+} from "../../../../docs/spec/sync/push.yaml";
 import type { Cut } from "../../../../docs/spec/fields/merge.yaml";
 import type { Partitioned, Resend } from "../../../../docs/spec/mutations/admission.yaml";
 import type { Hosted } from "../../../../docs/spec/sync/status.yaml";
@@ -418,7 +429,7 @@ export class Call {
         break;
       }
       this.#answer({ ...told, rows: [] });
-      if (Outcome.cuts(told.outcome, "asked"))
+      if (Outcome.cuts(told.outcome, { kind: "asked" }))
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
     }
     return true;
@@ -484,7 +495,13 @@ export class Call {
     }
     const unrun = Call.#unrun(pushed, lineages.stray(pushed.fields));
     if (unrun !== undefined) {
-      await this.#refuse(pushed, unrun);
+      await this.#refuse(
+        pushed,
+        unrun,
+        await this.#gone(
+          (pushed.failed?.gone ?? []).filter(({ table }) => installation.kinds.has(table)),
+        ),
+      );
       return 0;
     }
     await lineages.find(ids, pushed.inserts);
@@ -913,6 +930,8 @@ export class Call {
     fields: readonly { table: string; rowId: string }[],
   ): Promise<number | "cut" | "end"> {
     if (Heads.unread(error)) throw error;
+    if (error instanceof ConvexError && recordOf(error.data)?.[Transport.REFUSED] !== undefined)
+      throw error;
     await this.#heads?.unrun();
     const unjudged = Unjudged.decode(error);
     if (unjudged !== undefined) {
@@ -971,14 +990,34 @@ export class Call {
       if (failed !== undefined) this.#fold(this.#deferred.values());
       return "cut";
     }
-    this.#opened.count =
-      LIMITS.pushContexts - LIMITS.settleContexts - Math.ceil(this.#born.size / LIMITS.arrayItems);
-    await this.#refuse(
-      pushed,
-      failing?.error ?? (await Runs.refusal(this.ctx, error, limit)),
-      await this.#gone(fields),
-    );
-    return 0;
+    const refusal = failing?.error ?? (await Runs.refusal(this.ctx, error, limit));
+    if (failing === undefined && Call.#unadmitted(error) === pushed.counter) {
+      await this.#refuse(pushed, refusal, await this.#gone(fields));
+      return 0;
+    }
+    return await this.#unfiled(pushed, refusal, fields);
+  }
+
+  /** {@link RefusedLaw} */
+  async #unfiled(
+    pushed: Entry,
+    error: Refused,
+    fields: readonly { table: string; rowId: string }[],
+  ): Promise<never> {
+    const mismatch = recordOf(error.data);
+    if (mismatch?.code === EMBEDDED_PROTOCOL_MISMATCH)
+      throw new ConvexError({
+        code: EMBEDDED_PROTOCOL_MISMATCH,
+        expected: [CURRENT_WIRE_CONTRACT_ID],
+        message: typeof mismatch.message === "string" ? mismatch.message : "",
+      });
+    const gone = (await this.#gone(fields)).map(({ table, rowId }) => ({ table, rowId }));
+    const failed: Failed = {
+      error,
+      ...(gone.length === 0 ? {} : { gone }),
+      ...(pushed.claims === undefined ? {} : { claims: pushed.claims }),
+    };
+    throw new ConvexError({ [Transport.REFUSED]: { counter: pushed.counter, failed } });
   }
 
   /** {@link Needed}: a record replayed alone that read rows outside those it was handed is replayed
@@ -1113,8 +1152,7 @@ export class Call {
       return "end";
     }
     if (tried.refused === undefined) return await this.#wait(pushed);
-    await this.#refuse(pushed, tried.refused);
-    return 0;
+    return await this.#unfiled(pushed, tried.refused, []);
   }
 
   /** {@link Hold}: `pushed`, the call's first, whose rows' hold the trial did not hold and which
@@ -1144,15 +1182,14 @@ export class Call {
       throw hostedError("EMBEDDED_INVARIANT", "a held record's trial named no row of its own");
     const waited = this.request.waited;
     Transport.why("held", pushed.counter, backlog, waited?.rows ?? -1);
-    if (waited?.counter === pushed.counter && backlog >= waited.rows) {
-      await this.#refuse(
+    if (waited?.counter === pushed.counter && backlog >= waited.rows)
+      return await this.#unfiled(
         pushed,
         Runs.limited(
           `its held rows' backlog of ${backlog} rows did not shrink below ${waited.rows} since it was held`,
         ),
+        [],
       );
-      return 0;
-    }
     this.#answer({
       outcome: "held",
       readyThrough: this.#through ?? -1,
@@ -1318,7 +1355,7 @@ export class Call {
       }
       this.#answer({ ...told, rows: [] });
       answered += 1;
-      if (Outcome.cuts(told.outcome, "pushed")) {
+      if (Outcome.cuts(told.outcome, { kind: "pushed" })) {
         this.#reclaimed = Math.max(this.#reclaimed ?? told.readyThrough, told.readyThrough);
         break;
       }
@@ -1333,13 +1370,14 @@ export class Call {
     lookup = true,
     held?: readonly HeldAnswer[],
   ): Promise<void> {
+    const claims = pushed.claims ?? pushed.failed?.claims;
     const { admitted, admission, ...refused } = await this.#guarded.runMutation(
       this.installation.component.fields.refuse,
       {
         ...(await this.#claimed(pushed, lookup)),
         error,
         gone,
-        ...(pushed.claims === undefined ? {} : { claims: pushed.claims }),
+        ...(claims === undefined ? {} : { claims }),
         ...(held === undefined ? {} : { held: Judged.encode(held) }),
         ...(this.#admission === undefined ? {} : { admission: this.#admission }),
       },
@@ -1349,7 +1387,7 @@ export class Call {
     if (admitted) return;
     if (refused.outcome === Call.#unbound().outcome) this.#unbounded = true;
     this.#through = Math.max(this.#through ?? refused.readyThrough, refused.readyThrough);
-    if (Outcome.cuts(refused.outcome, "pushed"))
+    if (Outcome.cuts(refused.outcome, { kind: "pushed" }))
       this.#reclaimed = Math.max(this.#reclaimed ?? refused.readyThrough, refused.readyThrough);
   }
 
@@ -1834,22 +1872,37 @@ export class Call {
         : `Embedded field row ${stray} is not an id of its replicated table.`;
     const oversize =
       pushed.oversize === undefined ? undefined : Limit.arguments(PUSH, pushed.oversize);
+    const failed = pushed.failed?.error;
     return (
-      Call.#refused("oversize", oversize) ??
-      Call.#refused("stub", pushed.failed) ??
-      Call.#refused("stub", row)
+      Call.#refused({ kind: "oversize" }, oversize) ??
+      (failed === undefined
+        ? undefined
+        : Call.#refused(
+            {
+              kind: "stub",
+              refusal: failed.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded",
+            },
+            failed.reason ?? "",
+            failed.data,
+          )) ??
+      Call.#refused({ kind: "stub", refusal: "rejected" }, row)
     );
   }
 
   static #refused(
     this: void,
-    entry: "stub" | "oversize",
+    entry: Exclude<OutcomeEntry, { kind: "pushed" | "asked" }>,
     reason: string | undefined,
+    data?: unknown,
   ): Refused | undefined {
     if (reason === undefined) return undefined;
     switch (Outcome.refusal(entry)) {
       case "rejected":
-        return { code: "EMBEDDED_REJECTED", reason: Runs.bounded(reason) };
+        return {
+          code: "EMBEDDED_REJECTED",
+          reason: Runs.bounded(reason),
+          ...(data === undefined ? {} : { data }),
+        };
       case "limitExceeded":
         return Runs.limited(reason);
     }

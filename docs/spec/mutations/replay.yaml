@@ -49,11 +49,12 @@ Admitted:
     A record's admission is decided in the transaction of its settle, which reads its replica's
     admission row: a record that row does not admit (a receipt, an acknowledged, reclaimed,
     out-of-order or clock-refused counter, an unbound root) has its run rolled back, writing nothing,
-    and is answered from that row, as is one whose handler throws. A call reads ahead only what its
+    and is answered from that row; one whose handler throws commits nothing and is refused as its
+    stub (sync/push.yaml, Refused). A call reads ahead only what its
     records name: the `B` of the collaborative fields each reads or writes, and the admission of its
     records only once one of them was not admitted, so a plain record's push makes one component call, its settle, and a batch of plain records one
     a record.
-  from: [Alone, mutations/admission.Verdict, principles.Cost]
+  from: [Alone, mutations/admission.Verdict, sync/push.Refused, principles.Cost]
   checked: [edited]
 
 Held:

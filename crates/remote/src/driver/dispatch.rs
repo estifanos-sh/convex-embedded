@@ -11,7 +11,7 @@ use value::Limits;
 use super::{
     held::Taken,
     ops::Waiter,
-    outcome::{Effect, Entry, Event, State, Wire},
+    outcome::{Effect, Entry, Event, Refusal, State, Wire},
     session::{Session, function_result_error},
     settle::Settlement,
 };
@@ -391,11 +391,11 @@ enum Failed {
         doubles: bool,
         answered: usize,
     },
-    /// The record at `counter`, whose call alone failed with `reason`, goes as its stub, and the
-    /// records past it through `through` then in calls of at most `carries`.
+    /// docs/spec/sync/push.yaml, Untyped, Refused
     Refuse {
         counter: u64,
-        reason: String,
+        refusal: Refusal,
+        failed: value::Value,
         through: u64,
         carries: usize,
     },
@@ -405,8 +405,7 @@ impl Failed {
     const fn carries(&self) -> usize {
         match self {
             Self::None => CARRIES,
-            Self::Halved { carries, .. } => *carries,
-            Self::Refuse { .. } => 1,
+            Self::Halved { carries, .. } | Self::Refuse { carries, .. } => *carries,
         }
     }
 
@@ -421,7 +420,9 @@ impl Failed {
     /// What `envelope` stands as before it goes: the stub of its call's failure, or queued.
     fn state(&self, envelope: &PushEnvelope) -> State {
         match self {
-            Self::Refuse { counter, .. } if *counter == envelope.counter => State::Stub,
+            Self::Refuse {
+                counter, refusal, ..
+            } if *counter == envelope.counter => State::Stub(*refusal),
             Self::None | Self::Halved { .. } | Self::Refuse { .. } => State::Queued,
         }
     }
@@ -430,29 +431,42 @@ impl Failed {
     fn entry<'a>(&'a self, envelope: &'a PushEnvelope, went: Entry) -> Json<'a> {
         match (self, went) {
             (_, Entry::Asked) => envelope.asked(),
-            (Self::Refuse { reason, .. }, Entry::Stub) => envelope.failed(reason),
-            (_, Entry::Pushed | Entry::Stub | Entry::Oversize) => envelope.pushed(),
+            (Self::Refuse { failed, .. }, Entry::Stub(_)) => envelope.failed(Json::Value(failed)),
+            (_, Entry::Pushed | Entry::Stub(_) | Entry::Oversize) => envelope.pushed(),
         }
     }
 
     /// docs/spec/sync/push.yaml, Untyped: the front record of `sent`, whose call alone failed with
     /// `reason`, goes as its stub.
-    fn refuse(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: String) {
+    fn refuse(&mut self, sent: &VecDeque<Arc<PushEnvelope>>, reason: &str) {
         let Some(front) = sent.front() else {
             return;
         };
-        let (through, carries) = match self {
-            Self::None => (front.counter, 1),
-            Self::Halved {
-                through, carries, ..
-            }
-            | Self::Refuse {
-                through, carries, ..
-            } => ((*through).max(front.counter), *carries),
+        let carries = match self {
+            Self::None => 1,
+            Self::Halved { carries, .. } | Self::Refuse { carries, .. } => *carries,
+        };
+        self.stub(front.counter, Refusal::Rejected, rejected(reason), carries);
+    }
+
+    /// docs/spec/sync/push.yaml, Refused
+    fn refused(&mut self, counter: u64, refusal: Refusal, failed: value::Value) {
+        let carries = match self {
+            Self::None => CARRIES,
+            Self::Halved { carries, .. } | Self::Refuse { carries, .. } => *carries,
+        };
+        self.stub(counter, refusal, failed, carries);
+    }
+
+    fn stub(&mut self, counter: u64, refusal: Refusal, failed: value::Value, carries: usize) {
+        let through = match self {
+            Self::None => counter,
+            Self::Halved { through, .. } | Self::Refuse { through, .. } => (*through).max(counter),
         };
         *self = Self::Refuse {
-            counter: front.counter,
-            reason,
+            counter,
+            refusal,
+            failed,
             through,
             carries,
         };
@@ -1527,6 +1541,24 @@ impl PushLane {
             told(tick, self.held_answer(session, true, Answer::Unread)?);
             return Ok(false);
         }
+        if let Some((counter, refusal, value)) = refusal_named(failed)? {
+            let Some(at) = call.sent.iter().position(|sent| sent.counter == counter) else {
+                return Err(refused(failed));
+            };
+            let Some(&entry) = call.went.get(at) else {
+                return Err(refused(failed));
+            };
+            let (_, effects) = State::Wire(entry, Wire::Sent).step(Event::Refused(refusal));
+            for effect in effects.iter() {
+                match effect {
+                    Effect::Stubbed => self.failure.state.refused(counter, refusal, value.clone()),
+                    _ => return Err(refused(failed)),
+                }
+            }
+            self.call = None;
+            told(tick, self.held_answer(session, carried, Answer::Kept)?);
+            return Ok(false);
+        }
         // docs/spec/sync/push.yaml, Untyped: a failure of a call of no record blames none.
         let Some(&entry) = call.went.front() else {
             return Err(refused(failed));
@@ -1548,7 +1580,7 @@ impl PushLane {
         let line = format!("{WIRE_ENDPOINT_PUSH} failed: {reason}");
         for effect in effects.iter() {
             match effect {
-                Effect::Stubbed => self.failure.state.refuse(&call.sent, reason.clone()),
+                Effect::Stubbed => self.failure.state.refuse(&call.sent, &reason),
                 Effect::Halve => self.failure.state.halve(&call.sent, false),
                 _ => return Err(refused(failed)),
             }
@@ -1994,7 +2026,7 @@ impl PushLane {
             let mut unkeyed = false;
             let entries = match went {
                 Entry::Asked => Vec::new(),
-                Entry::Pushed | Entry::Stub | Entry::Oversize => {
+                Entry::Pushed | Entry::Stub(_) | Entry::Oversize => {
                     if !minting.keys(store, held, &envelope)? {
                         Mints::behind(store, held)?;
                         break;
@@ -2004,7 +2036,10 @@ impl PushLane {
                 }
             };
             let (went, entry) = if unkeyed {
-                (Entry::Stub, envelope.failed(UNKEYED))
+                (
+                    Entry::Stub(Refusal::Rejected),
+                    envelope.failed(Json::Owned(rejected(UNKEYED))),
+                )
             } else {
                 (went, failed.entry(&envelope, went))
             };
@@ -2290,6 +2325,49 @@ pub(super) fn hosted_id_of(
         Some(id) => store.id().resolve(table, id)?.hosted(),
         None => None,
     })
+}
+
+/// docs/spec/sync/push.yaml, Refused
+fn refusal_named(failed: &FunctionResult) -> RemoteResult<Option<(u64, Refusal, value::Value)>> {
+    let FunctionResult::ConvexError(thrown) = failed else {
+        return Ok(None);
+    };
+    let Some(named) = thrown.data.get("embeddedRefused") else {
+        return Ok(None);
+    };
+    let counter = match named.get("counter") {
+        Some(value::Value::Float64(number)) => {
+            crate::codec::Number::decode(*number).and_then(|counter| u64::try_from(counter).ok())
+        }
+        Some(value::Value::Int64(counter)) => u64::try_from(*counter).ok(),
+        _ => None,
+    };
+    let stub = named.get("failed");
+    let refusal = match stub
+        .and_then(|stub| stub.get("error"))
+        .and_then(|error| error.get("code"))
+        .and_then(value::Value::as_str)
+    {
+        Some("EMBEDDED_REJECTED") => Some(Refusal::Rejected),
+        Some("EMBEDDED_INADMISSIBLE") => Some(Refusal::LimitExceeded),
+        _ => None,
+    };
+    counter
+        .zip(refusal)
+        .zip(stub)
+        .map(|((counter, refusal), stub)| Some((counter, refusal, stub.clone())))
+        .ok_or_else(|| refused(failed))
+}
+
+/// docs/spec/sync/push.yaml, Untyped
+fn rejected(reason: &str) -> value::Value {
+    let error = [
+        ("code", value::Value::String("EMBEDDED_REJECTED".into())),
+        ("reason", value::Value::String(reason.into())),
+    ]
+    .into_iter()
+    .collect::<value::Object>();
+    value::Value::Object(std::iter::once(("error", value::Value::Object(error))).collect())
 }
 
 /// Whether the deployment threw the call back for a check that needs every chunk: `ConvexError`

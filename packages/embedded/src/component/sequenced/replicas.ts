@@ -201,7 +201,10 @@ export class Replicas {
               : "taken",
           { sealed: row?.sealed === true },
         );
-        return Replicas.#answered(Outcome.admit("asked", admit), readyThrough) ?? Replicas.#ran();
+        return (
+          Replicas.#answered(Outcome.admit({ kind: "asked" }, admit), readyThrough) ??
+          Replicas.#ran()
+        );
       }),
       admission,
     };
@@ -393,7 +396,7 @@ export class Replicas {
         sealed: this.row?.sealed === true,
       },
     );
-    return Replicas.#answered(Outcome.admit("pushed", admit), readyThrough, held);
+    return Replicas.#answered(Outcome.admit({ kind: "pushed" }, admit), readyThrough, held);
   }
 
   static #receipted(this: void, receipt: Receipt, readyThrough: number): Answered {
