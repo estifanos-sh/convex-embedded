@@ -48,15 +48,26 @@ Opened:
 
 Selected:
   rule: >-
-    The selector a store caches its last accepted identity under is the file name of the one its
-    platform names, which a store moved to another directory keeps, as its slot's name does
-    (storage/cipher.md, Key): iOS moves an app's data container to a new path at an update, and a
-    selector that moved with it would find no identity, so a signed-in store would open signed out
-    and wait on the deployment to admit its own user (sync/auth/admit.yaml, First, Set). Every
-    record the selector keys (the cached identity, a client's receipts: runtime/tabs.yaml, Receipt)
-    lies in that store's own files, so two stores of one app with one file name in two directories
-    never read each other's under it.
-  from: [Opened, storage/cipher.Key, sync/auth/admit.First, principles.Deterministic]
+    A store's name is its path relative to its store directory, written with `/` and with a `..`
+    segment for each directory it lies above: the directory a relative store path resolves
+    against (Application Support's `convex-embedded` for Swift and `ConvexEmbedded` for React
+    Native on iOS, `filesDir`'s `convex-embedded` on Android), and on Node, Bun and the browser,
+    whose slots lie beside the store, the store's own directory, so there its file name. Both the
+    store's path and its store directory are made canonical before one is taken relative to the
+    other, each symlink in their deepest existing ancestor resolved, so a store reached through a
+    linked prefix (`/var` and `/private/var` on iOS, `/data/data` and `/data/user/0` on Android)
+    has one name whichever path opened it, and a store not yet created has the name it will have
+    once it exists. The name
+    is the selector the store caches its last accepted identity under and the name of its `store`
+    and `device` slots (storage/cipher.md, Key; sync/keys.yaml, Slot). iOS moves an app's data
+    container to a new path at every update, and keeps an app group's container where it is; a
+    name holds neither container's path, so an update finds its identity and slots, where a name
+    that moved would open a signed-in store signed out and waiting on the deployment to admit its
+    own user (sync/auth/admit.yaml, First, Set). Two stores of one app have two names, so no
+    store reads another's slots, and every record the selector keys (the cached identity, a
+    client's receipts: runtime/tabs.yaml, Receipt) lies in that store's own files.
+  from:
+    [Opened, storage/cipher.Key, sync/keys.Slot, sync/auth/admit.First, principles.Deterministic]
 
 Numbered:
   rule: >-

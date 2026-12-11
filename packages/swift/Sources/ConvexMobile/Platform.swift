@@ -157,9 +157,9 @@ final class Platform {
     }
   }
 
-  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/swift.yaml, Keychain
-  static func key(_ path: String, group: String?) throws -> [UInt8] {
-    let name = Core.storeSlot(path)
+  /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/swift.yaml, Keychain; docs/spec/runtime/host.yaml, Selected
+  static func key(_ store: String, group: String?) throws -> [UInt8] {
+    let name = Core.storeSlot(store)
     if let held = try Slot(group: group).read(name) {
       // docs/spec/runtime/swift.yaml, Keychain
       guard held.count == 32 else {

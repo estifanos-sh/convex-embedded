@@ -5,6 +5,8 @@ import Foundation
 public struct EmbeddedStore {
   /// docs/spec/runtime/swift.yaml, Located
   public let path: String
+  /// docs/spec/runtime/host.yaml, Selected
+  let name: String
   /// docs/spec/runtime/swift.yaml, Located
   let root: String
   let key: String
@@ -24,11 +26,35 @@ public struct EmbeddedStore {
     let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
     return EmbeddedStore(
       path: resolved.path,
+      name: named(resolved, in: support),
       root: bundled.appendingPathComponent("\(name).pack/manifest").path,
       key: bundled.appendingPathComponent("\(name).key").path,
       cache: caches.appendingPathComponent("convex-embedded/files", isDirectory: true)
         .appendingPathComponent(SHA256.hash(data: Data(resolved.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()).path,
       keychainAccessGroup: keychainAccessGroup)
+  }
+
+  /// docs/spec/runtime/host.yaml, Selected
+  public static func named(_ store: URL, in directory: URL) -> String {
+    let to = canonical(store)
+    let from = canonical(directory)
+    let shared = zip(from, to).prefix { $0 == $1 }.count
+    return (Array(repeating: "..", count: from.count - shared) + to[shared...]).joined(separator: "/")
+  }
+
+  /// docs/spec/runtime/host.yaml, Selected
+  static func canonical(_ url: URL) -> [String] {
+    var head = url.standardizedFileURL
+    var tail: [String] = []
+    while head.pathComponents.count > 1 {
+      if let real = realpath(head.path, nil) {
+        defer { free(real) }
+        return URL(fileURLWithPath: String(cString: real)).pathComponents + tail.reversed()
+      }
+      tail.append(head.lastPathComponent)
+      head.deleteLastPathComponent()
+    }
+    return head.pathComponents
   }
 
   /// docs/spec/runtime/swift.yaml, Located

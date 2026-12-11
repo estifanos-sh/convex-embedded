@@ -487,12 +487,26 @@ void NativeConvexEmbedded::admit(jsi::Runtime &rt, std::string bridge, std::stri
     throw jsi::JSError(rt, error.text());
 }
 
-jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string selectorKey,
+// docs/spec/runtime/host.yaml, Selected
+std::string NativeConvexEmbedded::named(const std::string &resolved) {
+  std::error_code error;
+  std::filesystem::path directory = std::filesystem::weakly_canonical(
+      std::filesystem::path(platform_->resolve("store")).parent_path(), error);
+  std::filesystem::path store =
+      error ? std::filesystem::path() : std::filesystem::weakly_canonical(resolved, error);
+  if (error)
+    throw std::runtime_error(
+        storageFailure("the store's path could not be resolved: " + error.message()));
+  return store.lexically_relative(directory).generic_string();
+}
+
+jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::string,
                                       std::string defaultIdentityKey, jsi::Object performer,
                                       std::optional<std::string> keychainAccessGroup) {
   auto listener = std::make_shared<Listener>(Listener{performer.getPropertyAsFunction(rt, "effects")});
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     std::string resolved = platform_->resolve(path);
+    std::string name = named(resolved);
     listeners_->held.insert(listener);
     auto performing = std::make_shared<StorePerformer>();
     performing->invoker = jsInvoker_;
@@ -515,14 +529,14 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
     // docs/spec/storage/cipher.md, Key
     try {
       platform_->key(resolved, keychainAccessGroup,
-                     [resolved, selectorKey, defaultIdentityKey, table, opening, refuse](
+                     [resolved, name, defaultIdentityKey, table, opening, refuse](
                          std::string error, std::vector<uint8_t> key) {
                        if (!error.empty()) return refuse(error);
                        if (key.size() != kKeyLength) {
                          wipe(key);
                          return refuse(storageFailure("the store's slot holds no 32-byte key"));
                        }
-                       cem_open_path(resolved.c_str(), selectorKey.c_str(),
+                       cem_open_path(resolved.c_str(), name.c_str(),
                                      defaultIdentityKey.c_str(), key.data(), &table,
                                      handOver(*opening), opened);
                        wipe(key);
@@ -537,7 +551,7 @@ jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path,
                                         std::optional<std::string> keychainAccessGroup) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     std::string resolved = platform_->resolve(path);
-    std::string name = Buffer(cem_store_slot(resolved.c_str())).text();
+    std::string name = Buffer(cem_store_slot(named(resolved).c_str())).text();
     if (name.empty()) return settle.reject(storageFailure("the store's path names no slot"));
     cem_delete_path(resolved.c_str(),
                     handOver(Remover{settle, platform_, resolved, std::move(name),

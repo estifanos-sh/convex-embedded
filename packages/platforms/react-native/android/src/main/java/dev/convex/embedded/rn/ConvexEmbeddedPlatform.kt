@@ -3,6 +3,7 @@ package dev.convex.embedded.rn
 import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.modules.blob.BlobModule
+import dev.convex.android.EmbeddedStore
 import dev.convex.embedded.host.Native as Host
 import dev.convex.embedded.platform.NetworkMonitor
 import dev.convex.embedded.platform.Owner
@@ -33,12 +34,12 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   private val files: File by lazy { File(context.cacheDir, "convex-embedded/files").also { it.deleteRecursively() } }
 
+  /// docs/spec/runtime/host.yaml, Selected
+  private val directory: File get() = File(context.filesDir, "convex-embedded")
+
   fun resolve(path: String): String {
     val requested = File(path)
-    val resolved = if (requested.isAbsolute) requested else File(
-      File(context.filesDir, "convex-embedded"),
-      requested.path,
-    )
+    val resolved = if (requested.isAbsolute) requested else File(directory, requested.path)
     resolved.parentFile?.let { parent ->
       if (!parent.exists() && !parent.mkdirs()) {
         throw IllegalStateException("Could not create the native storage directory.")
@@ -51,7 +52,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   fun key(store: String, token: Long) {
     background.execute {
       val key = try {
-        Platform.key(Slot(store, context.noBackupFilesDir), store)
+        Platform.key(Slot(store, context.noBackupFilesDir), EmbeddedStore.named(File(store), directory))
       } catch (error: Exception) {
         val code = (error as? Slot.Refused)?.code ?: Slot.STORAGE
         val record = JSONObject().put("code", code).put("message", error.message ?: error.javaClass.simpleName)

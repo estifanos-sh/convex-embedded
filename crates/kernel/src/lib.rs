@@ -103,8 +103,7 @@ const IDLE: Step = Step::Idle { wake: None };
 
 /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/storage/cipher.md, Key
 #[must_use]
-pub fn store_slot(path: &str) -> String {
-    let name = path.rsplit('/').next().unwrap_or(path);
+pub fn store_slot(name: &str) -> String {
     let mut slot = value::Hasher::new(value::Domain::SEAL_SLOT);
     slot.bytes(b"store").bytes(name.as_bytes());
     value::Hex::encode(&slot.finish())
@@ -467,7 +466,7 @@ impl Core {
             unrouted: Vec::new(),
             peers: Peers::default(),
             reports: report::Reports::default(),
-            slot: Slot::new(path),
+            slot: Slot::new(selector_key),
             sealing,
         })
     }

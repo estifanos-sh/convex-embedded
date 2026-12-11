@@ -91,9 +91,7 @@ impl Host {
         performer: Box<dyn Performer>,
         opened: Settled<Self>,
     ) {
-        // docs/spec/runtime/host.yaml, Selected
-        let selector_key = selector_key
-            .map_or_default(|selector| selector.rsplit('/').next().unwrap_or(&selector).to_owned());
+        let selector_key = selector_key.unwrap_or_default();
         let identity_key = identity_key.unwrap_or_else(|| selector_key.clone());
         #[expect(
             clippy::unused_result_ok,

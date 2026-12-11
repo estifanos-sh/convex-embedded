@@ -640,10 +640,8 @@ Slot:
     named by a digest of their kind (`device` or `recovery`), the deployment (the origin of the URL the host's `start` names,
     as a URL's origin spells it: lowercase, its port in decimal and none where it is the scheme's
     default, so every spelling of one deployment names one slot) and the partition's key, a
-    `device` slot's also by the store's name relative to its container (the application's
-    container, the Keychain access group's id, the origin, or, on Node and Bun, the store
-    directory's `realpath`), never by an absolute container path, which an iOS update or reinstall
-    moves, so an update finds the slot it filled, one store's every spelling names one slot, and two
+    `device` slot's also by the store's name (runtime/host.yaml, Selected), never by an absolute
+    container path, which an iOS update or reinstall moves, so an update finds the slot it filled, one store's every spelling names one slot, and two
     stores never share a device key: an extension opening its own store is a device of its own, and one
     opening the application's store through a Keychain access group opens that one store, one
     writer at a time under its lease; and never in the store, so a clear or

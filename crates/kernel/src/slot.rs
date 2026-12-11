@@ -155,10 +155,10 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
-    /// docs/spec/runtime/kernel.yaml, Slotted
-    pub(crate) fn new(path: &str) -> Self {
+    /// docs/spec/runtime/kernel.yaml, Slotted; docs/spec/runtime/host.yaml, Selected
+    pub(crate) fn new(name: &str) -> Self {
         Self {
-            store: path.rsplit('/').next().unwrap_or(path).to_owned(),
+            store: name.to_owned(),
             ..Self::default()
         }
     }

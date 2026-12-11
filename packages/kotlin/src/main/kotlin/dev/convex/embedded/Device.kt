@@ -568,13 +568,13 @@ internal class Device private constructor(
       try {
         val key = withContext(Dispatchers.IO) {
           try {
-            Platform.key(slot, store.path)
+            Platform.key(slot, store.name)
           } catch (error: Slot.Refused) {
             throw StoreFailure(Failure(message = error.message ?: error.code, code = error.code))
           }
         }
         try {
-          val handle = Native.opened(store.path, store.path, UNAUTHENTICATED, key, device.performer)
+          val handle = Native.opened(store.path, store.name, UNAUTHENTICATED, key, device.performer)
           withContext(device.host) { device.opened(handle) }
         } finally {
           key.fill(0)

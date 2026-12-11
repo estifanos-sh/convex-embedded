@@ -1,3 +1,5 @@
+import { basename } from "node:path";
+
 import { WsDialer } from "./socket";
 import { FileSlot } from "./slot";
 import { NodeTransfer } from "./transfer";
@@ -117,7 +119,7 @@ export class NativeHost implements ThreadHost {
       path,
       new FileSlot(path),
       `${process.versions.bun === undefined ? "Node" : "Bun"} on ${PLATFORMS[process.platform] ?? process.platform}`,
-      path,
+      basename(path),
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       this.artifact.module.Endpoint,
     );

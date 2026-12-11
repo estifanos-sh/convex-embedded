@@ -119,10 +119,10 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
     if FileManager.default.fileExists(atPath: store.key) {
       device.key = try String(contentsOfFile: store.key, encoding: .utf8)
     }
-    let key = try Self.key(store.path, group: store.keychainAccessGroup)
+    let key = try Self.key(store.name, group: store.keychainAccessGroup)
     defer { Slot.wipe(key) }
     let opening: Result<Void, Error> = await withCheckedContinuation { continuation in
-      Core.open(path: store.path, identity: unauthenticated, key: key, performer: device) { result in
+      Core.open(path: store.path, name: store.name, identity: unauthenticated, key: key, performer: device) { result in
         Platform.mark("opened")
         device.queue.async {
           switch result {
@@ -612,9 +612,9 @@ final class Host: CorePerformer, Owner, @unchecked Sendable {
   }
 
   /// docs/spec/storage/cipher.md, Key; docs/spec/runtime/swift.yaml, Keychain
-  private static func key(_ path: String, group: String?) throws -> [UInt8] {
+  private static func key(_ name: String, group: String?) throws -> [UInt8] {
     do {
-      return try Platform.key(path, group: group)
+      return try Platform.key(name, group: group)
     } catch let refused as Slot.Refused where refused.status == errSecMissingEntitlement {
       throw ClientError.EmbeddedError(msg: "\(refused)", code: .invalidArgument, refusal: nil)
     } catch {

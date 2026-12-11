@@ -7,8 +7,10 @@ How the store's bytes are sealed at rest: one cipher under every keyspace, at th
 A store opens under a 32-byte key, its host's input to the open; there is no option, mode or
 parameter of the application's that names it or turns it off. The key lives in the host's secret
 slot beside the store's device keys, by the same mechanism and rules (sync/keys.yaml, Slot), named
-by a digest of its kind, `store`, and the store's file name, which no device's slot, of kind
-`device`, shares, and which a store moved to another directory keeps: the host reads it before
+by a digest of its kind, `store`, and the store's name, its path relative to its store directory
+(runtime/host.yaml, Selected), which no device's slot, of kind `device`, shares, which an iOS
+update's move of the app's container keeps, and which no other store of the app has, so a reset
+deletes its own slot alone: the host reads it before
 the open reads any byte of the store, and a slot that reads empty is filled, durably, with 32 bytes
 drawn from the platform's random source before the store opens, so no commit is written under a key
 no slot holds. A slot whose store is gone is reused; a store whose slot the platform reports absent

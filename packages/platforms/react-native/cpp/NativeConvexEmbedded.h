@@ -51,6 +51,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   void resume(jsi::Runtime &rt);
 
  private:
+  std::string named(const std::string &resolved);
+
   std::shared_ptr<convex_embedded::Platform> platform_;
   std::shared_ptr<Unsettled> pending_;
   std::shared_ptr<Stores> stores_;

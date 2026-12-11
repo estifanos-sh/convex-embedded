@@ -28,18 +28,21 @@ public final class ConvexEmbeddedApple: NSObject {
     if input.hasPrefix("/") {
       url = URL(fileURLWithPath: input)
     } else {
-      let root = try FileManager.default.url(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask,
-        appropriateFor: nil,
-        create: true
-      )
-      url = root.appendingPathComponent("ConvexEmbedded", isDirectory: true)
-        .appendingPathComponent(input, isDirectory: false)
+      url = try Self.directory().appendingPathComponent(input, isDirectory: false)
     }
     let directory = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return url.path
+  }
+
+  /// docs/spec/runtime/host.yaml, Selected
+  private static func directory() throws -> URL {
+    try FileManager.default.url(
+      for: .applicationSupportDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: true
+    ).appendingPathComponent("ConvexEmbedded", isDirectory: true)
   }
 
   /// docs/spec/runtime/native.yaml, Origin
@@ -54,7 +57,8 @@ public final class ConvexEmbeddedApple: NSObject {
   @objc public func key(_ store: String, group: String?, done: @escaping (String?, NSMutableData?) -> Void) {
     Self.storeQueue.async {
       do {
-        let key = try Platform.key(store, group: group)
+        let name = EmbeddedStore.named(URL(fileURLWithPath: store), in: try Self.directory())
+        let key = try Platform.key(name, group: group)
         let lent = NSMutableData(bytes: key, length: key.count)
         Slot.wipe(key)
         done(nil, lent)

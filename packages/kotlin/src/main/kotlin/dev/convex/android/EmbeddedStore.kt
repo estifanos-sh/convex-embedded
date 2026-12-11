@@ -8,6 +8,8 @@ import java.io.File
 class EmbeddedStore internal constructor(
     /// docs/spec/runtime/kotlin.yaml, Store
     val path: String,
+    /// docs/spec/runtime/host.yaml, Selected
+    internal val name: String,
     internal val assets: AssetManager,
     internal val key: String,
     /// docs/spec/runtime/kotlin.yaml, Store
@@ -30,6 +32,7 @@ class EmbeddedStore internal constructor(
             val cache = File(context.cacheDir, "$NAME/files/${Integer.toHexString(resolved.absolutePath.hashCode())}")
             return EmbeddedStore(
                 resolved.absolutePath,
+                named(resolved, files),
                 context.assets,
                 "$name.key",
                 root,
@@ -37,6 +40,10 @@ class EmbeddedStore internal constructor(
                 context.applicationContext,
             )
         }
+
+        /// docs/spec/runtime/host.yaml, Selected
+        fun named(store: File, directory: File): String =
+            store.canonicalFile.relativeTo(directory.canonicalFile).invariantSeparatorsPath
 
         /// docs/spec/runtime/kotlin.yaml, Store
         internal fun default(): EmbeddedStore = open(EmbeddedContext.application)

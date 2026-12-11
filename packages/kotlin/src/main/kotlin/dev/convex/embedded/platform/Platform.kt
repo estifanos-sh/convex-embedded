@@ -178,9 +178,9 @@ internal class Platform(private val owner: Owner, private val context: Context, 
         out
       }
 
-    /// docs/spec/runtime/kotlin.yaml, Opened; docs/spec/storage/cipher.md, Key
-    fun key(slot: Slot, path: String): ByteArray {
-      val name = Native.storeSlot(path)
+    /// docs/spec/runtime/kotlin.yaml, Opened; docs/spec/storage/cipher.md, Key; docs/spec/runtime/host.yaml, Selected
+    fun key(slot: Slot, store: String): ByteArray {
+      val name = Native.storeSlot(store)
       slot.read(name)?.let { return it }
       val drawn = ByteArray(32).also { SecureRandom().nextBytes(it) }
       try {

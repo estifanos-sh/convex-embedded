@@ -31,7 +31,7 @@ final class Core: Wire.Transport, Sendable {
 
   /// docs/spec/runtime/swift.yaml, Reached
   static func open(
-    path: String, identity: String, key: [UInt8], performer: CorePerformer,
+    path: String, name: String, identity: String, key: [UInt8], performer: CorePerformer,
     opened: @escaping (Result<Core, Error>) -> Void
   ) {
     var table = CemPerformer(
@@ -43,7 +43,7 @@ final class Core: Wire.Transport, Sendable {
         Unmanaged<Box<CorePerformer>>.fromOpaque(context).release()
       })
     cem_open_path(
-      path, path, identity, key, &table,
+      path, name, identity, key, &table,
       retained(opened),
       { context, handle, error in
         let opened: (Result<Core, Error>) -> Void = taken(context)
@@ -69,8 +69,8 @@ final class Core: Wire.Transport, Sendable {
   }
 
   /// docs/spec/storage/cipher.md, Key; docs/spec/sync/keys.yaml, Slot
-  static func storeSlot(_ path: String) -> String {
-    String(decoding: owned(cem_store_slot(path)), as: UTF8.self)
+  static func storeSlot(_ name: String) -> String {
+    String(decoding: owned(cem_store_slot(name)), as: UTF8.self)
   }
 
   /// docs/spec/sync/driver.yaml, Early
