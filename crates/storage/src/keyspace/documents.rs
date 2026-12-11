@@ -24,6 +24,7 @@ use std::ops::{Bound, ControlFlow};
 use std::sync::Arc;
 
 use super::Keys;
+use super::counts::Rows;
 use super::hosted::Hosted;
 use super::key::{Fields, Key};
 use super::names::Kind;
@@ -679,6 +680,7 @@ pub(crate) struct Documents<'k, 't> {
     identity: &'k str,
     /// The partition's prefix, once its names have ordinals.
     prefix: Option<Key>,
+    rows: Option<Rows>,
 }
 
 /// The partition's prefix goes back to the keys' buffers with it.
@@ -686,6 +688,9 @@ impl Drop for Documents<'_, '_> {
     fn drop(&mut self) {
         if let Some(prefix) = self.prefix.take() {
             self.keys.done(prefix.into());
+        }
+        if let Some(rows) = self.rows.take() {
+            self.keys.rows_write(rows);
         }
     }
 }
@@ -801,6 +806,7 @@ impl<'t> Keys<'t> {
             table,
             identity,
             prefix: None,
+            rows: None,
         }
     }
 
@@ -1172,7 +1178,7 @@ impl Documents<'_, '_> {
         let number = if let Some(old) = &old {
             old.number
         } else {
-            let number = self.keys.rows_count_add(self.identity, self.table, 1)?;
+            let number = self.rows_add(1)?;
             self.layout.data.numbered().then_some(number)
         };
         let written = Written {
@@ -1281,13 +1287,24 @@ impl Documents<'_, '_> {
         self.keys.delete(order);
         self.keys.delete(row);
         self.keys.done(prefix.into());
-        self.keys.rows_count_add(self.identity, self.table, -1)?;
+        self.rows_add(-1)?;
         Ok(true)
+    }
+
+    fn rows_add(&mut self, delta: i64) -> Result<u64, StorageError> {
+        let rows = match &mut self.rows {
+            Some(rows) => rows,
+            rows @ None => rows.insert(self.keys.rows_read(self.identity, self.table)?),
+        };
+        Ok(rows.add(delta))
     }
 
     /// The rows the partition holds, read from its counter.
     pub(crate) fn count(&mut self) -> Result<usize, StorageError> {
-        self.keys.rows_count(self.identity, self.table)
+        match &self.rows {
+            Some(rows) => Ok(rows.held()),
+            None => self.keys.rows_count(self.identity, self.table),
+        }
     }
 
     /// The documents a scan finds, in its order, the first `bodies` of them read into `visit`.

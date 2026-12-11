@@ -10,6 +10,29 @@ use super::record::Values;
 use super::table::Table;
 use crate::error::StorageError;
 
+pub(crate) struct Rows {
+    key: Vec<u8>,
+    held: i64,
+    last: i64,
+}
+
+impl Rows {
+    /// Moves the count by `delta`, and answers the number the last inserted row took: a row added
+    /// takes the next. The numbers never start again, even once the table holds no row, so no
+    /// number a search key held names a later row.
+    pub(crate) fn add(&mut self, delta: i64) -> u64 {
+        if delta > 0 {
+            self.last = self.last.saturating_add(1);
+        }
+        self.held = self.held.saturating_add(delta).max(0);
+        self.last.cast_unsigned()
+    }
+
+    pub(crate) fn held(&self) -> usize {
+        usize::try_from(self.held).unwrap_or(0)
+    }
+}
+
 /// What a count counts.
 #[derive(Clone, Copy)]
 pub(crate) enum Count {
@@ -103,25 +126,15 @@ impl Keys<'_> {
         Ok((values.int()?, values.int()?))
     }
 
-    /// Moves the rows `identity` holds of `table` by `delta`, and answers the number the table's
-    /// last inserted row took: a row added takes the next. The numbers never start again, even
-    /// once the table holds no row, so no number a search key held names a later row.
-    pub(crate) fn rows_count_add(
-        &mut self,
-        identity: &str,
-        table: &str,
-        delta: i64,
-    ) -> Result<u64, StorageError> {
+    pub(crate) fn rows_read(&mut self, identity: &str, table: &str) -> Result<Rows, StorageError> {
         let key = self.rows_key(identity, table)?;
         let (held, last) = self.rows_held(&key)?;
-        let last = if delta > 0 {
-            last.saturating_add(1)
-        } else {
-            last
-        };
-        let rows = held.saturating_add(delta).max(0);
-        self.write_record(key, &|record| record.int(rows).int(last));
-        Ok(last.cast_unsigned())
+        Ok(Rows { key, held, last })
+    }
+
+    pub(crate) fn rows_write(&mut self, rows: Rows) {
+        let Rows { key, held, last } = rows;
+        self.write_record(key, &|record| record.int(held).int(last));
     }
 
     /// Counts no row of `table`, keeping the number its last inserted row took.

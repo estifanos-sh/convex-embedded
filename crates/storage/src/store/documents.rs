@@ -1,13 +1,11 @@
-use std::collections::hash_map::Entry;
-
 use sequence::Kind;
 
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
-    Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DeleteIn,
-    DocWrite, EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError,
-    TableDef, Txn, WriteBatch, resolve_pending_commit_ts,
+    Arc, ColValue, CommitOptions, CommitResult, CommitSource, DEFAULT_READ_PAGE, DocWrite,
+    EmbeddedStore, FxHashMap, FxHashSet, Ident, Page, READ_CAP, ReadSpec, StorageError, TableDef,
+    Txn, WriteBatch, resolve_pending_commit_ts,
 };
 use crate::data::{Records, Sink};
 use crate::fields::Kinds;
@@ -743,33 +741,28 @@ impl Txn<'_> {
 
     #[inline(never)]
     fn write_rows(&self, batch: &WriteBatch, rows: &BatchRows<'_>) -> Result<(), StorageError> {
-        if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
-            let doc_write = &batch.doc_writes[0];
-            let table = self.store().runtime(&doc_write.table)?;
-            let data_only = rows.data_only(&doc_write.table, &doc_write.id);
-            self.doc_write(doc_write, &table, data_only)?;
-        } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
-            let delete = &batch.deletes[0];
-            let table = self.store().runtime(&delete.table)?;
-            self.write_delete(delete, &table)?;
-        } else {
-            let mut tables: FxHashMap<&str, Arc<TableRuntime>> = FxHashMap::default();
-            let names = batch.doc_writes.iter().map(|write| write.table.as_str());
-            for name in names.chain(batch.deletes.iter().map(|delete| delete.table.as_str())) {
-                if let Entry::Vacant(entry) = tables.entry(name) {
-                    entry.insert(self.store().runtime(name)?);
+        for run in batch.doc_writes.chunk_by(|a, b| a.table == b.table) {
+            let Some(first) = run.first() else { continue };
+            let table = self.store().runtime(&first.table)?;
+            for write in run {
+                if !rows.data_only(&write.table, &write.id) {
+                    self.creation_time_note(write.creation_time);
                 }
             }
-
-            for doc_write in &batch.doc_writes {
-                let table = &tables[doc_write.table.as_str()];
-                let data_only = rows.data_only(&doc_write.table, &doc_write.id);
-                self.doc_write(doc_write, table, data_only)?;
-            }
-            for delete in &batch.deletes {
-                let table = &tables[delete.table.as_str()];
-                self.write_delete(delete, table)?;
-            }
+            self.documents(&table, |documents| {
+                run.iter().try_for_each(|write| {
+                    let data_only = rows.data_only(&write.table, &write.id);
+                    Self::doc_written(documents, write, &table, data_only)
+                })
+            })?;
+        }
+        for run in batch.deletes.chunk_by(|a, b| a.table == b.table) {
+            let Some(first) = run.first() else { continue };
+            let table = self.store().runtime(&first.table)?;
+            self.documents(&table, |documents| {
+                run.iter()
+                    .try_for_each(|delete| documents.delete(&delete.id).map(drop))
+            })?;
         }
         Ok(())
     }
@@ -887,12 +880,24 @@ impl Txn<'_> {
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
+        if !data_only {
+            self.creation_time_note(doc_write.creation_time);
+        }
+        self.documents(table, |documents| {
+            Self::doc_written(documents, doc_write, table, data_only)
+        })
+    }
+
+    fn doc_written(
+        documents: &mut Documents<'_, '_>,
+        doc_write: &DocWrite<'_>,
+        table: &TableRuntime,
+        data_only: bool,
+    ) -> Result<(), StorageError> {
         let data = &table.layout.data;
         let doc = data.stored(&doc_write.data, doc_write.creation_time, &[])?;
         if data_only {
-            if !self.documents(table, |documents| {
-                documents.update_data(&doc_write.id, doc.data())
-            })? {
+            if !documents.update_data(&doc_write.id, doc.data())? {
                 return Err(StorageError::Invariant(format!(
                     "data-only update target was missing: {} {}",
                     doc_write.table, doc_write.id
@@ -901,7 +906,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let doc = data.keyed(doc, &doc_write.data)?;
-        self.doc_put(table, &doc_write.id, doc, doc_write.insert)
+        documents.write(&doc_write.id, doc, doc_write.insert)
     }
 
     /// Writes `doc` under `id`; an `insert` names a row no stored row holds.
@@ -914,14 +919,5 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         self.creation_time_note(doc.creation_time());
         self.documents(table, |documents| documents.write(id, doc, insert))
-    }
-
-    pub(super) fn write_delete(
-        &self,
-        delete: &DeleteIn,
-        table: &TableRuntime,
-    ) -> Result<(), StorageError> {
-        debug_assert!(Ident::decode(&delete.table).is_ok());
-        self.documents(table, |documents| documents.delete(&delete.id).map(drop))
     }
 }
