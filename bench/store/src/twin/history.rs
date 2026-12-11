@@ -5,8 +5,7 @@
 //! has no device store to crash, and its histories are the twin's with those removed. A third
 //! stream of the seed turns half the texts rich and half the objects papers (`Kind::Rich`,
 //! `Kind::Paper`), which the TypeScript oracle does not draw: their histories are the TypeScript's
-//! of a text or an object, half of them unstarted. A tree of objects (`Kind::Outline`) is replayed,
-//! never drawn: see its kind. Half the unstarted histories take a `move` in
+//! of a text or an object, half of them unstarted. Half the unstarted histories take a `move` in
 //! their first third, a plain write the twin draws, so the field starts from a value the devices'
 //! seeds are not of and their landings re-key (docs/spec/fields/log.yaml, Unlanded). A fourth
 //! stream draws what a device's call meets on the wire: a `fly` puts a device's unsent records on
@@ -324,7 +323,7 @@ pub(super) struct History {
 pub(super) const SIZES: [usize; 5] = [0, 5, 40, 400, 3000];
 const KINDS: [Kind; 5] = [Kind::Text, Kind::List, Kind::Tree, Kind::Map, Kind::Object];
 /// Every kind a replay names: the TypeScript's and the twin's own.
-const NAMED: [Kind; 8] = [
+const NAMED: [Kind; 7] = [
     Kind::Text,
     Kind::List,
     Kind::Tree,
@@ -332,7 +331,6 @@ const NAMED: [Kind; 8] = [
     Kind::Object,
     Kind::Rich,
     Kind::Paper,
-    Kind::Outline,
 ];
 const STALE: [u32; 5] = [0, 0, 1, 2, 4];
 /// `history.ts`, `WIDE`: the keys a wide map draws from, past four.
