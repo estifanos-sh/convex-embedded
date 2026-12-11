@@ -20,6 +20,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody
 import okio.BufferedSink
 
 /**
@@ -71,7 +73,7 @@ internal class Transfers(private val owner: Owner) {
     }
     val request = Request.Builder().url(upload.uploadUrl).post(body).build()
     return client.newCall(request).execute().use { response ->
-      UploadReply(response.code.toLong(), response.body.string())
+      UploadReply(response.code.toLong(), response.content.string())
     }
   }
 
@@ -93,7 +95,7 @@ internal class Transfers(private val owner: Owner) {
 
   private fun fetch(op: Long, call: Call, chunk: Int): Int =
     call.execute().use { response ->
-      val source = response.body.source()
+      val source = response.content.source()
       if (response.isSuccessful) {
         val piece = ByteBuffer.allocateDirect(chunk)
         while (true) {
@@ -138,9 +140,13 @@ internal class Transfers(private val owner: Owner) {
         status = response.code.toLong(),
         statusText = response.message,
         headers = response.headers.map { (name, value) -> Header(name, value) },
-        body = response.body.bytes(),
+        body = response.content.bytes(),
         url = response.request.url.toString(),
       )
     }
   }
 }
+
+/** docs/spec/runtime/native.yaml, Linked */
+private val Response.content: ResponseBody
+  get() = checkNotNull(body)

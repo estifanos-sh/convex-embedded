@@ -173,3 +173,10 @@ Background:
     resumptions are handed over under one lock, so the library takes them in the order the edges
     came.
   from: [Closed, storage/owner.Suspended]
+
+Linked:
+  rule: >-
+    Android's module compiles the Kotlin library's sources against the OkHttp `react-android`
+    exposes, 4.x, which types an executed call's `body` nullable where 5.x does not; a response
+    `execute` returns always has one, so the library reads it as present on both.
+  from: [Platform]
