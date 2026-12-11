@@ -1,14 +1,6 @@
-//! The call protocol every host speaks to the core.
-//!
-//! One binary encoding of the storage port's receiver table, generated for this crate and for the
-//! package's TypeScript from `BINDING_DECLARATION` (`packages/embedded/src/contract/calls.ts`), so
-//! the two sides cannot drift. A call is its operation's number and its arguments; a reply is a
-//! status byte and the answer or the typed `Failure`. Every transport carries these bytes
-//! unchanged: the Node and Bun addons, the browser's WASM exports, and the host's C and JNI ABIs.
-//!
-//! Architecture: `docs/content/architecture/crates/binding.md`.
+//! docs/spec/runtime/calls.yaml, Protocol
 
-// A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
+// docs/spec/runtime/calls.yaml, Unpanicked
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 #[expect(
@@ -24,7 +16,7 @@ pub use call::*;
 pub use value::{Encoded, Limits, Message, Reader, Refusal, Shape, Value, Writer};
 
 impl Failure {
-    /// A failure of the lexicon's `code`.
+    /// docs/spec/runtime/calls.yaml, Coded
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -40,7 +32,7 @@ impl Failure {
         }
     }
 
-    /// A failure no code names: an application's own error, or a malformed message.
+    /// docs/spec/runtime/calls.yaml, Coded
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -56,8 +48,7 @@ impl Failure {
         }
     }
 
-    /// The failure as the text a bridge that carries no record hands its host, a JSON object of
-    /// its code, refusal and message.
+    /// docs/spec/runtime/calls.yaml, Coded
     #[cold]
     #[optimize(size)]
     #[inline(never)]
@@ -109,7 +100,7 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// Whether a call reaches the store directly, the core's reads, or the owning host's core pipe.
+/// docs/spec/runtime/calls.yaml, Routed
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Store,
@@ -117,14 +108,13 @@ pub enum Mode {
     Core,
 }
 
-/// How the call `request` encodes is answered; `None` when it names no operation.
+/// docs/spec/runtime/calls.yaml, Routed
 #[must_use]
 pub fn route(request: &[u8]) -> Option<Mode> {
     Reader::new(request).u64().ok().and_then(mode)
 }
 
-/// The reply `store` gives the call `request` encodes, answered as one store job: a call that
-/// panics answers `EMBEDDED_INVARIANT`, and every call after it `EMBEDDED_STORE_ENDED`.
+/// docs/spec/runtime/calls.yaml, Unpanicked
 #[must_use]
 pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     let mut reply = Message::default();
@@ -134,17 +124,11 @@ pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     }
 }
 
-/// A reply's first byte.
+/// docs/spec/runtime/calls.yaml, Reply
 const OK: u8 = 0;
 const FAILED: u8 = 1;
 
-/// Room an encoded call or reply keeps past its own bytes, so the browser module hands it over in
-/// the buffers it was built in: a host call's queue head (its kind byte, token and length, varints
-/// of at most 5 and 10 bytes), and the table of the runs the host reads, the buffers it releases and
-/// whether it zeroes them, four-byte numbers (`crates/node/src/web/memory.rs`), for a message
-/// handing over `pieces`. A
-/// native host takes a reply as it is, and Node's typed array keeps a buffer only once it holds
-/// nothing past its bytes, so there no room is kept.
+/// docs/spec/runtime/calls.yaml, Room
 #[must_use]
 pub const fn room(pieces: usize) -> usize {
     cfg_select! {
@@ -156,14 +140,14 @@ pub const fn room(pieces: usize) -> usize {
     }
 }
 
-/// [`room`] for a message that wrote no parts.
+/// docs/spec/runtime/calls.yaml, Room
 pub const FRAME: usize = room(0);
 
-/// The reply to one call: its status, then the answer or the failure's record.
+/// docs/spec/runtime/calls.yaml, Reply
 pub struct Reply;
 
 impl Reply {
-    /// A reply that answers, its answer of `answer` bytes still to be written.
+    /// docs/spec/runtime/calls.yaml, Reply
     #[must_use]
     pub fn ok(answer: usize) -> Writer<'static> {
         let mut out = Writer::with_capacity(1 + answer + FRAME);
@@ -171,8 +155,7 @@ impl Reply {
         out
     }
 
-    /// A reply that answers what `size` measured, its parts' pieces moved in: the browser module
-    /// hands them over where they lie, and a native host, which joins them, keeps room for them.
+    /// docs/spec/runtime/calls.yaml, Reply
     #[must_use]
     pub fn sized(size: &Writer<'_>) -> Writer<'static> {
         let whole = if cfg!(target_family = "wasm") {
@@ -185,8 +168,7 @@ impl Reply {
         out
     }
 
-    /// Writes into `out` the head of the reply that answers `len` bytes, keeping room for them:
-    /// its caller reads them in after it, where they stay.
+    /// docs/spec/runtime/calls.yaml, Reply
     pub fn head(out: &mut Vec<u8>, len: usize) {
         let mut head = Self::ok(1 + Writer::width(len as u64) + len);
         head.byte(1);
@@ -194,7 +176,7 @@ impl Reply {
         *out = head.finish();
     }
 
-    /// The reply that answers no bytes.
+    /// docs/spec/runtime/calls.yaml, Reply
     #[must_use]
     pub fn none() -> Vec<u8> {
         let mut out = Self::ok(1);
@@ -202,7 +184,7 @@ impl Reply {
         out.finish()
     }
 
-    /// The reply to a call that answers nothing.
+    /// docs/spec/runtime/calls.yaml, Reply
     #[must_use]
     pub fn done(result: Result<(), Failure>) -> Vec<u8> {
         match result {

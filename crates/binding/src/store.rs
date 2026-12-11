@@ -1,5 +1,4 @@
-//! The store answering the call table: each operation's arguments converted to the storage
-//! view's own values and its answer back to the declared type.
+//! docs/spec/runtime/calls.yaml, Answered
 
 use storage::{EmbeddedStore, StorageError};
 
@@ -171,7 +170,7 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
 }
 
 impl Walk {
-    /// The storage walk this one names, borrowing its id.
+    /// docs/spec/runtime/calls.yaml, Answered
     #[must_use]
     pub fn storage(&self) -> storage::Walk<'_> {
         storage::Walk {
@@ -448,7 +447,7 @@ impl From<storage::PendingUpload> for PendingUpload {
     }
 }
 
-/// A page read's documents as one array, and the key past its last one when more follow.
+/// docs/spec/runtime/calls.yaml, Answered
 impl TryFrom<(storage::Objects, Option<Vec<storage::ColValue>>)> for ReadAnswer {
     type Error = Failure;
 

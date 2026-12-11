@@ -1,4 +1,4 @@
-//! The replication client's values across the call table: its options in, its ticks out.
+//! docs/spec/runtime/calls.yaml, Remote
 
 use std::collections::BTreeSet;
 
@@ -27,8 +27,7 @@ impl From<RemoteError> for Failure {
 impl TryFrom<RemoteOptions> for RemoteConfig {
     type Error = Failure;
 
-    /// The client's configuration, under no provider: the core names the one its session takes
-    /// its tokens from.
+    /// docs/spec/runtime/calls.yaml, Remote
     fn try_from(options: RemoteOptions) -> Result<Self, Failure> {
         let mut config = Self::new(remote::DeploymentUrl::parse(&options.url)?);
         if let Some(header) = options.convex_client_header {
@@ -47,7 +46,7 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-/// A duration for JavaScript: exact below 49 days, the saturated bound beyond.
+/// docs/spec/runtime/calls.yaml, Remote
 fn ms(value: u64) -> f64 {
     f64::from(u32::try_from(value).unwrap_or(u32::MAX))
 }
@@ -106,8 +105,7 @@ impl From<remote::RemoteMutationSettlement> for Settlement {
 }
 
 impl TickEvent {
-    /// The wire form of an event the host acts on; a changed row stays with the core, which names
-    /// its table and counts it on the tick.
+    /// docs/spec/runtime/calls.yaml, Remote
     fn wire(event: remote::TickEvent) -> Option<Self> {
         Some(match event {
             remote::TickEvent::Row(_) | remote::TickEvent::Kept(_) => return None,

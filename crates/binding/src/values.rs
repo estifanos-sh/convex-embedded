@@ -1,12 +1,9 @@
-//! A value in the one encoding `crates/value` writes, walked into the host's [`Sink`] without
-//! building a `Value`: a call's result and a watch's answer or puts, built straight into the host's
-//! runtime as `Reader.value` in `lib/reader.ts` reads them, a run of a read's records
-//! (`Tag::RECORDS`) among them, and refused where it refuses.
+//! docs/spec/runtime/calls.yaml, Walked
 
 use crate::{Limits, Reader, Refusal};
 use value::{Minted, Tag};
 
-/// What a walk hands its host, in value order; an object's field names are handed whole.
+/// docs/spec/runtime/calls.yaml, Walked
 pub trait Sink {
     fn key(&mut self, name: &str);
     fn null(&mut self);
@@ -18,15 +15,14 @@ pub trait Sink {
     fn commit_ts(&mut self);
     fn array(&mut self, items: usize);
     fn object(&mut self, fields: usize);
-    /// Closes the innermost open array or object.
+    /// docs/spec/runtime/calls.yaml, Walked
     fn close(&mut self);
 }
 
 pub struct Values;
 
 impl Values {
-    /// Walks the one value `bytes` encode into `sink`; the first byte that is not its canonical
-    /// encoding is refused.
+    /// docs/spec/runtime/calls.yaml, Walked
     pub fn walk(bytes: &[u8], sink: &mut dyn Sink) -> Result<(), Refusal> {
         let mut input = Reader::new(bytes);
         Self::nested(&mut input, 0, sink)?;
@@ -101,8 +97,7 @@ impl Values {
         Ok(())
     }
 
-    /// Walks the values of the run at `input`, past its tag: at most `room` of them, each as a
-    /// read's records hold it, its strings' text the run's own. Answers how many it held.
+    /// docs/spec/runtime/calls.yaml, Walked
     fn records(
         input: &mut Reader<'_>,
         depth: usize,
@@ -124,7 +119,7 @@ impl Values {
         Ok(count)
     }
 
-    /// One value as a read's records hold it (`Value::record` in `crates/value`).
+    /// docs/spec/runtime/calls.yaml, Walked
     fn record(
         rows: &mut Reader<'_>,
         text: &mut Reader<'_>,

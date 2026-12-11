@@ -515,3 +515,77 @@ Schema:
     `core`: `pack`: the store's schema, as the packer writes it into a pack (`app/schema`) and the
     core reads it back to set the store up when the pack is installed.
   from: []
+
+Protocol:
+  rule: >-
+    Every host speaks to the core in one binary encoding of the call table, generated for
+    `crates/binding` and for the package's TypeScript from `BINDING_DECLARATION`, so the two sides
+    cannot drift: a call is its operation's number and its arguments, a reply a status byte and the
+    answer or the typed `Failure`. Every transport carries these bytes unchanged: the Node and Bun
+    addons, the browser's WASM exports, and the host's C and JNI ABIs.
+  from: [Table]
+
+Unpanicked:
+  rule: >-
+    A failure crosses the binding as its typed `Failure`, never a panic: the crate denies `unwrap`
+    and `expect`, and a call that panics in its store job answers `EMBEDDED_INVARIANT`, every call
+    after it `EMBEDDED_STORE_ENDED`.
+  from: [Protocol, principles.Typed]
+
+Coded:
+  rule: >-
+    A `Failure` carries the lexicon code that names it, or none for an application's own error or a
+    malformed message; a bridge that carries no record hands its host the failure as JSON text of
+    its code, refusal and message.
+  from: [Protocol, Failure, principles.Typed]
+
+Routed:
+  rule: >-
+    A call's operation number decides where it is answered: the store directly, the core's reads,
+    or the owning host's core pipe; a number that names no operation is answered no route.
+  from: [Types]
+
+Reply:
+  rule: >-
+    A reply is its status byte, then the answer or the failure's record; a reply answering nothing
+    or no bytes is its status alone. A reply's head is written before its answer's bytes, with room
+    kept for them, so its writer reads them in after it, where they stay; a reply built from parts
+    moves their pieces in, which the browser module hands over where they lie and a native host
+    joins.
+  from: [Protocol, principles.Cost]
+
+Room:
+  rule: >-
+    An encoded call or reply keeps room past its own bytes, so the browser module hands it over in
+    the buffers it was built in: a host call's queue head (its kind byte, token and length, varints
+    of at most 5 and 10 bytes), and the table of the runs the host reads, the buffers it releases and
+    whether it zeroes them, four-byte numbers (`crates/node/src/web/memory.rs`), for each piece it
+    hands over. A native host takes a reply as it is, and Node's typed array keeps a buffer only
+    once it holds nothing past its bytes, so there no room is kept.
+  from: [Reply, principles.Cost]
+
+Remote:
+  rule: >-
+    The replication client's options cross the call table in, under no provider (the core names the
+    one its session takes its tokens from), and its ticks out; a duration reaches JavaScript exact
+    below 49 days and saturated beyond, and a changed row stays with the core, which names its table
+    and counts it on the tick.
+  from: [Replication, Ticks]
+
+Answered:
+  rule: >-
+    The store answers each operation by converting its arguments to the storage view's own values,
+    borrowing what it names, and its answer back to the declared type; a page read answers its
+    documents as one array, and the key past its last one when more follow.
+  from: [Reads]
+
+Walked:
+  rule: >-
+    A value in the one encoding `crates/value` writes is walked into the host's sink, in value
+    order and without building a `Value`, each object's field names handed whole: a call's result
+    and a watch's answer or puts are built straight into the host's runtime, as `Reader.value` in
+    `lib/reader.ts` reads them. A run of a read's records (`Tag::RECORDS`) is walked past its tag,
+    at most the room a call gives, each value as a read's records hold it (`Value::record`), its
+    strings' text the run's own, answering how many it held. The first byte that is not the
+    value's canonical encoding is refused, where the value codec refuses it.
+  from: [Protocol, principles.Cost]
