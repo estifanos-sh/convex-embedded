@@ -170,60 +170,104 @@ export function Viewfinder(props: { busy: boolean; onRead: (text: string) => voi
  * stay usable behind it; only private content waits for the keys.
  */
 export function Locked(): ReactElement {
+  return (
+    <div className="adding">
+      <h1 className="largeTitle">Add this browser</h1>
+      <AddBrowser size={264} />
+    </div>
+  );
+}
+
+/**
+ * The way in for this browser, the same steps as the mobile apps' Add a device: its code with its
+ * mark, which the other screen shows too, or a code scanned or typed here.
+ */
+function AddBrowser(props: { size: number }): ReactElement {
   const keys = useQuery(state, {});
   const listed = useQuery(devices, {});
   const [entering, setEntering] = useState<"recovery" | "code" | null>(null);
   if (keys === undefined) return <Loading />;
   const request = decodeRequest(keys);
   const current = listed?.find((device) => device.current);
+  if (entering !== null)
+    return (
+      <div className="addingEntry">
+        <CodeEntry
+          start={entering === "recovery" ? "type" : "scan"}
+          hint={
+            entering === "recovery"
+              ? "Type the recovery code you wrote down when you made your first private space."
+              : "On a device that has your notes, open Settings, then Add a device, then Show a code."
+          }
+        />
+        <button className="plainButton" type="button" onClick={() => setEntering(null)}>
+          Back
+        </button>
+      </div>
+    );
   return (
-    <div className="adding">
-      <h1 className="largeTitle">Add this browser</h1>
+    <div className="addBrowser">
       <p className="lede">
         {request === null
           ? "Use a code from a device that already has your notes, or your recovery code."
           : "Scan this with a phone or computer that already has your notes."}
       </p>
-      {entering !== null ? (
-        <div className="addingEntry">
-          <CodeEntry
-            start={entering === "recovery" ? "type" : "scan"}
-            hint={
-              entering === "recovery"
-                ? "Type the recovery code you wrote down when you made your first private space."
-                : "On a device that has your notes, open Settings, then Add a device, then Show a code."
-            }
-          />
-          <button className="plainButton" type="button" onClick={() => setEntering(null)}>
-            Back
-          </button>
-        </div>
-      ) : (
+      {request === null ? null : (
         <>
-          {request === null ? null : (
-            <>
-              <QrCode
-                text={request}
-                size={264}
-                label="This browser's code"
-                {...(current === undefined ? {} : { mark: current.device })}
-              />
-              <p className="foot">
-                The other screen shows this same mark. If they match, it's this browser.
-              </p>
-            </>
-          )}
-          <div className="addingActions">
-            <button className="plainButton" type="button" onClick={() => setEntering("code")}>
-              Scan a code instead
-            </button>
-            <button className="plainButton" type="button" onClick={() => setEntering("recovery")}>
-              Use a recovery code
-            </button>
-          </div>
+          <QrCode
+            text={request}
+            size={props.size}
+            label="This browser's code"
+            {...(current === undefined ? {} : { mark: current.device })}
+          />
+          <p className="footnote">
+            The other screen shows this same mark. If they match, it's this browser.
+          </p>
         </>
       )}
+      <div className="addingActions">
+        <button className="button" type="button" onClick={() => setEntering("code")}>
+          Scan a code instead
+        </button>
+        <button className="button" type="button" onClick={() => setEntering("recovery")}>
+          Use a recovery code
+        </button>
+      </div>
     </div>
+  );
+}
+
+/** A browser not added yet, in Settings: one row, whose Add opens the way in as a sheet. */
+function NotAdded(): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <section>
+      <header className="groupHeader">
+        <h2>Devices</h2>
+      </header>
+      <div className="group">
+        <div className="row">
+          <Icon name="sealed" size={20} className="rowIcon" />
+          <span className="rowName">This browser can't open sealed pages yet</span>
+          <button className="button small" type="button" onClick={() => setOpen(true)}>
+            Add
+          </button>
+        </div>
+      </div>
+      <p className="footnote groupFoot">
+        Shared spaces work as usual. Sealed ones open once a device that already has your notes adds
+        this browser.
+      </p>
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="backdrop" />
+          <Dialog.Popup className="sheet">
+            <SheetHead title="Add this browser" onClose={() => setOpen(false)} />
+            <AddBrowser size={200} />
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </section>
   );
 }
 
@@ -237,7 +281,7 @@ export function Devices(props: { name: string }): ReactElement {
   const [recovering, setRecovering] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   if (lock.kind === "unloaded" || keys === undefined) return <Loading />;
-  if (lock.kind === "locked") return <Locked />;
+  if (lock.kind === "locked") return <NotAdded />;
   return (
     <section>
       <header className="groupHeader">
@@ -287,7 +331,7 @@ export function Devices(props: { name: string }): ReactElement {
         )}
       </div>
       <p className="footnote groupFoot">
-        A device can open your private spaces only after one of these adds it.
+        A device can open your sealed spaces only after one of these adds it.
       </p>
       <AddDevice
         open={adding}

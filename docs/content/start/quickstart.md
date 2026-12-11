@@ -280,7 +280,7 @@ says when sync stopped for good:
 <!-- sample: demos/notes/web/src/status.tsx -->
 
 ```tsx
-export function Status(): ReactElement {
+export function useSync(): Sync {
   const connection = useConvexConnectionState();
   const session = useSyncExternalStore(peers.subscribe, () => peers.state);
   const outdated = useProtocol() === "mismatched";
