@@ -183,6 +183,10 @@ export class AndroidHost implements Host {
   private readonly emulator: ChildProcess;
   private readonly stream: ChildProcess;
 
+  /**
+   * `skew` is how far the guest's clock runs ahead of this machine's, in ms: each line's time is
+   * moved onto this machine's clock, so a span between two devices' lines is one clock's.
+   */
   private constructor(
     name: string,
     serial: string,
@@ -191,6 +195,7 @@ export class AndroidHost implements Host {
     drill: Drill,
     emulator: ChildProcess,
     stream: ChildProcess,
+    skew: number,
   ) {
     this.name = name;
     this.serial = serial;
@@ -201,7 +206,8 @@ export class AndroidHost implements Host {
     this.stream = stream;
     createInterface({ input: stream.stdout ?? process.stdin }).on("line", (raw) => {
       const parts = /^\s*(\d+\.\d+)\s+\d+\s+\d+\s+[VDIWEF]\s+[^:]*?:\s?(.*)$/.exec(raw);
-      if (parts !== null) this.lines.push({ at: Number(parts[1]) * 1000, message: parts[2] ?? "" });
+      if (parts !== null)
+        this.lines.push({ at: Number(parts[1]) * 1000 - skew, message: parts[2] ?? "" });
     });
   }
 
@@ -219,6 +225,8 @@ export class AndroidHost implements Host {
     if (avd === undefined) throw new Error("no Android virtual device: create one or set P2P_AVD");
     const port = CONSOLE[name];
     const serial = `emulator-${port}`;
+    const adb = (...args: string[]) => exec(ADB, ["-s", serial, ...args]);
+    await adb("wait-for-disconnect");
     const child = spawn(
       emulator,
       [
@@ -236,26 +244,62 @@ export class AndroidHost implements Host {
       ],
       { stdio: "ignore" },
     );
-    const adb = (...args: string[]) => exec(ADB, ["-s", serial, ...args]);
-    await adb(
-      "wait-for-device",
-      "shell",
-      'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done',
-    );
-    await adb("install", "-r", apk);
-    const bundle = (
-      await exec(join(SDK, "build-tools", AndroidHost.tools(), "aapt2"), [
-        "dump",
-        "packagename",
-        apk,
-      ])
-    ).trim();
-    await adb("reverse", `tcp:${new URL(relay).port}`, `tcp:${new URL(relay).port}`);
-    await adb("logcat", "-c");
-    const stream = spawn(ADB, ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return new AndroidHost(name, serial, bundle, user, drill, child, stream);
+    try {
+      await AndroidHost.boot(serial, child);
+      await adb("install", "-r", apk);
+      const bundle = (
+        await exec(join(SDK, "build-tools", AndroidHost.tools(), "aapt2"), [
+          "dump",
+          "packagename",
+          apk,
+        ])
+      ).trim();
+      await adb("reverse", `tcp:${new URL(relay).port}`, `tcp:${new URL(relay).port}`);
+      const skew = await AndroidHost.skew(serial);
+      await adb("logcat", "-c");
+      const stream = spawn(ADB, ["-s", serial, "logcat", "-v", "epoch", "-s", `${drill.tag}:I`], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      return new AndroidHost(name, serial, bundle, user, drill, child, stream, skew);
+    } catch (error) {
+      await adb("emu", "kill").catch(() => "");
+      child.kill();
+      await adb("wait-for-disconnect").catch(() => "");
+      throw error;
+    }
+  }
+
+  /**
+   * Waits for `serial` to finish booting. adb lists an emulator before its daemon answers and can
+   * drop the first connection (`error: closed`), so the wait is taken again while the emulator runs.
+   */
+  private static async boot(serial: string, emulator: ChildProcess): Promise<void> {
+    for (;;) {
+      if (emulator.exitCode !== null || emulator.signalCode !== null)
+        throw new Error(`${serial} exited before it booted`);
+      const booted = await exec(ADB, [
+        "-s",
+        serial,
+        "wait-for-device",
+        "shell",
+        'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done; echo booted',
+      ]).catch(() => "");
+      if (booted.includes("booted")) return;
+    }
+  }
+
+  /**
+   * How far the guest's clock runs ahead of this machine's, in ms: the median of several reads of
+   * it, each set against the midpoint of the host times around its `adb shell` round trip.
+   */
+  private static async skew(serial: string): Promise<number> {
+    const samples: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      const before = Date.now();
+      const guest = Number(await exec(ADB, ["-s", serial, "shell", "date", "+%s%N"])) / 1e6;
+      samples.push(guest - (before + Date.now()) / 2);
+    }
+    return samples.sort((x, y) => x - y)[3] ?? 0;
   }
 
   /** The newest build-tools the SDK holds, whose `aapt2` reads an APK's package. */
@@ -276,5 +320,6 @@ export class AndroidHost implements Host {
     this.stream.kill();
     await exec(ADB, ["-s", this.serial, "emu", "kill"]).catch(() => "");
     this.emulator.kill();
+    await exec(ADB, ["-s", this.serial, "wait-for-disconnect"]).catch(() => "");
   }
 }
